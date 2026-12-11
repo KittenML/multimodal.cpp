@@ -1,0 +1,12 @@
+diff --git a/src/families/qwen3-asr/recognizer.h b/src/families/qwen3-asr/recognizer.h
+--- a/src/families/qwen3-asr/recognizer.h
++++ b/src/families/qwen3-asr/recognizer.h
+@@ -56,7 +56,7 @@ struct Recognition {
+  * 42 to 56 dB from transformers' float32 where an F32 cache gives 98 to 111 dB (Apple M5, 2026-10-06), and every text
+  * of the checks' dumps comes out the same.
+  */
+-constexpr ggml_type kCacheType = GGML_TYPE_F16;
++constexpr ggml_type kCacheType = GGML_TYPE_F32;
+ 
+ /**
+  * Qwen3-ASR as qwen-asr's transcribe() runs it with the windowed encoder of transformers 5.18: the

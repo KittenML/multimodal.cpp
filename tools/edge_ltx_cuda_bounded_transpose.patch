@@ -1,0 +1,40 @@
+diff --git a/src/ggml-cuda/conv-transpose-1d.cu b/src/ggml-cuda/conv-transpose-1d.cu
+index 8418ba6..218a62e 100644
+--- a/src/ggml-cuda/conv-transpose-1d.cu
++++ b/src/ggml-cuda/conv-transpose-1d.cu
+@@ -12,17 +12,31 @@ static  __global__ void conv_transpose_1d_kernel(
+     }
+ 
+     int out_index = global_index / dst_ne0;
++    const int idx = global_index % dst_ne0;
++
++    // With zero padding and unit dilation, only inputs whose shifted filter
++    // covers this output contribute. Keep their original order.
++    const bool bound_inputs = s0 > 0 && src0_ne0 > 0;
++    int input_begin = 0;
++    int input_end = src1_ne0;
++    if (bound_inputs) {
++        if (idx >= src0_ne0) {
++            input_begin = (idx - src0_ne0) / s0 + 1;
++        }
++        const int last_input = idx / s0;
++        if (last_input < input_end) {
++            input_end = last_input + 1;
++        }
++    }
+ 
+     float accumulator = 0;
+ 
+     for (int c = 0; c < src0_ne2; c++) {
+-        int idx = global_index % dst_ne0;
+-
+         int kernel_offset = (src0_ne0 * src0_ne1 * c) + (out_index * src0_ne0);
+         int input_offset = src1_ne0 * c;
+ 
+-        for (int i = 0; i < src1_ne0; i++) {
+-            if (!(idx >= i*s0 && idx < i*s0 + src0_ne0)) {
++        for (int i = input_begin; i < input_end; i++) {
++            if (!bound_inputs && !(idx >= i*s0 && idx < i*s0 + src0_ne0)) {
+                 continue;
+             }
+             int weight_idx = idx - i*s0;

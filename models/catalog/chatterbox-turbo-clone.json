@@ -1,0 +1,65 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "chatterbox-turbo-clone",
+  "aliases": ["turbo-clone"],
+  "name": "Chatterbox Turbo Clone",
+  "kind": "speech",
+  "runner": "turbo",
+  "server_model": "chatterbox-turbo",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/tree/d21799bd0354adb85e348b8a0442a8405110a2cf",
+  "gated": false,
+  "tasks": ["clone"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true},
+    "ref_audio": {"types": ["wav"], "tasks": ["clone"], "server": "reference_audio_b64", "required": true}
+  },
+  "params": {},
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": true
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu"],
+      "cpu_platforms": ["linux-x86_64"],
+      "default_on": ["cpu"],
+      "files": [
+        "Chatterbox-Turbo-Clone/config.json",
+        "Chatterbox-Turbo-Clone/default-conditionals.json",
+        "Chatterbox-Turbo-Clone/onnx/conditional_decoder.onnx",
+        "Chatterbox-Turbo-Clone/onnx/conditional_decoder.onnx_data",
+        "Chatterbox-Turbo-Clone/onnx/embed_tokens.onnx",
+        "Chatterbox-Turbo-Clone/onnx/embed_tokens.onnx_data",
+        "Chatterbox-Turbo-Clone/onnx/language_model.onnx",
+        "Chatterbox-Turbo-Clone/onnx/language_model.onnx_data",
+        "Chatterbox-Turbo-Clone/onnx/speech_encoder.onnx",
+        "Chatterbox-Turbo-Clone/onnx/speech_encoder.onnx_data",
+        "Chatterbox-Turbo-Clone/perth_encoder.bin",
+        "Chatterbox-Turbo-Clone/tokenizer.json",
+        "Chatterbox-Turbo-Clone/LICENSE.perth",
+        "Chatterbox-Turbo-Clone/chatterboxcpp.json"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$dir:Chatterbox-Turbo-Clone/chatterboxcpp.json",
+        "revision": "d21799bd0354adb85e348b8a0442a8405110a2cf",
+        "dtype": "fp32",
+        "quant": "none",
+        "default_voice": "default",
+        "options": {"onnx_clone": true, "sentence_streaming": true}
+      }
+    }
+  },
+  "features": {
+    "clone": "now",
+    "watermark": "now",
+    "stream": "now",
+    "expression_tags": "partial"
+  }
+}

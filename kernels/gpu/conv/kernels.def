@@ -1,0 +1,7 @@
+// kernels/gpu/conv/kernels.def: the conv kernels for cuda, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Example (not compiled):
+//   MM_KERNEL(conv, example_f32, cuda, mm_conv_example_f32_launch, "f32", BatchInvariant)
+// Implementations are linked from libvck.
+MM_KERNEL(conv, vck_conv1d_f32, cuda, vck_conv1d, "f32", BatchInvariant)
+MM_KERNEL(conv, vck_conv1d_tune_f32, cuda, vck_conv1d_tune, "f32", BatchInvariant)

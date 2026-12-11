@@ -1,0 +1,16 @@
+{
+ "what": "PCM16 (clip(rint(x*32768))) sha256 of quality-en-v1 fixtures 0-7, seed 0, voice charvi, lang en, through mithi_cli (= the plugin's engine), any writer batch / tail batch (batch-invariant)",
+ "device": "AMD Radeon RX 7900 XTX (gfx1100), ROCm 7.2.4, WSL2",
+ "pack": "tools/export_pack.py from Oomni/mithi-v1-flash 01716823 (mithi.safetensors fp32 from the bf16 checkpoint)",
+ "created": "2026-11-13, Mithi HIP at ad0af3a",
+ "pcm16_sha256": [
+  "1e0665b0a1242d4177b62a6a7304066db88dd70c04402501bf9b819f08a86fa1",
+  "1c229796879923a95fe4b52ad2c682aededaab6109e44f6d0569ccfaa4f96e19",
+  "3e0d2d0faa2469750a11edbfdc079e8da87d9a0a4ebef5931948eb94b8819beb",
+  "efa86e578a0ad18102ba472ec283601e06f2ac25992c91a2c365122c5fb3b727",
+  "1f0b8bef91b6fb335bb0cbcc3b58687009090163e0d1abe88f165c162bc9c6e0",
+  "edef8fa7aa7bb7b0a065d8f8ba9b171c2ace2912b8454cad5e57442c786561aa",
+  "729f34e468cc45512675f815fb9b319ade4457cb526e9868c84e541ff70c89ee",
+  "c2735b645d89ce4d53424b6078089a9d0c30c5eefae8486d30b7e14eacddf728"
+ ]
+}

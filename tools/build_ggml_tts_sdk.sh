@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Builds the pinned audio.cpp C API (include/audiocpp.h + lib/libaudiocpp) that the ggml_tts plugin links
+# (-DMM_GGML_TTS_SDK=PREFIX). The deployed SDK patches are applied by default.
+set -euo pipefail
+
+destination=${1:?usage: build_ggml_tts_sdk.sh PREFIX cpu|cuda|rocm|metal|android [GPU_ARCH] [patched|stock] [MODELS]}
+backend=${2:?select a backend}
+arch=${3:-}
+variant=${4:-patched}
+models=${5:-chatterbox_turbo}
+tool_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Order matters: sdk-turbo-metal.patch edits code that sdk-apple-cpu-chatterbox.patch adds.
+patches=("$tool_dir/../models/ggml_tts/sdk-apple-cpu-sgemm.patch" "$tool_dir/../models/ggml_tts/sdk-apple-cpu-chatterbox.patch"
+         "$tool_dir/../models/ggml_tts/sdk-turbo-metal.patch")
+flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=$models"
+       -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF
+       -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
+       -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_HIP=OFF -DENGINE_ENABLE_VULKAN=OFF)
+case "$backend" in
+  cpu)
+    flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON)
+    # Multi-threads the f32 repeat, conv_transpose_1d and im2col prep that ran on one thread (PCM unchanged).
+    patches+=("$tool_dir/../models/ggml_tts/sdk-cpu-kernels.patch")
+    ;;
+  cuda)
+    flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON -DENGINE_ENABLE_CUDA=ON -DENGINE_ENABLE_CUDA_GRAPHS=ON)
+    patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-shared-weights.patch")
+    # BreezeTTS: opt-in BF16 KV cache on CUDA (MM_BREEZE_CUDA_BF16_KV=1), as in the publisher reference.
+    patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-bf16-kv.patch")
+    # MM_BREEZE_CUDA_HOST_OVERLAP=1 slices the depth graph and prefetches sampling noise.
+    if [[ ${MM_BREEZE_CUDA_HOST_OVERLAP:-0} == 1 && ";$models;" == *";breeze_tts;"* ]]; then
+      patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-host-stalls.patch")
+    fi
+    if [[ -n "$arch" ]]; then flags+=("-DCMAKE_CUDA_ARCHITECTURES=$arch"); fi
+    ;;
+  rocm)
+    rocm=${ROCM_PATH:-/opt/rocm}
+    flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON -DENGINE_ENABLE_HIP=ON "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$rocm")
+    if [[ -n "$arch" ]]; then flags+=("-DCMAKE_HIP_ARCHITECTURES=$arch"); fi
+    ;;
+  metal)
+    flags+=(-DENGINE_ENABLE_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DENGINE_ENABLE_OPENMP=OFF
+            -DGGML_ACCELERATE=ON -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=Apple)
+    ;;
+  android)
+    ndk=${ANDROID_NDK:?set ANDROID_NDK}
+    flags+=(-DAUDIOCPP_DEPLOYMENT_BUILD=ON "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake"
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared
+            -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384
+            -DENGINE_ENABLE_NATIVE_CPU=OFF -DENGINE_ENABLE_OPENMP=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16)
+    ;;
+  *) printf 'unsupported GGML TTS backend %s\n' "$backend" >&2; exit 2 ;;
+esac
+
+mkdir -p "$destination/lib" "$destination/include"
+prefix=$(cd "$destination" && pwd)
+revision=b913f2e4cfc731eb97712af5545d80f3dbd68cad
+source=${GGML_TTS_SDK_SOURCE:-$(mktemp -d)}
+mkdir -p "$source"
+git -C "$source" init -q
+# Submodule URLs are relative to origin.
+git -C "$source" remote add origin https://github.com/0xShug0/audio.cpp.git
+git -C "$source" -c http.version=HTTP/1.1 fetch --depth=1 origin "$revision"
+git -C "$source" checkout -q --detach FETCH_HEAD
+git -C "$source" submodule update --init --recursive --depth=1
+if [[ $variant == patched ]]; then
+  for patch in "${patches[@]}"; do git -C "$source" apply "$patch"; done
+fi
+cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${flags[@]}"
+cmake --build "$source/build" --target audiocpp --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+if [[ $backend != android ]]; then
+  # The GGUF writer tools/get_model.py --precision runs on the publisher checkpoints of Chatterbox Turbo and BreezeTTS 2.
+  cmake --build "$source/build" --target audiocpp_gguf --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+  mkdir -p "$prefix/bin" "$prefix/share/model_specs"
+  cp "$source/build/bin/audiocpp_gguf" "$prefix/bin/"
+  cp "$source"/model_specs/{chatterbox_turbo,breeze_tts,qwen3_tts}.json "$prefix/share/model_specs/"
+fi
+cp -a "$source"/build/bin/libaudiocpp* "$prefix/lib/"
+cp "$source/include/audiocpp.h" "$prefix/include/"
+printf 'audio.cpp %s %s %s\n' "$revision" "$variant" "$backend" >"$prefix/SOURCE"

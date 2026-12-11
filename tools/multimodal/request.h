@@ -1,0 +1,44 @@
+#pragma once
+
+#include "catalog.h"
+
+#include <functional>
+#include <string_view>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace mm {
+
+struct RunnerConnectionError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct RunnerResponseError : std::runtime_error {
+    RunnerResponseError(int status, const std::string& message, std::string hint)
+        : std::runtime_error(message), status(status), hint(std::move(hint)) {}
+
+    int status;
+    std::string hint;
+};
+
+struct GenerationResult {
+    double first_output_s = 0;
+    double audio_s = 0;
+    int sample_rate = 0;
+    std::size_t input_chars = 0;
+    std::string output_path, text, summary;
+};
+
+std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream);
+void probe_output(const std::string& output);
+std::string read_input_file(const std::string& path);
+
+GenerationResult generate(const Model& model, const Precision& precision, int port, const json& params, const json& inputs,
+                          const std::string& prompt, const std::string& task, std::string output,
+                          bool stream, bool json_output, bool verbose, bool progress,
+                          const std::function<bool()>& interrupted,
+                          // Speech only: each audio chunk as it arrives, with the sample rate (for raw PCM output).
+                          const std::function<bool(std::string_view, int)>& audio_tap = {});
+
+}  // namespace mm

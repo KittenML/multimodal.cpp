@@ -1,0 +1,59 @@
+diff --git a/src/causal-trans-conv.h b/src/causal-trans-conv.h
+index 6f47234..cf1a891 100644
+--- a/src/causal-trans-conv.h
++++ b/src/causal-trans-conv.h
+@@ -135,6 +135,21 @@ static struct ggml_tensor * qwen_causal_trans_conv1d(struct ggml_context * ctx,
+     return y;
+ }
+ 
++// Conv1d route: im2col (F16 patches) + mul_mat instead of the implicit GEMM.
++// On GPUs whose Metal mul_mm runs on the tensor API (A19) the GEMM is ~4.7x
++// faster than the simdgroup implicit-GEMM conv, which outweighs writing the
++// patches. MM_QWEN_CODEC_IM2COL=0/1 forces it; otherwise pipeline_codec_load
++// sets the default from the device.
++inline int & qwen_conv1d_im2col_default() {
++    static int on = 0;
++    return on;
++}
++
++static inline bool qwen_conv1d_im2col() {
++    const char * v = std::getenv("MM_QWEN_CODEC_IM2COL");
++    return v ? v[0] == '1' : qwen_conv1d_im2col_default() != 0;
++}
++
+ // Conv1d as an implicit GEMM over a one row image, the patches only expand
+ // in shared memory. Pad free.
+ //   w: [k, IC, OC] f16, x: [T, IC, N] f32 T-first
+@@ -144,6 +159,15 @@ static struct ggml_tensor * qwen_conv1d(struct ggml_context * ctx,
+                                         struct ggml_tensor *  x,
+                                         int                   s,
+                                         int                   d) {
++    if (x->ne[2] == 1 && qwen_conv1d_im2col()) {
++        // [1, T_out, IC*k] patches times [IC*k, OC] weights lands T-first
++        // directly, so the permute + cont of ggml_conv_1d is skipped. Batched
++        // streaming lanes (N > 1) keep the implicit GEMM.
++        struct ggml_tensor * im = ggml_im2col(ctx, w, x, s, 0, 0, 0, d, 0, false, GGML_TYPE_F16);
++        struct ggml_tensor * y  = ggml_mul_mat(ctx, ggml_reshape_2d(ctx, im, im->ne[0], im->ne[1]),
++                                               ggml_reshape_2d(ctx, w, w->ne[0] * w->ne[1], w->ne[2]));
++        return ggml_reshape_3d(ctx, y, y->ne[0], y->ne[1], 1);
++    }
+     struct ggml_tensor * y =
+         ggml_conv_2d_direct(ctx, ggml_reshape_4d(ctx, w, w->ne[0], 1, w->ne[1], w->ne[2]),
+                             ggml_reshape_4d(ctx, x, x->ne[0], 1, x->ne[1], x->ne[2]), s, 1, 0, 0, d, 1);
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index ca3f3a3..329850c 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -23,6 +23,12 @@
+ bool pipeline_codec_load(PipelineCodec * pc, const char * gguf_path, BackendPair bp) {
+     pc->bp              = bp;
+     pc->backend         = bp.backend;
++    {
++        // shortcut: matches the A19 GPU name (the tensor-API chip measured);
++        // switch to a device capability once ggml exposes one (M5 untested).
++        const char * desc = ggml_backend_dev_description(ggml_backend_get_device(bp.backend));
++        qwen_conv1d_im2col_default() = desc && std::strstr(desc, "Apple A19") ? 1 : 0;
++    }
+     pc->qenc_host_ready = false;
+     pc->stream_ready    = false;
+     pc->stream_ctx      = NULL;

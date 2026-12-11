@@ -1,0 +1,231 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "minimax-h3-image",
+  "aliases": ["minimax-h3"],
+  "name": "MiniMax-H3-Image",
+  "kind": "image",
+  "runner": "image",
+  "server_model": "minimax-h3-image",
+  "license": "MiniMax-H3-Image Community License",
+  "license_url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE",
+  "gated": false,
+  "tasks": ["t2i", "i2i"],
+  "inputs": {
+    "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
+    "image": {"types": ["png"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 2}
+  },
+  "params": {
+    "width": {"type": "int", "server": "width", "default": 2048, "min": 32, "max": 4096},
+    "height": {"type": "int", "server": "height", "default": 2048, "min": 32, "max": 4096},
+    "steps": {"type": "int", "server": "steps", "default": 6, "min": 6, "max": 6, "flag": "--steps"},
+    "seed": {"type": "int", "server": "seed", "default": 42, "min": 0, "max": 9223372036854775807, "flag": "--seed"},
+    "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 1, "max": 1},
+    "min_generation_area": {"type": "int", "server": "min_generation_area", "default": 4194304, "min": 1024, "max": 16777216}
+  },
+  "outputs": {"formats": ["png"], "default": "png", "stream": false},
+  "route": "/v1/images/generations",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "minimax-h3-image",
+        "backend": "minimax-h3-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "assets": {"root": "$file:assets/minimax-h3-image"},
+        "options": {
+          "device": "CUDA0",
+          "resident_activations": true,
+          "pin_denoising_weights": true,
+          "resident_denoising_layers": 0
+        },
+        "identity": {"dtype": "fp32", "quant": "none"},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          }
+        }
+      },
+      "source": "convert",
+      "convert_command": "python3 tools/get_model.py minimax-h3 --backend cpu --precision f32"
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm"],
+      "files": [],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "minimax-h3-image",
+        "backend": "minimax-h3-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "assets": {"root": "$file:assets/minimax-h3-image"},
+        "options": {
+          "device": "CUDA0",
+          "resident_activations": true,
+          "pin_denoising_weights": true,
+          "resident_denoising_layers": 0
+        },
+        "identity": {"dtype": "bf16", "quant": "none"},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "minimax-h3-image",
+        "backend": "minimax-h3-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "assets": {"root": "$file:assets/minimax-h3-image"},
+        "options": {
+          "device": "CUDA0",
+          "resident_activations": true,
+          "pin_denoising_weights": true,
+          "resident_denoising_layers": 0
+        },
+        "identity": {"dtype": "fp16", "quant": "none"},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          }
+        }
+      },
+      "source": "convert",
+      "convert_command": "python3 tools/get_model.py minimax-h3 --backend cpu --precision f16"
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "minimax-h3-image",
+        "backend": "minimax-h3-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "assets": {"root": "$file:assets/minimax-h3-image"},
+        "options": {
+          "device": "CUDA0",
+          "resident_activations": true,
+          "pin_denoising_weights": true,
+          "resident_denoising_layers": 0
+        },
+        "identity": {"dtype": "q8_0", "quant": "q8_0"},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          }
+        }
+      },
+      "source": "convert",
+      "convert_command": "python3 tools/get_model.py minimax-h3 --backend cpu --precision q8_0"
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "minimax-h3-image",
+        "backend": "minimax-h3-image",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "assets": {"root": "$file:assets/minimax-h3-image"},
+        "options": {
+          "device": "CUDA0",
+          "resident_activations": true,
+          "pin_denoising_weights": true,
+          "resident_denoising_layers": 0
+        },
+        "identity": {"dtype": "q4_k", "quant": "q4_k"},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0",
+              "resident_activations": null,
+              "pin_denoising_weights": null,
+              "resident_denoising_layers": null
+            }
+          }
+        }
+      },
+      "source": "convert",
+      "convert_command": "python3 tools/get_model.py minimax-h3 --backend cpu --precision q4_k"
+    }
+  },
+  "features": {"text_to_image": "now", "image_edit": "partial", "ordered_references": "partial"},
+  "source": "convert",
+  "convert_command": "python3 tools/get_model.py minimax-h3 --backend cpu",
+  "convert_reason": "The MiniMax-H3-Image Community License excludes hosts in the US, EU, UK and South Korea. Weights are not redistributed; every user converts the publisher download on their own machine."
+}

@@ -1,0 +1,14 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -204,6 +204,10 @@
+             ${CMAKE_CURRENT_SOURCE_DIR}/src
+             ${CMAKE_CURRENT_SOURCE_DIR}/src/core
+     )
++endif()
++
++if(ED_GGML_HIP)
++    target_include_directories(ggml-hip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/core)
+ endif()
+ 
+ if(ED_ENABLE_CUDA_NORM AND ED_GGML_CUDA)

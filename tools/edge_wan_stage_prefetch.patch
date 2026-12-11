@@ -1,0 +1,75 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index db1fbb5..a82f319 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -7,6 +7,8 @@
+ #include <cstring>
+ #include <ctime>
+ #include <exception>
++#include <fstream>
++#include <thread>
+ #include <limits>
+ #include <map>
+ #include <set>
+@@ -142,6 +144,19 @@ static bool load_weights(Component& component,
+     return tensors.empty() || loader.load_tensors(tensors, skip, n_threads, false);
+ }
+ 
++// stage_weights: read the next phases' model files into the OS page cache while this phase computes, so the
++// reload copies from memory instead of waiting on the SSD. The page cache is not process memory (RSS/footprint).
++static void prefetch_files(std::vector<std::string> paths) {
++    std::thread([paths = std::move(paths)] {
++        std::vector<char> buf(static_cast<size_t>(8) << 20);
++        for (const auto& path : paths) {
++            std::ifstream file(path, std::ios::binary);
++            while (file.read(buf.data(), static_cast<std::streamsize>(buf.size())) || file.gcount() > 0) {
++            }
++        }
++    }).detach();
++}
++
+ static const char* safe_cstr(const char* p) {
+     return p != nullptr ? p : "";
+ }
+@@ -356,6 +371,9 @@ bool WanPipeline::prepare(const ed_context_params_t& params,
+     // ED_WAN_STAGE_WEIGHTS=1 turns it on for servers built before the stage_weights option.
+     const char* stage_env = std::getenv("ED_WAN_STAGE_WEIGHTS");
+     stage_weights_ = params.stage_weights || (stage_env != nullptr && std::strcmp(stage_env, "0") != 0);
++    dit_path_ = safe_cstr(params.diffusion_model_path);
++    text_encoder_path_ = safe_cstr(params.t5xxl_path);
++    vae_path_ = safe_cstr(params.vae_path);
+     // ED_WAN_MMAP_WEIGHTS=1 turns zero-copy staged weights on for servers built before the mmap_weights option.
+     const char* mmap_env = std::getenv("ED_WAN_MMAP_WEIGHTS");
+     mmap_weights_ = stage_weights_ && (params.mmap_weights || (mmap_env != nullptr && std::strcmp(mmap_env, "0") != 0));
+@@ -1719,6 +1737,9 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+         set_error(error, "failed to load the Wan DiT weights");
+         return ED_STATUS_MODEL_LOAD_FAILED;
+     }
++    if (stage_weights_) {
++        prefetch_files({vae_path_});  // during sampling
++    }
+ 
+     const int64_t sample_start = ggml_time_ms();
+     emit_phase_marker("encode", "end");
+@@ -1739,6 +1760,9 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+     if (!ensure_vae_weights(error)) {
+         return ED_STATUS_MODEL_LOAD_FAILED;
+     }
++    if (stage_weights_) {
++        prefetch_files({text_encoder_path_, dit_path_});  // during the decode, for the next request
++    }
+ 
+     if (final_latent.empty()) {
+         if (error != nullptr && error->empty()) {
+diff --git a/src/dit_models/pipelines/wan_pipeline.hpp b/src/dit_models/pipelines/wan_pipeline.hpp
+index 9fd5eee..181e987 100644
+--- a/src/dit_models/pipelines/wan_pipeline.hpp
++++ b/src/dit_models/pipelines/wan_pipeline.hpp
+@@ -83,6 +83,7 @@ private:
+     int load_threads_ = 4;
+     std::string vae_prefix_ = "first_stage_model";
+     ModelLoader* loader_ = nullptr;
++    std::string dit_path_, text_encoder_path_, vae_path_;  // stage_weights prefetch
+     float default_flow_shift_ = 5.0f;
+ 
+     bool build_components(const ModelLoader& loader, std::string* error);

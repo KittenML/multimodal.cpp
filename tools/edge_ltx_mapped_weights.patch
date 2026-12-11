@@ -1,0 +1,878 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index d3679fe..570deae 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -40,6 +40,7 @@
+ #include "backend/ggml/ed_ggml_sp_flux_ext.hpp"
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+ #include "backend/ggml/cuda/ed_async_offload.h"
++#include "core/runtime/mapped_uploader.hpp"
+ #endif
+ #include "backend/ggml/ggml_extend_backend.hpp"
+ #include "backend/ggml/ggml_graph_cut.h"
+@@ -51,6 +52,7 @@
+ 
+ #include "edge-dit.h"
+ #include "core/runtime/model_loader.h"
++#include "core/runtime/mapped_weights.h"
+ #include "utils/tensor.hpp"
+ 
+ #include "utils/rng.hpp"
+@@ -2681,6 +2683,7 @@ protected:
+     ggml_backend_buffer_t runtime_params_buffer = nullptr;
+     bool params_on_runtime_backend              = false;
+     bool phase_params_pinned_                   = false;
++    size_t mapped_params_bytes_                 = 0;  // weights read from the mapped GGUF (ED_MAPPED_WEIGHTS)
+ 
+     ggml_context* cache_ctx            = nullptr;
+     ggml_backend_buffer_t cache_buffer = nullptr;
+@@ -2730,6 +2733,9 @@ protected:
+         size_t                buffer_capacity = 0;  // persistent buffer size (reused across segments)
+         std::vector<std::pair<ggml_tensor*, ggml_tensor*>> pairs;  // {orig_param, gpu_dup}
+         void*  copy_done_event = nullptr;  // ed_copy_event_t (opaque cudaEvent*)
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++        ed_mapped_weights::Uploader::Ticket upload;  // mapped weights: copies issued by the uploader thread
++#endif
+         size_t seg_idx = SIZE_MAX;
+         bool   applied = false;            // swap into live params done
+         bool   active  = false;            // slot currently holds a prefetched segment
+@@ -5898,6 +5904,20 @@ protected:
+         }
+     }
+ 
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++    // Pinned-ring background uploader for weights bound to the mapped GGUF (ED_MAPPED_UPLOADER=0 disables).
++    ed_mapped_weights::Uploader* mapped_uploader() {
++        static const bool off = [] {
++            const char* e = std::getenv("ED_MAPPED_UPLOADER");
++            return e != nullptr && e[0] == '0';
++        }();
++        if (off || mapped_params_bytes_ == 0 || runtime_backend == nullptr || ggml_backend_is_cpu(runtime_backend)) {
++            return nullptr;
++        }
++        return ed_mapped_weights::Uploader::get(runtime_backend);
++    }
++#endif
++
+     bool offload_all_params() {
+         restore_partial_params();
+         if (params_backend == runtime_backend) {
+@@ -5931,8 +5951,21 @@ protected:
+         ggml_tensor* t         = ggml_get_first_tensor(params_ctx);
+         ggml_tensor* offload_t = ggml_get_first_tensor(offload_ctx);
+ 
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++        ed_mapped_weights::Uploader* uploader = mapped_uploader();
++        std::vector<ed_mapped_weights::Copy> mapped_copies;
++#endif
+         while (t != nullptr && offload_t != nullptr) {
+-            ggml_backend_tensor_copy(t, offload_t);
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++            if (uploader != nullptr) {
++                mapped_copies.push_back({offload_t->data, t->data, ggml_nbytes(t)});
++            } else
++#endif
++            {
++                ed_mapped_weights::prefault(t->data, ggml_nbytes(t));
++                ggml_backend_tensor_copy(t, offload_t);
++                ed_mapped_weights::release(t);
++            }
+             std::swap(t->buffer, offload_t->buffer);
+             std::swap(t->data, offload_t->data);
+             std::swap(t->extra, offload_t->extra);
+@@ -5940,6 +5973,11 @@ protected:
+             t         = ggml_get_next_tensor(params_ctx, t);
+             offload_t = ggml_get_next_tensor(offload_ctx, offload_t);
+         }
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++        if (uploader != nullptr) {
++            uploader->wait_done(uploader->submit(std::move(mapped_copies), nullptr));
++        }
++#endif
+ 
+         int64_t t1 = ggml_time_ms();
+ 
+@@ -6013,16 +6051,35 @@ protected:
+         }
+         ggml_backend_buffer_set_usage(partial_runtime_params_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+ 
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++        ed_mapped_weights::Uploader* uploader = mapped_uploader();
++        std::vector<ed_mapped_weights::Copy> mapped_copies;
++#endif
+         for (auto& pair : partial_offload_pairs) {
+             ggml_tensor* tensor         = pair.first;
+             ggml_tensor* offload_tensor = pair.second;
+ 
+-            // Async H2D from pinned params (Phase 0: still synced below before use).
+-            ggml_backend_tensor_set_async(runtime_backend, offload_tensor, tensor->data, 0, ggml_nbytes(tensor));
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++            if (uploader != nullptr) {
++                mapped_copies.push_back({offload_tensor->data, tensor->data, ggml_nbytes(tensor)});
++            } else
++#endif
++            {
++                // Async H2D from pinned params (Phase 0: still synced below before use).
++                ed_mapped_weights::prefault(tensor->data, ggml_nbytes(tensor));
++                ggml_backend_tensor_set_async(runtime_backend, offload_tensor, tensor->data, 0, ggml_nbytes(tensor));
++                // A pageable (mapped) source is staged before the async copy returns.
++                ed_mapped_weights::release(tensor);
++            }
+             std::swap(tensor->buffer, offload_tensor->buffer);
+             std::swap(tensor->data, offload_tensor->data);
+             std::swap(tensor->extra, offload_tensor->extra);
+         }
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++        if (uploader != nullptr) {
++            uploader->wait_done(uploader->submit(std::move(mapped_copies), nullptr));
++        }
++#endif
+         // Phase 0 conservative barrier: guarantee all async copies land before
+         // compute reads the weights. Removed once double-buffering overlaps copy/compute.
+         ggml_backend_synchronize(runtime_backend);
+@@ -6145,6 +6202,22 @@ protected:
+         }
+ 
+         size_t bytes = 0;
++        if (ed_mapped_weights::Uploader* uploader = mapped_uploader()) {
++            // Whole segment goes through the uploader thread; its stream records the slot event.
++            std::vector<ed_mapped_weights::Copy> copies;
++            copies.reserve(slot.pairs.size());
++            for (auto& pr : slot.pairs) {
++                void* cpu_src = async_cpu_src_.count(pr.first) ? async_cpu_src_[pr.first] : pr.first->data;
++                copies.push_back({pr.second->data, cpu_src, ggml_nbytes(pr.first)});
++                bytes += ggml_nbytes(pr.first);
++            }
++            if (slot.copy_done_event == nullptr) slot.copy_done_event = ed_async_offload_event_create();
++            slot.upload = uploader->submit(std::move(copies), slot.copy_done_event);
++            slot.seg_idx = seg_idx;
++            slot.active  = true;
++            slot.applied = false;
++            return true;
++        }
+         for (auto& pr : slot.pairs) {
+             ggml_tensor* orig = pr.first;
+             ggml_tensor* dup  = pr.second;
+@@ -6152,12 +6225,14 @@ protected:
+             // by an adjacent slot); use the precomputed map.
+             void* cpu_src = async_cpu_src_.count(orig) ? async_cpu_src_[orig] : orig->data;
+             const size_t n = ggml_nbytes(orig);
++            ed_mapped_weights::prefault(cpu_src, n);
+             if (lvl >= 2 && async_copy_stream_ != nullptr) {
+                 ed_async_offload_h2d(dup->data, cpu_src, n, async_copy_stream_);  // copy stream
+             } else {
+                 // Ladder 1: use ggml async on the compute stream (no independent stream yet)
+                 ggml_backend_tensor_set_async(runtime_backend, dup, cpu_src, 0, n);
+             }
++            ed_mapped_weights::release_ptr(cpu_src, n);
+             bytes += n;
+         }
+         if (lvl >= 2 && async_copy_stream_ != nullptr) {
+@@ -6181,7 +6256,17 @@ protected:
+         if (!slot.active || slot.applied) return;
+         const int lvl = async_offload_level();
+         const int64_t t_ap0 = async_offload_debug() ? ggml_time_us() : 0;
+-        if (lvl >= 3 && slot.copy_done_event != nullptr) {
++        if (slot.upload) {
++            ed_mapped_weights::Uploader* uploader = mapped_uploader();
++            GGML_ASSERT(uploader != nullptr);
++            if (lvl >= 3) {
++                uploader->wait_recorded(slot.upload);  // the event exists before the stream waits on it
++                ed_async_offload_compute_wait(runtime_backend, slot.copy_done_event);
++            } else {
++                uploader->wait_done(slot.upload);
++            }
++            slot.upload.reset();
++        } else if (lvl >= 3 && slot.copy_done_event != nullptr) {
+             ed_async_offload_compute_wait(runtime_backend, slot.copy_done_event);  // true overlap
+         } else if (lvl == 2 && slot.copy_done_event != nullptr) {
+             ed_async_offload_event_synchronize(slot.copy_done_event);
+@@ -6210,6 +6295,10 @@ protected:
+     // buffers are released once at loop end via async_free_slot_buffers().
+     void async_restore_slot(AsyncOffloadSlot& slot) {
+         if (!slot.active) return;
++        if (slot.upload) {  // never reuse the slot buffer while the uploader may still write it
++            if (ed_mapped_weights::Uploader* uploader = mapped_uploader()) uploader->wait_done(slot.upload);
++            slot.upload.reset();
++        }
+         if (slot.applied) {
+             for (auto& pr : slot.pairs) {
+                 ggml_tensor* orig = pr.first;
+@@ -6313,8 +6402,7 @@ protected:
+         // through the segmented path too so it partial-offloads just the weights it uses.
+         // If the full set already fits the budget, whole-graph offload is cheaper (no
+         // per-segment overhead), so keep the fallback.
+-        const size_t full_param_bytes =
+-            params_buffer != nullptr ? ggml_backend_buffer_get_size(params_buffer) : 0;
++        const size_t full_param_bytes = get_params_buffer_size();  // includes mapped weights
+         return full_param_bytes > max_graph_vram_bytes;
+     }
+ 
+@@ -7196,6 +7284,23 @@ public:
+ 
+     bool alloc_params_buffer() {
+         size_t num_tensors = ggml_tensor_num(params_ctx);
++        mapped_params_bytes_ = 0;
++        size_t unbound_tensors = 0;
++        for (ggml_tensor* t = ggml_get_first_tensor(params_ctx); t != nullptr; t = ggml_get_next_tensor(params_ctx, t)) {
++            if (t->data != nullptr && ed_mapped_weights::is_file_backed(t)) {
++                mapped_params_bytes_ += ggml_nbytes(t);
++            } else if (t->data == nullptr && t->view_src == nullptr) {
++                ++unbound_tensors;
++            }
++        }
++        if (mapped_params_bytes_ > 0) {
++            LOG_INFO("%s reads %.2f MB of weights from file mappings (%zu tensors still need host memory)",
++                     get_desc().c_str(), mapped_params_bytes_ / (1024.f * 1024.f), unbound_tensors);
++        }
++        if (mapped_params_bytes_ > 0 && unbound_tensors == 0) {
++            rebuild_params_tensor_set();
++            return true;
++        }
+         // When params live on CPU for offload (params_backend != runtime_backend),
+         // allocate them from the runtime device's pinned host buffer type so the
+         // per-segment H2D copy can go async (cudaMemcpyAsync from pageable memory
+@@ -7241,9 +7346,9 @@ public:
+ 
+     size_t get_params_buffer_size() {
+         if (params_buffer != nullptr) {
+-            return ggml_backend_buffer_get_size(params_buffer);
++            return ggml_backend_buffer_get_size(params_buffer) + mapped_params_bytes_;
+         }
+-        return 0;
++        return mapped_params_bytes_;
+     }
+ 
+     void free_cache_ctx_and_buffer() {
+diff --git a/src/core/runtime/mapped_uploader.hpp b/src/core/runtime/mapped_uploader.hpp
+new file mode 100644
+index 0000000..96cc47d
+--- /dev/null
++++ b/src/core/runtime/mapped_uploader.hpp
+@@ -0,0 +1,241 @@
++#ifndef __ED_MAPPED_UPLOADER_HPP__
++#define __ED_MAPPED_UPLOADER_HPP__
++
++// Background H2D uploader for weights bound to the read-only GGUF mapping (ED_MAPPED_WEIGHTS=1).
++// A pageable cudaMemcpy blocks the calling thread and runs at about half the pinned rate, and the
++// whole-file pinned copy is what made host RSS 40 GiB. This thread copies mapped bytes through a
++// small pinned ring (ED_MAPPED_RING_MB, default 4 x 64 MiB) on its own copy stream, so uploads run
++// at pinned speed, overlap compute on the async-offload path, and RSS stays at the ring size.
++
++#include <algorithm>
++#include <condition_variable>
++#include <cstdlib>
++#include <cstring>
++#include <deque>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++#include <vector>
++
++#include "core/runtime/mapped_weights.h"
++#include "backend/ggml/cuda/ed_async_offload.h"
++#include "ggml-backend.h"
++
++namespace ed_mapped_weights {
++
++struct Copy {
++    void* dst = nullptr;        // device pointer
++    const void* src = nullptr;  // host pointer (mapped file bytes or any host memory)
++    size_t n = 0;
++};
++
++class Uploader {
++public:
++    struct Job {
++        std::vector<Copy> copies;
++        ed_copy_event_t done_event = nullptr;
++        bool own_event = false;  // created here for a synchronous upload
++        bool recorded = false;
++    };
++    using Ticket = std::shared_ptr<Job>;
++
++    // Process-wide uploader on the runtime device; nullptr when the ring cannot be pinned.
++    static Uploader* get(ggml_backend_t runtime_backend) {
++        static std::mutex init_mutex;
++        static std::unique_ptr<Uploader> instance;
++        static bool tried = false;
++        std::lock_guard<std::mutex> lock(init_mutex);
++        if (!tried) {
++            tried = true;
++            auto u = std::unique_ptr<Uploader>(new Uploader());
++            if (u->init(runtime_backend)) {
++                instance = std::move(u);
++            }
++        }
++        return instance.get();
++    }
++
++    // Queue copies in FIFO order on the uploader stream. done_event (optional) is recorded after them.
++    Ticket submit(std::vector<Copy> copies, ed_copy_event_t done_event) {
++        auto job = std::make_shared<Job>();
++        job->copies = std::move(copies);
++        job->own_event = done_event == nullptr;
++        job->done_event = job->own_event ? ed_async_offload_event_create() : done_event;
++        {
++            std::lock_guard<std::mutex> lock(mutex_);
++            jobs_.push_back(job);
++        }
++        cv_.notify_all();
++        return job;
++    }
++
++    // Host waits until the job's event has been recorded (safe to stream-wait on it afterwards).
++    void wait_recorded(const Ticket& t) {
++        std::unique_lock<std::mutex> lock(mutex_);
++        done_cv_.wait(lock, [&] { return t->recorded; });
++    }
++
++    // Host waits until every copy of the job has landed on the device.
++    void wait_done(const Ticket& t) {
++        wait_recorded(t);
++        ed_async_offload_event_synchronize(t->done_event);
++        if (t->own_event) {
++            ed_async_offload_event_destroy(t->done_event);
++            t->done_event = nullptr;
++            t->own_event = false;
++        }
++    }
++
++    ~Uploader() {
++        {
++            std::lock_guard<std::mutex> lock(mutex_);
++            stop_ = true;
++        }
++        cv_.notify_all();
++        if (worker_.joinable()) {
++            worker_.join();
++        }
++    }
++
++private:
++    Uploader() = default;
++
++    bool init(ggml_backend_t backend) {
++        ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
++        ggml_backend_buffer_type_t host = dev != nullptr ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
++        if (host == nullptr) {
++            return false;
++        }
++        const char* mb = std::getenv("ED_MAPPED_RING_MB");
++        const size_t ring_bytes = static_cast<size_t>(mb != nullptr && std::atoi(mb) >= 8 ? std::atoi(mb) : 256) << 20;
++        const char* th = std::getenv("ED_MAPPED_COPY_THREADS");
++        threads_ = th != nullptr && std::atoi(th) > 0 ? std::atoi(th) : 4;
++        chunk_ = ring_bytes / kSlots;
++        ring_ = ggml_backend_buft_alloc_buffer(host, ring_bytes);
++        if (ring_ == nullptr) {
++            return false;
++        }
++        auto* base = static_cast<char*>(ggml_backend_buffer_get_base(ring_));
++        for (int i = 0; i < kSlots; ++i) {
++            slot_[i] = base + static_cast<size_t>(i) * chunk_;
++            slot_event_[i] = ed_async_offload_event_create();
++        }
++        // shortcut: device 0 (single-GPU rentals); pass the runtime device ordinal for multi-GPU hosts.
++        stream_ = ed_async_offload_stream_create(0);
++        worker_ = std::thread([this] { run(); });
++        return true;
++    }
++
++    // Copy [src, src + n) of file f into dst. pread() copies straight from the page cache, so the
++    // mapping is never faulted in (no RSS, no per-page faults); memcpy from the mapping is the fallback.
++    static void read_part(char* dst, const File* f, const char* src, size_t n) {
++        static const bool use_pread = [] {
++            const char* e = std::getenv("ED_MAPPED_PREAD");
++            return !(e != nullptr && e[0] == '0');
++        }();
++#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++        if (use_pread && f->fd >= 0) {
++            off_t off = static_cast<off_t>(src - static_cast<const char*>(f->base));
++            size_t done = 0;
++            while (done < n) {
++                const ssize_t got = pread(f->fd, dst + done, n - done, off + static_cast<off_t>(done));
++                if (got <= 0) {
++                    break;
++                }
++                done += static_cast<size_t>(got);
++            }
++            if (done == n) {
++                return;
++            }
++            std::memcpy(dst + done, src + done, n - done);
++            release_range(src + done, n - done);
++            return;
++        }
++#endif
++        std::memcpy(dst, src, n);
++        release_range(src, n);  // drop the faulted pages now: a 1 GB table must not sit in RSS
++    }
++
++    // Split one chunk across threads_ (DRAM-bound; one core reaches ~1/3 of it).
++    void parallel_copy(char* dst, const File* f, const char* src, size_t n) {
++        const int t = n < (8u << 20) ? 1 : threads_;
++        if (t <= 1) {
++            read_part(dst, f, src, n);
++            return;
++        }
++        const size_t part = (n / t + 4095) & ~static_cast<size_t>(4095);
++        std::vector<std::thread> helpers;
++        for (int i = 1; i < t; ++i) {
++            const size_t off = part * i;
++            if (off >= n) {
++                break;
++            }
++            helpers.emplace_back([=] { read_part(dst + off, f, src + off, std::min(part, n - off)); });
++        }
++        read_part(dst, f, src, std::min(part, n));
++        for (auto& h : helpers) {
++            h.join();
++        }
++    }
++
++    void run() {
++        for (;;) {
++            Ticket job;
++            {
++                std::unique_lock<std::mutex> lock(mutex_);
++                cv_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
++                if (stop_) {
++                    return;
++                }
++                job = jobs_.front();
++                jobs_.pop_front();
++            }
++            for (const Copy& c : job->copies) {
++                const File* f = find_file(c.src, c.n);
++                if (f == nullptr) {
++                    ed_async_offload_h2d(c.dst, c.src, c.n, stream_);
++                    continue;
++                }
++                for (size_t off = 0; off < c.n; off += chunk_) {
++                    const size_t len = std::min(chunk_, c.n - off);
++                    if (slot_used_[next_]) {
++                        ed_async_offload_event_synchronize(slot_event_[next_]);
++                    }
++                    parallel_copy(slot_[next_], f, static_cast<const char*>(c.src) + off, len);
++                    ed_async_offload_h2d(static_cast<char*>(c.dst) + off, slot_[next_], len, stream_);
++                    ed_async_offload_event_record(slot_event_[next_], stream_);
++                    slot_used_[next_] = true;
++                    next_ = (next_ + 1) % kSlots;
++                }
++                release_range(c.src, c.n);  // pages straddling chunk edges (memcpy fallback)
++            }
++            ed_async_offload_event_record(job->done_event, stream_);
++            {
++                std::lock_guard<std::mutex> lock(mutex_);
++                job->recorded = true;
++            }
++            done_cv_.notify_all();
++        }
++    }
++
++    static constexpr int kSlots = 4;
++    ggml_backend_buffer_t ring_ = nullptr;  // pinned; freed with the process
++    char* slot_[kSlots] = {};
++    ed_copy_event_t slot_event_[kSlots] = {};
++    bool slot_used_[kSlots] = {};
++    int next_ = 0;
++    size_t chunk_ = 0;
++    int threads_ = 4;
++    ed_copy_stream_t stream_ = nullptr;
++    std::thread worker_;
++    std::mutex mutex_;
++    std::condition_variable cv_;
++    std::condition_variable done_cv_;
++    std::deque<Ticket> jobs_;
++    bool stop_ = false;
++};
++
++}  // namespace ed_mapped_weights
++
++#endif  // __ED_MAPPED_UPLOADER_HPP__
+diff --git a/src/core/runtime/mapped_weights.h b/src/core/runtime/mapped_weights.h
+new file mode 100644
+index 0000000..5cb3dd5
+--- /dev/null
++++ b/src/core/runtime/mapped_weights.h
+@@ -0,0 +1,310 @@
++#ifndef __ED_MAPPED_WEIGHTS_H__
++#define __ED_MAPPED_WEIGHTS_H__
++
++// Offloaded (CPU-staged) weights read straight from the read-only GGUF mapping instead
++// of a pinned host copy (ED_MAPPED_WEIGHTS=1). Host RSS then holds only the pages of the
++// tensor being uploaded: each upload drops its source pages again (MADV_DONTNEED keeps
++// them in the page cache, outside the process RSS).
++
++#include <cstdint>
++#include <cstdlib>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <unordered_set>
++#include <vector>
++
++#include "ggml-backend.h"
++#include "ggml.h"
++
++#if defined(__unix__) || defined(__APPLE__)
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#define ED_MAPPED_WEIGHTS_SUPPORTED 1
++#endif
++
++namespace ed_mapped_weights {
++
++struct File {
++    void* base = nullptr;
++    size_t size = 0;
++    ggml_backend_buffer_t buffer = nullptr;
++    int fd = -1;  // kept open: the uploader pread()s chunks instead of faulting the mapping in
++};
++
++struct Registry {
++    std::mutex mutex;
++    std::map<std::string, File> files;
++    std::unordered_set<ggml_backend_buffer_t> buffers;          // read-only model file bytes: the loader skips them
++    std::unordered_set<ggml_backend_buffer_t> scratch_buffers;  // unlinked scratch file the loader converts into
++};
++
++inline Registry& registry() {
++    static Registry r;  // mappings live for the process, like the loaded model
++    return r;
++}
++
++inline bool enabled() {
++#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++    static const bool on = [] {
++        const char* e = std::getenv("ED_MAPPED_WEIGHTS");
++        return e != nullptr && e[0] == '1';
++    }();
++    return on;
++#else
++    return false;
++#endif
++}
++
++// Maps `path` read-only once and wraps it in a CPU buffer (no copy). nullptr on failure.
++inline const File* map_file(const std::string& path) {
++#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++    Registry& r = registry();
++    std::lock_guard<std::mutex> lock(r.mutex);
++    auto it = r.files.find(path);
++    if (it != r.files.end()) {
++        return &it->second;
++    }
++    const int fd = open(path.c_str(), O_RDONLY);
++    if (fd < 0) {
++        return nullptr;
++    }
++    struct stat st {};
++    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
++        close(fd);
++        return nullptr;
++    }
++    void* base = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_SHARED, fd, 0);
++    if (base == MAP_FAILED) {
++        close(fd);
++        return nullptr;
++    }
++    File f;
++    f.base = base;
++    f.size = static_cast<size_t>(st.st_size);
++    f.fd = fd;
++    f.buffer = ggml_backend_cpu_buffer_from_ptr(base, f.size);
++    if (f.buffer == nullptr) {
++        munmap(base, f.size);
++        close(fd);
++        return nullptr;
++    }
++    ggml_backend_buffer_set_usage(f.buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    r.buffers.insert(f.buffer);
++    return &(r.files[path] = f);
++#else
++    (void)path;
++    return nullptr;
++#endif
++}
++
++// Offloaded tensors whose stored bytes differ from what the runner uses (BF16 VAE convs run as
++// F16, swapped halves, small F32 norms) get an unlinked scratch file instead of pinned memory.
++// The loader converts into it as usual; its pages then sit in the page cache, not in RSS.
++// ED_MAPPED_SCRATCH_DIR picks the directory (default /var/tmp; must not be tmpfs to save RAM).
++inline const File* map_scratch(size_t size) {
++#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++    const char* dir = std::getenv("ED_MAPPED_SCRATCH_DIR");
++    std::string path = std::string(dir != nullptr && dir[0] != '\0' ? dir : "/var/tmp") + "/edge-dit-weights-XXXXXX";
++    const int fd = mkstemp(path.data());
++    if (fd < 0) {
++        return nullptr;
++    }
++    unlink(path.c_str());
++    void* base = MAP_FAILED;
++    if (ftruncate(fd, static_cast<off_t>(size)) == 0) {
++        base = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    }
++    if (base == MAP_FAILED) {
++        close(fd);
++        return nullptr;
++    }
++    File f;
++    f.base = base;
++    f.size = size;
++    f.fd = fd;
++    f.buffer = ggml_backend_cpu_buffer_from_ptr(base, size);
++    if (f.buffer == nullptr) {
++        munmap(base, size);
++        close(fd);
++        return nullptr;
++    }
++    ggml_backend_buffer_set_usage(f.buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    Registry& r = registry();
++    std::lock_guard<std::mutex> lock(r.mutex);
++    r.scratch_buffers.insert(f.buffer);
++    return &(r.files[path] = f);
++#else
++    (void)size;
++    return nullptr;
++#endif
++}
++
++inline bool is_scratch(const ggml_tensor* t) {
++    if (t == nullptr || t->buffer == nullptr) {
++        return false;
++    }
++    Registry& r = registry();
++    std::lock_guard<std::mutex> lock(r.mutex);
++    return r.scratch_buffers.count(t->buffer) > 0;
++}
++
++// Weights that live in a file mapping (model file or scratch), not in a host allocation.
++inline bool is_file_backed(const ggml_tensor* t) {
++    if (t == nullptr || t->buffer == nullptr) {
++        return false;
++    }
++    Registry& r = registry();
++    std::lock_guard<std::mutex> lock(r.mutex);
++    return r.buffers.count(t->buffer) > 0 || r.scratch_buffers.count(t->buffer) > 0;
++}
++
++inline bool is_mapped(const ggml_tensor* t) {
++    if (t == nullptr || t->buffer == nullptr) {
++        return false;
++    }
++    Registry& r = registry();
++    std::lock_guard<std::mutex> lock(r.mutex);
++    return r.buffers.count(t->buffer) > 0;
++}
++
++// Drop the whole pages under [data, data + n) from this process (page cache keeps them).
++inline void release_range(const void* data, size_t n) {
++#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++    static const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
++    const uintptr_t begin = (reinterpret_cast<uintptr_t>(data) + page - 1) & ~(page - 1);
++    const uintptr_t end = (reinterpret_cast<uintptr_t>(data) + n) & ~(page - 1);
++    if (end > begin) {
++        madvise(reinterpret_cast<void*>(begin), end - begin, MADV_DONTNEED);
++    }
++#else
++    (void)data;
++    (void)n;
++#endif
++}
++
++// The mapped (or scratch) file holding [data, data + n), or nullptr.
++inline const File* find_file(const void* data, size_t n) {
++    Registry& r = registry();
++    std::lock_guard<std::mutex> lock(r.mutex);
++    const char* p = static_cast<const char*>(data);
++    for (const auto& item : r.files) {
++        const char* base = static_cast<const char*>(item.second.base);
++        if (p >= base && p + n <= base + item.second.size) {
++            return &item.second;  // std::map nodes are stable; files are never removed
++        }
++    }
++    return nullptr;
++}
++
++// Call after the bytes at `data` have been consumed by an upload; no-op unless they are mapped.
++inline void release_ptr(const void* data, size_t n) {
++    if (!enabled() || data == nullptr) {
++        return;
++    }
++    Registry& r = registry();
++    {
++        std::lock_guard<std::mutex> lock(r.mutex);
++        const char* p = static_cast<const char*>(data);
++        bool inside = false;
++        for (const auto& item : r.files) {
++            const char* base = static_cast<const char*>(item.second.base);
++            if (p >= base && p + n <= base + item.second.size) {
++                inside = true;
++                break;
++            }
++        }
++        if (!inside) {
++            return;
++        }
++    }
++    release_range(data, n);
++}
++
++// ED_MAPPED_PREFAULT=1: map the source pages in one call before a pageable upload instead
++// of taking a fault per 64 KiB inside the driver's staging copy (Linux 5.14+).
++inline void prefault(const void* data, size_t n) {
++#if defined(ED_MAPPED_WEIGHTS_SUPPORTED) && defined(__linux__)
++    static const bool on = [] {
++        const char* e = std::getenv("ED_MAPPED_PREFAULT");
++        return e != nullptr && e[0] == '1';
++    }();
++    if (!on || !enabled() || data == nullptr) {
++        return;
++    }
++    static const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
++    const uintptr_t begin = reinterpret_cast<uintptr_t>(data) & ~(page - 1);
++    const uintptr_t end = reinterpret_cast<uintptr_t>(data) + n;
++    madvise(reinterpret_cast<void*>(begin), end - begin, 22 /* MADV_POPULATE_READ */);
++#else
++    (void)data;
++    (void)n;
++#endif
++}
++
++inline void release(const ggml_tensor* t) {
++    if (t != nullptr) {
++        release_ptr(t->data, ggml_nbytes(t));
++    }
++}
++
++// Points every offloaded tensor whose file bytes the loader would copy unchanged at
++// those bytes in the read-only mapping. Returns the bytes bound.
++template <typename StorageMap>
++inline size_t bind(const StorageMap& storage,
++                   const std::vector<std::string>& paths,
++                   const std::map<std::string, ggml_tensor*>& tensors) {
++    size_t bytes = 0;
++    std::vector<ggml_tensor*> converted;  // loaded through a conversion: scratch file
++    for (const auto& item : tensors) {
++        ggml_tensor* t = item.second;
++        if (t == nullptr || t->data != nullptr || t->buffer != nullptr || t->view_src != nullptr ||
++            !ggml_is_contiguous(t)) {
++            continue;
++        }
++        auto it = storage.find(item.first);
++        if (it == storage.end()) {
++            continue;
++        }
++        const auto& ts = it->second;
++        if (ts.type != t->type || ts.is_f8_e4m3 || ts.is_f8_e5m2 || ts.is_f64 || ts.is_i64 ||
++            ts.swap_scale_shift || ts.swap_swiglu_halves || ts.index_in_zip >= 0 ||
++            ts.file_index >= paths.size() || static_cast<size_t>(ts.nbytes()) != ggml_nbytes(t)) {
++            converted.push_back(t);
++            continue;
++        }
++        const File* f = map_file(paths[ts.file_index]);
++        if (f == nullptr || ts.offset + ggml_nbytes(t) > f->size) {
++            converted.push_back(t);
++            continue;
++        }
++        if (ggml_backend_tensor_alloc(f->buffer, t, static_cast<char*>(f->base) + ts.offset) == GGML_STATUS_SUCCESS) {
++            bytes += ggml_nbytes(t);
++        }
++    }
++    const char* scratch_env = std::getenv("ED_MAPPED_SCRATCH");
++    if (!converted.empty() && !(scratch_env != nullptr && scratch_env[0] == '0')) {
++        constexpr size_t kAlign = 4096;  // page-aligned so each tensor's pages can be dropped on their own
++        size_t total = 0;
++        for (ggml_tensor* t : converted) {
++            total += (ggml_nbytes(t) + kAlign - 1) / kAlign * kAlign;
++        }
++        if (const File* f = map_scratch(total)) {
++            size_t off = 0;
++            for (ggml_tensor* t : converted) {
++                if (ggml_backend_tensor_alloc(f->buffer, t, static_cast<char*>(f->base) + off) == GGML_STATUS_SUCCESS) {
++                    bytes += ggml_nbytes(t);
++                }
++                off += (ggml_nbytes(t) + kAlign - 1) / kAlign * kAlign;
++            }
++        }
++    }
++    return bytes;
++}
++
++}  // namespace ed_mapped_weights
++
++#endif  // __ED_MAPPED_WEIGHTS_H__
+diff --git a/src/core/runtime/model_loader.cpp b/src/core/runtime/model_loader.cpp
+index 3e9cc36..1a3ea35 100644
+--- a/src/core/runtime/model_loader.cpp
++++ b/src/core/runtime/model_loader.cpp
+@@ -1,4 +1,5 @@
+ #include "core/runtime/model_loader.h"
++#include "core/runtime/mapped_weights.h"
+ #include <sstream>
+ #include <algorithm>
+ #include <atomic>
+@@ -1913,6 +1914,11 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+                     if (dst_tensor == nullptr) {
+                         continue;
+                     }
++                    if (ed_mapped_weights::is_mapped(dst_tensor)) {
++                        // Already bound to these exact bytes in the read-only file mapping.
++                        bytes_processed.fetch_add(static_cast<uint64_t>(tensor_storage.nbytes_to_read()));
++                        continue;
++                    }
+ 
+                     const size_t nbytes_to_read = static_cast<size_t>(tensor_storage.nbytes_to_read());
+                     // Device weights that need no conversion stream through a bounded host buffer,
+@@ -2066,6 +2072,10 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+                     if (dst_tensor->buffer != nullptr && !ggml_backend_buffer_is_host(dst_tensor->buffer)) {
+                         ggml_backend_tensor_set(dst_tensor, convert_buf, 0, ggml_nbytes(dst_tensor));
+                     }
++                    if (ed_mapped_weights::is_scratch(dst_tensor)) {
++                        // Converted bytes now live in the scratch file's page cache; keep them out of RSS.
++                        ed_mapped_weights::release(dst_tensor);
++                    }
+ 
+                     bytes_processed.fetch_add(nbytes_to_read);
+                 }
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index b695c79..d96ed76 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1,4 +1,5 @@
+ #include "dit_models/pipelines/ltx2_pipeline.hpp"
++#include "core/runtime/mapped_weights.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -554,6 +555,25 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+         diffusion_->set_process_group(group);
+     }
+ 
++    if (ed_mapped_weights::enabled()) {
++        // Offloaded weights stream from the mapped GGUF files instead of pinned host copies.
++        std::map<std::string, ggml_tensor*> offloaded;
++        if (text_offload) {
++            conditioner_->get_param_tensors(offloaded);
++        }
++        if (diffusion_offload) {
++            diffusion_->get_param_tensors(offloaded);
++        }
++        if (video_vae_offload) {
++            video_vae_->get_param_tensors(offloaded, "first_stage_model");
++        }
++        if (audio_vae_ && audio_vae_offload) {
++            audio_vae_->get_param_tensors(offloaded);
++        }
++        const size_t mapped = ed_mapped_weights::bind(storage, loader.file_paths(), offloaded);
++        LOG_INFO("LTX-2.3 mapped weights: %.2f GB of %zu offloaded tensors bound to file mappings",
++                 mapped / (1024.0 * 1024.0 * 1024.0), offloaded.size());
++    }
+     conditioner_->alloc_params_buffer();
+     conditioner_->get_param_tensors(registry.tensors());
+     conditioner_->set_max_graph_vram_bytes(

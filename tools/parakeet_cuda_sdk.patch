@@ -1,0 +1,374 @@
+diff --git a/src/common/graph.cpp b/src/common/graph.cpp
+index 03c7ccb..a17bc65 100644
+--- a/src/common/graph.cpp
++++ b/src/common/graph.cpp
+@@ -135,6 +135,28 @@ void Graph::compute_again(ggml_backend_t backend) {
+     compute_graph(backend, gf_);
+ }
+ 
++void Graph::compute_with_queued_transfers(ggml_backend_t backend, ggml_gallocr_t allocator,
++                                          std::initializer_list<std::pair<const ggml_tensor *, std::vector<float> *>> out) {
++    if (allocator && !ggml_gallocr_alloc_graph(allocator, gf_)) {
++        throw Error(Fault::OutOfMemory, "cannot allocate the memory of a graph on the device");
++    }
++    for (const auto & result : out) {
++        if (result.first->type != GGML_TYPE_F32) throw std::runtime_error("a result is not float32");
++        result.second->resize((size_t) ggml_nelements(result.first));
++    }
++    try {
++        for (const Upload & u : uploads_) ggml_backend_tensor_set_async(backend, u.tensor, u.bytes.data(), 0, u.bytes.size());
++        computing(ggml_backend_name(backend), [&] { return ggml_backend_graph_compute_async(backend, gf_); });
++        for (const auto & result : out) {
++            ggml_backend_tensor_get_async(backend, result.first, result.second->data(), 0, ggml_nbytes(result.first));
++        }
++    } catch (...) {
++        ggml_backend_synchronize(backend);
++        throw;
++    }
++    ggml_backend_synchronize(backend);
++}
++
+ std::vector<float> Graph::read(const ggml_tensor * t) {
+     std::vector<float> out;
+     read(t, out);
+diff --git a/src/common/graph.h b/src/common/graph.h
+index c67fdb6..37da6a9 100644
+--- a/src/common/graph.h
++++ b/src/common/graph.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include <cstdint>
++#include <initializer_list>
++#include <utility>
+ #include <vector>
+ 
+ #include "ggml-alloc.h"
+@@ -108,6 +110,10 @@ public:
+      */
+     void compute_again(ggml_backend_t backend);
+ 
++    /** Queues input, compute and result transfers on a CUDA backend, then waits once for its stream. */
++    void compute_with_queued_transfers(ggml_backend_t backend, ggml_gallocr_t allocator,
++                                      std::initializer_list<std::pair<const ggml_tensor *, std::vector<float> *>> out);
++
+     /** The graph's nodes, which outputs and copies have put in, for asking a backend whether it computes each. */
+     ggml_cgraph * cgraph() const { return gf_; }
+ 
+diff --git a/src/common/nemo-frontend.cpp b/src/common/nemo-frontend.cpp
+index fa23be4..c89c939 100644
+--- a/src/common/nemo-frontend.cpp
++++ b/src/common/nemo-frontend.cpp
+@@ -1,7 +1,9 @@
+ #include "nemo-frontend.h"
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <complex>
++#include <future>
+ #include <string>
+ 
+ #include "error.h"
+@@ -16,13 +18,26 @@ std::vector<double> read_tensor(const ModelFile & m, const std::string & name) {
+     return std::vector<double>(f.begin(), f.end());
+ }
+ 
++template<typename Work>
++void parallel_ranges(int64_t length, int64_t threads, const Work & work) {
++    std::vector<std::future<void>> pending;
++    pending.reserve((size_t) (threads - 1));
++    for (int64_t thread = 1; thread < threads; thread++) {
++        pending.emplace_back(std::async(std::launch::async, work, length * thread / threads,
++                                        length * (thread + 1) / threads));
++    }
++    work(0, length / threads);
++    for (auto & job : pending) job.get();
++}
++
+ }  // namespace
+ 
+-NemoFrontend::NemoFrontend(const ModelFile & m, const std::string & prefix, bool per_feature)
++NemoFrontend::NemoFrontend(const ModelFile & m, const std::string & prefix, bool per_feature, int batch_threads)
+     : sample_rate_((int) m.u32("speech.sample_rate")),
+       n_fft_((int) m.u32(prefix + "frontend.n_fft")),
+       hop_((int) m.u32(prefix + "frontend.hop_length")),
+       mels_((int) m.u32(prefix + "frontend.n_mels")),
++      batch_threads_(std::clamp(batch_threads, 1, 4)),
+       per_feature_(per_feature),
+       preemphasis_(m.f32(prefix + "frontend.preemphasis")),
+       log_guard_(m.f32(prefix + "frontend.log_guard")),
+@@ -97,7 +112,10 @@ std::vector<double> NemoFrontend::log_mels(const std::vector<float> & samples) c
+     std::vector<float> x(samples.size());
+     preemphasize(samples.data(), samples.size(), true, 0.0f, x.data());
+     std::vector<double> mel((size_t) (frames * mels_));
+-    log_mel(x.data(), 0, (int64_t) x.size(), 0, frames, mel.data());
++    const int64_t threads = std::min<int64_t>(batch_threads_, 1 + frames / 512);
++    parallel_ranges(frames, threads, [&](int64_t first, int64_t end) {
++        log_mel(x.data(), 0, (int64_t) x.size(), first, end - first, mel.data() + first * mels_);
++    });
+     return mel;
+ }
+ 
+@@ -105,19 +123,22 @@ std::vector<float> NemoFrontend::normalized(const std::vector<double> & mel) con
+     const int64_t frames = (int64_t) mel.size() / mels_;
+     std::vector<float> out(mel.size());
+     // normalize_batch(normalize_type="per_feature"): the unbiased standard deviation, plus a guard.
+-    for (int m = 0; m < mels_; m++) {
+-        double mean = 0;
+-        for (int64_t f = 0; f < frames; f++) mean += mel[(size_t) (f * mels_ + m)];
+-        mean /= (double) frames;
+-        double var = 0;
+-        for (int64_t f = 0; f < frames; f++) {
+-            const double d = mel[(size_t) (f * mels_ + m)] - mean;
+-            var += d * d;
++    const int64_t threads = std::min<int64_t>(batch_threads_, 1 + frames / 512);
++    parallel_ranges(mels_, threads, [&](int64_t first, int64_t end) {
++        for (int64_t m = first; m < end; m++) {
++            double mean = 0;
++            for (int64_t f = 0; f < frames; f++) mean += mel[(size_t) (f * mels_ + m)];
++            mean /= (double) frames;
++            double var = 0;
++            for (int64_t f = 0; f < frames; f++) {
++                const double d = mel[(size_t) (f * mels_ + m)] - mean;
++                var += d * d;
++            }
++            const double std = std::sqrt(var / (double) (frames - 1)) + (double) std_guard_;
++            for (int64_t f = 0; f < frames; f++) {
++                out[(size_t) (f * mels_ + m)] = (float) ((mel[(size_t) (f * mels_ + m)] - mean) / std);
++            }
+         }
+-        const double std = std::sqrt(var / (double) (frames - 1)) + (double) std_guard_;
+-        for (int64_t f = 0; f < frames; f++) {
+-            out[(size_t) (f * mels_ + m)] = (float) ((mel[(size_t) (f * mels_ + m)] - mean) / std);
+-        }
+-    }
++    });
+     return out;
+ }
+diff --git a/src/common/nemo-frontend.h b/src/common/nemo-frontend.h
+index ae01de0..d4d6bdd 100644
+--- a/src/common/nemo-frontend.h
++++ b/src/common/nemo-frontend.h
+@@ -26,7 +26,7 @@ public:
+      * .preemphasis and .log_guard, with .std_guard where `per_feature` normalizes, and the tensors frontend.window and
+      * frontend.filterbank.
+      */
+-    NemoFrontend(const ModelFile & m, const std::string & prefix, bool per_feature);
++    NemoFrontend(const ModelFile & m, const std::string & prefix, bool per_feature, int batch_threads = 1);
+ 
+     /** The features of mono samples at sample_rate(), [frames, mels] row-major (ggml [mels, frames]). */
+     std::vector<float> features(const std::vector<float> & samples) const;
+@@ -65,7 +65,7 @@ public:
+     int mels() const { return mels_; }
+ 
+ private:
+-    int sample_rate_, n_fft_, hop_, mels_;
++    int sample_rate_, n_fft_, hop_, mels_, batch_threads_;
+     bool per_feature_;
+     float preemphasis_, log_guard_, std_guard_ = 0;
+     /** The window zero-padded to n_fft and centred, as torch.stft() pads it. */
+diff --git a/src/families/fastconformer/decoder-step.cpp b/src/families/fastconformer/decoder-step.cpp
+index b11c86c..4202f86 100644
+--- a/src/families/fastconformer/decoder-step.cpp
++++ b/src/families/fastconformer/decoder-step.cpp
+@@ -29,4 +29,14 @@ void DecoderStep::compute(int32_t label, const PredictionState & state, const st
+     }
+ }
+ 
++void DecoderStep::compute_on_cuda(int32_t label, PredictionState & state, const std::vector<float> & frames,
++                                  std::vector<float> & logits) {
++    graph_.set(label_, std::vector<int32_t>{label});
++    graph_.set(state_, state);
++    graph_.set(frames_, frames);
++    graph_.compute_with_queued_transfers(backend_, allocated_ ? nullptr : allocator_.get(),
++                                        {{step_.state, &state}, {logits_, &logits}});
++    allocated_ = true;
++}
++
+ }  // namespace fastconformer
+diff --git a/src/families/fastconformer/decoder-step.h b/src/families/fastconformer/decoder-step.h
+index 291a925..249e54f 100644
+--- a/src/families/fastconformer/decoder-step.h
++++ b/src/families/fastconformer/decoder-step.h
+@@ -13,6 +13,7 @@ public:
+ 
+     /** Computes the next prediction and the joint at each of the given projected encoder frames. */
+     void compute(int32_t label, const PredictionState & state, const std::vector<float> & frames);
++    void compute_on_cuda(int32_t label, PredictionState & state, const std::vector<float> & frames, std::vector<float> & logits);
+     PredictionState state() const { return PredictionNetwork::read_state(step_); }
+     std::vector<float> prediction() const { return Graph::read(predicted_); }
+     void logits(std::vector<float> & out) const { Graph::read(logits_, out); }
+diff --git a/src/families/fastconformer/encoder.cpp b/src/families/fastconformer/encoder.cpp
+index 755f46c..05e8816 100644
+--- a/src/families/fastconformer/encoder.cpp
++++ b/src/families/fastconformer/encoder.cpp
+@@ -4,6 +4,7 @@
+ #include <cmath>
+ #include <limits>
+ #include <map>
++#include <string_view>
+ 
+ #include "error.h"
+ 
+@@ -78,6 +79,12 @@ Encoder::Encoder(const ModelFile & m, ggml_backend_t backend)
+     // to 32 MiB; longer inputs compute their positions in the utterance graph. Local attention has a fixed span.
+     const int64_t rows = 32 * 1024 * 1024 / ((int64_t) layers_ * d_model_ * (int64_t) sizeof(float));
+     cached_span_ = local_ ? context_ : rows > 0 ? (rows - 1) / 2 : -1;
++    if (!local_ && std::string_view(ggml_backend_name(backend)).substr(0, 4) == "CUDA" &&
++        m.one_of("fastconformer.decoder.kind", {"tdt", "rnnt"}) == "tdt") {
++        const float step = (float) (-std::log((double) pos_base_) / d_model_);
++        position_frequencies_.reserve((size_t) d_model_ / 2);
++        for (int i = 0; i < d_model_; i += 2) position_frequencies_.push_back(std::exp((float) i * step));
++    }
+     sub_layers_ = 0;
+     for (uint32_t f = m.u32("fastconformer.encoder.subsampling_factor"); f > 1; f /= 2) sub_layers_++;
+ }
+@@ -125,26 +132,42 @@ ggml_tensor * Encoder::feed_forward(ggml_context * ctx, ggml_tensor * x, const s
+     return ggml_add(ctx, x, ggml_scale(ctx, linear(ctx, h, name + "_down", use_bias_), ff_factor_));
+ }
+ 
+-Encoder::AttentionInputs Encoder::attention_inputs(Graph & g, int64_t t) const {
++std::vector<float> Encoder::raw_positions(int64_t span) const {
+     // RelPositionalEncoding.extend_pe() (multi_head_attention.py) encodes the relative positions T - 1 down to
+     // -(T - 1), and LocalAttRelPositionalEncoding.extend_pe() those from the context down to minus the context; both
+     // through create_pe(): sines in the even channels and cosines in the odd, computed in float32, so the angles
+     // round as they do here.
++    const int64_t size = (2 * span + 1) * d_model_;
++    if (span <= raw_position_span_) {
++        auto first = raw_positions_.begin() + (raw_position_span_ - span) * d_model_;
++        return std::vector<float>(first, first + size);
++    }
++    std::vector<float> pe((size_t) size);
++    const float step = (float) (-std::log((double) pos_base_) / d_model_);
++    for (int64_t c = 0; c < 2 * span + 1; c++) {
++        const float position = (float) (span - c);
++        for (int i = 0; i < d_model_; i += 2) {
++            const float frequency = position_frequencies_.empty() ? std::exp((float) i * step) : position_frequencies_[(size_t) i / 2];
++            const float angle = position * frequency;
++            pe[(size_t) (c * d_model_ + i)] = std::sin(angle);
++            pe[(size_t) (c * d_model_ + i + 1)] = std::cos(angle);
++        }
++    }
++    // Keep only input-independent positional values for up to 4 MiB on the host.
++    if (!position_frequencies_.empty() && size <= 4 * 1024 * 1024 / (int64_t) sizeof(float)) {
++        raw_positions_ = pe;
++        raw_position_span_ = span;
++    }
++    return pe;
++}
++
++Encoder::AttentionInputs Encoder::attention_inputs(Graph & g, int64_t t) const {
+     const int64_t needed = local_ ? context_ : t - 1;
+     const bool cached = needed <= cached_span_;
+     const int64_t span = cached ? cached_span_ : needed;
+     std::vector<float> pe;
+     if (!cached || !positions_) {
+-        pe.resize((size_t) ((2 * span + 1) * d_model_));
+-        const float step = (float) (-std::log((double) pos_base_) / d_model_);
+-        for (int64_t c = 0; c < 2 * span + 1; c++) {
+-            const float position = (float) (span - c);
+-            for (int i = 0; i < d_model_; i += 2) {
+-                const float angle = position * std::exp((float) i * step);
+-                pe[(size_t) (c * d_model_ + i)] = std::sin(angle);
+-                pe[(size_t) (c * d_model_ + i + 1)] = std::cos(angle);
+-            }
+-        }
++        pe = raw_positions(span);
+         if (cached && !positions_) positions_ = std::make_unique<Positions>(m_, backend_, pe, d_model_, layers_);
+     }
+     AttentionInputs in{cached ? nullptr : g.input(pe, d_model_, 2 * span + 1), nullptr};
+diff --git a/src/families/fastconformer/encoder.h b/src/families/fastconformer/encoder.h
+index 061cc04..52078ee 100644
+--- a/src/families/fastconformer/encoder.h
++++ b/src/families/fastconformer/encoder.h
+@@ -55,6 +55,7 @@ private:
+         ggml_tensor * pos;
+         ggml_tensor * mask;
+     };
++    std::vector<float> raw_positions(int64_t span) const;
+     AttentionInputs attention_inputs(Graph & g, int64_t t) const;
+     ggml_tensor * attention(Graph & g, ggml_tensor * x, const AttentionInputs & in, const std::string & name) const;
+     ggml_tensor * local_attention(Graph & g, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, const AttentionInputs & in,
+@@ -74,6 +75,9 @@ private:
+     bool local_;
+     int context_ = 0, global_tokens_ = 0;
+     int64_t cached_span_ = 0;
++    std::vector<float> position_frequencies_;
++    mutable std::vector<float> raw_positions_;
++    mutable int64_t raw_position_span_ = -1;
+ };
+ 
+ }  // namespace fastconformer
+diff --git a/src/families/fastconformer/recognizer.cpp b/src/families/fastconformer/recognizer.cpp
+index 7ff1416..e316853 100644
+--- a/src/families/fastconformer/recognizer.cpp
++++ b/src/families/fastconformer/recognizer.cpp
+@@ -1,5 +1,7 @@
+ #include "recognizer.h"
+ 
++#include <string_view>
++
+ #include <stdexcept>
+ 
+ #include "backend.h"
+@@ -35,7 +37,9 @@ Recognizer::Recognizer(const std::string & path, ggml_backend_t backend, int thr
+       on_cpu_(ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU),
+       threads_(threads),
+       model_(path, backend, layout),
+-      frontend_(model_, "fastconformer.", true),
++      frontend_(model_, "fastconformer.", true,
++                std::string_view(ggml_backend_name(backend)).substr(0, 4) == "CUDA" &&
++                    model_.one_of("fastconformer.decoder.kind", {"tdt", "rnnt"}) == "tdt" ? threads_ : 1),
+       encoder_(model_, backend),
+       decoding_names_(fastconformer::decodings(model_)),
+       device_(model_, decoding_names_),
+diff --git a/src/families/fastconformer/tdt.cpp b/src/families/fastconformer/tdt.cpp
+index 6b05e3d..3d6bd8b 100644
+--- a/src/families/fastconformer/tdt.cpp
++++ b/src/families/fastconformer/tdt.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include <memory>
+ #include <stdexcept>
++#include <string_view>
+ 
+ #include "error.h"
+ #include "decoder-step.h"
+@@ -39,6 +40,7 @@ Decoding TdtDecoder::decode(const std::vector<float> & projected, ggml_backend_t
+ 
+ Decoding TdtDecoder::run(const std::vector<float> & projected, ggml_backend_t backend, const DecodingProgress & progress,
+                          const Boost * boost) const {
++    const bool device_transfers = std::string_view(ggml_backend_name(backend)).substr(0, 4) == "CUDA";
+     const int hidden = joint_.hidden();
+     const int64_t frames = (int64_t) (projected.size() / (size_t) hidden);
+     auto frame = [&](int64_t t) {
+@@ -76,12 +78,16 @@ Decoding TdtDecoder::run(const std::vector<float> & projected, ggml_backend_t ba
+         if (progress && !progress((double) t / (double) frames)) break;
+         // The prediction network takes the last label, and the joint is evaluated at the current frame with its
+         // output, in one graph.
+-        step.compute(label, state, frame(t));
++        std::vector<float> out, prediction;
++        if (device_transfers) {
++            step.compute_on_cuda(label, state, frame(t), out);
++        } else {
++            step.compute(label, state, frame(t));
++            state = step.state();
++            prediction = step.prediction();
++            step.logits(out);
++        }
+         d.graphs++;
+-        state = step.state();
+-        const std::vector<float> prediction = step.prediction();
+-        std::vector<float> out;
+-        step.logits(out);
+ 
+         int64_t label_frame;
+         int32_t duration;
+@@ -92,6 +98,7 @@ Decoding TdtDecoder::run(const std::vector<float> & projected, ggml_backend_t ba
+             label_frame = t;
+             t += duration;
+             if (label != blank_ || t >= frames) break;
++            if (prediction.empty()) prediction = step.prediction();
+             Graph j(64);
+             ggml_tensor * next = joint_.build(j.ctx(), j.input(frame(t), hidden), j.input(prediction, hidden));
+             j.output(next);

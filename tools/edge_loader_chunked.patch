@@ -1,0 +1,68 @@
+diff --git a/src/core/runtime/model_loader.cpp b/src/core/runtime/model_loader.cpp
+index 33ced5d..3e9cc36 100644
+--- a/src/core/runtime/model_loader.cpp
++++ b/src/core/runtime/model_loader.cpp
+@@ -1895,6 +1895,8 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+ 
+                 std::vector<uint8_t> read_buffer;
+                 std::vector<uint8_t> convert_buffer;
++                ggml_backend_buffer_t staging = nullptr;  // pinned chunk buffer for device weights, when the backend has one
++                bool staging_tried = false;
+ 
+                 while (!failed) {
+                     const size_t idx = tensor_idx.fetch_add(1);
+@@ -1913,6 +1915,44 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+                     }
+ 
+                     const size_t nbytes_to_read = static_cast<size_t>(tensor_storage.nbytes_to_read());
++                    // Device weights that need no conversion stream through a bounded host buffer,
++                    // so loading never holds a whole tensor (up to ~1 GiB) in host memory.
++                    if (!mmapped && dst_tensor->buffer != nullptr && !ggml_backend_buffer_is_host(dst_tensor->buffer) &&
++                        tensor_storage.type == dst_tensor->type && !tensor_storage.is_f8_e4m3 &&
++                        !tensor_storage.is_f8_e5m2 && !tensor_storage.is_f64 && !tensor_storage.is_i64 &&
++                        !tensor_storage.swap_swiglu_halves && !tensor_storage.swap_scale_shift &&
++                        nbytes_to_read == ggml_nbytes(dst_tensor)) {
++                        constexpr size_t chunk_bytes = static_cast<size_t>(16) << 20;
++                        if (!staging_tried) {
++                            // Pinned memory lets the host-to-device copy run at full PCIe speed.
++                            staging_tried = true;
++                            ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(dst_tensor->buffer));
++                            ggml_backend_buffer_type_t host = dev != nullptr ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
++                            staging = host != nullptr ? ggml_backend_buft_alloc_buffer(host, chunk_bytes) : nullptr;
++                        }
++                        char* chunk = nullptr;
++                        if (staging != nullptr) {
++                            chunk = static_cast<char*>(ggml_backend_buffer_get_base(staging));
++                        } else {
++                            read_buffer.resize(std::min(nbytes_to_read, chunk_bytes));
++                            chunk = reinterpret_cast<char*>(read_buffer.data());
++                        }
++                        file.seekg(static_cast<std::streamoff>(tensor_storage.offset));
++                        for (size_t done = 0; done < nbytes_to_read && file;) {
++                            const size_t n = std::min(chunk_bytes, nbytes_to_read - done);
++                            file.read(chunk, static_cast<std::streamsize>(n));
++                            if (file) {
++                                ggml_backend_tensor_set(dst_tensor, chunk, done, n);
++                            }
++                            done += n;
++                        }
++                        if (!file) {
++                            failed = true;
++                            break;
++                        }
++                        bytes_processed.fetch_add(nbytes_to_read);
++                        continue;
++                    }
+                     char* read_buf = nullptr;
+                     char* target_buf = nullptr;
+                     char* convert_buf = nullptr;
+@@ -2029,6 +2069,9 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+ 
+                     bytes_processed.fetch_add(nbytes_to_read);
+                 }
++                if (staging != nullptr) {
++                    ggml_backend_buffer_free(staging);
++                }
+             });
+         }
+ 

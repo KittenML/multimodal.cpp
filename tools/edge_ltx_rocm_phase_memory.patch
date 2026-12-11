@@ -1,0 +1,83 @@
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 1c6557e..32ae5cb 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -58,6 +58,23 @@ sd::Tensor<float> unpack_audio(const sd::Tensor<float>& packed, int audio_length
+     return audio;
+ }
+ 
++// ED_LTX_PHASE_LOG=1: device free memory and wall time at LTX phase boundaries (diagnostics only).
++void log_ltx_phase(ggml_backend_t backend, const char* where) {
++    static const bool enabled = [] {
++        const char* v = std::getenv("ED_LTX_PHASE_LOG");
++        return v != nullptr && v[0] == '1';
++    }();
++    if (!enabled || backend == nullptr) {
++        return;
++    }
++    size_t free_bytes = 0, total_bytes = 0;
++    if (ggml_backend_dev_t dev = ggml_backend_get_device(backend)) {
++        ggml_backend_dev_memory(dev, &free_bytes, &total_bytes);
++    }
++    LOG_INFO("LTX phase %s t=%lld ms device free %.3f GiB of %.3f GiB", where,
++             static_cast<long long>(ggml_time_ms()), free_bytes / 1073741824.0, total_bytes / 1073741824.0);
++}
++
+ size_t sum_materialized_params(const std::map<std::string, ggml_tensor*>& tensors) {
+     size_t bytes = 0;
+     for (const auto& item : tensors) {
+@@ -976,6 +993,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                      measured_compute / (1024.0 * 1024.0 * 1024.0));
+         }
+     }
++    log_ltx_phase(runtime_->backend(), "denoise-staged");
+     sd::Tensor<float> x = denoiser_->noise_scaling(sigmas.front(), noise, init_latent);
+     const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
+     const float frame_rate = params.fps > 0 ? static_cast<float>(params.fps) : 24.f;
+@@ -1068,6 +1086,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         if (control != nullptr) {
+             control->step_done();
+         }
++        log_ltx_phase(runtime_->backend(), "step");
+         LOG_INFO("LTX-2.3 %s sampling step %d/%d sigma %.6f -> %.6f",
+                  phase != nullptr ? phase : "base",
+                  step + 1,
+@@ -1178,6 +1197,7 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+                                                  true,
+                                                  runtime_->circular_x(),
+                                                  runtime_->circular_y());
++    log_ltx_phase(runtime_->backend(), "video-decoded");
+     if (video.empty() || video.dim() != 5) {
+         set_error(error, "LTX-2.3 video VAE decode failed");
+         return ED_STATUS_GENERATION_FAILED;
+@@ -1219,6 +1239,9 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+     if (audio_vae_ && audio_length > 0 && !frozen_audio_) {  // A2V returns the caller's source audio
+         sd::Tensor<float> audio_latent = unpack_audio(packed_latent, audio_length);
+         sd::Tensor<float> waveform = audio_vae_->decode(runtime_->n_threads(), audio_latent);
++        // decode() keeps its compute buffer; release it so the next request's denoise phase sees that memory free.
++        audio_vae_->free_compute_buffer();
++        log_ltx_phase(runtime_->backend(), "audio-decoded");
+         if (!waveform.empty()) {
+             const int64_t samples = waveform.shape()[0];
+             const int channels_out = waveform.dim() > 1 ? static_cast<int>(waveform.shape()[1]) : 1;
+@@ -1348,10 +1371,12 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+              static_cast<int>(latents.init.shape()[2]),
+              latents.audio_length,
+              static_cast<long long>(seed));
++    log_ltx_phase(runtime_->backend(), "start");
+     Conditions conditions;
+     if (!prepare_conditions(*params, &conditions, error)) {
+         return ED_STATUS_GENERATION_FAILED;
+     }
++    log_ltx_phase(runtime_->backend(), "text-done");
+     sd::Tensor<float> final_latent = sample(*params,
+                                             conditions,
+                                             latents.init,
+@@ -1365,6 +1390,7 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+     if (final_latent.empty()) {
+         return ED_STATUS_GENERATION_FAILED;
+     }
++    log_ltx_phase(runtime_->backend(), "sample-done");
+     if (params->hires_enabled) {
+         final_latent = upscale_latent(final_latent, latents.audio_length, error);
+         if (final_latent.empty()) {

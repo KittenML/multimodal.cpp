@@ -1,0 +1,48 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index b5a145f..36c9fb9 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -1,6 +1,7 @@
+ #ifndef __CONDITIONER_HPP__
+ #define __CONDITIONER_HPP__
+ 
++#include <algorithm>
+ #include <cctype>
+ #include <cinttypes>
+ #include <cmath>
+@@ -1651,6 +1652,23 @@ struct T5CLIPEmbedder : public Conditioner {
+             std::vector<float> chunk_mask(t5_attn_mask_vec.begin() + chunk_idx * chunk_len,
+                                           t5_attn_mask_vec.begin() + (chunk_idx + 1) * chunk_len);
+ 
++            // Masked padding never reaches the real tokens (keys are masked, T5 position bias is relative) and
++            // zero_out_masked zeroes the padded rows afterwards, so encode only the real prefix and append zero rows:
++            // same result for ~10x less umT5 work on short prompts.
++            const size_t padded_len = chunk_tokens.size();
++            size_t real_len         = padded_len;
++            if (use_mask && zero_out_masked && std::getenv("ED_UMT5_FULL_PAD") == nullptr) {
++                real_len = std::find_if(chunk_mask.begin(), chunk_mask.end(), [](float m) { return m < 0.0f; }) -
++                           chunk_mask.begin();
++                if (real_len == 0 || std::any_of(chunk_mask.begin() + real_len, chunk_mask.end(),
++                                                 [](float m) { return m >= 0.0f; })) {
++                    real_len = padded_len;  // not a real-prefix-then-padding mask: keep the full chunk
++                }
++                chunk_tokens.resize(real_len);
++                chunk_weights.resize(real_len);
++                chunk_mask.resize(real_len);
++            }
++
+             sd::Tensor<int32_t> input_ids({static_cast<int64_t>(chunk_tokens.size())}, chunk_tokens);
+             sd::Tensor<float> t5_attn_mask_chunk;
+             if (use_mask) {
+@@ -1668,6 +1686,11 @@ struct T5CLIPEmbedder : public Conditioner {
+                                              .reshape_({1, static_cast<int64_t>(chunk_mask.size())});
+                 chunk_hidden_states.masked_fill_(chunk_mask_tensor < 0.0f, 0.0f);
+             }
++            if (real_len < padded_len) {
++                auto pad_shape = chunk_hidden_states.shape();
++                pad_shape[1]   = static_cast<int64_t>(padded_len - real_len);
++                chunk_hidden_states = sd::ops::concat(chunk_hidden_states, sd::Tensor<float>::zeros(pad_shape), 1);
++            }
+ 
+             int64_t t1 = ggml_time_ms();
+             LOG_DEBUG("computing condition graph completed, taking %" PRId64 " ms", t1 - t0);

@@ -1,0 +1,65 @@
+--- a/include/engine/framework/core/backend_weight_store.h
++++ b/include/engine/framework/core/backend_weight_store.h
+@@ -330,6 +330,9 @@
+         if (env != nullptr && std::string_view(env) == "0") {
+             return 0;
+         }
++        const char * borrow = std::getenv("AUDIOCPP_BREEZE_CPU_BORROW_MAPPED");
++        const bool borrow_source = name_.rfind("breeze_tts.", 0) == 0 &&
++            borrow != nullptr && std::string_view(borrow) == "1";
+         auto roots = native_roots();
+         const size_t alignment = ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type());
+         std::unordered_set<ggml_tensor *> mapped;
+@@ -338,20 +341,38 @@
+             if (!entry.ok || !entry.range || entry.covered != ggml_nbytes(root) || root->data != nullptr) {
+                 continue;
+             }
+-            MappedFile file;
+-            try {
+-                file = mapped_weight_file(entry.range->path);
+-            } catch (const std::exception &) {
+-                return mapped_bytes;
+-            }
+-            if (file->empty() || entry.range->offset > file->size() || ggml_nbytes(root) > file->size() - entry.range->offset) {
+-                continue;
+-            }
+-            auto * address = const_cast<std::byte *>(file->data()) + entry.range->offset;
+-            if (reinterpret_cast<std::uintptr_t>(address) % alignment != 0) {
+-                continue;
+-            }
+-            if (ggml_backend_tensor_alloc(buffer_for(file), root, address) != GGML_STATUS_SUCCESS) {
++            ggml_backend_buffer_t target = nullptr;
++            std::byte * address = nullptr;
++            if (borrow_source && entry.range->mapped != nullptr) {
++                // Breeze owns its tensor sources for the lifetime of these weights.
++                address = const_cast<std::byte *>(entry.range->mapped);
++                if (reinterpret_cast<std::uintptr_t>(address) % alignment != 0) {
++                    continue;
++                }
++                target = ggml_backend_cpu_buffer_from_ptr(address, ggml_nbytes(root));
++                if (target == nullptr) {
++                    continue;
++                }
++                ggml_backend_buffer_set_usage(target, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++                mapped_.emplace_back(nullptr, target);
++            } else {
++                MappedFile file;
++                try {
++                    file = mapped_weight_file(entry.range->path);
++                } catch (const std::exception &) {
++                    break;
++                }
++                if (file->empty() || entry.range->offset > file->size() ||
++                    ggml_nbytes(root) > file->size() - entry.range->offset) {
++                    continue;
++                }
++                address = const_cast<std::byte *>(file->data()) + entry.range->offset;
++                if (reinterpret_cast<std::uintptr_t>(address) % alignment != 0) {
++                    continue;
++                }
++                target = buffer_for(file);
++            }
++            if (ggml_backend_tensor_alloc(target, root, address) != GGML_STATUS_SUCCESS) {
+                 continue;
+             }
+             mapped.insert(root);

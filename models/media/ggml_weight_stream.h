@@ -1,0 +1,85 @@
+// Double-buffered weight streaming for any GGML device backend.
+// prefetch() queues the next layer's host -> device upload into a staging copy on a second backend instance of the
+// same device (its own stream / queue), so it runs while the current layer computes. take() makes the compute
+// stream wait for that upload and moves staging into the graph's weight slot with a device-to-device copy.
+// Backends without events or a second instance fall back to synchronous uploads in take() (same bytes, no overlap).
+#pragma once
+
+#include <ggml-alloc.h>
+#include <ggml-backend.h>
+#include <ggml.h>
+
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+namespace vc {
+
+class GgmlWeightStream {
+ public:
+  GgmlWeightStream(ggml_backend_t compute, std::vector<ggml_tensor*> slot) : compute_(compute), slot_(std::move(slot)) {
+    auto* device = ggml_backend_get_device(compute);
+    if (!device || ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) return;
+    copy_.reset(ggml_backend_dev_init(device, nullptr));
+    uploaded_.reset(ggml_backend_event_new(device));
+    consumed_.reset(ggml_backend_event_new(device));
+    if (!copy_ || !uploaded_ || !consumed_) return;
+    context_.reset(ggml_init({slot_.size() * ggml_tensor_overhead(), nullptr, true}));
+    for (auto* tensor : slot_) staging_.push_back(ggml_dup_tensor(context_.get(), tensor));
+    buffer_.reset(ggml_backend_alloc_ctx_tensors_from_buft(context_.get(), ggml_backend_get_default_buffer_type(compute)));
+    if (!buffer_) staging_.clear();  // no room for a staging copy: synchronous uploads
+  }
+
+  ~GgmlWeightStream() {
+    if (!copy_) return;
+    ggml_backend_synchronize(copy_.get());  // no upload or staging copy may outlive the buffers
+    ggml_backend_synchronize(compute_);
+  }
+  GgmlWeightStream(const GgmlWeightStream&) = delete;
+  GgmlWeightStream& operator=(const GgmlWeightStream&) = delete;
+
+  bool overlapped() const { return !staging_.empty(); }
+
+  // sources[i] holds ggml_nbytes(slot[i]) bytes, ideally in pinned host memory (pageable memory still works, slower).
+  void prefetch(std::vector<const void*> sources) {
+    if (sources.size() != slot_.size()) throw std::invalid_argument("weight stream source count differs from its slot");
+    pending_ = std::move(sources);
+    if (!overlapped()) return;
+    if (taken_) ggml_backend_event_wait(copy_.get(), consumed_.get());  // staging is free once the last take() copied it
+    for (size_t i = 0; i < staging_.size(); ++i)
+      ggml_backend_tensor_set_async(copy_.get(), staging_[i], pending_[i], 0, ggml_nbytes(staging_[i]));
+    ggml_backend_event_record(uploaded_.get(), copy_.get());
+  }
+
+  // Ordered on the compute backend before the next graph that reads the slot.
+  void take() {
+    if (pending_.empty()) throw std::logic_error("weight stream take() without prefetch()");
+    if (!overlapped()) {
+      for (size_t i = 0; i < slot_.size(); ++i) ggml_backend_tensor_set(slot_[i], pending_[i], 0, ggml_nbytes(slot_[i]));
+    } else {
+      ggml_backend_event_wait(compute_, uploaded_.get());
+      for (size_t i = 0; i < slot_.size(); ++i) ggml_backend_tensor_copy_async(compute_, compute_, staging_[i], slot_[i]);
+      ggml_backend_event_record(consumed_.get(), compute_);
+      taken_ = true;
+    }
+    pending_.clear();
+  }
+
+ private:
+  struct BackendFree { void operator()(ggml_backend_t b) const { ggml_backend_free(b); } };
+  struct EventFree { void operator()(ggml_backend_event_t e) const { ggml_backend_event_free(e); } };
+  struct ContextFree { void operator()(ggml_context* c) const { ggml_free(c); } };
+  struct BufferFree { void operator()(ggml_backend_buffer_t b) const { ggml_backend_buffer_free(b); } };
+
+  ggml_backend_t compute_;
+  std::vector<ggml_tensor*> slot_;
+  std::unique_ptr<ggml_backend, BackendFree> copy_;
+  std::unique_ptr<ggml_backend_event, EventFree> uploaded_, consumed_;
+  std::unique_ptr<ggml_context, ContextFree> context_;
+  std::unique_ptr<ggml_backend_buffer, BufferFree> buffer_;
+  std::vector<ggml_tensor*> staging_;
+  std::vector<const void*> pending_;
+  bool taken_ = false;
+};
+
+}  // namespace vc

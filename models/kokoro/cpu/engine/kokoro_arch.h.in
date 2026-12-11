@@ -1,0 +1,5 @@
+// Generated from kokoro_fp32_arch.json (models/kokoro/cpu/tools/kokoro_convert.py build_arch, rng torch_cpu): the
+// tts08 graph the GGUF pack route runs. Do not edit; regenerate the JSON instead.
+#pragma once
+static const char kKokoroFp32Arch[] =
+@VCK_ARCH_LITERALS@;

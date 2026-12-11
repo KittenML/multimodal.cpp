@@ -1,0 +1,199 @@
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index b421536..ddfa797 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -7257,6 +7306,181 @@ void ggml_compute_forward_col2im_1d(
+ 
+ // ggml_compute_forward_conv_2d
+ 
++#if defined(__AVX2__) && defined(__FMA__)
++// Fast path for the 1-row "conv1d" use of CONV_2D on a time-first layout: kernel [K, 1, IC, OC], src [T_in, 1, IC, N],
++// stride 1, no padding (callers pad explicitly), dilation d. Seen as a GEMM it is
++//   y[oc][t] = sum over (ic, k) of W[oc][ic][k] * x[ic][t + k*d],
++// whose B rows (ic, k) are contiguous shifted views of the input rows, so the im2col expansion and the output permute
++// of the generic path disappear: a 6 x 16 register tile (6 output channels x 16 time steps, 12 FMA accumulators)
++// streams B straight from the input rows and stores straight into the time-first output rows. Weights are packed per
++// output-channel group into F32, [j][6] interleaved so the 6 broadcasts of one step share a cache line. Activations
++// stay F32 (the generic F16-kernel path rounds them to F16). Summation runs in (ic, k) order per output.
++template <int MR>
++static inline void conv1d_tf_tile16(const float * GGML_RESTRICT apack, const float * GGML_RESTRICT x, int64_t T_in,
++                                    int64_t IC, int K, int d, int64_t t0, float * GGML_RESTRICT y, int64_t T_out) {
++    __m256 acc0[MR], acc1[MR];
++    for (int r = 0; r < MR; r++) {
++        acc0[r] = _mm256_setzero_ps();
++        acc1[r] = _mm256_setzero_ps();
++    }
++    const float * a = apack;
++    for (int64_t ic = 0; ic < IC; ic++) {
++        const float * xr = x + ic * T_in + t0;
++        for (int k = 0; k < K; k++) {
++            const __m256 b0 = _mm256_loadu_ps(xr + k * d);
++            const __m256 b1 = _mm256_loadu_ps(xr + k * d + 8);
++            for (int r = 0; r < MR; r++) {
++                const __m256 av = _mm256_broadcast_ss(a + r);
++                acc0[r]         = _mm256_fmadd_ps(av, b0, acc0[r]);
++                acc1[r]         = _mm256_fmadd_ps(av, b1, acc1[r]);
++            }
++            a += MR;
++        }
++    }
++    for (int r = 0; r < MR; r++) {
++        _mm256_storeu_ps(y + r * T_out + t0, acc0[r]);
++        _mm256_storeu_ps(y + r * T_out + t0 + 8, acc1[r]);
++    }
++}
++
++// Tail tile: cols (1..16) columns at t0 through AVX2 masked loads/stores (masked-off lanes never touch memory),
++// same (ic, k) summation order as the full tile.
++template <int MR>
++static inline void conv1d_tf_tile_tail(const float * GGML_RESTRICT apack, const float * GGML_RESTRICT x, int64_t T_in,
++                                       int64_t IC, int K, int d, int64_t t0, int cols, float * GGML_RESTRICT y,
++                                       int64_t T_out) {
++    const __m256i lane = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
++    const __m256i m0   = _mm256_cmpgt_epi32(_mm256_set1_epi32(cols), lane);
++    const __m256i m1   = _mm256_cmpgt_epi32(_mm256_set1_epi32(cols - 8), lane);
++    __m256        acc0[MR], acc1[MR];
++    for (int r = 0; r < MR; r++) {
++        acc0[r] = _mm256_setzero_ps();
++        acc1[r] = _mm256_setzero_ps();
++    }
++    const float * a = apack;
++    for (int64_t ic = 0; ic < IC; ic++) {
++        const float * xr = x + ic * T_in + t0;
++        for (int k = 0; k < K; k++) {
++            const __m256 b0 = _mm256_maskload_ps(xr + k * d, m0);
++            const __m256 b1 = _mm256_maskload_ps(xr + k * d + 8, m1);
++            for (int r = 0; r < MR; r++) {
++                const __m256 av = _mm256_broadcast_ss(a + r);
++                acc0[r]         = _mm256_fmadd_ps(av, b0, acc0[r]);
++                acc1[r]         = _mm256_fmadd_ps(av, b1, acc1[r]);
++            }
++            a += MR;
++        }
++    }
++    for (int r = 0; r < MR; r++) {
++        _mm256_maskstore_ps(y + r * T_out + t0, m0, acc0[r]);
++        _mm256_maskstore_ps(y + r * T_out + t0 + 8, m1, acc1[r]);
++    }
++}
++
++// Returns false (generic path) when the shape or the work buffer does not fit the fast path.
++static bool ggml_compute_forward_conv_2d_tfirst(const ggml_compute_params * params, const ggml_tensor * kernel,
++                                                const ggml_tensor * src, ggml_tensor * dst) {
++    const int32_t stride_x = dst->op_params[0], stride_y = dst->op_params[1];
++    const int32_t pad_x = dst->op_params[2], pad_y = dst->op_params[3];
++    const int32_t dil_x = dst->op_params[4];
++    if (kernel->ne[1] != 1 || src->ne[1] != 1 || dst->ne[1] != 1 || stride_x != 1 || stride_y != 1 || pad_x != 0 ||
++        pad_y != 0 || dil_x < 1 || src->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 ||
++        !ggml_is_contiguous(src) || !ggml_is_contiguous(dst) || !ggml_is_contiguous(kernel) ||
++        (kernel->type != GGML_TYPE_F32 && kernel->type != GGML_TYPE_F16)) {
++        return false;
++    }
++    const int64_t K = kernel->ne[0], IC = kernel->ne[2], OC = kernel->ne[3];
++    const int64_t T_in = src->ne[0], T_out = dst->ne[0], N = src->ne[3];
++    const int64_t ICK = IC * K;
++    if (src->ne[2] != IC || dst->ne[2] != OC || dst->ne[3] != N || T_out != T_in - (K - 1) * dil_x || T_out < 1) {
++        return false;
++    }
++    // Packed weight rows per unit: as many 6-row panels as fit 256 KiB (an L2 share), at least one panel.
++    const int64_t MR        = 6;
++    int64_t       oc_rows   = ((256 * 1024) / (ICK * (int64_t) sizeof(float))) / MR * MR;
++    oc_rows                 = std::max<int64_t>(MR, std::min<int64_t>(oc_rows, (OC + MR - 1) / MR * MR));
++    const size_t per_thread = (size_t) (oc_rows * ICK) * sizeof(float) + 64;
++    const int    nth = params->nth, ith = params->ith;
++    if (per_thread * (size_t) nth > params->wsize) {
++        return false;
++    }
++    // Time blocks: at least 256 columns, enough units for ~8 per thread.
++    const int64_t n_ocg   = (OC + oc_rows - 1) / oc_rows;
++    const int64_t want_tb = std::max<int64_t>(1, (8 * nth + n_ocg - 1) / n_ocg);
++    int64_t       TB      = (T_out + want_tb - 1) / want_tb;
++    TB                    = std::max<int64_t>(256, (TB + 15) / 16 * 16);
++    const int64_t n_tb    = (T_out + TB - 1) / TB;
++    const int64_t n_units = N * n_ocg * n_tb;
++
++    float * apack = (float *) ((char *) params->wdata + (size_t) ith * per_thread);
++    apack         = (float *) (((uintptr_t) apack + 63) & ~(uintptr_t) 63);
++    int64_t packed_g = -1;
++
++    for (int64_t u = ith; u < n_units; u += nth) {
++        const int64_t n  = u / (n_ocg * n_tb);
++        const int64_t g  = (u / n_tb) % n_ocg;
++        const int64_t tb = u % n_tb;
++        const int64_t oc0 = g * oc_rows, oc1 = std::min(OC, oc0 + oc_rows);
++        if (g != packed_g) {  // pack W[oc0:oc1] as panels of 6 rows, [j][r] interleaved within a panel
++            for (int64_t p0 = oc0; p0 < oc1; p0 += MR) {
++                const int     mr = (int) std::min<int64_t>(MR, oc1 - p0);
++                float *       ap = apack + (p0 - oc0) * ICK;
++                for (int r = 0; r < mr; r++) {
++                    if (kernel->type == GGML_TYPE_F32) {
++                        const float * w = (const float *) kernel->data + (p0 + r) * ICK;
++                        for (int64_t j = 0; j < ICK; j++) {
++                            ap[j * mr + r] = w[j];
++                        }
++                    } else {
++                        const ggml_fp16_t * w = (const ggml_fp16_t *) kernel->data + (p0 + r) * ICK;
++                        for (int64_t j = 0; j < ICK; j++) {
++                            ap[j * mr + r] = GGML_CPU_FP16_TO_FP32(w[j]);
++                        }
++                    }
++                }
++            }
++            packed_g = g;
++        }
++        const float * x  = (const float *) ((const char *) src->data + n * src->nb[3]);
++        float *       yb = (float *) ((char *) dst->data + n * dst->nb[3]);
++        const int64_t t_begin = tb * TB, t_end = std::min(T_out, t_begin + TB);
++        const int64_t t_vec   = t_begin + (t_end - t_begin) / 16 * 16;
++        for (int64_t t0 = t_begin; t0 < t_vec; t0 += 16) {
++            for (int64_t p0 = oc0; p0 < oc1; p0 += MR) {
++                const int     mr = (int) std::min<int64_t>(MR, oc1 - p0);
++                const float * ap = apack + (p0 - oc0) * ICK;
++                float *       y  = yb + p0 * T_out;
++                switch (mr) {
++                    case 6: conv1d_tf_tile16<6>(ap, x, T_in, IC, (int) K, dil_x, t0, y, T_out); break;
++                    case 5: conv1d_tf_tile16<5>(ap, x, T_in, IC, (int) K, dil_x, t0, y, T_out); break;
++                    case 4: conv1d_tf_tile16<4>(ap, x, T_in, IC, (int) K, dil_x, t0, y, T_out); break;
++                    case 3: conv1d_tf_tile16<3>(ap, x, T_in, IC, (int) K, dil_x, t0, y, T_out); break;
++                    case 2: conv1d_tf_tile16<2>(ap, x, T_in, IC, (int) K, dil_x, t0, y, T_out); break;
++                    default: conv1d_tf_tile16<1>(ap, x, T_in, IC, (int) K, dil_x, t0, y, T_out); break;
++                }
++            }
++        }
++        if (t_vec < t_end) {
++            const int cols = (int) (t_end - t_vec);
++            for (int64_t p0 = oc0; p0 < oc1; p0 += MR) {
++                const int     mr = (int) std::min<int64_t>(MR, oc1 - p0);
++                const float * ap = apack + (p0 - oc0) * ICK;
++                float *       y  = yb + p0 * T_out;
++                switch (mr) {
++                    case 6: conv1d_tf_tile_tail<6>(ap, x, T_in, IC, (int) K, dil_x, t_vec, cols, y, T_out); break;
++                    case 5: conv1d_tf_tile_tail<5>(ap, x, T_in, IC, (int) K, dil_x, t_vec, cols, y, T_out); break;
++                    case 4: conv1d_tf_tile_tail<4>(ap, x, T_in, IC, (int) K, dil_x, t_vec, cols, y, T_out); break;
++                    case 3: conv1d_tf_tile_tail<3>(ap, x, T_in, IC, (int) K, dil_x, t_vec, cols, y, T_out); break;
++                    case 2: conv1d_tf_tile_tail<2>(ap, x, T_in, IC, (int) K, dil_x, t_vec, cols, y, T_out); break;
++                    default: conv1d_tf_tile_tail<1>(ap, x, T_in, IC, (int) K, dil_x, t_vec, cols, y, T_out); break;
++                }
++            }
++        }
++    }
++    return true;
++}
++#endif
++
+ 
+ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params,
+                                               const ggml_tensor *         kernel,  // [KW, KH, IC, OC]
+@@ -7383,6 +7607,12 @@ void ggml_compute_forward_conv_2d(
+     const ggml_tensor * src0 = dst->src[0];
+     const ggml_tensor * src1 = dst->src[1];
+ 
++#if defined(__AVX2__) && defined(__FMA__)
++    static const bool generic = getenv("MM_GGML_CONV_GENERIC") != nullptr;  // A/B switch: force the generic path
++    if (!generic && ggml_compute_forward_conv_2d_tfirst(params, src0, src1, dst)) {
++        return;
++    }
++#endif
+     ggml_compute_forward_conv_2d_impl(params, src0, src1, dst, src0->type);
+ }
+ 

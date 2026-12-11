@@ -1,0 +1,79 @@
+diff --git a/src/ggml-metal/ggml-metal-common.cpp b/src/ggml-metal/ggml-metal-common.cpp
+index f363122..b439d7f 100644
+--- a/src/ggml-metal/ggml-metal-common.cpp
++++ b/src/ggml-metal/ggml-metal-common.cpp
+@@ -118,14 +118,15 @@ static bool ggml_metal_mul_mat_mma_type_ok(const struct ggml_tensor * op) {
+ }
+ 
+ // the fewest src1 rows at which the few-row MMA kernels beat the mat-vec kernels (measured on an M3 Ultra)
+-static int64_t ggml_metal_mul_mv_mma_rows_min(enum ggml_type type) {
+-    switch (type) {
++static int64_t ggml_metal_mul_mv_mma_rows_min(const struct ggml_tensor * op) {
++    switch (op->src[0]->type) {
+         case GGML_TYPE_F32:
+             return 6;
+         case GGML_TYPE_TQ2_0:
+             return 5;
+         case GGML_TYPE_BF16:
+-            return 4;
++            // with F32 accumulation requested: the f32 switch point, so bf16 and its F32 upcast take the same kernels
++            return ggml_prec_get_acc(op) == GGML_PREC_F32 ? 6 : 4;
+         case GGML_TYPE_F16:
+         case GGML_TYPE_Q2_0:
+         case GGML_TYPE_Q4_K:
+@@ -148,7 +149,7 @@ bool ggml_metal_op_mul_mat_use_mma(const struct ggml_tensor * op) {
+     const bool batch_ok = src1->ne[2] <= INT16_MAX && src1->ne[2]/src0->ne[2] <= INT16_MAX && src1->ne[3]/src0->ne[3] <= INT16_MAX;
+ 
+     return ggml_metal_mul_mat_mma_type_ok(op) && batch_ok &&
+-        src1->type == GGML_TYPE_F32 && src1->ne[1] >= ggml_metal_mul_mv_mma_rows_min(src0->type) && src1->ne[1] <= GGML_METAL_MMA_ROWS_MAX &&
++        src1->type == GGML_TYPE_F32 && src1->ne[1] >= ggml_metal_mul_mv_mma_rows_min(op) && src1->ne[1] <= GGML_METAL_MMA_ROWS_MAX &&
+         !ggml_is_transposed(src0) && !ggml_is_transposed(src1) &&
+         src1->nb[0] == sizeof(float) && src1->nb[1] % 16 == 0 && src1->nb[2] % 16 == 0 && src1->nb[3] % 16 == 0;
+ }
+diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
+index 3fa6856..cefce5f 100644
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -986,7 +986,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+     const int16_t r2   = (int16_t) (ne12 / op->src[0]->ne[2]);
+     const int16_t r3   = (int16_t) (ne13 / op->src[0]->ne[3]);
+ 
+-    snprintf(base, 256, "kernel_mul_mm_%s_%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1));
++    // bf16 weights with F32 accumulation requested (ggml_prec_set_acc) go through half tiles like f32 weights,
++    // so a bf16 checkpoint computes exactly what its F32 upcast computes; otherwise bfloat tiles (bfloat activations).
++    const bool bf16h = tsrc0 == GGML_TYPE_BF16 && tsrc1 == GGML_TYPE_F32 && ggml_prec_get_acc(op) == GGML_PREC_F32;
++    snprintf(base, 256, "kernel_mul_mm_%s_%s", bf16h ? "bf16h" : ggml_type_name(tsrc0), ggml_type_name(tsrc1));
+     snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d",
+              base, bc_inp, bc_out, ne12, ne13, r2, r3);
+ 
+diff --git a/src/ggml-metal/kernels/dequantize.h b/src/ggml-metal/kernels/dequantize.h
+index 54e00fa..cf43b51 100644
+--- a/src/ggml-metal/kernels/dequantize.h
++++ b/src/ggml-metal/kernels/dequantize.h
+@@ -43,6 +43,14 @@ template <typename type4>
+ void dequantize_bf16_t4(device const bfloat4 * src, short il, thread type4 & reg) {
+     reg = (type4)(*(src));
+ }
++
++// bf16 -> f32 -> half per element: the tile values the f32 path makes from an F32 copy of the same weights
++template <typename type4x4>
++void dequantize_bf16_h(device const bfloat4x4 * src, short il, thread type4x4 & reg) {
++    for (short i = 0; i < 4; ++i) {
++        reg[i] = half4(float4((*src)[i]));
++    }
++}
+ #endif
+ 
+ template <typename type4x4>
+diff --git a/src/ggml-metal/kernels/mul_mm.metal b/src/ggml-metal/kernels/mul_mm.metal
+index fab7200..2cd0b04 100644
+--- a/src/ggml-metal/kernels/mul_mm.metal
++++ b/src/ggml-metal/kernels/mul_mm.metal
+@@ -896,6 +896,7 @@ template [[host_name("kernel_mul_mm_f32_f32")]]     kernel mul_mm_t kernel_mul_m
+ template [[host_name("kernel_mul_mm_f16_f32")]]     kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   half4x4,       1,     dequantize_f16,     half,   half4x4,   float, float2x4>;
+ #if defined(GGML_METAL_HAS_BF16)
+ template [[host_name("kernel_mul_mm_bf16_f32")]]    kernel mul_mm_t kernel_mul_mm<bfloat, bfloat4x4, simdgroup_bfloat8x8, bfloat, bfloat2x4, simdgroup_bfloat8x8, bfloat4x4,     1,     dequantize_bf16,    bfloat, bfloat4x4, float,  float2x4>;
++template [[host_name("kernel_mul_mm_bf16h_f32")]]   kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   bfloat4x4,     1,     dequantize_bf16_h,  bfloat, bfloat4x4, float,  float2x4>;
+ template [[host_name("kernel_mul_mm_bf16_bf16")]]   kernel mul_mm_t kernel_mul_mm<bfloat, bfloat4x4, simdgroup_bfloat8x8, bfloat, bfloat2x4, simdgroup_bfloat8x8, bfloat4x4,     1,     dequantize_bf16,    bfloat, bfloat4x4, bfloat, bfloat2x4>;
+ #endif
+ template [[host_name("kernel_mul_mm_q1_0_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q1_0,    8,     dequantize_q1_0,    float,  float4x4,  float, float2x4>;

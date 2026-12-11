@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Check catalog integrity and compare runner configs to the legacy pack writers."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+# Platform names the CLI reports (tools/multimodal/catalog.cc cpu_platform()).
+PLATFORMS = {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64", "ios-arm64", "other"}
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def check_manifests(manifests, checksums, runners_path):
+    names = set()
+    if runners_path.is_file():
+        runners = {name for platform_runners in read_json(runners_path)["platforms"].values()
+                   for name in platform_runners}
+    else:
+        print("Skipping runner-name check until packaging/runners.json is available.")
+        runners = None
+
+    for path, manifest in manifests.items():
+        model = manifest["id"]
+        if path.stem != model or manifest["schema"] != "multimodal.model.v1":
+            raise ValueError(f"{path}: expected the canonical model filename and multimodal.model.v1 schema")
+        for name in (model, *manifest["aliases"]):
+            if name in names:
+                raise ValueError(f"{model}: duplicate catalog ID or alias {name!r}")
+            names.add(name)
+        for runner in {manifest["runner"], *(p.get("runner", manifest["runner"]) for p in manifest["precisions"].values())}:
+            if runners is not None and runner not in runners:
+                raise ValueError(f"{model}: runner {runner!r} is missing from {runners_path}")
+        defaults = set()  # (backend, platform-limited)
+        for tag, precision in manifest["precisions"].items():
+            source = precision.get("source", manifest.get("source"))
+            if (source != "convert" and precision.get("memory_gb", 0) > 0
+                    and precision.get("memory_gb_source") not in ("measured", "estimate")):
+                raise ValueError(f"{model}:{tag}: positive memory budget needs a source")
+            for backend in precision["default_on"]:
+                # One general default per backend, plus at most one that replaces it on some platforms.
+                limited = backend in precision.get("backend_platforms", {})
+                if (backend, limited) in defaults or backend not in precision["backends"]:
+                    raise ValueError(f"{model}:{tag}: invalid or duplicate default for {backend}")
+                defaults.add((backend, limited))
+            for backend, platforms in precision.get("backend_platforms", {}).items():
+                if (backend == "cpu" or backend not in precision["backends"] or not platforms
+                        or not set(platforms) <= PLATFORMS):
+                    raise ValueError(f"{model}:{tag}: invalid backend_platforms entry for {backend}")
+            cpu_platforms = precision.get("cpu_platforms")
+            if cpu_platforms is not None and ("cpu" not in precision["backends"] or not cpu_platforms
+                                              or not set(cpu_platforms) <= PLATFORMS):
+                raise ValueError(f"{model}:{tag}: invalid cpu_platforms")
+            for backend, peak in precision.get("memory_by_backend", {}).items():
+                gb = peak["memory_gb"]
+                if (backend not in precision["backends"] or type(gb) not in (int, float)
+                        or not math.isfinite(gb) or gb <= 0 or peak["memory_gb_source"] not in ("measured", "estimate")):
+                    raise ValueError(f"{model}:{tag}: invalid {backend} memory peak or source")
+            for file in precision["files"]:
+                if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(file, "")):
+                    raise ValueError(f"{model}:{tag}: no valid SHA-256 for {file} in tools/gguf-release.json")
+            for file in precision.get("sha256_sidecars", []):
+                if file not in precision["files"]:
+                    raise ValueError(f"{model}:{tag}: checksum sidecar refers to an unlisted file {file}")
+
+    print(f"Checked {len(manifests)} manifests for unique model IDs and aliases and pinned SHA-256 entries.")
+    if runners is not None:
+        print(f"Checked runner names against {runners_path.name}.")
+
+
+def legacy_config(get_model, model, tag, backend, destination, release_root, checksums):
+    cache_paths = {}
+    config_name = "server.json"
+
+    from ready_gguf import release_source
+
+    def fetch_ready(files):
+        for remote, local in files.items():
+            # The writers may name files of the previous weights layout; they resolve through the layout map.
+            source = release_source(remote)
+            if source is None or source[0] == "member" or source[1] not in checksums:
+                raise ValueError(f"legacy pack requested unpinned file {remote}")
+            # The writers download to a temporary directory, then rename its pack into place.
+            pack_path = local.relative_to(destination.parent).parts[2:]
+            if source[0] == "file":
+                cache_paths[str(destination.joinpath(*pack_path))] = str(release_root / source[1])
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.touch()
+        return True
+
+    def fetch_external(_repository, _revision, _remote, local, checksum):
+        names = [name for name, digest in checksums.items() if digest == checksum]
+        if len(names) != 1:
+            raise ValueError(f"{local.name}: legacy asset checksum does not identify a unique pinned file")
+        fetch_ready({names[0]: local})
+
+    def no_conversion(*_args, **_kwargs):
+        raise ValueError(f"{model}:{tag} on {backend}: legacy writer attempted conversion in an offline config test")
+
+    with patch.object(get_model, "fetch_ready_pack", fetch_ready), \
+            patch.object(get_model, "fetch_gguf", fetch_external), \
+            patch.object(get_model, "fetch_snapshot", no_conversion), \
+            patch.object(get_model, "env_python", no_conversion), \
+            patch.object(get_model, "run", no_conversion):
+        if model == "kokoro":
+            get_model.download_kokoro(backend, destination, "f32" if tag == "f32-multilingual" else tag,
+                                     multilingual=tag == "f32-multilingual")
+        elif model == "whisper-turbo":
+            get_model.download_whisper(backend, destination, tag)
+        elif model == "qwen3-tts-custom":
+            native_cpu = backend == "cpu"
+            linux_x86 = sys.platform == "linux" and platform.machine() == "x86_64"
+            apple_arm = sys.platform == "darwin" and platform.machine() == "arm64"
+            implicit = "bf16" if not native_cpu or linux_x86 else "q8_0" if apple_arm else "f32"
+            get_model.qwen_tts_native("qwen3-tts-custom-native", backend, destination,
+                                      precision_flag=None if tag == implicit else tag)
+        elif model == "ltx-2.5-dev":
+            get_model.ltx(backend, destination, None if tag == "q8_0" else tag)
+        elif model == "flux-3-image-klein":
+            get_model.flux(backend, destination, None if tag == "q8_0" else tag)
+            config_name = "server-packed.json"
+
+    def translate_paths(value):
+        if isinstance(value, dict):
+            return {key: translate_paths(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [translate_paths(item) for item in value]
+        return cache_paths.get(value, value) if isinstance(value, str) else value
+
+    return translate_paths(read_json(destination / config_name))
+
+
+def check_runner_configs(root, binary, manifests, checksums):
+    sys.path.insert(0, str(root / "tools"))
+    import get_model
+
+    model_ids = ("kokoro", "whisper-turbo", "qwen3-tts-custom", "ltx-2.5-dev")
+    recipe_ids = {"kokoro": "kokoro", "whisper-turbo": "whisper", "ltx-2.5-dev": "ltx"}
+    by_id = {manifest["id"]: manifest for manifest in manifests.values()}
+    total = 0
+    with TemporaryDirectory() as folder:
+        scratch = Path(folder).resolve()
+        release_root = scratch / "release with spaces"
+
+        def compare_config(model_id, tag, backend):
+            destination = scratch / f"{model_id}-{tag}-{backend}"
+            expected = legacy_config(get_model, model_id, tag, backend, destination, release_root, checksums)
+            result = subprocess.run(
+                [str(binary), str(root / "models/catalog"), model_id, tag, backend, str(release_root)],
+                check=True, stdout=subprocess.PIPE, text=True,
+            )
+            actual = json.loads(result.stdout)
+            if actual != expected:
+                raise ValueError(f"{model_id}:{tag} on {backend}: generated server.json differs\n"
+                                 f"legacy: {json.dumps(expected, sort_keys=True)}\n"
+                                 f"catalog: {json.dumps(actual, sort_keys=True)}")
+
+        for model_id in model_ids:
+            model = by_id[model_id]
+            tested = 0
+            recipe = recipe_ids.get(model_id)
+            legacy_backends = get_model.CONVERTERS[recipe][1] if recipe else get_model.DEVICE_KIND
+            for tag, precision in model["precisions"].items():
+                if precision.get("source", model.get("source")) == "convert":
+                    continue
+                for backend in precision["backends"]:
+                    if backend not in legacy_backends or backend == "android":
+                        continue  # These routes have no legacy server.json to compare.
+                    compare_config(model_id, tag, backend)
+                    tested += 1
+            if not tested:
+                raise ValueError(f"{model_id}: no desktop runner configs were checked")
+            total += tested
+            print(f"{model_id:<21} {tested:>2} config variants matched")
+        if sys.platform == "linux":
+            for tag in ("q8_0", "q4_k"):
+                compare_config("flux-3-image-klein", tag, "cuda")
+                total += 1
+            print("flux-3-image-klein     2 packed CUDA config variants matched")
+    print(f"Matched {total} runner configs with the existing pack writers.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--runners", type=Path, help="runner manifest path, defaults to packaging/runners.json")
+    parser.add_argument("--config", type=Path, help="compare configs using the mm_catalog_test binary")
+    args = parser.parse_args()
+    root = args.root.resolve()
+    try:
+        manifests = {path: read_json(path) for path in sorted((root / "models/catalog").glob("*.json"))}
+        if not manifests:
+            raise ValueError("models/catalog contains no manifests")
+        checksums = read_json(root / "tools/gguf-release.json")["sha256"]
+        if args.config is None:
+            check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
+        else:
+            check_runner_configs(root, args.config.resolve(), manifests, checksums)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

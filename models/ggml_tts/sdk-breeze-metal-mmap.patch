@@ -1,0 +1,410 @@
+diff --git a/include/engine/framework/assets/tensor_source.h b/include/engine/framework/assets/tensor_source.h
+index 23e41fa..5173d46 100644
+--- a/include/engine/framework/assets/tensor_source.h
++++ b/include/engine/framework/assets/tensor_source.h
+@@ -67,6 +67,16 @@ struct TensorDataF32 {
+     std::vector<float> values;
+ };
+ 
++// Where a tensor's bytes sit, unconverted, inside a mappable file.
++struct NativeTensorRange {
++    std::filesystem::path path;
++    size_t offset = 0;
++    size_t bytes = 0;
++    // The same bytes inside the source's own read-only file mapping (null when the source
++    // holds an owned copy). Valid while the source keeps its storage.
++    const std::byte * mapped = nullptr;
++};
++
+ struct RawTensorData {
+     TensorMetadata metadata;
+     std::vector<std::byte> bytes;
+@@ -134,6 +144,11 @@ public:
+     [[nodiscard]] std::string require_tensor_name(
+         std::initializer_list<std::string_view> candidates) const;
+     [[nodiscard]] virtual int64_t require_i64_scalar(std::string_view name) const = 0;
++    // The file range set_backend_tensor would copy verbatim, or nullopt when it converts.
++    [[nodiscard]] virtual std::optional<NativeTensorRange> native_tensor_range(
++        std::string_view, TensorStorageType, const std::vector<int64_t> &) const {
++        return std::nullopt;
++    }
+ };
+ 
+ [[nodiscard]] TensorStorageType parse_tensor_storage_type(std::string_view value);
+diff --git a/include/engine/framework/core/backend_weight_store.h b/include/engine/framework/core/backend_weight_store.h
+index e03986b..20b2182 100644
+--- a/include/engine/framework/core/backend_weight_store.h
++++ b/include/engine/framework/core/backend_weight_store.h
+@@ -5,6 +5,7 @@
+ #include "engine/framework/core/load_progress.h"
+ #include "engine/framework/core/module.h"
+ #include "engine/framework/debug/trace.h"
++#include "engine/framework/io/binary.h"
+ 
+ #include <ggml-backend.h>
+ #include <ggml.h>
+@@ -12,12 +13,20 @@
+ #include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
++#include <filesystem>
++#include <map>
++#include <mutex>
++#include <optional>
+ #include <initializer_list>
+ #include <memory>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
++#include <unordered_map>
++#include <unordered_set>
+ #include <utility>
+ #include <vector>
+ 
+@@ -60,6 +69,9 @@ public:
+         if (buffer_ != nullptr) {
+             ggml_backend_buffer_free(buffer_);
+         }
++        for (auto & mapping : mapped_) {
++            ggml_backend_buffer_free(mapping.second);
++        }
+     }
+ 
+     TensorValue load_tensor(
+@@ -215,15 +227,26 @@ public:
+     }
+ 
+     void upload() {
+-        if (buffer_ != nullptr) {
++        if (uploaded_) {
+             throw std::runtime_error(name_ + " weights were already uploaded");
+         }
++        uploaded_ = true;
++        const size_t mapped_bytes = map_native_cpu_weights() + map_native_metal_weights();
+         buffer_ = buffer_type_ != nullptr
+             ? ggml_backend_alloc_ctx_tensors_from_buft(ctx_.get(), buffer_type_)
+             : ggml_backend_alloc_ctx_tensors(ctx_.get(), backend_);
+-        if (buffer_ == nullptr) {
++        if (buffer_ == nullptr && (mapped_bytes == 0 || !all_tensors_allocated())) {
+             throw std::runtime_error("failed to allocate " + name_ + " backend weight buffer");
+         }
++        if (mapped_bytes > 0 && (std::getenv("AUDIOCPP_CPU_MMAP_WEIGHTS_LOG") != nullptr || std::getenv("AUDIOCPP_METAL_MMAP_WEIGHTS_LOG") != nullptr)) {
++            std::fprintf(stderr, "%s: %.1f MiB mapped in place, %.1f MiB copied\n", name_.c_str(),
++                         static_cast<double>(mapped_bytes) / 1048576.0,
++                         buffer_ != nullptr ? static_cast<double>(ggml_backend_buffer_get_size(buffer_)) / 1048576.0 : 0.0);
++        }
++        if (buffer_ == nullptr) {
++            pending_.clear();
++            return;
++        }
+         ggml_backend_buffer_set_usage(buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+         // The header context is host RAM by construction; the buffer is where
+         // the weights actually landed (device, or a host fallback), by name.
+@@ -263,6 +286,218 @@ public:
+     }
+ 
+ private:
++    using MappedFile = std::shared_ptr<const engine::io::BinaryBlob>;
++
++    // One read-only mapping per weight file for the whole process, shared by every store.
++    static MappedFile mapped_weight_file(const std::filesystem::path & path) {
++        static std::mutex mutex;
++        static std::map<std::filesystem::path, std::weak_ptr<const engine::io::BinaryBlob>> files;
++        std::lock_guard<std::mutex> lock(mutex);
++        if (auto existing = files[path].lock()) {
++            return existing;
++        }
++        auto file = std::make_shared<const engine::io::BinaryBlob>(engine::io::read_binary_blob(path, true));
++        files[path] = file;
++        return file;
++    }
++
++    bool all_tensors_allocated() const {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx_.get()); t != nullptr; t = ggml_get_next_tensor(ctx_.get(), t)) {
++            if (t->data == nullptr) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    // On the CPU backend, a weight whose file bytes would be copied verbatim is used in
++    // place from the mapped file instead: no heap copy, and its clean file pages stay out
++    // of phys_footprint. Packed tensors map when their parts sit back to back in the file.
++    // AUDIOCPP_CPU_MMAP_WEIGHTS=0 keeps the copying path.
++    size_t map_native_cpu_weights() {
++        if (backend_type_ != BackendType::Cpu ||
++            (buffer_type_ != nullptr && buffer_type_ != ggml_backend_cpu_buffer_type())) {
++            return 0;
++        }
++        const char * env = std::getenv("AUDIOCPP_CPU_MMAP_WEIGHTS");
++#if defined(__ANDROID__)
++        // Android reclaims clean file pages under pressure and decode then re-reads weights from flash (Galaxy S25 Breeze
++        // C1 p95 2x slower mapped than copied), so the mapping is opt-in there: AUDIOCPP_CPU_MMAP_WEIGHTS=1.
++        if (env == nullptr || std::string_view(env) != "1") {
++            return 0;
++        }
++#endif
++        if (env != nullptr && std::string_view(env) == "0") {
++            return 0;
++        }
++        auto roots = native_roots();
++        const size_t alignment = ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type());
++        std::unordered_set<ggml_tensor *> mapped;
++        size_t mapped_bytes = 0;
++        for (auto & [root, entry] : roots) {
++            if (!entry.ok || !entry.range || entry.covered != ggml_nbytes(root) || root->data != nullptr) {
++                continue;
++            }
++            MappedFile file;
++            try {
++                file = mapped_weight_file(entry.range->path);
++            } catch (const std::exception &) {
++                return mapped_bytes;
++            }
++            if (file->empty() || entry.range->offset > file->size() || ggml_nbytes(root) > file->size() - entry.range->offset) {
++                continue;
++            }
++            auto * address = const_cast<std::byte *>(file->data()) + entry.range->offset;
++            if (reinterpret_cast<std::uintptr_t>(address) % alignment != 0) {
++                continue;
++            }
++            if (ggml_backend_tensor_alloc(buffer_for(file), root, address) != GGML_STATUS_SUCCESS) {
++                continue;
++            }
++            mapped.insert(root);
++            mapped_bytes += ggml_nbytes(root);
++        }
++        if (mapped.empty()) {
++            return 0;
++        }
++        drop_mapped_uploads(mapped);
++        return mapped_bytes;
++    }
++
++    struct NativeRoot {
++        std::optional<assets::NativeTensorRange> range;
++        size_t covered = 0;
++        bool ok = true;
++    };
++
++    // Weight tensors (or packed roots of views) whose bytes sit verbatim and contiguously in one file.
++    std::unordered_map<ggml_tensor *, NativeRoot> native_roots() const {
++        std::unordered_map<ggml_tensor *, NativeRoot> roots;
++        for (const auto & upload : pending_) {
++            ggml_tensor * root = upload.tensor->view_src != nullptr ? upload.tensor->view_src : upload.tensor;
++            auto & entry = roots[root];
++            if (!entry.ok) {
++                continue;
++            }
++            std::optional<assets::NativeTensorRange> range;
++            if (upload.kind != PendingUploadKind::Bytes) {
++                range = upload.source->native_tensor_range(upload.name, upload.storage_type, upload.expected_shape);
++            }
++            const size_t view_offset = upload.tensor->view_src != nullptr ? upload.tensor->view_offs : 0;
++            if (!range || range->bytes != ggml_nbytes(upload.tensor) || range->offset < view_offset) {
++                entry.ok = false;
++                continue;
++            }
++            range->offset -= view_offset;
++            if (range->mapped != nullptr) {
++                range->mapped -= view_offset;
++            }
++            if (!entry.range) {
++                entry.range = range;
++            } else if (entry.range->path != range->path || entry.range->offset != range->offset) {
++                entry.ok = false;
++                continue;
++            }
++            entry.covered += range->bytes;
++        }
++        return roots;
++    }
++
++    // Mapped roots need no upload; their views are bound to the mapped root.
++    void drop_mapped_uploads(const std::unordered_set<ggml_tensor *> & mapped) {
++        std::vector<PendingUpload> rest;
++        rest.reserve(pending_.size());
++        for (auto & upload : pending_) {
++            ggml_tensor * root = upload.tensor->view_src != nullptr ? upload.tensor->view_src : upload.tensor;
++            if (mapped.count(root) == 0) {
++                rest.push_back(std::move(upload));
++            } else if (upload.tensor != root && upload.tensor->buffer == nullptr &&
++                       ggml_backend_view_init(upload.tensor) != GGML_STATUS_SUCCESS) {
++                throw std::runtime_error(name_ + " failed to view a mapped weight: " + upload.name);
++            }
++        }
++        pending_ = std::move(rest);
++    }
++
++    // On Metal, the same verbatim weights become no-copy Metal buffers over the tensor
++    // source's own read-only file mapping (newBufferWithBytesNoCopy), one buffer per store
++    // spanning only its mapped tensors. Without it every weight is copied into Metal shared
++    // buffers, which on iOS come from posix_memalign: the GGUF mapping plus the copy need
++    // twice the pack size of address space and fail on a phone. Same bytes, same kernels.
++    // AUDIOCPP_METAL_MMAP_WEIGHTS=0 keeps the copying path.
++    size_t map_native_metal_weights() {
++        if (backend_type_ != BackendType::Metal || buffer_type_ != nullptr) {
++            return 0;
++        }
++        if (const char * env = std::getenv("AUDIOCPP_METAL_MMAP_WEIGHTS"); env != nullptr && std::string_view(env) == "0") {
++            return 0;
++        }
++        ggml_backend_dev_t device = ggml_backend_get_device(backend_);
++        if (device == nullptr) {
++            return 0;
++        }
++        ggml_backend_dev_props props{};
++        ggml_backend_dev_get_props(device, &props);
++        if (!props.caps.buffer_from_host_ptr) {
++            return 0;
++        }
++        constexpr uintptr_t kAlignment = 32;  // ggml-metal buffer alignment
++        std::vector<std::pair<ggml_tensor *, std::byte *>> picks;
++        std::byte * lo = nullptr;
++        std::byte * hi = nullptr;
++        size_t max_tensor = 0;
++        for (auto & [root, entry] : native_roots()) {
++            if (!entry.ok || !entry.range || entry.range->mapped == nullptr || entry.covered != ggml_nbytes(root) ||
++                root->data != nullptr) {
++                continue;
++            }
++            auto * address = const_cast<std::byte *>(entry.range->mapped);
++            if (reinterpret_cast<uintptr_t>(address) % kAlignment != 0) {
++                continue;
++            }
++            picks.emplace_back(root, address);
++            lo = lo == nullptr ? address : std::min(lo, address);
++            hi = std::max(hi, address + ggml_nbytes(root));
++            max_tensor = std::max(max_tensor, ggml_nbytes(root));
++        }
++        if (picks.empty()) {
++            return 0;
++        }
++        ggml_backend_buffer_t buffer = ggml_backend_dev_buffer_from_host_ptr(
++            device, lo, static_cast<size_t>(hi - lo), max_tensor);
++        if (buffer == nullptr) {
++            return 0;
++        }
++        ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        mapped_.emplace_back(nullptr, buffer);
++        std::unordered_set<ggml_tensor *> mapped;
++        size_t mapped_bytes = 0;
++        for (auto & [root, address] : picks) {
++            if (ggml_backend_tensor_alloc(buffer, root, address) != GGML_STATUS_SUCCESS) {
++                throw std::runtime_error(name_ + " failed to place a mapped weight");
++            }
++            mapped.insert(root);
++            mapped_bytes += ggml_nbytes(root);
++        }
++        drop_mapped_uploads(mapped);
++        return mapped_bytes;
++    }
++
++    ggml_backend_buffer_t buffer_for(const MappedFile & file) {
++        for (const auto & mapping : mapped_) {
++            if (mapping.first == file) {
++                return mapping.second;
++            }
++        }
++        ggml_backend_buffer_t buffer = ggml_backend_cpu_buffer_from_ptr(const_cast<std::byte *>(file->data()), file->size());
++        if (buffer == nullptr) {
++            throw std::runtime_error(name_ + " failed to wrap a mapped weight file");
++        }
++        ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        mapped_.emplace_back(file, buffer);
++        return buffer;
++    }
++
+     struct GgmlContextDeleter {
+         void operator()(ggml_context * ctx) const noexcept {
+             if (ctx != nullptr) {
+@@ -480,7 +715,7 @@ private:
+     }
+ 
+     TensorValue make_backend_tensor(const TensorShape & shape, ggml_type type) {
+-        if (buffer_ != nullptr) {
++        if (uploaded_) {
+             throw std::runtime_error(name_ + " cannot add weights after upload");
+         }
+         const auto dims = to_ggml_dims(shape);
+@@ -521,6 +756,8 @@ private:
+     ggml_backend_buffer_type_t buffer_type_ = nullptr;
+     std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+     ggml_backend_buffer_t buffer_ = nullptr;
++    bool uploaded_ = false;
++    std::vector<std::pair<MappedFile, ggml_backend_buffer_t>> mapped_;
+     std::vector<PendingUpload> pending_;
+ };
+ 
+diff --git a/include/engine/framework/io/binary.h b/include/engine/framework/io/binary.h
+index 4671564..684bfc6 100644
+--- a/include/engine/framework/io/binary.h
++++ b/include/engine/framework/io/binary.h
+@@ -21,6 +21,7 @@ public:
+     [[nodiscard]] const std::byte * data() const noexcept;
+     [[nodiscard]] size_t size() const noexcept;
+     [[nodiscard]] bool empty() const noexcept;
++    [[nodiscard]] bool is_mapped() const noexcept { return mapped_ != nullptr; }
+     void discard_range(size_t offset, size_t size) const noexcept;
+ 
+ private:
+diff --git a/src/framework/assets/tensor_source.cpp b/src/framework/assets/tensor_source.cpp
+index a7d5f70..da9540a 100644
+--- a/src/framework/assets/tensor_source.cpp
++++ b/src/framework/assets/tensor_source.cpp
+@@ -962,6 +962,24 @@ public:
+         set_backend_tensor(tensor, name, TensorStorageType::F32, expected_shape);
+     }
+ 
++    std::optional<NativeTensorRange> native_tensor_range(
++        std::string_view name,
++        TensorStorageType storage_type,
++        const std::vector<int64_t> & expected_shape) const override {
++        const auto & info = require_info(name);
++        if (info.shape != expected_shape ||
++            info.type != ggml_type_for_tensor_storage(resolve_tensor_storage_type(*this, name, storage_type))) {
++            return std::nullopt;
++        }
++        NativeTensorRange range{source_path_, data_begin_ + info.data_offset, info.byte_size};
++        auto lock = lock_storage();
++        const auto [data, byte_size] = require_data_range(info);
++        if (bytes_.is_mapped() && byte_size == info.byte_size) {
++            range.mapped = data;
++        }
++        return range;
++    }
++
+     std::vector<float> require_f32(
+         std::string_view name,
+         const std::optional<std::vector<int64_t>> & expected_shape) const override {
+@@ -1235,6 +1253,13 @@ public:
+         const auto & route = require_route(name);
+         components_[route.component].source->set_backend_tensor(tensor, route.name, storage_type, expected_shape);
+     }
++    std::optional<NativeTensorRange> native_tensor_range(
++        std::string_view name,
++        TensorStorageType storage_type,
++        const std::vector<int64_t> & expected_shape) const override {
++        const auto & route = require_route(name);
++        return components_[route.component].source->native_tensor_range(route.name, storage_type, expected_shape);
++    }
+     void set_backend_f32_tensor(
+         ggml_tensor * tensor,
+         std::string_view name,
+@@ -1319,6 +1344,12 @@ public:
+         const std::vector<int64_t> & expected_shape) const override {
+         source_->set_backend_tensor(tensor, require_name(name), storage_type, expected_shape);
+     }
++    std::optional<NativeTensorRange> native_tensor_range(
++        std::string_view name,
++        TensorStorageType storage_type,
++        const std::vector<int64_t> & expected_shape) const override {
++        return source_->native_tensor_range(require_name(name), storage_type, expected_shape);
++    }
+     void set_backend_f32_tensor(
+         ggml_tensor * tensor,
+         std::string_view name,

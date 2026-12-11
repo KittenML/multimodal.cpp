@@ -1,0 +1,154 @@
+diff --git a/src/codec-chunked-decode.h b/src/codec-chunked-decode.h
+index 103234d..14d4ba1 100644
+--- a/src/codec-chunked-decode.h
++++ b/src/codec-chunked-decode.h
+@@ -34,12 +34,15 @@
+ // One shot chunked decode. codes is K major [K, T] row major (T fastest).
+ // Returns audio of length T * TOKENIZER_HOP_LENGTH on success, empty on
+ // failure. chunk_frames clamps to 1, left_ctx_frames clamps to 0.
++// lead_frames: leading frames that are context only (the ICL reference
++// tail); their audio is not returned, so chunks inside the lead are skipped.
+ static inline std::vector<float> codec_chunked_decode(PipelineCodec * pc,
+                                                       const int32_t * codes,
+                                                       int             K,
+                                                       int             T,
+                                                       int             chunk_frames,
+-                                                      int             left_ctx_frames) {
++                                                      int             left_ctx_frames,
++                                                      int             lead_frames = 0) {
+     std::vector<float> out;
+     if (T <= 0) {
+         return out;
+@@ -63,20 +66,23 @@ static inline std::vector<float> codec_chunked_decode(PipelineCodec * pc,
+         int ctx         = (start - left_ctx_frames > 0) ? left_ctx_frames : start;
+         int slice_start = start - ctx;
+         int slice_T     = end - slice_start;
++        if (end <= lead_frames) {
++            start = end;
++            continue;
++        }
++        // Frames of the slice whose audio is discarded: the left context plus any part of the lead.
++        const int drop = (start > lead_frames ? start : lead_frames) - slice_start;
+ 
+         std::vector<int32_t> slice((size_t) K * (size_t) slice_T);
+         for (int k = 0; k < K; k++) {
+             std::memcpy(slice.data() + (size_t) k * (size_t) slice_T,
+                         codes + (size_t) k * (size_t) T + (size_t) slice_start, (size_t) slice_T * sizeof(int32_t));
+         }
+-        std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T);
++        std::vector<float> wav = pipeline_codec_decode(pc, slice.data(), K, slice_T, drop);
+         if (wav.empty()) {
+             return std::vector<float>();
+         }
+-        const size_t drop = (size_t) ctx * (size_t) TOKENIZER_HOP_LENGTH;
+-        if (wav.size() > drop) {
+-            out.insert(out.end(), wav.begin() + drop, wav.end());
+-        }
++        out.insert(out.end(), wav.begin(), wav.end());
+         start = end;
+     }
+     return out;
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index ca3f3a3..32c8997 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -110,15 +110,23 @@ bool pipeline_codec_load(PipelineCodec * pc, const char * gguf_path, BackendPair
+     return true;
+ }
+ 
+-std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * codes, int K, int T) {
++// Causal receptive field of the upsample + DAC stack, in 12.5 Hz frames: ConvNeXt dw k7 at 25 and 50 Hz
++// (3 + 1.5), DAC conv_pre k7 at 50 Hz (1.5), residual units k7 d1/3/9 per block (2.44 at 400 Hz, then
++// 0.49, 0.12, 0.04) plus the transposed conv carries: 9.4 frames. 12 keeps a margin; outputs past it are
++// bit identical to a full decode (same dot products on the same inputs).
++static const int CODEC_CONV_CTX_FRAMES = 12;
++
++std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * codes, int K, int T, int drop_frames) {
+     if (K != TOKENIZER_NUM_CODEBOOKS) {
+         qt_log(QT_LOG_ERROR, "[Pipeline] codes have %d codebooks, expected %d", K, TOKENIZER_NUM_CODEBOOKS);
+         return {};
+     }
+-    if (T <= 0) {
+-        qt_log(QT_LOG_ERROR, "[Pipeline] T must be > 0 (got %d)", T);
++    if (T <= 0 || drop_frames < 0 || drop_frames >= T) {
++        qt_log(QT_LOG_ERROR, "[Pipeline] T must be > drop_frames >= 0 (got T %d, drop %d)", T, drop_frames);
+         return {};
+     }
++    // First frame the conv stack runs from: zero padded there, exact again CODEC_CONV_CTX_FRAMES later.
++    const int conv_start = drop_frames > CODEC_CONV_CTX_FRAMES ? drop_frames - CODEC_CONV_CTX_FRAMES : 0;
+ 
+     // Persistent arena: identical slice widths rebuild every node at
+     // the same address with identical shapes, so the backend CUDA graph
+@@ -149,6 +157,9 @@ std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * cod
+     h                      = ggml_cont(gctx, ggml_transpose(gctx, h));                           // [1024, T] C-first
+     h                      = tok_trans_forward(gctx, &pc->transformer, h, positions, mask);      // [1024, T]
+     h                      = ggml_cont(gctx, ggml_transpose(gctx, h));                           // [T, 1024] T-first
++    if (conv_start > 0) {
++        h = ggml_cont(gctx, ggml_view_2d(gctx, h, T - conv_start, h->ne[1], h->nb[1], (size_t) conv_start * h->nb[0]));
++    }
+     h                      = upsample_stage_forward(gctx, &pc->upsample, h);                     // [T*4, 1024]
+     h                      = dac_decoder_forward(gctx, &pc->dac, h);                             // [T*1920, 1]
+     h                      = ggml_clamp(gctx, h, -1.0f, 1.0f);
+@@ -187,9 +198,10 @@ std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * cod
+ 
+     // Fetch audio output. The arena and the sched allocation persist
+     // into the next decode.
+-    const int          n_samples = T * TOKENIZER_HOP_LENGTH;
++    const int          n_samples = (T - drop_frames) * TOKENIZER_HOP_LENGTH;
+     std::vector<float> audio((size_t) n_samples);
+-    ggml_backend_tensor_get(h, audio.data(), 0, (size_t) n_samples * sizeof(float));
++    ggml_backend_tensor_get(h, audio.data(), (size_t) (drop_frames - conv_start) * TOKENIZER_HOP_LENGTH * sizeof(float),
++                            (size_t) n_samples * sizeof(float));
+     return audio;
+ }
+ 
+diff --git a/src/pipeline-codec.h b/src/pipeline-codec.h
+index a6cea8c..5e62643 100644
+--- a/src/pipeline-codec.h
++++ b/src/pipeline-codec.h
+@@ -177,8 +177,12 @@ bool pipeline_codec_ensure_encoder(PipelineCodec * pc);
+ 
+ // Decode RVQ codes into a 24 kHz mono waveform.
+ //   codes: flat int32 buffer, [K, T] row-major (T fastest).
+-// Returns audio of length T * TOKENIZER_HOP_LENGTH, empty on failure.
+-std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * codes, int K, int T);
++//   drop_frames: leading frames that only serve as context. They still run
++//   through the quantizer, pre conv and transformer, but the upsample + DAC
++//   conv stack only sees the last CODEC_CONV_CTX_FRAMES of them, so their
++//   audio is never synthesised.
++// Returns audio of length (T - drop_frames) * TOKENIZER_HOP_LENGTH, empty on failure.
++std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * codes, int K, int T, int drop_frames = 0);
+ 
+ // Reset one stream state set to the zero context: allocates the state
+ // tensors on first call (stream_sets must be written before that),
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index c6fa13a..efb7fa4 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -1006,7 +1006,7 @@ static void tts_slot_complete(TtsEngine * e, TtsSlot & s) {
+             // reference codes prepends the buffer so the onset is voiced with
+             // the reference's causal state, mirroring the upstream pipeline
+             // which decodes reference plus generated then trims; the seeded
+-            // samples strip from the front afterwards. The seed caps at the
++            // frames only feed context, their audio is never synthesised. The seed caps at the
+             // derived left context, so a reference longer than that window
+             // contributes only its tail.
+             const int chunk_frames    = pt->codec_chunk_frames;
+@@ -1032,16 +1032,13 @@ static void tts_slot_complete(TtsEngine * e, TtsSlot & s) {
+             }
+             Timer              t_codec;
+             std::vector<float> audio =
+-                codec_chunked_decode(&pt->codec, codes_kt.data(), num_codebooks, T_dec, chunk_frames, left_ctx_frames);
++                codec_chunked_decode(&pt->codec, codes_kt.data(), num_codebooks, T_dec, chunk_frames, left_ctx_frames, seed);
+             s.perf.codec_ms += t_codec.ms();
+             if (audio.empty()) {
+                 qt_set_error("tts_slot_complete: codec decode returned no audio");
+                 qt_log(QT_LOG_ERROR, "[Pipeline] codec decode returned no audio");
+                 st = QT_STATUS_GENERATE_FAILED;
+             } else {
+-                if (seed > 0) {
+-                    audio.erase(audio.begin(), audio.begin() + (size_t) seed * (size_t) TOKENIZER_HOP_LENGTH);
+-                }
+                 if (params->dump_dir) {
+                     DebugDumper d;
+                     debug_init(&d, params->dump_dir);

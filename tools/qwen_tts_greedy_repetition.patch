@@ -1,0 +1,33 @@
+diff --git a/src/sampling.h b/src/sampling.h
+index e6c13fd..88341d1 100644
+--- a/src/sampling.h
++++ b/src/sampling.h
+@@ -76,8 +76,8 @@ static inline void apply_repetition_penalty(float *         logits,
+ //   5. softmax
+ //   6. multinomial via philox_uniform_fill(seed, philox_subseq, 0)
+ //
+-// Greedy path: temperature <= 0 returns argmax over the suppressed
+-// logits, no rep_pen, no philox draw.
++// Greedy path: temperature <= 0 returns argmax after applying the
++// repetition penalty, without a Philox draw.
+ //
+ // Buffers are thread_local to avoid alloc per token.
+ static int sample_top_k_p(float *         logits,
+@@ -91,6 +91,8 @@ static int sample_top_k_p(float *         logits,
+                           int64_t         seed,
+                           int64_t         philox_subseq,
+                           float *         dump_u_out) {
++    apply_repetition_penalty(logits, V, history, n_history, rep_pen);
++
+     if (temperature <= 0.0f) {
+         if (dump_u_out) {
+             *dump_u_out = -1.0f;
+@@ -98,8 +100,6 @@ static int sample_top_k_p(float *         logits,
+         return (int) (std::max_element(logits, logits + V) - logits);
+     }
+ 
+-    apply_repetition_penalty(logits, V, history, n_history, rep_pen);
+-
+     float inv_temp = 1.0f / temperature;
+     for (int i = 0; i < V; i++) {
+         logits[i] *= inv_temp;

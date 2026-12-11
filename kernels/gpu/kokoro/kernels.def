@@ -1,0 +1,10 @@
+// kernels/gpu/kokoro/kernels.def: Kokoro-82M kernels for cuda, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// The kernels are header-only device code compiled into models/kokoro/cuda/kokoro_cuda.cu (no launcher symbols
+// exported), so nothing is registered here yet:
+//   kk_kernels.cuh  PL-BERT embed/LN/attention, persistent bi-LSTM (k_lstm), AdaLN, durations, packed-segment
+//                   InstanceNorm stats, AdaIN+act, depthwise ConvT, SineGen+Philox source, STFT/iSTFT, k_conv_v2
+//                   (dilation-phase implicit GEMM), k_gemm (fixed-order fp32 GEMM: batch-invariant)   [from kokoro-hip]
+//   kc_gen.cuh      channel-major generator glue for the vck conv family (transpose, STFT, im2col, iSTFT)
+//   adain_act.cuh   fused AdaIN1d + Snake/LeakyReLU (Welford, batch-invariant merge order)
+//   conv1d_phase.cuh initial dilation-phase FFMA conv (prototype only; superseded by vck_conv1d)

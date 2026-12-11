@@ -1,0 +1,79 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index a13735c..36a0e13 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -403,8 +403,13 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
+     },
+     [GGML_TYPE_BF16] = {
+         .from_float               = (ggml_from_float_t) ggml_cpu_fp32_to_bf16,
++#ifdef GGML_VEC_DOT_BF16_F32
++        .vec_dot                  = (ggml_vec_dot_t) ggml_vec_dot_bf16_f32,
++        .vec_dot_type             = GGML_TYPE_F32,
++#else
+         .vec_dot                  = (ggml_vec_dot_t) ggml_vec_dot_bf16,
+         .vec_dot_type             = GGML_TYPE_BF16,
++#endif
+         .nrows                    = 1,
+     },
+     [GGML_TYPE_TQ1_0] = {
+diff --git a/src/ggml-cpu/vec.cpp b/src/ggml-cpu/vec.cpp
+index 9ff7335..a77f5c4 100644
+--- a/src/ggml-cpu/vec.cpp
++++ b/src/ggml-cpu/vec.cpp
+@@ -261,6 +261,39 @@ void ggml_vec_dot_bf16(int n, float * GGML_RESTRICT s, size_t bs, ggml_bf16_t *
+     *s = sumf;
+ }
+ 
++#ifdef GGML_VEC_DOT_BF16_F32
++// Widening a BF16 to F32 is exact (bits << 16), and the loop keeps ggml_vec_dot_f32's NEON order (4 accumulators of
++// 4 lanes over 16-element steps, pairwise reduce, scalar tail), so the result is bit-identical to the same row
++// stored as F32 while the weight stream (the bound at M = 1) is half the bytes.
++void ggml_vec_dot_bf16_f32(int n, float * GGML_RESTRICT s, size_t bs, const ggml_bf16_t * GGML_RESTRICT x, size_t bx, const float * GGML_RESTRICT y, size_t by, int nrc) {
++    assert(nrc == 1);
++    GGML_UNUSED(nrc);
++    GGML_UNUSED(bx);
++    GGML_UNUSED(by);
++    GGML_UNUSED(bs);
++    const uint16_t * xs = (const uint16_t *) x;
++    const int np = (n & ~(GGML_F32_STEP - 1));
++    float32x4_t sum[4] = { vdupq_n_f32(0.0f), vdupq_n_f32(0.0f), vdupq_n_f32(0.0f), vdupq_n_f32(0.0f) };
++    for (int i = 0; i < np; i += 16) {
++        const uint16x8_t a0 = vld1q_u16(xs + i);
++        const uint16x8_t a1 = vld1q_u16(xs + i + 8);
++        sum[0] = vfmaq_f32(sum[0], vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(a0), 16)), vld1q_f32(y + i));
++        sum[1] = vfmaq_f32(sum[1], vreinterpretq_f32_u32(vshll_high_n_u16(a0, 16)), vld1q_f32(y + i + 4));
++        sum[2] = vfmaq_f32(sum[2], vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(a1), 16)), vld1q_f32(y + i + 8));
++        sum[3] = vfmaq_f32(sum[3], vreinterpretq_f32_u32(vshll_high_n_u16(a1, 16)), vld1q_f32(y + i + 12));
++    }
++    sum[0] = vaddq_f32(sum[0], sum[2]);
++    sum[1] = vaddq_f32(sum[1], sum[3]);
++    sum[0] = vaddq_f32(sum[0], sum[1]);
++    float sumf = vaddvq_f32(sum[0]);
++    for (int i = np; i < n; ++i) {
++        const float xi = GGML_BF16_TO_FP32(x[i]);
++        sumf += xi*y[i];
++    }
++    *s = sumf;
++}
++#endif
++
+ void ggml_vec_dot_f16(int n, float * GGML_RESTRICT s, size_t bs, ggml_fp16_t * GGML_RESTRICT x, size_t bx, ggml_fp16_t * GGML_RESTRICT y, size_t by, int nrc) {
+     assert(nrc == 1);
+     GGML_UNUSED(nrc);
+diff --git a/src/ggml-cpu/vec.h b/src/ggml-cpu/vec.h
+index c54ed3f..1819373 100644
+--- a/src/ggml-cpu/vec.h
++++ b/src/ggml-cpu/vec.h
+@@ -69,6 +69,12 @@ extern ggml_fp16_t ggml_table_gelu_quick_f16[1 << 16];
+ 
+ void ggml_vec_dot_f32(int n, float * GGML_RESTRICT s, size_t bs, const float * GGML_RESTRICT x, size_t bx, const float * GGML_RESTRICT y, size_t by, int nrc);
+ void ggml_vec_dot_bf16(int n, float * GGML_RESTRICT s, size_t bs, ggml_bf16_t * GGML_RESTRICT x, size_t bx, ggml_bf16_t * GGML_RESTRICT y, size_t by, int nrc);
++#if defined(GGML_SIMD) && defined(__ARM_NEON) && defined(__aarch64__) && !defined(__ARM_FEATURE_SVE)
++// aarch64 NEON: BF16 weights times F32 activations (vec_dot_type F32). ggml_vec_dot_bf16 has no NEON path and
++// rounds the activations to BF16; this keeps them in F32, so a BF16 row gives exactly the F32 row's dot product.
++#define GGML_VEC_DOT_BF16_F32 1
++void ggml_vec_dot_bf16_f32(int n, float * GGML_RESTRICT s, size_t bs, const ggml_bf16_t * GGML_RESTRICT x, size_t bx, const float * GGML_RESTRICT y, size_t by, int nrc);
++#endif
+ void ggml_vec_dot_f16(int n, float * GGML_RESTRICT s, size_t bs, ggml_fp16_t * GGML_RESTRICT x, size_t bx, ggml_fp16_t * GGML_RESTRICT y, size_t by, int nrc);
+ void ggml_vec_dot_f16_f32(int n, float * GGML_RESTRICT s, size_t bs, const ggml_fp16_t * GGML_RESTRICT x, size_t bx, const float * GGML_RESTRICT y, size_t by, int nrc);
+ 

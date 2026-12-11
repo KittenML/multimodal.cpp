@@ -1,0 +1,876 @@
+// The generic Multimodal.cpp backend: serves any model plugin compiled into the core library (models/<name>/, loaded
+// through the public C ABI core/include/multimodal.h). One mm_engine per configured device is shared by every model
+// on it; each server model is one mm_model_load on that engine.
+//
+// Config (server JSON):
+//   "engines": {"gpu0": {"device_kind": "cuda", "device": 0, "lane": null, "lanes_json": null, "cpuset": null,
+//                        "threads_host": 0, "max_inflight": 0, "device_arena_bytes": 0, "flags": []}}
+//   "models": [{"name": "kokoro", "backend": "multimodal", "engine": "gpu0", "plugin": "kokoro",
+//               "pack": "packs/kokoro", "revision": null, "sha256": null, "mode": null,
+//               "options": {}, "default_voice": "af_heart", "native_formats": null,
+//               "max_inflight": 4, "max_queue": 2, "queue_timeout_ms": 10000}]
+// "plugin" defaults to "name" and "engine" to "default" (device_kind auto, device 0).
+//
+// Threading: events arrive on the core's publisher thread through a per-request callback (mm_tts_params.on_event);
+// the callback copies the bytes and hands them to the request's Sink, which only posts to the connection's strand,
+// so the publisher thread never waits on a socket.
+#include <atomic>
+#include <cctype>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <unordered_map>
+
+#include "host.h"
+#include "util.h"
+
+namespace vc {
+namespace {
+
+std::mutex g_cfg_mu;
+json g_engine_cfgs = json::object();
+std::string g_default_lanes;  // --lanes-json or the installed share/multimodal/lanes.json; "" = the built-in table
+std::mutex g_lost_mu;
+std::function<void(const std::string&, const std::string&)> g_lost_hook;
+
+Error from_vc(int32_t status, const mm_error* e) {
+  const mm_error_info* info = mm_error_lookup(status);
+  Error out;
+  int http = e && e->http_status ? e->http_status : info->http_status;
+  if (status == MM_ERR_AGAIN || status == MM_ERR_OVERLOADED) http = 429;
+  out.code = e && e->code[0] ? e->code : (info->code ? info->code : "internal_error");
+  out.param = e ? e->param : "";
+  out.message = e && e->message[0] ? e->message : out.code;
+  if (status == MM_ERR_UNSUPPORTED) {  // the plugin does not implement this option: a client error, fails closed
+    http = 400;
+    out.code = "unsupported_parameter";
+  } else if (status == MM_ERR_NOT_READY) {
+    http = 503;
+    out.code = "service_unavailable";
+  } else if (status < 100 && http != 429) {  // other internal codes are never shown to a client as such
+    http = 500;
+    out.code = "internal_error";
+    out.param.clear();
+  }
+  if (http == 0) http = 500;
+  out.http = http;
+  out.status = http == 429                ? MM_ERR_OVERLOADED
+               : http == 503              ? MM_ERR_SERVICE_UNAVAILABLE
+               : (http >= 400 && http < 500) ? MM_ERR_INVALID_REQUEST
+                                          : MM_ERR_INTERNAL;
+  out.type = http == 429 ? "rate_limit_error" : http >= 500 ? "server_error" : "invalid_request_error";
+  return out;
+}
+
+json error_json(const Error& e) {
+  json j = e.to_json();
+  j["http"] = e.http;
+  return j;
+}
+
+int32_t mm_format_of(const std::string& f) {
+  if (f == "pcm") return MM_FORMAT_PCM;
+  if (f == "wav") return MM_FORMAT_WAV;
+  if (f == "mp3") return MM_FORMAT_MP3;
+  if (f == "opus") return MM_FORMAT_OPUS;
+  if (f == "aac") return MM_FORMAT_AAC;
+  if (f == "flac") return MM_FORMAT_FLAC;
+  return -1;
+}
+
+// ------------------------------------------------------------------------------------------- engines
+struct Engine {
+  std::string key;
+  mm_engine* e = nullptr;
+  ~Engine() {
+    if (e) mm_engine_destroy(e);
+  }
+};
+
+std::mutex g_engines_mu;
+std::map<std::string, std::weak_ptr<Engine>> g_engines;
+
+std::shared_ptr<Engine> engine_for(const std::string& key, std::string* err) {
+  std::lock_guard<std::mutex> lk(g_engines_mu);
+  if (auto it = g_engines.find(key); it != g_engines.end())
+    if (auto sp = it->second.lock()) return sp;
+  json ec = json::object();
+  {
+    std::lock_guard<std::mutex> lk2(g_cfg_mu);
+    if (g_engine_cfgs.contains(key)) ec = g_engine_cfgs[key];
+    else if (key != "default") {
+      *err = "engine \"" + key + "\" is not defined under \"engines\"";
+      return nullptr;
+    }
+  }
+  if (!ec.is_object()) {
+    *err = "engine \"" + key + "\" must be a JSON object";
+    return nullptr;
+  }
+  const auto kind = ec.find("device_kind");
+  constexpr const char* device_help = "Use auto, cpu, cuda, hip (ROCm), metal or vulkan.";
+  if (kind != ec.end() && !kind->is_string()) {
+    *err = "engine \"" + key + "\": device_kind must be a string. " + device_help;
+    return nullptr;
+  }
+  const std::string dk = kind == ec.end() ? "auto" : kind->get<std::string>();
+  const int32_t device_kind = dk == "cuda" ? MM_DEVICE_CUDA : dk == "hip" ? MM_DEVICE_HIP
+                              : dk == "cpu" ? MM_DEVICE_CPU : dk == "metal" ? MM_DEVICE_METAL
+                              : dk == "vulkan" ? MM_DEVICE_VULKAN : MM_DEVICE_AUTO;
+  if (device_kind == MM_DEVICE_AUTO && dk != "auto") {
+    *err = "engine \"" + key + "\": unknown device_kind \"" + dk + "\". " + device_help;
+    return nullptr;
+  }
+  // Strings the config struct points at must outlive mm_engine_create only.
+  std::string lanes = ec.contains("lanes_json") && ec["lanes_json"].is_string() ? ec["lanes_json"].get<std::string>() : "";
+  if (lanes.empty()) {
+    std::lock_guard<std::mutex> lk2(g_cfg_mu);
+    lanes = g_default_lanes;  // most plugins' lane entries live in config/lanes.json, not the core's built-in table
+  }
+  const std::string lane = ec.contains("lane") && ec["lane"].is_string() ? ec["lane"].get<std::string>() : "";
+  const std::string cpuset = ec.contains("cpuset") && ec["cpuset"].is_string() ? ec["cpuset"].get<std::string>() : "";
+  mm_engine_config c{};
+  c.struct_size = sizeof(c);
+  c.abi_version = MM_ABI_VERSION;
+  c.device_kind = device_kind;
+  c.device = ec.value("device", 0);
+  c.lanes_json = lanes.empty() ? nullptr : lanes.c_str();
+  c.lane = lane.empty() ? nullptr : lane.c_str();
+  c.cpuset = cpuset.empty() ? nullptr : cpuset.c_str();
+  c.threads_host = ec.value("threads_host", 0);
+  c.max_inflight = ec.value("max_inflight", 0);
+  c.device_arena_bytes = ec.value("device_arena_bytes", uint64_t(0));
+  c.host_arena_bytes = ec.value("host_arena_bytes", uint64_t(0));
+  c.min_free_device_bytes = ec.value("min_free_device_bytes", uint64_t(0));
+  for (const auto& f : ec.value("flags", json::array())) {
+    const std::string s = f.is_string() ? f.get<std::string>() : "";
+    if (s == "lab") c.flags |= MM_CFG_LAB;
+    else if (s == "timeline") c.flags |= MM_CFG_TIMELINE_ALLOWED;
+    else if (s == "no_graphs") c.flags |= MM_CFG_NO_GRAPHS;
+    else if (s == "spin_keepwarm") c.flags |= MM_CFG_SPIN_KEEPWARM;
+    else if (s == "deterministic_commit") c.flags |= MM_CFG_DETERMINISTIC_COMMIT;
+    else {
+      *err = "engine " + key + ": unknown flag \"" + s + "\"";
+      return nullptr;
+    }
+  }
+  auto sp = std::make_shared<Engine>();
+  sp->key = key;
+  mm_error e{};
+  const int32_t st = mm_engine_create(&c, &sp->e, &e);
+  if (st != MM_OK) {
+    *err = "mm_engine_create(" + key + ") failed (" + std::to_string(st) + "): " + e.message;
+    sp->e = nullptr;
+    return nullptr;
+  }
+  g_engines[key] = sp;
+  return sp;
+}
+
+// ------------------------------------------------------------------------------------------- backend
+class VcBackend final : public Backend {
+ public:
+  ~VcBackend() override { shutdown(); }
+
+  bool init(const std::string& name, const json& cfg, std::string* err) {
+    name_ = name;
+    plugin_ = cfg.value("plugin", name);
+    engine_ = engine_for(cfg.value("engine", std::string("default")), err);
+    if (!engine_) return false;
+    auto str = [&](const char* k) {
+      return cfg.contains(k) && cfg[k].is_string() ? cfg[k].get<std::string>() : std::string();
+    };
+    const std::string pack = str("pack"), rev = str("revision"), sha = str("sha256"), mode = str("mode");
+    const std::string opts = cfg.contains("options") ? cfg["options"].dump() : std::string();
+    mm_model_desc d{};
+    d.struct_size = sizeof(d);
+    d.name = plugin_.c_str();
+    d.pack = pack.empty() ? nullptr : pack.c_str();
+    d.revision = rev.empty() ? nullptr : rev.c_str();
+    d.sha256 = sha.empty() ? nullptr : sha.c_str();
+    d.mode = mode.empty() ? nullptr : mode.c_str();
+    d.options_json = opts.empty() ? nullptr : opts.c_str();
+    d.priority_class = cfg.value("priority_class", 0);
+    d.device_bytes_budget = cfg.value("device_bytes_budget", uint64_t(0));
+    mm_error e{};
+    const int64_t t0 = now_ns();
+    int32_t st = mm_model_load(engine_->e, &d, &model_, &e);
+    if (st != MM_OK) {
+      *err = "mm_model_load(" + plugin_ + ") failed (" + std::to_string(st) + " " + e.code + "): " + e.message;
+      model_ = 0;
+      return false;
+    }
+    load_ms_ = double(now_ns() - t0) / 1e6;
+    info_ = mm_model_info{};
+    info_.struct_size = sizeof(info_);
+    if (mm_model_info_get(engine_->e, model_, &info_) != MM_OK) {
+      *err = "mm_model_info_get failed";
+      return false;
+    }
+    rate_ = info_.sample_rate > 0 ? info_.sample_rate : 24000;
+    max_input_chars_ = cfg.value("max_input_chars", size_t(40000));
+    default_voice_ = str("default_voice");
+    effective_ = {{"model", name_}, {"model_revision", info_.revision}, {"engine_version", MM_GIT_SHA}};
+    for (const char* key : {"dtype", "quant"}) {
+      const auto value = str(key);
+      if (!value.empty()) effective_[key] = value;
+    }
+    if (cfg.contains("native_formats") && cfg["native_formats"].is_array()) {
+      for (const auto& f : cfg["native_formats"]) native_.insert(f.get<std::string>());
+      native_fixed_ = true;
+    }
+    if (info_.task == MM_TASK_TTS) {
+      std::vector<char> buf(1 << 16);
+      size_t len = 0;
+      st = mm_voices_json(engine_->e, model_, buf.data(), buf.size(), &len);
+      if (st == MM_ERR_TOO_SMALL) {
+        buf.resize(len);
+        st = mm_voices_json(engine_->e, model_, buf.data(), buf.size(), &len);
+      }
+      if (st == MM_OK) {
+        try {
+          voices_ = json::parse(buf.data());
+        } catch (...) {
+          voices_ = json::array();
+        }
+      }
+      if (!default_voice_.empty()) {
+        mm_voice_id v = 0;
+        mm_error ve{};
+        if (mm_voice_lookup(engine_->e, model_, default_voice_.c_str(), &v, &ve) != MM_OK) {
+          *err = "default voice " + default_voice_ + " not found in " + plugin_;
+          return false;
+        }
+        std::lock_guard<std::mutex> lk(voices_mu_);
+        voice_ids_[default_voice_] = v;
+      }
+    }
+    return true;
+  }
+
+  std::string kind() const override { return info_.task == MM_TASK_ASR ? "asr" : "tts"; }
+
+  json info() const override {
+    const uint32_t caps = info_.caps;
+    json j = {{"backend", "multimodal"},
+              {"plugin", plugin_},
+              {"engine", engine_ ? engine_->key : ""},
+              {"sample_rate", rate_},
+              {"precision_tier", info_.precision_tier == MM_TIER_P ? "P" : "X"},
+              {"engine_backend", info_.backend},
+              {"lane", info_.lane},
+              {"mode", info_.mode},
+              {"revision", info_.revision},
+              {"sha256", info_.sha256},
+              {"evidence", info_.evidence},
+              {"device_bytes", info_.device_bytes},
+              {"host_bytes", info_.host_bytes},
+              {"load_ms", load_ms_},
+              {"max_input_chars", max_input_chars_},
+              {"sessions", (caps & MM_CAP_TEXT_SESSIONS) != 0},
+              {"streaming_audio", (caps & MM_CAP_STREAM_AUDIO_OUT) != 0},
+              {"batch_invariant", (caps & MM_CAP_BATCH_INVARIANT) != 0},
+              {"seeded_determinism", (caps & MM_CAP_SEEDED_DETERMINISM) != 0},
+              {"word_timestamps", (caps & MM_CAP_WORD_TIMESTAMPS) != 0},
+              {"build", json::parse(mm_build_info(), nullptr, false)}};
+    if (info_.task == MM_TASK_ASR) j["streaming_input"] = (caps & MM_CAP_AUDIO_STREAM_IN) != 0;
+    if (info_.task == MM_TASK_TTS) {
+      j["reference_audio"] = (caps & MM_CAP_TTS_REFERENCE_AUDIO) != 0;
+      j["response_formats"] = {"pcm", "wav", "mp3", "opus", "aac", "flac"};
+      j["stream_formats"] = {"audio", "sse", "ndjson"};
+      j["voices"] = voices_;
+      if (!default_voice_.empty()) j["default_voice"] = default_voice_;
+      std::lock_guard<std::mutex> lk(fmt_mu_);
+      j["native_formats"] = json(std::vector<std::string>(native_.begin(), native_.end()));
+    }
+    return j;
+  }
+
+  json stats() override {
+    mm_stats s{};
+    s.struct_size = sizeof(s);
+    if (!engine_ || mm_stats_get(engine_->e, &s) != MM_OK) return json::object();
+    // Engine-wide numbers (shared by the models of one engine), labelled by the engine key in /metrics.
+    return json{{"engine_key", engine_->key},
+                {"models_loaded", s.models_loaded},
+                {"active_requests", s.active_requests},
+                {"queued_requests", s.queued_requests},
+                {"active_sessions", s.active_sessions},
+                {"live_rows", s.live_rows},
+                {"device_arena_bytes", s.device_arena_bytes},
+                {"device_arena_used", s.device_arena_used},
+                {"host_arena_used", s.host_arena_used},
+                {"requests_done", s.requests_done},
+                {"requests_failed", s.requests_failed},
+                {"requests_cancelled", s.requests_cancelled},
+                {"requests_rejected", s.requests_rejected},
+                {"steps", s.steps},
+                {"inflight_gauge", s.inflight_gauge}};
+  }
+
+  // Whether the plugin encodes `fmt` itself; otherwise the server wraps PCM (wav) or encodes (the others).
+  bool native_format(const std::string& fmt) {
+    if (fmt == "pcm") return true;
+    std::lock_guard<std::mutex> lk(fmt_mu_);
+    if (native_fixed_) return native_.count(fmt) != 0;
+    if (refused_.count(fmt)) return false;
+    return true;  // try it once; a refusal is remembered (submit_tts)
+  }
+
+  Error start_tts(const TtsParams& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    if (stopping_) return unavailable_error("model is shutting down");
+    const bool ggml_custom = plugin_ == "qwen3-tts-custom";
+    if (!p.instructions.empty() && !ggml_custom && plugin_ != "qwen3-tts-custom-native" &&
+        plugin_ != "qwen3-tts-design-native")
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "instructions are unavailable for this model. Omit the field or use Qwen3-TTS CustomVoice",
+                         "instructions");
+    if (p.control.contains("x_vector_only_mode") && plugin_ != "qwen3-tts-base" && plugin_ != "qwen3-tts-base-native")
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "x_vector_only requires Qwen3-TTS Base", "x_vector_only");
+    if (p.control.contains("reference_audio_b64") && !(info_.caps & MM_CAP_TTS_REFERENCE_AUDIO))
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "this model does not accept a per-request reference", "reference_audio_b64");
+    json effective;
+    if (p.benchmark_rate != 0) {
+      if (p.benchmark_rate != rate_)
+        return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_sample_rate", "sample_rate must match the model's output",
+                           "sample_rate");
+      effective = effective_;
+      if (!p.seed)
+        return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_seed", "NDJSON requires a seed", "seed");
+      effective["seed"] = *p.seed;
+      if (!p.voice.empty()) effective["voice"] = p.voice;
+      else if (!default_voice_.empty()) effective["voice"] = default_voice_;
+      for (const auto& [key, expected] : p.benchmark_settings.items()) {
+        if (!effective.contains(key) || effective[key] != expected)
+          return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_setting",
+                             "setting is unsupported or does not match the loaded model: " + key, key);
+      }
+    }
+    mm_tts_params rp{};
+    rp.struct_size = sizeof(rp);
+    rp.model = model_;
+    rp.text = p.input.data();
+    rp.text_len = p.input.size();
+    if (Error e = voice_id(p.voice, &rp.voice)) return e;
+    rp.language = p.language.empty() ? nullptr : p.language.c_str();
+    rp.request_id = p.request_id.empty() ? nullptr : p.request_id.c_str();
+    if (p.seed) {
+      rp.flags |= MM_REQ_SEED;
+      rp.seed = *p.seed;
+    }
+    if (Error e = fill_sampler(p.sampler, &rp.sampler)) return e;
+    rp.speed = p.speed;
+    // OpenAI semantics: stream=false -> one complete file; a streamed wav -> the buffered complete WAV (its header
+    // carries the true length); every other format streams progressively.
+    rp.output = !p.stream ? MM_OUTPUT_COMPLETE
+                : (p.response_format == "wav" && p.stream_format == "audio") ? MM_OUTPUT_STREAM_FILE
+                                                                             : MM_OUTPUT_STREAM;
+    std::string control;
+    if (!p.instructions.empty()) {
+      auto controls = p.control;
+      controls[ggml_custom ? "instruct" : "instructions"] = p.instructions;
+      control = controls.dump();
+    } else if (p.control.is_object() && !p.control.empty()) {
+      control = p.control.dump();
+    }
+    rp.control_json = control.empty() ? nullptr : control.c_str();
+    rp.deadline_ns = p.deadline_ns;
+    rp.on_event = &VcBackend::on_event_cb;
+    auto req = std::make_shared<Req>();
+    req->self = this;
+    req->sink = std::move(sink);
+    req->chars = p.input.size();
+    req->tts = true;
+    req->effective = std::move(effective);
+    req->rate = rate_;
+    req->format = p.response_format;
+    req->headers = json{{"format", p.response_format}, {"sample_rate", rate_}, {"model", name_},
+                        {"content_type", content_type_for(p.response_format, p.stream_format == "sse")}};
+    rp.on_event_user = req.get();
+    // Native encoding first; when the plugin refuses the format, ask for PCM and let the server encode.
+    bool native = native_format(p.response_format);
+    rp.format = native ? mm_format_of(p.response_format) : MM_FORMAT_PCM;
+    req->headers["encode"] = native ? "" : p.response_format;
+    mm_request_id id = 0;
+    Error e = submit(req, [&](mm_error* ve) { return mm_tts_submit(engine_->e, &rp, &id, ve); }, &id);
+    if (e && native && p.response_format != "pcm" &&
+        (e.param == "response_format" || e.code == "invalid_response_format")) {
+      {
+        std::lock_guard<std::mutex> lk(fmt_mu_);
+        refused_.insert(p.response_format);
+      }
+      rp.format = MM_FORMAT_PCM;
+      req->headers["encode"] = p.response_format;
+      e = submit(req, [&](mm_error* ve) { return mm_tts_submit(engine_->e, &rp, &id, ve); }, &id);
+    } else if (!e && native && p.response_format != "pcm") {
+      std::lock_guard<std::mutex> lk(fmt_mu_);
+      native_.insert(p.response_format);
+    }
+    if (e) return e;
+    *handle = id;
+    return {};
+  }
+
+  Error start_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    return submit_asr(std::move(p), std::move(sink), handle, false);
+  }
+
+  Error start_asr_stream(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    if (!(info_.caps & MM_CAP_AUDIO_STREAM_IN)) return Backend::start_asr_stream(std::move(p), std::move(sink), handle);
+    return submit_asr(std::move(p), std::move(sink), handle, true);
+  }
+
+  Error feed_asr_stream(uint64_t h, const void* pcm, size_t bytes) override {
+    mm_error e{};
+    const int32_t st = mm_asr_stream_feed(engine_->e, h, pcm, bytes, &e);
+    if (st != MM_OK) return from_vc(st, &e);
+    std::lock_guard<std::mutex> lk(mu_);
+    if (auto it = by_id_.find(h); it != by_id_.end()) it->second->bytes_in += bytes;
+    return {};
+  }
+
+  Error finalize_asr_stream(uint64_t h) override {
+    mm_error e{};
+    const int32_t st = mm_asr_stream_finalize(engine_->e, h, &e);
+    return st == MM_OK ? Error{} : from_vc(st, &e);
+  }
+
+  Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
+    if (stopping_) return unavailable_error("model is shutting down");
+    if (plugin_ != "whisper-turbo" && (p.beam_size != 0 || p.vad))
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "this model does not support the Whisper decoding options", p.vad ? "vad" : "beam_size");
+    if (p.vad) p.control["vad"] = *p.vad;
+    auto req = std::make_shared<Req>();
+    req->self = this;
+    req->sink = std::move(sink);
+    req->tts = false;
+    req->asr_stream = stream;
+    req->asr = std::move(p);  // the PCM stays alive until DONE (the plugin may read it asynchronously)
+    req->want_words = req->asr.word_timestamps;
+    const AsrParams& a = req->asr;
+    mm_asr_params ap{};
+    ap.struct_size = sizeof(ap);
+    ap.model = model_;
+    ap.audio = a.pcm.data();
+    ap.audio_len = a.pcm.size() * sizeof(float);
+    ap.input = MM_AUDIO_IN_PCM_F32;
+    ap.sample_rate = a.sample_rate;
+    ap.language = a.language.empty() ? nullptr : a.language.c_str();
+    ap.prompt = a.prompt.empty() ? nullptr : a.prompt.c_str();
+    ap.task = a.translate ? MM_ASR_TRANSLATE : MM_ASR_TRANSCRIBE;
+    ap.timestamps = a.word_timestamps      ? MM_TIMESTAMPS_WORD
+                    : a.segment_timestamps ? MM_TIMESTAMPS_SEGMENT
+                                           : MM_TIMESTAMPS_NONE;
+    ap.temperature = a.temperature;
+    ap.beam_size = a.beam_size;
+    ap.request_id = a.request_id.empty() ? nullptr : a.request_id.c_str();
+    ap.deadline_ns = a.deadline_ns;
+    const std::string control = a.control.is_object() && !a.control.empty() ? a.control.dump() : std::string();
+    ap.control_json = control.empty() ? nullptr : control.c_str();
+    ap.on_event = &VcBackend::on_event_cb;
+    ap.on_event_user = req.get();
+    mm_request_id id = 0;
+    auto start = stream ? mm_asr_stream_open : mm_asr_submit;
+    if (Error e = submit(req, [&](mm_error* ve) { return start(engine_->e, &ap, &id, ve); }, &id)) return e;
+    *handle = id;
+    return {};
+  }
+
+  bool supports_sessions() const override { return (info_.caps & MM_CAP_TEXT_SESSIONS) != 0; }
+
+  Error session_open(const TtsParams& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    if (stopping_) return unavailable_error("model is shutting down");
+    if (!p.instructions.empty())
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "instructions require the HTTP speech route with a compatible model", "instructions");
+    if (p.control.contains("x_vector_only_mode"))
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "x_vector_only requires the HTTP speech route with Qwen3-TTS Base", "x_vector_only");
+    if (p.control.contains("reference_audio_b64"))
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "per-request reference audio requires the HTTP speech route", "reference_audio_b64");
+    if (p.response_format != "pcm")
+      return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_response_format",
+                         "WebSocket sessions stream raw pcm (s16le mono at the model's sample rate)", "response_format");
+    mm_tts_session_params sp{};
+    sp.struct_size = sizeof(sp);
+    sp.model = model_;
+    if (Error e = voice_id(p.voice, &sp.voice)) return e;
+    sp.language = p.language.empty() ? nullptr : p.language.c_str();
+    sp.request_id = p.request_id.empty() ? nullptr : p.request_id.c_str();
+    if (p.seed) {
+      sp.flags |= MM_REQ_SEED;
+      sp.seed = *p.seed;
+    }
+    if (Error e = fill_sampler(p.sampler, &sp.sampler)) return e;
+    sp.speed = p.speed;
+    sp.format = MM_FORMAT_PCM;
+    sp.deadline_ns = p.deadline_ns;
+    sp.on_event = &VcBackend::on_event_cb;
+    auto req = std::make_shared<Req>();
+    req->self = this;
+    req->sink = std::move(sink);
+    req->tts = true;
+    req->rate = rate_;
+    req->format = "pcm";
+    req->headers = json{{"format", "pcm"}, {"sample_rate", rate_}, {"model", name_}, {"encode", ""},
+                        {"content_type", "audio/pcm"}};
+    sp.on_event_user = req.get();
+    mm_session_id id = 0;
+    if (Error e = submit(req, [&](mm_error* ve) { return mm_tts_session_open(engine_->e, &sp, &id, ve); }, &id))
+      return e;
+    *handle = id;
+    return {};
+  }
+
+  Error session_append(uint64_t h, const std::string& text) override {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (auto it = by_id_.find(h); it != by_id_.end()) it->second->chars += text.size();
+    }
+    mm_error e{};
+    const int32_t st = mm_tts_session_append(engine_->e, h, text.data(), text.size(), &e);
+    return st == MM_OK ? Error{} : from_vc(st, &e);
+  }
+  Error session_commit(uint64_t h) override {
+    mm_error e{};
+    const int32_t st = mm_tts_session_commit(engine_->e, h, &e);
+    return st == MM_OK ? Error{} : from_vc(st, &e);
+  }
+  Error session_done(uint64_t h) override {
+    mm_error e{};
+    const int32_t st = mm_tts_session_done(engine_->e, h, &e);
+    return st == MM_OK ? Error{} : from_vc(st, &e);
+  }
+
+  void cancel(uint64_t h, int reason) override {
+    if (!engine_ || !model_) return;
+    mm_cancel(engine_->e, h, reason == 1 ? MM_CANCEL_DEADLINE : reason == 2 ? MM_CANCEL_SHUTDOWN : MM_CANCEL_REQUEST);
+  }
+
+  void shutdown() override {
+    if (stopping_.exchange(true)) return;
+    if (engine_ && model_) {
+      // Unload cancels this model's requests and delivers their terminal events (through on_event_cb) first.
+      mm_model_unload(engine_->e, model_);
+      model_ = 0;
+    }
+    std::unordered_map<Req*, std::shared_ptr<Req>> left;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      left.swap(live_);
+      by_id_.clear();
+    }
+    for (auto& [p, r] : left)
+      if (!r->done.exchange(true))
+        r->sink->on_done(MM_ERR_CANCELLED,
+                         error_json(Error::make(MM_ERR_CANCELLED, 503, "shutdown", "server shutting down")));
+    // engine_ stays referenced until this backend is destroyed (stats() may still read it); the last model of an
+    // engine destroys it.
+  }
+
+ private:
+  struct Req {
+    VcBackend* self = nullptr;
+    std::shared_ptr<Sink> sink;
+    uint64_t id = 0;
+    bool tts = true, headers_sent = false, want_words = false, asr_stream = false;
+    bool finished = false;  // DONE seen by the callback (guarded by VcBackend::mu_)
+    std::atomic<bool> done{false};
+    int rate = 24000;
+    std::atomic<size_t> chars{0};  // sessions append from the server thread
+    std::atomic<size_t> bytes_in{0};
+    int64_t samples = 0, bytes = 0;
+    std::string format;
+    json headers, metrics, effective;
+    AsrParams asr;
+    std::string text;
+    json segments = json::array(), words = json::array();
+    std::string language;
+  };
+
+  // Registers the request before the engine can publish for it; the callback gets the Req* directly.
+  template <class F>
+  Error submit(const std::shared_ptr<Req>& req, F&& call, uint64_t* id) {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      live_[req.get()] = req;
+    }
+    mm_error e{};
+    const int32_t st = call(&e);
+    if (st == MM_ERR_DEVICE_LOST) report_device_lost(engine_ ? engine_->key : "", name_);
+    std::lock_guard<std::mutex> lk(mu_);
+    if (st != MM_OK) {
+      live_.erase(req.get());
+      return from_vc(st, &e);
+    }
+    req->id = *id;
+    if (!req->finished) by_id_[*id] = req;
+    return {};
+  }
+
+  Error voice_id(const std::string& name, mm_voice_id* out) {
+    const std::string& n = name.empty() ? default_voice_ : name;
+    if (n.empty()) {
+      *out = MM_INVALID_ID;  // the model's default voice
+      return {};
+    }
+    {
+      std::lock_guard<std::mutex> lk(voices_mu_);
+      if (auto it = voice_ids_.find(n); it != voice_ids_.end()) {
+        *out = it->second;
+        return {};
+      }
+    }
+    mm_error e{};
+    const int32_t st = mm_voice_lookup(engine_->e, model_, n.c_str(), out, &e);
+    if (st != MM_OK) {
+      Error err = from_vc(st, &e);
+      if (st == MM_ERR_VOICE_NOT_FOUND || st == MM_ERR_INVALID_VOICE) err.param = "voice";
+      return err;
+    }
+    std::lock_guard<std::mutex> lk(voices_mu_);
+    if (voice_ids_.size() < 4096) voice_ids_[n] = *out;
+    return {};
+  }
+
+  static Error fill_sampler(const json& s, mm_sampler* out) {
+    *out = mm_sampler{};
+    if (s.contains("preset")) {
+      out->present |= MM_SAMPLER_HAS_PRESET;
+      const json& v = s["preset"];
+      if (v.is_number_integer()) out->preset = v.get<int32_t>();
+      else {
+        const std::string m = v.get<std::string>();
+        out->preset = m == "stable" ? 1 : m == "expressive" ? 2 : 0;
+        if (out->preset == 0)
+          return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "unknown preset " + m, "preset");
+      }
+    }
+    if (s.contains("temperature")) out->present |= MM_SAMPLER_HAS_TEMPERATURE, out->temperature = s["temperature"];
+    if (s.contains("top_p")) out->present |= MM_SAMPLER_HAS_TOP_P, out->top_p = s["top_p"];
+    if (s.contains("min_p")) out->present |= MM_SAMPLER_HAS_MIN_P, out->min_p = s["min_p"];
+    if (s.contains("top_k")) out->present |= MM_SAMPLER_HAS_TOP_K, out->top_k = s["top_k"];
+    if (s.contains("max_tokens")) out->present |= MM_SAMPLER_HAS_MAX_NEW_TOKENS, out->max_new_tokens = s["max_tokens"];
+    if (s.contains("repetition_penalty"))
+      out->present |= MM_SAMPLER_HAS_REPETITION_PENALTY, out->repetition_penalty = s["repetition_penalty"];
+    if (s.contains("cfg_scale")) out->present |= MM_SAMPLER_HAS_CFG_SCALE, out->cfg_scale = s["cfg_scale"];
+    return {};
+  }
+
+  // The core's publisher thread. Must not block: copy and hand over. Returning nonzero cancels the request.
+  static int32_t on_event_cb(void* user, const mm_event* ev) {
+    Req* r = static_cast<Req*>(user);
+    VcBackend* b = r->self;
+    std::shared_ptr<Req> keep;
+    {
+      std::lock_guard<std::mutex> lk(b->mu_);
+      auto it = b->live_.find(r);
+      if (it == b->live_.end()) return 0;  // already finished (shutdown raced the engine)
+      keep = it->second;
+      if (ev->kind == MM_EVENT_DONE) {
+        keep->finished = true;  // under mu_: submit() must not register a finished id
+        b->live_.erase(it);
+        b->by_id_.erase(ev->id);
+      }
+    }
+    b->route(*keep, *ev);
+    if (ev->kind == MM_EVENT_DONE) mm_release(b->engine_->e, ev->id);
+    return 0;
+  }
+
+  static json parse_or_null(const char* s) {
+    if (!s || !*s) return json();
+    return json::parse(s, nullptr, false);
+  }
+
+  void route(Req& r, const mm_event& ev) {
+    switch (ev.kind) {
+      case MM_EVENT_HEADERS: {
+        json h = r.headers;
+        json f = parse_or_null(ev.fields_json);
+        if (!f.is_discarded() && !f.is_null()) h["engine"] = f;
+        if (!r.tts && f.is_object() && f.contains("language") && f["language"].is_string()) r.language = f["language"];
+        if (r.tts) {
+          r.headers_sent = true;
+          r.sink->on_headers(h);
+        }
+        break;
+      }
+      case MM_EVENT_AUDIO: {
+        if (!r.headers_sent) {
+          r.headers_sent = true;
+          if (ev.sample_rate > 0) r.headers["sample_rate"] = ev.sample_rate;
+          r.sink->on_headers(r.headers);
+        }
+        r.samples += ev.samples;
+        r.bytes += int64_t(ev.data_len);
+        r.sink->on_audio(std::string(reinterpret_cast<const char*>(ev.data), ev.data_len), ev.is_final != 0, ev.at_ns);
+        break;
+      }
+      case MM_EVENT_PHRASE_DONE:
+        r.sink->on_event(json{{"type", "phrase.done"}, {"phrase_index", ev.phrase_index}});
+        break;
+      case MM_EVENT_TRANSCRIPT: {
+        if (!ev.is_final) {
+          if (r.asr_stream && ev.text && *ev.text)
+            r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", ev.text}});
+          break;
+        }
+        const std::string t = ev.text ? ev.text : "";
+        json seg = {{"id", r.segments.size()},
+                    {"start", ev.t0_ms >= 0 ? double(ev.t0_ms) / 1000.0 : 0.0},
+                    {"end", ev.t1_ms >= 0 ? double(ev.t1_ms) / 1000.0 : 0.0},
+                    {"text", t}};
+        json f = parse_or_null(ev.fields_json);
+        if (f.is_object()) {
+          for (auto& [k, v] : f.items())
+            if (k == "words") {
+              if (v.is_array())
+                for (auto& w : v) r.words.push_back(w);
+            } else if (k == "language" && v.is_string()) {
+              r.language = v;
+            } else if (k != "text" && k != "start" && k != "end" && k != "id") {
+              seg[k] = v;
+            }
+        }
+        if (!r.text.empty() && !t.empty() && !std::isspace(static_cast<unsigned char>(t.front())) &&
+            !std::isspace(static_cast<unsigned char>(r.text.back())))
+          r.text += ' ';
+        r.text += t;
+        r.segments.push_back(seg);
+        if (!r.asr_stream) r.sink->on_event(json{{"type", "segment"}, {"segment", seg}});
+        break;
+      }
+      case MM_EVENT_METRICS: {
+        json f = parse_or_null(ev.fields_json);
+        if (!f.is_discarded()) r.metrics = f;
+        break;
+      }
+      case MM_EVENT_DONE: {
+        if (r.done.exchange(true)) break;
+        if (ev.status == MM_OK) {
+          if (r.tts) {
+            json usage = {{"input_characters", r.chars.load()}, {"audio_samples", r.samples},
+                          {"audio_seconds", double(r.samples) / double(r.rate)}, {"audio_bytes", r.bytes}};
+            json out = {{"usage", usage}};
+            if (r.effective.is_object()) out["effective"] = r.effective;
+            r.sink->on_done(MM_OK, std::move(out));
+          } else {
+            size_t a = r.text.find_first_not_of(' ');
+            const size_t samples = r.asr_stream ? r.bytes_in.load() / sizeof(float) : r.asr.pcm.size();
+            const double duration = double(samples) / double(std::max(1, r.asr.sample_rate));
+            json out = {{"text", a == std::string::npos ? std::string() : r.text.substr(a)},
+                        {"segments", r.segments},
+                        {"language", r.language},
+                        {"duration", duration}};
+            auto effective = effective_;
+            effective["temperature"] = r.asr.temperature;
+            effective["language"] = r.asr.language.empty() ? r.language : r.asr.language;
+            effective["cache"] = false;
+            effective["audio_duration_s"] = r.asr_stream ? duration : r.asr.source_duration_s;
+            if (!r.language.empty()) effective["detected_language"] = r.language;
+            out["effective"] = std::move(effective);
+            if (r.want_words) out["words"] = r.words;
+            r.sink->on_done(MM_OK, out);
+          }
+        } else if (ev.status == MM_ERR_CANCELLED) {
+          r.sink->on_done(MM_ERR_CANCELLED, error_json(Error::make(MM_ERR_CANCELLED, 499, "request_cancelled", "cancelled")));
+        } else if (ev.status == MM_ERR_DEADLINE_EXCEEDED) {
+          r.sink->on_done(MM_ERR_DEADLINE_EXCEEDED, error_json(Error::make(MM_ERR_DEADLINE_EXCEEDED, 504, "deadline_exceeded",
+                                                                           "request deadline exceeded")));
+        } else {
+          Error e = from_vc(ev.status, ev.error);
+          r.sink->on_done(e.status, error_json(e));
+          if (ev.status == MM_ERR_DEVICE_LOST) report_device_lost(engine_ ? engine_->key : "", name_);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  std::string name_, plugin_, default_voice_;
+  std::shared_ptr<Engine> engine_;
+  mm_model_id model_ = 0;
+  mm_model_info info_{};
+  json effective_;
+  int rate_ = 24000;
+  size_t max_input_chars_ = 40000;
+  double load_ms_ = 0;
+  json voices_ = json::array();
+  std::mutex mu_;
+  std::unordered_map<Req*, std::shared_ptr<Req>> live_;
+  std::unordered_map<uint64_t, std::shared_ptr<Req>> by_id_;
+  std::mutex voices_mu_;
+  std::unordered_map<std::string, mm_voice_id> voice_ids_;
+  mutable std::mutex fmt_mu_;
+  std::set<std::string> native_, refused_;
+  bool native_fixed_ = false;
+  std::atomic<bool> stopping_{false};
+};
+
+}  // namespace
+
+void set_device_lost_hook(std::function<void(const std::string&, const std::string&)> fn) {
+  std::lock_guard<std::mutex> lk(g_lost_mu);
+  g_lost_hook = std::move(fn);
+}
+
+void report_device_lost(const std::string& engine, const std::string& model) {
+  std::function<void(const std::string&, const std::string&)> fn;
+  {
+    std::lock_guard<std::mutex> lk(g_lost_mu);
+    fn = g_lost_hook;
+  }
+  if (fn) fn(engine, model);
+}
+
+void set_default_lanes_json(const std::string& path) {
+  std::lock_guard<std::mutex> lk(g_cfg_mu);
+  g_default_lanes = path;
+}
+
+void set_engine_configs(const json& engines) {
+  std::lock_guard<std::mutex> lk(g_cfg_mu);
+  g_engine_cfgs = engines.is_object() ? engines : json::object();
+}
+
+std::string engine_metrics_text() {
+  // One exposition per live engine (mm_metrics_text), labelled with the engine key.
+  std::vector<std::shared_ptr<Engine>> live;
+  {
+    std::lock_guard<std::mutex> lk(g_engines_mu);
+    for (auto& [k, w] : g_engines)
+      if (auto sp = w.lock()) live.push_back(sp);
+  }
+  std::string out;
+  for (auto& e : live) {
+    std::vector<char> buf(1 << 16);
+    size_t len = 0;
+    int32_t st = mm_metrics_text(e->e, buf.data(), buf.size(), &len);
+    if (st == MM_ERR_TOO_SMALL) {
+      buf.resize(len);
+      st = mm_metrics_text(e->e, buf.data(), buf.size(), &len);
+    }
+    if (st != MM_OK) continue;
+    out += "# engine " + e->key + "\n";
+    out.append(buf.data(), strnlen(buf.data(), buf.size()));
+    if (!out.empty() && out.back() != '\n') out += '\n';
+  }
+  return out;
+}
+
+std::unique_ptr<Backend> make_vc_backend(const std::string& name, const json& cfg, std::string* err) {
+  auto b = std::make_unique<VcBackend>();
+  if (!b->init(name, cfg, err)) return nullptr;
+  return b;
+}
+
+}  // namespace vc

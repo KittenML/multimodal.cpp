@@ -1,0 +1,72 @@
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -1787,6 +1787,14 @@
+                                                       bool allow_masked_flash_attn = false,
+                                                       bool allow_short_cudnn_self_attn = false,
+                                                       bool unscaled_qk = false) {  // avoid overflow
++    // ED_ATTN_BF16_GEMM=1: attention as two batched BF16 GEMMs with F32 accumulation: Q and K in BF16, scores and softmax
++    // in F32, P and V in BF16, output rounded to BF16 by the second GEMM. This is the arithmetic of a BF16 PyTorch
++    // attention kernel. The default F16 flash kernel instead rounds Q, K and P to F16 and, on AMD MFMA, accumulates
++    // P*V in F16 (mma.cuh converts the half2 accumulator to F32 and back around every 16-key MFMA).
++    const bool attn_bf16_gemm = ggml_ext_env_flag_enabled("ED_ATTN_BF16_GEMM");
++    if (attn_bf16_gemm) {
++        flash_attn = false;
++    }
+     int64_t L_q;
+     int64_t L_k;
+     int64_t C;
+@@ -2016,13 +2024,41 @@
+                              ggml_ext_cont(ctx, ggml_permute(ctx, v, 1, 2, 0, 3));  // [N, n_kv_head, d_head, L_k]
+         v = ggml_reshape_3d(ctx, v, L_k, d_head, n_kv_head * N);   // [N * n_kv_head, d_head, L_k]
+ 
++        if (attn_bf16_gemm) {
++            if (n_kv_head != n_head) {
++                // Grouped-query attention: give each query head its own copy of its K/V head (kv head = head / r, the
++                // mapping ggml's broadcast uses). Both GEMMs then take the strided-batched BLAS route. The broadcast
++                // route uses pointer-array batched GEMMs, which cost ~0.6 s of host time per call on ROCm.
++                const int64_t r = n_head / n_kv_head;
++                auto expand_heads = [&](ggml_tensor* t) {
++                    if (t->type != GGML_TYPE_F32) {
++                        t = ggml_cast(ctx, t, GGML_TYPE_F32);  // exact; the BF16 cast below rounds once, as before
++                    }
++                    if (!ggml_is_contiguous(t)) {
++                        t = ggml_cont(ctx, t);
++                    }
++                    ggml_tensor* t4    = ggml_reshape_4d(ctx, t, t->ne[0], t->ne[1], 1, t->ne[2]);
++                    ggml_tensor* shape = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, t->ne[0], t->ne[1], r, t->ne[2]);
++                    return ggml_reshape_3d(ctx, ggml_repeat(ctx, t4, shape), t->ne[0], t->ne[1], t->ne[2] * r);
++                };
++                k = expand_heads(k);
++                v = expand_heads(v);
++            }
++            k = ggml_cast(ctx, k, GGML_TYPE_BF16);  // q is rounded to BF16 as this GEMM's src1; scores stay F32 (PREC_F32)
++            v = ggml_cast(ctx, v, GGML_TYPE_BF16);  // P is rounded to BF16 as the second GEMM's src1
++        }
+         auto kq = ggml_mul_mat(ctx, k, q);  // [N * n_head, L_q, L_k]
+         ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
+-        kq = ggml_scale_inplace(ctx, kq, scale);
+-        if (mask) {
+-            kq = ggml_add_inplace(ctx, kq, mask);
++        if (attn_bf16_gemm && mask == nullptr) {
++            // One pass instead of two over the F32 scores: the softmax kernel applies the same x*scale (one rounding).
++            kq = ggml_soft_max_ext_inplace(ctx, kq, nullptr, scale, 0.0f);
++        } else {
++            kq = ggml_scale_inplace(ctx, kq, scale);
++            if (mask) {
++                kq = ggml_add_inplace(ctx, kq, mask);
++            }
++            kq = ggml_soft_max_inplace(ctx, kq);
+         }
+-        kq = ggml_soft_max_inplace(ctx, kq);
+ 
+         kqv = ggml_mul_mat(ctx, v, kq);  // [N * n_head, L_q, d_head]
+ 
+@@ -7181,7 +7217,7 @@
+         runner_ctx.ggml_ctx              = compute_ctx;
+         runner_ctx.backend               = runtime_backend;
+         runner_ctx.process_group         = process_group_.get();
+-        runner_ctx.flash_attn_enabled    = flash_attn_enabled;
++        runner_ctx.flash_attn_enabled    = flash_attn_enabled && !ggml_ext_env_flag_enabled("ED_ATTN_BF16_GEMM");
+         runner_ctx.conv2d_direct_enabled      = conv2d_direct_enabled;
+         runner_ctx.conv3d_auto_direct_enabled = false;
+         runner_ctx.circular_x_enabled    = circular_x_enabled;

@@ -1,0 +1,182 @@
+# Multimodal.cpp
+
+Multimodal.cpp runs speech synthesis, transcription, image generation and video generation locally in native C++. Run a model from the command line or serve it over an OpenAI-compatible HTTP API.
+
+Built and benchmarked with [InferenceKit](https://github.com/KittenML/inferencekit).
+
+## Features
+
+- Speech, transcription, image and video models behind one CLI, `multimodal`, and one HTTP server, `multimodal serve`.
+- OpenAI-compatible routes: `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`, `/v1/images/edits` and `/v1/videos`, plus `/v1/models` and `/v1/generate`.
+- Runs on x86-64 and ARM64 CPUs, NVIDIA CUDA, AMD ROCm and Apple Metal, on Linux, macOS and Windows, and on Android and iPhone from source.
+- Many models offer `f32`, `bf16`, `f16`, `q8_0` and `q4_k` weights. Pick one with `model:precision`.
+- Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket.
+- Voice cloning from a reference clip with Qwen3-TTS Base, OmniVoice, BreezeTTS 2 and Chatterbox Turbo, and preset voices for Kokoro, Qwen3-TTS CustomVoice, Chatterbox Turbo and Sano.
+- `multimodal pull` downloads weights once, resumes interrupted downloads, checks SHA-256 and caches them for offline use.
+- No Python at run time, except Mithi's text frontend. Each download bundles its runtimes, eSpeak NG and FFmpeg.
+
+## Quickstart
+
+On Linux or macOS, install and generate `hello.wav`. For Windows, see the [Windows guide](docs/hardware/windows.md).
+
+The installer needs `curl`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh
+export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+The first run downloads Kokoro. To use it from an API client, start the server.
+
+```sh
+multimodal serve
+```
+
+In another terminal, request a WAV file.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","response_format":"wav"}' \
+  -o hello.wav
+```
+
+## Run on your hardware
+
+Each guide lists what you need, the install command, an example run, the models that run there and benchmark results.
+
+| Hardware | Guide | What you need |
+|---|---|---|
+| Linux CPU | [Linux CPU](docs/hardware/linux-cpu.md) | x86-64 with AVX2, or ARM64 |
+| NVIDIA (CUDA) | [NVIDIA](docs/hardware/nvidia.md) | Driver for CUDA 12.8 on Linux. Turing (sm_75) to Blackwell (sm_120) |
+| AMD (ROCm) | [AMD](docs/hardware/amd.md) | AMDGPU driver and `/dev/kfd` access. RDNA2 to RDNA4, Instinct MI300 and MI350 |
+| Apple Silicon (Mac) | [Mac](docs/hardware/mac.md) | macOS 15 or later |
+| Windows | [Windows](docs/hardware/windows.md) | x64 Windows and PowerShell. For NVIDIA, a driver for CUDA 13.0 |
+| Android | [Android](docs/hardware/android.md) | arm64 phone with Android 10 or later and an ARMv8.2-A CPU. Termux, or adb on a computer |
+| iPhone | [iPhone](docs/hardware/iphone.md) | Mac with Xcode. iPhone with iOS 17 or later |
+
+## Benchmarks
+
+![Single-user latency against audio.cpp or stable-diffusion.cpp and the publisher reference on each device](docs/benchmark-latency.png)
+
+The chart shows warm single-user latency: buffered p95 at concurrency 1 (C1) on the same device for each pair.
+
+See also the [memory chart](docs/benchmark-memory.png), the [sustained load chart](docs/benchmark-load.png) and the [full results](docs/benchmarks.md) with exact devices, settings and quality checks.
+
+## Models
+
+The table lists model backends. Prebuilt coverage varies by OS; each [hardware guide](#run-on-your-hardware) lists the models in its download. Run `multimodal show kokoro` for Kokoro's precision and device combinations.
+
+| Kind | Model | Precisions | Platforms |
+|---|---|---|---|
+| Speech | [`breeze`](docs/models/breeze.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`chatterbox-turbo`](docs/models/chatterbox-turbo.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32 | CPU |
+| Speech | [`drama`](docs/models/drama.md) | iq3_xxs | CPU, CUDA, ROCm, Metal |
+| Speech | [`kitten-tts-2-gguf`](docs/models/kittentts.md) | q8_0, ternary | CPU, CUDA, ROCm, Metal |
+| Speech | [`kitten-tts-2-mini`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-2-nano`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-2-pico`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-micro-0.8`](docs/models/kittentts.md) | f32 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-mini-0.8`](docs/models/kittentts.md) | f32 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-nano-0.8`](docs/models/kittentts.md) | f32 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-nano-0.8-int8`](docs/models/kittentts.md) | int8 | CPU, CUDA (Linux) |
+| Speech | [`kokoro`](docs/models/kokoro.md) | f32, bf16, f16, q4_k, f32-multilingual | CPU, CUDA, ROCm, Metal |
+| Speech | [`kyutai`](docs/models/kyutai.md) | bf16 | CPU |
+| Speech | [`mithi`](docs/models/mithi.md) † | f32 | CPU, CUDA, ROCm |
+| Speech | [`omnivoice`](docs/models/omnivoice.md) | q8_0 | CPU, CUDA, ROCm, Metal |
+| Speech | [`qwen3-tts-base`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`qwen3-tts-custom`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Speech | [`sano`](docs/models/sano.md) | f32 | CPU, CUDA, ROCm |
+| Speech | [`vieneu-v3-turbo`](docs/models/vieneu.md) | int8, bf16 | CPU, CUDA, ROCm |
+| Transcription | [`indic-conformer`](docs/models/indicconformer.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Transcription | [`indic-conformer-nemo-hi`](docs/models/indicconformer.md) | f32 | CPU |
+| Transcription | [`kitten-asr-medium-enhanced`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
+| Transcription | [`kitten-asr-small-enhanced`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
+| Transcription | [`kitten-asr-tiny`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
+| Transcription | [`parakeet`](docs/models/parakeet.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
+| Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
+| Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+
+† Requires [source setup](docs/build.md).
+
+## HTTP API
+
+Start the server, then pull each model before its first request.
+
+```sh
+multimodal serve
+```
+
+```sh
+multimodal pull whisper-large-v3-turbo
+```
+
+Speech:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"wav"}' \
+  -o hello.wav
+```
+
+Streaming speech as server-sent events:
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","response_format":"pcm","stream":true,"stream_format":"sse"}'
+```
+
+Transcription:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=whisper-large-v3-turbo -F file=@hello.wav
+```
+
+Image:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","size":"128x128","steps":4,"seed":42}' \
+  | jq -r .image_b64 | base64 -d > kite.png
+```
+
+Video:
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","size":"512x320","num_frames":9,"fps":24,"flow_shift":3,"steps":20,"seed":42}' \
+  | jq -r .video_b64 | base64 -d > kite.mp4
+```
+
+See the [HTTP API reference](docs/server.md) for every route, field and streaming format.
+
+## Documentation
+
+[Install](docs/install.md) · [Hardware guides](#run-on-your-hardware) · [CLI reference](docs/cli.md) · [HTTP API](docs/server.md) · [Build from source](docs/build.md) · [Benchmarks](docs/benchmarks.md) · [Licences](docs/licences.md) · [Third-party notices](NOTICE) · [Contributing](CONTRIBUTING.md)
+
+## Roadmap
+
+- NPU and GPU acceleration on phones
+- Vulkan and OpenCL backends
+- Voice activity detection and speaker diarization
+- Video editing
+- Faster, smaller builds of the current models
+- More model families
+
+## Acknowledgements
+
+Multimodal.cpp builds on these projects. See [NOTICE](NOTICE) and [Licences](docs/licences.md) for their licences.
+
+[ggml](https://github.com/ggml-org/ggml) · [llama.cpp](https://github.com/ggml-org/llama.cpp) · [whisper.cpp](https://github.com/ggml-org/whisper.cpp) · [audio.cpp](https://github.com/0xShug0/audio.cpp) · [edge-dit.cpp](https://github.com/THU-MIG/edge-dit.cpp) · [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) · [speech.cpp](https://github.com/nyosegawa/speech.cpp) · [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) · [kitten-inference](https://github.com/KittenML/kitten-inference) · [ONNX Runtime](https://github.com/microsoft/onnxruntime) · [eSpeak NG](https://github.com/espeak-ng/espeak-ng) · [FFmpeg](https://ffmpeg.org) · [go-ios](https://github.com/danielpaulus/go-ios)

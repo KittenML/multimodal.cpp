@@ -1,0 +1,107 @@
+# KittenASR
+
+## Run it
+
+Save a recording as `speech.wav` or download this sample.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+```
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull kitten-asr-tiny
+multimodal pull kitten-asr-small-enhanced
+multimodal serve
+```
+
+### Transcription
+
+Use Tiny, Small Enhanced or Medium Enhanced to transcribe a recording.
+
+```sh
+multimodal run kitten-asr-tiny speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=kitten-asr-tiny -F file=@speech.wav \
+  -F response_format=text
+```
+
+### Languages
+
+On Linux CPU, set a language hint such as `en` for an English recording.
+
+```sh
+multimodal run kitten-asr-tiny speech.wav --language en
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=kitten-asr-tiny -F file=@speech.wav \
+  -F language=en -F response_format=text
+```
+
+### Prompting
+
+On Linux CPU, provide context such as a name mentioned in the recording.
+
+```sh
+multimodal run kitten-asr-tiny speech.wav --set prompt=Kennedy
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=kitten-asr-tiny -F file=@speech.wav \
+  -F prompt=Kennedy -F response_format=text
+```
+
+### Timestamps and subtitles
+
+On Linux CPU, the transcript has one segment spanning the recording. Write that segment as SRT, or use `.verbose_json` and `response_format=verbose_json` for JSON.
+
+```sh
+multimodal run kitten-asr-small-enhanced speech.wav --set timestamps=segment -o speech.srt
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=kitten-asr-small-enhanced -F file=@speech.wav \
+  -F 'timestamp_granularities[]=segment' -F response_format=srt -o speech.srt
+```
+
+### Long recordings
+
+On Linux CPU, save a recording up to 600 seconds as `long.wav` and set the chunk length to 10–300 seconds. The default clip limit is 60 seconds, and long clips can lose repeated phrases.
+
+```sh
+multimodal run kitten-asr-small-enhanced long.wav --set max_chunk_sec=16
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=kitten-asr-small-enhanced -F file=@long.wav \
+  -F 'control={"max_chunk_sec":16}' -F response_format=text
+```
+
+### Annotations
+
+Use Small Enhanced or Medium Enhanced with verbose JSON to get emotion and delivery annotations.
+
+```sh
+multimodal run kitten-asr-small-enhanced speech.wav -o speech.verbose_json
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=kitten-asr-small-enhanced -F file=@speech.wav \
+  -F response_format=verbose_json -o speech.verbose_json
+```
+
+## Precisions and memory
+
+`kitten-asr-tiny`, `kitten-asr-small-enhanced` and `kitten-asr-medium-enhanced` default to `bf16`. Each also accepts `int8` (Q8_0 weights) and `int4` (a Q4_K_M decoder with a Q8_0 audio encoder). With Metal, peak process memory in `bf16` for Tiny, Small Enhanced and Medium Enhanced was about 1.4, 2.0 and 4.5 GB. The publisher lists no weight licence. [Licences](../licences.md)
+
+[Build from source](../build.md)

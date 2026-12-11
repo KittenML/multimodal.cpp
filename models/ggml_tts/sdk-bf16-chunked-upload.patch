@@ -1,0 +1,48 @@
+diff --git a/src/framework/assets/tensor_source.cpp b/src/framework/assets/tensor_source.cpp
+index da9540a..d5eb66a 100644
+--- a/src/framework/assets/tensor_source.cpp
++++ b/src/framework/assets/tensor_source.cpp
+@@ -316,6 +316,28 @@ void set_tensor_bytes(ggml_tensor * tensor, const void * data, size_t bytes, std
+     }
+ }
+ 
++// BF16 to F16 or F32 straight into a backend tensor, a bounded chunk at a time. Decoding the whole tensor to F32
++// first needs three times its size in temporary host memory (1.9 GB for Kitten TTS 2's 648 MB BF16 token embedding
++// on Metal), which an iPhone app does not have in address space next to the mapped GGUF. Same row conversions, so
++// the uploaded bytes are identical.
++void set_backend_tensor_from_bf16_chunked(ggml_tensor * tensor, const std::byte * data, size_t count, ggml_type type) {
++    constexpr size_t kChunk = size_t{1} << 22;
++    std::vector<float> values(std::min(kChunk, count));
++    std::vector<ggml_fp16_t> half(type == GGML_TYPE_F16 ? values.size() : 0);
++    const auto * source = reinterpret_cast<const ggml_bf16_t *>(data);
++    const size_t element = ggml_type_size(type);
++    for (size_t first = 0; first < count; first += values.size()) {
++        const size_t n = std::min(values.size(), count - first);
++        ggml_bf16_to_fp32_row(source + first, values.data(), static_cast<int64_t>(n));
++        if (type == GGML_TYPE_F16) {
++            ggml_fp32_to_fp16_row(values.data(), half.data(), static_cast<int64_t>(n));
++            ggml_backend_tensor_set(tensor, half.data(), first * element, n * element);
++        } else {
++            ggml_backend_tensor_set(tensor, values.data(), first * element, n * element);
++        }
++    }
++}
++
+ std::vector<float> decode_tensor_data_f32(std::string_view name, const TensorData & tensor) {
+     if (tensor.type == GGML_TYPE_F32) {
+         if (tensor.bytes.size() != static_cast<size_t>(tensor.shape.num_elements()) * sizeof(float)) {
+@@ -948,6 +970,14 @@ public:
+             bytes_.discard_range(data_begin_ + info.data_offset, byte_size);
+             return;
+         }
++        if (info.type == GGML_TYPE_BF16 && (type == GGML_TYPE_F16 || type == GGML_TYPE_F32) && tensor != nullptr &&
++            ggml_is_contiguous(tensor) &&
++            byte_size == static_cast<size_t>(shape.num_elements()) * sizeof(ggml_bf16_t) &&
++            ggml_nbytes(tensor) == static_cast<size_t>(shape.num_elements()) * ggml_type_size(type)) {
++            set_backend_tensor_from_bf16_chunked(tensor, data, byte_size / sizeof(ggml_bf16_t), type);
++            bytes_.discard_range(data_begin_ + info.data_offset, byte_size);
++            return;
++        }
+         std::vector<std::byte> raw_bytes(byte_size);
+         std::memcpy(raw_bytes.data(), data, byte_size);
+         const auto values = decode_tensor_data_f32(name, TensorData{shape, info.type, std::move(raw_bytes)});

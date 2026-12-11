@@ -1,0 +1,7 @@
+{
+ "schema": "multimodal.lanes.v1",
+ "notes": "Routes Sano golden checks to the ARM backend (arm-sano) on x86-64 with -DMM_SANO_ARM_CHECK=ON, AArch64 Linux, and Android.",
+ "entries": [
+  {"model": "sano", "lane": "*", "mode": "default", "backend": "arm-sano", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"}
+ ]
+}

@@ -1,0 +1,315 @@
+#include "catalog.h"
+
+#include <algorithm>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+
+using mm::json;
+
+static void require(bool condition, std::string_view message) {
+  if (!condition) throw std::runtime_error(std::string(message));
+}
+
+static const mm::Model& find(const mm::Catalog& catalog, std::string_view id) {
+  const auto* model = catalog.find(id);
+  if (!model) throw std::runtime_error("model missing from catalog: " + std::string(id));
+  return *model;
+}
+
+int main(int argc, char** argv) {
+  try {
+    require(argc == 2 || argc == 6,
+            "usage: mm_catalog_test CATALOG_DIR [MODEL PRECISION BACKEND FILES_DIR]");
+    const auto catalog = mm::Catalog::load(argv[1]);
+    if (argc == 6) {
+      const auto& model = find(catalog, argv[2]);
+      const auto precision = model.precisions.find(argv[3]);
+      require(precision != model.precisions.end(), "missing precision " + std::string(argv[3]));
+      std::cout << mm::runner_config(model, precision->second, argv[4], argv[5]).dump() << '\n';
+      return 0;
+    }
+
+    for (const auto* model : catalog.all()) {
+      require(catalog.find(model->id) == model, "canonical lookup failed for " + model->id);
+      for (const auto& alias : model->aliases) {
+        require(catalog.find(alias) == model, "alias lookup failed for " + alias);
+      }
+    }
+    require(!catalog.find("no-such-model"), "unknown model lookup succeeded");
+    require(!find(catalog, "kokoro").precisions.contains("q8_0"),
+            "Kokoro should omit Q8_0 until a revision-stamped pack is ready");
+    require(find(catalog, "whisper-large-v3-turbo").id == "whisper-turbo",
+            "Whisper artifact alias should resolve to the existing server ID");
+    const auto& ltx = find(catalog, "ltx-2.5");
+    require(ltx.id == "ltx-2.5-dev", "LTX alias should resolve to the existing server ID");
+    require(mm::default_precision(ltx, "cuda") == "q8_0", "LTX CUDA default should be q8_0");
+    require(mm::default_precision(ltx, "no-such-backend").empty(), "unknown backend has a default");
+
+    const auto no_inputs = json::object();
+    const auto task = ltx.tasks.front();
+    const auto bounds = mm::validate_request(ltx, {{"frames", 9999}}, no_inputs, task);
+    require(bounds.find("frames=9999") != std::string::npos && bounds.find("1-625") != std::string::npos,
+            "expected an out-of-range message for frames, got: " + bounds);
+    const auto bad_key = mm::validate_request(ltx, {{"unknown-test-key", true}}, no_inputs, task);
+    require(bad_key.find("unknown-test-key") != std::string::npos && bad_key.find("frames") != std::string::npos,
+            "expected bad and valid request keys in the error, got: " + bad_key);
+    const auto bad_role = mm::validate_request(ltx, json::object(), {{"unknown-test-role", "input.wav"}}, task);
+    require(bad_role.find("unknown-test-role") != std::string::npos && bad_role.find("prompt") != std::string::npos,
+            "expected bad and valid input roles in the error, got: " + bad_role);
+    const auto bad_task_input = mm::validate_request(ltx, json::object(), {{"image", "frame.png"}}, "t2v");
+    require(bad_task_input.find("t2v") != std::string::npos && bad_task_input.find("i2v") != std::string::npos,
+            "expected the requested and accepted tasks for the input, got: " + bad_task_input);
+    require(!mm::validate_request(ltx, {{"frames", 10}}, no_inputs, task).empty(),
+            "LTX accepted a frame count outside its step");
+    require(!mm::validate_request(ltx, {{"size", "511x320"}}, no_inputs, task).empty(),
+            "LTX accepted a width outside its step");
+    require(mm::validate_request(ltx, {{"size", "512x320"}, {"frames", 25}}, no_inputs, task).empty(),
+            "LTX rejected valid dimensions and frame count");
+    require(!mm::validate_request(ltx, {}, no_inputs, "flf2v").empty(),
+            "LTX accepted first/last frame generation without references");
+    require(mm::validate_request(ltx, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty(),
+            "LTX rejected a first/last frame request");
+    require(mm::validate_request(ltx, {{"size", "768x448"}, {"frames", 121}, {"fps", 24}, {"steps", 20},
+                                      {"seed", 7}, {"guidance", 3.0}, {"negative", "blurry"}},
+                                 no_inputs, "t2v").empty(),
+            "LTX rejected the documented video parameters");
+    require(mm::validate_request(ltx, {}, {{"audio", "beat.wav"}}, "a2v").empty(),
+            "LTX rejected the documented audio-guided generation request");
+    require(mm::validate_request(ltx, {{"flow_shift", 2.0}}, no_inputs, "t2v").find("planned") !=
+                std::string::npos,
+            "LTX should report that flow shift control is planned");
+    const auto& whisper = find(catalog, "whisper-turbo");
+    require(!whisper.params.contains("vad"), "Whisper VAD requires a model the pack does not include");
+    require(mm::validate_request(whisper, {{"timestamps", "word"}},
+                                 {{"audio", {{"filename", "audio.WAV"}}}}, "transcribe").empty(),
+            "Whisper rejected the documented word timestamps request");
+    require(!mm::validate_request(whisper, {{"timestamps", "sentence"}},
+                                  {{"audio", "audio.wav"}}, "transcribe").empty(),
+            "Whisper accepted an unsupported timestamp granularity");
+    require(mm::validate_request(whisper, {{"language", "fr"}}, {{"audio", "talk.wav"}}, "translate").empty(),
+            "Whisper rejected the documented translation request");
+    require(mm::validate_request(whisper, {}, {{"mic", "default"}}, "transcribe").find("planned") !=
+                std::string::npos,
+            "Whisper should report that live microphone input is planned");
+    const auto path = std::filesystem::absolute("release with spaces");
+    const auto& ltx_q4 = ltx.precisions.at("q4_k");
+    require(mm::default_precision(ltx, "metal") == "q4_k", "LTX Metal should default to Q4_K");
+    for (const auto& [tag, precision] : ltx.precisions) {
+      const auto has_metal = std::find(precision.backends.begin(), precision.backends.end(), "metal") !=
+                             precision.backends.end();
+      require(has_metal == (tag == "q4_k"), "only LTX Q4_K should support Metal");
+    }
+    const auto tokenizer = (path / "LTX-2.5-GGUF/ltx-2.5-tokenizer.json").lexically_normal().string();
+    const std::map<std::string, std::string> common_env{{"ED_LTX_GEMMA_TOKENIZER", tokenizer}};
+    auto metal_env = common_env;
+    metal_env.insert({
+        {"ED_MAPPED_SCRATCH", "0"},
+        {"ED_NO_UMA_SHORTCIRCUIT", "1"},
+        {"ED_ASYNC_OFFLOAD", "0"},
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+    });
+    require(mm::runner_environment(ltx_q4, "metal", path) == metal_env,
+            "LTX Metal runner environment should include the tokenizer and paired context settings");
+    require(mm::runner_environment(ltx_q4, "cuda", path) == common_env &&
+                mm::runner_environment(ltx.precisions.at("q8_0"), "cuda", path) == common_env,
+            "LTX CUDA runner environment should include only the tokenizer");
+    const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
+                             {"vae_offload", true}, {"text_encoder_offload", true},
+                             {"mapped_weights", true}, {"dit_segment_mb", 600}};
+    require(mm::runner_config(ltx, ltx_q4, "metal", path).at("models").at(0).at("options") == metal_options,
+            "LTX Metal runner options should match the verified preset");
+    require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
+                mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",
+            "LTX Metal should show a measured 7.7 GB process footprint");
+
+    {
+      json gpu_config{{"engines", {{"default", {{"device", 0}}}}},
+                      {"models", json::array({{{"options", {{"device", "CUDA0"}}}}})}};
+      mm::select_gpu(gpu_config, "cuda", 1);
+      require(gpu_config["engines"]["default"]["device"] == 1 && gpu_config["models"][0]["options"]["device"] == "CUDA1",
+              "--device cuda:1 should reach both the engine entry and the model's device option");
+      json rocm_config{{"models", json::array({{{"options", {{"device", "ROCm0"}}}}})}};
+      mm::select_gpu(rocm_config, "rocm", 2);
+      require(!rocm_config.contains("engines") && rocm_config["models"][0]["options"]["device"] == "ROCm2",
+              "--device rocm:2 should reach an image runner's device option");
+      json plain_config{{"models", json::array({{{"options", {{"threads", 2}}}}, {{"backend", "x"}}})}};
+      mm::select_gpu(plain_config, "cuda", 1);
+      require(plain_config["models"][0]["options"].size() == 1 && !plain_config["models"][1].contains("options"),
+              "select_gpu must not add a device key to runners that have none (B30)");
+    }
+    for (const auto* model_ptr : catalog.all()) {
+      const auto& model = *model_ptr;
+      for (const auto& [tag, precision] : model.precisions) {
+        for (const auto backend : {"cuda", "rocm"}) {
+          if (std::find(precision.backends.begin(), precision.backends.end(), backend) == precision.backends.end())
+            continue;
+          auto config = mm::runner_config(model, precision, backend, path);
+          const auto before = config["models"];
+          mm::select_gpu(config, backend, 0);
+          require(config["models"] == before,
+                  model.id + ":" + tag + " " + backend + " model options should be unchanged on GPU 0 (B30)");
+        }
+      }
+    }
+    const auto& qwen_image = find(catalog, "qwen-image-2.1");
+    // Quantized Qwen Image runs on CPU and on Metal (mapped transformer blocks, verified on a 16 GB Mac); the CUDA
+    // and ROCm quantized routes stay withdrawn.
+    const std::vector<std::string> cpu_metal{"cpu", "metal"};
+    require(qwen_image.precisions.at("q8_0").backends == cpu_metal &&
+                qwen_image.precisions.at("q4_k").backends == cpu_metal,
+            "Qwen Image Q8_0 and Q4_K should run on CPU and Metal only");
+    require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
+    const auto image_shared = std::filesystem::path("Qwen-Image-2.1-GGUF/shared");
+    for (const auto& [tag, precision] : qwen_image.precisions) {
+      const auto assets = mm::runner_config(qwen_image, precision, "cpu", path).at("models").at(0).at("assets");
+      const auto image_root = path / "Qwen-Image-2.1-GGUF" / tag;
+      require(std::filesystem::path(assets.at("root").get<std::string>()) == image_root &&
+                  std::filesystem::path(assets.at("shared_root").get<std::string>()) == path / image_shared,
+              "Qwen Image should use its precision's transformer and resolve the shared asset directory");
+      for (const auto* asset : {"text_encoder.gguf", "vae.gguf", "processor/tokenizer.json", "vae/config.json"}) {
+        const auto file = (image_shared / asset).generic_string();
+        require(std::find(precision.files.begin(), precision.files.end(), file) != precision.files.end(),
+                "Qwen Image precision omitted the shared file " + file);
+      }
+      require(precision.files.size() == 5, "Qwen Image precision should download one transformer and four shared files");
+    }
+
+    const auto& custom = find(catalog, "qwen3-tts-custom");
+    const auto& base = find(catalog, "qwen3-tts-base");
+    for (const auto backend : {"cpu", "cuda", "rocm", "metal"}) {
+      require(mm::default_precision(custom, backend) == "q8_0",
+              "Qwen3-TTS CustomVoice should use the Q8_0 default on " + std::string(backend));
+      require(mm::default_precision(base, backend) == "q8_0",
+              "Qwen3-TTS Base should use the Q8_0 default on " + std::string(backend));
+    }
+    require(custom.features.value("voice_design", "") == "planned" && !catalog.find("qwen3-tts-design"),
+            "Qwen3-TTS VoiceDesign should be a planned feature until its pack exists");
+    require(mm::validate_request(custom, {{"voice", "vivian"}, {"seed", 7}},
+                                 {{"text", "chapter.txt"}}, "tts").empty(),
+            "Qwen3-TTS CustomVoice rejected the documented preset voice and text request");
+    require(mm::validate_request(base, {{"ref_text", "This is me talking."}},
+                                 {{"text", "Hello there"}, {"ref_audio", "me.wav"}}, "clone").empty(),
+            "Qwen3-TTS Base rejected the documented reference transcript request");
+    require(mm::validate_request(base, {{"x_vector_only", true}},
+                                 {{"text", "Hello there"}, {"ref_audio", "me.wav"}}, "clone").empty(),
+            "Qwen3-TTS Base rejected the documented embedding-only clone request");
+
+    const auto& flux = find(catalog, "flux");
+    require(mm::default_precision(flux, "cuda") == "q8_0", "FLUX CUDA default should be Q8_0");
+    const auto& flux_q8 = flux.precisions.at("q8_0");
+    const auto& flux_q4 = flux.precisions.at("q4_k");
+    const auto flux_config = mm::runner_config(flux, flux_q8, "cuda", path);
+    require(flux_config.at("models").at(0).at("options").at("weight_storage") == "packed",
+            "FLUX CUDA default should keep weights packed");
+    const auto q8_memory = mm::memory_gb(flux_q8, "cuda");
+    const auto q4_memory = mm::memory_gb(flux_q4, "cuda");
+    const auto bf16_memory = mm::memory_gb(flux.precisions.at("bf16"), "cuda");
+    require(q4_memory > 0 && q4_memory < q8_memory && q8_memory < 16 && q8_memory < bf16_memory,
+            "FLUX CUDA memory should reflect packed Q4_K, packed Q8_0 and the BF16 peak");
+    require(flux_q8.memory_by_backend.at("cuda").source == "measured" &&
+                flux_q4.memory_by_backend.at("cuda").source == "measured",
+            "FLUX packed CUDA peaks should be labeled as measurements");
+    require(flux.precisions.at("bf16").memory_by_backend.at("cuda").source == "measured" &&
+                mm::format_memory_gb(bf16_memory) == "22 GB",
+            "FLUX CUDA BF16 should show its measured peak in decimal GB");
+    mm::Precision memory_fallback;
+    memory_fallback.memory_gb = 2.5;
+    memory_fallback.memory_by_backend.emplace("cuda", mm::MemoryPeak{3.75, "estimate", "device"});
+    require(mm::memory_gb(memory_fallback, "cpu") == 2.5, "memory lookup should use the common fallback");
+    require(mm::memory_gb(memory_fallback, "cuda") == 3.75, "memory lookup should prefer the backend peak");
+
+    // The Kitten ONNX Runtime CUDA runner ships only in the Linux x86-64 CUDA package.
+    const auto& kitten = find(catalog, "kitten-tts-2-mini");
+    const auto& kitten_cuda = kitten.precisions.at("int8").backends;
+    const bool has_cuda = std::find(kitten_cuda.begin(), kitten_cuda.end(), "cuda") != kitten_cuda.end();
+#if defined(__linux__) && defined(__x86_64__)
+    require(has_cuda, "KittenTTS 2 Mini should list CUDA on Linux x86-64");
+#else
+    require(!has_cuda && mm::default_precision(kitten, "cuda").empty(),
+            "KittenTTS 2 Mini should not offer CUDA outside Linux x86-64");
+#endif
+    require(mm::render_show(kitten).find("linux-x86_64 only") != std::string::npos,
+            "KittenTTS 2 Mini show should name the CUDA platform limit");
+
+    // KittenTTS 2 runs on the kt2n engine on Linux GPUs and on the GGUF runner everywhere else.
+    const auto& kitten2 = find(catalog, "kitten-tts-2-gguf");
+    require(kitten2.precisions.at("ternary").runner == "kitten2" && kitten2.precisions.at("q8_0").runner == "ggml-tts",
+            "KittenTTS 2 precisions should name their runners");
+    require(mm::default_precision(kitten2, "cpu") == "q8_0", "KittenTTS 2 should default to q8_0 on CPU");
+#if defined(__linux__) && defined(__x86_64__)
+    require(mm::default_precision(kitten2, "cuda") == "ternary" && mm::default_precision(kitten2, "rocm") == "ternary",
+            "KittenTTS 2 should default to kt2n on Linux GPUs");
+#else
+    require(mm::default_precision(kitten2, "cuda") == "q8_0", "KittenTTS 2 should default to q8_0 off Linux");
+#endif
+    require(kitten2.precisions.at("ternary").stream && !kitten2.precisions.at("q8_0").stream,
+            "KittenTTS 2 should stream only on kt2n");
+    require(mm::render_show(kitten2).find("ggml-tts, kitten2") != std::string::npos,
+            "KittenTTS 2 show should list both runners");
+
+    // Kyutai and Mithi runners ship only in some packages. A phone package refuses them before any download, and
+    // Mithi stays on desktop Arm, where its runner ships.
+    const auto cpu_here = [&](const char* platform, const char* id, const char* tag) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      const auto& precision = find(there, id).precisions.at(tag);
+      const bool cpu = std::find(precision.backends.begin(), precision.backends.end(), "cpu") != precision.backends.end();
+      require(cpu != precision.cpu_elsewhere, std::string(id) + " CPU listing and cpu_elsewhere disagree on " + platform);
+      return cpu;
+    };
+    for (const auto* phone : {"android-arm64", "ios-arm64"}) {
+      require(!cpu_here(phone, "kyutai", "bf16"), std::string("Kyutai should be refused on ") + phone);
+      require(!cpu_here(phone, "mithi", "f32"), std::string("Mithi should be refused on ") + phone);
+      require(!cpu_here(phone, "chatterbox-turbo-clone", "f32"), std::string("Turbo cloning should be refused on ") + phone);
+    }
+    require(cpu_here("linux-x86_64", "kyutai", "bf16") && cpu_here("windows", "kyutai", "bf16") &&
+                !cpu_here("linux-arm64", "kyutai", "bf16") && !cpu_here("darwin-arm64", "kyutai", "bf16"),
+            "Kyutai should run on CPU only on Linux x86-64 and Windows");
+    require(cpu_here("linux-x86_64", "mithi", "f32") && cpu_here("linux-arm64", "mithi", "f32") &&
+                cpu_here("darwin-arm64", "mithi", "f32") && cpu_here("windows", "mithi", "f32"),
+            "Mithi should keep the CPU on the desktop packages that build it");
+    require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows only") != std::string::npos,
+            "Kyutai show should name its CPU platforms");
+    // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships
+    // only in the Linux packages.
+    for (const auto* arm : {"android-arm64", "ios-arm64", "linux-arm64", "darwin-arm64"})
+      require(!cpu_here(arm, "vieneu-v3-turbo", "int8"), std::string("VieNeu should be refused on ") + arm);
+    require(cpu_here("linux-x86_64", "vieneu-v3-turbo", "int8") && cpu_here("windows", "vieneu-v3-turbo", "int8"),
+            "VieNeu should keep the CPU on x86-64 Linux and Windows");
+    const auto gpu_here = [&](const char* platform) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      return find(there, "vieneu-v3-turbo").precisions.at("bf16").backends;
+    };
+    require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm"} && gpu_here("windows").empty(),
+            "VieNeu GPU packs should be offered on Linux x86-64 only");
+
+    const auto& kokoro = find(catalog, "kokoro");
+    require(mm::validate_request(kokoro, json::object(), {{"text", "Hello."}}, "tts").empty(),
+            "Kokoro rejected a text request");
+    require(mm::render_list(catalog, {"kokoro"}).find("kokoro") != std::string::npos,
+            "pulled Kokoro missing from list");
+    const auto list = mm::render_list(catalog, {}, true);
+    const auto show = mm::render_show(ltx);
+    require(list.find(ltx.id) != std::string::npos, "LTX missing from list --all");
+    require(show.find(ltx.id) != std::string::npos && show.find("q8_0") != std::string::npos,
+            "LTX show output omitted its ID or a precision");
+    auto kokoro_with_integer_default = kokoro;
+    kokoro_with_integer_default.params.at("speed").def = 1;
+    const auto kokoro_show = mm::render_show(kokoro_with_integer_default);
+    require(kokoro_show.find("1.7 GB") != std::string::npos &&
+                kokoro_show.find("GiB") == std::string::npos &&
+                kokoro_show.find("1.0 ") != std::string::npos,
+            "Kokoro should show decimal memory and float defaults");
+
+    std::cout << "Loaded " << catalog.all().size() << " models and checked aliases, requests and rendering.\n";
+    return 0;
+  } catch (const std::exception& error) {
+    std::cerr << "error: " << error.what() << '\n';
+    return 1;
+  }
+}

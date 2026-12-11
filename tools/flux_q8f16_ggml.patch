@@ -1,0 +1,364 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index fbac41f..eebd3d9 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -36,6 +36,7 @@
+ #include "ggml-cuda/mmf.cuh"
+ #include "ggml-cuda/mmq.cuh"
+ #include "ggml-cuda/mmq-few.cuh"
++#include "ggml-cuda/mmq8f16.cuh"
+ #include "ggml-cuda/mmvf.cuh"
+ #include "ggml-cuda/mmvq.cuh"
+ #include "ggml-cuda/norm.cuh"
+@@ -2243,6 +2244,17 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+     const int cc        = ggml_cuda_info().devices[ctx.device].cc;
+     const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
+ 
++    // src1 asked to stay at F16 or wider: never quantize it to Q8_1 (MMVQ/MMQ); RDNA3 Q8_0 has a WMMA kernel
++    if (ggml_cuda_should_use_q8f16(src0, src1, dst, cc)) {
++        ggml_cuda_mul_mat_q8f16(ctx, src0, src1, dst);
++        return false;
++    }
++    const ggml_prec prec_src1 = ggml_prec_get_src(dst, 1);
++    if (ggml_is_quantized(src0->type) && (prec_src1 == GGML_PREC_F16 || prec_src1 == GGML_PREC_BF16 || prec_src1 == GGML_PREC_F32)) {
++        ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
++        return false;
++    }
++
+     if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
+         // The custom vector kernel can be used over batched cuBLAS GEMM.
+         // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
+diff --git a/src/ggml-cuda/mmq8f16.cu b/src/ggml-cuda/mmq8f16.cu
+new file mode 100644
+index 0000000..0fd942b
+--- /dev/null
++++ b/src/ggml-cuda/mmq8f16.cu
+@@ -0,0 +1,94 @@
++#include "mmq8f16.cuh"
++
++#include <cstdio>
++#include <cstdlib>
++
++#if defined(GGML_USE_HIP)
++#define Q8WMMA_GUARD
++#include "q8f16-wmma.cuh"
++#endif
++
++bool ggml_cuda_should_use_q8f16(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc) {
++#if defined(GGML_USE_HIP)
++    return GGML_CUDA_CC_IS_RDNA3(cc) && src0->type == GGML_TYPE_Q8_0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        ggml_prec_get_src(dst, 1) == GGML_PREC_F16 && ggml_is_contiguous(src0) && src1->nb[0] == sizeof(float) &&
++        src1->nb[1] % (4 * sizeof(float)) == 0 && (uintptr_t) src1->data % 16 == 0 && ggml_is_contiguous_rows(dst) && dst->nb[0] == sizeof(float) &&
++        src0->ne[0] % 64 == 0 && src0->ne[1] % 16 == 0 && src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1;
++#else
++    GGML_UNUSED_VARS(src0, src1, dst, cc);
++    return false;
++#endif
++}
++
++#if defined(GGML_USE_HIP)
++typedef void (*q8f16_kernel_t)(const uint8_t *, int64_t, const _Float16 *, int64_t, float *, int64_t, int64_t, int, int, int, int);
++
++static q8f16_kernel_t q8f16_pick(int ft, int tt, bool fold) {
++#define Q8F16_CASE(FT, TT) if (ft == FT && tt == TT) return fold ? q8wmma::q8f16_wmma<FT, TT, true> : q8wmma::q8f16_wmma<FT, TT, false>;
++    Q8F16_CASE(1, 1) Q8F16_CASE(1, 2) Q8F16_CASE(1, 3) Q8F16_CASE(1, 4)
++    Q8F16_CASE(2, 1) Q8F16_CASE(2, 2) Q8F16_CASE(2, 3) Q8F16_CASE(2, 4)
++#undef Q8F16_CASE
++    GGML_ABORT("q8f16: no kernel for ft=%d tt=%d", ft, tt);
++}
++
++static int q8f16_env(const char * name, int fallback) {
++    const char * v = getenv(name);
++    return v ? atoi(v) : fallback;
++}
++#endif
++
++void ggml_cuda_mul_mat_q8f16(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++#if defined(GGML_USE_HIP)
++    const int K = (int) src0->ne[0], N = (int) src0->ne[1], T = (int) src1->ne[1];
++    cudaStream_t stream = ctx.stream();
++    const int nsm = ggml_cuda_info().devices[ctx.device].nsm;
++
++    // activations F32 -> F16 (the only rounding on this route)
++    ggml_cuda_pool_alloc<half> xh(ctx.pool(), (size_t) T * K);
++    const int64_t tk = (int64_t) T * K;
++    q8wmma::f32_to_f16_rows<<<(tk / 4 + 255) / 256, 256, 0, stream>>>((const float *) src1->data, src1->nb[1] / sizeof(float),
++        (_Float16 *) xh.get(), K, T, K);
++
++    // tile config (RX 7900 XTX microbench, results/q8wmma): TT token tiles of 16 per workgroup, at most 3 (more spills
++    // registers), least padding then widest; FT = 1 (FT = 2 spills); split-K until about 4 workgroups per CU
++    const int ntiles = (T + 15) / 16;
++    int tt = q8f16_env("GGML_Q8F16_TT", 0);
++    if (tt <= 0) {
++        tt = 3;
++        for (int c = 2; c >= 1; --c) {
++            if ((ntiles + c - 1) / c * c < (ntiles + tt - 1) / tt * tt) tt = c;
++        }
++    }
++    int ft = q8f16_env("GGML_Q8F16_FT", 1);
++    const bool fold = q8f16_env("GGML_Q8F16_FOLD", 0) != 0;
++    const int gx = (T + tt * 16 - 1) / (tt * 16), gy = (N + 64 * ft - 1) / (64 * ft);
++    int splits = q8f16_env("GGML_Q8F16_SPLIT", 0);
++    if (splits <= 0) {
++        splits = 1;
++        while (splits < 4 && gx * gy * splits < 4 * nsm && (K / 64) % (splits * 2) == 0) splits *= 2;
++    }
++    if ((K / 64) % splits != 0) splits = 1;
++
++    static const bool log = getenv("GGML_Q8F16_LOG") != nullptr;
++    if (log) {
++        fprintf(stderr, "q8f16: %s N=%d K=%d T=%d ft=%d tt=%d split=%d fold=%d nsm=%d\n", dst->name, N, K, T, ft, tt, splits, (int) fold, nsm);
++    }
++    const q8f16_kernel_t kernel = q8f16_pick(ft, tt, fold);
++    const dim3 grid(gx, gy, splits);
++    float * y = (float *) dst->data;
++    const int64_t ldy = dst->nb[1] / sizeof(float);
++    if (splits == 1) {
++        kernel<<<grid, 128, 0, stream>>>((const uint8_t *) src0->data, src0->nb[1], (const _Float16 *) xh.get(), K, y, ldy, 0, T, N, K, K);
++    } else {
++        const int64_t tn = (int64_t) T * N;
++        ggml_cuda_pool_alloc<float> part(ctx.pool(), (size_t) splits * tn);
++        kernel<<<grid, 128, 0, stream>>>((const uint8_t *) src0->data, src0->nb[1], (const _Float16 *) xh.get(), K, part.get(), N, tn,
++            T, N, K, K / splits);
++        q8wmma::q8f16_splitk_reduce<<<(tn + 255) / 256, 256, 0, stream>>>(part.get(), splits, tn, y, ldy, T, N);
++    }
++    CUDA_CHECK(cudaGetLastError());
++#else
++    GGML_UNUSED_VARS(ctx, src0, src1, dst);
++    GGML_ABORT("q8f16 is HIP only");
++#endif
++}
+diff --git a/src/ggml-cuda/mmq8f16.cuh b/src/ggml-cuda/mmq8f16.cuh
+new file mode 100644
+index 0000000..627c9cb
+--- /dev/null
++++ b/src/ggml-cuda/mmq8f16.cuh
+@@ -0,0 +1,8 @@
++#pragma once
++
++#include "common.cuh"
++
++// Q8_0 weights x F16 activations with FP32 accumulation (RDNA3 WMMA). Used when a MUL_MAT asks for
++// ggml_prec_get_src(dst, 1) == GGML_PREC_F16: src1 may be rounded to F16 but never quantized to Q8.
++bool ggml_cuda_should_use_q8f16(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
++void ggml_cuda_mul_mat_q8f16(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+diff --git a/src/ggml-cuda/q8f16-wmma.cuh b/src/ggml-cuda/q8f16-wmma.cuh
+new file mode 100644
+index 0000000..24cd062
+--- /dev/null
++++ b/src/ggml-cuda/q8f16-wmma.cuh
+@@ -0,0 +1,214 @@
++// Q8_0 weights x F16 activations on RDNA3 WMMA (v_wmma_f32_16x16x16_f16, wave32), FP32 accumulation.
++//   Y[t][n] = sum_k X[t][k] * W[n][k]   (GGML mul_mat: src0 = W Q8_0 rows, src1 = X, dst = Y)
++// W rows are raw GGUF Q8_0 blocks {f16 d; int8 q[32]} (34 B). The int8 values convert to F16 exactly; the block
++// scale d multiplies the FP32 partial sum of each 32-wide block (EXACT) or is folded into the F16 weight (FOLD).
++// Only the activations are rounded (F32 -> F16, by the caller). Lane layout (RDNA3 wave32 WMMA 16x16x16):
++//   A: lane%16 = row (token), 16 k values; B: lane%16 = column (feature), 16 k values; lanes 16..31 replicate 0..15.
++//   C: lane%16 = column (feature), rows 2*e + lane/16 for e in 0..7.
++// Workgroup = 4 waves; wave w owns FT feature tiles (16 each) x TT token tiles (16 each). The token tile of the
++// workgroup is staged in LDS (shared by the 4 waves); each wave streams its own weight rows straight into registers
++// (17 dwords per row per 64-wide k chunk, prefetched one chunk ahead). Optional split-K writes partials to a
++// workspace that q8f16_splitk_reduce sums in a fixed order (deterministic).
++#pragma once
++#include <stdint.h>
++
++namespace q8wmma {
++
++typedef _Float16 h16_t __attribute__((ext_vector_type(16)));
++typedef _Float16 h2_t __attribute__((ext_vector_type(2)));
++typedef float f8_t __attribute__((ext_vector_type(8)));
++typedef uint32_t u8v_t __attribute__((ext_vector_type(8)));
++typedef uint32_t u4v_t __attribute__((ext_vector_type(4)));
++
++// one pipeline stage = KC x 64 k = 2*KC Q8_0 blocks = KC x 68 bytes per row (4-byte aligned)
++
++// four int8 (one dword) -> four exact halves: 0x6400 | (b ^ 0x80) is 1024 + b + 128 in F16
++__device__ __forceinline__ void i8x4_to_h(uint32_t v, uint32_t& lo, uint32_t& hi) {
++    v ^= 0x80808080u;
++    lo = __builtin_amdgcn_perm(0x64646464u, v, 0x04010400u);
++    hi = __builtin_amdgcn_perm(0x64646464u, v, 0x04030402u);
++}
++
++template <bool FOLD>
++__device__ __forceinline__ h16_t q16_to_h16(const uint32_t q[4], _Float16 d) {
++    u8v_t r;
++#pragma unroll
++    for (int i = 0; i < 4; ++i) {
++        uint32_t lo, hi;
++        i8x4_to_h(q[i], lo, hi);
++        h2_t a = __builtin_bit_cast(h2_t, lo) - (h2_t)(_Float16)1152.0f;
++        h2_t b = __builtin_bit_cast(h2_t, hi) - (h2_t)(_Float16)1152.0f;
++        if (FOLD) { a *= (h2_t)d; b *= (h2_t)d; }
++        r[2 * i] = __builtin_bit_cast(uint32_t, a);
++        r[2 * i + 1] = __builtin_bit_cast(uint32_t, b);
++    }
++    return __builtin_bit_cast(h16_t, r);
++}
++
++__device__ __forceinline__ h16_t lds16(const _Float16* p) {  // 16-byte aligned
++    u4v_t a = *reinterpret_cast<const u4v_t*>(p);
++    u4v_t b = *reinterpret_cast<const u4v_t*>(p + 8);
++    u8v_t r = __builtin_shufflevector(a, b, 0, 1, 2, 3, 4, 5, 6, 7);
++    return __builtin_bit_cast(h16_t, r);
++}
++
++// grid: x = token blocks (TT*16 tokens), y = feature blocks (4*FT*16 features), z = split-K slices.
++// W: Q8_0 rows (row_bytes apart), X: F16 [T][ldx], Y: F32 [T][ldy] (+ z*ws_stride when split).
++template <int FT, int TT, bool FOLD, int KC = 1>
++__global__ void __launch_bounds__(128) q8f16_wmma(const uint8_t* __restrict__ W, int64_t row_bytes,
++                                                  const _Float16* __restrict__ X, int64_t ldx,
++                                                  float* __restrict__ Y, int64_t ldy, int64_t ws_stride,
++                                                  int T, int N, int K, int k_per_split) {
++#if !defined(Q8WMMA_GUARD) || defined(RDNA3)
++    constexpr int BT = TT * 16, kChunk = 64 * KC, kLds = kChunk + 8, WD = 17 * KC;
++    __shared__ __attribute__((aligned(16))) _Float16 As[BT * kLds];
++    const int tid = threadIdx.x, w = tid >> 5, lane = tid & 31, l16 = lane & 15, hi = lane >> 4;
++    const int t0 = blockIdx.x * BT;
++    const int n0 = (blockIdx.y * 4 + w) * FT * 16;
++    const int kb = blockIdx.z * k_per_split, ke = min(K, kb + k_per_split);
++    const int nchunks = (ke - kb) / kChunk;
++    Y += (int64_t)blockIdx.z * ws_stride;
++
++    // weight row pointers (rows past N are clamped; their results are never stored)
++    const uint32_t* wrow[FT];
++#pragma unroll
++    for (int f = 0; f < FT; ++f) {
++        const int n = min(n0 + f * 16 + l16, N - 1);
++        wrow[f] = reinterpret_cast<const uint32_t*>(W + (int64_t)n * row_bytes + (int64_t)(kb / 32) * 34);
++    }
++    // A staging: BT rows x kChunk halves = BT*KC*8 16-byte pieces over 128 threads
++    constexpr int PR = 8 * KC, APT = (BT * PR + 127) / 128;
++    u4v_t areg[APT];
++    auto load_a = [&](int c) {
++#pragma unroll
++        for (int i = 0; i < APT; ++i) {
++            const int piece = tid + i * 128, r = piece / PR, col = (piece % PR) * 8;
++            const int t = t0 + r;
++            areg[i] = (piece < BT * PR && t < T) ? *reinterpret_cast<const u4v_t*>(X + (int64_t)t * ldx + kb + c * kChunk + col)
++                                                 : (u4v_t)0u;
++        }
++    };
++    auto store_a = [&]() {
++#pragma unroll
++        for (int i = 0; i < APT; ++i) {
++            const int piece = tid + i * 128, r = piece / PR, col = (piece % PR) * 8;
++            if (piece < BT * PR) *reinterpret_cast<u4v_t*>(&As[r * kLds + col]) = areg[i];
++        }
++    };
++    uint32_t wcur[FT][WD], wnext[FT][WD];
++    auto load_w = [&](uint32_t (&dst)[FT][WD], int c) {
++#pragma unroll
++        for (int f = 0; f < FT; ++f)
++#pragma unroll
++            for (int j = 0; j < WD; ++j) dst[f][j] = wrow[f][c * WD + j];
++    };
++
++    f8_t acc[FT][TT];
++#pragma unroll
++    for (int f = 0; f < FT; ++f)
++#pragma unroll
++        for (int t = 0; t < TT; ++t) acc[f][t] = (f8_t)0.0f;
++
++    load_a(0);
++    load_w(wcur, 0);
++    for (int c = 0; c < nchunks; ++c) {
++        __syncthreads();
++        store_a();
++        __syncthreads();
++        if (c + 1 < nchunks) {
++            load_a(c + 1);
++            load_w(wnext, c + 1);
++        }
++#pragma unroll
++        for (int blk = 0; blk < 2 * KC; ++blk) {
++            // the 32 int8 of block blk start at byte 2 (blk 0, realigned) or 36 (blk 1, aligned)
++            uint32_t q[FT][8];
++            _Float16 d[FT];
++#pragma unroll
++            for (int f = 0; f < FT; ++f) {
++                const uint32_t* wp = &wcur[f][17 * (blk >> 1)];
++                if ((blk & 1) == 0) {
++#pragma unroll
++                    for (int i = 0; i < 8; ++i) q[f][i] = __builtin_amdgcn_alignbyte(wp[i + 1], wp[i], 2);
++                    d[f] = __builtin_bit_cast(_Float16, (uint16_t)(wp[0] & 0xffffu));
++                } else {
++#pragma unroll
++                    for (int i = 0; i < 8; ++i) q[f][i] = wp[9 + i];
++                    d[f] = __builtin_bit_cast(_Float16, (uint16_t)(wp[8] >> 16));
++                }
++            }
++            f8_t part[FT][TT];
++            if (!FOLD) {
++#pragma unroll
++                for (int f = 0; f < FT; ++f)
++#pragma unroll
++                    for (int t = 0; t < TT; ++t) part[f][t] = (f8_t)0.0f;
++            }
++#pragma unroll
++            for (int s = 0; s < 2; ++s) {
++                h16_t b[FT];
++#pragma unroll
++                for (int f = 0; f < FT; ++f) b[f] = q16_to_h16<FOLD>(&q[f][s * 4], d[f]);
++#pragma unroll
++                for (int t = 0; t < TT; ++t) {
++                    const h16_t a = lds16(&As[(t * 16 + l16) * kLds + blk * 32 + s * 16]);
++#pragma unroll
++                    for (int f = 0; f < FT; ++f) {
++                        if (FOLD) acc[f][t] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b[f], acc[f][t]);
++                        else part[f][t] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b[f], part[f][t]);
++                    }
++                }
++            }
++            if (!FOLD) {
++#pragma unroll
++                for (int f = 0; f < FT; ++f) {
++                    const float df = (float)d[f];
++#pragma unroll
++                    for (int t = 0; t < TT; ++t) acc[f][t] += df * part[f][t];
++                }
++            }
++        }
++        if (c + 1 < nchunks) {
++#pragma unroll
++            for (int f = 0; f < FT; ++f)
++#pragma unroll
++                for (int j = 0; j < WD; ++j) wcur[f][j] = wnext[f][j];
++        }
++    }
++#pragma unroll
++    for (int f = 0; f < FT; ++f) {
++        const int n = n0 + f * 16 + l16;
++        if (n >= N) continue;
++#pragma unroll
++        for (int t = 0; t < TT; ++t)
++#pragma unroll
++            for (int e = 0; e < 8; ++e) {
++                const int tok = t0 + t * 16 + 2 * e + hi;
++                if (tok < T) Y[(int64_t)tok * ldy + n] = acc[f][t][e];
++            }
++    }
++#endif  // !defined(Q8WMMA_GUARD) || defined(RDNA3)
++}
++
++// Y[t][n] = sum over s of P[s][t][n] in fixed order (P: split-K partials, T*N each)
++__global__ void q8f16_splitk_reduce(const float* __restrict__ P, int splits, int64_t stride, float* __restrict__ Y,
++                                    int64_t ldy, int T, int N) {
++    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
++    if (i >= (int64_t)T * N) return;
++    const int t = (int)(i / N), n = (int)(i % N);
++    float s = 0.0f;
++    for (int z = 0; z < splits; ++z) s += P[z * stride + i];
++    Y[(int64_t)t * ldy + n] = s;
++}
++
++__global__ void f32_to_f16_rows(const float* __restrict__ x, int64_t ldx, _Float16* __restrict__ y, int64_t ldy, int T, int K) {
++    // 4 values per thread (K % 4 == 0, ldx % 4 == 0): one 16-byte load, one 8-byte store
++    const int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x, k4 = K / 4;
++    if (i >= (int64_t)T * k4) return;
++    const int t = (int)(i / k4), k = (int)(i % k4) * 4;
++    const float4 v = *reinterpret_cast<const float4*>(x + (int64_t)t * ldx + k);
++    typedef _Float16 h4_t __attribute__((ext_vector_type(4)));
++    *reinterpret_cast<h4_t*>(y + (int64_t)t * ldy + k) = h4_t{(_Float16)v.x, (_Float16)v.y, (_Float16)v.z, (_Float16)v.w};
++}
++
++}  // namespace q8wmma

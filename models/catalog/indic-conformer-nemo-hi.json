@@ -1,0 +1,84 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "indic-conformer-nemo-hi",
+  "aliases": [],
+  "name": "IndicConformer 600M NeMo Hindi CTC",
+  "kind": "transcription",
+  "runner": "indic",
+  "server_model": "indic-conformer-nemo-hi",
+  "license": "MIT",
+  "license_url": "https://github.com/AI4Bharat/IndicConformerASR",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "params": {
+    "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"}
+  },
+  "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu"],
+      "default_on": ["cpu"],
+      "files": [
+        "IndicConformer-600M-NeMo-Hi/lanes.json",
+        "IndicConformer-600M-NeMo-Hi/NOTICE.md",
+        "IndicConformer-600M-NeMo-Hi/assets/encoder.onnx.data",
+        "IndicConformer-600M-NeMo-Hi/assets/ctc_decoder.onnx",
+        "IndicConformer-600M-NeMo-Hi/assets/encoder.onnx",
+        "IndicConformer-600M-NeMo-Hi/source.json",
+        "IndicConformer-600M-NeMo-Hi/vc_pack/fbank.bin",
+        "IndicConformer-600M-NeMo-Hi/vc_pack/mask_hi.txt",
+        "IndicConformer-600M-NeMo-Hi/vc_pack/pack.json",
+        "IndicConformer-600M-NeMo-Hi/vc_pack/vocab_hi.txt"
+      ],
+      "memory_gb": 2.6,
+      "server_config": {
+        "name": "indic-conformer-nemo-hi",
+        "backend": "multimodal",
+        "pack": "$dir:IndicConformer-600M-NeMo-Hi/lanes.json",
+        "revision": "sha256-5d33cd4c21b5ec60c51e292b9d8af065b67ad1e8",
+        "dtype": "fp32",
+        "quant": "none",
+        "plugin": "indic-conformer",
+        "options": {
+          "encoder": "assets/encoder.onnx",
+          "languages": "hi",
+          "decoders": "ctc",
+          "default_decoder": "ctc",
+          "threads": 3,
+          "workers": 1,
+          "ctc_fast": false,
+          "frontend_split": false,
+          "pin": "off",
+          "spin": false
+        },
+        "$engine": {"lanes_json": "$file:IndicConformer-600M-NeMo-Hi/lanes.json"},
+        "$cpu_platform": {
+          "linux-x86_64": {},
+          "other": {"$engine": null},
+          "darwin-arm64": {
+            "$engine": null,
+            "options": {
+              "encoder": null,
+              "languages": null,
+              "decoders": null,
+              "default_decoder": null,
+              "threads": 4,
+              "workers": null,
+              "ctc_fast": null,
+              "frontend_split": null,
+              "pin": null,
+              "spin": null,
+              "language": "hi"
+            }
+          }
+        },
+        "mode": "ort-cpu"
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak RSS of the FP32 Hindi CTC pack on a Ryzen 5 3600 (2,449 MiB)"
+    }
+  },
+  "features": {"transcription": "now", "ctc": "now"}
+}

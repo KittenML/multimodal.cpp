@@ -1,0 +1,193 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "qwen3-tts-custom",
+  "aliases": ["qwen3-tts-custom-native", "qwen3-tts-12hz-0.6b-customvoice"],
+  "name": "Qwen3-TTS 12Hz CustomVoice",
+  "kind": "speech",
+  "runner": "qwen-tts",
+  "server_model": "qwen3-tts-custom",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+  "gated": false,
+  "tasks": ["tts"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true, "server": "input"}
+  },
+  "params": {
+    "voice": {
+      "type": "enum",
+      "values": ["ryan", "vivian", "serena", "uncle_fu", "dylan", "eric", "aiden", "ono_anna", "sohee"],
+      "default": "ryan",
+      "flag": "--voice",
+      "server": "voice"
+    },
+    "language": {"type": "string", "default": "auto", "flag": "--language", "server": "language"},
+    "instructions": {"type": "string", "flag": "--instructions", "server": "instructions"},
+    "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
+    "temperature": {"type": "float", "min": 0, "server": "temperature"},
+    "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
+    "top_p": {"type": "float", "max": 1, "server": "top_p"},
+    "max_tokens": {"type": "int", "min": 1, "max": 2147483647, "server": "max_tokens"},
+    "repetition_penalty": {"type": "float", "server": "repetition_penalty"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": true
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-f32.gguf",
+        "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
+      ],
+      "memory_gb": 0.0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 2.87373046875,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 4.4267578125,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "qwen3-tts-custom",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-f32.gguf",
+        "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+        "dtype": "fp32+fp32-codec",
+        "quant": "none",
+        "plugin": "qwen3-tts-custom-native",
+        "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
+        "default_voice": "ryan",
+        "$cpu_platform": {
+          "other": {"dtype": "fp32"},
+          "linux-x86_64": {"dtype": "fp32+fp32-codec"},
+          "darwin-arm64": {"dtype": "fp32+fp32-codec"}
+        }
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-bf16.gguf",
+        "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
+      ],
+      "memory_gb": 0.0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 4.6462890625,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "qwen3-tts-custom",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-bf16.gguf",
+        "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+        "dtype": "bf16+fp32",
+        "quant": "none",
+        "plugin": "qwen3-tts-custom-native",
+        "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
+        "default_voice": "ryan",
+        "$cpu_platform": {
+          "other": {"dtype": "bf16+fp32-codec"},
+          "darwin-arm64": {"dtype": "bf16+fp32-codec"},
+          "linux-x86_64": {
+            "quant": "code-predictor-q8_0",
+            "options": {"cp_quant": "q8_0"}
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-f16.gguf",
+        "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
+      ],
+      "memory_gb": 3.7,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "qwen3-tts-custom",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-f16.gguf",
+        "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+        "dtype": "fp16+fp32-codec",
+        "quant": "none",
+        "plugin": "qwen3-tts-custom-native",
+        "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
+        "default_voice": "ryan",
+        "$backend": {
+          "cuda": {
+            "options": {"clamp_fp16": true}
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": [
+        "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q8_0.gguf",
+        "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
+      ],
+      "memory_gb": 3.1,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "qwen3-tts-custom",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q8_0.gguf",
+        "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+        "dtype": "q8_0+fp32-codec",
+        "quant": "q8_0",
+        "plugin": "qwen3-tts-custom-native",
+        "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
+        "default_voice": "ryan",
+        "$cpu_platform": {
+          "darwin-arm64": {"dtype": "fp32", "quant": "q8_0-talker"}
+        }
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q4_k_m.gguf",
+        "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"
+      ],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "qwen3-tts-custom",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q4_k_m.gguf",
+        "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+        "dtype": "q4_k+fp32-codec",
+        "quant": "q4_k",
+        "plugin": "qwen3-tts-custom-native",
+        "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
+        "default_voice": "ryan"
+      }
+    }
+  },
+  "features": {
+    "presets": "now",
+    "instructions": "planned",
+    "voice_design": "planned",
+    "language": "now",
+    "stream": "partial",
+    "speed": "partial",
+    "sampling_and_seed": "now",
+    "precisions": "now",
+    "voice_conversion": "future",
+    "dialogue": "future"
+  }
+}

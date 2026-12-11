@@ -1,0 +1,282 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "chatterbox-turbo",
+  "aliases": ["turbo", "chatterbox-turbo-ggml"],
+  "name": "Chatterbox Turbo",
+  "kind": "speech",
+  "runner": "turbo",
+  "server_model": "chatterbox-turbo",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/ResembleAI/chatterbox-turbo/tree/749d1c1a46eb10492095d68fbcf55691ccf137cd",
+  "gated": false,
+  "tasks": ["tts"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true}
+  },
+  "params": {
+    "voice": {"type": "enum", "values": ["default"], "default": "default", "flag": "--voice", "server": "voice"},
+    "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
+    "temperature": {"type": "float", "min": 0, "max": 5, "server": "temperature"},
+    "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
+    "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
+    "repetition_penalty": {"type": "float", "min": 0, "max": 5, "server": "repetition_penalty"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf"],
+      "memory_gb": 4.0,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.9828125,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 3.080078125,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 3.7177734375,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "fp32",
+        "quant": "none",
+        "default_voice": "default",
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": 4, "sample_rate": 24000},
+        "native_formats": ["wav", "pcm"],
+        "$backend": {
+          "cuda": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
+          },
+          "rocm": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {
+              "threads": null,
+              "sample_rate": null,
+              "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf",
+              "kv_mb": 192,
+              "max_slots": 8,
+              "render_workers": 1
+            }
+          }
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"plugin": null, "options": null, "native_formats": null},
+          "darwin-arm64": {
+            "plugin": null,
+            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf", "slots": 8},
+            "max_inflight": 8
+          }
+        }
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "bf16",
+        "quant": "none",
+        "default_voice": "default",
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": 4, "sample_rate": 24000},
+        "native_formats": ["wav", "pcm"],
+        "$backend": {
+          "cuda": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
+          },
+          "rocm": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {
+              "threads": null,
+              "sample_rate": null,
+              "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf",
+              "kv_mb": 192,
+              "max_slots": 8,
+              "render_workers": 1
+            }
+          }
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"plugin": null, "options": null, "native_formats": null},
+          "darwin-arm64": {
+            "plugin": null,
+            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf", "slots": 8},
+            "max_inflight": 8
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "fp16",
+        "quant": "none",
+        "default_voice": "default",
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": 4, "sample_rate": 24000},
+        "native_formats": ["wav", "pcm"],
+        "$backend": {
+          "cuda": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
+          },
+          "rocm": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {
+              "threads": null,
+              "sample_rate": null,
+              "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf",
+              "kv_mb": 192,
+              "max_slots": 8,
+              "render_workers": 1
+            }
+          }
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"plugin": null, "options": null, "native_formats": null},
+          "darwin-arm64": {
+            "plugin": null,
+            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf", "slots": 8},
+            "max_inflight": 8
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf"],
+      "memory_gb": 2.2,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "default_voice": "default",
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": 4, "sample_rate": 24000},
+        "native_formats": ["wav", "pcm"],
+        "$backend": {
+          "cuda": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
+          },
+          "rocm": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {
+              "threads": null,
+              "sample_rate": null,
+              "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf",
+              "kv_mb": 192,
+              "max_slots": 8,
+              "render_workers": 1
+            }
+          }
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"plugin": null, "options": null, "native_formats": null},
+          "darwin-arm64": {
+            "plugin": null,
+            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf", "slots": 8},
+            "max_inflight": 8
+          }
+        }
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "chatterbox-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf",
+        "revision": "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3",
+        "dtype": "q4_k",
+        "quant": "q4_k",
+        "default_voice": "default",
+        "plugin": "chatterbox-turbo-ggml",
+        "options": {"threads": 4, "sample_rate": 24000},
+        "native_formats": ["wav", "pcm"],
+        "$backend": {
+          "cuda": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
+          },
+          "rocm": {
+            "plugin": null,
+            "native_formats": null,
+            "options": {
+              "threads": null,
+              "sample_rate": null,
+              "pack": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf",
+              "kv_mb": 192,
+              "max_slots": 8,
+              "render_workers": 1
+            }
+          }
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"plugin": null, "options": null, "native_formats": null},
+          "darwin-arm64": {
+            "plugin": null,
+            "options": {"threads": null, "sample_rate": null, "t3_gguf": "$file:Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf", "slots": 8},
+            "max_inflight": 8
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "preset_voices": "now",
+    "watermark": "now",
+    "clone": "partial",
+    "expression_tags": "partial",
+    "stream": "partial"
+  }
+}

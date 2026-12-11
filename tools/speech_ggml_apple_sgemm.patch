@@ -1,0 +1,49 @@
+--- a/include/ggml.h
++++ b/include/ggml.h
+@@ -454,6 +454,7 @@
+     enum ggml_op_hint {
+         GGML_HINT_NONE             = 0,
+         GGML_HINT_SRC0_IS_HADAMARD = 1,
++        GGML_HINT_APPLE_ACCELERATE_F32 = 2,
+     };
+
+     // model file types
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -15,6 +15,10 @@
+ #include "ggml.h"
+ #include "common.h"
+ #include "tiled/tiled.h"
++
++#if defined(GGML_USE_ACCELERATE) && defined(__aarch64__)
++#include <Accelerate/Accelerate.h>
++#endif
+
+ #if defined(_MSC_VER) || defined(__MINGW32__)
+ #include <malloc.h> // using malloc.h with MSC/MINGW
+@@ -1278,6 +1282,25 @@
+         ggml_compute_forward_fwht(params, dst);
+         return;
+     }
++
++#if defined(GGML_USE_ACCELERATE) && defined(__aarch64__)
++    // Keep FP32 storage and accumulation. Single-row decode stays on the vec-dot path.
++    if (hint == GGML_HINT_APPLE_ACCELERATE_F32 && !params->use_ref &&
++        src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        ggml_n_dims(src0) == 2 && ggml_n_dims(src1) == 2 && ggml_n_dims(dst) == 2 &&
++        ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) &&
++        src0->ne[0] >= 64 && src0->ne[1] >= 64 && src1->ne[1] >= 16 &&
++        src0->ne[0] <= INT_MAX && src0->ne[1] <= INT_MAX && src1->ne[1] <= INT_MAX) {
++        if (params->ith == 0) {
++            const int k = (int) src0->ne[0];
++            const int n = (int) src0->ne[1];
++            const int m = (int) src1->ne[1];
++            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans,
++                        m, n, k, 1.0f, src1->data, k, src0->data, k, 0.0f, dst->data, n);
++        }
++        return;
++    }
++#endif
+
+     // If tiled is supported, it will execute the full op here and we return
+     if (ggml_compute_forward_mul_mat_tiled(params, dst)) {

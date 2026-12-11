@@ -1,0 +1,6 @@
+{"engines": {"gpu0": {"device_kind": "cuda", "device": 0, "lanes_json": "./config/lanes.json"}},
+ "models": [{"name": "openai/whisper-large-v3-turbo", "backend": "multimodal", "engine": "gpu0", "plugin": "whisper-turbo",
+             "pack": "work/vcw/pack",
+             "options": {"max_slots": 64, "max_enc_batch": 4, "default_language": "en", "beam_size": 1, "fallback": false,
+                         "condition_on_previous_text": false, "segment_timestamps": "window", "host_threads": 4},
+             "max_inflight": 128, "max_queue": 1024, "queue_timeout_ms": 1800000}]}

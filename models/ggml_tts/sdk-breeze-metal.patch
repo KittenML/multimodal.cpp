@@ -1,0 +1,205 @@
+diff --git a/include/engine/framework/modules/text_encoders/t5_gemma_encoder.h b/include/engine/framework/modules/text_encoders/t5_gemma_encoder.h
+index df17e2e..f181d46 100644
+--- a/include/engine/framework/modules/text_encoders/t5_gemma_encoder.h
++++ b/include/engine/framework/modules/text_encoders/t5_gemma_encoder.h
+@@ -69,6 +69,14 @@ public:
+         const core::TensorValue & additive_attention_mask,
+         const T5GemmaEncoderWeights & weights) const;
+ 
++    // Same encoder from already-gathered token embeddings [batch, tokens, hidden] (F32), e.g. when the table stays in host memory.
++    core::TensorValue build_embedded(
++        core::ModuleBuildContext & ctx,
++        core::TensorValue hidden,
++        const core::TensorValue & positions,
++        const core::TensorValue & additive_attention_mask,
++        const T5GemmaEncoderWeights & weights) const;
++
+ private:
+     T5GemmaEncoderConfig config_;
+ };
+diff --git a/src/framework/modules/text_encoders/t5_gemma_encoder.cpp b/src/framework/modules/text_encoders/t5_gemma_encoder.cpp
+index a84b2f9..eff6558 100644
+--- a/src/framework/modules/text_encoders/t5_gemma_encoder.cpp
++++ b/src/framework/modules/text_encoders/t5_gemma_encoder.cpp
+@@ -266,10 +266,19 @@ core::TensorValue T5GemmaEncoderModule::build(
+         additive_attention_mask,
+         core::TensorShape::from_dims({input_ids.shape.dims[0], config_.attention_heads, input_ids.shape.dims[1], input_ids.shape.dims[1]}),
+         "T5GemmaEncoder additive_attention_mask");
++    auto hidden = EmbeddingModule({config_.vocab_size, config_.hidden_size}).build(ctx, input_ids, weights.embed_tokens);
++    return build_embedded(ctx, hidden, positions, additive_attention_mask, weights);
++}
++
++core::TensorValue T5GemmaEncoderModule::build_embedded(
++    core::ModuleBuildContext & ctx,
++    core::TensorValue hidden,
++    const core::TensorValue & positions,
++    const core::TensorValue & additive_attention_mask,
++    const T5GemmaEncoderWeights & weights) const {
+     if (static_cast<int64_t>(weights.layers.size()) != config_.layers) {
+         throw std::runtime_error("T5GemmaEncoder layer count mismatch");
+     }
+-    auto hidden = EmbeddingModule({config_.vocab_size, config_.hidden_size}).build(ctx, input_ids, weights.embed_tokens);
+     if (config_.scale_embeddings) {
+         hidden = core::wrap_tensor(
+             ggml_scale(ctx.ggml, ensure_contiguous(ctx, hidden).tensor, std::sqrt(static_cast<float>(config_.hidden_size))),
+diff --git a/src/models/breeze_tts/generator.cpp b/src/models/breeze_tts/generator.cpp
+index 3edf05e..cd72d9b 100644
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -463,7 +463,9 @@ std::shared_ptr<const BreezeWeights> load_weights(
+         weight_context_bytes);
+     const auto & source = *assets.weights;
+     const auto & config = assets.config;
+-    const bool direct_upload = execution.backend_type() == core::BackendType::Cpu;
++    // Metal too: upload q|k|v and gate|up through views instead of holding packed host copies until upload().
++    const bool direct_upload = execution.backend_type() == core::BackendType::Cpu ||
++        execution.backend_type() == core::BackendType::Metal;
+     std::optional<core::TensorValue> backbone_rope_factors;
+     if (config.rope_scaling_enabled) {
+         backbone_rope_factors = out->store->make_f32(
+@@ -555,7 +557,9 @@ std::shared_ptr<const BreezeWeights> load_weights(
+     out->store->upload();
+     if (cpu_embedding_candidate) {
+         const auto * tensor = out->backbone.token_embedding.tensor;
+-        out->use_native_cpu_audio_embedding = ggml_backend_buffer_is_host(tensor->buffer);
++        // Metal: read the few rows each frame needs from the device table (16 rows of F16) instead of a 269 MB host F32 copy.
++        out->use_native_cpu_audio_embedding = ggml_backend_buffer_is_host(tensor->buffer) ||
++            execution.backend_type() == core::BackendType::Metal;
+         if (!out->use_native_cpu_audio_embedding) {
+             out->audio_embedding = source.require_f32(
+                 "depth_decoder.model.embed_tokens.weight", {config.num_codebooks * config.vocab_size, config.hidden_size});
+@@ -1245,7 +1249,8 @@ struct BreezeGeneratorRuntime::Impl {
+                 weights->depth_heads);
+         }
+         engine::debug::trace_log_scalar("breeze_tts.fused_depth", fused_depth != nullptr);
+-        backbone_batched_cfg = cuda && perf.batched_cfg;
++        // The batch-2 backbone step is plain ggml ops; Metal runs it too (one weight read per frame instead of two).
++        backbone_batched_cfg = (cuda || execution.backend_type() == core::BackendType::Metal) && perf.batched_cfg;
+         engine::debug::trace_log_scalar("breeze_tts.backbone_batched_cfg", backbone_batched_cfg);
+         speech_encoder = std::make_unique<BreezeSpeechEncoderRuntime>(
+             this->assets,
+@@ -1395,6 +1400,11 @@ struct BreezeGeneratorRuntime::Impl {
+         }
+         const auto * tensor = weights->backbone.token_embedding.tensor;
+         const auto * data = static_cast<const std::byte *>(tensor->data) + static_cast<size_t>(row) * tensor->nb[1];
++        if (!ggml_backend_buffer_is_host(tensor->buffer)) {
++            audio_embedding_raw_.resize(tensor->nb[1]);
++            ggml_backend_tensor_get(tensor, audio_embedding_raw_.data(), static_cast<size_t>(row) * tensor->nb[1], tensor->nb[1]);
++            data = audio_embedding_raw_.data();
++        }
+         if (tensor->type == GGML_TYPE_F32) {
+             return reinterpret_cast<const float *>(data);
+         }
+@@ -2026,6 +2036,7 @@ struct BreezeGeneratorRuntime::Impl {
+     std::unique_ptr<BreezeSpeechDecoderRuntime> speech_decoder;
+     runtime::StreamingAudioController<int32_t> stream_audio_;
+     std::vector<float> audio_embedding_row_;
++    std::vector<std::byte> audio_embedding_raw_;
+     std::vector<float> depth_first_embed_staging_;
+     std::vector<float> depth_projected_pair_staging_;
+     std::vector<float> depth_prefill_staging_;
+diff --git a/src/models/breeze_tts/text_encoder.cpp b/src/models/breeze_tts/text_encoder.cpp
+index 14559ec..0c9212e 100644
+--- a/src/models/breeze_tts/text_encoder.cpp
++++ b/src/models/breeze_tts/text_encoder.cpp
+@@ -104,7 +104,8 @@ std::unique_ptr<BreezeTextEmbeddingMap> map_text_embedding(
+     const assets::TensorSource & source,
+     const BreezeTTSConfig & config,
+     assets::TensorStorageType storage_type,
+-    const std::string & source_prefix) {
++    const std::string & source_prefix,
++    bool allow_f16) {
+     const auto & path = source.source_path();
+     if (storage_type != assets::TensorStorageType::Native && storage_type != assets::TensorStorageType::BF16) {
+         return nullptr;
+@@ -118,12 +119,13 @@ std::unique_ptr<BreezeTextEmbeddingMap> map_text_embedding(
+     constexpr auto name = "text_encoder.embed_tokens.weight";
+     const auto stored_name = source_prefix.empty() ? std::string(name) : source_prefix + "/" + name;
+     const auto metadata = source.require_metadata(name);
+     const ggml_type stored = assets::ggml_type_for_tensor_dtype(metadata.dtype);
+     const bool mappable = storage_type == assets::TensorStorageType::BF16
+         ? stored == GGML_TYPE_BF16
+         : (stored == GGML_TYPE_BF16 || stored == GGML_TYPE_F16 || stored == GGML_TYPE_F32 ||
+            stored == GGML_TYPE_Q8_0 || stored == GGML_TYPE_Q4_0);
+-    if (!mappable ||
++    // Metal gathers prompt rows on the host, which converts BF16 and F16 only.
++    if (!mappable || (allow_f16 && stored != GGML_TYPE_BF16 && stored != GGML_TYPE_F16) ||
+         metadata.shape != std::vector<int64_t>{config.text_vocab_size, config.text_hidden_size}) {
+         return nullptr;
+     }
+@@ -191,9 +193,10 @@ std::shared_ptr<const BreezeT5Gemma2TextWeights> load_text_weights(
+         weight_context_bytes);
+     const auto & source = *assets.weights;
+     const auto & config = assets.config;
+-    if (execution.backend_type() == core::BackendType::Cpu) {
++    // Metal: keep the 262k-row table in the mapped file and gather the prompt's rows on the host (Graph::run).
++    if (execution.backend_type() == core::BackendType::Cpu || execution.backend_type() == core::BackendType::Metal) {
+         out->mapped_embedding = map_text_embedding(
+-            source, config, storage_type, assets.resources.tensor_source_prefix("model_weights"));
++            source, config, storage_type, assets.resources.tensor_source_prefix("model_weights"), execution.backend_type() == core::BackendType::Metal);
+         engine::debug::trace_log_scalar("breeze_tts.text_encoder.mapped_embedding", out->mapped_embedding != nullptr);
+     }
+     if (out->mapped_embedding) {
+@@ -253,12 +256,16 @@ struct BreezeT5Gemma2TextEncoderRuntime::Impl {
+             input_ids = input_ids_value.tensor;
+             positions = positions_value.tensor;
+             attention = attention_value.tensor;
+-            auto encoded = modules::T5GemmaEncoderModule(text_config(config)).build(
+-                build,
+-                input_ids_value,
+-                positions_value,
+-                attention_value,
+-                this->weights->encoder);
++            const modules::T5GemmaEncoderModule encoder(text_config(config));
++            host_gather = this->weights->mapped_embedding && !core::is_host_backend(execution.backend());
++            core::TensorValue encoded;
++            if (host_gather) {
++                embedded_value = core::make_tensor(build, GGML_TYPE_F32, core::TensorShape::from_dims({1, tokens, config.text_hidden_size}));
++                ggml_set_input(embedded_value.tensor);
++                encoded = encoder.build_embedded(build, embedded_value, positions_value, attention_value, this->weights->encoder);
++            } else {
++                encoded = encoder.build(build, input_ids_value, positions_value, attention_value, this->weights->encoder);
++            }
+             auto projected = modules::LinearModule({config.text_hidden_size, config.hidden_size, false, GGML_PREC_DEFAULT}).build(
+                 build,
+                 encoded,
+@@ -298,7 +305,28 @@ struct BreezeT5Gemma2TextEncoderRuntime::Impl {
+                 pos[static_cast<size_t>(i)] = static_cast<int32_t>(i);
+             }
+             const auto mask = full_attention_mask(config.text_heads, tokens);
+-            core::write_tensor_i32(input_ids_value, ids);
++            if (host_gather) {
++                // Same F16/BF16 -> F32 conversion get_rows does on the device, so the encoder input is bit-identical.
++                const auto * table = weights->mapped_embedding->value.tensor;
++                const auto hidden = static_cast<size_t>(config.text_hidden_size);
++                embedded_staging.resize(static_cast<size_t>(tokens) * hidden);
++                for (int64_t i = 0; i < tokens; ++i) {
++                    const int32_t id = ids[static_cast<size_t>(i)];
++                    if (id < 0 || id >= config.text_vocab_size) {
++                        throw std::runtime_error("BreezeTTS text token id is outside the embedding table");
++                    }
++                    const auto * row = static_cast<const std::byte *>(table->data) + static_cast<size_t>(id) * table->nb[1];
++                    float * out = embedded_staging.data() + static_cast<size_t>(i) * hidden;
++                    if (table->type == GGML_TYPE_BF16) {
++                        ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t *>(row), out, static_cast<int64_t>(hidden));
++                    } else {
++                        ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t *>(row), out, static_cast<int64_t>(hidden));
++                    }
++                }
++                core::write_tensor_f32(embedded_value, embedded_staging);
++            } else {
++                core::write_tensor_i32(input_ids_value, ids);
++            }
+             core::write_tensor_i32(positions_value, pos);
+             core::write_tensor_f32(attention_value, mask);
+             core::set_backend_threads(execution.backend(), execution.config().threads);
+@@ -314,6 +342,9 @@ struct BreezeT5Gemma2TextEncoderRuntime::Impl {
+         int64_t tokens = 0;
+         std::unique_ptr<ggml_context, GgmlContextDeleter> ctx;
+         core::TensorValue input_ids_value;
++        core::TensorValue embedded_value;
++        bool host_gather = false;
++        std::vector<float> embedded_staging;
+         core::TensorValue positions_value;
+         core::TensorValue attention_value;
+         ggml_tensor * input_ids = nullptr;

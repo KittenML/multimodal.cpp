@@ -1,0 +1,484 @@
+diff --git a/src/models/breeze_tts/generator.cpp b/src/models/breeze_tts/generator.cpp
+index 029bb70..3edf05e 100644
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -285,7 +285,18 @@ core::TensorValue pack_projection_rows(
+     const assets::TensorSource & source,
+     const std::vector<std::pair<std::string, int64_t>> & parts,
+     assets::TensorStorageType storage_type,
+-    int64_t in_dim) {
++    int64_t in_dim,
++    bool direct_upload) {
++    if (direct_upload) {
++        std::vector<core::BackendWeightStore::TensorPart> tensors;
++        tensors.reserve(parts.size());
++        for (const auto & [name, out_dim] : parts) {
++            tensors.push_back({name, {out_dim, in_dim}});
++        }
++        // Upload each projection through a view of its final row range,
++        // keeping the fused layout without a second packed copy on the host.
++        return store.load_tensor(source, tensors, storage_type);
++    }
+     std::vector<std::byte> packed;
+     int64_t total_out = 0;
+     ggml_type packed_type = GGML_TYPE_COUNT;
+@@ -312,7 +323,8 @@ modules::DecoderLayerWeights load_backbone_layer(
+     const BreezeTTSConfig & config,
+     assets::TensorStorageType storage_type,
+     const std::optional<core::TensorValue> & rope_factors,
+-    int64_t layer) {
++    int64_t layer,
++    bool direct_upload) {
+     const std::string prefix = "backbone_model.layers." + std::to_string(layer);
+     const int64_t q_out = config.heads * config.head_dim;
+     const int64_t kv_out = config.kv_heads * config.head_dim;
+@@ -326,7 +338,8 @@ modules::DecoderLayerWeights load_backbone_layer(
+          {prefix + ".self_attn.k_proj.weight", kv_out},
+          {prefix + ".self_attn.v_proj.weight", kv_out}},
+         storage_type,
+-        config.hidden_size);
++        config.hidden_size,
++        direct_upload);
+     out.self_attention.out_weight = store.load_tensor(source, prefix + ".self_attn.o_proj.weight", storage_type, {config.hidden_size, config.heads * config.head_dim});
+     out.q_norm = binding::norm_weight_from_source(store, source, prefix + ".self_attn.q_norm", config.head_dim);
+     out.k_norm = binding::norm_weight_from_source(store, source, prefix + ".self_attn.k_norm", config.head_dim);
+@@ -338,7 +351,8 @@ modules::DecoderLayerWeights load_backbone_layer(
+             {{prefix + ".mlp.gate_proj.weight", config.intermediate_size},
+              {prefix + ".mlp.up_proj.weight", config.intermediate_size}},
+             storage_type,
+-            config.hidden_size),
++            config.hidden_size,
++            direct_upload),
+         std::nullopt,
+     };
+     out.mlp.down_proj = binding::linear_from_source(store, source, prefix + ".mlp.down_proj", storage_type, config.hidden_size, config.intermediate_size, false);
+@@ -352,7 +366,8 @@ modules::DecoderLayerWeights load_depth_layer(
+     const BreezeTTSConfig & config,
+     assets::TensorStorageType storage_type,
+     const std::optional<core::TensorValue> & rope_factors,
+-    int64_t layer) {
++    int64_t layer,
++    bool direct_upload) {
+     const std::string prefix = "depth_decoder.model.layers." + std::to_string(layer);
+     const int64_t q_out = config.depth_heads * config.depth_head_dim;
+     const int64_t kv_out = config.depth_kv_heads * config.depth_head_dim;
+@@ -366,7 +381,8 @@ modules::DecoderLayerWeights load_depth_layer(
+          {prefix + ".self_attn.k_proj.weight", kv_out},
+          {prefix + ".self_attn.v_proj.weight", kv_out}},
+         storage_type,
+-        config.depth_hidden_size);
++        config.depth_hidden_size,
++        direct_upload);
+     out.self_attention.out_weight = store.load_tensor(source, prefix + ".self_attn.o_proj.weight", storage_type, {config.depth_hidden_size, config.depth_heads * config.depth_head_dim});
+     out.post_norm = binding::norm_weight_from_source(store, source, prefix + ".post_attention_layernorm", config.depth_hidden_size);
+     out.mlp.gate_up_proj = modules::LinearWeights{
+@@ -376,7 +392,8 @@ modules::DecoderLayerWeights load_depth_layer(
+             {{prefix + ".mlp.gate_proj.weight", config.depth_intermediate_size},
+              {prefix + ".mlp.up_proj.weight", config.depth_intermediate_size}},
+             storage_type,
+-            config.depth_hidden_size),
++            config.depth_hidden_size,
++            direct_upload),
+         std::nullopt,
+     };
+     out.mlp.down_proj = binding::linear_from_source(store, source, prefix + ".mlp.down_proj", storage_type, config.depth_hidden_size, config.depth_intermediate_size, false);
+@@ -384,26 +401,6 @@ modules::DecoderLayerWeights load_depth_layer(
+     return out;
+ }
+
+-std::vector<float> frame_embedding(
+-    const std::vector<float> & table,
+-    int64_t rows,
+-    int64_t dim,
+-    int64_t vocab,
+-    const std::vector<int32_t> & codes) {
+-    std::vector<float> out(static_cast<size_t>(dim), 0.0F);
+-    for (int64_t codebook = 0; codebook < static_cast<int64_t>(codes.size()); ++codebook) {
+-        const int64_t row = codebook * vocab + codes[static_cast<size_t>(codebook)];
+-        if (row < 0 || row >= rows) {
+-            throw std::runtime_error("BreezeTTS audio code is outside embedding table");
+-        }
+-        const size_t begin = static_cast<size_t>(row * dim);
+-        for (int64_t i = 0; i < dim; ++i) {
+-            out[static_cast<size_t>(i)] += table[begin + static_cast<size_t>(i)];
+-        }
+-    }
+-    return out;
+-}
+-
+ void suppress_reserved(std::vector<float> & logits, int64_t codebook_size, int64_t vocab_size) {
+     for (int64_t token = codebook_size; token < vocab_size; ++token) {
+         if (token >= 0 && token < static_cast<int64_t>(logits.size())) {
+@@ -447,6 +444,7 @@ struct BreezeWeights {
+     // backbone.token_embedding holds exactly the audio_embedding values (stored
+     // unconverted as f32/f16/bf16), so device code can embed from it directly.
+     bool token_embedding_exact = false;
++    bool use_native_cpu_audio_embedding = false;
+     modules::LinearWeights depth_projector;
+     core::TensorValue depth_heads;
+ };
+@@ -465,6 +463,7 @@ std::shared_ptr<const BreezeWeights> load_weights(
+         weight_context_bytes);
+     const auto & source = *assets.weights;
+     const auto & config = assets.config;
++    const bool direct_upload = execution.backend_type() == core::BackendType::Cpu;
+     std::optional<core::TensorValue> backbone_rope_factors;
+     if (config.rope_scaling_enabled) {
+         backbone_rope_factors = out->store->make_f32(
+@@ -496,7 +495,8 @@ std::shared_ptr<const BreezeWeights> load_weights(
+         {config.num_codebooks * config.vocab_size, config.hidden_size});
+     out->backbone.stack.layers.reserve(static_cast<size_t>(config.layers));
+     for (int64_t layer = 0; layer < config.layers; ++layer) {
+-        out->backbone.stack.layers.push_back(load_backbone_layer(*out->store, source, config, storage_type, backbone_rope_factors, layer));
++        out->backbone.stack.layers.push_back(load_backbone_layer(
++            *out->store, source, config, storage_type, backbone_rope_factors, layer, direct_upload));
+     }
+     out->backbone.final_norm = binding::norm_weight_from_source(*out->store, source, "backbone_model.norm", config.hidden_size);
+     out->backbone.lm_head = binding::linear_from_source(
+@@ -511,17 +511,22 @@ std::shared_ptr<const BreezeWeights> load_weights(
+     out->depth.token_embedding = out->backbone.token_embedding;
+     out->depth.stack.layers.reserve(static_cast<size_t>(config.depth_layers));
+     for (int64_t layer = 0; layer < config.depth_layers; ++layer) {
+-        out->depth.stack.layers.push_back(load_depth_layer(*out->store, source, config, storage_type, depth_rope_factors, layer));
++        out->depth.stack.layers.push_back(load_depth_layer(
++            *out->store, source, config, storage_type, depth_rope_factors, layer, direct_upload));
+     }
+     out->depth.final_norm = binding::norm_weight_from_source(*out->store, source, "depth_decoder.model.norm", config.depth_hidden_size);
+
+-    out->audio_embedding = source.require_f32("depth_decoder.model.embed_tokens.weight", {config.num_codebooks * config.vocab_size, config.hidden_size});
+     {
+         const ggml_type type = out->backbone.token_embedding.type;
+         const bool float_type = type == GGML_TYPE_F32 || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16;
+         out->token_embedding_exact = float_type &&
+             assets::ggml_type_for_tensor_dtype(source.require_metadata("depth_decoder.model.embed_tokens.weight").dtype) == type;
+     }
++    const bool cpu_embedding_candidate = direct_upload && out->token_embedding_exact;
++    if (!cpu_embedding_candidate) {
++        out->audio_embedding = source.require_f32(
++            "depth_decoder.model.embed_tokens.weight", {config.num_codebooks * config.vocab_size, config.hidden_size});
++    }
+     out->depth_projector = {
+         out->store->load_f32_tensor(
+             source,
+@@ -548,6 +553,14 @@ std::shared_ptr<const BreezeWeights> load_weights(
+         core::TensorShape::from_dims({config.num_codebooks - 1, config.vocab_size, config.depth_hidden_size}),
+         transposed_depth_heads);
+     out->store->upload();
++    if (cpu_embedding_candidate) {
++        const auto * tensor = out->backbone.token_embedding.tensor;
++        out->use_native_cpu_audio_embedding = ggml_backend_buffer_is_host(tensor->buffer);
++        if (!out->use_native_cpu_audio_embedding) {
++            out->audio_embedding = source.require_f32(
++                "depth_decoder.model.embed_tokens.weight", {config.num_codebooks * config.vocab_size, config.hidden_size});
++        }
++    }
+     return out;
+ }
+
+@@ -1204,6 +1217,9 @@ struct BreezeGeneratorRuntime::Impl {
+             config, execution.backend_type(), graph_arena_bytes, allow_depth_flash, bf16_reference,
+             perf_backend && perf.skip_cache_round);
+         weights = load_weights(*this->assets, execution, weight_context_bytes, storage_type, backbone_runtime_config);
++        if (weights->use_native_cpu_audio_embedding) {
++            audio_embedding_row_.resize(static_cast<size_t>(config.hidden_size));
++        }
+         backbone_cond = std::make_unique<modules::CausalDecoderRuntime>(execution, backbone_runtime_config, weights->backbone);
+         backbone_uncond = std::make_unique<modules::CausalDecoderRuntime>(execution, backbone_runtime_config, weights->backbone);
+         direct_prefill = perf_backend && perf.direct_prefill;
+@@ -1369,9 +1385,41 @@ struct BreezeGeneratorRuntime::Impl {
+         }
+     }
+
++    const float * audio_embedding_row(int64_t row) {
++        const auto & config = assets->config;
++        if (row < 0 || row >= config.num_codebooks * config.vocab_size) {
++            throw std::runtime_error("BreezeTTS embedding row is outside table");
++        }
++        if (!weights->use_native_cpu_audio_embedding) {
++            return weights->audio_embedding.data() + row * config.hidden_size;
++        }
++        const auto * tensor = weights->backbone.token_embedding.tensor;
++        const auto * data = static_cast<const std::byte *>(tensor->data) + static_cast<size_t>(row) * tensor->nb[1];
++        if (tensor->type == GGML_TYPE_F32) {
++            return reinterpret_cast<const float *>(data);
++        }
++        if (tensor->type == GGML_TYPE_BF16) {
++            ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t *>(data), audio_embedding_row_.data(), config.hidden_size);
++        } else {
++            ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t *>(data), audio_embedding_row_.data(), config.hidden_size);
++        }
++        return audio_embedding_row_.data();
++    }
++
++    std::vector<float> frame_embedding(const std::vector<int32_t> & codes) {
++        const auto & config = assets->config;
++        std::vector<float> out(static_cast<size_t>(config.hidden_size), 0.0F);
++        for (size_t codebook = 0; codebook < codes.size(); ++codebook) {
++            const auto * row = audio_embedding_row(static_cast<int64_t>(codebook) * config.vocab_size + codes[codebook]);
++            for (size_t i = 0; i < out.size(); ++i) {
++                out[i] += row[i];
++            }
++        }
++        return out;
++    }
++
+     std::vector<float> merge_prompt(const BreezePromptBranch & branch, const std::vector<int32_t> & reference_codes) {
+         const auto & config = assets->config;
+-        const int64_t embedding_rows = config.num_codebooks * config.vocab_size;
+         std::vector<float> out;
+         out.reserve(branch.input_ids.size() * static_cast<size_t>(config.hidden_size));
+         size_t text_segment_index = 0;
+@@ -1408,22 +1456,12 @@ struct BreezeGeneratorRuntime::Impl {
+                     frame[static_cast<size_t>(codebook)] =
+                         reference_codes[static_cast<size_t>(audio_frame * config.num_codebooks + codebook)];
+                 }
+-                const auto embedded = frame_embedding(
+-                    weights->audio_embedding,
+-                    embedding_rows,
+-                    config.hidden_size,
+-                    config.vocab_size,
+-                    frame);
++                const auto embedded = frame_embedding(frame);
+                 out.insert(out.end(), embedded.begin(), embedded.end());
+                 ++audio_frame;
+             } else if (id == tokenizer.audio_eos_token_id()) {
+                 std::vector<int32_t> eos(static_cast<size_t>(config.num_codebooks), static_cast<int32_t>(config.codebook_eos_token_id));
+-                const auto embedded = frame_embedding(
+-                    weights->audio_embedding,
+-                    embedding_rows,
+-                    config.hidden_size,
+-                    config.vocab_size,
+-                    eos);
++                const auto embedded = frame_embedding(eos);
+                 out.insert(out.end(), embedded.begin(), embedded.end());
+             } else {
+                 throw std::runtime_error("BreezeTTS prompt has non-text token that is not audio");
+@@ -1475,14 +1513,7 @@ struct BreezeGeneratorRuntime::Impl {
+         depth_next_pair_staging_.resize(static_cast<size_t>(depth_batch) * depth_hidden_size);
+
+         const auto project_audio_embedding_row = [&](int64_t row, float * out) {
+-            const int64_t rows = config.num_codebooks * config.vocab_size;
+-            if (row < 0 || row >= rows) {
+-                throw std::runtime_error("BreezeTTS embedding row is outside table");
+-            }
+-            const size_t begin = static_cast<size_t>(row * config.hidden_size);
+-            depth_projection->project_single(
+-                weights->audio_embedding.data() + begin,
+-                out);
++            depth_projection->project_single(audio_embedding_row(row), out);
+         };
+
+         project_audio_embedding_row(first_token, depth_first_embed_staging_.data());
+@@ -1741,12 +1772,7 @@ struct BreezeGeneratorRuntime::Impl {
+         state.depth_ms += engine::debug::elapsed_ms(depth_start);
+         state.first_codebook_history.push_back(first_token);
+         state.codes = frame;
+-        state.pending_embedding = frame_embedding(
+-            weights->audio_embedding,
+-            config.num_codebooks * config.vocab_size,
+-            config.hidden_size,
+-            config.vocab_size,
+-            frame);
++        state.pending_embedding = frame_embedding(frame);
+         return 0;
+     }
+
+@@ -1944,12 +1970,7 @@ struct BreezeGeneratorRuntime::Impl {
+                 depth_ms += engine::debug::elapsed_ms(depth_start);
+                 first_codebook_history.push_back(first_token);
+                 codes.insert(codes.end(), frame.begin(), frame.end());
+-                const auto embedded = frame_embedding(
+-                    weights->audio_embedding,
+-                    config.num_codebooks * config.vocab_size,
+-                    config.hidden_size,
+-                    config.vocab_size,
+-                    frame);
++                const auto embedded = frame_embedding(frame);
+                 decode_backbone(embedded, use_cfg, cond, uncond, backbone_cond_decode_ms, backbone_uncond_decode_ms);
+             }
+         });
+@@ -2004,6 +2025,7 @@ struct BreezeGeneratorRuntime::Impl {
+     std::unique_ptr<BreezeSpeechEncoderRuntime> speech_encoder;
+     std::unique_ptr<BreezeSpeechDecoderRuntime> speech_decoder;
+     runtime::StreamingAudioController<int32_t> stream_audio_;
++    std::vector<float> audio_embedding_row_;
+     std::vector<float> depth_first_embed_staging_;
+     std::vector<float> depth_projected_pair_staging_;
+     std::vector<float> depth_prefill_staging_;
+diff --git a/src/models/breeze_tts/text_encoder.cpp b/src/models/breeze_tts/text_encoder.cpp
+index 3e32942..c35eb4d 100644
+--- a/src/models/breeze_tts/text_encoder.cpp
++++ b/src/models/breeze_tts/text_encoder.cpp
+@@ -3,13 +3,19 @@
+ #include "engine/framework/core/backend.h"
+ #include "engine/framework/core/backend_weight_store.h"
+ #include "engine/framework/debug/profiler.h"
++#include "engine/framework/io/binary.h"
+ #include "engine/framework/modules/linear_module.h"
+ #include "engine/framework/modules/primitive_modules.h"
+ #include "engine/framework/modules/text_encoders/t5_gemma_encoder.h"
+ #include "engine/framework/modules/weight_binding.h"
+
++#include <gguf.h>
++
+ #include <algorithm>
++#include <array>
+ #include <chrono>
++#include <cstdint>
++#include <fstream>
+ #include <stdexcept>
+ #include <utility>
+
+@@ -83,8 +89,96 @@ modules::T5GemmaEncoderLayerWeights load_text_layer(
+     return out;
+ }
+
++struct BreezeTextEmbeddingMap {
++    engine::io::BinaryBlob file;
++    std::unique_ptr<ggml_context, GgmlContextDeleter> context;
++    ggml_backend_buffer_t buffer = nullptr;
++    core::TensorValue value;
++
++    ~BreezeTextEmbeddingMap() {
++        if (buffer) ggml_backend_buffer_free(buffer);
++    }
++};
++
++std::unique_ptr<BreezeTextEmbeddingMap> map_text_embedding(
++    const assets::TensorSource & source,
++    const BreezeTTSConfig & config,
++    assets::TensorStorageType storage_type,
++    const std::string & source_prefix) {
++    const auto & path = source.source_path();
++    if (storage_type != assets::TensorStorageType::Native && storage_type != assets::TensorStorageType::BF16) {
++        return nullptr;
++    }
++    // Model hubs resolve GGUF symlinks to extensionless content-addressed blobs.
++    std::array<char, 4> magic{};
++    std::ifstream file(path, std::ios::binary);
++    if (!file.read(magic.data(), magic.size()) || magic != std::array<char, 4>{'G', 'G', 'U', 'F'}) {
++        return nullptr;
++    }
++    constexpr auto name = "text_encoder.embed_tokens.weight";
++    const auto stored_name = source_prefix.empty() ? std::string(name) : source_prefix + "/" + name;
++    const auto metadata = source.require_metadata(name);
++    const ggml_type stored = assets::ggml_type_for_tensor_dtype(metadata.dtype);
++    const bool mappable = storage_type == assets::TensorStorageType::BF16
++        ? stored == GGML_TYPE_BF16
++        : (stored == GGML_TYPE_BF16 || stored == GGML_TYPE_F16 || stored == GGML_TYPE_F32 ||
++           stored == GGML_TYPE_Q8_0 || stored == GGML_TYPE_Q4_0);
++    if (!mappable ||
++        metadata.shape != std::vector<int64_t>{config.text_vocab_size, config.text_hidden_size}) {
++        return nullptr;
++    }
++    std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(
++        gguf_init_from_file(path.string().c_str(), gguf_init_params{true, nullptr}), gguf_free);
++    if (!gguf) return nullptr;
++    int64_t index = gguf_find_tensor(gguf.get(), stored_name.c_str());
++    const int64_t logical_names = gguf_find_key(gguf.get(), "audiocpp.tensor_names");
++    if (logical_names >= 0) {
++        const int64_t count = gguf_get_n_tensors(gguf.get());
++        if (gguf_get_kv_type(gguf.get(), logical_names) != GGUF_TYPE_ARRAY ||
++            gguf_get_arr_type(gguf.get(), logical_names) != GGUF_TYPE_STRING ||
++            gguf_get_arr_n(gguf.get(), logical_names) != static_cast<size_t>(count)) {
++            return nullptr;
++        }
++        index = -1;
++        for (int64_t entry = 0; entry < count; ++entry) {
++            if (std::string_view(gguf_get_arr_str(gguf.get(), logical_names, static_cast<size_t>(entry))) == stored_name) {
++                index = entry;
++                break;
++            }
++        }
++    }
++    if (index < 0 || gguf_get_tensor_type(gguf.get(), index) != stored) return nullptr;
++
++    auto mapped = std::make_unique<BreezeTextEmbeddingMap>();
++    try {
++        mapped->file = engine::io::read_binary_blob(path, true);
++    } catch (const std::runtime_error &) {
++        return nullptr;
++    }
++    const size_t data_start = gguf_get_data_offset(gguf.get());
++    const size_t relative = gguf_get_tensor_offset(gguf.get(), index);
++    const size_t size = gguf_get_tensor_size(gguf.get(), index);
++    if (data_start > mapped->file.size() || relative > mapped->file.size() - data_start ||
++        size > mapped->file.size() - data_start - relative) {
++        return nullptr;
++    }
++    auto * address = const_cast<std::byte *>(mapped->file.data() + data_start + relative);
++    const size_t alignment = ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type());
++    if (reinterpret_cast<std::uintptr_t>(address) % alignment != 0) return nullptr;
++    mapped->context.reset(ggml_init(ggml_init_params{2 * ggml_tensor_overhead(), nullptr, true}));
++    if (!mapped->context) return nullptr;
++    auto * tensor = ggml_new_tensor_2d(mapped->context.get(), stored, config.text_hidden_size, config.text_vocab_size);
++    if (ggml_nbytes(tensor) != size) return nullptr;
++    mapped->buffer = ggml_backend_cpu_buffer_from_ptr(address, size);
++    if (!mapped->buffer || ggml_backend_tensor_alloc(mapped->buffer, tensor, address) != GGML_STATUS_SUCCESS) return nullptr;
++    ggml_backend_buffer_set_usage(mapped->buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    mapped->value = {tensor, core::TensorShape::from_dims({config.text_vocab_size, config.text_hidden_size}), stored};
++    return mapped;
++}
++
+ struct BreezeT5Gemma2TextWeights {
+     std::shared_ptr<core::BackendWeightStore> store;
++    std::unique_ptr<BreezeTextEmbeddingMap> mapped_embedding;
+     modules::T5GemmaEncoderWeights encoder;
+     modules::LinearWeights projector;
+ };
+@@ -102,11 +196,22 @@ std::shared_ptr<const BreezeT5Gemma2TextWeights> load_text_weights(
+         weight_context_bytes);
+     const auto & source = *assets.weights;
+     const auto & config = assets.config;
+-    out->encoder.embed_tokens = out->store->load_tensor(
+-        source,
+-        "text_encoder.embed_tokens.weight",
+-        storage_type,
+-        {config.text_vocab_size, config.text_hidden_size});
++    if (execution.backend_type() == core::BackendType::Cpu) {
++        out->mapped_embedding = map_text_embedding(
++            source, config, storage_type, assets.resources.tensor_source_prefix("model_weights"));
++        engine::debug::trace_log_scalar("breeze_tts.text_encoder.mapped_embedding", out->mapped_embedding != nullptr);
++    }
++    if (out->mapped_embedding) {
++        // Text visits only the token rows needed for a prompt. Let the OS page
++        // them from the original BF16 table instead of copying the vocabulary.
++        out->encoder.embed_tokens = out->mapped_embedding->value;
++    } else {
++        out->encoder.embed_tokens = out->store->load_tensor(
++            source,
++            "text_encoder.embed_tokens.weight",
++            storage_type,
++            {config.text_vocab_size, config.text_hidden_size});
++    }
+     out->encoder.layers.reserve(static_cast<size_t>(config.text_layers));
+     for (int64_t layer = 0; layer < config.text_layers; ++layer) {
+         out->encoder.layers.push_back(load_text_layer(*out->store, source, config, storage_type, layer));
+diff --git a/include/engine/framework/assets/resource_bundle.h b/include/engine/framework/assets/resource_bundle.h
+index 50eeb46..9648314 100644
+--- a/include/engine/framework/assets/resource_bundle.h
++++ b/include/engine/framework/assets/resource_bundle.h
+@@ -60,6 +60,7 @@ public:
+     [[nodiscard]] const std::filesystem::path & model_directory() const noexcept;
+     [[nodiscard]] bool has_file(std::string_view id) const noexcept;
+     [[nodiscard]] bool has_tensor_source(std::string_view id) const noexcept;
++    [[nodiscard]] std::string tensor_source_prefix(std::string_view id) const;
+     [[nodiscard]] const std::filesystem::path * find_file(std::string_view id) const noexcept;
+     [[nodiscard]] const std::filesystem::path & require_file(std::string_view id) const;
+     [[nodiscard]] std::vector<ResourceFile> files() const;
+diff --git a/src/framework/assets/resource_bundle.cpp b/src/framework/assets/resource_bundle.cpp
+index 3455835..03cc17f 100644
+--- a/src/framework/assets/resource_bundle.cpp
++++ b/src/framework/assets/resource_bundle.cpp
+@@ -100,6 +100,11 @@ bool ResourceBundle::has_tensor_source(std::string_view id) const noexcept {
+     return tensor_resources_.find(std::string(id)) != tensor_resources_.end() || has_file(id);
+ }
+
++std::string ResourceBundle::tensor_source_prefix(std::string_view id) const {
++    const auto resource = tensor_resources_.find(std::string(id));
++    return resource == tensor_resources_.end() ? std::string{} : resource->second.prefix;
++}
++
+ const std::filesystem::path * ResourceBundle::find_file(std::string_view id) const noexcept {
+     const auto it = files_.find(std::string(id));
+     if (it == files_.end()) {

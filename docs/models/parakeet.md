@@ -1,0 +1,74 @@
+# Parakeet TDT 0.6B v3
+
+## Run it
+
+Save a recording as `speech.wav` or download this sample.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+```
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull parakeet
+multimodal serve
+```
+
+### Transcription
+
+Give Parakeet a recording up to 60 seconds long.
+
+```sh
+multimodal run parakeet speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=parakeet -F file=@speech.wav \
+  -F response_format=text
+```
+
+### Language detection
+
+Parakeet detects the spoken language from the recording. Save a Spanish recording as `spanish.wav` to transcribe it without a language setting.
+
+```sh
+multimodal run parakeet spanish.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=parakeet -F file=@spanish.wav \
+  -F response_format=text
+```
+
+### Timestamps and subtitles
+
+Linux CPU supports word offsets in verbose JSON and segment offsets in SRT. ROCm returns word offsets and one segment per utterance.
+
+```sh
+multimodal run parakeet speech.wav --set timestamps=word -o words.verbose_json
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=parakeet -F file=@speech.wav \
+  -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
+```
+
+```sh
+multimodal run parakeet speech.wav --set timestamps=segment -o speech.srt
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=parakeet -F file=@speech.wav \
+  -F 'timestamp_granularities[]=segment' -F response_format=srt -o speech.srt
+```
+
+## Precisions and memory
+
+Available tags are `q8_0` (default), `f32`, `f16` and `q4_k`. BF16 requires a compatible Linux x86-64 build. F32 uses an estimated 2.8 GB of system memory on CPU or 3.2–3.3 GB of device memory on CUDA and ROCm.
+
+[Build from source](../build.md)

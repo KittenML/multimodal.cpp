@@ -1,0 +1,72 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 4ccf4fa..279f309 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -2157,6 +2157,17 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+ 
+     struct ggml_tensor * cur = ggml_view_tensor(ctx0, wstate.embd_conv);
+ 
++    // flash attention over n_kv = n_ctx padded to 64; the padded keys are masked (see the self-attention below)
++    // WHISPER_ENC_FA_NO_PAD=1: the unpadded graph (A/B only)
++    static const bool no_pad = getenv("WHISPER_ENC_FA_NO_PAD") != nullptr;
++    const int n_kv = no_pad ? n_ctx : std::min<int>(GGML_PAD(n_ctx, 64), kv_pad.size);
++    struct ggml_tensor * kq_mask = nullptr;
++    if (wctx.params.flash_attn && n_kv != n_ctx) {
++        kq_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_kv, n_ctx);
++        ggml_set_name(kq_mask, "kq_mask_enc");
++        ggml_set_input(kq_mask);
++    }
++
+     const float KQscale = 1.0f/sqrtf(float(n_state_head));
+ 
+     // ===================================================================
+@@ -2233,21 +2244,25 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcur, ggml_view_1d(ctx0, kv_pad.k, n_ctx*n_state, 0)));
+                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Vcur, ggml_view_1d(ctx0, kv_pad.v, n_ctx*n_state, 0)));
+ 
++                // Multimodal.cpp patch: attend over n_kv keys (n_ctx padded to 64) with the padded keys masked out (kq_mask_enc).
++                // kv_pad holds GGML_PAD(n_audio_ctx, 256) rows, zeroed at init and never written past n_ctx, so the extra rows are
++                // finite; exp(-inf) = 0 removes them from the softmax. Metal's tensor-API flash attention needs n_kv % 64 == 0
++                // (1500 is not), else it falls back to the simdgroup kernel (~3x slower on A19 Pro).
+                 struct ggml_tensor * K =
+                     ggml_view_3d(ctx0, kv_pad.k,
+-                            n_state_head, n_ctx, n_head,
++                            n_state_head, n_kv, n_head,
+                             ggml_element_size(kv_pad.k)*n_state,
+                             ggml_element_size(kv_pad.k)*n_state_head,
+                             0);
+ 
+                 struct ggml_tensor * V =
+                     ggml_view_3d(ctx0, kv_pad.v,
+-                            n_state_head, n_ctx, n_head,
++                            n_state_head, n_kv, n_head,
+                             ggml_element_size(kv_pad.v)*n_state,
+                             ggml_element_size(kv_pad.v)*n_state_head,
+                             0);
+ 
+-                cur = ggml_flash_attn_ext(ctx0, Q, K, V, nullptr, KQscale, 0.0f, 0.0f);
++                cur = ggml_flash_attn_ext(ctx0, Q, K, V, kq_mask, KQscale, 0.0f, 0.0f);
+ 
+                 cur = ggml_reshape_2d(ctx0, cur, n_state, n_ctx);
+             } else {
+@@ -2540,6 +2555,20 @@ static bool whisper_encode_internal(
+             return false;
+         }
+ 
++        if (struct ggml_tensor * kq_mask = ggml_graph_get_tensor(gf, "kq_mask_enc")) {
++            // rows = queries, columns = keys: 0 for the n_ctx real keys, -inf for the padding (same for every query)
++            thread_local std::vector<ggml_fp16_t> mask; // per thread: concurrent whisper states may encode at once
++            const int64_t n_kv = kq_mask->ne[0];
++            const int64_t n_q  = kq_mask->ne[1];
++            if (mask.size() != (size_t) (n_kv*n_q) || ggml_fp16_to_fp32(mask[n_kv - 1]) != -INFINITY || ggml_fp16_to_fp32(mask[n_q - 1]) != 0.0f) {
++                mask.assign(n_kv*n_q, ggml_fp32_to_fp16(0.0f));
++                for (int64_t i = 0; i < n_q; ++i) {
++                    std::fill(mask.begin() + i*n_kv + n_q, mask.begin() + (i + 1)*n_kv, ggml_fp32_to_fp16(-INFINITY));
++                }
++            }
++            ggml_backend_tensor_set(kq_mask, mask.data(), 0, ggml_nbytes(kq_mask));
++        }
++
+         if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
+             return false;
+         }

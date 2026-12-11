@@ -1,0 +1,7 @@
+// kernels/gpu/norm/kernels.def: the norm kernels for cuda, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Owner: the norm family agent (one writer per family). Example (not compiled):
+//   MM_KERNEL(norm, example_f32, cuda, mm_norm_example_f32_launch, "f32", BatchInvariant)
+// Implementations are linked from libvck.
+MM_KERNEL(norm, vck_adain_fold_f32, cuda, vck_adain_fold, "f32", BatchInvariant)
+MM_KERNEL(norm, vck_prologue_apply_f32, cuda, vck_prologue_apply, "f32", BatchInvariant)

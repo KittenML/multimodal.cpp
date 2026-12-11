@@ -1,0 +1,65 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 39a3182..9268c31 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -3562,7 +3562,7 @@ static const ggml_tensor * ggml_cuda_mul_mat_add_bias_tensor(
+     return bias;
+ }
+ 
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)  // built for HIP too (fused-bias fallback); the F16/BF16 variants below stay CUDA-only
+ static __global__ void k_f32_add_row_bias(
+         float       * __restrict__ y,
+         const float * __restrict__ bias,
+@@ -3597,7 +3597,9 @@ static __global__ void k_f32_add_row_bias_act(
+     }
+     y[i] = v;
+ }
++#endif // !defined(GGML_USE_MUSA)
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+ static __global__ void k_f16_to_f32_add_row_bias(
+         const half  * __restrict__ x,
+         const float * __restrict__ bias,
+@@ -3843,7 +3845,7 @@ static void ggml_cuda_f32_add_row_bias(
+     const bool scalar_bias = ggml_nelements(bias) == 1;
+     const float * bias_ptr = (const float *) bias->data;
+ 
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)  // HIP too: the fused-bias fallback must not abort on AMD
+     constexpr int block_size = 256;
+     k_f32_add_row_bias<<<(k + block_size - 1)/block_size, block_size, 0, stream>>>(
+         y, bias_ptr, k, rows, scalar_bias);
+@@ -3867,7 +3869,7 @@ static void ggml_cuda_f32_add_row_bias_gelu(
+     const bool scalar_bias = ggml_nelements(bias) == 1;
+     const float * bias_ptr = (const float *) bias->data;
+ 
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)  // HIP too: the fused-bias fallback must not abort on AMD
+     constexpr int block_size = 256;
+     k_f32_add_row_bias_act<true><<<(k + block_size - 1)/block_size, block_size, 0, stream>>>(
+         y, bias_ptr, k, rows, scalar_bias);
+@@ -5764,9 +5766,23 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
+ }
+ 
+ static bool ggml_cuda_should_fuse_mul_mat_bias_cublas(const ggml_tensor * mm_node, const ggml_tensor * bias_node) {
++#if defined(GGML_USE_HIP)
++    // ED_HIP_BLASLT=1 with ED_BF16_GEMM_F32_OUT=1: a BF16-weight GEMM followed by its bias add runs as one hipBLASLt call
++    // with the bias added in the FP32 epilogue (or, with a fused GELU, the existing F32 bias+GELU kernel), instead of a
++    // separate F32 add pass over the output. Other types keep ROCm's no-fusion default.
++    static const bool hip_lt_bias = [] {
++        const char * lt  = getenv("ED_HIP_BLASLT");
++        const char * f32 = getenv("ED_BF16_GEMM_F32_OUT");
++        return lt != nullptr && lt[0] == '1' && f32 != nullptr && f32[0] != '\0' && f32[0] != '0';
++    }();
++    if (!hip_lt_bias || mm_node == nullptr || mm_node->src[0] == nullptr || mm_node->src[0]->type != GGML_TYPE_BF16) {
++        return false;
++    }
++#else
+     if (ggml_cuda_mul_mat_bias_fusion_disabled()) {
+         return false;
+     }
++#endif
+ 
+     if (mm_node == nullptr || bias_node == nullptr || mm_node->op != GGML_OP_MUL_MAT || bias_node->op != GGML_OP_ADD) {
+         return false;

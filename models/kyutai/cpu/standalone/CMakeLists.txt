@@ -1,0 +1,10 @@
+# Standalone build of the Kyutai CPU engine tools (parity/screens): cmake -S models/kyutai/cpu/standalone -B build -G Ninja
+cmake_minimum_required(VERSION 3.20)
+project(mm_kyutai_cpu_tools CXX)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/../engine.cmake")
+add_executable(kyutai_cli ../tools/kyutai_cli.cc)
+target_link_libraries(kyutai_cli PRIVATE mm_kyutai_cpu_engine)
+target_compile_options(kyutai_cli PRIVATE -O2 -mavx2 -mfma)

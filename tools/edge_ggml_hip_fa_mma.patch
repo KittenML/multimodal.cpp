@@ -1,0 +1,47 @@
+diff --git a/src/ggml-cuda/fattn-mma-f16.cuh b/src/ggml-cuda/fattn-mma-f16.cuh
+index 0bcbb6a..4cdb234 100644
+--- a/src/ggml-cuda/fattn-mma-f16.cuh
++++ b/src/ggml-cuda/fattn-mma-f16.cuh
+@@ -148,7 +148,9 @@ static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config_rdna(const int DKQ, const int DV, const int ncols) {
+     GGML_CUDA_FATTN_MMA_CONFIG_CASE(128, 128,  8,  64, 2,  32,  64,  64,  64, 1, true);
+     GGML_CUDA_FATTN_MMA_CONFIG_CASE(128, 128, 16,  64, 2,  32,  64,  64,  64, 1, true);
+     GGML_CUDA_FATTN_MMA_CONFIG_CASE(128, 128, 32, 128, 2,  64,  64,  64,  64, 1, true);
+-    GGML_CUDA_FATTN_MMA_CONFIG_CASE(128, 128, 64, 128, 2,  64,  64,  64,  64, 1, true);
++    // ED: 32 KV rows per iteration halve the KQ accumulator tile. gfx1100: scratch spill 1360 -> 576 B/lane,
++    // d128 attention over 2352 tokens 3.69 -> 2.82 ms.
++    GGML_CUDA_FATTN_MMA_CONFIG_CASE(128, 128, 64, 128, 2,  32,  64,  64,  64, 1, true);
+ 
+     GGML_CUDA_FATTN_MMA_CONFIG_CASE(192, 128,  8,  64, 2,  32,  96,  64,  64, 1, true);
+     GGML_CUDA_FATTN_MMA_CONFIG_CASE(192, 128, 16,  64, 2,  32,  96,  64,  64, 1, true);
+@@ -1755,7 +1757,8 @@ static __global__ void flash_attn_ext_f16(
+ #endif // __CUDA_ARCH__ == GGML_CUDA_CC_TURING
+ 
+ #if defined(AMD_WMMA_AVAILABLE)
+-    if (ncols1*ncols2 < 16 || ncols2 == 1 || DKQ > 128) {
++    // ED: ncols2 == 1 (no GQA) is kept for RDNA so ED_HIP_FA_MMA can route non-GQA attention here.
++    if (ncols1*ncols2 < 16 || DKQ > 128) {
+         NO_DEVICE_CODE;
+         return;
+     }
+diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
+index 13451e9..527c272 100644
+--- a/src/ggml-cuda/fattn.cu
++++ b/src/ggml-cuda/fattn.cu
+@@ -583,6 +583,17 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+         }
+     }
+ 
++    // ED_HIP_FA_MMA=1: RDNA3/4 attention without GQA or mask (video DiT attention) on the WMMA MMA kernel instead
++    // of the scalar tile kernel; the query count alone fills the 16-wide tile. With a mask the tile kernel stays faster.
++    static const bool ed_hip_fa_mma = [] {
++        const char * value = getenv("ED_HIP_FA_MMA");
++        return value != nullptr && value[0] == '1';
++    }();
++    if (ed_hip_fa_mma && amd_wmma_available(cc) && !gqa_opt_applies && mask == nullptr && Q->ne[0] <= 128 &&
++            Q->ne[0] == V->ne[0] && Q->ne[0] != 40 && Q->ne[0] != 72 && Q->ne[1] > 16) {
++        return BEST_FATTN_KERNEL_MMA_F16;
++    }
++
+     // AMD WMMA is always faster than the tile kernel if the full tile width of 16 can be utilized.
+     if ((amd_wmma_available(cc) && gqa_opt_applies && Q->ne[0] <= 128) && Q->ne[0] != 40 && Q->ne[0] != 72 && Q->ne[1] * gqa_ratio_eff > 8) {
+         return BEST_FATTN_KERNEL_MMA_F16;

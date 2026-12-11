@@ -1,0 +1,51 @@
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index efb7fa4..107beb9 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -319,7 +319,7 @@ bool pipeline_tts_load(PipelineTTS * pt,
+     // fixed and the positions, kv rows, and mask baked in. Wider
+     // predictor sets and the batched talker decode graphs build lazily
+     // on first use.
+-    pt->talker_decode_graphs.resize(((size_t) pt->talker_kv.max_seq_len + 255) / 256);
++    pt->talker_decode_graphs.resize(((size_t) pt->talker_kv.max_seq_len + TALKER_KV_SPAN - 1) / TALKER_KV_SPAN);
+     bool graphs_ok = graph_arena_init(&pt->talker_arena, talker_graph_max_nodes(pt->talker.num_hidden_layers)) &&
+                      pipeline_tts_cp_graphs_ensure(pt, 1, SAMPLER_TAIL_FIXED);
+     if (!graphs_ok) {
+diff --git a/src/talker-forward.h b/src/talker-forward.h
+index 5ec3ea5..e30f470 100644
+--- a/src/talker-forward.h
++++ b/src/talker-forward.h
+@@ -84,6 +84,11 @@ static bool talker_is_bisect_layer(int l) {
+ // layer plus 2 cpy and 4 views for the KV write, IO tensors, final
+ // norm, codec_head and bisect dump branches. Sizes both the persistent
+ // arena in the pipeline and the graph allocated per forward.
++// Attention window granularity in decode steps. Keys past a slot's context are masked to -inf (weight
++// exactly 0), so the span only sets how much padded KV every step reads and transposes: 256 cost ~4 of
++// 18.6 ms per Q8_0 talker step on x86 CPU, where no CUDA graph needs a shape that holds for 256 steps.
++static const int TALKER_KV_SPAN = 64;
++
+ static int talker_graph_max_nodes(int n_layers) {
+     return 48 * n_layers + 256;
+ }
+@@ -282,7 +287,7 @@ static bool talker_forward_core(const TalkerWeights * tw,
+     // executable update in place (pointer patch) instead of rebuilding.
+     // Ternary instead of std::min: windows.h min/max macros break the
+     // latter in headers on MSVC.
+-    const int kv_pad_raw = (int) GGML_PAD(T_full, 256);
++    const int kv_pad_raw = (int) GGML_PAD(T_full, TALKER_KV_SPAN);
+     const int n_kv_pad   = kv_pad_raw < kv->max_seq_len ? kv_pad_raw : kv->max_seq_len;
+ 
+     const int             max_nodes = talker_graph_max_nodes(n_layers);
+@@ -744,10 +749,10 @@ static bool talker_forward_decode(const TalkerWeights *            tw,
+             max_len = len;
+         }
+     }
+-    const int kv_pad_raw = (int) GGML_PAD(max_len, 256);
++    const int kv_pad_raw = (int) GGML_PAD(max_len, TALKER_KV_SPAN);
+     const int n_kv_pad   = kv_pad_raw < kv->max_seq_len ? kv_pad_raw : kv->max_seq_len;
+ 
+-    TalkerDecodeGraph * tg = &graphs[(size_t) ((n_kv_pad + 255) / 256 - 1)];
++    TalkerDecodeGraph * tg = &graphs[(size_t) ((n_kv_pad + TALKER_KV_SPAN - 1) / TALKER_KV_SPAN - 1)];
+     if (tg->ctx && tg->N != N) {
+         talker_decode_graph_free(tg);
+     }

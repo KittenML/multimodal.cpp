@@ -1,0 +1,47 @@
+diff --git a/src/families/qwen3-asr/encoder.cpp b/src/families/qwen3-asr/encoder.cpp
+index efbfb35..b21a973 100644
+--- a/src/families/qwen3-asr/encoder.cpp
++++ b/src/families/qwen3-asr/encoder.cpp
+@@ -2,6 +2,10 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <new>
++#include <string_view>
+ #include <string>
+ 
+ #include "layout.h"
+@@ -46,6 +50,11 @@ Encoder::Encoder(const ModelFile & m, ggml_backend_t backend)
+       eps_(m.f32("qwen3-asr.encoder.norm_eps")),
+       windows_per_graph_(ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU ? 1 : kWindowsPerGpuGraph),
+       allocr_(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend))) {
++    if (const char * value = std::getenv("MM_QWEN_ASR_WINDOWS_PER_GRAPH")) {
++        const std::string_view requested(value);
++        if (requested == "1") windows_per_graph_ = 1;
++        if (requested == "2") windows_per_graph_ = 2;
++    }
+     // SinusoidsPositionEmbedding computes the table in float32 from the increment of the log timescales, which numpy
+     // computes in float64, so the angles round as they do here.
+     const int half = d_model_ / 2;
+@@ -195,6 +204,19 @@ std::optional<std::vector<float>> Encoder::encode(const std::vector<float> & fea
+         out.insert(out.end(), part.begin(), part.end());
+         if (keep_going && !keep_going(done)) return std::nullopt;
+     }
++    if (const char * policy = std::getenv("MM_QWEN_ASR_ENCODER_WORKSPACE")) {
++        const std::string_view selection(policy);
++        if (selection == "report" || selection == "discard") {
++            std::fprintf(stderr, "Qwen3-ASR encoder workspace: %zu bytes (%s)\n",
++                         ggml_gallocr_get_buffer_size(allocr_, 0), policy);
++        }
++        if (selection == "discard") {
++            ggml_gallocr_t empty = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
++            if (!empty) throw std::bad_alloc();
++            ggml_gallocr_free(allocr_);
++            allocr_ = empty;
++        }
++    }
+     return out;
+ }
+ 

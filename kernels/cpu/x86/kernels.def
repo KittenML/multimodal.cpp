@@ -1,0 +1,4 @@
+// kernels/cpu/x86/kernels.def: the x86 kernels for cpu, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Owner: the x86 family agent (one writer per family). Example (not compiled):
+//   MM_KERNEL(x86, example_f32, cpu, mm_x86_example_f32_launch, "f32", BatchInvariant)

@@ -1,0 +1,251 @@
+param(
+    [string]$Version
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$repo = 'KittenML/multimodal.cpp'
+$platform = 'windows-x64'
+
+function Stop-Install($Message, $Hint, $Code = 1) {
+    [Console]::Error.WriteLine("error: $Message`nhint: $Hint")
+    exit $Code
+}
+
+function Show-Stage($Name, $Detail) {
+    if (-not [Console]::IsErrorRedirected) {
+        [Console]::Error.WriteLine(('{0,-12} {1}' -f $Name, $Detail))
+    }
+}
+
+function Download-Asset($Name, $Destination) {
+    if ($token) {
+        Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri "$api/assets/$($selectedAssets[$Name])" -OutFile $Destination
+    } else {
+        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/releases/download/$Version/$Name" -OutFile $Destination
+    }
+}
+
+function Install-CudaLibraries($Staged) {
+    $runnersRoot = Join-Path $Staged 'libexec\multimodal'
+    $runtime = Join-Path $runnersRoot 'runtime'
+    $manifest = Join-Path $runtime 'cuda-runners.txt'
+    if (-not (Test-Path -LiteralPath $manifest)) { return }
+
+    $runners = @(Get-Content -LiteralPath $manifest)
+    if (-not $runners.Count -or @($runners | Sort-Object -Unique).Count -ne $runners.Count) {
+        throw 'the CUDA runner manifest is empty or contains duplicate names'
+    }
+    $libraries = foreach ($family in 'cudart', 'cublas', 'cublasLt', 'cufft') {
+        $files = @(Get-ChildItem -LiteralPath $runtime -File -Filter "${family}64_*.dll" | Where-Object {
+            $_.Name -cmatch ('^' + $family + '64_[0-9]+\.dll\z')
+        })
+        # Older archives only declare the three original CUDA libraries.
+        if ($family -eq 'cufft' -and $files.Count -eq 0) { continue }
+        if ($files.Count -ne 1) { throw "the archive must include one ${family}64 CUDA DLL" }
+        $files[0]
+    }
+    Show-Stage preparing 'CUDA runtime'
+    foreach ($runner in $runners) {
+        if ($runner -cnotmatch '^[a-z0-9][a-z0-9-]*\z') { throw 'the CUDA runner manifest contains an invalid name' }
+        $directory = Join-Path $runnersRoot $runner
+        if (-not (Test-Path -LiteralPath (Join-Path $directory 'multimodal-server.exe') -PathType Leaf)) {
+            throw "the archive is missing the CUDA runner $runner"
+        }
+        foreach ($library in $libraries) {
+            $destination = Join-Path $directory $library.Name
+            if (Test-Path -LiteralPath $destination) { throw "the archive already has $($library.Name) in $runner" }
+            try {
+                New-Item -ItemType HardLink -Path $destination -Value $library.FullName | Out-Null
+            } catch {
+                Copy-Item -LiteralPath $library.FullName -Destination $destination
+            }
+        }
+    }
+}
+
+$architecture = $env:PROCESSOR_ARCHITEW6432
+if (-not $architecture) { $architecture = $env:PROCESSOR_ARCHITECTURE }
+if ($env:OS -ne 'Windows_NT' -or $architecture -ne 'AMD64') {
+    Stop-Install 'prebuilt Windows packages require x64 Windows' 'see docs/build.md for source builds' 2
+}
+
+$backend = 'cpu'
+$nvidia = Get-Command nvidia-smi.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+try {
+    if ($nvidia) {
+        $devices = & $nvidia.Source -L 2>$null
+        if ($LASTEXITCODE -eq 0 -and $devices -match '^GPU [0-9]') { $backend = 'cuda' }
+    }
+} catch { $backend = 'cpu' }
+
+if (-not $Version) { $Version = $env:MULTIMODAL_VERSION }
+$tagPattern = '^[a-zA-Z0-9][a-zA-Z0-9._+-]*\z'
+if ($Version -and $Version -cnotmatch $tagPattern) {
+    Stop-Install 'invalid release tag' 'pass a published release tag' 3
+}
+$token = $env:GH_TOKEN
+$gh = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $token -and $gh) {
+    try { $token = & $gh.Source auth token 2>$null } catch { $token = $null }
+}
+$headers = @{ Accept = 'application/vnd.github+json' }
+if ($token) { $headers.Authorization = "Bearer $token" }
+$api = "https://api.github.com/repos/$repo/releases"
+$selected = $null
+try {
+    $page = 1
+    do {
+        $releases = Invoke-RestMethod -UseBasicParsing -Headers $headers -Uri "${api}?per_page=100&page=$page"
+        foreach ($release in $releases) {
+            $tag = $release.tag_name
+            if ($release.draft -or $tag -cnotmatch $tagPattern -or ($Version -and $tag -cne $Version)) { continue }
+            if ($selected -and $selected.published_at -ge $release.published_at) { continue }
+            $assets = [hashtable]::new([StringComparer]::Ordinal)
+            foreach ($asset in $release.assets) {
+                if ($asset.state -eq 'uploaded') { $assets[$asset.name] = $asset.id }
+            }
+            $name = "multimodal-$tag-$platform-$backend.zip"
+            if (($assets[$name] -or $assets["$name.part001"]) -and $assets['SHA256SUMS']) {
+                $selected = $release
+                $selectedAssets = $assets
+            }
+        }
+        $page++
+    } while ($releases.Count -eq 100)
+} catch {
+    [Console]::Error.WriteLine("Could not list GitHub releases for $repo; check the connection and set GH_TOKEN for private access.")
+    exit 3
+}
+if (-not $selected) {
+    $pin = if ($Version) { " for $Version" }
+    [Console]::Error.WriteLine("No release with a $platform-$backend package was found${pin}; build from source: docs/build.md")
+    exit 3
+}
+$Version = $selected.tag_name
+
+if (-not $env:LOCALAPPDATA) {
+    Stop-Install 'LOCALAPPDATA is unavailable' 'run the installer from your Windows user account'
+}
+$parent = Join-Path $env:LOCALAPPDATA 'Programs'
+$prefix = Join-Path $parent 'Multimodal.cpp'
+$bin = Join-Path $prefix 'bin'
+$archive = "multimodal-$Version-$platform-$backend.zip"
+$work = Join-Path $parent ('.multimodal-install-' + [guid]::NewGuid())
+$staged = Join-Path $work 'release'
+$previous = Join-Path $work 'previous'
+$archivePath = Join-Path $work $archive
+$checksums = Join-Path $work 'SHA256SUMS'
+$preserveWork = $false
+$lock = $null
+
+try {
+    New-Item -Path $work -ItemType Directory -Force | Out-Null
+    Show-Stage downloading $archive
+    try {
+        if ([Console]::IsErrorRedirected) { $ProgressPreference = 'SilentlyContinue' }
+        $headers.Accept = 'application/octet-stream'
+        if ($selectedAssets[$archive]) {
+            Download-Asset $archive $archivePath
+        } else {
+            $pattern = '^' + [regex]::Escape($archive) + '\.part(?!000)[0-9]{3}\z'
+            $parts = @($selectedAssets.Keys -cmatch $pattern | Sort-Object)
+            $output = [IO.File]::Create($archivePath)
+            try {
+                $number = 1
+                foreach ($part in $parts) {
+                    $expectedPart = '{0}.part{1:D3}' -f $archive, $number
+                    if ($part -cne $expectedPart) {
+                        Stop-Install "the release is missing $expectedPart" 'check the release assets and tag' 3
+                    }
+                    $partPath = Join-Path $work $part
+                    try {
+                        Download-Asset $part $partPath
+                    } catch {
+                        Stop-Install "could not download $part" 'check the release assets and GH_TOKEN access' 3
+                    }
+                    $inputStream = [IO.File]::OpenRead($partPath)
+                    try {
+                        $inputStream.CopyTo($output)
+                    } finally {
+                        $inputStream.Dispose()
+                    }
+                    Remove-Item -LiteralPath $partPath
+                    $number++
+                }
+            } finally {
+                $output.Dispose()
+            }
+        }
+        Download-Asset 'SHA256SUMS' $checksums
+        Show-Stage verifying SHA256SUMS
+        $entry = '^([a-fA-F0-9]{64})\s+\*?' + [regex]::Escape($archive) + '$'
+        $expected = @(Get-Content -LiteralPath $checksums | ForEach-Object {
+            if ($_ -cmatch $entry) { $Matches[1] }
+        })
+        $actual = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+        if ($expected.Count -ne 1 -or $expected[0] -ne $actual) {
+            Stop-Install "checksum verification failed for $archive" 'check SHA256SUMS on the release and retry' 3
+        }
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $staged
+    } catch {
+        Stop-Install "could not download, verify, or extract $archive" 'check the release assets, GH_TOKEN access, and available disk space' 3
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin\multimodal.exe') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $staged 'libexec\multimodal') -PathType Container)) {
+        Stop-Install "incomplete release archive $archive" 'choose an archive containing the CLI and its runners' 3
+    }
+    if ($backend -eq 'cuda') {
+        try {
+            Install-CudaLibraries $staged
+        } catch {
+            Stop-Install "could not prepare CUDA libraries in $archive" $_.Exception.Message 3
+        }
+    }
+
+    Show-Stage installing $prefix
+    $lock = [IO.File]::Open("$prefix.install.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    if (Test-Path -LiteralPath $prefix) {
+        if (-not (Test-Path -LiteralPath (Join-Path $bin 'multimodal.exe') -PathType Leaf)) {
+            Stop-Install "install directory already exists at $prefix" 'move the existing directory and rerun the installer'
+        }
+        [IO.Directory]::Move($prefix, $previous)
+        $preserveWork = $true
+    }
+    try {
+        [IO.Directory]::Move($staged, $prefix)
+        $preserveWork = $false
+    } catch {
+        if ($preserveWork) {
+            [IO.Directory]::Move($previous, $prefix)
+            $preserveWork = $false
+        }
+        throw
+    }
+} catch {
+    Stop-Install "could not install to $prefix" 'close running multimodal processes, check permissions, and retry'
+} finally {
+    if ($lock) { $lock.Dispose() }
+    if ($preserveWork) {
+        [Console]::Error.WriteLine("hint: restore your previous installation from $previous")
+    } elseif (Test-Path -LiteralPath $work) {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+try {
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $entries = $userPath -split ';' | Where-Object { $_ }
+    if ($entries -notcontains $bin) {
+        [Environment]::SetEnvironmentVariable('Path', ((@($bin) + $entries) -join ';'), 'User')
+    }
+    if (($env:Path -split ';') -notcontains $bin) { $env:Path = "$bin;$env:Path" }
+} catch {
+    [Console]::Error.WriteLine("hint: add $bin to your user PATH")
+}
+
+Write-Output "installed    $bin\multimodal.exe ($Version, $backend)"
+$runtime = Join-Path $prefix 'RUNTIME.txt'
+if (Test-Path -LiteralPath $runtime) {
+    [Console]::Error.WriteLine((Get-Content -LiteralPath $runtime -Raw))
+}

@@ -1,0 +1,4 @@
+{"engines": {"gpu0": {"device_kind": "cuda", "device": 0, "lanes_json": "./config/lanes.json"}},
+ "models": [{"name": "whisper-turbo", "backend": "multimodal", "engine": "gpu0", "plugin": "whisper-turbo",
+             "pack": "work/vcw/pack", "options": {"max_slots": 32, "max_enc_batch": 4, "host_threads": 4},
+             "max_inflight": 64, "max_queue": 256, "queue_timeout_ms": 600000}]}

@@ -1,0 +1,290 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "MM_BUILD_TESTS": "ON",
+        "MM_BUILD_CLI": "ON",
+        "MM_BUILD_SERVER": "ON",
+        "MM_MODELS": "stub;kokoro"
+      }
+    },
+    {
+      "name": "cpu",
+      "inherits": "base",
+      "displayName": "Linux CPU (x86-64 AVX2 or ARM64 NEON)"
+    },
+    {
+      "name": "windows-cpu",
+      "displayName": "Windows x64 CPU (MSVC)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "MM_BUILD_TESTS": "ON",
+        "MM_MODELS": "stub;kokoro",
+        "MM_BUILD_SERVER": "ON"
+      }
+    },
+    {
+      "name": "windows-cuda",
+      "inherits": "windows-cpu",
+      "displayName": "Windows x64 CUDA (MSVC)",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "MM_GPU": "CUDA",
+        "CMAKE_CUDA_ARCHITECTURES": "89"
+      }
+    },
+    {
+      "name": "cpu-avx2",
+      "inherits": "cpu",
+      "cacheVariables": {
+        "MM_CPU_ISA": "AVX2"
+      }
+    },
+    {
+      "name": "cpu-asan",
+      "inherits": "cpu",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "MM_SANITIZE": "address",
+        "MM_MODELS": "stub",
+        "MM_WERROR": "ON"
+      }
+    },
+    {
+      "name": "cpu-tsan",
+      "inherits": "cpu",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "MM_SANITIZE": "thread",
+        "MM_MODELS": "stub"
+      }
+    },
+    {
+      "name": "abi",
+      "inherits": "cpu",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "MM_MODELS": "stub",
+        "MM_BUILD_TESTS": "OFF",
+        "MM_BUILD_SERVER": "OFF"
+      }
+    },
+    {
+      "name": "cuda",
+      "inherits": "base",
+      "displayName": "NVIDIA CUDA",
+      "cacheVariables": {
+        "MM_GPU": "CUDA"
+      }
+    },
+    {
+      "name": "cuda-sm86",
+      "inherits": "cuda",
+      "cacheVariables": {
+        "CMAKE_CUDA_ARCHITECTURES": "86"
+      }
+    },
+    {
+      "name": "rocm",
+      "inherits": "base",
+      "displayName": "AMD ROCm",
+      "cacheVariables": {
+        "MM_GPU": "HIP",
+        "CMAKE_HIP_ARCHITECTURES": "gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201;gfx942;gfx950",
+        "CMAKE_PREFIX_PATH": "/opt/rocm",
+        "CMAKE_HIP_COMPILER": "/opt/rocm/llvm/bin/clang++"
+      }
+    },
+    {
+      "name": "hip-gfx1100",
+      "inherits": "rocm",
+      "cacheVariables": {
+        "CMAKE_HIP_ARCHITECTURES": "gfx1100"
+      }
+    },
+    {
+      "name": "android",
+      "inherits": "base",
+      "displayName": "Android ARM64 (NDK r27c or newer)",
+      "toolchainFile": "$env{ANDROID_NDK}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-24",
+        "ANDROID_STL": "c++_static",
+        "ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES": "ON",
+        "MM_CPU_ISA": "NEON",
+        "MM_MITHI_NO_CPU": "ON",
+        "MM_BUILD_SERVER": "OFF",
+        "MM_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "android-arm64",
+      "inherits": "android"
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "cpu",
+      "configurePreset": "cpu"
+    },
+    {
+      "name": "windows-cpu",
+      "configurePreset": "windows-cpu",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-cuda",
+      "configurePreset": "windows-cuda",
+      "configuration": "Release"
+    },
+    {
+      "name": "cpu-avx2",
+      "configurePreset": "cpu-avx2"
+    },
+    {
+      "name": "cpu-asan",
+      "configurePreset": "cpu-asan"
+    },
+    {
+      "name": "cpu-tsan",
+      "configurePreset": "cpu-tsan"
+    },
+    {
+      "name": "abi",
+      "configurePreset": "abi",
+      "targets": [
+        "multimodal_core"
+      ]
+    },
+    {
+      "name": "cuda",
+      "configurePreset": "cuda"
+    },
+    {
+      "name": "cuda-sm86",
+      "configurePreset": "cuda-sm86"
+    },
+    {
+      "name": "rocm",
+      "configurePreset": "rocm"
+    },
+    {
+      "name": "hip-gfx1100",
+      "configurePreset": "hip-gfx1100"
+    },
+    {
+      "name": "android",
+      "configurePreset": "android"
+    },
+    {
+      "name": "android-arm64",
+      "configurePreset": "android-arm64"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "cpu",
+      "configurePreset": "cpu",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "cpu"
+        }
+      }
+    },
+    {
+      "name": "windows-cpu",
+      "configurePreset": "windows-cpu",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "cpu"
+        }
+      }
+    },
+    {
+      "name": "cpu-avx2",
+      "configurePreset": "cpu-avx2",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "cpu"
+        }
+      }
+    },
+    {
+      "name": "cpu-asan",
+      "configurePreset": "cpu-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "cpu"
+        }
+      }
+    },
+    {
+      "name": "cpu-tsan",
+      "configurePreset": "cpu-tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "cpu"
+        }
+      }
+    },
+    {
+      "name": "cuda",
+      "configurePreset": "cuda",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "cpu"
+        }
+      }
+    },
+    {
+      "name": "cuda-sm86",
+      "configurePreset": "cuda-sm86",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "cpu"
+        }
+      }
+    }
+  ]
+}

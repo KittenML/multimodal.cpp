@@ -1,0 +1,180 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "kokoro",
+  "aliases": ["kokoro-82m", "kokoro-ggml"],
+  "name": "Kokoro-82M",
+  "kind": "speech",
+  "runner": "kokoro",
+  "server_model": "kokoro",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/hexgrad/Kokoro-82M/tree/f3ff3571791e39611d31c381e3a41a3af07b4987",
+  "gated": false,
+  "tasks": ["tts"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true, "server": "input"}
+  },
+  "params": {
+    "voice": {
+      "type": "string", "default": "af_heart", "flag": "--voice", "server": "voice",
+      "values": [
+        "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
+        "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck", "am_santa",
+        "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
+        "ef_dora", "em_alex", "em_santa", "ff_siwis", "hf_alpha", "hf_beta", "hm_omega", "hm_psi", "if_sara", "im_nicola",
+        "jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo", "pf_dora", "pm_alex", "pm_santa",
+        "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_xiaoyi", "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang"
+      ]
+    },
+    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "server": "speed"},
+    "language": {"type": "string", "flag": "--language", "server": "language"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": true
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Kokoro-82M-GGUF/kokoro-82m-f32.gguf"],
+      "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-f32.gguf"],
+      "memory_gb": 2.1,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 1.62822265625,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 1.59375,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 1.61455078125,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device above idle"
+        },
+        "metal": {
+          "memory_gb": 0.880859375,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "kokoro",
+        "backend": "multimodal",
+        "pack": "$file:Kokoro-82M-GGUF/kokoro-82m-f32.gguf",
+        "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+        "dtype": "fp32",
+        "quant": "none",
+        "default_voice": "af_heart",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+          },
+          "darwin-arm64": {"mode": "desktop"}
+        },
+        "$backend": {
+          "metal": {"plugin": "kokoro-ggml"}
+        }
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": ["Kokoro-82M-GGUF/kokoro-82m-bf16.gguf"],
+      "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-bf16.gguf"],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "kokoro",
+        "backend": "multimodal",
+        "pack": "$file:Kokoro-82M-GGUF/kokoro-82m-bf16.gguf",
+        "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+        "dtype": "bf16",
+        "quant": "none",
+        "default_voice": "af_heart",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+          },
+          "darwin-arm64": {"mode": "desktop"}
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": ["Kokoro-82M-GGUF/kokoro-82m-f16.gguf"],
+      "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-f16.gguf"],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "kokoro",
+        "backend": "multimodal",
+        "pack": "$file:Kokoro-82M-GGUF/kokoro-82m-f16.gguf",
+        "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+        "dtype": "fp16",
+        "quant": "none",
+        "default_voice": "af_heart",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+          },
+          "darwin-arm64": {"mode": "desktop"}
+        }
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": ["Kokoro-82M-GGUF/kokoro-82m-q4_k.gguf"],
+      "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-q4_k.gguf"],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "kokoro",
+        "backend": "multimodal",
+        "pack": "$file:Kokoro-82M-GGUF/kokoro-82m-q4_k.gguf",
+        "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+        "dtype": "q4_k",
+        "quant": "q4_k",
+        "default_voice": "af_heart",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+          },
+          "darwin-arm64": {"mode": "desktop"}
+        }
+      }
+    },
+    "f32-multilingual": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": ["Kokoro-82M-GGUF/kokoro-82m-multilingual-f32.gguf"],
+      "sha256_sidecars": ["Kokoro-82M-GGUF/kokoro-82m-multilingual-f32.gguf"],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "kokoro",
+        "backend": "multimodal",
+        "pack": "$file:Kokoro-82M-GGUF/kokoro-82m-multilingual-f32.gguf",
+        "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+        "dtype": "fp32",
+        "quant": "none",
+        "default_voice": "af_heart",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
+          },
+          "darwin-arm64": {"mode": "desktop"}
+        }
+      }
+    }
+  },
+  "features": {
+    "presets": "now",
+    "voice_blending": "now",
+    "speed": "now",
+    "stream": "now",
+    "language": "partial"
+  }
+}

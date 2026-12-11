@@ -1,0 +1,1164 @@
+diff --git a/external/ggml/include/ggml.h b/external/ggml/include/ggml.h
+index 2257d66..af02ce5 100644
+--- a/external/ggml/include/ggml.h
++++ b/external/ggml/include/ggml.h
+@@ -630,6 +630,7 @@ extern "C" {
+         GGML_OP_GRU_CELL,
+         GGML_OP_AFFINE,
+         GGML_OP_CONV_2D_DW_SPARSE,
++        GGML_OP_LSTM_SCAN,
+         GGML_OP_COUNT,
+     };
+ 
+@@ -1627,6 +1628,32 @@ extern "C" {
+             struct ggml_context * ctx,
+             struct ggml_tensor  * a,
+             struct ggml_tensor  * alpha);
++
++    // fused AdaIN + activation over rows (row = channel, statistics over ne0, a = [T, C, 1, 1] contiguous):
++    // dst = act((a - mean) / sqrt(var + eps) * gamma[c] + beta[c]), act = snake(alpha[c]) when alpha != NULL,
++    // else leaky_relu(slope). Encoded as GGML_OP_SNAKE_1D with op_params[0] = 1 (snake) or 2 (leaky).
++    GGML_API struct ggml_tensor * ggml_adain_act_rows(
++            struct ggml_context * ctx,
++            struct ggml_tensor  * a,
++            struct ggml_tensor  * gamma,
++            struct ggml_tensor  * beta,
++            struct ggml_tensor  * alpha,
++            float                 eps,
++            float                 slope);
++
++    // One LSTM direction over all frames in a single op (PyTorch gate order i, f, g, o).
++    // projected: [4H, T] F32 = x W_ih^T + b_ih + b_hh; recurrent: W_hh as stored for ggml_mul_mat, [H, 4H] F32/F16;
++    // h0, c0: H F32; mask: T F32 (1 = valid) or NULL. With a mask, invalid frames keep the previous state
++    // (preserve) or zero it. Result [H, T + 2] F32: rows 0..T-1 hidden per frame, row T final hidden, row T+1 final cell.
++    GGML_API struct ggml_tensor * ggml_lstm_scan(
++            struct ggml_context * ctx,
++            struct ggml_tensor  * projected,
++            struct ggml_tensor  * recurrent,
++            struct ggml_tensor  * h0,
++            struct ggml_tensor  * c0,
++            struct ggml_tensor  * mask,
++            bool                  reverse,
++            bool                  preserve);
+ 
+     GGML_API struct ggml_tensor * ggml_mul_mat_pack4(
+             struct ggml_context * ctx,
+diff --git a/external/ggml/src/ggml-cpu/ggml-cpu.c b/external/ggml/src/ggml-cpu/ggml-cpu.c
+index d98e584..3d1adef 100644
+--- a/external/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/external/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1770,12 +1770,115 @@ static void ggml_compute_forward_mul_mat_acc(
+ // fused snake activation: y = x + sin(x * alpha)^2 / alpha, alpha broadcast per channel.
+ // naive single-threaded reference so the CPU backend stays correct if a graph containing
+ // this op is ever run there.
++// ggml_lstm_scan: single-threaded reference.
++static void ggml_compute_forward_lstm_scan(
++        const struct ggml_compute_params * params,
++        struct ggml_tensor * dst) {
++    if (params->ith != 0) {
++        return;
++    }
++    const struct ggml_tensor * p = dst->src[0];
++    const struct ggml_tensor * w = dst->src[1];
++    const int64_t H = dst->ne[0];
++    const int64_t T = dst->ne[1] - 2;
++    const bool reverse  = ggml_get_op_params_i32(dst, 0) != 0;
++    const bool preserve = ggml_get_op_params_i32(dst, 1) != 0;
++    const bool masked   = ggml_get_op_params_i32(dst, 2) != 0;
++    const float * mask = (const float *) dst->src[4]->data;
++    float * out = (float *) dst->data;
++    float * h = out + T*H;           // final hidden row doubles as the running state
++    float * c = out + (T + 1)*H;
++    float * g = (float *) malloc(4*H*sizeof(float));
++    memcpy(h, dst->src[2]->data, H*sizeof(float));
++    memcpy(c, dst->src[3]->data, H*sizeof(float));
++    for (int64_t step = 0; step < T; ++step) {
++        const int64_t t = reverse ? T - 1 - step : step;
++        const float * pt = (const float *) ((const char *) p->data + t*p->nb[1]);
++        for (int64_t r = 0; r < 4*H; ++r) {
++            const char * row = (const char *) w->data + r*w->nb[1];
++            float sum = 0.0f;
++            for (int64_t k = 0; k < H; ++k) {
++                const float wk = w->type == GGML_TYPE_F16 ? GGML_CPU_FP16_TO_FP32(((const ggml_fp16_t *) row)[k])
++                                                          : ((const float *) row)[k];
++                sum += wk*h[k];
++            }
++            g[r] = pt[r] + sum;
++        }
++        const float a = masked ? mask[t] : 1.0f;
++        for (int64_t j = 0; j < H; ++j) {
++            const float ig = 1.0f/(1.0f + expf(-g[j]));
++            const float fg = 1.0f/(1.0f + expf(-g[H + j]));
++            const float cg = tanhf(g[2*H + j]);
++            const float og = 1.0f/(1.0f + expf(-g[3*H + j]));
++            const float cn = fg*c[j] + ig*cg;
++            const float hn = og*tanhf(cn);
++            if (!masked) {
++                h[j] = hn; c[j] = cn;
++            } else if (preserve) {
++                h[j] = hn*a + h[j]*(-a + 1.0f); c[j] = cn*a + c[j]*(-a + 1.0f);
++            } else {
++                h[j] = hn*a; c[j] = cn*a;
++            }
++            out[t*H + j] = h[j];
++        }
++    }
++    free(g);
++}
++
++// ggml_adain_act_rows (GGML_OP_SNAKE_1D, op_params[0] = 1 snake / 2 leaky): single-threaded reference.
++static void ggml_compute_forward_adain_act_rows(
++        const struct ggml_compute_params * params,
++        struct ggml_tensor * dst) {
++    if (params->ith != 0) {
++        return;
++    }
++    const struct ggml_tensor * x = dst->src[0]; // [T, C], statistics over T per channel row
++    const int32_t mode  = ggml_get_op_params_i32(dst, 0);
++    const float   eps   = ggml_get_op_params_f32(dst, 1);
++    const float   slope = ggml_get_op_params_f32(dst, 2);
++    const float * alpha = (const float *) dst->src[1]->data;
++    const float * gamma = (const float *) dst->src[2]->data;
++    const float * beta  = (const float *) dst->src[3]->data;
++    const int64_t n = x->ne[0];
++    for (int64_t r = 0; r < x->ne[1]; ++r) {
++        const float * xr = (const float *) ((const char *) x->data + r*x->nb[1]);
++        float       * yr = (float       *) ((char       *) dst->data + r*dst->nb[1]);
++        // same rounding steps as the unfused graph (double sums, divide by the standard deviation)
++        double sum = 0.0;
++        for (int64_t i = 0; i < n; ++i) {
++            sum += (double) xr[i];
++        }
++        const float mean = (float) sum/(float) n;
++        double sq = 0.0;
++        for (int64_t i = 0; i < n; ++i) {
++            const float d = xr[i] - mean;
++            sq += (double) (d*d);
++        }
++        const float stddev = sqrtf((float) sq/(float) n + eps);
++        for (int64_t i = 0; i < n; ++i) {
++            float v = (xr[i] - mean)/stddev*gamma[r] + beta[r];
++            if (mode == 1) {
++                const float s = sinf(v*alpha[r]);
++                v = v + (s*s)/alpha[r];
++            } else {
++                v = v > 0.0f ? v : v*slope;
++            }
++            yr[i] = v;
++        }
++    }
++}
++
+ static void ggml_compute_forward_snake_1d(
+         const struct ggml_compute_params * params,
+         struct ggml_tensor * dst) {
+     const struct ggml_tensor * src0 = dst->src[0]; // x [C, T], channels on the fast axis
+     const struct ggml_tensor * src1 = dst->src[1]; // alpha [C, 1]
+ 
++    if (ggml_get_op_params_i32(dst, 0) != 0) {
++        ggml_compute_forward_adain_act_rows(params, dst);
++        return;
++    }
++
+     if (params->ith != 0) {
+         return;
+     }
+@@ -2142,6 +2245,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+         case GGML_OP_GRU_SCAN:
+             ggml_compute_forward_gru_scan(params, tensor);
+             break;
++        case GGML_OP_LSTM_SCAN:
++            ggml_compute_forward_lstm_scan(params, tensor);
++            break;
+         case GGML_OP_SSM_SCAN_MAMBA1:
+             {
+                 ggml_compute_forward_ssm_scan_mamba1(params, tensor);
+@@ -2474,6 +2580,7 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+                 n_tasks = 1;
+             } break;
+         case GGML_OP_SNAKE_1D:
++        case GGML_OP_LSTM_SCAN:
+             {
+                 // reference implementation is single-threaded
+                 n_tasks = 1;
+diff --git a/external/ggml/src/ggml-metal/ggml-metal-device.cpp b/external/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 11833ca..339bf3f 100644
+--- a/external/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/external/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -362,6 +362,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary(ggml_metal
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lstm_scan(ggml_metal_library_t lib, const ggml_tensor * op) {
++    GGML_ASSERT(op->op == GGML_OP_LSTM_SCAN);
++
++    const char * name = op->src[1]->type == GGML_TYPE_F16 ? "kernel_lstm_scan_f16" : "kernel_lstm_scan_f32";
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
++        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++
++    return res;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake_1d(ggml_metal_library_t lib, const ggml_tensor * op) {
+     GGML_ASSERT(op->op == GGML_OP_SNAKE_1D);
+     GGML_ASSERT(op->src[0]->type == GGML_TYPE_F32);
+@@ -371,7 +384,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake_1d(ggml_me
+     char base[256];
+     char name[256];
+ 
+-    snprintf(base, 256, "kernel_snake_1d_f32");
++    const int32_t mode = ggml_get_op_params_i32(op, 0); // 1/2 = ggml_adain_act_rows
++    snprintf(base, 256, "%s", mode == 1 ? "kernel_adain_snake_rows_f32" :
++                              mode == 2 ? "kernel_adain_leaky_rows_f32" : "kernel_snake_1d_f32");
+     snprintf(name, 256, "%s", base);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+diff --git a/external/ggml/src/ggml-metal/ggml-metal-device.h b/external/ggml/src/ggml-metal/ggml-metal-device.h
+index 242a7a8..74847c4 100644
+--- a/external/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/external/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -122,7 +122,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag_mask_inf     (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_repeat            (ggml_metal_library_t lib, enum ggml_type tsrc);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary             (ggml_metal_library_t lib, const struct ggml_tensor * op);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake_1d         (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake_1d         (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_lstm_scan        (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_glu               (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sum               (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sum_rows          (ggml_metal_library_t lib, const struct ggml_tensor * op);
+diff --git a/external/ggml/src/ggml-metal/ggml-metal-device.m b/external/ggml/src/ggml-metal/ggml-metal-device.m
+index 2a68856..38f85bb 100644
+--- a/external/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/external/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1287,10 +1287,15 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+                        op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+             }
+             return has_simdgroup_reduction && op->src[0]->type != GGML_TYPE_NVFP4;
++        case GGML_OP_LSTM_SCAN:
++            return has_simdgroup_reduction && op->ne[0] <= 1024 && 5*op->ne[0]*sizeof(float) <= 32768 &&
++                   (op->src[1]->type == GGML_TYPE_F32 || op->src[1]->type == GGML_TYPE_F16);
+         case GGML_OP_SNAKE_1D:
+             // fused snake activation: elementwise F32, nothing exotic required
+             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+-                   op->type == GGML_TYPE_F32;
++                   op->type == GGML_TYPE_F32 &&
++                   (ggml_get_op_params_i32(op, 0) == 0 ||
++                    (has_simdgroup_reduction && op->src[2]->type == GGML_TYPE_F32 && op->src[3]->type == GGML_TYPE_F32));
+         case GGML_OP_MUL_MAT_ACC:
+             // accumulate-in-place matmul: mirrors the has_simdgroup_mm branch of mul_mat
+             // (the encode always takes the mm kernel), contiguous F32 x F32 -> F32
+diff --git a/external/ggml/src/ggml-metal/ggml-metal-impl.h b/external/ggml/src/ggml-metal/ggml-metal-impl.h
+index cc0af45..dd9e0b2 100644
+--- a/external/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/external/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -219,6 +219,25 @@ typedef struct {
+     uint64_t nb1;
+ } ggml_metal_kargs_snake_1d;
+ 
++typedef struct {
++    int32_t  ne00;
++    int32_t  ne01;
++    uint64_t nb01;
++    uint64_t nb1;
++    float    eps;
++    float    slope;
++} ggml_metal_kargs_adain_act;
++
++typedef struct {
++    int32_t  H;
++    int32_t  T;
++    int32_t  reverse;
++    int32_t  preserve;
++    int32_t  masked;
++    uint64_t nbp1;   // projected row stride (bytes)
++    uint64_t nbw1;   // recurrent row stride (bytes)
++} ggml_metal_kargs_lstm_scan;
++
+ typedef struct {
+     int32_t  ne00;
+     int32_t  ne01;
+diff --git a/external/ggml/src/ggml-metal/ggml-metal-ops.cpp b/external/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index f2c4bad..21b9ad8 100644
+--- a/external/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/external/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -394,6 +394,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+             {
+                 n_fuse = ggml_metal_op_snake_1d(ctx, idx);
+             } break;
++        case GGML_OP_LSTM_SCAN:
++            {
++                n_fuse = ggml_metal_op_lstm_scan(ctx, idx);
++            } break;
+         case GGML_OP_GLU:
+             {
+                 n_fuse = ggml_metal_op_glu(ctx, idx);
+@@ -959,6 +963,44 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
+     return 1;
+ }
+ 
++int ggml_metal_op_lstm_scan(ggml_metal_op_t ctx, int idx) {
++    ggml_tensor * op = ctx->node(idx);
++
++    ggml_metal_library_t lib = ctx->lib;
++    ggml_metal_encoder_t enc = ctx->enc;
++
++    const int32_t H = op->ne[0];
++
++    ggml_metal_kargs_lstm_scan args = {
++        /*.H        =*/ H,
++        /*.T        =*/ (int32_t) (op->ne[1] - 2),
++        /*.reverse  =*/ ggml_get_op_params_i32(op, 0),
++        /*.preserve =*/ ggml_get_op_params_i32(op, 1),
++        /*.masked   =*/ ggml_get_op_params_i32(op, 2),
++        /*.nbp1     =*/ op->src[0]->nb[1],
++        /*.nbw1     =*/ op->src[1]->nb[1],
++    };
++
++    auto pipeline = ggml_metal_library_get_pipeline_lstm_scan(lib, op);
++
++    // one threadgroup: the state update needs a thread per hidden unit
++    const int nth = std::min(1024, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
++    GGML_ASSERT(H <= nth);
++
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    for (int i = 0; i < 5; ++i) {
++        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[i]), i + 1);
++    }
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op), 6);
++
++    ggml_metal_encoder_set_threadgroup_memory_size(enc, 5*H*sizeof(float), 0);
++
++    ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, nth, 1, 1);
++
++    return 1;
++}
++
+ int ggml_metal_op_snake_1d(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+@@ -970,6 +1012,43 @@ int ggml_metal_op_snake_1d(ggml_metal_op_t ctx, int idx) {
+     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
+     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
+ 
++    if (ggml_get_op_params_i32(op, 0) != 0) {
++        // ggml_adain_act_rows: one threadgroup per channel row
++        GGML_ASSERT(ggml_is_contiguous(op->src[0]) && ne02 == 1 && ne03 == 1);
++
++        ggml_metal_kargs_adain_act args = {
++            /*.ne00  =*/ ne00,
++            /*.ne01  =*/ ne01,
++            /*.nb01  =*/ nb01,
++            /*.nb1   =*/ nb1,
++            /*.eps   =*/ ggml_get_op_params_f32(op, 1),
++            /*.slope =*/ ggml_get_op_params_f32(op, 2),
++        };
++
++        auto pipeline = ggml_metal_library_get_pipeline_snake_1d(lib, op);
++
++        int nth = 32; // SIMD width
++        while (nth < ne00 && nth < ggml_metal_pipeline_max_theads_per_threadgroup(pipeline)) {
++            nth *= 2;
++        }
++        nth = std::min(nth, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
++        nth = std::min(nth, 1024);
++
++        ggml_metal_encoder_set_pipeline(enc, pipeline);
++        ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[2]), 3);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[3]), 4);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         5);
++
++        ggml_metal_encoder_set_threadgroup_memory_size(enc, 32*sizeof(float), 0);
++
++        ggml_metal_encoder_dispatch_threadgroups(enc, ne01, 1, 1, nth, 1, 1);
++
++        return 1;
++    }
++
+     GGML_ASSERT(ggml_is_contiguous(op->src[0]));
+     GGML_ASSERT(op->src[1]->ne[1] == 1);
+ 
+diff --git a/external/ggml/src/ggml-metal/ggml-metal-ops.h b/external/ggml/src/ggml-metal/ggml-metal-ops.h
+index ab55f10..0f7f875 100644
+--- a/external/ggml/src/ggml-metal/ggml-metal-ops.h
++++ b/external/ggml/src/ggml-metal/ggml-metal-ops.h
+@@ -47,7 +47,8 @@ int ggml_metal_op_concat            (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_repeat            (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_acc               (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_unary             (ggml_metal_op_t ctx, int idx);
+-int ggml_metal_op_snake_1d          (ggml_metal_op_t ctx, int idx);
++int ggml_metal_op_snake_1d          (ggml_metal_op_t ctx, int idx);
++int ggml_metal_op_lstm_scan         (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_glu               (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_sum               (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_sum_rows          (ggml_metal_op_t ctx, int idx);
+diff --git a/external/ggml/src/ggml-metal/ggml-metal.metal b/external/ggml/src/ggml-metal/ggml-metal.metal
+index 1525e9c..3d9fc85 100644
+--- a/external/ggml/src/ggml-metal/ggml-metal.metal
++++ b/external/ggml/src/ggml-metal/ggml-metal.metal
+@@ -1254,6 +1254,176 @@ kernel void kernel_snake_1d_f32(
+     y[0] = xv + s2/av;
+ }
+ 
++// AdaIN + activation over rows (row = channel, statistics over the ne00 frames), one threadgroup per row:
++// y = act((x - mean)/sqrt(var + eps)*gamma[row] + beta[row]), act = snake(alpha[row]) (ACT == 1) or
++// leaky_relu(slope) (ACT == 2). Replaces ~13 ggml ops (4 materialised repeats) + the 5-op snake chain:
++// 3 reads + 1 write per element instead of ~36 full-tensor passes. Two-pass mean/variance as the unfused graph.
++template <short ACT>
++kernel void kernel_adain_act_rows_f32(
++        constant ggml_metal_kargs_adain_act & args,
++        device const char * src0,
++        device const char * src1,
++        device const char * src2,
++        device const char * src3,
++        device       char * dst,
++        threadgroup float * shmem_f32 [[threadgroup(0)]],
++        uint3   tgpig[[threadgroup_position_in_grid]],
++        ushort3 tpitg[[thread_position_in_threadgroup]],
++        ushort  sgitg[[simdgroup_index_in_threadgroup]],
++        ushort  tiisg[[thread_index_in_simdgroup]],
++        ushort3   ntg[[threads_per_threadgroup]]) {
++    if (sgitg == 0) {
++        shmem_f32[tiisg] = 0.0f;
++    }
++
++    const int i01 = tgpig.x;
++
++    device const float * x = (device const float *) (src0 + i01*args.nb01);
++    device       float * y = (device       float *) (dst  + i01*args.nb1);
++
++    float sumf = 0.0f;
++    for (int i00 = tpitg.x; i00 < args.ne00; i00 += ntg.x) {
++        sumf += x[i00];
++    }
++    sumf = simd_sum(sumf);
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tiisg == 0) {
++        shmem_f32[sgitg] = sumf;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    sumf = shmem_f32[tiisg];
++    sumf = simd_sum(sumf);
++
++    const float mean = sumf/args.ne00;
++
++    sumf = 0.0f;
++    for (int i00 = tpitg.x; i00 < args.ne00; i00 += ntg.x) {
++        const float d = x[i00] - mean;
++        sumf += d*d;
++    }
++    sumf = simd_sum(sumf);
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tiisg == 0) {
++        shmem_f32[sgitg] = sumf;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    sumf = shmem_f32[tiisg];
++    sumf = simd_sum(sumf);
++
++    const float stddev = sqrt(sumf/args.ne00 + args.eps);
++    const float a = ((device const float *) src1)[i01];
++    const float g = ((device const float *) src2)[i01];
++    const float b = ((device const float *) src3)[i01];
++
++    for (int i00 = tpitg.x; i00 < args.ne00; i00 += ntg.x) {
++        float v = (x[i00] - mean)/stddev*g + b;
++        if (ACT == 1) {
++            const float s = sin(v*a);
++            v = v + (s*s)/a;
++        } else {
++            v = v > 0.0f ? v : v*args.slope;
++        }
++        y[i00] = v;
++    }
++}
++
++typedef decltype(kernel_adain_act_rows_f32<1>) kernel_adain_act_rows_t;
++
++template [[host_name("kernel_adain_snake_rows_f32")]] kernel kernel_adain_act_rows_t kernel_adain_act_rows_f32<1>;
++template [[host_name("kernel_adain_leaky_rows_f32")]] kernel kernel_adain_act_rows_t kernel_adain_act_rows_f32<2>;
++
++// One LSTM direction over all T frames in one threadgroup (the recurrence is serial, so this replaces ~15 dependent
++// kernels per frame with one launch). Per frame: each simdgroup computes rows of g = W_hh h + p_t (lanes split H in
++// 4-wide chunks, simd_sum), barrier, threads j < H update c_j (kept in a register) and h_j (threadgroup memory), barrier.
++// shmem: h [H] then gates [4H].
++template <typename TW, typename TW4>
++kernel void kernel_lstm_scan(
++        constant ggml_metal_kargs_lstm_scan & args,
++        device const char * src0,
++        device const char * src1,
++        device const char * src2,
++        device const char * src3,
++        device const char * src4,
++        device       char * dst,
++        threadgroup float * shmem [[threadgroup(0)]],
++        ushort  tpitg[[thread_index_in_threadgroup]],
++        ushort  sgitg[[simdgroup_index_in_threadgroup]],
++        ushort  tiisg[[thread_index_in_simdgroup]],
++        ushort  ntg  [[threads_per_threadgroup]]) {
++    const int H = args.H;
++    const int T = args.T;
++    const int nsg = ntg/32;
++    threadgroup float * h = shmem;
++    threadgroup float * g = shmem + H;
++    device float * out = (device float *) dst;
++    device const float * mask = (device const float *) src4;
++
++    float c = 0.0f;
++    for (int j = tpitg; j < H; j += ntg) {
++        h[j] = ((device const float *) src2)[j];
++    }
++    if (tpitg < H) {
++        c = ((device const float *) src3)[tpitg];
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    for (int step = 0; step < T; ++step) {
++        const int t = args.reverse ? T - 1 - step : step;
++        device const float * pt = (device const float *) (src0 + t*args.nbp1);
++        for (int r = sgitg; r < 4*H; r += nsg) {
++            device const TW4 * w = (device const TW4 *) (src1 + r*args.nbw1);
++            float sum = 0.0f;
++            for (int k4 = tiisg; k4 < H/4; k4 += 32) {
++                const float4 hv = float4(h[4*k4 + 0], h[4*k4 + 1], h[4*k4 + 2], h[4*k4 + 3]);
++                sum += dot(float4(w[k4]), hv);
++            }
++            sum = simd_sum(sum);
++            if (tiisg == 0) {
++                g[r] = pt[r] + sum;
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if (tpitg < H) {
++            const int j = tpitg;
++            const float ig = 1.0f/(1.0f + exp(-g[j]));
++            const float fg = 1.0f/(1.0f + exp(-g[H + j]));
++            const float cg = precise::tanh(g[2*H + j]);
++            const float og = 1.0f/(1.0f + exp(-g[3*H + j]));
++            const float cn = fg*c + ig*cg;
++            const float hn = og*precise::tanh(cn);
++            float hv = hn;
++            if (args.masked) {
++                const float a = mask[t];
++                if (args.preserve) {
++                    hv = hn*a + h[j]*(-a + 1.0f);
++                    c  = cn*a + c*(-a + 1.0f);
++                } else {
++                    hv = hn*a;
++                    c  = cn*a;
++                }
++            } else {
++                c = cn;
++            }
++            h[j] = hv;
++            out[t*H + j] = hv;
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    if (tpitg < H) {
++        out[T*H + tpitg] = h[tpitg];
++        out[(T + 1)*H + tpitg] = c;
++    }
++}
++
++typedef decltype(kernel_lstm_scan<float, float4>) kernel_lstm_scan_t;
++
++template [[host_name("kernel_lstm_scan_f32")]] kernel kernel_lstm_scan_t kernel_lstm_scan<float, float4>;
++template [[host_name("kernel_lstm_scan_f16")]] kernel kernel_lstm_scan_t kernel_lstm_scan<half,  half4>;
++
+ typedef decltype(kernel_unary_impl<float, float, float>) kernel_unary_t;
+ 
+ template [[host_name("kernel_unary_f32_f32")]]   kernel kernel_unary_t kernel_unary_impl<float,  float,  float>;
+diff --git a/external/ggml/src/ggml.c b/external/ggml/src/ggml.c
+index 15f64c8..199925f 100644
+--- a/external/ggml/src/ggml.c
++++ b/external/ggml/src/ggml.c
+@@ -1153,9 +1153,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
+     "GRU_CELL",
+     "AFFINE",
+     "CONV_2D_DW_SPARSE",
++    "LSTM_SCAN",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 121, "GGML_OP_COUNT != 121");
++static_assert(GGML_OP_COUNT == 122, "GGML_OP_COUNT != 122");
+ 
+ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "none",
+@@ -1289,9 +1290,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
+     "gru_cell(projected, recurrent, bias, previous)",
+     "affine(x, scale, bias)",
+     "conv_2d_dw_sparse(weights, x, offsets)",
++    "lstm_scan(projected, recurrent, h0, c0, mask)",
+ };
+ 
+-static_assert(GGML_OP_COUNT == 121, "GGML_OP_COUNT != 121");
++static_assert(GGML_OP_COUNT == 122, "GGML_OP_COUNT != 122");
+ 
+ static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
+ 
+@@ -3636,6 +3638,83 @@ struct ggml_tensor * ggml_snake_1d(
+     return result;
+ }
+ 
++struct ggml_tensor * ggml_adain_act_rows(
++        struct ggml_context * ctx,
++        struct ggml_tensor  * a,
++        struct ggml_tensor  * gamma,
++        struct ggml_tensor  * beta,
++        struct ggml_tensor  * alpha,
++        float                 eps,
++        float                 slope) {
++    GGML_ASSERT(a->type == GGML_TYPE_F32 && ggml_is_contiguous(a));
++    GGML_ASSERT(a->ne[2] == 1 && a->ne[3] == 1);
++    GGML_ASSERT(gamma != NULL && beta != NULL);
++    struct ggml_tensor * vectors[3] = { gamma, beta, alpha };
++    for (int i = 0; i < 3; ++i) {
++        if (vectors[i] == NULL) {
++            continue;
++        }
++        GGML_ASSERT(vectors[i]->type == GGML_TYPE_F32 && ggml_is_contiguous(vectors[i]));
++        GGML_ASSERT(ggml_nelements(vectors[i]) == a->ne[1]);
++    }
++
++    struct ggml_tensor * result = ggml_dup_tensor(ctx, a);
++
++    ggml_set_op_params_i32(result, 0, alpha != NULL ? 1 : 2);
++    ggml_set_op_params_f32(result, 1, eps);
++    ggml_set_op_params_f32(result, 2, slope);
++
++    result->op     = GGML_OP_SNAKE_1D;
++    result->src[0] = a;
++    result->src[1] = alpha != NULL ? alpha : gamma;
++    result->src[2] = gamma;
++    result->src[3] = beta;
++
++    return result;
++}
++
++struct ggml_tensor * ggml_lstm_scan(
++        struct ggml_context * ctx,
++        struct ggml_tensor  * projected,
++        struct ggml_tensor  * recurrent,
++        struct ggml_tensor  * h0,
++        struct ggml_tensor  * c0,
++        struct ggml_tensor  * mask,
++        bool                  reverse,
++        bool                  preserve) {
++    const int64_t h = recurrent->ne[0];
++    const int64_t t = projected->ne[1];
++    GGML_ASSERT(h > 0 && h % 4 == 0 && recurrent->ne[1] == 4*h && recurrent->ne[2] == 1 && recurrent->ne[3] == 1);
++    GGML_ASSERT(recurrent->type == GGML_TYPE_F32 || recurrent->type == GGML_TYPE_F16);
++    GGML_ASSERT(recurrent->nb[0] == ggml_type_size(recurrent->type));
++    GGML_ASSERT(projected->type == GGML_TYPE_F32 && projected->ne[0] == 4*h && projected->nb[0] == sizeof(float));
++    GGML_ASSERT(projected->ne[2] == 1 && projected->ne[3] == 1 && t > 0);
++    struct ggml_tensor * vectors[3] = { h0, c0, mask };
++    for (int i = 0; i < 3; ++i) {
++        if (vectors[i] == NULL) {
++            GGML_ASSERT(i == 2);
++            continue;
++        }
++        GGML_ASSERT(vectors[i]->type == GGML_TYPE_F32 && ggml_is_contiguous(vectors[i]));
++        GGML_ASSERT(ggml_nelements(vectors[i]) == (i == 2 ? t : h));
++    }
++
++    struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, h, t + 2);
++
++    ggml_set_op_params_i32(result, 0, reverse ? 1 : 0);
++    ggml_set_op_params_i32(result, 1, preserve ? 1 : 0);
++    ggml_set_op_params_i32(result, 2, mask != NULL ? 1 : 0);
++
++    result->op     = GGML_OP_LSTM_SCAN;
++    result->src[0] = projected;
++    result->src[1] = recurrent;
++    result->src[2] = h0;
++    result->src[3] = c0;
++    result->src[4] = mask != NULL ? mask : h0;
++
++    return result;
++}
++
+ struct ggml_tensor * ggml_mul_mat_pack4(
+         struct ggml_context * ctx,
+         struct ggml_tensor  * a,
+diff --git a/src/models/kokoro_tts/cpu_kernels.h b/src/models/kokoro_tts/cpu_kernels.h
+index 8e00121..cb020d9 100644
+--- a/src/models/kokoro_tts/cpu_kernels.h
++++ b/src/models/kokoro_tts/cpu_kernels.h
+@@ -3,8 +3,36 @@
+ #include <cmath>
+ #include <cstring>
+ 
++#include <cstdlib>
++
++#include <ggml-backend.h>
+ #include <ggml.h>
+ 
++namespace kokoro_ggml {
++
++// Fusion switches: unset = on for Metal backends, "0" = off, "force" = on for every backend (CPU checks).
++inline int fusion_mode(const char * env) {
++    const char * value = std::getenv(env);
++    return value == nullptr ? 1 : std::strcmp(value, "0") == 0 ? 0 : std::strcmp(value, "force") == 0 ? 2 : 1;
++}
++
++inline bool fusion_enabled(ggml_backend_t backend, int mode) {
++    const char * name = backend != nullptr ? ggml_backend_name(backend) : nullptr;
++    return mode == 2 || (mode == 1 && name != nullptr && std::strncmp(name, "MTL", 3) == 0);
++}
++
++inline bool use_metal_fused_adain(ggml_backend_t backend) {
++    static const int mode = fusion_mode("KOKORO_METAL_FUSED_ADAIN");
++    return fusion_enabled(backend, mode);
++}
++
++inline bool use_metal_fused_lstm(ggml_backend_t backend) {
++    static const int mode = fusion_mode("KOKORO_METAL_FUSED_LSTM");
++    return fusion_enabled(backend, mode);
++}
++
++}  // namespace kokoro_ggml
++
+ namespace kokoro_ggml::cpu_detail {
+ 
+ // Match ggml's F32 mean (sequential double accumulation, then float division)
+diff --git a/src/models/kokoro_tts/decoder.cpp b/src/models/kokoro_tts/decoder.cpp
+index 8bcb5be..be32823 100644
+--- a/src/models/kokoro_tts/decoder.cpp
++++ b/src/models/kokoro_tts/decoder.cpp
+@@ -29,6 +29,7 @@
+ #include <string>
+ #include <stdexcept>
+ #include <sstream>
++#include <thread>
+ #include <vector>
+ 
+ namespace kokoro_ggml {
+@@ -314,6 +315,29 @@ ggml_tensor * build_adaptive_instance_norm_bct_decoder(
+     return build_adain_bct(build_ctx, x, gamma, beta, channels, weights.eps);
+ }
+ 
++// ggml_adain_act_rows: the same style affine as above, then norm + affine + snake in one Metal kernel.
++ggml_tensor * build_adain_snake_fused_bct_decoder(
++    ggml_context * ctx,
++    ggml_tensor * x,
++    const KokoroWeights::AdaIn1dWeights & weights,
++    const core::TensorValue & alpha,
++    const core::TensorValue & style) {
++    const int64_t channels = x->ne[1];
++    core::ModuleBuildContext build_ctx = {};
++    build_ctx.ggml = ctx;
++    const auto affine = modules::LinearModule({
++        weights.fc.in_features,
++        weights.fc.out_features,
++        weights.fc.use_bias}).build(build_ctx, style, {weights.fc.weight, weights.fc.bias});
++    ggml_tensor * affine_contiguous = ggml_cont(ctx, affine.tensor);
++    ggml_tensor * gamma = ggml_scale_bias(
++        ctx, ggml_view_1d(ctx, affine_contiguous, channels, 0), 1.0f, 1.0f);
++    ggml_tensor * beta = ggml_view_1d(
++        ctx, affine_contiguous, channels, static_cast<size_t>(channels) * affine_contiguous->nb[0]);
++    return ggml_adain_act_rows(ctx, ggml_is_contiguous(x) ? x : ggml_cont(ctx, x), gamma, beta,
++        ggml_reshape_1d(ctx, alpha.tensor, channels), weights.eps, 0.0f);
++}
++
+ template <typename ConvWeightsT>
+ modules::Conv1dWeights make_conv1d_weights(core::ModuleBuildContext & ctx, const ConvWeightsT & conv) {
+     (void)ctx;
+@@ -385,18 +409,29 @@ ggml_tensor * build_decoder_conv1d_bct(
+     }
+     core::ModuleBuildContext build_ctx = {};
+     build_ctx.ggml = ctx;
++    // a CONT of an already contiguous tensor is a full copy kernel on the device; only device graphs skip it
+     const auto input_bct = core::wrap_tensor(
+-        ggml_cont(ctx, input),
++        !allow_cpu_fastpath && ggml_is_contiguous(input) ? input : ggml_cont(ctx, input),
+         core::TensorShape::from_dims({input->ne[2], input->ne[1], input->ne[0]}),
+         GGML_TYPE_F32);
+-    return modules::Conv1dModule({
++    // device graphs: add the bias by broadcasting; the module's ggml_repeat writes a full-size bias tensor first
++    const bool broadcast_bias = !allow_cpu_fastpath && conv.use_bias;
++    auto weights = make_conv1d_weights(build_ctx, conv);
++    if (broadcast_bias) {
++        weights.bias.reset();
++    }
++    ggml_tensor * y = modules::Conv1dModule({
+         conv.in_channels,
+         conv.out_channels,
+         conv.kernel,
+         static_cast<int>(conv.stride),
+         static_cast<int>(conv.padding),
+         static_cast<int>(conv.dilation),
+-        conv.use_bias}).build(build_ctx, input_bct, make_conv1d_weights(build_ctx, conv)).tensor;
++        conv.use_bias && !broadcast_bias}).build(build_ctx, input_bct, weights).tensor;
++    if (broadcast_bias) {
++        y = ggml_add(ctx, y, ggml_reshape_3d(ctx, conv.bias->tensor, 1, conv.out_channels, 1));
++    }
++    return y;
+ }
+ 
+ ggml_tensor * build_conv_transpose1d_bct_decoder(
+@@ -494,8 +529,64 @@ struct DeterministicRng {
+         has_spare = true;
+         return radius * std::cos(theta);
+     }
++
++    // State after `steps` more next_u32() calls, in O(log steps) (affine map composition by squaring).
++    static uint64_t skip(uint64_t state, uint64_t steps) {
++        uint64_t mul = 6364136223846793005ULL, add = 1ULL, acc_mul = 1ULL, acc_add = 0ULL;
++        for (; steps != 0; steps >>= 1) {
++            if (steps & 1ULL) {
++                acc_mul *= mul;
++                acc_add = acc_add * mul + add;
++            }
++            add *= mul + 1ULL;
++            mul *= mul;
++        }
++        return acc_mul * state + acc_add;
++    }
+ };
+ 
++// Run fn(begin, end) over [0, count) on up to n_threads threads (the caller's thread takes the first chunk).
++template <typename Fn>
++void parallel_chunks(int64_t count, int n_threads, int64_t align, Fn && fn) {
++    const int64_t chunks = std::max<int64_t>(1, std::min<int64_t>(n_threads, count / 65536));
++    const int64_t step = ((count + chunks - 1) / chunks + align - 1) / align * align;
++    std::vector<std::thread> workers;
++    for (int64_t c = 1; c < chunks; ++c) {
++        const int64_t begin = std::min(count, c * step), end = std::min(count, (c + 1) * step);
++        if (begin < end) {
++            workers.emplace_back([&fn, begin, end] { fn(begin, end); });
++        }
++    }
++    fn(0, std::min(count, step));
++    for (auto & worker : workers) {
++        worker.join();
++    }
++}
++
++// Same values as calling rng.normal() count times in order: Box-Muller consumes exactly two draws per pair, so each
++// chunk starts from a jumped copy of the generator. rng ends in the serial end state.
++void fill_normals(DeterministicRng & rng, std::vector<float> & out, int n_threads) {
++    const int64_t count = static_cast<int64_t>(out.size());
++    if (rng.has_spare || count < 2 * 65536) {
++        for (float & value : out) {
++            value = rng.normal();
++        }
++        return;
++    }
++    const uint64_t start = rng.state;
++    DeterministicRng last = rng;
++    parallel_chunks(count, n_threads, 2, [&](int64_t begin, int64_t end) {
++        DeterministicRng local(DeterministicRng::skip(start, static_cast<uint64_t>(begin)));
++        for (int64_t i = begin; i < end; ++i) {
++            out[static_cast<size_t>(i)] = local.normal();
++        }
++        if (end == count) {
++            last = local;
++        }
++    });
++    rng = last;
++}
++
+ struct HarmonicConditioning {
+     std::vector<float> features;
+     int64_t feature_rows = 0;
+@@ -805,19 +896,15 @@ private:
+                 }
+             }
+             harmonic_noise.resize(static_cast<size_t>(harmonic_dims * valid_sample_count));
+-            for (float & value : harmonic_noise) {
+-                value = rng.normal();
+-            }
++            fill_normals(rng, harmonic_noise, n_threads);
+             if (generator->source_linear.weight.empty() ||
+                 (generator->source_linear.use_bias && generator->source_linear.bias.empty())) {
+                 throw std::runtime_error("kokoro decoder source affine weights are missing");
+             }
+             valid_phase_upsampled.resize(static_cast<size_t>(harmonic_dims * valid_sample_count));
+             voiced_mask.resize(static_cast<size_t>(valid_sample_count));
+-#ifdef _OPENMP
+-            #pragma omp parallel for if(valid_sample_count >= 4096)
+-#endif
+-            for (int64_t t = 0; t < valid_sample_count; ++t) {
++            parallel_chunks(valid_sample_count, n_threads, 1, [&](int64_t t_begin, int64_t t_end) {
++            for (int64_t t = t_begin; t < t_end; ++t) {
+                 const int64_t frame = std::min<int64_t>(t / upsample_scale, valid_decoder_frames - 1);
+                 const float uv_t =
+                     f0_curve[static_cast<size_t>(frame)] > generator->voiced_threshold ? 1.0f : 0.0f;
+@@ -840,6 +927,7 @@ private:
+                         tensor_at(valid_phase_coarse, h, right, valid_decoder_frames) * frac;
+                 }
+             }
++            });
+             if (source_graph) {
+                 source_graph->run(
+                     valid_phase_upsampled,
+@@ -924,8 +1012,20 @@ ggml_tensor * build_generator_resblock(
+     const core::TensorValue & style,
+     bool allow_cpu_fastpath,
+     std::vector<TimeMaskInputs> & time_masks,
+-    bool use_time_masks) {
++    bool use_time_masks,
++    bool fused_adain = false) {
+     ggml_tensor * current = x;
++    if (fused_adain && !use_time_masks && x->type == GGML_TYPE_F32 &&
++        block.alpha1[0].tensor->type == GGML_TYPE_F32 && block.alpha2[0].tensor->type == GGML_TYPE_F32) {
++        for (size_t i = 0; i < block.convs1.size(); ++i) {
++            ggml_tensor * xt = build_adain_snake_fused_bct_decoder(ctx, current, block.adain1[i], block.alpha1[i], style);
++            xt = build_decoder_conv1d_bct(ctx, xt, block.convs1[i], allow_cpu_fastpath);
++            xt = build_adain_snake_fused_bct_decoder(ctx, xt, block.adain2[i], block.alpha2[i], style);
++            xt = build_decoder_conv1d_bct(ctx, xt, block.convs2[i], allow_cpu_fastpath);
++            current = ggml_add(ctx, xt, current);
++        }
++        return current;
++    }
+     for (size_t i = 0; i < block.convs1.size(); ++i) {
+         ggml_tensor * xt = build_adaptive_instance_norm_bct_decoder(
+             ctx, current, block.adain1[i], style, time_masks, use_time_masks, allow_cpu_fastpath);
+@@ -987,6 +1087,8 @@ struct GeneratorGraphSession {
+ 
+         try {
+             const bool allow_cpu_fastpath = !use_device_backend;
++            const bool fused_adain = use_metal_fused_adain(backend);
++            engine::debug::trace_log_scalar("kokoro.decoder.generator.metal_fused_adain", fused_adain);
+             // All generator convolutions share conv_weight_type. Preserve the existing
+             // non-F32 convolution path instead of asking BLAS to dequantize it.
+             if (!use_device_backend && weights->conv_post.weight.type == GGML_TYPE_F32 &&
+@@ -1023,7 +1125,8 @@ struct GeneratorGraphSession {
+                     style,
+                     allow_cpu_fastpath,
+                     time_masks,
+-                    false);
++                    false,
++                    fused_adain);
+ 
+                 ggml_tensor * x = ggml_leaky_relu(ctx, current, 0.1f, false);
+                 x = (use_device_backend || blas)
+@@ -1043,7 +1146,8 @@ struct GeneratorGraphSession {
+                         style,
+                         allow_cpu_fastpath,
+                         time_masks,
+-                        false);
++                        false,
++                        fused_adain);
+                     stage_sum = stage_sum == nullptr ? block : ggml_add(ctx, stage_sum, block);
+                 }
+                 current = ggml_scale(ctx, stage_sum, 1.0f / 3.0f);
+diff --git a/src/models/kokoro_tts/predictor.cpp b/src/models/kokoro_tts/predictor.cpp
+index 4ede776..bafef61 100644
+--- a/src/models/kokoro_tts/predictor.cpp
++++ b/src/models/kokoro_tts/predictor.cpp
+@@ -286,7 +286,8 @@ modules::LSTMSequenceOutputs build_lstm_sequence_combined_input_bias(
+     const core::TensorValue & initial_hidden,
+     const core::TensorValue & initial_cell,
+     const core::TensorValue * valid_mask,
+-    bool preserve_inactive_state) {
++    bool preserve_inactive_state,
++    bool fused = false) {
+     core::validate_shape(input, core::TensorShape::from_dims({input.shape.dims[0], lstm.input_size}), "input");
+     if (valid_mask != nullptr) {
+         core::validate_shape(*valid_mask, core::TensorShape::from_dims({input.shape.dims[0], 1}), "valid_mask");
+@@ -304,6 +305,21 @@ modules::LSTMSequenceOutputs build_lstm_sequence_combined_input_bias(
+             combined_bias,
+         });
+ 
++    if (fused) {
++        // ggml_lstm_scan: the whole recurrence in one op instead of ~15 small ops per frame
++        const auto contiguous = [&](ggml_tensor * t) { return ggml_is_contiguous(t) ? t : ggml_cont(ctx.ggml, t); };
++        ggml_tensor * scan = ggml_lstm_scan(ctx.ggml, contiguous(projected_inputs.tensor), weight_hh.tensor,
++            contiguous(initial_hidden.tensor), contiguous(initial_cell.tensor),
++            valid_mask != nullptr ? contiguous(valid_mask->tensor) : nullptr, reverse, preserve_inactive_state);
++        const size_t row = scan->nb[1];
++        const int64_t hidden_size = lstm.hidden_size;
++        return modules::LSTMSequenceOutputs{
++            core::wrap_tensor(ggml_view_2d(ctx.ggml, scan, hidden_size, frames, row, 0),
++                core::TensorShape::from_dims({frames, hidden_size}), GGML_TYPE_F32),
++            core::wrap_tensor(ggml_view_2d(ctx.ggml, scan, hidden_size, 1, row, frames*row), initial_hidden.shape, GGML_TYPE_F32),
++            core::wrap_tensor(ggml_view_2d(ctx.ggml, scan, hidden_size, 1, row, (frames + 1)*row), initial_cell.shape, GGML_TYPE_F32)};
++    }
++
+     std::vector<core::TensorValue> steps(static_cast<size_t>(frames));
+     auto hidden = initial_hidden;
+     auto cell = initial_cell;
+@@ -400,7 +416,8 @@ modules::LSTMSequenceOutputs build_lstm_sequence_combined_input_bias(
+     const KokoroWeights::LstmWeights & lstm,
+     bool reverse,
+     const core::TensorValue * valid_mask,
+-    std::vector<ggml_tensor *> & zero_state_inputs) {
++    std::vector<ggml_tensor *> & zero_state_inputs,
++    bool fused) {
+     return build_lstm_sequence_combined_input_bias(
+         ctx,
+         input,
+@@ -409,7 +426,8 @@ modules::LSTMSequenceOutputs build_lstm_sequence_combined_input_bias(
+         make_zero_lstm_state(ctx, lstm.hidden_size, zero_state_inputs),
+         make_zero_lstm_state(ctx, lstm.hidden_size, zero_state_inputs),
+         valid_mask,
+-        false);
++        false,
++        fused);
+ }
+ 
+ modules::BidirectionalLSTMOutputs build_bidirectional_lstm_combined_input_bias(
+@@ -417,9 +435,10 @@ modules::BidirectionalLSTMOutputs build_bidirectional_lstm_combined_input_bias(
+     const core::TensorValue & input,
+     const KokoroWeights::LstmWeights & lstm,
+     const core::TensorValue * valid_mask,
+-    std::vector<ggml_tensor *> & zero_state_inputs) {
+-    const auto forward = build_lstm_sequence_combined_input_bias(ctx, input, lstm, false, valid_mask, zero_state_inputs);
+-    const auto reverse = build_lstm_sequence_combined_input_bias(ctx, input, lstm, true, valid_mask, zero_state_inputs);
++    std::vector<ggml_tensor *> & zero_state_inputs,
++    bool fused = false) {
++    const auto forward = build_lstm_sequence_combined_input_bias(ctx, input, lstm, false, valid_mask, zero_state_inputs, fused);
++    const auto reverse = build_lstm_sequence_combined_input_bias(ctx, input, lstm, true, valid_mask, zero_state_inputs, fused);
+     const auto sequence = modules::ConcatModule({1}).build(ctx, forward.sequence, reverse.sequence);
+     return {sequence, forward.hidden, forward.cell, reverse.hidden, reverse.cell};
+ }
+@@ -592,7 +611,8 @@ ggml_tensor * build_adaptive_instance_norm_ct_predictor(
+     const core::TensorValue & style,
+     std::vector<TimeMaskInputs> & masks,
+     bool use_time_masks,
+-    bool use_cpu_fastpath) {
++    bool use_cpu_fastpath,
++    const float * leaky_slope = nullptr) {
+     const int64_t channels = x->ne[1];
+     core::ModuleBuildContext build_ctx = {};
+     build_ctx.ggml = ctx;
+@@ -620,6 +640,11 @@ ggml_tensor * build_adaptive_instance_norm_ct_predictor(
+         ggml_reshape_1d(ctx, shift.tensor, channels),
+         core::TensorShape::from_dims({channels}),
+         GGML_TYPE_F32);
++    if (leaky_slope != nullptr) {
++        // Metal: norm + affine + leaky_relu in one kernel (the caller skips its leaky_relu)
++        return ggml_adain_act_rows(ctx, ggml_is_contiguous(x) ? x : ggml_cont(ctx, x),
++            gamma.tensor, beta.tensor, nullptr, weights.eps, *leaky_slope);
++    }
+     if (use_cpu_fastpath && !use_time_masks && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x)) {
+         return ggml_map_custom3(ctx, x, gamma.tensor, beta.tensor,
+             cpu_detail::kokoro_adain_cpu, GGML_N_TASKS_MAX, const_cast<float *>(&weights.eps));
+@@ -639,8 +664,11 @@ ggml_tensor * build_adain_resblock_ct_predictor(
+     bool use_decoder_style,
+     std::vector<TimeMaskInputs> & masks,
+     bool use_time_masks,
+-    bool use_cpu_fastpath) {
++    bool use_cpu_fastpath,
++    bool fused_adain = false) {
+     const auto & style = use_decoder_style ? style_decoder : style_predictor;
++    static constexpr float kLeakySlope = 0.2f;
++    const float * fused_leaky = fused_adain && !use_time_masks && x->type == GGML_TYPE_F32 ? &kLeakySlope : nullptr;
+     ggml_tensor * shortcut = x;
+     if (block.upsample) {
+         core::ModuleBuildContext build_ctx = {};
+@@ -656,8 +684,11 @@ ggml_tensor * build_adain_resblock_ct_predictor(
+         shortcut = build_standard_conv1d_ct_predictor(ctx, shortcut, block.conv1x1);
+     }
+ 
+-    ggml_tensor * residual = build_adaptive_instance_norm_ct_predictor(ctx, x, block.norm1, style, masks, use_time_masks, use_cpu_fastpath);
+-    residual = ggml_leaky_relu(ctx, residual, 0.2f, false);
++    ggml_tensor * residual = build_adaptive_instance_norm_ct_predictor(
++        ctx, x, block.norm1, style, masks, use_time_masks, use_cpu_fastpath, fused_leaky);
++    if (fused_leaky == nullptr) {
++        residual = ggml_leaky_relu(ctx, residual, kLeakySlope, false);
++    }
+     if (block.use_pool) {
+         residual = build_conv_transpose1d_ct_predictor(ctx, residual, block.pool);
+     }
+@@ -669,8 +700,11 @@ ggml_tensor * build_adain_resblock_ct_predictor(
+         style,
+         masks,
+         use_time_masks,
+-        use_cpu_fastpath);
+-    residual = ggml_leaky_relu(ctx, residual, 0.2f, false);
++        use_cpu_fastpath,
++        fused_leaky);
++    if (fused_leaky == nullptr) {
++        residual = ggml_leaky_relu(ctx, residual, kLeakySlope, false);
++    }
+     residual = build_standard_conv1d_ct_predictor(ctx, residual, block.conv2);
+     ggml_tensor * out = ggml_scale(ctx, ggml_add(ctx, residual, shortcut), 0.7071067811865475f);
+     if (!use_time_masks) {
+@@ -939,7 +973,8 @@ private:
+                         input,
+                         lstm,
+                         use_valid_mask ? &valid_mask_tc : nullptr,
+-                        zero_state_inputs);
++                        zero_state_inputs,
++                        use_metal_fused_lstm(backend));
+                 };
+ 
+                 duration_features_tc = concat_with_style(plbert_hidden_tc);
+@@ -1196,7 +1231,8 @@ private:
+                     text_x_tc_for_lstm,
+                     weights->text_encoder.lstm,
+                     use_valid_mask ? &valid_mask_tc : nullptr,
+-                    zero_state_inputs).sequence;
++                    zero_state_inputs,
++                    use_metal_fused_lstm(backend)).sequence;
+                 text_features_ct = modules::TransposeModule({{1, 0, 2, 3}, 2}).build(build_ctx, text_lstm_sequence);
+ 
+                 graph = ggml_new_graph_custom(ctx, graph_config.graph_node_capacity, false);
+@@ -1468,7 +1504,8 @@ private:
+                     hidden_in,
+                     cell_in,
+                     &valid_mask,
+-                    true);
++                    true,
++                    use_metal_fused_lstm(backend));
+                 sequence_out = outputs.sequence;
+                 hidden_out = outputs.hidden;
+                 cell_out = outputs.cell;
+@@ -1697,6 +1734,7 @@ private:
+             }
+ 
+             try {
++                const bool fused_adain = use_metal_fused_adain(backend);
+                 double define_prosody_ms = 0.0;
+                 double define_decoder_ms = 0.0;
+                 double define_expand_ms = 0.0;
+@@ -1736,7 +1774,7 @@ private:
+                                 style_decoder,
+                                 false,
+                                 time_masks,
+-                                false, !use_device_backend);
++                                false, !use_device_backend, fused_adain);
+                         }
+                         for (size_t i = 0; i < weights->predictor.n_blocks.size(); ++i) {
+                             n = build_adain_resblock_ct_predictor(
+@@ -1747,7 +1785,7 @@ private:
+                                 style_decoder,
+                                 false,
+                                 time_masks,
+-                                false, !use_device_backend);
++                                false, !use_device_backend, fused_adain);
+                         }
+ 
+                         f0_out = build_standard_conv1d_ct_predictor(ctx, f0, weights->predictor.f0_proj);
+@@ -1770,7 +1808,7 @@ private:
+                             style_decoder,
+                             true,
+                             time_masks,
+-                            false, !use_device_backend);
++                            false, !use_device_backend, fused_adain);
+                         ggml_tensor * asr_res = build_standard_conv1d_ct_predictor(ctx, asr_in, weights->decoder.asr_res);
+                         const auto asr_res_tv =
+                             core::wrap_tensor(asr_res, core::TensorShape::from_dims({asr_res->ne[1], asr_res->ne[0]}), GGML_TYPE_F32);
+@@ -1791,7 +1829,7 @@ private:
+                                 style_decoder,
+                                 true,
+                                 time_masks,
+-                                false, !use_device_backend);
++                                false, !use_device_backend, fused_adain);
+                             if (weights->decoder.decode[i].upsample) {
+                                 use_residual_conditioning = false;
+                             }

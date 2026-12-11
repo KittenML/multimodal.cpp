@@ -1,0 +1,666 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index d8c9b4e..1086893 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -1761,7 +1761,8 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_attention_ext(ggml_context* ctx,
+                                                       int sage_layer_idx = -1,
+                                                       int sage_total_layers = -1,
+                                                       bool allow_masked_flash_attn = false,
+-                                                      bool allow_short_cudnn_self_attn = false) {  // avoid overflow
++                                                      bool allow_short_cudnn_self_attn = false,
++                                                      bool unscaled_qk = false) {  // avoid overflow
+     int64_t L_q;
+     int64_t L_k;
+     int64_t C;
+@@ -1819,7 +1820,7 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_attention_ext(ggml_context* ctx,
+         C         = d_head * n_head;
+     }
+
+-    float scale = (1.0f / sqrt((float)d_head));
++    float scale = unscaled_qk ? 1.0f : 1.0f / sqrt(static_cast<float>(d_head));
+
+     int kv_pad       = 0;
+     ggml_tensor* kqv = nullptr;
+diff --git a/src/dit_models/components/common/common_block.hpp b/src/dit_models/components/common/common_block.hpp
+index 7960840..86c4d35 100644
+--- a/src/dit_models/components/common/common_block.hpp
++++ b/src/dit_models/components/common/common_block.hpp
+@@ -185,9 +185,9 @@ protected:
+     int64_t dim_out;
+
+ public:
+-    GEGLU(int64_t dim_in, int64_t dim_out)
++    GEGLU(int64_t dim_in, int64_t dim_out, bool bias = true)
+         : dim_in(dim_in), dim_out(dim_out) {
+-        blocks["proj"] = std::shared_ptr<GGMLBlock>(new Linear(dim_in, dim_out * 2));
++        blocks["proj"] = std::shared_ptr<GGMLBlock>(new Linear(dim_in, dim_out * 2, bias));
+     }
+
+     ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x) override {
+@@ -238,12 +238,13 @@ public:
+                 int64_t mult          = 4,
+                 Activation activation = Activation::GEGLU,
+                 bool precision_fix    = false,
+-                bool precision_fix_quantized_only = false) {
++                bool precision_fix_quantized_only = false,
++                bool bias             = true) {
+         int64_t inner_dim = dim * mult;
+         if (activation == Activation::GELU) {
+-            blocks["net.0"] = std::shared_ptr<GGMLBlock>(new GELU(dim, inner_dim));
++            blocks["net.0"] = std::shared_ptr<GGMLBlock>(new GELU(dim, inner_dim, bias));
+         } else {
+-            blocks["net.0"] = std::shared_ptr<GGMLBlock>(new GEGLU(dim, inner_dim));
++            blocks["net.0"] = std::shared_ptr<GGMLBlock>(new GEGLU(dim, inner_dim, bias));
+         }
+
+         // net_1 is nn.Dropout(), skip for inference
+@@ -256,7 +257,7 @@ public:
+         // For example, when using Vulkan without enabling force_prec_f32,
+         // or when using CUDA but the weights are k-quants.
+         blocks["net.2"] = std::shared_ptr<GGMLBlock>(
+-            new Linear(inner_dim, dim_out, true, false, force_prec_f32, scale, precision_fix_quantized_only));
++            new Linear(inner_dim, dim_out, bias, false, force_prec_f32, scale, precision_fix_quantized_only));
+     }
+
+     ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x) {
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index 92d9760..b5a145f 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -10,6 +10,7 @@
+ #include <limits>
+ #include <optional>
+ #include <sstream>
++#include <stdexcept>
+ #include <string>
+
+ #include "dit_models/components/text_encoders/clip.hpp"
+@@ -1878,7 +1879,8 @@ struct LTXAVEmbedder : public Conditioner {
+     static constexpr int64_t kNumStates  = 49;
+     static constexpr int64_t kMinLength  = 1024;
+
+-    std::shared_ptr<GemmaTokenizer> tokenizer;
++    std::shared_ptr<BPETokenizer> tokenizer;
++    bool gemma4;
+     std::shared_ptr<LLM::LLMRunner> llm;
+     std::shared_ptr<LTXAVTextProjectionRunner> projector;
+     bool dual_projection = false;
+@@ -1886,8 +1888,8 @@ struct LTXAVEmbedder : public Conditioner {
+     LTXAVEmbedder(ggml_backend_t backend,
+                   bool offload_params_to_cpu,
+                   const String2TensorStorage& tensor_storage_map)
+-        : tokenizer(std::make_shared<GemmaTokenizer>()),
+-          llm(std::make_shared<LLM::LLMRunner>(LLM::LLMArch::GEMMA3_12B,
++        : gemma4(tensor_storage_map.count("text_encoders.llm.model.layers.0.layer_scalar") > 0),
++          llm(std::make_shared<LLM::LLMRunner>(gemma4 ? LLM::LLMArch::GEMMA4_12B : LLM::LLMArch::GEMMA3_12B,
+                                                backend,
+                                                offload_params_to_cpu,
+                                                tensor_storage_map,
+@@ -1898,6 +1900,15 @@ struct LTXAVEmbedder : public Conditioner {
+                                                                  tensor_storage_map,
+                                                                  "text_embedding_projection")),
+           dual_projection(tensor_storage_map.find("text_embedding_projection.video_aggregate_embed.weight") != tensor_storage_map.end()) {
++        if (gemma4) {
++            const char* path = std::getenv("ED_LTX_GEMMA_TOKENIZER");
++            if (path == nullptr || *path == '\0') {
++                throw std::runtime_error("ED_LTX_GEMMA_TOKENIZER must point to the publisher tokenizer JSON");
++            }
++            tokenizer = std::make_shared<Gemma4Tokenizer>(path);
++        } else {
++            tokenizer = std::make_shared<GemmaTokenizer>();
++        }
+     }
+
+     void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors) override {
+@@ -1954,7 +1965,18 @@ struct LTXAVEmbedder : public Conditioner {
+         std::vector<int> tokens = tokenizer->encode(prompt, nullptr);
+         std::vector<float> weights(tokens.size(), 1.f);
+         std::vector<float> mask;
+-        tokenizer->pad_tokens(tokens, &weights, &mask, kMinLength);
++        if (gemma4) {
++            if (const char* report = std::getenv("ED_LTX_TOKEN_RECEIPT"); report && std::string(report) == "1") {
++                std::ostringstream receipt;
++                for (int token : tokens) {
++                    receipt << ' ' << token;
++                }
++                LOG_INFO("ltx gemma4 token ids:%s", receipt.str().c_str());
++            }
++            tokenizer->pad_tokens(tokens, &weights, &mask, kMinLength, kMinLength);
++        } else {
++            tokenizer->pad_tokens(tokens, &weights, &mask, kMinLength);
++        }
+         sd::Tensor<int32_t> input_ids({static_cast<int64_t>(tokens.size())},
+                                       std::vector<int32_t>(tokens.begin(), tokens.end()));
+         sd::Tensor<float> attention_mask;
+@@ -1964,7 +1986,8 @@ struct LTXAVEmbedder : public Conditioner {
+             attention_mask = sd::Tensor<float>({n, n});
+             for (int64_t i1 = 0; i1 < n; ++i1) {
+                 for (int64_t i0 = 0; i0 < n; ++i0) {
+-                    float value = (mask[static_cast<size_t>(i0)] == 0.f || i0 > i1) ? mask_min : 0.f;
++                    const bool mask_query = !gemma4 || mask[static_cast<size_t>(i1)] != 0.f;
++                    float value = (mask_query && (mask[static_cast<size_t>(i0)] == 0.f || i0 > i1)) ? mask_min : 0.f;
+                     attention_mask[i0 + n * i1] = value;
+                 }
+             }
+diff --git a/src/dit_models/components/text_encoders/llm.hpp b/src/dit_models/components/text_encoders/llm.hpp
+index af96108..9fc7682 100644
+--- a/src/dit_models/components/text_encoders/llm.hpp
++++ b/src/dit_models/components/text_encoders/llm.hpp
+@@ -234,6 +234,7 @@ namespace LLM {
+         MISTRAL_SMALL_3_2,
+         MINISTRAL_3_3B,
+         GEMMA3_12B,
++        GEMMA4_12B,
+         ARCH_COUNT,
+     };
+
+@@ -244,8 +245,13 @@ namespace LLM {
+         "mistral_small3.2",
+         "ministral3.3b",
+         "gemma3_12b",
++        "gemma4_12b",
+     };
+
++    static bool uses_gemma_attention(LLMArch arch) {
++        return arch == LLMArch::GEMMA3_12B || arch == LLMArch::GEMMA4_12B;
++    }
++
+     enum class MLPActivation {
+         SILU,
+         GELU_TANH,
+@@ -1207,22 +1213,27 @@ namespace LLM {
+         int64_t num_kv_heads;
+         bool qk_norm;
+         bool diffusers_dtype;
++        bool gemma4_global;
+         int64_t max_position_embeddings;
+         std::vector<float> rope_thetas;
+         std::vector<float> rope_scales;
+
+     public:
+-        Attention(const LLMParams& params)
++        Attention(const LLMParams& params, bool global = false)
+             : arch(params.arch),
+               num_heads(params.num_heads),
+               num_kv_heads(params.num_kv_heads),
+               qk_norm(params.qk_norm),
+               diffusers_dtype(params.arch == LLMArch::QWEN2_5_VL &&
+                               qwen_align_diffusers_text_dtype_enabled()),
++              gemma4_global(params.arch == LLMArch::GEMMA4_12B && global),
+               max_position_embeddings(params.max_position_embeddings),
+               rope_thetas(params.rope_thetas),
+               rope_scales(params.rope_scales) {
+-            head_dim = params.head_dim;
++            head_dim = gemma4_global ? 512 : params.head_dim;
++            if (gemma4_global) {
++                num_kv_heads = 1;
++            }
+             blocks["q_proj"] = std::make_shared<Linear>(params.hidden_size,
+                                                         num_heads * head_dim,
+                                                         params.qkv_bias,
+@@ -1241,15 +1252,17 @@ namespace LLM {
+                                                         false,
+                                                         false,
+                                                         false);
+-            blocks["v_proj"] = std::make_shared<Linear>(params.hidden_size,
+-                                                        num_kv_heads * head_dim,
+-                                                        params.qkv_bias,
+-                                                        false,
+-                                                        diffusers_dtype,
+-                                                        1.f,
+-                                                        false,
+-                                                        false,
+-                                                        false);
++            if (!gemma4_global) {
++                blocks["v_proj"] = std::make_shared<Linear>(params.hidden_size,
++                                                            num_kv_heads * head_dim,
++                                                            params.qkv_bias,
++                                                            false,
++                                                            diffusers_dtype,
++                                                            1.f,
++                                                            false,
++                                                            false,
++                                                            false);
++            }
+             blocks["o_proj"] = std::make_shared<Linear>(num_heads * head_dim,
+                                                         params.hidden_size,
+                                                         false,
+@@ -1260,7 +1273,7 @@ namespace LLM {
+                                                         false,
+                                                         diffusers_dtype);
+             if (params.qk_norm) {
+-                if (params.arch == LLMArch::GEMMA3_12B) {
++                if (uses_gemma_attention(params.arch)) {
+                     blocks["q_norm"] = std::make_shared<GemmaQKRMSNorm>(head_dim, params.rms_norm_eps);
+                     blocks["k_norm"] = std::make_shared<GemmaQKRMSNorm>(head_dim, params.rms_norm_eps);
+                 } else {
+@@ -1282,7 +1295,6 @@ namespace LLM {
+             int64_t N       = x->ne[2];
+             auto q_proj     = std::dynamic_pointer_cast<Linear>(blocks["q_proj"]);
+             auto k_proj     = std::dynamic_pointer_cast<Linear>(blocks["k_proj"]);
+-            auto v_proj     = std::dynamic_pointer_cast<Linear>(blocks["v_proj"]);
+             auto out_proj   = std::dynamic_pointer_cast<Linear>(blocks["o_proj"]);
+             auto is_debug_target = [&](const char* suffix) {
+                 return !debug_prefix.empty() && debug_target == debug_prefix + suffix;
+@@ -1290,7 +1302,7 @@ namespace LLM {
+
+             auto q = q_proj->forward(ctx, x);  // [N, n_token, num_heads*head_dim]
+             auto k = k_proj->forward(ctx, x);  // [N, n_token, num_kv_heads*head_dim]
+-            auto v = v_proj->forward(ctx, x);  // [N, n_token, num_kv_heads*head_dim]
++            auto v = gemma4_global ? k : std::dynamic_pointer_cast<Linear>(blocks["v_proj"])->forward(ctx, x);
+             if (is_debug_target(".attn.q_proj")) {
+                 return q;
+             }
+@@ -1306,7 +1318,7 @@ namespace LLM {
+             v = ggml_reshape_4d(ctx->ggml_ctx, v, head_dim, num_kv_heads, n_token, N);  // [N, n_token, num_kv_heads, head_dim]
+
+             if (qk_norm) {
+-                if (arch == LLMArch::GEMMA3_12B) {
++                if (uses_gemma_attention(arch)) {
+                     auto q_norm = std::dynamic_pointer_cast<GemmaQKRMSNorm>(blocks["q_norm"]);
+                     auto k_norm = std::dynamic_pointer_cast<GemmaQKRMSNorm>(blocks["k_norm"]);
+                     q = q_norm->forward(ctx, q);
+@@ -1318,6 +1330,9 @@ namespace LLM {
+                     k = k_norm->forward(ctx, k);
+                 }
+             }
++            if (arch == LLMArch::GEMMA4_12B) {
++                v = ggml_rms_norm(ctx->ggml_ctx, v, 1e-6f);
++            }
+             if (is_debug_target(".attn.q")) {
+                 return q;
+             }
+@@ -1347,15 +1362,23 @@ namespace LLM {
+             } else if (arch == LLMArch::QWEN3) {
+                 q = ggml_rope_ext(ctx->ggml_ctx, q, input_pos, nullptr, 128, GGML_ROPE_TYPE_NEOX, 40960, 1000000.f, 1.f, 0.f, 1.f, 32.f, 1.f);
+                 k = ggml_rope_ext(ctx->ggml_ctx, k, input_pos, nullptr, 128, GGML_ROPE_TYPE_NEOX, 40960, 1000000.f, 1.f, 0.f, 1.f, 32.f, 1.f);
+-            } else if (arch == LLMArch::GEMMA3_12B) {
++            } else if (uses_gemma_attention(arch)) {
+                 const size_t index = rope_index < static_cast<int>(rope_thetas.size()) ?
+                                          static_cast<size_t>(rope_index) : 0;
+                 const float rope_theta = rope_thetas.empty() ? 1000000.f : rope_thetas[index];
+                 const float rope_scale = rope_scales.empty() ? 1.f : rope_scales[std::min(index, rope_scales.size() - 1)];
+-                q = ggml_rope_ext(ctx->ggml_ctx, q, input_pos, nullptr, head_dim,
++                ggml_tensor* frequency_factors = nullptr;
++                if (gemma4_global) {
++                    const int pairs = head_dim / 2;
++                    const int rotated_pairs = pairs / 4;
++                    auto rotating = ggml_ext_ones(ctx->ggml_ctx, rotated_pairs, 1, 1, 1);
++                    auto fixed = ggml_ext_full(ctx->ggml_ctx, 1e30f, pairs - rotated_pairs, 1, 1, 1);
++                    frequency_factors = ggml_concat(ctx->ggml_ctx, rotating, fixed, 0);
++                }
++                q = ggml_rope_ext(ctx->ggml_ctx, q, input_pos, frequency_factors, head_dim,
+                                   GGML_ROPE_TYPE_NEOX, max_position_embeddings,
+                                   rope_theta, 1.f / rope_scale, 0.f, 1.f, 32.f, 1.f);
+-                k = ggml_rope_ext(ctx->ggml_ctx, k, input_pos, nullptr, head_dim,
++                k = ggml_rope_ext(ctx->ggml_ctx, k, input_pos, frequency_factors, head_dim,
+                                   GGML_ROPE_TYPE_NEOX, max_position_embeddings,
+                                   rope_theta, 1.f / rope_scale, 0.f, 1.f, 32.f, 1.f);
+             } else if (arch == LLMArch::QWEN3_VL) {
+@@ -1404,7 +1427,9 @@ namespace LLM {
+                                        false,
+                                        -1,
+                                        -1,
+-                                       false);  // [N, n_token, hidden_size]
++                                       false,
++                                       false,
++                                       arch == LLMArch::GEMMA4_12B);  // [N, n_token, hidden_size]
+             if (diffusers_dtype &&
+                 (attention_output_type == GGML_TYPE_F16 || attention_output_type == GGML_TYPE_BF16) &&
+                 x->type != attention_output_type) {
+@@ -1430,16 +1455,28 @@ namespace LLM {
+         std::string pre_ffw_norm_name;
+         std::string post_ffw_norm_name;
+
++        void init_params(ggml_context* ctx, const String2TensorStorage&, std::string) override {
++            if (arch == LLMArch::GEMMA4_12B) {
++                params["layer_scalar"] = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
++            }
++        }
++
+     public:
+         TransformerBlock(const LLMParams& params, int layer_index)
+             : arch(params.arch) {
+             const bool cast_rms_output_to_input_type = params.arch == LLMArch::QWEN2_5_VL;
+             const bool diffusers_dtype = params.arch == LLMArch::QWEN2_5_VL &&
+                                          qwen_align_diffusers_text_dtype_enabled();
+-            if (params.arch == LLMArch::GEMMA3_12B) {
+-                post_attention_norm_name = "post_attention_norm";
+-                pre_ffw_norm_name        = "post_attention_layernorm";
+-                post_ffw_norm_name       = "post_ffw_norm";
++            if (uses_gemma_attention(arch)) {
++                if (arch == LLMArch::GEMMA4_12B) {
++                    post_attention_norm_name = "post_attention_layernorm";
++                    pre_ffw_norm_name        = "pre_feedforward_layernorm";
++                    post_ffw_norm_name       = "post_feedforward_layernorm";
++                } else {
++                    post_attention_norm_name = "post_attention_norm";
++                    pre_ffw_norm_name        = "post_attention_layernorm";
++                    post_ffw_norm_name       = "post_ffw_norm";
++                }
+                 if (!params.sliding_attention.empty()) {
+                     const size_t pattern_index =
+                         static_cast<size_t>(layer_index) % params.sliding_attention.size();
+@@ -1448,7 +1485,7 @@ namespace LLM {
+             } else {
+                 pre_ffw_norm_name = "post_attention_layernorm";
+             }
+-            blocks["self_attn"] = std::make_shared<Attention>(params);
++            blocks["self_attn"] = std::make_shared<Attention>(params, sliding_attention == 0);
+             blocks["mlp"]       = std::make_shared<MLP>(params.hidden_size,
+                                                           params.intermediate_size,
+                                                           false,
+@@ -1500,7 +1537,7 @@ namespace LLM {
+             }
+             ggml_tensor* block_attention_mask = attention_mask;
+             int rope_index = 0;
+-            if (arch == LLMArch::GEMMA3_12B && sliding_attention > 0) {
++            if (uses_gemma_attention(arch) && sliding_attention > 0) {
+                 block_attention_mask = sliding_attention_mask;
+                 rope_index = 1;
+             }
+@@ -1547,6 +1584,9 @@ namespace LLM {
+                 x = post_ffw_norm->forward(ctx, x);
+             }
+             x = ggml_add_inplace(ctx->ggml_ctx, x, residual);
++            if (arch == LLMArch::GEMMA4_12B) {
++                x = ggml_mul(ctx->ggml_ctx, x, params.at("layer_scalar"));
++            }
+             if (is_debug_target(".after_mlp")) {
+                 return x;
+             }
+@@ -1848,7 +1888,7 @@ namespace LLM {
+                 if (arch == LLMArch::QWEN3_VL) {
+                     params.vision.arch = LLMVisionArch::QWEN3_VL;
+                 }
+-            } else if (arch == LLMArch::GEMMA3_12B) {
++            } else if (uses_gemma_attention(arch)) {
+                 params.head_dim                = 256;
+                 params.num_heads               = 16;
+                 params.num_kv_heads            = 8;
+@@ -1856,10 +1896,12 @@ namespace LLM {
+                 params.qk_norm                 = true;
+                 params.rms_norm_eps            = 1e-6f;
+                 params.normalize_input         = true;
+-                params.max_position_embeddings = 131072;
++                params.max_position_embeddings = arch == LLMArch::GEMMA4_12B ? 262144 : 131072;
+                 params.mlp_activation          = MLPActivation::GELU_TANH;
+                 params.rope_thetas             = {1000000.f, 10000.f};
+-                params.rope_scales             = {8.f, 1.f};
++                params.rope_scales             = arch == LLMArch::GEMMA4_12B
++                                                     ? std::vector<float>{1.f, 1.f}
++                                                     : std::vector<float>{8.f, 1.f};
+                 params.sliding_attention       = {1024, 1024, 1024, 1024, 1024, 0};
+             }
+             bool have_vision_weight = false;
+@@ -2121,7 +2163,7 @@ namespace LLM {
+             if (params.arch == LLMArch::MISTRAL_SMALL_3_2 ||
+                 params.arch == LLMArch::MINISTRAL_3_3B ||
+                 params.arch == LLMArch::QWEN3 ||
+-                params.arch == LLMArch::GEMMA3_12B) {
++                uses_gemma_attention(params.arch)) {
+                 input_pos_vec.resize(n_tokens);
+                 for (int i = 0; i < n_tokens; ++i) {
+                     input_pos_vec[i] = i;
+@@ -2163,7 +2205,7 @@ namespace LLM {
+             }
+
+             ggml_tensor* sliding_attention_mask = nullptr;
+-            if (params.arch == LLMArch::GEMMA3_12B && !params.sliding_attention.empty()) {
++            if (uses_gemma_attention(params.arch) && !params.sliding_attention.empty()) {
+                 int sliding_window = 0;
+                 for (int window : params.sliding_attention) {
+                     sliding_window = std::max(sliding_window, window);
+diff --git a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
+index ef7434a..6cfd6a4 100644
+--- a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
++++ b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.cpp
+@@ -1,5 +1,8 @@
+ #include "gemma_tokenizer.h"
+
++#include <fstream>
++#include <stdexcept>
++
+ #include "utils/util.h"
+ #include "ggml.h"
+ #include "json.hpp"
+@@ -352,3 +355,84 @@ Gemma2Tokenizer::Gemma2Tokenizer(const std::string& merges_utf8_str, const std::
+         load_from_merges(load_gemma_merges(), load_gemma_vocab_json());
+     }
+ }
++
++Gemma4Tokenizer::Gemma4Tokenizer(const std::string& tokenizer_path) {
++    std::ifstream input(tokenizer_path, std::ios::binary);
++    if (!input) {
++        throw std::runtime_error("cannot read LTX Gemma 4 tokenizer: " + tokenizer_path);
++    }
++    const auto document = nlohmann::json::parse(input);
++    const auto& model = document.at("model");
++    const auto& vocab = model.at("vocab");
++    const auto& merges = model.at("merges");
++    if (model.at("type") != "BPE" || vocab.size() != 262144) {
++        throw std::runtime_error("expected the LTX Gemma 4 262144-token BPE vocabulary");
++    }
++    for (const auto& [key, value] : vocab.items()) {
++        const auto token = utf8_to_utf32(key);
++        const int id = value.get<int>();
++        encoder.emplace(token, id);
++        decoder.emplace(id, token);
++    }
++    encoder_len = static_cast<int>(vocab.size());
++    int rank = 0;
++    for (const auto& pair : merges) {
++        bpe_ranks.emplace(std::make_pair(utf8_to_utf32(pair.at(0).get<std::string>()),
++                                        utf8_to_utf32(pair.at(1).get<std::string>())), rank++);
++    }
++    bpe_len = rank;
++    for (const auto& added : document.at("added_tokens")) {
++        add_special_token(added.at("content").get<std::string>());
++    }
++    byte_level_bpe = false;
++    byte_fallback = model.at("byte_fallback").get<bool>();
++    normalize_before_split = false;
++    pad_left = true;
++    PAD_TOKEN = "<pad>";
++    EOS_TOKEN = "<eos>";
++    BOS_TOKEN = "<bos>";
++    UNK_TOKEN = "<unk>";
++    PAD_TOKEN_ID = encoder.at(U"<pad>");
++    EOS_TOKEN_ID = encoder.at(U"<eos>");
++    BOS_TOKEN_ID = encoder.at(U"<bos>");
++    UNK_TOKEN_ID = encoder.at(U"<unk>");
++}
++
++std::string Gemma4Tokenizer::normalize(const std::string& text) const {
++    std::string normalized;
++    normalized.reserve(text.size());
++    for (char byte : text) {
++        if (byte == ' ') {
++            normalized += "\xE2\x96\x81";
++        } else {
++            normalized += byte;
++        }
++    }
++    return normalized;
++}
++
++std::vector<std::string> Gemma4Tokenizer::token_split(const std::string& text) const {
++    return {text};
++}
++
++std::vector<int> Gemma4Tokenizer::encode(const std::string& text, on_new_token_cb_t callback) {
++    const auto whitespace = [](char32_t c) {
++        return (c >= 0x09 && c <= 0x0D) || (c >= 0x1C && c <= 0x20) ||
++               c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
++               c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
++    };
++    const auto unicode = utf8_to_utf32(text);
++    size_t begin = 0;
++    size_t end = unicode.size();
++    while (begin < end && whitespace(unicode[begin])) {
++        ++begin;
++    }
++    while (end > begin && whitespace(unicode[end - 1])) {
++        --end;
++    }
++    auto tokens = BPETokenizer::encode(utf32_to_utf8(unicode.substr(begin, end - begin)), callback);
++    if (tokens.empty() || tokens.front() != BOS_TOKEN_ID) {
++        tokens.insert(tokens.begin(), BOS_TOKEN_ID);
++    }
++    return tokens;
++}
+diff --git a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.h b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.h
+index 2762a36..011206e 100644
+--- a/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.h
++++ b/src/dit_models/components/text_encoders/tokenizers/gemma_tokenizer.h
+@@ -23,4 +23,14 @@ public:
+     explicit Gemma2Tokenizer(const std::string& merges_utf8_str = "", const std::string& vocab_utf8_str = "");
+ };
+
++class Gemma4Tokenizer : public BPETokenizer {
++protected:
++    std::string normalize(const std::string& text) const override;
++    std::vector<std::string> token_split(const std::string& text) const override;
++
++public:
++    explicit Gemma4Tokenizer(const std::string& tokenizer_path);
++    std::vector<int> encode(const std::string& text, on_new_token_cb_t callback = nullptr) override;
++};
++
+ #endif  // __SD_TOKENIZERS_GEMMA_TOKENIZER_H__
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 7c3e256..4f5ae50 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -128,6 +128,9 @@ namespace LTXV {
+
+         bool self_attention_gated  = false;
+         bool cross_attention_gated = false;
++        bool video_ff_bias         = true;
++        bool audio_ff_bias         = true;
++        bool use_keyframe_embedding = false;
+
+         static std::pair<int64_t, int64_t> infer_attention_layout(int64_t hidden_size,
+                                                                   int64_t preferred_heads = -1) {
+@@ -216,6 +219,15 @@ namespace LTXV {
+                 config.use_audio_caption_projection = false;
+             }
+
++            const auto ff_has_bias = [&](const std::string& branch) {
++                const auto ff_prefix = prefix + ".transformer_blocks.0." + branch;
++                return tensor_storage_map.count(ff_prefix + ".net.0.proj.bias") != 0 ||
++                       tensor_storage_map.count(ff_prefix + ".net.2.bias") != 0;
++            };
++            config.video_ff_bias = ff_has_bias("ff");
++            config.audio_ff_bias = ff_has_bias("audio_ff");
++            config.use_keyframe_embedding =
++                tensor_storage_map.count(prefix + ".keyframes_abs_pos_embedding") != 0;
+             config.num_layers = count_prefix_blocks(tensor_storage_map, prefix + ".", "transformer_blocks.");
+
+             auto connector_iter = tensor_storage_map.find(prefix + ".video_embeddings_connector.transformer_1d_blocks.0.attn1.to_q.weight");
+@@ -926,6 +938,10 @@ namespace LTXV {
+                 regs_full = ggml_concat(ctx->ggml_ctx, regs_full, regs, 1);
+             }
+             regs_full = ggml_ext_slice(ctx->ggml_ctx, regs_full, 1, seq_len, seq_len + total_to_keep);
++            if (regs_full->type != hidden_states->type) {
++                // Projector activations are F32; the released registers may be F16.
++                regs_full = ggml_cast(ctx->ggml_ctx, regs_full, hidden_states->type);
++            }
+             return ggml_concat(ctx->ggml_ctx, hidden_states, regs_full, 1);
+         }
+
+@@ -1130,7 +1146,9 @@ namespace LTXV {
+                                 int64_t a_context_dim,
+                                 bool apply_gated_attention,
+                                 bool cross_attention_adaln,
+-                                bool video_rope_interleaved)
++                                bool video_rope_interleaved,
++                                bool video_ff_bias,
++                                bool audio_ff_bias)
+             : v_dim(v_dim),
+               a_dim(a_dim),
+               cross_attention_adaln(cross_attention_adaln) {
+@@ -1140,8 +1158,8 @@ namespace LTXV {
+             blocks["audio_attn2"]         = std::make_shared<CrossAttention>(a_dim, a_context_dim, a_heads, ad_head, apply_gated_attention, false);
+             blocks["audio_to_video_attn"] = std::make_shared<CrossAttention>(v_dim, a_dim, a_heads, ad_head, apply_gated_attention, false);
+             blocks["video_to_audio_attn"] = std::make_shared<CrossAttention>(a_dim, v_dim, a_heads, ad_head, apply_gated_attention, false);
+-            blocks["ff"]                  = std::make_shared<FeedForward>(v_dim, v_dim, 4, FeedForward::Activation::GELU);
+-            blocks["audio_ff"]            = std::make_shared<FeedForward>(a_dim, a_dim, 4, FeedForward::Activation::GELU);
++            blocks["ff"]                  = std::make_shared<FeedForward>(v_dim, v_dim, 4, FeedForward::Activation::GELU, false, false, video_ff_bias);
++            blocks["audio_ff"]            = std::make_shared<FeedForward>(a_dim, a_dim, 4, FeedForward::Activation::GELU, false, false, audio_ff_bias);
+         }
+
+         std::vector<ggml_tensor*> get_ada_values(GGMLRunnerContext* ctx,
+@@ -1309,6 +1327,24 @@ namespace LTXV {
+     struct LTXAVModelBlock : public GGMLBlock {
+         LTXAVConfig config;
+
++        ggml_tensor* add_first_frame_embedding(GGMLRunnerContext* ctx, ggml_tensor* video,
++                                                int64_t frame_tokens) {
++            if (!config.use_keyframe_embedding) return video;
++            GGML_ASSERT(frame_tokens > 0 && frame_tokens <= video->ne[1]);
++            auto embedding = params.at("keyframes_abs_pos_embedding");
++            if (embedding->type != video->type) {
++                embedding = ggml_cast(ctx->ggml_ctx, embedding, video->type);
++            }
++            if (frame_tokens == video->ne[1]) {
++                return ggml_add(ctx->ggml_ctx, video, embedding);
++            }
++            // The causal VAE's first latent encodes one pixel frame.
++            auto first = ggml_cont(ctx->ggml_ctx, ggml_ext_slice(ctx->ggml_ctx, video, 1, 0, frame_tokens));
++            auto rest = ggml_cont(ctx->ggml_ctx,
++                                  ggml_ext_slice(ctx->ggml_ctx, video, 1, frame_tokens, video->ne[1]));
++            return ggml_concat(ctx->ggml_ctx, ggml_add(ctx->ggml_ctx, first, embedding), rest, 1);
++        }
++
+         void init_params(ggml_context* ctx,
+                          const String2TensorStorage& tensor_storage_map = {},
+                          const std::string prefix                       = "") override {
+@@ -1320,6 +1356,9 @@ namespace LTXV {
+                                                                    get_type(prefix + "audio_scale_shift_table", tensor_storage_map, GGML_TYPE_F32),
+                                                                    config.audio_hidden_size,
+                                                                    2);
++            if (config.use_keyframe_embedding) {
++                params["keyframes_abs_pos_embedding"] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, config.hidden_size, 1);
++            }
+         }
+
+         LTXAVModelBlock(const LTXAVConfig& config)
+@@ -1386,7 +1425,9 @@ namespace LTXV {
+                                                                                                               config.audio_cross_attention_dim,
+                                                                                                               config.self_attention_gated || config.cross_attention_gated,
+                                                                                                               config.cross_attention_adaln,
+-                                                                                                              config.video_rope_interleaved);
++                                                                                                              config.video_rope_interleaved,
++                                                                                                              config.video_ff_bias,
++                                                                                                              config.audio_ff_bias);
+             }
+
+             blocks["norm_out"]       = std::make_shared<LayerNorm>(config.hidden_size, 1e-6f, false);
+@@ -1575,6 +1616,7 @@ namespace LTXV {
+
+             vx = patchify_video(ctx, vx, n);
+             vx = patchify_proj->forward(ctx, vx);
++            vx = add_first_frame_embedding(ctx, vx, width * height);
+             if (ax != nullptr && ggml_nelements(ax) > 0 && audio_time > 0) {
+                 ax = patchify_audio(ctx, ax);
+                 ax = audio_patchify_proj->forward(ctx, ax);
+diff --git a/src/utils/name_conversion.cpp b/src/utils/name_conversion.cpp
+index 221cddf..771e0d3 100644
+--- a/src/utils/name_conversion.cpp
++++ b/src/utils/name_conversion.cpp
+@@ -1314,6 +1314,14 @@ std::string convert_tensor_name(std::string name, SDVersion version) {
+
+     replace_with_prefix_map(name, prefix_map);
+
++    if (ed_version_is_ltxav(version)) {
++        // Lightricks stores Gemma and its two LTX projectors in one component.
++        const std::string projection_prefix = "text_encoders.llm.text_embedding_projection.";
++        if (starts_with(name, projection_prefix)) {
++            name.erase(0, strlen("text_encoders.llm."));
++        }
++    }
++
+     if (ed_version_is_minimax_h3(version)) {
+         const std::string raw_language_prefix = "model.language_model.";
+         if (starts_with(name, raw_language_prefix)) {

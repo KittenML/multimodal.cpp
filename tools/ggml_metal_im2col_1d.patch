@@ -1,0 +1,86 @@
+diff --git a/src/ggml-metal/ggml-metal-device.cpp b/src/ggml-metal/ggml-metal-device.cpp
+index 3fa6856..615e544 100644
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -2420,7 +2420,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col(ggml_meta
+     char base[256];
+     char name[256];
+ 
+-    if (KH*KW <= 1024) {
++    if (!is_2D) {
++        snprintf(base, 256, "kernel_im2col_1d_%s", ggml_type_name(op->type));
++    } else if (KH*KW <= 1024) {
+         snprintf(base, 256, "kernel_im2col_%s", ggml_type_name(op->type));
+     } else {
+         snprintf(base, 256, "kernel_im2col_ext_%s", ggml_type_name(op->type));
+diff --git a/src/ggml-metal/ggml-metal-ops.cpp b/src/ggml-metal/ggml-metal-ops.cpp
+index 65a81b8..d4e34aa 100644
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4935,7 +4935,16 @@ int ggml_metal_op_im2col(ggml_metal_op_t ctx, int idx) {
+ 
+     auto pipeline = ggml_metal_library_get_pipeline_im2col(lib, op);
+ 
+-    if (KH*KW <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline)) {
++    if (!is_2D) {
++        const int nth = std::min<int>(std::min<int>(256, 32*((IC + 31)/32)), ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
++
++        ggml_metal_encoder_set_pipeline(enc, pipeline);
++        ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 1);
++        ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         2);
++
++        ggml_metal_encoder_dispatch_threadgroups(enc, (IC + nth - 1)/nth, OW, N, nth, 1, 1);
++    } else if (KH*KW <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline)) {
+         const uint64_t ntptg0 = std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline)/(KH*KW), N);
+ 
+         ggml_metal_encoder_set_pipeline(enc, pipeline);
+diff --git a/src/ggml-metal/kernels/conv.metal b/src/ggml-metal/kernels/conv.metal
+index fdc3275..44ed812 100644
+--- a/src/ggml-metal/kernels/conv.metal
++++ b/src/ggml-metal/kernels/conv.metal
+@@ -64,6 +64,44 @@ kernel void kernel_im2col(
+ template [[host_name("kernel_im2col_f32")]] kernel im2col_t kernel_im2col<float>;
+ template [[host_name("kernel_im2col_f16")]] kernel im2col_t kernel_im2col<half>;
+ 
++// 1-D im2col (IH = KH = OH = 1): one thread per (output position, input
++// channel) writes that channel's KW taps, so a threadgroup writes one
++// contiguous run of the patch row and needs no 64-bit index division.
++// The generic kernel above runs KW threads per threadgroup, ~5% occupancy for 1-D.
++template <typename T>
++kernel void kernel_im2col_1d(
++        constant ggml_metal_kargs_im2col & args,
++        device const float * x,
++        device        char * dst,
++        uint3 tgpig[[threadgroup_position_in_grid]],
++        uint3  tgpg[[threadgroups_per_grid]],
++        uint3 tpitg[[thread_position_in_threadgroup]],
++        uint3   ntg[[threads_per_threadgroup]]) {
++    const int IC  = args.CHW / args.KW;
++    const int iic = tgpig[0]*ntg[0] + tpitg[0];
++    if (iic >= IC) {
++        return;
++    }
++    const int OW  = tgpg[1];
++    const int iow = tgpig[1];
++    const int in  = tgpig[2];
++
++    device T           * pdst = (device T *) dst + (int64_t) (in*OW + iow)*args.CHW + iic*args.KW;
++    device const float * px   = x + in*args.ofs0 + (uint64_t) iic*args.ofs1;
++
++    const int iiw0 = iow*args.s0 - args.p0;
++    for (int ikw = 0; ikw < args.KW; ++ikw) {
++        const int iiw = iiw0 + ikw*args.d0;
++        pdst[ikw] = (iiw < 0 || iiw >= args.IW) ? (T) 0.0f : (T) px[iiw];
++    }
++}
++
++typedef decltype(kernel_im2col_1d<float>) im2col_1d_t;
++
++template [[host_name("kernel_im2col_1d_f32")]] kernel im2col_1d_t kernel_im2col_1d<float>;
++template [[host_name("kernel_im2col_1d_f16")]] kernel im2col_1d_t kernel_im2col_1d<half>;
++
++
+ // TODO: optimize
+ typedef void (im2col_ext_t)(
+         constant ggml_metal_kargs_im2col & args,

@@ -1,0 +1,703 @@
+name: Release packages
+
+# In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Build every package, or only the Windows CUDA package (with the Windows CPU runners it reuses)
+        type: choice
+        options: [all, windows-x64-cuda]
+        default: all
+      only_ios:
+        description: Build only the iPhone runner app
+        type: boolean
+        default: false
+      ios_runners:
+        description: Runner frameworks for the iPhone app (space separated; empty = every macOS runner)
+        type: string
+        default: ''
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  # Pinned GPU build images. Each GPU runner builds in its own job (gpu-runner, windows-gpu-runner) and
+  # gpu-assemble / windows-gpu-assemble archive them.
+  CUDA_IMAGE: nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43
+  ROCM_IMAGE: rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
+
+jobs:
+  ios-app:
+    # The iPhone runner app that `multimodal --device iphone` installs. Every desktop archive carries it.
+    name: iPhone runner app
+    runs-on: macos-15
+    timeout-minutes: 300
+    env:
+      JOBS: 3
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Install the iPhone build tools
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          # bash 5: the build scripts use empty arrays under `set -u`, which macOS's bash 3.2 rejects.
+          brew install bash ninja llvm@19 lld@19 boost nlohmann-json
+          # build_ios.sh names the LLVM 19 tools with a -19 suffix (as on Linux) for the routes it scripts by hand.
+          shims="$RUNNER_TEMP/llvm19"; mkdir -p "$shims"
+          for tool in clang clang++ llvm-ar llvm-nm llvm-ranlib llvm-strip llvm-libtool-darwin llvm-install-name-tool; do
+            ln -sf "$(brew --prefix llvm@19)/bin/$tool" "$shims/$tool-19"
+          done
+          ln -sf "$(brew --prefix lld@19)/bin/ld64.lld" "$shims/ld64.lld"
+          echo "$shims" >> "$GITHUB_PATH"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          resource="$("$(brew --prefix llvm@19)/bin/clang" -print-resource-dir)"
+          mkdir -p "$resource/lib/darwin"
+          cp "$(xcrun --sdk iphoneos clang -print-resource-dir)/lib/darwin/libclang_rt.ios.a" "$resource/lib/darwin/"
+          headers="$RUNNER_TEMP/hdr"; mkdir -p "$headers/boost/include" "$headers/json/include"
+          cp -R "$(brew --prefix boost)/include/boost" "$headers/boost/include/"
+          cp -R "$(brew --prefix nlohmann-json)/include/nlohmann" "$headers/json/include/"
+          {
+            echo "IOS_SDK=$sdk"
+            echo "IOS_BOOST_INCLUDE=$headers/boost/include"
+            echo "IOS_JSON_INCLUDE=$headers/json/include"
+          } >> "$GITHUB_ENV"
+      - name: Build MultimodalRunner.ipa
+        shell: bash
+        env:
+          # vendored sources (e.g. pcre2 for Mithi) still declare cmake_minimum_required < 3.5, which CMake 4 rejects
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+        run: |
+          # Every macOS runner (Metal and CPU-only ones): the phone runs what a Mac runs.
+          runners="${{ inputs.ios_runners }}"
+          [[ -n $runners ]] || runners=$(python3 -c "import json; p = json.load(open('packaging/runners.json'))['platforms']; print(' '.join(dict.fromkeys([*p['macos-arm64-metal'], *p['macos-arm64-cpu']])))")
+          echo "runners: $runners"
+          # CFBundleVersion must be numbers: date and run number. The CLI reinstalls when it differs from the phone's.
+          MM_IOS_APP_VERSION="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}" \
+            "$(brew --prefix)/bin/bash" packaging/ios/build_ios.sh app dist-ios $runners
+          ls -la dist-ios/MultimodalRunner.ipa dist-ios/MultimodalRunner.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-runner-app
+          path: |
+            dist-ios/MultimodalRunner.ipa
+            dist-ios/MultimodalRunner.json
+            dist-ios/espeak-ng-COPYING
+          if-no-files-found: error
+          compression-level: 0
+
+  package:
+    name: ${{ matrix.platform }} ${{ matrix.backend }}
+    needs: ios-app
+    # A failed iPhone app build leaves previews without the app; tagged releases require it.
+    if: ${{ !cancelled() && !inputs.only_ios && inputs.packages != 'windows-x64-cuda' && (needs.ios-app.result == 'success' || github.ref_type != 'tag') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-arm64
+            backend: cpu
+            runner: ubuntu-24.04-arm
+          - platform: macos-arm64
+            backend: metal
+            runner: macos-15
+          - platform: android-arm64
+            backend: cpu
+            runner: ubuntu-24.04
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CARGO_BUILD_JOBS: 2
+      MULTIMODAL_PLATFORM: ${{ matrix.platform }}
+      MULTIMODAL_BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Download the iPhone runner app
+        id: ios-app
+        continue-on-error: ${{ github.ref_type != 'tag' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-runner-app
+          path: dist-ios
+      - name: Use the iPhone runner app
+        if: steps.ios-app.outcome == 'success'
+        shell: bash
+        run: echo "MULTIMODAL_IOS_APP_DIR=$GITHUB_WORKSPACE/dist-ios" >> "$GITHUB_ENV"
+      - name: Install Linux CPU build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash tools/release_linux_deps.sh
+      - name: Install the Android NDK and Rust target
+        if: matrix.platform == 'android-arm64'
+        shell: bash
+        run: |
+          ndk="$RUNNER_TEMP/ndk.zip"
+          curl -fsSL --retry 3 https://dl.google.com/android/repository/android-ndk-r27c-linux.zip -o "$ndk"
+          echo "59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc  $ndk" | sha256sum -c -
+          unzip -q "$ndk" -d "$RUNNER_TEMP"
+          rm "$ndk"
+          printf 'ANDROID_NDK=%s\n' "$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          [[ $(uname -m) == arm64 ]]
+          brew install ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm
+          printf '%s\n' "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          printf 'ICU_ROOT=%s\n' "$(brew --prefix icu4c)" >> "$GITHUB_ENV"
+          printf 'CMAKE_PREFIX_PATH=%s\n' "$(brew --prefix libomp)" >> "$GITHUB_ENV"
+          printf '%s\n' MACOSX_DEPLOYMENT_TARGET=15.0 >> "$GITHUB_ENV"
+      - name: Build Unix archive
+        shell: bash
+        run: |
+          options=()
+          version=$GITHUB_REF_NAME
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            version=${GITHUB_SHA:0:12}
+            options+=(--preview)
+          fi
+          bash tools/package_release.sh "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist "${options[@]}"
+          archive="multimodal-$version-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND.tar.gz"
+          if [[ "$MULTIMODAL_PLATFORM" == android-arm64 ]]; then archive="multimodal-$version-android-arm64.tar.gz"; fi
+          bytes=$(wc -c < "dist/$archive" | tr -d '[:space:]')
+          printf '%s · %s bytes\n' "$archive" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: multimodal-${{ matrix.platform }}-${{ matrix.backend }}
+          path: |
+            dist/multimodal-*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-${{ matrix.platform }}-${{ matrix.backend }}
+          path: build/packaging/${{ matrix.platform }}-${{ matrix.backend }}/*.log
+          if-no-files-found: ignore
+
+  linux-x64-cpu:
+    # The Linux CPU archive, plus its runners as installed (before runtime bundling): the CUDA and ROCm archives
+    # reuse them as their CPU fallbacks instead of compiling them again.
+    name: linux-x64 cpu
+    needs: ios-app
+    # A failed iPhone app build leaves previews without the app; tagged releases require it.
+    if: ${{ !cancelled() && !inputs.only_ios && inputs.packages != 'windows-x64-cuda' && (needs.ios-app.result == 'success' || github.ref_type != 'tag') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CARGO_BUILD_JOBS: 2
+      MULTIMODAL_PLATFORM: linux-x64
+      MULTIMODAL_BACKEND: cpu
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Download the iPhone runner app
+        id: ios-app
+        continue-on-error: ${{ github.ref_type != 'tag' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-runner-app
+          path: dist-ios
+      - name: Use the iPhone runner app
+        if: steps.ios-app.outcome == 'success'
+        shell: bash
+        run: echo "MULTIMODAL_IOS_APP_DIR=$GITHUB_WORKSPACE/dist-ios" >> "$GITHUB_ENV"
+      - name: Install Linux CPU build dependencies
+        shell: bash
+        run: bash tools/release_linux_deps.sh
+      - name: Build Unix archive
+        shell: bash
+        run: |
+          options=()
+          version=$GITHUB_REF_NAME
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            version=${GITHUB_SHA:0:12}
+            options+=(--preview)
+          fi
+          bash tools/package_release.sh "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist \
+            --export-runners runner-parts "${options[@]}"
+          archive="multimodal-$version-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND.tar.gz"
+          bytes=$(wc -c < "dist/$archive" | tr -d '[:space:]')
+          printf '%s · %s bytes\n' "$archive" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: multimodal-linux-x64-cpu
+          path: |
+            dist/multimodal-*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runner-parts-linux-x64-cpu
+          path: runner-parts/runner-parts-*.tar
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-linux-x64-cpu
+          path: build/packaging/linux-x64-cpu/*.log
+          if-no-files-found: ignore
+
+  windows-x64-cpu:
+    # The Windows CPU archive, plus its runners as installed (before runtime bundling): the Windows CUDA archive
+    # reuses them as its CPU fallbacks instead of compiling them again.
+    name: windows-x64 cpu
+    needs: ios-app
+    # A failed iPhone app build leaves previews without the app; tagged releases require it.
+    if: ${{ !cancelled() && !inputs.only_ios && (needs.ios-app.result == 'success' || github.ref_type != 'tag') }}
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CARGO_BUILD_JOBS: 2
+      MULTIMODAL_PLATFORM: windows-x64
+      MULTIMODAL_BACKEND: cpu
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Download the iPhone runner app
+        id: ios-app
+        continue-on-error: ${{ github.ref_type != 'tag' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-runner-app
+          path: dist-ios
+      - name: Use the iPhone runner app
+        if: steps.ios-app.outcome == 'success'
+        shell: bash
+        run: echo "MULTIMODAL_IOS_APP_DIR=$GITHUB_WORKSPACE/dist-ios" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/windows-build-deps
+        with:
+          runtime-files: 'true'
+      - name: Build Windows archive
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          $options = @('--export-runners', 'runner-parts')
+          if ($env:GITHUB_REF_TYPE -ne 'tag') {
+            $version = $env:GITHUB_SHA.Substring(0, 12)
+            $options += '--preview'
+          }
+          python tools/package_release.py $version $env:MULTIMODAL_PLATFORM $env:MULTIMODAL_BACKEND dist @options
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = Get-Item "dist/multimodal-$version-$env:MULTIMODAL_PLATFORM-$env:MULTIMODAL_BACKEND.zip"
+          "$($archive.Name) · $($archive.Length) bytes" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: multimodal-windows-x64-cpu
+          path: |
+            dist/multimodal-*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runner-parts-windows-x64-cpu
+          path: runner-parts/runner-parts-*.tar
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-windows-x64-cpu
+          path: build/packaging/windows-x64-cpu/*.log
+          if-no-files-found: ignore
+
+  gpu-plan:
+    name: Plan GPU runner jobs
+    if: ${{ !inputs.only_ios }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      runners: ${{ steps.plan.outputs.runners }}
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging/runners.json
+          sparse-checkout-cone-mode: false
+      - id: plan
+        name: List the Linux CUDA and ROCm runners and the Windows CUDA runners
+        shell: python
+        run: |
+          import json, os, re
+          profiles = json.load(open("packaging/runners.json"))["platforms"]
+
+          def shared_sdks(recipe):
+              # A recipe that points at ${downloads}/../../NAME/sdk reuses runner NAME's SDK, so it builds in NAME's job.
+              return set(re.findall(r"\.\./\.\./([a-z0-9-]+)/sdk", json.dumps(recipe)))
+
+          for backend in ("cuda", "rocm"):
+              for runner, recipe in profiles[f"linux-x64-{backend}"].items():
+                  if shared_sdks(recipe):
+                      raise SystemExit(f"linux-x64-{backend} {runner} reuses another runner's SDK; group it like Windows")
+          jobs = [{"backend": backend, "runner": runner}
+                  for backend in ("cuda", "rocm") for runner in profiles[f"linux-x64-{backend}"]]
+          groups = {}
+          for runner, recipe in profiles["windows-x64-cuda"].items():
+              owners = shared_sdks(recipe) & set(profiles["windows-x64-cuda"])
+              owner = min(owners) if owners else runner
+              groups.setdefault(owner, []).append(runner)
+          windows = [{"runners": ",".join(group), "label": "+".join(group)} for group in groups.values()]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("runners=" + json.dumps(jobs), file=output)
+              print("windows=" + json.dumps(windows), file=output)
+          print(json.dumps(jobs, indent=1))
+          print(json.dumps(windows, indent=1))
+
+  gpu-runner:
+    # One job per CUDA or ROCm runner, each with its own 6-hour budget and compile cache.
+    name: linux-x64 ${{ matrix.backend }} · ${{ matrix.runner }}
+    needs: gpu-plan
+    if: inputs.packages != 'windows-x64-cuda'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.gpu-plan.outputs.runners) }}
+    env:
+      # Measured peak memory per runner is printed at the end of the build step and in the job summary.
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      CARGO_BUILD_JOBS: 2
+      MULTIMODAL_PLATFORM: linux-x64
+      MULTIMODAL_BACKEND: ${{ matrix.backend }}
+      MULTIMODAL_RUNNER: ${{ matrix.runner }}
+      CCACHE_MAXSIZE: 5G
+    steps:
+      - name: Free disk before pulling the GPU build image
+        shell: bash
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          docker image prune --all --force
+          df -h "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - id: cache-key
+        name: Compute the compile cache key
+        shell: bash
+        env:
+          GPU_BUILD_IMAGE: ${{ matrix.backend == 'cuda' && env.CUDA_IMAGE || env.ROCM_IMAGE }}
+        run: |
+          recipe=$(python3 -c 'import hashlib, json, os, sys
+          profile = json.load(open("packaging/runners.json"))["platforms"]["linux-x64-" + os.environ["MULTIMODAL_BACKEND"]]
+          text = json.dumps(profile[os.environ["MULTIMODAL_RUNNER"]], sort_keys=True) + os.environ["GPU_BUILD_IMAGE"]
+          print(hashlib.sha256(text.encode()).hexdigest()[:16])')
+          prefix="ccache-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND-$MULTIMODAL_RUNNER"
+          printf 'prefix=%s\nrecipe=%s\n' "$prefix" "$recipe" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ccache
+          key: ${{ steps.cache-key.outputs.prefix }}-${{ steps.cache-key.outputs.recipe }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.cache-key.outputs.prefix }}-${{ steps.cache-key.outputs.recipe }}-
+            ${{ steps.cache-key.outputs.prefix }}-
+      - id: build
+        name: Build the runner
+        shell: bash
+        # Stop early enough to save the compile cache and logs, so a rerun resumes instead of starting over.
+        timeout-minutes: 320
+        env:
+          GPU_BUILD_IMAGE: ${{ matrix.backend == 'cuda' && env.CUDA_IMAGE || env.ROCM_IMAGE }}
+        run: |
+          options=()
+          version=$GITHUB_REF_NAME
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            version=${GITHUB_SHA:0:12}
+            options+=(--preview)
+          fi
+          mkdir -p .ccache
+          docker run --rm --init --name multimodal-build \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE" \
+            --workdir "$GITHUB_WORKSPACE" \
+            --env GITHUB_ACTIONS --env CMAKE_BUILD_PARALLEL_LEVEL --env MULTIMODAL_BACKEND \
+            --env CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" --env CCACHE_MAXSIZE \
+            --env DEBIAN_FRONTEND=noninteractive \
+            --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
+            "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" runner-parts --runners "$MULTIMODAL_RUNNER" "${options[@]}"
+          printf '%s %s %s: %s\n' "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" "$MULTIMODAL_RUNNER" \
+            "$(cat build/release-memory.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Stop the build container
+        if: always()
+        shell: bash
+        run: |
+          docker kill multimodal-build 2>/dev/null || true
+          if [[ -f build/release-memory.txt ]]; then cat build/release-memory.txt; fi
+          sudo chown -R "$(id -u):$(id -g)" .ccache 2>/dev/null || true
+          du -sh .ccache 2>/dev/null || true
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: always() && steps.build.outcome != 'skipped'
+        with:
+          path: .ccache
+          key: ${{ steps.cache-key.outputs.prefix }}-${{ steps.cache-key.outputs.recipe }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runner-parts-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.runner }}
+          path: runner-parts/runner-parts-*.tar
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.runner }}
+          path: build/packaging/${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}/*.log
+          if-no-files-found: ignore
+
+  gpu-assemble:
+    # Archive the per-runner parts and the Linux CPU fallbacks exactly as a single package_release.py run would.
+    name: linux-x64 ${{ matrix.backend }}
+    needs: [gpu-runner, linux-x64-cpu, ios-app]
+    # A failed iPhone app build leaves previews without the app; tagged releases require it.
+    if: ${{ !cancelled() && needs.linux-x64-cpu.result == 'success' && (needs.ios-app.result == 'success' || github.ref_type != 'tag') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cuda, rocm]
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      CARGO_BUILD_JOBS: 2
+      MULTIMODAL_PLATFORM: linux-x64
+      MULTIMODAL_BACKEND: ${{ matrix.backend }}
+    steps:
+      - name: Free disk before pulling the GPU build image
+        shell: bash
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          docker image prune --all --force
+          df -h "$GITHUB_WORKSPACE"
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Download the iPhone runner app
+        id: ios-app
+        continue-on-error: ${{ github.ref_type != 'tag' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-runner-app
+          path: dist-ios
+      - name: Use the iPhone runner app
+        if: steps.ios-app.outcome == 'success'
+        shell: bash
+        run: echo "MULTIMODAL_IOS_APP_DIR=$GITHUB_WORKSPACE/dist-ios" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: runner-parts-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-*
+          path: runner-parts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: runner-parts-linux-x64-cpu
+          path: runner-parts/cpu-fallbacks
+      - name: Assemble the archive
+        shell: bash
+        env:
+          GPU_BUILD_IMAGE: ${{ matrix.backend == 'cuda' && env.CUDA_IMAGE || env.ROCM_IMAGE }}
+        run: |
+          options=()
+          version=$GITHUB_REF_NAME
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            version=${GITHUB_SHA:0:12}
+            options+=(--preview)
+          fi
+          ls -l runner-parts/*/
+          docker run --rm --init \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE" \
+            --workdir "$GITHUB_WORKSPACE" \
+            --env GITHUB_ACTIONS --env CMAKE_BUILD_PARALLEL_LEVEL --env MULTIMODAL_BACKEND \
+            --env MULTIMODAL_IOS_APP_DIR \
+            --env DEBIAN_FRONTEND=noninteractive \
+            --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
+            "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist --assemble runner-parts "${options[@]}"
+          archive="multimodal-$version-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND.tar.gz"
+          bytes=$(wc -c < "dist/$archive" | tr -d '[:space:]')
+          printf '%s · %s bytes\n' "$archive" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: multimodal-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}
+          path: |
+            dist/multimodal-*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}
+          path: build/packaging/${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}/*.log
+          if-no-files-found: ignore
+
+  windows-gpu-runner:
+    # One job per Windows CUDA runner (or runner group sharing one SDK), each with its own 6-hour budget.
+    # MSBuild projects get no compile cache.
+    name: windows-x64 cuda · ${{ matrix.label }}
+    needs: gpu-plan
+    runs-on: windows-2022
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.gpu-plan.outputs.windows) }}
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      CARGO_BUILD_JOBS: 2
+      MULTIMODAL_PLATFORM: windows-x64
+      MULTIMODAL_BACKEND: cuda
+      MULTIMODAL_RUNNERS: ${{ matrix.runners }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build-deps
+        with:
+          cuda: 'true'
+      - name: Build the runner
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          $options = @('--runners', $env:MULTIMODAL_RUNNERS)
+          if ($env:GITHUB_REF_TYPE -ne 'tag') {
+            $version = $env:GITHUB_SHA.Substring(0, 12)
+            $options += '--preview'
+          }
+          python tools/package_release.py $version $env:MULTIMODAL_PLATFORM $env:MULTIMODAL_BACKEND runner-parts @options
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: runner-parts-${{ env.MULTIMODAL_PLATFORM }}-${{ env.MULTIMODAL_BACKEND }}-${{ matrix.label }}
+          path: runner-parts/runner-parts-*.tar
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-${{ env.MULTIMODAL_PLATFORM }}-${{ env.MULTIMODAL_BACKEND }}-${{ matrix.label }}
+          path: build/packaging/${{ env.MULTIMODAL_PLATFORM }}-${{ env.MULTIMODAL_BACKEND }}/*.log
+          if-no-files-found: ignore
+
+  windows-gpu-assemble:
+    # Archive the per-runner parts and the Windows CPU fallbacks exactly as a single package_release.py run would.
+    name: windows-x64 cuda
+    needs: [windows-gpu-runner, windows-x64-cpu, ios-app]
+    # A failed iPhone app build leaves previews without the app; tagged releases require it.
+    if: ${{ !cancelled() && needs.windows-x64-cpu.result == 'success' && (needs.ios-app.result == 'success' || github.ref_type != 'tag') }}
+    runs-on: windows-2022
+    timeout-minutes: 360
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      CARGO_BUILD_JOBS: 2
+      MULTIMODAL_PLATFORM: windows-x64
+      MULTIMODAL_BACKEND: cuda
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Download the iPhone runner app
+        id: ios-app
+        continue-on-error: ${{ github.ref_type != 'tag' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-runner-app
+          path: dist-ios
+      - name: Use the iPhone runner app
+        if: steps.ios-app.outcome == 'success'
+        shell: bash
+        run: echo "MULTIMODAL_IOS_APP_DIR=$GITHUB_WORKSPACE/dist-ios" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/windows-build-deps
+        with:
+          runtime-files: 'true'
+          cuda: 'true'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: runner-parts-windows-x64-cuda-*
+          path: runner-parts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: runner-parts-windows-x64-cpu
+          path: runner-parts/cpu-fallbacks
+      - name: Assemble the archive
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          $options = @('--assemble', 'runner-parts')
+          if ($env:GITHUB_REF_TYPE -ne 'tag') {
+            $version = $env:GITHUB_SHA.Substring(0, 12)
+            $options += '--preview'
+          }
+          Get-ChildItem -Recurse -File runner-parts | Format-Table Length, FullName -AutoSize
+          python tools/package_release.py $version $env:MULTIMODAL_PLATFORM $env:MULTIMODAL_BACKEND dist @options
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = Get-Item "dist/multimodal-$version-$env:MULTIMODAL_PLATFORM-$env:MULTIMODAL_BACKEND.zip"
+          "$($archive.Name) · $($archive.Length) bytes" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: multimodal-windows-x64-cuda
+          path: |
+            dist/multimodal-*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-windows-x64-cuda
+          path: build/packaging/windows-x64-cuda/*.log
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish tagged archives
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [package, linux-x64-cpu, windows-x64-cpu, gpu-runner, gpu-assemble, windows-gpu-runner, windows-gpu-assemble]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: multimodal-*
+          path: packages
+      - name: Verify and publish archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir release
+          for package in packages/multimodal-*; do
+            (cd "$package" && sha256sum --check SHA256SUMS)
+            cp -- "$package"/multimodal-* release/
+          done
+          cd release
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 8
+          sha256sum multimodal-* > SHA256SUMS
+          for archive in multimodal-*; do
+            size=$(stat -c %s -- "$archive")
+            if (( size > 1900 * 1024 * 1024 )); then
+              split -b 1900M -d -a 3 --numeric-suffixes=1 -- "$archive" "$archive.part"
+              rm -- "$archive"
+            fi
+          done
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes multimodal-* SHA256SUMS

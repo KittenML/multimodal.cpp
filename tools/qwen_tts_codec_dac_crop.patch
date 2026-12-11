@@ -1,0 +1,93 @@
+diff --git a/src/dac-decoder-v2.h b/src/dac-decoder-v2.h
+index 9cabe3e..9ed0165 100644
+--- a/src/dac-decoder-v2.h
++++ b/src/dac-decoder-v2.h
+@@ -239,17 +239,52 @@ static struct ggml_tensor * dac_res_unit(struct ggml_context * ctx, const QwenDA
+     return ggml_add(ctx, skip, x);
+ }
+ 
++// Left context, in samples at the input rate of block `from` (DAC_NUM_BLOCKS = conv_post input), that the rest of
++// the stack reads before an output sample: (k-1)*d per k=7 causal conv, one input sample per causal transposed conv
++// (kernel 2*stride). Outputs past this much real context are exactly those of a full-length decode.
++static int dac_context_from(const QwenDACDecoder * d, int from) {
++    int r = 6;  // conv_post k=7
++    for (int i = DAC_NUM_BLOCKS - 1; i >= from; i--) {
++        for (int u = 0; u < DAC_RES_UNITS; u++) {
++            r += 6 * d->blk[i].ru[u].dilation;
++        }
++        r = (r + d->blk[i].stride - 1) / d->blk[i].stride + 1;
++    }
++    return r;
++}
++
++// Drop the first n time steps of a T-first [T, C] tensor.
++static struct ggml_tensor * dac_crop_front(struct ggml_context * ctx, struct ggml_tensor * x, int n) {
++    return ggml_cont(ctx, ggml_view_2d(ctx, x, x->ne[0] - n, x->ne[1], x->nb[1], (size_t) n * x->nb[0]));
++}
++
+ // Full DAC forward graph.
+ //   x: [T, 1024] f32 T-first
+-// returns [T * 1920, 1] f32 T-first (raw audio samples @ 24 kHz mono,
++//   lead: leading input steps whose audio the caller discards (ICL reference context). Each stage drops the part
++//   of it that no later stage reads, so context is synthesised only as far as the receptive field needs.
++//   *lead_out: leading output samples still to discard.
++// returns [T * 1920 - dropped, 1] f32 T-first (raw audio samples @ 24 kHz mono,
+ // without final clamp; the orchestration layer clips to [-1, 1]).
+ static struct ggml_tensor * dac_decoder_forward(struct ggml_context *  ctx,
+                                                 const QwenDACDecoder * d,
+-                                                struct ggml_tensor *   x) {
++                                                struct ggml_tensor *   x,
++                                                int                    lead     = 0,
++                                                int *                  lead_out = nullptr) {
++    int keep = dac_context_from(d, 0) + 6;  // + conv_pre k=7
++    if (lead > keep) {
++        x = dac_crop_front(ctx, x, lead - keep);
++        lead = keep;
++    }
+     x = qwen_causal_conv1d(ctx, d->conv_pre_w, d->conv_pre_b, x, 7, 1);
+ 
+     for (int i = 0; i < DAC_NUM_BLOCKS; i++) {
+         const QwenDACBlock & b = d->blk[i];
++        keep                   = dac_context_from(d, i);
++        if (lead > keep) {
++            x    = dac_crop_front(ctx, x, lead - keep);
++            lead = keep;
++        }
++        lead *= b.stride;
+         x                      = dac_snake(ctx, x, b.snake1);
+         x                      = qwen_causal_trans_conv1d(ctx, b.tcw, b.tcb, x, b.stride, b.kernel, b.out_ch);
+         for (int r = 0; r < DAC_RES_UNITS; r++) {
+@@ -259,6 +294,9 @@ static struct ggml_tensor * dac_decoder_forward(struct ggml_context *  ctx,
+ 
+     x = dac_snake(ctx, x, d->snake_post);
+     x = qwen_causal_conv1d(ctx, d->conv_post_w, d->conv_post_b, x, 7, 1);
++    if (lead_out) {
++        *lead_out = lead;
++    }
+     return x;
+ }
+ 
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index 32c8997..507feb1 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -161,7 +161,8 @@ std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * cod
+         h = ggml_cont(gctx, ggml_view_2d(gctx, h, T - conv_start, h->ne[1], h->nb[1], (size_t) conv_start * h->nb[0]));
+     }
+     h                      = upsample_stage_forward(gctx, &pc->upsample, h);                     // [T*4, 1024]
+-    h                      = dac_decoder_forward(gctx, &pc->dac, h);                             // [T*1920, 1]
++    int lead = 0;  // leading output samples of h that are context only
++    h        = dac_decoder_forward(gctx, &pc->dac, h, (drop_frames - conv_start) * 4, &lead);  // [T*1920 - cropped, 1]
+     h                      = ggml_clamp(gctx, h, -1.0f, 1.0f);
+ 
+     ggml_set_name(h, "audio_out");
+@@ -200,8 +201,7 @@ std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * cod
+     // into the next decode.
+     const int          n_samples = (T - drop_frames) * TOKENIZER_HOP_LENGTH;
+     std::vector<float> audio((size_t) n_samples);
+-    ggml_backend_tensor_get(h, audio.data(), (size_t) (drop_frames - conv_start) * TOKENIZER_HOP_LENGTH * sizeof(float),
+-                            (size_t) n_samples * sizeof(float));
++    ggml_backend_tensor_get(h, audio.data(), (size_t) lead * sizeof(float), (size_t) n_samples * sizeof(float));
+     return audio;
+ }
+ 

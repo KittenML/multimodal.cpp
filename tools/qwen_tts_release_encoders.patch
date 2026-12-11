@@ -1,0 +1,75 @@
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index ca3f3a3..f78dec8 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -734,6 +734,16 @@ bool pipeline_codec_ensure_encoder(PipelineCodec * pc) {
+     return true;
+ }
+ 
++void pipeline_codec_release_encoder(PipelineCodec * pc) {
++    if (pc->enc_loaded) {
++        quant_encode_free(&pc->qenc);
++        enc_down_free(&pc->enc_downsample);
++        enc_trans_free(&pc->enc_transformer);
++        seanet_encoder_free(&pc->seanet);
++        pc->enc_loaded = false;
++    }
++}
++
+ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+                                            const float *   audio,
+                                            int             n_samples,
+@@ -997,13 +1007,7 @@ void pipeline_codec_free(PipelineCodec * pc) {
+         *s = {};
+     }
+     pc->snap_stamp = 0;
+-    if (pc->enc_loaded) {
+-        quant_encode_free(&pc->qenc);
+-        enc_down_free(&pc->enc_downsample);
+-        enc_trans_free(&pc->enc_transformer);
+-        seanet_encoder_free(&pc->seanet);
+-        pc->enc_loaded = false;
+-    }
++    pipeline_codec_release_encoder(pc);
+     wctx_free(&pc->pre_conv_wctx);
+     dac_decoder_free(&pc->dac);
+     upsample_stage_free(&pc->upsample);
+diff --git a/src/pipeline-codec.h b/src/pipeline-codec.h
+index a6cea8c..58afef2 100644
+--- a/src/pipeline-codec.h
++++ b/src/pipeline-codec.h
+@@ -175,6 +175,9 @@ bool pipeline_codec_load(PipelineCodec * pc, const char * gguf_path, BackendPair
+ // pipeline_codec_encode; harmless to call when already resident.
+ bool pipeline_codec_ensure_encoder(PipelineCodec * pc);
+ 
++// Free the encoder weights; the next pipeline_codec_encode reloads them.
++void pipeline_codec_release_encoder(PipelineCodec * pc);
++
+ // Decode RVQ codes into a 24 kHz mono waveform.
+ //   codes: flat int32 buffer, [K, T] row-major (T fastest).
+ // Returns audio of length T * TOKENIZER_HOP_LENGTH, empty on failure.
+diff --git a/src/qwen.cpp b/src/qwen.cpp
+index 0974624..477ae05 100644
+--- a/src/qwen.cpp
++++ b/src/qwen.cpp
+@@ -387,6 +387,20 @@ static void qt_worker(qt_context * q) {
+                 q->ref_queue.pop_front();
+                 lk.unlock();
+                 r->status = qt_extract_voice_ref_run(q, r);
++                // MM_QWEN_TTS_RELEASE_ENCODERS=1: drop the reference encoders
++                // (171 MiB on CUDA) between extractions; a new reference
++                // reloads them. Synthesis never reads them.
++                static const bool release = [] {
++                    const char * v = std::getenv("MM_QWEN_TTS_RELEASE_ENCODERS");
++                    return v && std::strcmp(v, "1") == 0;
++                }();
++                if (release) {
++                    if (q->pt.spk_enc_loaded) {
++                        speaker_encoder_weights_free(&q->pt.speaker_encoder);
++                        q->pt.spk_enc_loaded = false;
++                    }
++                    pipeline_codec_release_encoder(&q->pt.codec);
++                }
+                 if (r->status != QT_STATUS_OK) {
+                     r->error = qt_last_error();
+                 }

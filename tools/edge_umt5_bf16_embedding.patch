@@ -1,0 +1,44 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index d8c9b4e..eceba54 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -7883,18 +7883,22 @@ class Embedding : public UnaryBlock {
+ protected:
+     int64_t embedding_dim;
+     int64_t num_embeddings;
++    bool retain_bf16;
+     void init_params(ggml_context* ctx, const String2TensorStorage& tensor_storage_map, const std::string prefix = "") override {
+         enum ggml_type wtype = get_type(prefix + "weight", tensor_storage_map, GGML_TYPE_F32);
+-        if (!support_get_rows(wtype)) {
++        // retain_bf16: keep a BF16 table BF16 (get_rows widens the rows it reads to F32 exactly) instead of widening
++        // the whole table to F32 at load (umT5: 256,384 x 4,096 -> 2,003 MiB instead of 4,006 MiB).
++        if (!support_get_rows(wtype) && !(retain_bf16 && wtype == GGML_TYPE_BF16)) {
+             wtype = GGML_TYPE_F32;
+         }
+         params["weight"] = ggml_new_tensor_2d(ctx, wtype, embedding_dim, num_embeddings);
+     }
+ 
+ public:
+-    Embedding(int64_t num_embeddings, int64_t embedding_dim)
++    Embedding(int64_t num_embeddings, int64_t embedding_dim, bool retain_bf16 = false)
+         : embedding_dim(embedding_dim),
+-          num_embeddings(num_embeddings) {
++          num_embeddings(num_embeddings),
++          retain_bf16(retain_bf16) {
+     }
+ 
+     ggml_tensor* forward(GGMLRunnerContext* ctx,
+diff --git a/src/dit_models/components/text_encoders/t5.hpp b/src/dit_models/components/text_encoders/t5.hpp
+index d72a154..3af3bce 100644
+--- a/src/dit_models/components/text_encoders/t5.hpp
++++ b/src/dit_models/components/text_encoders/t5.hpp
+@@ -304,7 +304,8 @@ public:
+                                                                    params.num_heads,
+                                                                    params.relative_attention));
+         blocks["shared"]  = std::shared_ptr<GGMLBlock>(new Embedding(params.vocab_size,
+-                                                                     params.model_dim));
++                                                                     params.model_dim,
++                                                                     true));  // umT5 BF16 table stays BF16
+     }
+ 
+     ggml_tensor* forward(GGMLRunnerContext* ctx,

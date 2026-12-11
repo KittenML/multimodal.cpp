@@ -1,0 +1,24 @@
+[package]
+name = "vieneu-frontend"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "VieNeu-TTS v3 Turbo text frontend for Multimodal.cpp: vendor chunker port + SEA-G2P core + HF tokenizer, C ABI"
+
+[lib]
+name = "vieneu_frontend"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+# Path is filled in by build_frontend.sh (prepare_sea_g2p.sh output); never edited by hand.
+sea-g2p-rs = { path = "SEA_G2P_DIR" }
+tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
+regex = "1.10"
+once_cell = "1.19"
+crc32fast = "1.4"
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = "thin"
+codegen-units = 4

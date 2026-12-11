@@ -1,0 +1,56 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "omnivoice",
+  "aliases": [],
+  "name": "OmniVoice",
+  "kind": "speech",
+  "runner": "ggml-tts",
+  "server_model": "omnivoice",
+  "license": "CC BY-NC",
+  "license_url": "https://huggingface.co/k2-fsa/OmniVoice",
+  "gated": false,
+  "tasks": ["tts", "clone"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true},
+    "ref_audio": {"types": ["wav"], "tasks": ["clone"], "server": "reference_audio_b64", "required": true},
+    "ref_text": {"types": ["txt"], "tasks": ["clone"], "server": "reference_text"}
+  },
+  "params": {
+    "reference_text": {"type": "string", "server": "reference_text"},
+    "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct"},
+    "language": {"type": "string", "flag": "--language", "server": "language"},
+    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "server": "speed"},
+    "duration_sec": {"type": "float", "min": 0, "max": 600, "server": "control.duration_sec"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["OmniVoice-GGUF/omnivoice-q8_0.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "omnivoice",
+        "backend": "multimodal",
+        "pack": "$file:OmniVoice-GGUF/omnivoice-q8_0.gguf",
+        "revision": "056144d2744697c9439bd32647279674dba0c964",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "default_voice": "default"
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "clone": "now",
+    "voice_design": "partial",
+    "languages": "partial",
+    "reusable_prompts": "future"
+  }
+}

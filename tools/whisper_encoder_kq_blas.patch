@@ -1,0 +1,30 @@
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -2203,7 +2203,17 @@
+ 
+                 cur = ggml_reshape_2d(ctx0, cur, n_state, n_ctx);
+             } else {
+-                struct ggml_tensor * K =
++                // Multimodal.cpp patch: on CPU, K and Q are made contiguous so the BLAS backend (Accelerate on Apple) takes
++                // K*Q; permuted views fail ggml-blas supports_op and fall back to ggml-cpu vec_dot.
++                // WHISPER_ENC_KQ_PERMUTED=1: the original permuted-view graph (A/B only)
++                static const bool kq_permuted = getenv("WHISPER_ENC_KQ_PERMUTED") != nullptr;
++                const bool kq_cont = !wctx.params.use_gpu && !kq_permuted;
++                struct ggml_tensor * K = kq_cont ?
++                    ggml_cast(ctx0,
++                            ggml_permute(ctx0,
++                                ggml_reshape_3d(ctx0, Kcur, n_state_head, n_head, n_ctx),
++                                0, 2, 1, 3),
++                            wctx.itype) :
+                     ggml_permute(ctx0,
+                             ggml_cast(ctx0,
+                                 ggml_reshape_3d(ctx0, Kcur, n_state_head, n_head, n_ctx),
+@@ -2211,7 +2221,7 @@
+                             0, 2, 1, 3);
+ 
+                 // K * Q
+-                struct ggml_tensor * KQ = ggml_mul_mat(ctx0, K, Q);
++                struct ggml_tensor * KQ = ggml_mul_mat(ctx0, K, kq_cont ? ggml_cont(ctx0, Q) : Q);
+ 
+                 struct ggml_tensor * KQ_soft_max = ggml_soft_max_ext(ctx0, KQ, nullptr, KQscale, 0.0f);
+ 

@@ -1,0 +1,137 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index c5f6990..97c0a4a 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -22,6 +22,7 @@
+ #include <set>
+ #include <sstream>
+ #include <string>
++#include <string_view>
+ #include <thread>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -2814,6 +2815,8 @@ public:
+             }
+             by_file[s.file_index].push_back({&item.first, t});
+         }
++        const char* windows_setting = std::getenv("ED_WAN_MMAP_WINDOWS");
++        const bool use_windows = windows_setting && std::string_view(windows_setting) == "1";
+         for (auto& [file_index, list] : by_file) {
+             const int fd = open(files[file_index].c_str(), O_RDONLY);
+             struct stat st {};
+@@ -2821,37 +2824,89 @@ public:
+                 if (fd >= 0) close(fd);
+                 continue;
+             }
+-            const size_t size = static_cast<size_t>(st.st_size);
+-            void* base = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
+-            close(fd);
+-            if (base == MAP_FAILED) {
+-                continue;
+-            }
+-            size_t max_tensor = 0;
+-            for (auto& entry : list) {
+-                max_tensor = std::max(max_tensor, ggml_nbytes(entry.second));
+-            }
+-            ggml_backend_buffer_t buffer = ggml_backend_dev_buffer_from_host_ptr(dev, base, size, max_tensor);
+-            if (buffer == nullptr) {
+-                munmap(base, size);
++            const size_t file_size = static_cast<size_t>(st.st_size);
++            const auto tensor_offset = [&](const auto& entry) {
++                return static_cast<size_t>(storage.find(*entry.first)->second.offset);
++            };
++            const auto bind = [&](size_t lo, size_t hi, size_t offset, size_t size) {
++                void* base = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, static_cast<off_t>(offset));
++                if (base == MAP_FAILED) {
++                    LOG_WARN("%s: unable to map %zu bytes at offset %zu from %s",
++                             get_desc().c_str(), size, offset, files[file_index].c_str());
++                    return;
++                }
++                size_t max_tensor = 0;
++                for (size_t i = lo; i < hi; ++i) {
++                    max_tensor = std::max(max_tensor, ggml_nbytes(list[i].second));
++                }
++                ggml_backend_buffer_t buffer = ggml_backend_dev_buffer_from_host_ptr(dev, base, size, max_tensor);
++                if (buffer == nullptr) {
++                    munmap(base, size);
++                    return;
++                }
++                const size_t alignment = ggml_backend_buffer_get_alignment(buffer);
++                size_t n = 0;
++                for (size_t i = lo; i < hi; ++i) {
++                    auto& [name, tensor] = list[i];
++                    const size_t file_offset = tensor_offset(list[i]);
++                    const size_t alloc_size = ggml_backend_buffer_get_alloc_size(buffer, tensor);
++                    if (file_offset < offset || file_offset - offset > size ||
++                        alloc_size > size - (file_offset - offset)) {
++                        continue;
++                    }
++                    char* address = static_cast<char*>(base) + (file_offset - offset);
++                    if (reinterpret_cast<uintptr_t>(address) % alignment != 0 ||
++                        ggml_backend_tensor_alloc(buffer, tensor, address) != GGML_STATUS_SUCCESS) {
++                        continue;
++                    }
++                    bound.insert(*name);
++                    ++n;
++                }
++                if (n == 0) {
++                    ggml_backend_buffer_free(buffer);
++                    munmap(base, size);
++                    return;
++                }
++                ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++                mapped_params_.push_back({buffer, base, size});
++                LOG_INFO("%s mapped %zu tensors in place from %s at offset %zu (%.2f MB)",
++                         get_desc().c_str(), n, files[file_index].c_str(), offset, size / (1024.f * 1024.f));
++            };
++            if (!use_windows) {
++                bind(0, list.size(), 0, file_size);
++                close(fd);
+                 continue;
+             }
+-            const size_t alignment = ggml_backend_buffer_get_alignment(buffer);
+-            size_t n = 0;
+-            for (auto& [name, t] : list) {
+-                char* addr = static_cast<char*>(base) + storage.find(*name)->second.offset;
+-                if (reinterpret_cast<uintptr_t>(addr) % alignment != 0 ||
+-                    addr + ggml_backend_buffer_get_alloc_size(buffer, t) > static_cast<char*>(base) + size ||
+-                    ggml_backend_tensor_alloc(buffer, t, addr) != GGML_STATUS_SUCCESS) {
++            // Map contiguous ranges of tensors without a fixed address or a file-sized hole.
++            constexpr size_t max_window = 256ull * 1024ull * 1024ull;
++            const size_t page_size = static_cast<size_t>(getpagesize());
++            std::sort(list.begin(), list.end(), [&](const auto& a, const auto& b) {
++                return tensor_offset(a) < tensor_offset(b);
++            });
++            for (size_t lo = 0; lo < list.size();) {
++                const size_t begin = tensor_offset(list[lo]);
++                const size_t bytes = ggml_nbytes(list[lo].second);
++                if (begin > file_size || bytes > file_size - begin) {
++                    ++lo;
+                     continue;
+                 }
+-                bound.insert(*name);
+-                ++n;
++                const size_t offset = begin - begin % page_size;
++                size_t end = begin + bytes;
++                size_t hi = lo + 1;
++                for (; hi < list.size(); ++hi) {
++                    const size_t next = tensor_offset(list[hi]);
++                    const size_t next_bytes = ggml_nbytes(list[hi].second);
++                    if (next > file_size || next_bytes > file_size - next ||
++                        next + next_bytes - offset > max_window) {
++                        break;
++                    }
++                    end = std::max(end, next + next_bytes);
++                }
++                const size_t padded_end = std::min(file_size, (end + page_size - 1) / page_size * page_size);
++                bind(lo, hi, offset, padded_end - offset);
++                lo = hi;
+             }
+-            ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+-            mapped_params_.push_back({buffer, base, size});
+-            LOG_INFO("%s mapped %zu tensors in place from %s (%.2f MB file)", get_desc().c_str(), n,
+-                     files[file_index].c_str(), size / (1024.f * 1024.f));
++            close(fd);
+         }
+         rebuild_params_tensor_set();
+         return bound;

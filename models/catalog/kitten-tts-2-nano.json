@@ -1,0 +1,89 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "kitten-tts-2-nano",
+  "aliases": [],
+  "name": "KittenTTS 2 Nano",
+  "kind": "speech",
+  "runner": "kitten-tts",
+  "server_model": "kitten-tts-2-nano",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/KittenML/kitten-tts-2-nano/tree/0843ae614780b04e4260c91b601e374c4b81250d",
+  "gated": false,
+  "tasks": ["tts"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true}
+  },
+  "params": {
+    "voice": {"type": "string", "flag": "--voice", "server": "voice"},
+    "speed": {"type": "float", "min": 0.25, "max": 4, "default": 1.0, "server": "speed"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "int8": {
+      "backends": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "default_on": ["cpu", "cuda"],
+      "files": [
+        "KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano-int8.onnx",
+        "KittenTTS/g2p-en-us.tar",
+        "KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano.tar"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "kitten-tts-2-nano",
+        "backend": "multimodal",
+        "pack": "$file:KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano.tar",
+        "revision": "0843ae614780b04e4260c91b601e374c4b81250d",
+        "dtype": "fp32",
+        "quant": "int8",
+        "plugin": "kitten",
+        "options": {"input": "text", "model": "$file:KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano-int8.onnx", "g2p": "$file:KittenTTS/g2p-en-us.tar"}
+      }
+    },
+    "int4": {
+      "backends": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "default_on": [],
+      "files": [
+        "KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano-int4.onnx",
+        "KittenTTS/g2p-en-us.tar",
+        "KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano.tar",
+        "KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano-int4-fp16-expanded.onnx"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "kitten-tts-2-nano",
+        "backend": "multimodal",
+        "pack": "$file:KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano.tar",
+        "revision": "0843ae614780b04e4260c91b601e374c4b81250d",
+        "dtype": "fp32",
+        "quant": "int4",
+        "plugin": "kitten",
+        "options": {"input": "text", "model": "$file:KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano-int4.onnx", "g2p": "$file:KittenTTS/g2p-en-us.tar"},
+        "$backend": {
+          "cuda": {
+            "quant": "int4-source/fp16-expanded",
+            "options": {"model": "$file:KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano-int4-fp16-expanded.onnx"}
+          },
+          "rocm": {
+            "quant": "int4-source/fp16-expanded",
+            "options": {"model": "$file:KittenTTS/kitten-tts-2-nano/kitten-tts-2-nano-int4-fp16-expanded.onnx"}
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "preset_voices": "partial",
+    "speed": "partial",
+    "languages": "partial",
+    "stream": "future"
+  }
+}

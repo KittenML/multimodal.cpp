@@ -1,0 +1,13 @@
+# Each build registers Kyutai once, using the backend for its configured toolchain.
+if(MM_GPU STREQUAL "CUDA")
+  add_subdirectory(cuda)
+elseif(MM_GPU STREQUAL "HIP")
+  add_library(mm_model_kyutai OBJECT plugin.cc)
+  target_link_libraries(mm_model_kyutai PUBLIC mm_core_iface)
+  target_include_directories(mm_model_kyutai PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  mm_target(mm_model_kyutai)
+  set_target_properties(mm_model_kyutai PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  include(hip/backend.cmake)
+else()
+  add_subdirectory(cpu)
+endif()

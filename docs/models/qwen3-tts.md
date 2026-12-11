@@ -1,0 +1,155 @@
+# Qwen3-TTS Base and CustomVoice
+
+## Run it
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull qwen3-tts-custom
+multimodal pull qwen3-tts-base
+multimodal serve
+```
+
+### Preset voices
+
+CustomVoice uses named voices such as `vivian` and `ryan`.
+
+```sh
+multimodal run qwen3-tts-custom 'Hello there.' --voice vivian -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-custom","input":"Hello there.","voice":"vivian","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Voice cloning
+
+Base clones a voice from a reference recording. Save a mono PCM WAV up to 60 seconds long as `reference.wav` and save its exact words as `reference.txt`.
+
+```sh
+multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
+```
+
+```sh
+base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
+  '{"model":"qwen3-tts-base","input":"Hello there.","reference_text":$transcript,"response_format":"wav","reference_audio_b64":.}' |
+  curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- -o clone.wav
+```
+
+### Cloning without a transcript
+
+Base can use the voice embedding alone. This mode produced unusable speech in a CPU Q4 test.
+
+```sh
+multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --set x_vector_only=true -o clone-no-transcript.wav
+```
+
+```sh
+printf '{"model":"qwen3-tts-base","input":"Hello there.","control":{"x_vector_only_mode":true},"response_format":"wav","reference_audio_b64":"%s"}' \
+  "$(base64 < reference.wav | tr -d '\n')" |
+  curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- -o clone-no-transcript.wav
+```
+
+### Languages
+
+Set a language code on either checkpoint, or use `auto`. CustomVoice French can skip words on Android.
+
+```sh
+multimodal run qwen3-tts-custom 'Hello there.' --voice ryan --language en -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-custom","input":"Hello there.","voice":"ryan","language":"en","response_format":"wav"}' \
+  -o speech.wav
+```
+
+```sh
+multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt --language en -o clone.wav
+```
+
+```sh
+base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
+  '{"model":"qwen3-tts-base","input":"Hello there.","reference_text":$transcript,"language":"en","response_format":"wav","reference_audio_b64":.}' |
+  curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- -o clone.wav
+```
+
+### Streaming
+
+The native Linux CPU packs can return raw 24 kHz PCM as they generate speech. Use the reference WAV and its `reference.txt` transcript for Base.
+
+```sh
+multimodal run qwen3-tts-custom 'Hello there. How are you today?' --voice ryan --stream -o speech.pcm
+```
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-custom","input":"Hello there. How are you today?","voice":"ryan","stream":true,"response_format":"pcm"}' \
+  -o speech.pcm
+```
+
+```sh
+multimodal run qwen3-tts-base 'Hello there. How are you today?' --in ref_audio=reference.wav --in ref_text=reference.txt --stream -o clone.pcm
+```
+
+```sh
+base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
+  '{"model":"qwen3-tts-base","input":"Hello there. How are you today?","reference_text":$transcript,"stream":true,"response_format":"pcm","reference_audio_b64":.}' |
+  curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- -o clone.pcm
+```
+
+### Sampling and seed
+
+Set a sampling temperature and a seed for either checkpoint.
+
+```sh
+multimodal run qwen3-tts-custom 'Hello there.' --voice vivian --seed 7 --set temperature=0.7 -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-custom","input":"Hello there.","voice":"vivian","seed":7,"temperature":0.7,"response_format":"wav"}' \
+  -o speech.wav
+```
+
+```sh
+multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt --seed 7 --set temperature=0.7 -o clone.wav
+```
+
+```sh
+base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
+  '{"model":"qwen3-tts-base","input":"Hello there.","reference_text":$transcript,"seed":7,"temperature":0.7,"response_format":"wav","reference_audio_b64":.}' |
+  curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- -o clone.wav
+```
+
+### Weight precision
+
+Select a precision with a model suffix on either checkpoint. Pull that precision before using it over HTTP.
+
+```sh
+multimodal run qwen3-tts-custom:f32 'Hello there.' --voice ryan -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-custom:f32","input":"Hello there.","voice":"ryan","response_format":"wav"}' \
+  -o speech.wav
+```
+
+## Precisions and memory
+
+Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision.
+
+[Build from source](../build.md#qwen3-tts).

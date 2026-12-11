@@ -1,0 +1,10 @@
+// kernels/gpu/mithi/kernels.def: Mithi lane CUDA kernels (owner: mithi-cuda; vc/kernel_registry.h X-macro).
+//   mk.h / mk_kernels.cu: writer prefill (fixed-order GEMM, ragged attention, LayerNorm), batched writer step
+//   (batch-invariant GEMV, KV-cached attention step, torch-exact Philox multinomial sampler + code rules),
+//   decoder glue (AdaIN fold with affine InstanceNorm, depthwise ConvT, strided noise conv), SineGen with
+//   torch-exact rand/randn noise, n_fft=20 STFT/iSTFT. Linked by models/mithi/cuda/backend.cmake (CUDA builds only);
+//   the heavy convs and the LSTM use the core vck library (kernels/gpu/{conv,rnn,norm}).
+//   adain_snake.cu, conv1d_ffma.cu, depth_heads.cu: initial torch-extension kernels of the parity prototype
+//   (models/mithi/cuda/proto), not part of the C++ build.
+// Example (not compiled):
+//   MM_KERNEL(mithi, gemv_rows_f32, cuda, mm_mithi_gemv_rows_launch, "f32", BatchInvariant)

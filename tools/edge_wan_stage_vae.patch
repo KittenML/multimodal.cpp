@@ -1,0 +1,52 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 090716f..6268b40 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -331,7 +331,9 @@ bool WanPipeline::prepare(const ed_context_params_t& params,
+     if (!ed_version_is_wan(version_)) {
+         return set_error(error, "WanPipeline got non-Wan model version");
+     }
+-    stage_weights_ = params.stage_weights;
++    // ED_WAN_STAGE_WEIGHTS=1 turns it on for servers built before the stage_weights option.
++    const char* stage_env = std::getenv("ED_WAN_STAGE_WEIGHTS");
++    stage_weights_ = params.stage_weights || (stage_env != nullptr && std::strcmp(stage_env, "0") != 0);
+     // Reloads are copy-bound: 8 readers keep PCIe busy (DiT 9.5 GB in ~0.6 s on an RTX 4090 host; 4 took ~1.2 s).
+     load_threads_ = std::max(runtime.n_threads(), 8);
+     // The engine owns the loader (non-const) and keeps it alive for the pipeline's lifetime.
+@@ -1630,11 +1632,11 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+         return ED_STATUS_GENERATION_FAILED;
+     }
+ 
+-    if (!ensure_vae_weights(error)) {
+-        return ED_STATUS_MODEL_LOAD_FAILED;
+-    }
+     sd::Tensor<float> denoise_mask;
+     if (params->init_image != nullptr) {
++        if (!ensure_vae_weights(error)) {
++            return ED_STATUS_MODEL_LOAD_FAILED;
++        }
+         const auto pixels = ti2v_reference_pixels(*params->init_image, params->width, params->height);
+         if (pixels.empty()) {
+             set_error(error, "Wan reference image has no RGB samples");
+@@ -1659,6 +1661,11 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+         return ED_STATUS_GENERATION_FAILED;
+     }
+ 
++    // Drop the VAE (kept from the last decode or loaded for the reference image) before the text encoder
++    // loads: on unified memory (Apple) umT5 + VAE would otherwise be the request's peak.
++    if (stage_weights_) {
++        drop_weights(*vae_, vae_prefix_);
++    }
+     WanVideoConditionPack conditions;
+     emit_phase_marker("encode", "begin");
+     if (stage_weights_ && !load_weights(*conditioner_, *loader_, load_threads_, {"model.", "first_stage_model.", "tae."})) {
+@@ -1677,9 +1684,6 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+     if (!conditioned) {
+         return ED_STATUS_GENERATION_FAILED;
+     }
+-    if (stage_weights_) {
+-        drop_weights(*vae_, vae_prefix_);
+-    }
+     if (stage_weights_ && !load_weights(*diffusion_, *loader_, load_threads_, {"text_encoders.", "first_stage_model.", "tae.", "model.diffusion_model.__"})) {
+         drop_weights(*diffusion_);
+         set_error(error, "failed to load the Wan DiT weights");

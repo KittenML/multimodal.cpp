@@ -1,0 +1,31 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 7104b37..39a3182 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -5447,9 +5447,23 @@ static void ggml_cuda_mul_mat_batched_cublas_impl(ggml_backend_cuda_context & ct
+         const int64_t ne_src1 = ggml_nelements(src1);
+         src1_alloc.alloc(ne_src1);
+ 
+-        const auto convert_func = traits::get_nc_converter(src1->type);
+-        GGML_ASSERT(convert_func != nullptr);
+-        convert_func(src1->data, src1_alloc.get(), ne10, ne11, ne12, ne13, s11, s12, s13, main_stream);
++        bool converted = false;
++#if defined(GGML_USE_HIP)
++        // HIP: a contiguous F32 src1 (for example the F32 attention probabilities under ED_ATTN_BF16_GEMM) goes through
++        // the four-wide contiguous F32->BF16 kernel instead of the generic strided convert_unary kernel, which converts
++        // one element per thread with 2-byte stores. Same per-element cast, so the result is bit-identical.
++        if constexpr (src0_type == GGML_TYPE_BF16) {
++            if (src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1)) {
++                ggml_get_to_bf16_cuda(GGML_TYPE_F32)(src1->data, src1_alloc.get(), ne_src1, main_stream);
++                converted = true;
++            }
++        }
++#endif
++        if (!converted) {
++            const auto convert_func = traits::get_nc_converter(src1->type);
++            GGML_ASSERT(convert_func != nullptr);
++            convert_func(src1->data, src1_alloc.get(), ne10, ne11, ne12, ne13, s11, s12, s13, main_stream);
++        }
+         src1_ptr = src1_alloc.get();
+         s11 = ne10;
+         s12 = ne11*s11;

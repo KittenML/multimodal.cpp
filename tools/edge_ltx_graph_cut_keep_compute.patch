@@ -1,0 +1,34 @@
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -6739,6 +6739,12 @@
+ 
+         free_compute_buffer();
+         reset_graph_cut_run_cache();
++        // Segmented passes: block segments share one activation footprint, so one compute buffer can serve the
++        // whole pass instead of a device malloc + free per segment (~7 ms each under WSL2, 50 per pass).
++        static const bool graph_cut_keep_compute = [] {
++            const char* v = std::getenv("ED_GRAPH_CUT_KEEP_COMPUTE");
++            return v != nullptr && v[0] == '1';
++        }();
+ 
+         std::optional<sd::Tensor<T>> output = sd::Tensor<T>();
+ 
+@@ -6961,7 +6967,7 @@
+ #endif
+             auto segment_output             = execute_graph<T>(segment_graph,
+                                        n_threads,
+-                                       true,
++                                       !graph_cut_keep_compute,
+                                        runtime_param_tensors,
+                                        true,
+                                        !is_last_segment || no_return,
+@@ -7018,6 +7024,9 @@
+             }
+         }
+ 
++        if (graph_cut_keep_compute) {
++            free_compute_buffer();
++        }
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+         if (async_prefetch_on) {
+             // Restore the last segment's slot (its compute is done) + drain both slots.

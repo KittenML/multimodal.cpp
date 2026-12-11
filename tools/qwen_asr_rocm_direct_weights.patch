@@ -1,0 +1,173 @@
+diff --git a/qwen_asr.c b/qwen_asr.c
+index 3f1acff..4b0e1aa 100644
+--- a/qwen_asr.c
++++ b/qwen_asr.c
+@@ -220,6 +220,7 @@ qwen_ctx_t *qwen_load(const char *model_dir) {
+     /* Detect model configuration */
+     detect_config(ctx);
+ 
++#ifndef MM_QWEN_ROCM_DIRECT_WEIGHTS
+     /* Load encoder weights */
+     if (qwen_verbose >= 1) fprintf(stderr, "Loading encoder weights...\n");
+     if (qwen_encoder_load(&ctx->encoder, ms, &ctx->config) != 0) {
+@@ -228,6 +229,8 @@ qwen_ctx_t *qwen_load(const char *model_dir) {
+         return NULL;
+     }
+ 
++#endif
++
+     /* Load decoder weights */
+     if (qwen_verbose >= 1) fprintf(stderr, "Loading decoder weights...\n");
+     if (qwen_decoder_load(&ctx->decoder, ms, &ctx->config) != 0) {
+diff --git a/qwen_asr_rocm.hip b/qwen_asr_rocm.hip
+index 5ac3500..93b35f9 100644
+--- a/qwen_asr_rocm.hip
++++ b/qwen_asr_rocm.hip
+@@ -11,6 +11,13 @@ extern "C" {
+ #include <cstdlib>
+ #include <cmath>
+ #include "rocm/kernels.h"
++#ifdef MM_QWEN_ROCM_DIRECT_WEIGHTS
++#include <memory>
++#include <sys/mman.h>
++extern "C" {
++#include "qwen_asr_safetensors.h"
++}
++#endif
+ 
+ #define HIP(call) do { hipError_t e=(call); if(e!=hipSuccess) { \
+     fprintf(stderr,"ROCm: %s at %s:%d: %s\n",#call,__FILE__,__LINE__,hipGetErrorString(e)); exit(EXIT_FAILURE); }} while(0)
+@@ -104,6 +111,46 @@ struct GPU {
+         return matrix(tmp.data(),in,na+nb+nc,bf16,quant);
+     }
+ };
++
++#ifdef MM_QWEN_ROCM_DIRECT_WEIGHTS
++// The ROCm forward pass reads device buffers. Materialize float32 vectors on demand
++// and load each encoder matrix directly from the mapped model.
++struct EncoderWeights {
++    multi_safetensors_t *model;
++    static constexpr const char *prefix = "thinker.audio_tower.";
++
++    const safetensor_t *tensor(const std::string &name, safetensors_file_t **shard, size_t count) const {
++        std::string key = prefix + name;
++        const safetensor_t *weight = multi_safetensors_find(model, key.c_str(), shard);
++        if (!weight || safetensor_numel(weight) != (int64_t)count)
++            throw std::runtime_error("missing or incompatible encoder tensor " + key);
++        return weight;
++    }
++    const uint16_t *bf16(const std::string &name, size_t count) const {
++        safetensors_file_t *shard = nullptr;
++        const safetensor_t *weight = tensor(name, &shard, count);
++        const uint16_t *data = safetensors_get_bf16_direct(shard, weight);
++        if (!data) throw std::runtime_error("encoder tensor is not BF16: " + name);
++        return data;
++    }
++    std::unique_ptr<float, decltype(&free)> f32(const std::string &name, size_t count) const {
++        safetensors_file_t *shard = nullptr;
++        const safetensor_t *weight = tensor(name, &shard, count);
++        auto data = safetensors_get_f32(shard, weight);
++        if (!data) throw std::runtime_error("unable to read encoder tensor " + name);
++        return {data, free};
++    }
++    void release_read_pages() const {
++        for (int i = 0; i < model->num_shards; ++i) {
++            const auto *shard = model->shards[i];
++            // The read-only mappings and base pointers stay valid. Host token
++            // embedding lookups can fault their individual pages in after upload.
++            (void)madvise(shard->data, shard->file_size, MADV_DONTNEED);
++        }
++    }
++};
++#endif
++
+ static GPU *gpu(qwen_ctx_t *ctx) { return (GPU*)ctx->rocm; }
+ static void gemm_half(GPU *g,float *y,const Matrix &w,const half *xh,int n) {
+     float alpha=1,beta=0;
+@@ -150,8 +197,61 @@ extern "C" int qwen_rocm_init(qwen_ctx_t *ctx) {
+         const char *q8=getenv("QWEN_ROCM_Q8"),*graphs=getenv("QWEN_ROCM_GRAPHS");
+         g->q8=!q8||atoi(q8)!=0;g->graphs=!graphs||atoi(graphs)!=0;
+         if(qwen_verbose)fprintf(stderr,"ROCm: %s (%s), %s decode, HIP graphs %s\n",p.name,p.gcnArchName,g->q8?"Q8":"FP16",g->graphs?"on":"off");
+-        const qwen_config_t &c=ctx->config;qwen_encoder_t &e=ctx->encoder;
++        const qwen_config_t &c=ctx->config;
+         int d=c.enc_d_model,f=c.enc_ffn_dim;
++#ifdef MM_QWEN_ROCM_DIRECT_WEIGHTS
++        EncoderWeights source{(multi_safetensors_t *)ctx->safetensors};
++        auto vector = [&](const std::string &key, int size) {
++            return g->vector(source.f32(key, size).get(), size);
++        };
++        auto matrix = [&](const std::string &key, int in, int out) {
++            return g->matrix(source.bf16(key, (size_t)in * out), in, out, true);
++        };
++        for (int i = 0; i < 3; ++i) {
++            const std::string key = "conv2d" + std::to_string(i + 1);
++            const int in = i ? 480 * 9 : 9;
++            g->conv[i] = g->matrix(source.f32(key + ".weight", (size_t)in * 480).get(), in, 480, false);
++            g->convb[i] = vector(key + ".bias", 480);
++        }
++        g->conv_out = matrix("conv_out.weight", 7680, d);
++        source.release_read_pages();
++        for (int i = 0; i < c.enc_layers; ++i) {
++            const std::string key = "layers." + std::to_string(i) + ".";
++            auto &l = g->enc[i];
++            const size_t square = (size_t)d * d;
++            l.qkv = g->fused(source.bf16(key + "self_attn.q_proj.weight", square),
++                             source.bf16(key + "self_attn.k_proj.weight", square),
++                             source.bf16(key + "self_attn.v_proj.weight", square),
++                             d, d, d, d, true, false);
++            auto q = source.f32(key + "self_attn.q_proj.bias", d);
++            auto k = source.f32(key + "self_attn.k_proj.bias", d);
++            auto v = source.f32(key + "self_attn.v_proj.bias", d);
++            std::vector<float> bias(3 * d);
++            memcpy(bias.data(), q.get(), d * sizeof(float));
++            memcpy(bias.data() + d, k.get(), d * sizeof(float));
++            memcpy(bias.data() + 2 * d, v.get(), d * sizeof(float));
++            l.qkvb = g->vector(bias.data(), 3 * d);
++            l.o = matrix(key + "self_attn.out_proj.weight", d, d);
++            l.ob = vector(key + "self_attn.out_proj.bias", d);
++            l.fc1 = matrix(key + "fc1.weight", d, f);
++            l.b1 = vector(key + "fc1.bias", f);
++            l.fc2 = matrix(key + "fc2.weight", f, d);
++            l.b2 = vector(key + "fc2.bias", d);
++            l.nw1 = vector(key + "self_attn_layer_norm.weight", d);
++            l.nb1 = vector(key + "self_attn_layer_norm.bias", d);
++            l.nw2 = vector(key + "final_layer_norm.weight", d);
++            l.nb2 = vector(key + "final_layer_norm.bias", d);
++            source.release_read_pages();
++        }
++        g->postw = vector("ln_post.weight", d);
++        g->postb = vector("ln_post.bias", d);
++        g->proj1 = matrix("proj1.weight", d, d);
++        g->proj1b = vector("proj1.bias", d);
++        g->proj2 = matrix("proj2.weight", d, c.enc_output_dim);
++        g->proj2b = vector("proj2.bias", c.enc_output_dim);
++        source.release_read_pages();
++#else
++        qwen_encoder_t &e=ctx->encoder;
+         const float *cw[]={e.conv1_weight,e.conv2_weight,e.conv3_weight};
+         const float *cb[]={e.conv1_bias,e.conv2_bias,e.conv3_bias};
+         for(int i=0;i<3;i++){g->conv[i]=g->matrix(cw[i],i?480*9:9,480,false);g->convb[i]=g->vector(cb[i],480);}
+@@ -169,6 +269,7 @@ extern "C" int qwen_rocm_init(qwen_ctx_t *ctx) {
+         g->postw=g->vector(e.ln_post_weight,d);g->postb=g->vector(e.ln_post_bias,d);
+         g->proj1=g->matrix(e.proj1_weight,d,d,false);g->proj1b=g->vector(e.proj1_bias,d);
+         g->proj2=g->matrix(e.proj2_weight,d,c.enc_output_dim,false);g->proj2b=g->vector(e.proj2_bias,c.enc_output_dim);
++#endif
+         int h=c.dec_hidden,q=c.dec_heads*c.dec_head_dim,kv=c.dec_kv_heads*c.dec_head_dim,inter=c.dec_intermediate;
+         for(int i=0;i<c.dec_layers;i++) {
+             auto &s=ctx->decoder.layers[i];auto &l=g->dec[i];
+@@ -178,9 +279,15 @@ extern "C" int qwen_rocm_init(qwen_ctx_t *ctx) {
+             l.down=g->matrix(s.down_weight_bf16,inter,h,true,true);
+             l.qn=g->vector(s.q_norm_weight,c.dec_head_dim);l.kn=g->vector(s.k_norm_weight,c.dec_head_dim);
+             l.n1=g->vector(s.input_norm,h);l.n2=g->vector(s.post_attn_norm,h);
++#ifdef MM_QWEN_ROCM_DIRECT_WEIGHTS
++            source.release_read_pages();
++#endif
+         }
+         g->embedding=g->matrix(ctx->decoder.tok_embeddings_bf16,h,c.vocab_size,true,true);
+         g->final_norm=g->vector(ctx->decoder.norm,h);
++#ifdef MM_QWEN_ROCM_DIRECT_WEIGHTS
++        source.release_read_pages();
++#endif
+         g->position.reserve(4);g->result.reserve(4);g->logits.reserve((size_t)c.vocab_size*4);
+         g->maxv.reserve(blocks(c.vocab_size)*4);g->maxi.reserve(blocks(c.vocab_size)*4);
+         g->decode.reserve(1,h,q,kv,inter);

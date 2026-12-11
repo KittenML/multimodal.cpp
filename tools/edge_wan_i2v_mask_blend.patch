@@ -1,0 +1,64 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 1642b9d..65cfe8e 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1143,6 +1143,23 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+         return {};
+     }
+ 
++    // I2V mask blend (TI2V-5B keeps the first latent frame at the image latent). denoise_mask is [W, H, T, 1, 1] and
++    // broadcasts over the latent channels; sd::Tensor's generic broadcast walks every element with per-dimension
++    // div/mod, ~0.14 s of host time per step (GPU idle) on a 768x448x49 latent. Expand the mask and the kept init
++    // term once per call so each per-step blend takes the same-shape loops. Same float operations: bit-identical.
++    sd::Tensor<float> blend_mask_full;
++    sd::Tensor<float> blend_init_keep;
++    if (!denoise_mask.empty() && !init_latent.empty() && denoise_mask.shape() != init_latent.shape()) {
++        blend_mask_full = sd::full<float>(init_latent.shape(), 1.0f) * denoise_mask;
++        blend_init_keep = init_latent * (1.0f - blend_mask_full);
++    }
++    auto blend_masked = [&](const sd::Tensor<float>& y) -> sd::Tensor<float> {
++        if (!blend_mask_full.empty() && y.shape() == blend_mask_full.shape()) {
++            return y * blend_mask_full + blend_init_keep;
++        }
++        return y * denoise_mask + init_latent * (1.0f - denoise_mask);
++    };
++
+     const float cfg_scale = resolve_cfg(sample_params.cfg_scale);
+     const float img_cfg_scale = sample_params.image_cfg_scale == 0.0f ? cfg_scale : sample_params.image_cfg_scale;
+     const float eta = resolve_eta(sample_params);
+@@ -1216,7 +1233,7 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+ 
+         sd::Tensor<float> noised_input = x * c_in;
+         if (!denoise_mask.empty() && version_ == VERSION_WAN2_2_TI2V) {
+-            noised_input = noised_input * denoise_mask + init_latent * (1.0f - denoise_mask);
++            noised_input = blend_masked(noised_input);
+         }
+ 
+         DiffusionParams diffusion_params;
+@@ -1422,7 +1439,7 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+                 sd::Tensor<float> ts_eval({static_cast<int64_t>(ts_vec.size())}, ts_vec);
+                 sd::Tensor<float> input_eval = x_raw * cs[2];  // c_in
+                 if (!denoise_mask.empty() && version_ == VERSION_WAN2_2_TI2V) {
+-                    input_eval = input_eval * denoise_mask + init_latent * (1.0f - denoise_mask);
++                    input_eval = blend_masked(input_eval);
+                 }
+                 std::string calib_err;
+                 DiffusionParams p = diffusion_params;
+@@ -1445,7 +1462,7 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+ 
+         sd::Tensor<float> denoised = latent_result * c_out + x * c_skip;
+         if (!denoise_mask.empty()) {
+-            denoised = denoised * denoise_mask + init_latent * (1.0f - denoise_mask);
++            denoised = blend_masked(denoised);
+         }
+ 
+         // Deterministic Euler update in sigma space:
+@@ -1454,7 +1471,7 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+         sd::Tensor<float> d = (x - denoised) / sigma;
+         x = x + d * (sigma_next - sigma);
+         if (!denoise_mask.empty() && version_ == VERSION_WAN2_2_TI2V) {
+-            x = x * denoise_mask + init_latent * (1.0f - denoise_mask);
++            x = blend_masked(x);
+         }
+ 
+         LOG_DEBUG("wan denoise step %d/%zu sigma %.5f -> %.5f",

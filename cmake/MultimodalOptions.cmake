@@ -1,0 +1,48 @@
+# Multimodal.cpp build options. Presets (CMakePresets.json) set these; every option has a CPU-only default so a plain
+# `cmake -B build` configures anywhere.
+
+set(MM_GPU "OFF" CACHE STRING "GPU toolchain for the device kernels and GPU plugins: CUDA, HIP or OFF")
+set_property(CACHE MM_GPU PROPERTY STRINGS CUDA HIP OFF)
+string(TOUPPER "${MM_GPU}" MM_GPU)
+if(NOT MM_GPU MATCHES "^(CUDA|HIP|OFF)$")
+  message(FATAL_ERROR "MM_GPU must be CUDA, HIP or OFF (got '${MM_GPU}')")
+endif()
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" OR ANDROID_ABI STREQUAL "arm64-v8a")
+  set(_vc_default_isa "NEON")
+else()
+  set(_vc_default_isa "AVX2")
+endif()
+set(MM_CPU_ISA "${_vc_default_isa}" CACHE STRING "Baseline ISA of the CPU kernels: AVX2 (x86-64-v3), NEON (Armv8.0 + run-time dotprod/i8mm dispatch) or GENERIC")
+set_property(CACHE MM_CPU_ISA PROPERTY STRINGS AVX2 NEON GENERIC)
+
+set(MM_MODELS "stub" CACHE STRING "Model plugin directories to build, as a CMake list")
+
+option(MM_GPL "GPL distribution: allows GPL plugins (models/sano) in-process; the whole binary is GPL-3.0" OFF)
+option(MM_BUILD_TESTS "Build the Multimodal.cpp tests" ${PROJECT_IS_TOP_LEVEL})
+option(MM_WERROR "Treat warnings in Multimodal.cpp code as errors" OFF)
+option(MM_BUILD_CLI "Build multimodal-cli" ON)
+set(MM_SANITIZE "OFF" CACHE STRING "Sanitizers for Multimodal.cpp code (CI): OFF, address (ASan + UBSan) or thread (TSan)")
+set_property(CACHE MM_SANITIZE PROPERTY STRINGS OFF address thread)
+if(MM_SANITIZE STREQUAL "ON")
+  set(MM_SANITIZE "address")
+endif()
+if(NOT MM_SANITIZE MATCHES "^(OFF|address|thread)$")
+  message(FATAL_ERROR "MM_SANITIZE must be OFF, address or thread (got '${MM_SANITIZE}')")
+endif()
+set(MM_SANITIZE_FLAGS "")
+if(MM_SANITIZE STREQUAL "address")
+  set(MM_SANITIZE_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined)
+elseif(MM_SANITIZE STREQUAL "thread")
+  set(MM_SANITIZE_FLAGS -fsanitize=thread)
+endif()
+
+set(_vc_cpu_executor OFF)
+if(MM_GPU STREQUAL "OFF" AND "kokoro" IN_LIST MM_MODELS)
+  set(_vc_cpu_executor ON)
+endif()
+option(MM_WITH_TTS08 "Build the shared CPU executor for Kokoro and Mithi" ${_vc_cpu_executor})
+
+if("sano" IN_LIST MM_MODELS AND NOT MM_GPL)
+  message(FATAL_ERROR "models/sano is GPL-3.0 and requires MM_GPL=ON")
+endif()

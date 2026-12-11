@@ -1,0 +1,104 @@
+--- a/src/common/graph.h
++++ b/src/common/graph.h
+@@ -111,6 +111,8 @@
+     /** The graph's nodes, which outputs and copies have put in, for asking a backend whether it computes each. */
+     ggml_cgraph * cgraph() const { return gf_; }
+
++    void prefer_apple_sgemm(ggml_backend_t backend);
++
+     /** A result, as float32 in ggml order (ne0 fastest). */
+     static std::vector<float> read(const ggml_tensor * t);
+     /** A result into `out`, whose memory it reuses. */
+--- a/src/common/graph.cpp
++++ b/src/common/graph.cpp
+@@ -93,6 +93,21 @@
+     ggml_build_forward_expand(gf_, t);
+ }
+
++void Graph::prefer_apple_sgemm(ggml_backend_t backend) {
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (ggml_backend_dev_type(ggml_backend_get_device(backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) return;
++    for (int i = 0; i < ggml_graph_n_nodes(gf_); ++i) {
++        ggml_tensor * node = ggml_graph_node(gf_, i);
++        if (node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_F32 &&
++            node->src[1]->type == GGML_TYPE_F32 && node->src[1]->ne[1] >= 16) {
++            ggml_mul_mat_set_hint(node, GGML_HINT_APPLE_ACCELERATE_F32);
++        }
++    }
++#else
++    (void) backend;
++#endif
++}
++
+ void Graph::compute(ggml_backend_t backend, ggml_gallocr_t allocr) {
+     if (!ggml_gallocr_alloc_graph(allocr, gf_)) throw Error(Fault::OutOfMemory, "cannot allocate the memory of a graph on the device");
+     compute_again(backend);
+--- a/src/common/qwen3-decoder.h
++++ b/src/common/qwen3-decoder.h
+@@ -142,7 +142,7 @@
+      */
+     Qwen3Decoder(const ModelFile & m, ggml_backend_t backend, std::string tensors, const Qwen3Shape & shape,
+                  int64_t max_positions, ggml_type cache_type, Qwen3Readback readback, int64_t block_rows = kQwen3BlockRows,
+-                 std::optional<Qwen3Attention> attention = std::nullopt);
++                 std::optional<Qwen3Attention> attention = std::nullopt, bool prefer_apple_sgemm = false);
+     ~Qwen3Decoder();
+     Qwen3Decoder(const Qwen3Decoder &) = delete;
+     Qwen3Decoder & operator=(const Qwen3Decoder &) = delete;
+@@ -273,6 +273,7 @@
+     const int64_t block_rows_;
+     /** Whether attention runs as ggml_flash_attn_ext rather than as two products. */
+     const bool flash_;
++    const bool prefer_apple_sgemm_;
+
+     std::unique_ptr<Cache> cache_;
+     std::unique_ptr<TokenStep> token_step_;
+--- a/src/common/qwen3-decoder.cpp
++++ b/src/common/qwen3-decoder.cpp
+@@ -230,7 +230,7 @@
+
+ Qwen3Decoder::Qwen3Decoder(const ModelFile & m, ggml_backend_t backend, std::string tensors, const Qwen3Shape & shape,
+                            int64_t max_positions, ggml_type cache_type, Qwen3Readback readback, int64_t block_rows,
+-                           std::optional<Qwen3Attention> attention)
++                           std::optional<Qwen3Attention> attention, bool prefer_apple_sgemm)
+     : backend_(backend),
+       m_(m),
+       tensors_(std::move(tensors)),
+@@ -239,7 +239,8 @@
+       cache_type_(cache_type),
+       readback_(readback),
+       block_rows_(block_rows),
+-      flash_(attention.value_or(qwen3_attention(backend, shape, cache_type)) == Qwen3Attention::Flash) {
++      flash_(attention.value_or(qwen3_attention(backend, shape, cache_type)) == Qwen3Attention::Flash),
++      prefer_apple_sgemm_(prefer_apple_sgemm) {
+     if (block_rows_ < 1) throw std::logic_error("a decoder runs at least one row in a graph");
+     if (flash_ && !computes_flash_attention(backend, shape, cache_type)) {
+         throw Error(Fault::Device, std::string("the device ") + ggml_backend_name(backend) + " cannot compute flash attention over heads of " +
+@@ -453,6 +454,7 @@
+         ggml_tensor * x = layers(g, rows(g, from, count), count, output, inputs);
+         Outputs out;
+         if (output) out = outputs(g, ggml_view_2d(g.ctx(), x, shape_.hidden, 1, x->nb[1], (count - 1) * x->nb[1]), head);
++        if (prefer_apple_sgemm_) g.prefer_apple_sgemm(backend_);
+         g.compute(backend_, allocr_);
+         if (output) read(out);
+         n_past_ += count;
+--- a/src/families/qwen3-asr/encoder.cpp
++++ b/src/families/qwen3-asr/encoder.cpp
+@@ -190,6 +190,7 @@
+         Graph g(kGraphSize);
+         ggml_tensor * embeds = build(g, features, std::vector<EncoderWindow>(all.begin() + (std::ptrdiff_t) i, all.begin() + (std::ptrdiff_t) done));
+         g.output(embeds);
++        g.prefer_apple_sgemm(backend_);
+         g.compute(backend_, allocr_);
+         const std::vector<float> part = Graph::read(embeds);
+         out.insert(out.end(), part.begin(), part.end());
+--- a/src/families/qwen3-asr/decoder.cpp
++++ b/src/families/qwen3-asr/decoder.cpp
+@@ -20,7 +20,7 @@
+     : m_(m),
+       backend_(backend),
+       stack_(m, backend, "dec", read_qwen3_shape(m, "qwen3-asr.decoder"), m.u32("qwen3-asr.decoder.max_position_embeddings"), cache_type,
+-             readback, kQwen3BlockRows, attention),
++             readback, kQwen3BlockRows, attention, true),
+       max_new_tokens_(m.u32("qwen3-asr.generation.max_new_tokens")),
+       eos_(m.i32_array("qwen3-asr.generation.eos_ids")),
+       allocr_(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend))) {}

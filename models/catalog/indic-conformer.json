@@ -1,0 +1,109 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "indic-conformer",
+  "aliases": ["indic", "indicconformer", "indic-conformer-600m"],
+  "name": "IndicConformer 600M",
+  "kind": "transcription",
+  "runner": "indic",
+  "server_model": "indic-conformer",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "params": {
+    "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"},
+    "decoder": {"type": "enum", "values": ["ctc", "rnnt"], "default": "ctc", "server": "control.decoder"},
+    "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"}
+  },
+  "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["IndicConformer-600M-GGUF/f32/indic-conformer-600m-f32.gguf", "IndicConformer-600M-GGUF/f32/vc_pack/manifest.json"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "indic-conformer",
+        "backend": "multimodal",
+        "pack": "$dir:IndicConformer-600M-GGUF/f32/indic-conformer-600m-f32.gguf",
+        "revision": "sha256-5d33cd4c21b5ec60c51e292b9d8af065b67ad1e8",
+        "dtype": "fp32",
+        "quant": "none",
+        "plugin": "indic-conformer",
+        "options": {"language": "hi"},
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["IndicConformer-600M-GGUF/bf16/indic-conformer-600m-bf16.gguf", "IndicConformer-600M-GGUF/bf16/vc_pack/manifest.json"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "indic-conformer",
+        "backend": "multimodal",
+        "pack": "$dir:IndicConformer-600M-GGUF/bf16/indic-conformer-600m-bf16.gguf",
+        "revision": "sha256-5d33cd4c21b5ec60c51e292b9d8af065b67ad1e8",
+        "dtype": "bf16",
+        "quant": "none",
+        "plugin": "indic-conformer",
+        "options": {"language": "hi", "gguf": "indic-conformer-600m-bf16.gguf"},
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["IndicConformer-600M-GGUF/f16/indic-conformer-600m-f16.gguf", "IndicConformer-600M-GGUF/f16/vc_pack/manifest.json"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "indic-conformer",
+        "backend": "multimodal",
+        "pack": "$dir:IndicConformer-600M-GGUF/f16/indic-conformer-600m-f16.gguf",
+        "revision": "sha256-5d33cd4c21b5ec60c51e292b9d8af065b67ad1e8",
+        "dtype": "fp16",
+        "quant": "none",
+        "plugin": "indic-conformer",
+        "options": {"language": "hi", "gguf": "indic-conformer-600m-f16.gguf"},
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["IndicConformer-600M-GGUF/q8_0/indic-conformer-600m-q8_0.gguf", "IndicConformer-600M-GGUF/q8_0/vc_pack/manifest.json"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "indic-conformer",
+        "backend": "multimodal",
+        "pack": "$dir:IndicConformer-600M-GGUF/q8_0/indic-conformer-600m-q8_0.gguf",
+        "revision": "sha256-5d33cd4c21b5ec60c51e292b9d8af065b67ad1e8",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "plugin": "indic-conformer",
+        "options": {"language": "hi", "gguf": "indic-conformer-600m-q8_0.gguf"},
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["IndicConformer-600M-GGUF/q4_k/indic-conformer-600m-q4_k.gguf", "IndicConformer-600M-GGUF/q4_k/vc_pack/manifest.json"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "indic-conformer",
+        "backend": "multimodal",
+        "pack": "$dir:IndicConformer-600M-GGUF/q4_k/indic-conformer-600m-q4_k.gguf",
+        "revision": "sha256-5d33cd4c21b5ec60c51e292b9d8af065b67ad1e8",
+        "dtype": "q4_k",
+        "quant": "q4_k",
+        "plugin": "indic-conformer",
+        "options": {"language": "hi", "gguf": "indic-conformer-600m-q4_k.gguf"},
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+      }
+    }
+  },
+  "features": {"transcription": "now", "language": "partial", "ctc": "now", "rnnt": "partial", "timestamps": "partial"}
+}

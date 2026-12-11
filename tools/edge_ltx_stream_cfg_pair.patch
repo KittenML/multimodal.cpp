@@ -1,0 +1,239 @@
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+index e8b4e99..d911e19 100644
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -737,6 +737,21 @@ struct LTXAVModel : public DiffusionModel {
+                            p.frame_rate,
+                            tensor_or_empty(p.video_positions));
+     }
++
++    std::pair<sd::Tensor<float>, sd::Tensor<float>> compute_cfg_pair(int n_threads,
++                                                                     const DiffusionParams& p,
++                                                                     const sd::Tensor<float>& uncond_context) {
++        GGML_ASSERT(p.x != nullptr && p.timesteps != nullptr && p.context != nullptr && p.audio_x == nullptr);
++        return ltx.compute_cfg_pair(n_threads,
++                                    *p.x,
++                                    *p.timesteps,
++                                    *p.context,
++                                    uncond_context,
++                                    tensor_or_empty(p.audio_timesteps),
++                                    p.audio_length,
++                                    p.frame_rate,
++                                    tensor_or_empty(p.video_positions));
++    }
+ };
+ 
+ struct QwenImageModel : public DiffusionModel {
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 2a04ba9..dab1656 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1347,6 +1347,10 @@ namespace LTXV {
+ 
+     struct LTXAVModelBlock : public GGMLBlock {
+         LTXAVConfig config;
++        // Suffix for graph-cut output names; the CFG pair graph sets it for its second forward.
++        std::string cut_suffix;
++        // Segmented runs: make the step-wide AdaLN outputs and contexts prelude cut outputs (ED_LTX_CUT_PRELUDE=1).
++        bool cut_prelude_outputs = false;
+         // Per-token video timesteps compacted to their distinct values (see LTXAVRunner::build_graph): I32 [tokens]
+         // index into those values, or nullptr when the timesteps are used as given.
+         ggml_tensor* timestep_index = nullptr;
+@@ -1700,8 +1704,39 @@ namespace LTXV {
+                 av_ca_a2v_gate_noise_timestep    = ggml_get_rows(ctx->ggml_ctx, av_ca_a2v_gate_noise_timestep, timestep_index);
+             }
+ 
+-            sd::ggml_graph_cut::mark_graph_cut(vx, "ltxav.prelude", "vx");
+-            sd::ggml_graph_cut::mark_graph_cut(ax, "ltxav.prelude", "ax");
++            if (cut_prelude_outputs) {
++                // Computed once in the prelude segment and handed to every block segment as cached cut
++                // outputs. Otherwise each block segment recomputes them and streams the prelude's 1.6 GB of
++                // F32 AdaLN weights again (graph-cut segments recompute every non-cut ancestor).
++                auto cut = [&](ggml_tensor*& t, const char* name) {
++                    if (t == nullptr) {
++                        return;
++                    }
++                    if (t->view_src != nullptr || !ggml_is_contiguous(t)) {
++                        t = ggml_cont(ctx->ggml_ctx, t);
++                    }
++                    sd::ggml_graph_cut::mark_graph_cut(t, "ltxav.prelude", name + cut_suffix);
++                };
++                const bool shared_context = a_context == v_context;
++                cut(v_context, "vctx");
++                if (shared_context) {
++                    a_context = v_context;
++                } else {
++                    cut(a_context, "actx");
++                }
++                cut(v_timestep_mod, "vtm");
++                cut(a_timestep_mod, "atm");
++                cut(v_embedded_time, "vet");
++                cut(a_embedded_time, "aet");
++                cut(v_prompt_timestep_mod, "vptm");
++                cut(a_prompt_timestep_mod, "aptm");
++                cut(av_ca_video_scale_shift_timestep, "avv");
++                cut(av_ca_a2v_gate_noise_timestep, "ava2v");
++                cut(av_ca_audio_scale_shift_timestep, "ava");
++                cut(av_ca_v2a_gate_noise_timestep, "avv2a");
++            }
++            sd::ggml_graph_cut::mark_graph_cut(vx, "ltxav.prelude", "vx" + cut_suffix);
++            sd::ggml_graph_cut::mark_graph_cut(ax, "ltxav.prelude", "ax" + cut_suffix);
+             for (int i = 0; i < config.num_layers; i++) {
+                 auto block = std::dynamic_pointer_cast<BasicAVTransformerBlock>(blocks["transformer_blocks." + std::to_string(i)]);
+                 auto out   = block->forward(ctx,
+@@ -1724,8 +1759,8 @@ namespace LTXV {
+                                             a_prompt_timestep_mod);
+                 vx         = out.first;
+                 ax         = out.second;
+-                sd::ggml_graph_cut::mark_graph_cut(vx, "ltxav.transformer_blocks." + std::to_string(i), "vx");
+-                sd::ggml_graph_cut::mark_graph_cut(ax, "ltxav.transformer_blocks." + std::to_string(i), "ax");
++                sd::ggml_graph_cut::mark_graph_cut(vx, "ltxav.transformer_blocks." + std::to_string(i), "vx" + cut_suffix);
++                sd::ggml_graph_cut::mark_graph_cut(ax, "ltxav.transformer_blocks." + std::to_string(i), "ax" + cut_suffix);
+             }
+ 
+             auto v_shift_scale = get_output_scale_shift(ctx, params["scale_shift_table"], v_embedded_time, config.hidden_size);
+@@ -2096,7 +2131,8 @@ namespace LTXV {
+                                  const sd::Tensor<float>& audio_timesteps_tensor = {},
+                                  int audio_length                                = 0,
+                                  float frame_rate                                = 24.f,
+-                                 const sd::Tensor<float>& video_positions_tensor = {}) {
++                                 const sd::Tensor<float>& video_positions_tensor = {},
++                                 const sd::Tensor<float>* uncond_context_tensor  = nullptr) {
+             auto split_inputs = split_av_latents(x_tensor, audio_length);
+             vx_input_cache    = split_inputs.first;
+             if (!audio_x_tensor.empty()) {
+@@ -2118,7 +2154,7 @@ namespace LTXV {
+             ggml_tensor* a_timestep = make_optional_input(audio_timesteps_tensor);
+             ggml_tensor* context    = make_optional_input(context_tensor);
+ 
+-            ggml_cgraph* gf = new_graph_custom(LTXAV_GRAPH_SIZE);
++            ggml_cgraph* gf = new_graph_custom(uncond_context_tensor != nullptr ? 2 * LTXAV_GRAPH_SIZE : LTXAV_GRAPH_SIZE);
+ 
+             float video_frame_rate    = frame_rate > 0.f ? frame_rate : 24.f;
+             int64_t video_token_count = vx->ne[0] * vx->ne[1] * vx->ne[2];
+@@ -2214,6 +2250,25 @@ namespace LTXV {
+             const bool run_audio_context = ax != nullptr && ggml_nelements(ax) > 0 && ax->ne[1] > 0;
+             auto [video_connector_pe, audio_connector_pe] = connector_rope(context, run_audio_context);
+ 
++            static const bool cut_prelude_env = [] {
++                const char* v = std::getenv("ED_LTX_CUT_PRELUDE");
++                return v != nullptr && std::string_view(v) == "1";
++            }();
++            model.cut_prelude_outputs = cut_prelude_env && can_attempt_graph_cut_segmented_compute();
++            if (model.cut_prelude_outputs) {
++                // Upload the RoPE tables once per pass (prelude) instead of once per block segment.
++                auto cut_pe = [&](ggml_tensor*& t, const char* name) {
++                    if (t != nullptr) {
++                        t = ggml_cont(compute_ctx, t);
++                        sd::ggml_graph_cut::mark_graph_cut(t, "ltxav.prelude", name);
++                    }
++                };
++                cut_pe(video_pe, "vpe");
++                cut_pe(audio_pe, "ape");
++                cut_pe(video_cross_pe, "vcpe");
++                cut_pe(audio_cross_pe, "acpe");
++            }
++
+             auto runner_ctx = get_context();
+             model.timestep_index = timestep_index;
+             auto out_pair   = model.forward(&runner_ctx,
+@@ -2229,6 +2284,17 @@ namespace LTXV {
+                                             video_connector_pe,
+                                             audio_connector_pe);
+             auto out        = merge_av_latents(compute_ctx, out_pair.first, out_pair.second);
++            if (uncond_context_tensor != nullptr) {
++                // CFG pair: the unconditional forward shares every weight and cut group with the
++                // conditional one, so each offloaded segment is uploaded once for both passes.
++                ggml_tensor* uncond = make_input(*uncond_context_tensor);
++                auto [u_video_connector_pe, u_audio_connector_pe] = connector_rope(uncond, run_audio_context);
++                model.cut_suffix = "~u";
++                auto u_pair = model.forward(&runner_ctx, vx, ax, timesteps, a_timestep, uncond, video_pe, audio_pe,
++                                            video_cross_pe, audio_cross_pe, u_video_connector_pe, u_audio_connector_pe);
++                model.cut_suffix.clear();
++                out = ggml_concat(compute_ctx, out, merge_av_latents(compute_ctx, u_pair.first, u_pair.second), 3);
++            }
+             ggml_build_forward_expand(gf, out);
+             return gf;
+         }
+@@ -2320,6 +2386,37 @@ namespace LTXV {
+             return value == nullptr || std::string_view(value) != "0";
+         }
+ 
++        // Returns {cond, uncond} predictions from one graph (see build_graph CFG pair).
++        std::pair<sd::Tensor<float>, sd::Tensor<float>> compute_cfg_pair(int n_threads,
++                                                                         const sd::Tensor<float>& x,
++                                                                         const sd::Tensor<float>& timesteps,
++                                                                         const sd::Tensor<float>& context,
++                                                                         const sd::Tensor<float>& uncond_context,
++                                                                         const sd::Tensor<float>& audio_timesteps,
++                                                                         int audio_length,
++                                                                         float frame_rate,
++                                                                         const sd::Tensor<float>& video_positions) {
++            const sd::Tensor<float>& ts = timesteps;  // stream route: no per-frame timestep patch
++            auto get_graph = [&]() -> ggml_cgraph* {
++                return build_graph(x, ts, context, {}, audio_timesteps, audio_length, frame_rate,
++                                   video_positions, &uncond_context);
++            };
++            auto both = take_or_empty(GGMLRunner::compute<float>(get_graph, n_threads, false, false));
++            if (both.empty() || both.dim() < 4 || both.shape()[3] % 2 != 0) {
++                return {};
++            }
++            std::vector<int64_t> shape(both.shape().begin(), both.shape().begin() + 4);
++            shape[3] /= 2;
++            sd::Tensor<float> cond(shape);
++            sd::Tensor<float> uncond(shape);
++            const size_t half = static_cast<size_t>(cond.numel());
++            GGML_ASSERT(static_cast<size_t>(both.numel()) == 2 * half);
++            std::copy_n(both.data(), half, cond.data());
++            std::copy_n(both.data() + half, half, uncond.data());
++            return {restore_trailing_singleton_dims(std::move(cond), x.dim()),
++                    restore_trailing_singleton_dims(std::move(uncond), x.dim())};
++        }
++
+     };
+ 
+ };  // namespace LTXV
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index ab0ee9b..3dbc246 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -116,6 +116,8 @@ public:
+         return active_;
+     }
+ 
++    bool active() const { return active_; }
++
+ private:
+     Model* model_ = nullptr;
+     size_t saved_budget_ = 0;
+@@ -1108,6 +1110,16 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     if (reuse_graph) {
+         diffusion_->free_compute_buffer();
+     }
++    // Run the conditional and unconditional passes in one graph so the
++    // segmented weight offload uploads each weight once per step instead of twice.
++    const char* cfg_pair_env = std::getenv("ED_LTX_CFG_PAIR");
++    // Only for connector-prepared contexts: both then have the same token count and no per-call
++    // connector RoPE buffers, which the runner keeps in one member.
++    const auto prepared = [](const sd::Tensor<float>* context) {
++        return context != nullptr && context->shape().size() >= 2 && context->shape()[1] >= 1024;
++    };
++    const bool cfg_pair = (cfg_pair_env == nullptr ? stream_guard.active() : std::string_view(cfg_pair_env) == "1") &&
++                          prepared(cond_context) && prepared(uncond_context);
+ 
+     for (int step = 0; step < steps; ++step) {
+         if (control != nullptr && control->should_cancel()) {
+@@ -1168,6 +1180,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                 return {};
+             }
+             prediction = gathered[0] + (gathered[1] - gathered[0]) * cfg;
++        } else if (cfg_pair && !conditions.uncond.empty()) {
++            auto pair = diffusion_->compute_cfg_pair(runtime_->n_threads(), diffusion_params, *uncond_context);
++            if (pair.first.empty() || pair.second.empty()) {
++                set_error(error, "LTX-2.3 paired guidance diffusion compute failed");
++                return {};
++            }
++            prediction = pair.second + (pair.first - pair.second) * cfg;
+         } else {
+             sd::Tensor<float> cond = diffusion_->compute(runtime_->n_threads(), diffusion_params);
+             if (cond.empty()) {

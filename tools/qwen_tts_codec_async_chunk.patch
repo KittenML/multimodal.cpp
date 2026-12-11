@@ -1,0 +1,27 @@
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 3092ed3..2f66765 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -1018,6 +1018,13 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+         }
+         if (s.codec_internal) {
+             e->codec_target = 1 << (CODEC_STREAM_CLASSES - 1);  // no first audio latency to win: widest chunks
++            // MM_QWEN_TTS_CODEC_CHUNK=1|2|4|8: fixed async chunk width; narrower chunks shorten the decode left after EOS.
++            if (const char * c = std::getenv("MM_QWEN_TTS_CODEC_CHUNK")) {
++                const int w = std::atoi(c);
++                if (w > 0 && w <= e->codec_target && (w & (w - 1)) == 0) {
++                    e->codec_target = w;
++                }
++            }
+         }
+     }
+ 
+@@ -1489,7 +1496,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+                 TtsSlot * lane0 = tts_engine_codec_lane_slot(e, 0);
+                 ok = (pt->codec_async && lane0 && lane0->codec_internal) ? tts_engine_codec_submit(e) :
+                                                                            tts_engine_codec_flush(e);
+-                if (ok && e->codec_target < (1 << (CODEC_STREAM_CLASSES - 1))) {
++                if (ok && e->codec_target < (1 << (CODEC_STREAM_CLASSES - 1)) && !(lane0 && lane0->codec_internal)) {
+                     e->codec_target <<= 1;
+                 }
+             }

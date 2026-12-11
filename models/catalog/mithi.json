@@ -1,0 +1,66 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "mithi",
+  "aliases": ["mithi-v1-flash"],
+  "name": "Mithi V1 Flash",
+  "kind": "speech",
+  "runner": "mithi",
+  "server_model": "mithi",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Oomni/mithi-v1-flash/tree/01716823f690fe90d986d2deeb2d52e589fbf157",
+  "gated": false,
+  "tasks": ["tts"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true}
+  },
+  "params": {
+    "voice": {"type": "enum", "values": ["charvi", "satvik"], "default": "charvi", "flag": "--voice", "server": "voice"},
+    "language": {"type": "string", "default": "en", "flag": "--language", "server": "language"},
+    "seed": {"type": "int", "min": 0, "max": 9223372036854775807, "flag": "--seed", "server": "seed"},
+    "writer_temp": {"type": "float", "server": "control.writer_temp"},
+    "top_p": {"type": "float", "min": 0, "max": 1, "server": "control.top_p"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "default_on": ["cpu", "cuda", "rocm"],
+      "files": ["Mithi-V1-Flash/mithi-v1-flash-cpu.zip"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "mithi",
+        "backend": "multimodal",
+        "pack": "$file:.",
+        "revision": "01716823f690fe90d986d2deeb2d52e589fbf157",
+        "dtype": "fp32",
+        "quant": "none",
+        "default_voice": "charvi",
+        "options": {"assets": "$file:frontend/assets", "helper_python": "$file:../../.setup/mithi-cpu-runtime/bin/python"},
+        "$backend": {
+          "cuda": {
+            "options": {"helper_python": "$file:../../.setup/mithi-cuda/bin/python"}
+          },
+          "rocm": {
+            "options": {"helper_python": "$file:../../.setup/mithi-rocm/bin/python"}
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "preset_voices": "partial",
+    "languages": "partial",
+    "long_text": "partial"
+  },
+  "source": "convert",
+  "convert_command": "python3 tools/get_model.py mithi --backend cpu",
+  "convert_reason": "The desktop pack needs a Python text front end (misaki, spaCy, sentencepiece and the mithi_fe_helper.py helper) at run time; a native front end exists only in the phone build. Not shipped as a ready pack under the no-Python rule."
+}

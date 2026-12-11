@@ -1,0 +1,144 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "qwen3-asr",
+  "aliases": ["qwen3-asr-0.6b"],
+  "name": "Qwen3-ASR 0.6B",
+  "kind": "transcription",
+  "runner": "gguf-asr",
+  "server_model": "qwen3-asr",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "params": {
+    "language": {"type": "string", "flag": "--language", "server": "language"},
+    "prompt": {"type": "string", "server": "prompt"}
+  },
+  "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-f32.gguf"],
+      "memory_gb": 4.4,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 3.4,
+          "memory_gb_source": "estimate"
+        },
+        "cuda": {
+          "memory_gb": 4.2,
+          "memory_gb_source": "estimate"
+        },
+        "rocm": {
+          "memory_gb": 4.0,
+          "memory_gb_source": "estimate"
+        },
+        "metal": {
+          "memory_gb": 3.2,
+          "memory_gb_source": "estimate"
+        }
+      },
+      "server_config": {
+        "name": "qwen3-asr",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-f32.gguf",
+        "revision": "5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+        "dtype": "fp32",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
+        }
+      }
+    },
+    "bf16": {
+      "backends": ["cpu"],
+      "default_on": [],
+      "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-bf16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "qwen3-asr",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-bf16.gguf",
+        "revision": "5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+        "dtype": "bf16",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-f16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "qwen3-asr",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-f16.gguf",
+        "revision": "5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+        "dtype": "fp16",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
+        }
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "qwen3-asr",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",
+        "revision": "ee78f8709547f39bea3b924a16c72403826cac92",
+        "dtype": "mixed",
+        "quant": "q8_0",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
+        }
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q4_k.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "qwen3-asr",
+        "backend": "multimodal",
+        "pack": "$file:Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q4_k.gguf",
+        "revision": "ee78f8709547f39bea3b924a16c72403826cac92",
+        "dtype": "q4_k",
+        "quant": "q4_k",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:half-quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:half-quota"}}
+        }
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "language": "partial",
+    "prompt": "now",
+    "stream": "partial",
+    "timestamps": "future",
+    "long_audio": "future"
+  }
+}

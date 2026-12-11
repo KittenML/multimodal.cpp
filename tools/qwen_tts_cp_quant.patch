@@ -1,0 +1,113 @@
+diff --git a/src/code-predictor-weights.h b/src/code-predictor-weights.h
+index d6dca51..2945c6f 100644
+--- a/src/code-predictor-weights.h
++++ b/src/code-predictor-weights.h
+@@ -22,6 +22,15 @@
+ //   code_predictor.layers.{0..N-1}.attn.{q,k}_norm.weight     [head_dim]
+ //   code_predictor.layers.{0..N-1}.mlp.{gate,up,down}_proj.weight
+ 
++#include <cstring>
++#include <cstdlib>
++#include <memory>
++#include <vector>
++#ifdef __linux__
++#include <strings.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
+ #include "ggml-backend.h"
+ #include "ggml.h"
+ #include "gguf-weights.h"
+@@ -67,6 +76,84 @@ struct CodePredictorWeights {
+     ggml_backend_buffer_t weight_buf;
+ };
+ 
++// MM_QWEN_TTS_CP_QUANT=<ggml type name: q8_0, q6_K, q4_K, ...> requantizes
++// the predictor's BF16 / F16 matrices at load, so the publisher-dtype BF16
++// GGUF stays the only file while the 15 sequential predictor passes per frame
++// read fewer bytes. q8_0 gives the same bytes as quantize.cpp Q8_0 (F32
++// widening, then ggml_quantize_chunk). The mapped source pages are released
++// afterwards so peak RSS keeps only the quantized copy.
++static void code_predictor_requant(WeightCtx * wctx) {
++    const char * opt = std::getenv("MM_QWEN_TTS_CP_QUANT");
++    if (!opt || !*opt) {
++        return;
++    }
++    ggml_type qtype = GGML_TYPE_COUNT;
++    for (int t = 0; t < GGML_TYPE_COUNT; t++) {
++        const char * name = ggml_type_name((ggml_type) t);
++        if (name && strcasecmp(name, opt) == 0 && ggml_is_quantized((ggml_type) t) && !ggml_quantize_requires_imatrix((ggml_type) t)) {
++            qtype = (ggml_type) t;
++        }
++    }
++    if (qtype == GGML_TYPE_COUNT) {
++        qt_log(QT_LOG_ERROR, "[CodePredictor] MM_QWEN_TTS_CP_QUANT=%s is not a ggml quantized type, ignored", opt);
++        return;
++    }
++    // A tensor may own several consecutive copies (the fused Q/K/V rows): widen
++    // all of them into one F32 matrix, then quantize it row-wise in one go.
++    std::vector<WeightCtx::PendingCopy> kept;
++    size_t                              n_conv = 0, bytes_in = 0, bytes_out = 0;
++    for (size_t i = 0, j; i < wctx->pending.size(); i = j) {
++        struct ggml_tensor * t     = wctx->pending[i].tensor;
++        size_t               cover = 0;
++        for (j = i; j < wctx->pending.size() && wctx->pending[j].tensor == t; j++) {
++            cover += wctx->pending[j].nbytes;
++        }
++        if ((t->type != GGML_TYPE_BF16 && t->type != GGML_TYPE_F16) || ggml_n_dims(t) != 2 ||
++            t->ne[0] % ggml_blck_size(qtype) != 0 || cover != ggml_nbytes(t)) {
++            kept.insert(kept.end(), wctx->pending.begin() + (long) i, wctx->pending.begin() + (long) j);
++            continue;
++        }
++        std::vector<float> f((size_t) ggml_nelements(t));
++        for (size_t c = i; c < j; c++) {
++            const WeightCtx::PendingCopy & pc = wctx->pending[c];
++            const size_t                   at = pc.offset / ggml_type_size(t->type);
++            const int64_t                  n  = (int64_t) (pc.nbytes / ggml_type_size(t->type));
++            if (t->type == GGML_TYPE_BF16) {
++                ggml_bf16_to_fp32_row((const ggml_bf16_t *) pc.src, f.data() + at, n);
++            } else {
++                ggml_fp16_to_fp32_row((const ggml_fp16_t *) pc.src, f.data() + at, n);
++            }
++#ifdef __linux__
++            const long page = sysconf(_SC_PAGESIZE);
++            if (pc.file_base && page > 0) {
++                const uintptr_t lo = ((uintptr_t) pc.src + (uintptr_t) page - 1) & ~((uintptr_t) page - 1);
++                const uintptr_t hi = ((uintptr_t) pc.src + pc.nbytes) & ~((uintptr_t) page - 1);
++                if (hi > lo) {
++                    madvise((void *) lo, hi - lo, MADV_DONTNEED);
++                }
++            }
++#endif
++        }
++        bytes_in += cover;
++        t->type  = qtype;
++        t->nb[0] = ggml_type_size(t->type);
++        t->nb[1] = t->nb[0] * (size_t) (t->ne[0] / ggml_blck_size(t->type));
++        for (int d = 2; d < GGML_MAX_DIMS; d++) {
++            t->nb[d] = t->nb[d - 1] * (size_t) t->ne[d - 1];
++        }
++        const size_t nbytes = ggml_nbytes(t);
++        auto         buf    = std::make_unique<float[]>((nbytes + sizeof(float) - 1) / sizeof(float));
++        ggml_quantize_chunk(qtype, f.data(), buf.get(), 0, t->ne[1], t->ne[0], nullptr);
++        kept.push_back({ t, buf.get(), nbytes, 0, nullptr, 0 });
++        wctx->staging.push_back(std::move(buf));
++        bytes_out += nbytes;
++        n_conv++;
++    }
++    wctx->pending = std::move(kept);
++    qt_log(QT_LOG_INFO, "[CodePredictor] Requantized %zu matrices to %s at load: %.1f -> %.1f MiB", n_conv, ggml_type_name(qtype),
++           (double) bytes_in / 1048576.0, (double) bytes_out / 1048576.0);
++}
++
+ static bool code_predictor_weights_load(CodePredictorWeights * cw, const GGUFModel & gf, ggml_backend_t backend) {
+     cw->hidden_size         = (int) gf_get_u32(gf, "qwen3-tts.code_pred.embedding_length");
+     cw->intermediate_size   = (int) gf_get_u32(gf, "qwen3-tts.code_pred.feed_forward_length");
+@@ -146,6 +233,7 @@ static bool code_predictor_weights_load(CodePredictorWeights * cw, const GGUFMod
+         layer.mlp.down_proj_w = gf_load_tensor(&wctx, gf, name);
+     }
+ 
++    code_predictor_requant(&wctx);
+     if (!wctx_alloc(&wctx, backend)) {
+         qt_log(QT_LOG_ERROR, "[CodePredictor] FATAL: backend allocation failed");
+         return false;

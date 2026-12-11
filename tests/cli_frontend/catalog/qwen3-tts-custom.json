@@ -1,0 +1,28 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "qwen3-tts-custom",
+  "aliases": ["qwen3-tts-custom-native"],
+  "name": "Qwen3-TTS 12Hz CustomVoice",
+  "kind": "speech",
+  "runner": "qwen-tts",
+  "server_model": "qwen3-tts-custom",
+  "license": "Apache-2.0",
+  "tasks": ["tts"],
+  "inputs": {"text": {"types": ["txt"], "main": true}},
+  "params": {
+    "voice": {"type": "enum", "values": ["ryan", "vivian"], "default": "ryan", "flag": "--voice", "server": "voice"},
+    "speed": {"type": "float", "min": 0.25, "max": 4, "default": 1.0, "server": "speed"}
+  },
+  "outputs": {"formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"], "default": "wav", "stream": true},
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q8_0.gguf"],
+      "memory_gb": 3.1,
+      "server_config": {"plugin": "qwen3-tts-custom", "quant": "q8_0", "default_voice": "ryan"}
+    }
+  },
+  "features": {"stream": "now", "clone": "future", "instructions": "planned"}
+}

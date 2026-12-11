@@ -1,0 +1,93 @@
+# VieNeu V3 Turbo
+
+## Run it
+
+CUDA requires compute capability 8.0 or newer. ROCm requires RDNA3, RDNA3.5, or RDNA4. On other GPUs, use `--device cpu`.
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull vieneu-v3-turbo
+multimodal serve
+```
+
+### Text to speech
+
+Send Vietnamese text to generate a WAV.
+
+```sh
+multimodal run vieneu-v3-turbo 'Xin chào, hôm nay trời rất đẹp.' -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"vieneu-v3-turbo","input":"Xin chào, hôm nay trời rất đẹp.","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Preset voices
+
+Choose a voice such as Hải Đăng on Linux x86-64 CPU, CUDA or ROCm, or Windows x86-64 CPU.
+
+```sh
+multimodal run vieneu-v3-turbo 'Xin chào, hôm nay trời rất đẹp.' --voice 'Hải Đăng' -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"vieneu-v3-turbo","input":"Xin chào, hôm nay trời rất đẹp.","voice":"Hải Đăng","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Languages
+
+The Linux CPU pack accepts Vietnamese and English in the same prompt.
+
+```sh
+multimodal run vieneu-v3-turbo 'Xin chào. Today is a good day.' --voice 'Hải Đăng' -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"vieneu-v3-turbo","input":"Xin chào. Today is a good day.","voice":"Hải Đăng","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Expression tags
+
+Put cues such as `[cười]` in the text on Linux CPU.
+
+```sh
+multimodal run vieneu-v3-turbo '[cười] Xin chào.' --voice 'Hải Đăng' -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"vieneu-v3-turbo","input":"[cười] Xin chào.","voice":"Hải Đăng","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Streaming
+
+On Linux CPU, request raw 48 kHz PCM as the model generates speech.
+
+```sh
+multimodal run vieneu-v3-turbo 'Xin chào. Hôm nay trời rất đẹp.' --voice 'Hải Đăng' --stream -o speech.pcm
+```
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"vieneu-v3-turbo","input":"Xin chào. Hôm nay trời rất đẹp.","voice":"Hải Đăng","stream":true,"response_format":"pcm"}' \
+  -o speech.pcm
+```
+
+## Precisions and memory
+
+The Linux x86-64 CPU pack uses dynamic `int8` acoustic weights. CUDA and ROCm use `bf16`. Peak memory depends on the backend and text length.
+
+The CPU pack runs on x86-64 Linux and Windows, and the GPU packs on Linux. On Arm64 (macOS, Linux and Android), `multimodal` refuses VieNeu before it downloads anything.

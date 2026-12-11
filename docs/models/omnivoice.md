@@ -1,0 +1,76 @@
+# OmniVoice
+
+## Run it
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull omnivoice
+multimodal serve
+```
+
+### Text to speech
+
+OmniVoice can synthesize a prompt without a reference recording.
+
+```sh
+multimodal run omnivoice 'Hello there.' -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"omnivoice","input":"Hello there.","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Languages
+
+Pass a language code to guide pronunciation. The Linux CPU pack accepts a language hint.
+
+```sh
+multimodal run omnivoice 'Bonjour tout le monde.' --language fr -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"omnivoice","input":"Bonjour tout le monde.","language":"fr","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Voice design
+
+On Linux CPU, give comma-separated traits such as age, pitch and accent.
+
+```sh
+multimodal run omnivoice 'Hello there.' --instructions 'female, young adult, moderate pitch, british accent' -o design.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"omnivoice","input":"Hello there.","control":{"instruct":"female, young adult, moderate pitch, british accent"},"response_format":"wav"}' \
+  -o design.wav
+```
+
+### Voice cloning
+
+OmniVoice uses your recording to reproduce a voice. Save a mono PCM WAV up to 60 seconds long as `reference.wav` and save its exact words as `reference.txt`.
+
+```sh
+multimodal run omnivoice 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
+```
+
+```sh
+base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
+  '{"model":"omnivoice","input":"Hello there.","reference_text":$transcript,"response_format":"wav","reference_audio_b64":.}' |
+  curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- -o clone.wav
+```
+
+## Precision and memory
+
+The pack uses `q8_0` weights under a [non-commercial licence](../licences.md). Peak memory varies by device.
+
+To transcribe a reference locally, use a [source build](../build.md#ggml-speech-runtime) with the Whisper plugin and set the model option `reference_transcriber_pack` to a Whisper GGUF.

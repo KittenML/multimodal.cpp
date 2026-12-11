@@ -1,0 +1,460 @@
+diff --git a/src/ggml-cpu/CMakeLists.txt b/src/ggml-cpu/CMakeLists.txt
+index 69b3a5a..485c8b2 100644
+--- a/src/ggml-cpu/CMakeLists.txt
++++ b/src/ggml-cpu/CMakeLists.txt
+@@ -85,6 +85,15 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+         endif()
+     endif()
+ 
++    if (GGML_CPU_SGEMM_BLAS)
++        # F32 SGEMM route for large-batch MUL_MAT (see ggml_compute_forward_mul_mat_sgemm)
++        find_package(BLAS REQUIRED)
++        find_path(GGML_CPU_CBLAS_INCLUDE cblas.h PATH_SUFFIXES openblas openblas-pthread x86_64-linux-gnu/openblas-pthread aarch64-linux-gnu/openblas-pthread)
++        target_include_directories(${GGML_CPU_NAME} PRIVATE ${GGML_CPU_CBLAS_INCLUDE})
++        target_link_libraries(${GGML_CPU_NAME} PRIVATE ${BLAS_LIBRARIES})
++        target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_CPU_SGEMM_BLAS)
++    endif()
++
+     if (GGML_LLAMAFILE)
+         target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_USE_LLAMAFILE)
+ 
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index 155892f..7674cd8 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -1246,6 +1246,146 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+     }
+ }
+ 
++#if defined(GGML_CPU_SGEMM_BLAS)
++// Q8_0/BF16/F16/F32 weights x F32 activations on x86 without int8 dot instructions (Zen 3, AVX2 only):
++// dequantize each thread's slice of weight rows to F32 once and run one single-threaded BLAS SGEMM on it.
++// The stock path quantizes the activations to Q8_0 and runs an int8 dot that is instruction-bound on
++// AVX2; the SGEMM path keeps F32 activations and runs packed FMA micro-kernels. Off when
++// GGML_CPU_SGEMM_MIN_N=0; small batches (N < min, e.g. 10 audio tokens) keep the stock path.
++#include <cblas.h>
++#include <pthread.h>
++
++static int ggml_cpu_sgemm_min_n(void) {
++    static int value = -1;
++    if (value < 0) {
++        const char * env = getenv("GGML_CPU_SGEMM_MIN_N");
++        value = env != NULL ? atoi(env) : 64;
++        if (value < 0) {
++            value = 0;
++        }
++    }
++    return value;
++}
++
++// K slab per dequantise + SGEMM step (GGML_CPU_SGEMM_KC, default 512): the F32 slab of a thread's rows stays in L2
++// before OpenBLAS packs it (+6-8% vs dequantising whole rows in the microbench). 0 = whole rows.
++static int64_t ggml_cpu_sgemm_kc(const struct ggml_tensor * src0) {
++    static int value = -1;
++    if (value < 0) {
++        const char * env = getenv("GGML_CPU_SGEMM_KC");
++        value = env != NULL ? atoi(env) : 512;
++        if (value < 0) {
++            value = 0;
++        }
++    }
++    const int64_t K = src0->ne[0];
++    const int64_t blck = ggml_blck_size(src0->type);
++    const int64_t kc = value / blck * blck;
++    return src0->type == GGML_TYPE_F32 || kc <= 0 || kc >= K ? K : kc;
++}
++
++static void ggml_cpu_sgemm_blas_single_thread(void) {
++    openblas_set_num_threads(1);
++}
++
++static bool ggml_cpu_sgemm_eligible(const struct ggml_tensor * dst) {
++    const struct ggml_tensor * src0 = dst->src[0];
++    const struct ggml_tensor * src1 = dst->src[1];
++    const int min_n = ggml_cpu_sgemm_min_n();
++    if (min_n == 0 || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) {
++        return false;
++    }
++    if (src0->type != GGML_TYPE_Q8_0 && src0->type != GGML_TYPE_BF16 && src0->type != GGML_TYPE_F16 &&
++        src0->type != GGML_TYPE_F32) {
++        return false;
++    }
++    if (src0->ne[2] != 1 || src0->ne[3] != 1 || src0->nb[0] != ggml_type_size(src0->type) ||
++        !ggml_is_contiguous(src1) || !ggml_is_contiguous(dst)) {
++        return false;
++    }
++    const int64_t n = src1->ne[1] * src1->ne[2] * src1->ne[3];
++    return n >= min_n && src0->ne[0] >= 64 && src0->ne[1] >= 64;
++}
++
++// Rows per grab: guided self-scheduling. A worker takes max(min, remaining / (2 * nth)) rows (multiple of 16), so the
++// first grabs are large (one SGEMM call stays efficient) and the last ones small (GGML_CPU_SGEMM_MIN_ROWS, default 32).
++// A worker slowed by its core (a busy SMT sibling on a shared host, a migration) then takes fewer rows instead of
++// every op waiting for it. Per-thread SGEMM rate vs rows (K 4096, N 320): 171 -> 89, 96 -> 92, 64 -> 85, 32 -> 78 GFLOP/s.
++static int64_t ggml_cpu_sgemm_min_rows(void) {
++    static int value = -1;
++    if (value < 0) {
++        const char * env = getenv("GGML_CPU_SGEMM_MIN_ROWS");
++        value = env != NULL ? atoi(env) : 32;
++        value = value < 16 ? 16 : (value + 15) / 16 * 16;
++    }
++    return value;
++}
++
++static int64_t ggml_cpu_sgemm_grab_rows(int64_t remaining, int nth) {
++    const int64_t rows = (remaining + 2 * (int64_t) nth - 1) / (2 * (int64_t) nth);
++    return MAX(ggml_cpu_sgemm_min_rows(), (rows + 15) / 16 * 16);
++}
++
++static size_t ggml_cpu_sgemm_work_size(const struct ggml_tensor * dst, int n_tasks) {
++    const int64_t rows = MIN(dst->src[0]->ne[1], ggml_cpu_sgemm_grab_rows(dst->src[0]->ne[1], n_tasks));
++    return (size_t) n_tasks * (rows * ggml_cpu_sgemm_kc(dst->src[0]) * sizeof(float) + CACHE_LINE_SIZE);
++}
++
++static bool ggml_compute_forward_mul_mat_sgemm(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
++    if (params->use_ref || !ggml_cpu_sgemm_eligible(dst)) {
++        return false;
++    }
++    static pthread_once_t once = PTHREAD_ONCE_INIT;
++    pthread_once(&once, ggml_cpu_sgemm_blas_single_thread);
++    const struct ggml_tensor * src0 = dst->src[0];
++    const struct ggml_tensor * src1 = dst->src[1];
++    const int64_t K = src0->ne[0];
++    const int64_t R = src0->ne[1];
++    const int64_t N = src1->ne[1] * src1->ne[2] * src1->ne[3];
++    GGML_ASSERT(R <= INT_MAX);
++    // current_chunk = next free weight row; reset by worker 0 before anyone grabs
++    if (params->ith == 0) {
++        atomic_store_explicit(&params->threadpool->current_chunk, 0, memory_order_relaxed);
++    }
++    ggml_barrier(params->threadpool);
++    const int64_t kc = ggml_cpu_sgemm_kc(src0);
++    if (src0->type != GGML_TYPE_F32) {
++        GGML_ASSERT(params->wsize >= ggml_cpu_sgemm_work_size(dst, params->nth));
++    }
++    const int64_t max_rows = MIN(R, ggml_cpu_sgemm_grab_rows(R, params->nth));
++    float * panel = (float *) ((char *) params->wdata + params->ith * (max_rows * kc * sizeof(float) + CACHE_LINE_SIZE));
++    const ggml_to_float_t to_float = ggml_get_type_traits(src0->type)->to_float;
++    int r0 = atomic_load_explicit(&params->threadpool->current_chunk, memory_order_relaxed);
++    while (r0 < R) {
++        const int64_t r1 = MIN(R, r0 + ggml_cpu_sgemm_grab_rows(R - r0, params->nth));
++        if (!atomic_compare_exchange_weak_explicit(&params->threadpool->current_chunk, &r0, (int) r1,
++                                                   memory_order_relaxed, memory_order_relaxed)) {
++            continue;  // r0 now holds the current value
++        }
++        // dst[n][r] = sum_k src1[n][k] * src0[r][k]  (row-major N x R, this grab writes columns r0..r1)
++        if (src0->type == GGML_TYPE_F32) {
++            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int) N, (int) (r1 - r0), (int) K, 1.0f,
++                        (const float *) src1->data, (int) K,
++                        (const float *) ((const char *) src0->data + r0 * src0->nb[1]),
++                        (int) (src0->nb[1] / sizeof(float)), 0.0f, (float *) dst->data + r0, (int) R);
++        } else {
++            for (int64_t k0 = 0; k0 < K; k0 += kc) {
++                const int64_t kn = MIN(kc, K - k0);
++                const size_t off = ggml_row_size(src0->type, k0);
++                for (int64_t r = r0; r < r1; r++) {
++                    to_float((const char *) src0->data + r * src0->nb[1] + off, panel + (r - r0) * kn, kn);
++                }
++                cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int) N, (int) (r1 - r0), (int) kn, 1.0f,
++                            (const float *) src1->data + k0, (int) K, panel, (int) kn, k0 == 0 ? 0.0f : 1.0f,
++                            (float *) dst->data + r0, (int) R);
++            }
++        }
++        r0 = atomic_load_explicit(&params->threadpool->current_chunk, memory_order_relaxed);
++    }
++    return true;
++}
++#endif
++
+ void ggml_compute_forward_mul_mat(
+         const struct ggml_compute_params * params,
+               struct ggml_tensor * dst) {
+@@ -1259,6 +1399,12 @@ void ggml_compute_forward_mul_mat(
+         return;
+     }
+ 
++#if defined(GGML_CPU_SGEMM_BLAS)
++    if (ggml_compute_forward_mul_mat_sgemm(params, dst)) {
++        return;
++    }
++#endif
++
+     GGML_TENSOR_BINARY_OP_LOCALS
+ 
+     const int ith = params->ith;
+@@ -2868,6 +3014,11 @@ struct ggml_cplan ggml_graph_plan(
+                         if (node->src[1]->type != vec_dot_type) {
+                             cur = ggml_row_size(vec_dot_type, ggml_nelements(node->src[1]));
+                         }
++#if defined(GGML_CPU_SGEMM_BLAS)
++                        if (ggml_cpu_sgemm_eligible(node)) {
++                            cur = MAX(cur, ggml_cpu_sgemm_work_size(node, n_tasks));
++                        }
++#endif
+                     } break;
+                 case GGML_OP_MUL_MAT_ID:
+                     {
+@@ -2968,6 +3119,9 @@ struct ggml_cplan ggml_graph_plan(
+                         size_t decode   = sizeof(float)*(neq2*n_chunks*(2+DV) + n_tasks*(DK + 2*DV));
+ 
+                         cur += MAX(prefill, decode);
++#if defined(GGML_CPU_SGEMM_BLAS)
++                        cur = MAX(cur, ggml_cpu_fa_blas_work_size(node, n_tasks));
++#endif
+                     } break;
+                 case GGML_OP_FLASH_ATTN_BACK:
+                     {
+@@ -3496,6 +3650,78 @@ struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp
+     return ggml_threadpool_new_impl(tpp, NULL, NULL);
+ }
+ 
++#if defined(GGML_USE_OPENMP) && defined(__gnu_linux__)
++// edge-dit: OpenMP worker i runs on the i-th physical core of the process CPU set (one logical CPU per core, in CPU
++// order), so the workers stay on as few CCDs as possible and never share a core. Unpinned, the scheduler spreads the
++// workers and restacks them after barrier sleeps, and every op waits for its slowest worker. GGML_CPU_PIN: 1 = pin,
++// 0 = never, unset = pin only when the CPU set has more cores than workers (spare cores for the process's other
++// threads). The calling thread (worker 0) gets its own CPU set back after each graph.
++static int       ggml_ed_pin_cpus[GGML_MAX_N_THREADS];
++static int       ggml_ed_pin_n    = 0;
++static int       ggml_ed_pin_mode = -1;
++static cpu_set_t ggml_ed_pin_allowed;
++static pthread_once_t ggml_ed_pin_once = PTHREAD_ONCE_INIT;
++
++static void ggml_ed_pin_init(void) {
++    const char * env = getenv("GGML_CPU_PIN");
++    ggml_ed_pin_mode = env == NULL ? -1 : atoi(env) != 0;
++    if (ggml_ed_pin_mode == 0 || sched_getaffinity(0, sizeof(ggml_ed_pin_allowed), &ggml_ed_pin_allowed) != 0) {
++        ggml_ed_pin_mode = 0;
++        return;
++    }
++    for (int cpu = 0; cpu < CPU_SETSIZE && ggml_ed_pin_n < GGML_MAX_N_THREADS; cpu++) {
++        if (!CPU_ISSET(cpu, &ggml_ed_pin_allowed)) {
++            continue;
++        }
++        char path[128];
++        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
++        FILE * f = fopen(path, "r");
++        int first = cpu;
++        if (f != NULL) {
++            if (fscanf(f, "%d", &first) != 1) {
++                first = cpu;
++            }
++            fclose(f);
++        }
++        // one logical CPU per core: skip a CPU whose lower-numbered SMT sibling is already listed
++        if (first == cpu || first > cpu || !CPU_ISSET(first, &ggml_ed_pin_allowed)) {
++            ggml_ed_pin_cpus[ggml_ed_pin_n++] = cpu;
++        }
++    }
++}
++
++static bool ggml_ed_pin_active(int n_threads) {
++    pthread_once(&ggml_ed_pin_once, ggml_ed_pin_init);
++    return ggml_ed_pin_mode == 1 ? ggml_ed_pin_n > 0 : ggml_ed_pin_mode == -1 && ggml_ed_pin_n > n_threads;
++}
++
++static void ggml_ed_pin_worker(int ith, int n_threads) {
++    static __thread int pinned = -1;
++    if (!ggml_ed_pin_active(n_threads)) {
++        return;
++    }
++    const int cpu = ggml_ed_pin_cpus[ith % ggml_ed_pin_n];
++    if (pinned == cpu && ith != 0) {
++        return;
++    }
++    cpu_set_t one;
++    CPU_ZERO(&one);
++    CPU_SET(cpu, &one);
++    if (pthread_setaffinity_np(pthread_self(), sizeof(one), &one) == 0) {
++        pinned = cpu;
++    }
++}
++
++static void ggml_ed_pin_release(int n_threads) {
++    if (n_threads > 1 && ggml_ed_pin_active(n_threads)) {
++        pthread_setaffinity_np(pthread_self(), sizeof(ggml_ed_pin_allowed), &ggml_ed_pin_allowed);
++    }
++}
++#else
++static void ggml_ed_pin_worker(int ith, int n_threads) { UNUSED(ith); UNUSED(n_threads); }
++static void ggml_ed_pin_release(int n_threads) { UNUSED(n_threads); }
++#endif
++
+ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cplan * cplan) {
+     ggml_cpu_init();
+ 
+@@ -3541,6 +3767,8 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+             ggml_thread_apply_priority(threadpool->prio);
+             if (ggml_thread_cpumask_is_valid(threadpool->workers[ith].cpumask)) {
+                 ggml_thread_apply_affinity(threadpool->workers[ith].cpumask);
++            } else {
++                ggml_ed_pin_worker(ith, n_threads);
+             }
+             ggml_graph_compute_thread(&threadpool->workers[ith]);
+         }
+@@ -3563,6 +3791,7 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
+ 
+     // don't leave affinity set on the main thread
+     clear_numa_thread_affinity();
++    ggml_ed_pin_release(n_threads);
+ 
+     // edge-dit: print & reset per-op profile (all workers joined, main thread only)
+     if (ggml_ed_cpu_profile_enabled()) {
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index df35c01..b3d5871 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -9211,9 +9211,139 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+     }
+ }
+ 
++#if defined(GGML_CPU_SGEMM_BLAS)
++#include <cblas.h>
++// CPU attention as two single-thread OpenBLAS SGEMMs per (batch, head, block of GGML_FA_BLAS_QB queries):
++// S = scale*Q*K^T (+ F16 mask), row softmax in F32, O = S*V / rowsum. F16 K/V rows are widened to F32 exactly,
++// once per (kv head) per thread. GGML_CPU_FA_BLAS=0 disables it (same-binary A/B).
++static const int64_t GGML_FA_BLAS_QB = 64;
++
++static bool ggml_fa_blas_eligible(const ggml_tensor * dst) {
++    static int enabled = -1;
++    if (enabled < 0) {
++        const char * env = getenv("GGML_CPU_FA_BLAS");
++        enabled = env == nullptr || atoi(env) != 0;
++    }
++    const ggml_tensor * q = dst->src[0];
++    const ggml_tensor * k = dst->src[1];
++    const ggml_tensor * v = dst->src[2];
++    const ggml_tensor * mask  = dst->src[3];
++    const ggml_tensor * sinks = dst->src[4];
++    float max_bias = 0.0f;
++    float softcap  = 0.0f;
++    memcpy(&max_bias, (const float *) dst->op_params + 1, sizeof(float));
++    memcpy(&softcap,  (const float *) dst->op_params + 2, sizeof(float));
++    return enabled && sinks == nullptr && max_bias == 0.0f && softcap == 0.0f &&
++           (dst->op_params[3] == GGML_PREC_DEFAULT || dst->op_params[3] == GGML_PREC_F32) &&
++           dst->type == GGML_TYPE_F32 && dst->nb[0] == sizeof(float) &&
++           q->type == GGML_TYPE_F32 && q->nb[0] == sizeof(float) &&
++           k->type == v->type && (k->type == GGML_TYPE_F32 || k->type == GGML_TYPE_F16) &&
++           k->nb[0] == ggml_type_size(k->type) && v->nb[0] == ggml_type_size(v->type) &&
++           (mask == nullptr || (mask->type == GGML_TYPE_F16 && mask->nb[0] == sizeof(ggml_fp16_t) &&
++                                mask->ne[0] >= k->ne[1] && mask->ne[1] >= q->ne[1])) &&
++           q->ne[0] == k->ne[0] && k->ne[1] == v->ne[1] &&
++           q->ne[1] >= 16 && k->ne[1] >= 16 && k->ne[1] <= 16384 &&
++           q->ne[2] % k->ne[2] == 0 && q->ne[2] % v->ne[2] == 0 &&
++           q->ne[3] % k->ne[3] == 0 && q->ne[3] % v->ne[3] == 0;
++}
++
++static size_t ggml_fa_blas_floats_per_thread(const ggml_tensor * dst) {
++    const int64_t DK = dst->src[1]->ne[0], DV = dst->src[2]->ne[0], nkv = dst->src[1]->ne[1];
++    return (size_t) (nkv*(DK + DV) + GGML_FA_BLAS_QB*nkv + GGML_FA_BLAS_QB*DV) + CACHE_LINE_SIZE_F32;
++}
++
++size_t ggml_cpu_fa_blas_work_size(const struct ggml_tensor * dst, int n_tasks) {
++    return ggml_fa_blas_eligible(dst) ? sizeof(float) * ggml_fa_blas_floats_per_thread(dst) * (size_t) n_tasks : 0;
++}
++
++static bool ggml_compute_forward_flash_attn_ext_blas(const ggml_compute_params * params, ggml_tensor * dst) {
++    if (params->use_ref || !ggml_fa_blas_eligible(dst)) {
++        return false;
++    }
++    const ggml_tensor * q = dst->src[0];
++    const ggml_tensor * k = dst->src[1];
++    const ggml_tensor * v = dst->src[2];
++    const ggml_tensor * mask = dst->src[3];
++    const int64_t DK = k->ne[0], DV = v->ne[0], nq = q->ne[1], nkv = k->ne[1], nh = q->ne[2], nb = q->ne[3];
++    const int64_t QB = GGML_FA_BLAS_QB;
++    float scale = 1.0f;
++    memcpy(&scale, (const float *) dst->op_params + 0, sizeof(float));
++
++    // contiguous task range per thread, head-major, so a thread re-widens K/V only when its head changes
++    const int64_t nqb = (nq + QB - 1) / QB, ntask = nb * nh * nqb;
++    const int64_t t0 = ntask * params->ith / params->nth, t1 = ntask * (params->ith + 1) / params->nth;
++    float * kf = (float *) params->wdata + ggml_fa_blas_floats_per_thread(dst) * params->ith;
++    float * vf = kf + nkv*DK;
++    float * s  = vf + nkv*DV;
++    float * o  = s + QB*nkv;
++    float row_scale[GGML_FA_BLAS_QB];
++    const bool f16 = k->type == GGML_TYPE_F16;
++    int64_t cached = -1;
++    const float * kp = kf;
++    const float * vp = vf;
++    int ldk = (int) DK, ldv = (int) DV;
++    for (int64_t t = t0; t < t1; ++t) {
++        const int64_t iq3 = t / (nh*nqb), iq2 = (t / nqb) % nh, q0 = (t % nqb) * QB, qn = std::min(QB, nq - q0);
++        const int64_t ik2 = iq2 / (nh / k->ne[2]), ik3 = iq3 / (nb / k->ne[3]);
++        const int64_t iv2 = iq2 / (nh / v->ne[2]), iv3 = iq3 / (nb / v->ne[3]);
++        const char * kbase = (const char *) k->data + ik2*k->nb[2] + ik3*k->nb[3];
++        const char * vbase = (const char *) v->data + iv2*v->nb[2] + iv3*v->nb[3];
++        if (f16) {
++            const int64_t key = (ik3*k->ne[2] + ik2) * (v->ne[2]*v->ne[3]) + (iv3*v->ne[2] + iv2);
++            if (key != cached) {
++                for (int64_t j = 0; j < nkv; ++j) {
++                    ggml_cpu_fp16_to_fp32((const ggml_fp16_t *) (kbase + j*k->nb[1]), kf + j*DK, DK);
++                    ggml_cpu_fp16_to_fp32((const ggml_fp16_t *) (vbase + j*v->nb[1]), vf + j*DV, DV);
++                }
++                cached = key;
++            }
++        } else {
++            kp = (const float *) kbase; ldk = (int) (k->nb[1] / sizeof(float));
++            vp = (const float *) vbase; ldv = (int) (v->nb[1] / sizeof(float));
++        }
++        const float * qp = (const float *) ((const char *) q->data + q0*q->nb[1] + iq2*q->nb[2] + iq3*q->nb[3]);
++        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, (int) qn, (int) nkv, (int) DK, scale,
++                    qp, (int) (q->nb[1] / sizeof(float)), kp, ldk, 0.0f, s, (int) nkv);
++        for (int64_t i = 0; i < qn; ++i) {
++            float * srow = s + i*nkv;
++            if (mask != nullptr) {
++                const ggml_fp16_t * mp = (const ggml_fp16_t *) ((const char *) mask->data + (q0 + i)*mask->nb[1] +
++                                                                (iq2 % mask->ne[2])*mask->nb[2] + (iq3 % mask->ne[3])*mask->nb[3]);
++                for (int64_t j = 0; j < nkv; ++j) {
++                    srow[j] += GGML_CPU_FP16_TO_FP32(mp[j]);
++                }
++            }
++            float mx = -INFINITY;
++            ggml_vec_max_f32((int) nkv, &mx, srow);
++            if (mx == -INFINITY) {
++                memset(srow, 0, nkv*sizeof(float));  // fully masked row: output 0, like the reference path
++                row_scale[i] = 0.0f;
++                continue;
++            }
++            const ggml_float sum = ggml_vec_soft_max_f32((int) nkv, srow, srow, mx);
++            row_scale[i] = sum > 0 ? (float) (1.0 / sum) : 0.0f;
++        }
++        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int) qn, (int) DV, (int) nkv, 1.0f,
++                    s, (int) nkv, vp, ldv, 0.0f, o, (int) DV);
++        for (int64_t i = 0; i < qn; ++i) {
++            float * out = (float *) ((char *) dst->data + (iq3*nq*nh + iq2 + (q0 + i)*nh)*dst->nb[1]);
++            for (int64_t d = 0; d < DV; ++d) {
++                out[d] = o[i*DV + d] * row_scale[i];
++            }
++        }
++    }
++    return true;
++}
++#endif
++
+ void ggml_compute_forward_flash_attn_ext(
+         const ggml_compute_params * params,
+         ggml_tensor * dst) {
++#if defined(GGML_CPU_SGEMM_BLAS)
++    if (ggml_compute_forward_flash_attn_ext_blas(params, dst)) {
++        return;
++    }
++#endif
+ #if GGML_USE_ONEDNN
+     // edge-dit: fused bf16 AMX flash attention (brgemm ukernel). Handles the common
+     // no-mask, no-softcap, f16/f32 case; falls back to ggml otherwise. Env kill-switch
+diff --git a/src/ggml-cpu/ops.h b/src/ggml-cpu/ops.h
+index 7e7fed8..709d3b3 100644
+--- a/src/ggml-cpu/ops.h
++++ b/src/ggml-cpu/ops.h
+@@ -91,6 +91,9 @@ void ggml_compute_forward_leaky_relu(const struct ggml_compute_params * params,
+ void ggml_compute_forward_tri(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_fill(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_flash_attn_ext(const struct ggml_compute_params * params, struct ggml_tensor * dst);
++#if defined(GGML_CPU_SGEMM_BLAS)
++size_t ggml_cpu_fa_blas_work_size(const struct ggml_tensor * dst, int n_tasks);  // 0 when the BLAS attention path does not apply
++#endif
+ void ggml_compute_forward_flash_attn_back(
+         const struct ggml_compute_params * params,
+         const bool masked,

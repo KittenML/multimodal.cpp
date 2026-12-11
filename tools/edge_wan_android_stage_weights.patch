@@ -1,0 +1,152 @@
+diff --git a/include/edge-dit.h b/include/edge-dit.h
+index 47846d2..c206e49 100644
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -213,6 +213,7 @@ typedef struct ed_context_params_t {
+     const char * embeddings_connectors_path;
+     const char * latent_upscaler_path;
+     int fit_fps;                  // target video fps for audio-aware compute-buffer measurement (0 = default 24)
++    bool stage_weights;           // Wan: hold text-encoder and DiT weights on the device only for their phase, reloading them from the model files per request
+ } ed_context_params_t;
+ 
+ typedef struct ed_sample_params_t {
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 1e9d70b..d3f0c1f 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -85,6 +85,31 @@ static sd::Tensor<float> ti2v_reference_pixels(const ed_image_t& image, int widt
+     return crop.unsqueeze(2);
+ }
+ 
++// stage_weights: free a component's weights after its phase. The tensor descriptors stay, so
++// load_weights() can allocate a fresh buffer and read the same tensors back from the model files.
++template <typename Component>
++static void drop_weights(Component& component) {
++    std::map<std::string, ggml_tensor*> tensors;
++    component.get_param_tensors(tensors);
++    component.free_params_buffer();
++    for (auto& item : tensors) {
++        item.second->data = nullptr;
++        item.second->buffer = nullptr;
++    }
++}
++
++template <typename Component>
++static bool load_weights(Component& component, ModelLoader& loader, int n_threads) {
++    component.alloc_params_buffer();
++    if (component.get_params_buffer_size() == 0) {
++        return false;
++    }
++    std::map<std::string, ggml_tensor*> tensors;
++    component.get_param_tensors(tensors);
++    // The "" prefix skips every file tensor outside this component without a log line.
++    return loader.load_tensors(tensors, {""}, n_threads, false);
++}
++
+ static const char* safe_cstr(const char* p) {
+     return p != nullptr ? p : "";
+ }
+@@ -296,6 +321,9 @@ bool WanPipeline::prepare(const ed_context_params_t& params,
+     if (!ed_version_is_wan(version_)) {
+         return set_error(error, "WanPipeline got non-Wan model version");
+     }
++    stage_weights_ = params.stage_weights;
++    // The engine owns the loader (non-const) and keeps it alive for the pipeline's lifetime.
++    loader_ = const_cast<ModelLoader*>(&loader);
+ 
+     if (!build_components(loader, error)) {
+         return false;
+@@ -488,8 +516,10 @@ bool WanPipeline::register_tensors(PipelineTensorRegistry& registry, std::string
+         return set_error(error, "WanPipeline components are not initialized");
+     }
+ 
+-    conditioner_->alloc_params_buffer();
+-    conditioner_->get_param_tensors(registry.tensors());
++    if (!stage_weights_) {
++        conditioner_->alloc_params_buffer();
++        conditioner_->get_param_tensors(registry.tensors());
++    }
+     // TE params buffer now allocated: real weight size is known. Set a TE-specific segment
+     // budget so an offloaded TE (Wan umT5) segments instead of staging whole. No-op resident.
+     conditioner_->set_max_graph_vram_bytes(
+@@ -500,8 +530,10 @@ bool WanPipeline::register_tensors(PipelineTensorRegistry& registry, std::string
+         clip_vision_->get_param_tensors(registry.tensors());
+     }
+ 
+-    diffusion_->alloc_params_buffer();
+-    diffusion_->get_param_tensors(registry.tensors());
++    if (!stage_weights_) {
++        diffusion_->alloc_params_buffer();
++        diffusion_->get_param_tensors(registry.tensors());
++    }
+ 
+     if (high_noise_diffusion_) {
+         high_noise_diffusion_->alloc_params_buffer();
+@@ -521,6 +553,10 @@ bool WanPipeline::register_tensors(PipelineTensorRegistry& registry, std::string
+ }
+ 
+ void WanPipeline::build_ignore_tensors(PipelineTensorRegistry& registry) const {
++    if (stage_weights_) {  // loaded per phase in generate_video
++        registry.ignore_prefix("text_encoders.");
++        registry.ignore_prefix("model.diffusion_model.");
++    }
+     registry.ignore_prefix("model.diffusion_model.__x0__");
+     registry.ignore_prefix("model.diffusion_model.__32x32__");
+     registry.ignore_prefix("model.diffusion_model.__index_timestep_zero__");
+@@ -1598,13 +1634,27 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+ 
+     WanVideoConditionPack conditions;
+     emit_phase_marker("encode", "begin");
+-    if (!prepare_text_conditions(params,
+-                                 sd::Tensor<float>(),
+-                                 sd::Tensor<float>(),
+-                                 &conditions,
+-                                 error)) {
++    if (stage_weights_ && !load_weights(*conditioner_, *loader_, runtime_->n_threads())) {
++        drop_weights(*conditioner_);
++        set_error(error, "failed to load the Wan text encoder weights");
++        return ED_STATUS_MODEL_LOAD_FAILED;
++    }
++    const bool conditioned = prepare_text_conditions(params,
++                                                     sd::Tensor<float>(),
++                                                     sd::Tensor<float>(),
++                                                     &conditions,
++                                                     error);
++    if (stage_weights_) {
++        drop_weights(*conditioner_);
++    }
++    if (!conditioned) {
+         return ED_STATUS_GENERATION_FAILED;
+     }
++    if (stage_weights_ && !load_weights(*diffusion_, *loader_, runtime_->n_threads())) {
++        drop_weights(*diffusion_);
++        set_error(error, "failed to load the Wan DiT weights");
++        return ED_STATUS_MODEL_LOAD_FAILED;
++    }
+ 
+     const int64_t sample_start = ggml_time_ms();
+     emit_phase_marker("encode", "end");
+@@ -1619,6 +1669,9 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+     const int64_t sample_end = ggml_time_ms();
+     LOG_INFO("wan sampling completed, taking %.2fs", (sample_end - sample_start) / 1000.0f);
+     emit_phase_marker("denoise", "end");
++    if (stage_weights_) {
++        drop_weights(*diffusion_);
++    }
+ 
+     if (final_latent.empty()) {
+         if (error != nullptr && error->empty()) {
+diff --git a/src/dit_models/pipelines/wan_pipeline.hpp b/src/dit_models/pipelines/wan_pipeline.hpp
+index 9f161f3..e870f05 100644
+--- a/src/dit_models/pipelines/wan_pipeline.hpp
++++ b/src/dit_models/pipelines/wan_pipeline.hpp
+@@ -77,6 +77,9 @@ private:
+ 
+     bool using_tae_for_main_ = false;
+     bool ti2v_reference_enabled_ = false;
++    // stage_weights: text-encoder and DiT weights are loaded for their phase and freed after it.
++    bool stage_weights_ = false;
++    ModelLoader* loader_ = nullptr;
+     float default_flow_shift_ = 5.0f;
+ 
+     bool build_components(const ModelLoader& loader, std::string* error);

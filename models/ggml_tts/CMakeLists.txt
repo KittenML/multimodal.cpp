@@ -1,0 +1,25 @@
+set(MM_GGML_TTS_SDK "" CACHE PATH "Prefix containing audiocpp.h and libaudiocpp")
+if(NOT MM_GGML_TTS_SDK)
+  message(FATAL_ERROR "The ggml_tts plugin requires MM_GGML_TTS_SDK")
+endif()
+find_path(MM_GGML_TTS_INCLUDE audiocpp.h PATHS "${MM_GGML_TTS_SDK}/include"
+  NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+find_library(MM_GGML_TTS_LIBRARY audiocpp PATHS "${MM_GGML_TTS_SDK}/lib" "${MM_GGML_TTS_SDK}/lib64"
+  NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+add_library(mm_model_ggml_tts OBJECT plugin.cc perth.cc)
+target_include_directories(mm_model_ggml_tts SYSTEM PRIVATE "${MM_GGML_TTS_INCLUDE}")
+target_link_libraries(mm_model_ggml_tts PUBLIC mm_core_iface "${MM_GGML_TTS_LIBRARY}")
+option(MM_GGML_TTS_STREAMING "Enable Qwen3 streaming callbacks from the extended GGML SDK" OFF)
+if(MM_GGML_TTS_STREAMING)
+  target_compile_definitions(mm_model_ggml_tts PRIVATE MM_GGML_TTS_STREAMING)
+endif()
+if(MM_GPU STREQUAL "HIP" AND MM_SPEECH_CPP_ROOT)
+  find_path(MM_SPEECH_CPP_INCLUDE speech.h PATHS "${MM_SPEECH_CPP_ROOT}/include"
+    NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+  find_library(MM_SPEECH_CPP_LIBRARY speech PATHS "${MM_SPEECH_CPP_ROOT}/lib"
+    NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+  target_include_directories(mm_model_ggml_tts SYSTEM PRIVATE "${MM_SPEECH_CPP_INCLUDE}")
+  target_link_libraries(mm_model_ggml_tts PUBLIC "${MM_SPEECH_CPP_LIBRARY}")
+  target_compile_definitions(mm_model_ggml_tts PRIVATE MM_GGML_TTS_SPEECH_CPP)
+endif()
+mm_target(mm_model_ggml_tts)

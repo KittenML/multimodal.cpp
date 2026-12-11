@@ -1,0 +1,38 @@
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -7883,18 +7883,20 @@
+ protected:
+     int64_t embedding_dim;
+     int64_t num_embeddings;
++    bool retain_q6_k;
+     void init_params(ggml_context* ctx, const String2TensorStorage& tensor_storage_map, const std::string prefix = "") override {
+         enum ggml_type wtype = get_type(prefix + "weight", tensor_storage_map, GGML_TYPE_F32);
+-        if (!support_get_rows(wtype)) {
++        if (!support_get_rows(wtype) && !(retain_q6_k && wtype == GGML_TYPE_Q6_K)) {
+             wtype = GGML_TYPE_F32;
+         }
+         params["weight"] = ggml_new_tensor_2d(ctx, wtype, embedding_dim, num_embeddings);
+     }
+ 
+ public:
+-    Embedding(int64_t num_embeddings, int64_t embedding_dim)
++    Embedding(int64_t num_embeddings, int64_t embedding_dim, bool retain_q6_k = false)
+         : embedding_dim(embedding_dim),
+-          num_embeddings(num_embeddings) {
++          num_embeddings(num_embeddings),
++          retain_q6_k(retain_q6_k) {
+     }
+ 
+     ggml_tensor* forward(GGMLRunnerContext* ctx,
+--- a/src/dit_models/components/text_encoders/t5.hpp
++++ b/src/dit_models/components/text_encoders/t5.hpp
+@@ -304,7 +304,8 @@
+                                                                    params.num_heads,
+                                                                    params.relative_attention));
+         blocks["shared"]  = std::shared_ptr<GGMLBlock>(new Embedding(params.vocab_size,
+-                                                                     params.model_dim));
++                                                                     params.model_dim,
++                                                                     std::getenv("ED_T5_EMBEDDING_Q6_K") != nullptr));
+     }
+ 
+     ggml_tensor* forward(GGMLRunnerContext* ctx,

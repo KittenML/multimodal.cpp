@@ -1,0 +1,413 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 1086893..e67729f 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -6190,7 +6190,7 @@ protected:
+
+         const bool offload_active = max_graph_vram_bytes > 0 &&
+                                     params_backend != runtime_backend &&
+-                                    !params_on_runtime_backend &&
++                                    !params_on_runtime_backend && !phase_params_pinned_ &&
+                                     !ggml_backend_is_cpu(runtime_backend);
+         if (!offload_active) {
+             return false;
+@@ -6214,7 +6214,7 @@ protected:
+     bool can_attempt_graph_cut_segmented_compute() const {
+         return (max_graph_vram_bytes > 0 &&
+                 params_backend != runtime_backend &&
+-                !params_on_runtime_backend &&
++                !params_on_runtime_backend && !phase_params_pinned_ &&
+                 !ggml_backend_is_cpu(runtime_backend)) ||
+                (process_group_ != nullptr && process_group_->enabled());
+     }
+@@ -6417,7 +6417,7 @@ protected:
+         // params_already_resident: the segment loop (double-buffer prefetch) has
+         // already swapped this segment's weights onto the GPU, so skip the internal
+         // offload/restore entirely. Default false keeps every other caller identical.
+-        const bool weights_already_resident = params_already_resident || params_on_runtime_backend;
++        const bool weights_already_resident = params_already_resident || params_on_runtime_backend || phase_params_pinned_;
+         const bool use_partial_param_offload = !runtime_param_tensors.empty() && !weights_already_resident;
+         int64_t t_offload_begin              = ggml_time_ms();
+         if (weights_already_resident) {
+@@ -6929,6 +6929,18 @@ public:
+         return false;
+     }
+
++    bool stage_params_for_phase(const std::vector<ggml_tensor*>& tensors) {
++        if (tensors.empty()) {
++            return stage_params_for_phase();
++        }
++        if (params_backend == runtime_backend || params_on_runtime_backend) {
++            return true;
++        }
++        GGML_ASSERT(!phase_params_pinned_);
++        phase_params_pinned_ = offload_partial_params(tensors);
++        return phase_params_pinned_;
++    }
++
+     void release_params_after_phase() {
+         if (!phase_params_pinned_) {
+             return;
+@@ -7150,7 +7162,6 @@ public:
+         // The reuse graph's tensors point into the buffer just freed; invalidate so
+         // the next compute_reuse() rebuilds instead of re-executing dangling nodes.
+         invalidate_persistent_graph();
+-        restore_partial_params();
+         if (!phase_params_pinned_) {
+             restore_all_params();
+         }
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+index 17c745f..aaba484 100644
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -682,6 +682,17 @@ struct LTXAVModel : public DiffusionModel {
+     void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors) override { ltx.get_param_tensors(tensors, prefix); }
+     size_t get_params_buffer_size() override { return ltx.get_params_buffer_size(); }
+     bool stage_params_for_phase() { return ltx.stage_params_for_phase(); }
++    bool stage_params_for_phase(const std::vector<ggml_tensor*>& tensors) {
++        return ltx.stage_params_for_phase(tensors);
++    }
++    std::vector<ggml_tensor*> collect_connector_weights() {
++        return ltx.collect_connector_weights();
++    }
++    size_t collect_denoise_weights(const sd::Tensor<float>& cond,
++                                   const sd::Tensor<float>* uncond,
++                                   std::vector<ggml_tensor*>& tensors) {
++        return ltx.collect_denoise_weights(cond, uncond, tensors);
++    }
+     void release_params_after_phase() { ltx.release_params_after_phase(); }
+     void set_process_group(std::shared_ptr<edgedit::parallel::ProcessGroup> group) override { ltx.set_process_group(std::move(group)); }
+     int64_t get_adm_in_channels() override { return 0; }
+@@ -702,6 +713,10 @@ struct LTXAVModel : public DiffusionModel {
+                                              conditioned);
+     }
+
++    sd::Tensor<float> prepare_dual_context(int n_threads, const sd::Tensor<float>& input) {
++        return ltx.prepare_dual_context(n_threads, input);
++    }
++
+     sd::Tensor<float> compute(int n_threads, const DiffusionParams& p) override {
+         GGML_ASSERT(p.x != nullptr && p.timesteps != nullptr);
+         return ltx.compute(n_threads,
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 4f5ae50..522654c 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1754,6 +1754,58 @@ namespace LTXV {
+             model.get_param_tensors(tensors, prefix);
+         }
+
++        std::vector<ggml_tensor*> collect_connector_weights() {
++            const auto video_connector = prefix + ".video_embeddings_connector.";
++            const auto audio_connector = prefix + ".audio_embeddings_connector.";
++            const auto video_projection = prefix + ".caption_projection.";
++            const auto audio_projection = prefix + ".audio_caption_projection.";
++            std::map<std::string, ggml_tensor*> named;
++            get_param_tensors(named);
++            std::vector<ggml_tensor*> weights;
++            for (const auto& [name, tensor] : named) {
++                if (name.compare(0, video_connector.size(), video_connector) == 0 ||
++                    name.compare(0, audio_connector.size(), audio_connector) == 0 ||
++                    name.compare(0, video_projection.size(), video_projection) == 0 ||
++                    name.compare(0, audio_projection.size(), audio_projection) == 0) {
++                    weights.push_back(tensor);
++                }
++            }
++            return weights;
++        }
++
++        size_t collect_denoise_weights(const sd::Tensor<float>& cond,
++                                       const sd::Tensor<float>* uncond,
++                                       std::vector<ggml_tensor*>& weights) {
++            const auto projected_channels = config.cross_attention_dim + config.audio_cross_attention_dim;
++            const auto is_prepared = [projected_channels](const sd::Tensor<float>& context) {
++                const auto& shape = context.shape();
++                return shape.size() >= 2 && shape[0] == projected_channels && shape[1] >= 1024;
++            };
++            if (!is_prepared(cond) || (uncond != nullptr && !is_prepared(*uncond)) ||
++                (process_group_ != nullptr && process_group_->enabled())) {
++                return get_params_buffer_size();
++            }
++
++            std::map<std::string, ggml_tensor*> named;
++            get_param_tensors(named);
++            const auto video_prefix = prefix + ".video_embeddings_connector.";
++            const auto audio_prefix = prefix + ".audio_embeddings_connector.";
++            const auto buffer_type = ggml_backend_get_default_buffer_type(runtime_backend);
++            const auto alignment = ggml_backend_buft_get_alignment(buffer_type);
++            size_t bytes = 0;
++            weights.reserve(named.size());
++            for (const auto& [name, tensor] : named) {
++                if (name.compare(0, video_prefix.size(), video_prefix) == 0 ||
++                    name.compare(0, audio_prefix.size(), audio_prefix) == 0) {
++                    continue;
++                }
++                weights.push_back(tensor);
++                const size_t allocated = ggml_backend_buft_get_alloc_size(buffer_type, tensor);
++                bytes += (allocated + alignment - 1) / alignment * alignment;
++            }
++            return bytes;
++        }
++
+         std::pair<sd::Tensor<float>, sd::Tensor<float>> split_av_latents(const sd::Tensor<float>& x_tensor,
+                                                                          int audio_length) const {
+             if (x_tensor.empty()) {
+@@ -1815,6 +1867,79 @@ namespace LTXV {
+             return ggml_concat(ctx, vx, ax, 3);
+         }
+
++        std::pair<ggml_tensor*, ggml_tensor*> connector_rope(ggml_tensor* context,
++                                                              bool run_audio_context) {
++            bool needs_video_connector_pe =
++                config.use_connector &&
++                context != nullptr &&
++                (context->ne[0] == config.connector_hidden_size ||
++                 ((context->ne[0] == config.cross_attention_dim + config.audio_cross_attention_dim ||
++                   context->ne[0] == config.caption_channels * 2) &&
++                  context->ne[1] < 1024));
++            ggml_tensor* video_connector_pe = nullptr;
++            if (needs_video_connector_pe) {
++                int64_t seq_len      = context->ne[1];
++                int64_t target_len   = std::max<int64_t>(1024, seq_len);
++                int64_t duplications = (target_len + config.connector_num_registers - 1) / config.connector_num_registers;
++                int64_t full_len     = seq_len + duplications * config.connector_num_registers - seq_len;
++                connector_pe_vec     = build_1d_rope_matrix(full_len, static_cast<int>(config.connector_hidden_size), static_cast<int>(config.connector_num_heads), 10000.f, 4096.f, true);
++                video_connector_pe   = ggml_new_tensor_4d(compute_ctx, GGML_TYPE_F32, 2, 2, config.connector_head_dim / 2, full_len * config.connector_num_heads);
++                ggml_set_name(video_connector_pe, "ltxav_video_connector_pe");
++                set_backend_tensor_data(video_connector_pe, connector_pe_vec.data());
++            }
++
++            bool needs_audio_connector_pe =
++                run_audio_context &&
++                config.use_audio_connector &&
++                context != nullptr &&
++                (context->ne[0] == config.audio_connector_hidden_size ||
++                 ((context->ne[0] == config.cross_attention_dim + config.audio_cross_attention_dim ||
++                   context->ne[0] == config.caption_channels * 2) &&
++                  context->ne[1] < 1024));
++            ggml_tensor* audio_connector_pe = nullptr;
++            if (needs_audio_connector_pe) {
++                int64_t seq_len        = context->ne[1];
++                int64_t target_len     = std::max<int64_t>(1024, seq_len);
++                int64_t duplications   = (target_len + config.audio_connector_num_registers - 1) / config.audio_connector_num_registers;
++                int64_t full_len       = seq_len + duplications * config.audio_connector_num_registers - seq_len;
++                audio_connector_pe_vec = build_1d_rope_matrix(full_len, static_cast<int>(config.audio_connector_hidden_size), static_cast<int>(config.audio_connector_num_heads), 10000.f, 4096.f, true);
++                audio_connector_pe     = ggml_new_tensor_4d(compute_ctx, GGML_TYPE_F32, 2, 2, config.audio_connector_head_dim / 2, full_len * config.audio_connector_num_heads);
++                ggml_set_name(audio_connector_pe, "ltxav_audio_connector_pe");
++                set_backend_tensor_data(audio_connector_pe, audio_connector_pe_vec.data());
++            }
++
++            return {video_connector_pe, audio_connector_pe};
++        }
++
++        sd::Tensor<float> prepare_dual_context(int n_threads, const sd::Tensor<float>& input) {
++            if (input.empty() || input.shape().size() < 2 ||
++                input.shape()[0] != config.cross_attention_dim + config.audio_cross_attention_dim ||
++                input.shape()[1] >= 1024 || !config.use_connector || !config.use_audio_connector) {
++                return input;
++            }
++            auto get_graph = [&]() -> ggml_cgraph* {
++                auto graph = new_graph_custom(LTXAV_GRAPH_SIZE);
++                auto context = make_input(input);
++                auto [video_pe, audio_pe] = connector_rope(context, true);
++                auto runner_ctx = get_context();
++                auto [video, audio] = model.preprocess_contexts(&runner_ctx, context, video_pe, audio_pe, true);
++                if (video == nullptr || audio == nullptr || video->ne[1] != audio->ne[1]) {
++                    return nullptr;
++                }
++                if (video->type != audio->type) {
++                    video = ggml_cast(compute_ctx, video, GGML_TYPE_F32);
++                    audio = ggml_cast(compute_ctx, audio, GGML_TYPE_F32);
++                }
++                auto result = ggml_concat(compute_ctx, video, audio, 0);
++                sd::ggml_graph_cut::mark_graph_cut(result, "ltxav.prompt_context", "context");
++                ggml_build_forward_expand(graph, result);
++                return graph;
++            };
++            auto result = take_or_empty(GGMLRunner::compute<float>(get_graph, n_threads, true, false));
++            if (result.shape().size() < 2 || result.shape()[1] < 1024) return {};
++            return result;
++        }
++
+         ggml_cgraph* build_graph(const sd::Tensor<float>& x_tensor,
+                                  const sd::Tensor<float>& timesteps_tensor,
+                                  const sd::Tensor<float>& context_tensor         = {},
+@@ -1917,48 +2042,8 @@ namespace LTXV {
+                 set_backend_tensor_data(audio_cross_pe, audio_cross_pe_vec.data());
+             }
+
+-            bool needs_video_connector_pe =
+-                config.use_connector &&
+-                context != nullptr &&
+-                (context->ne[0] == config.connector_hidden_size ||
+-                 ((context->ne[0] == config.cross_attention_dim + config.audio_cross_attention_dim ||
+-                   context->ne[0] == config.caption_channels * 2) &&
+-                  context->ne[1] < 1024));
+-            ggml_tensor* video_connector_pe = nullptr;
+-            if (needs_video_connector_pe) {
+-                int64_t seq_len      = context->ne[1];
+-                int64_t target_len   = std::max<int64_t>(1024, seq_len);
+-                int64_t duplications = (target_len + config.connector_num_registers - 1) / config.connector_num_registers;
+-                int64_t full_len     = seq_len + duplications * config.connector_num_registers - seq_len;
+-                connector_pe_vec     = build_1d_rope_matrix(full_len, static_cast<int>(config.connector_hidden_size), static_cast<int>(config.connector_num_heads), 10000.f, 4096.f, true);
+-                video_connector_pe   = ggml_new_tensor_4d(compute_ctx, GGML_TYPE_F32, 2, 2, config.connector_head_dim / 2, full_len * config.connector_num_heads);
+-                ggml_set_name(video_connector_pe, "ltxav_video_connector_pe");
+-                set_backend_tensor_data(video_connector_pe, connector_pe_vec.data());
+-            }
+-
+-            bool run_audio_context =
+-                ax != nullptr &&
+-                ggml_nelements(ax) > 0 &&
+-                ax->ne[1] > 0;
+-            bool needs_audio_connector_pe =
+-                run_audio_context &&
+-                config.use_audio_connector &&
+-                context != nullptr &&
+-                (context->ne[0] == config.audio_connector_hidden_size ||
+-                 ((context->ne[0] == config.cross_attention_dim + config.audio_cross_attention_dim ||
+-                   context->ne[0] == config.caption_channels * 2) &&
+-                  context->ne[1] < 1024));
+-            ggml_tensor* audio_connector_pe = nullptr;
+-            if (needs_audio_connector_pe) {
+-                int64_t seq_len        = context->ne[1];
+-                int64_t target_len     = std::max<int64_t>(1024, seq_len);
+-                int64_t duplications   = (target_len + config.audio_connector_num_registers - 1) / config.audio_connector_num_registers;
+-                int64_t full_len       = seq_len + duplications * config.audio_connector_num_registers - seq_len;
+-                audio_connector_pe_vec = build_1d_rope_matrix(full_len, static_cast<int>(config.audio_connector_hidden_size), static_cast<int>(config.audio_connector_num_heads), 10000.f, 4096.f, true);
+-                audio_connector_pe     = ggml_new_tensor_4d(compute_ctx, GGML_TYPE_F32, 2, 2, config.audio_connector_head_dim / 2, full_len * config.audio_connector_num_heads);
+-                ggml_set_name(audio_connector_pe, "ltxav_audio_connector_pe");
+-                set_backend_tensor_data(audio_connector_pe, audio_connector_pe_vec.data());
+-            }
++            const bool run_audio_context = ax != nullptr && ggml_nelements(ax) > 0 && ax->ne[1] > 0;
++            auto [video_connector_pe, audio_connector_pe] = connector_rope(context, run_audio_context);
+
+             auto runner_ctx = get_context();
+             auto out_pair   = model.forward(&runner_ctx,
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index dfdf8d3..a9c1b47 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -7,6 +7,7 @@
+ #include <ctime>
+ #include <limits>
+ #include <map>
++#include <string_view>
+ #include <vector>
+
+ #define STB_IMAGE_RESIZE_IMPLEMENTATION
+@@ -81,8 +82,9 @@ public:
+         }
+     }
+
+-    bool stage() {
+-        active_ = runner_ != nullptr && runner_->stage_params_for_phase();
++    template <typename... Args>
++    bool stage(Args&&... args) {
++        active_ = runner_ != nullptr && runner_->stage_params_for_phase(std::forward<Args>(args)...);
+         return active_;
+     }
+
+@@ -827,14 +829,49 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         set_error(error, "LTX-2.3 scheduler returned an invalid sigma sequence");
+         return {};
+     }
++    const auto* cond_context = &conditions.cond.c_crossattn;
++    const auto* uncond_context = &conditions.uncond.c_crossattn;
++    sd::Tensor<float> processed_cond;
++    sd::Tensor<float> processed_uncond;
++    const char* prepare_context = std::getenv("ED_LTX_PREPARE_CONTEXT");
++    if (prepare_context != nullptr && std::string_view(prepare_context) == "1" && audio_length > 0) {
++        const int64_t started = ggml_time_ms();
++        PhaseParamsGuard<LTXAVModel> connector_guard(diffusion_.get());
++        const char* stage_connector = std::getenv("ED_LTX_RESIDENT_CONNECTORS_ONLY");
++        if (stage_connector != nullptr && std::string_view(stage_connector) == "1") {
++            auto connector_weights = diffusion_->collect_connector_weights();
++            if (!connector_weights.empty()) {
++                if (connector_guard.stage(connector_weights)) {
++                    LOG_INFO("LTX connector phase staged %zu tensors for positive/negative contexts", connector_weights.size());
++                } else {
++                    LOG_WARN("LTX connector-only staging could not fit the device");
++                }
++            }
++        }
++        processed_cond = diffusion_->prepare_dual_context(runtime_->n_threads(), *cond_context);
++        if (processed_cond.empty()) {
++            set_error(error, "LTX connector context precomputation failed");
++            return {};
++        }
++        cond_context = &processed_cond;
++        if (!conditions.uncond.empty()) {
++            processed_uncond = diffusion_->prepare_dual_context(runtime_->n_threads(), *uncond_context);
++            if (processed_uncond.empty()) {
++                set_error(error, "LTX unconditional connector context precomputation failed");
++                return {};
++            }
++            uncond_context = &processed_uncond;
++        }
++        LOG_INFO("LTX connector contexts prepared in %.3fs", (ggml_time_ms() - started) / 1000.0);
++    }
+     PhaseParamsGuard<LTXAVModel> phase_guard(diffusion_.get());
+     if (diffusion_offload_) {
+-        const auto context_tokens_for = [](const SDCondition& condition) {
+-            const auto& shape = condition.c_crossattn.shape();
++        const auto context_tokens_for = [](const sd::Tensor<float>& context) {
++            const auto& shape = context.shape();
+             return shape.size() > 1 && shape[1] > 0 ? static_cast<int>(shape[1]) : 0;
+         };
+-        const int context_tokens = std::max(context_tokens_for(conditions.cond),
+-                                            context_tokens_for(conditions.uncond));
++        const int context_tokens = std::max(context_tokens_for(*cond_context),
++                                            context_tokens_for(*uncond_context));
+         const size_t measured_compute = context_tokens > 0
+                                             ? diffusion_->measure_compute_buffer_at(
+                                                   static_cast<int>(init_latent.shape()[0]),
+@@ -844,11 +881,18 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                                                   context_tokens,
+                                                   !denoise_mask.empty())
+                                             : 0;
+-        const size_t params_bytes = diffusion_->get_params_buffer_size();
++        std::vector<ggml_tensor*> denoise_weights;
++        size_t params_bytes = diffusion_->get_params_buffer_size();
++        const char* select_denoise_weights = std::getenv("ED_LTX_RESIDENT_DENOISE_ONLY");
++        if (select_denoise_weights != nullptr && std::string_view(select_denoise_weights) == "1") {
++            params_bytes = diffusion_->collect_denoise_weights(
++                *cond_context, conditions.uncond.empty() ? nullptr : uncond_context, denoise_weights);
++            LOG_INFO("LTX phase residency selects %zu denoising weights after connector precomputation", denoise_weights.size());
++        }
+         const size_t budget = runtime_->phase_staging_budget_bytes();
+         const size_t headroom = runtime_->phase_staging_headroom_bytes(measured_compute);
+         if (params_bytes <= budget && headroom <= budget - params_bytes) {
+-            if (phase_guard.stage()) {
++            if (phase_guard.stage(denoise_weights)) {
+                 LOG_INFO("LTX-2.3 %s phase staged %.2f GB of diffusion weights once for %d steps "
+                          "(compute %.2f GB, reserve %.2f GB)",
+                          phase != nullptr ? phase : "base",
+@@ -898,7 +942,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         DiffusionParams diffusion_params;
+         diffusion_params.x = &model_input;
+         diffusion_params.timesteps = &timestep;
+-        diffusion_params.context = &conditions.cond.c_crossattn;
++        diffusion_params.context = cond_context;
+         diffusion_params.audio_timesteps = audio_timestep.empty() ? nullptr : &audio_timestep;
+         diffusion_params.audio_length = audio_length;
+         diffusion_params.frame_rate = frame_rate;
+@@ -916,8 +960,8 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                      cfg_rank,
+                      local_is_uncond ? "uncond" : "cond");
+             diffusion_params.context = local_is_uncond
+-                                           ? &conditions.uncond.c_crossattn
+-                                           : &conditions.cond.c_crossattn;
++                                           ? uncond_context
++                                           : cond_context;
+             sd::Tensor<float> local_prediction = diffusion_->compute(runtime_->n_threads(),
+                                                                       diffusion_params);
+             std::vector<sd::Tensor<float>> gathered;
+@@ -942,7 +986,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             }
+             prediction = std::move(cond);
+             if (!conditions.uncond.empty()) {
+-                diffusion_params.context = &conditions.uncond.c_crossattn;
++                diffusion_params.context = uncond_context;
+                 sd::Tensor<float> uncond = diffusion_->compute(runtime_->n_threads(), diffusion_params);
+                 if (uncond.empty()) {
+                     set_error(error, "LTX-2.3 unconditional diffusion compute failed");

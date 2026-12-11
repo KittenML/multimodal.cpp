@@ -1,0 +1,2128 @@
+#include "serve.h"
+
+#include "catalog.h"
+#include "cli_options.h"
+#include "download.h"
+#include "iphone.h"
+#include "runner.h"
+
+#include <httplib.h>
+
+#include "vc/audio.h"
+#ifndef CPPHTTPLIB_OPENSSL_SUPPORT
+#ifdef _WIN32
+#include "vc/windows_process.h"
+#else
+#include "vc/posix_process.h"
+#include <sys/wait.h>
+extern char** environ;  // macOS declares it in no header
+#endif
+#endif
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <atomic>
+#include <chrono>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <condition_variable>
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <list>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <random>
+#include <set>
+#include <sstream>
+#include <thread>
+#include <vector>
+
+#include "stop_thread.h"
+
+namespace mm {
+namespace {
+
+namespace fs = std::filesystem;
+namespace wire = httplib::detail;
+using Clock = std::chrono::steady_clock;
+using Seconds = std::chrono::duration<double>;
+using namespace std::chrono_literals;
+
+constexpr size_t max_request_body = 25u << 20;  // multimodal-server's default payload limit
+constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
+constexpr double runner_context_gib = 0.5 / gib_in_gb;
+constexpr size_t max_waiters = 512;
+constexpr auto disconnect_poll_interval = 50ms;
+constexpr int http_workers = 16;
+
+size_t queue_limit() {
+#ifdef MM_TEST_QUEUE_LIMIT
+  if (const char* value = std::getenv("MULTIMODAL_TEST_QUEUE_LIMIT")) {
+    const std::string_view text(value);
+    size_t limit = 0;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, limit);
+    if (result.ec == std::errc{} && result.ptr == end && limit > 0 && limit <= max_waiters) return limit;
+  }
+#endif
+  return max_waiters;
+}
+
+struct ServeError {
+  int status;
+  std::string message, hint, code;
+};
+
+[[noreturn]] void overloaded() {
+  throw ServeError{429, "the inference queue is busy", "retry in 1 second", "server_overloaded"};
+}
+
+std::string json_text(const json& value) {
+  return value.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+void json_response(httplib::Response& response, int status, const json& value) {
+  response.status = status;
+  response.set_content(json_text(value), "application/json");
+}
+
+void error_response(httplib::Response& response, int status, std::string message,
+                    std::string hint, std::string code) {
+  json_response(response, status, {{"error", {{"message", std::move(message)},
+                                             {"hint", std::move(hint)},
+                                             {"code", std::move(code)}}}});
+}
+
+double quantity(const std::string& text, const std::string& flag,
+                const std::map<std::string, double>& units, const std::string& example) {
+  try {
+    std::size_t end = 0;
+    const double value = std::stod(text, &end);
+    std::string unit = text.substr(end);
+    for (char& ch : unit) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    if (auto scale = units.find(unit); scale != units.end() && value >= 0 &&
+                                     std::isfinite(value * scale->second)) {
+      return value * scale->second;
+    }
+  } catch (const std::logic_error&) {
+    // Report all invalid values using the flag and its accepted units.
+  }
+  throw CliError(1, "invalid value '" + text + "' for " + flag, "example: " + flag + " " + example);
+}
+
+bool cached(const Precision& precision, const fs::path& files_dir) {
+  return files_cached(files_dir, precision.files) &&
+         std::all_of(precision.sha256_sidecars.begin(), precision.sha256_sidecars.end(),
+                     [&](const auto& file) {
+                       std::error_code ec;
+                       return fs::is_regular_file(files_dir / (file + ".sha256"), ec);
+                     });
+}
+
+std::string pull_hint(const Model& model, const Precision& precision, const Device& device) {
+  if (!precision.convert_command.empty()) return precision.convert_command;
+  if (!model.convert_command.empty()) return model.convert_command;
+  return "run multimodal pull " + model.id + ":" + precision.tag + " --device " + device.backend;
+}
+
+class RunnerPool {
+  struct Slot {
+    std::optional<RunnerHandle> runner;
+    Clock::time_point last_used;
+    double memory_gb = 0;
+    std::list<socket_t> waiters;
+    bool busy = false;
+  };
+
+ public:
+  struct Lease {
+    explicit Lease(RunnerPool& owner) : owner_(owner) {}
+    ~Lease() { owner_.release(*this); }
+    Lease(const Lease&) = delete;
+    Lease& operator=(const Lease&) = delete;
+    RunnerPool& owner_;
+    Slot* slot = nullptr;
+    std::optional<std::list<socket_t>::iterator> waiter;
+    bool selecting = false;
+    int port = 0;
+    fs::path log_path;
+  };
+
+  RunnerPool(RunOptions options, fs::path files_dir, double limit, Seconds keep_alive,
+             std::string config_prefix)
+      : options_(std::move(options)), files_dir_(std::move(files_dir)), limit_(limit),
+        keep_alive_(keep_alive), config_prefix_(std::move(config_prefix)) {
+    options_.cancelled = [this] { return closing_.load(); };
+  }
+
+  std::shared_ptr<Lease> admit_session() {
+    auto lease = std::make_shared<Lease>(*this);
+    std::lock_guard lock(mutex_);
+    check_open();
+    if (waiting_ >= queue_limit_) overloaded();
+    ++waiting_;
+    lease->selecting = true;
+    return lease;
+  }
+
+  std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, socket_t client,
+                               std::shared_ptr<Lease> lease = {}) {
+    if (!lease) lease = std::make_shared<Lease>(*this);
+    const std::string key = model.id + ":" + precision.tag;
+    std::lock_guard lock(mutex_);
+    check_open();
+    if (lease->selecting) {
+      --waiting_;
+      lease->selecting = false;
+    }
+    Slot& slot = slots_[key];
+    if (slot.busy || !slot.waiters.empty()) {
+      if (waiting_ >= queue_limit_) overloaded();
+      lease->waiter = slot.waiters.insert(slot.waiters.end(), client);
+      ++waiting_;
+    } else {
+      slot.busy = true;
+    }
+    lease->slot = &slot;
+    return lease;
+  }
+
+  void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
+               const json& offload, socket_t client, std::string_view& start) {
+    const std::string key = model.id + ":" + precision.tag;
+    std::unique_lock lock(mutex_);
+    Slot& slot = *lease.slot;
+    check_open();
+    if (lease.waiter) {
+      while (!closing_ && (slot.busy || *lease.waiter != slot.waiters.begin()) && wire::is_socket_alive(client))
+        changed_.wait_for(lock, disconnect_poll_interval);
+      check_open();
+      if (!wire::is_socket_alive(client))
+        throw ServeError{499, "the client disconnected", "", "client_disconnected"};
+      remove_waiter(lease);
+      slot.busy = true;
+    }
+
+    if (slot.runner && runner_alive(*slot.runner)) {
+      start = "warm";
+    } else {
+      start = "cold";
+      if (slot.runner) unload(slot, lock);
+      check_open();
+      const bool convert = needs_conversion(model, precision);
+      const auto files = convert ? converted_dir(options_.home, model, precision) : files_dir_;
+      if (convert && !converted(precision, device.backend, files)) {
+        throw ServeError{503, key + " is not converted", conversion_hint(model, precision, device.backend, files), "model_not_pulled"};
+      }
+      if (!convert && !cached(precision, files_dir_)) {
+        throw ServeError{503, key + " is not pulled", pull_hint(model, precision, device), "model_not_pulled"};
+      }
+      const double estimate = memory_gb(precision, device.backend);
+      // The iPhone runner app hosts one runner at a time (a new launch replaces the old one), so a phone model
+      // claims the whole budget: an idle model is unloaded first and a busy one makes the request wait or 503.
+      reserve(slot, !device.phone.empty() ? limit_
+                                          : (estimate > 0 ? estimate : unestimated_runner_gib) + runner_context_gib,
+              key, lock, !device.phone.empty());
+      lock.unlock();
+      try {
+        const auto dir = options_.home / "runners";
+        fs::create_directories(dir);
+        const auto path = dir / (config_prefix_ + model.id + "-" + precision.tag + ".json");
+        auto config = runner_config(model, precision, device.backend, files);
+        select_gpu(config, device.backend, device.index);
+        auto& entry = config["models"].at(0);
+        if (options_.threads) entry["options"]["threads"] = options_.threads;
+        if (!offload.is_null()) entry["options"]["offload"] = offload;
+        std::ofstream output(path);
+        output << config.dump(2) << '\n';
+        output.close();
+        if (!output) throw RunnerError("could not write " + path.string());
+        auto options = options_;
+        options.backend = device.backend;
+        options.model = model.id;
+        options.environment = runner_environment(precision, device.backend, files);
+        // --device iphone: the runner runs in the phone's runner app (one model at a time); this router forwards to it.
+        options.phone = device.phone;
+        options.files_dir = files_dir_;
+        options.files = precision.files;
+        const auto backend = entry.value("backend", "");
+        if (backend == "edge-wan" || backend == "edge-ltx") {
+          options.environment["ED_BACKEND"] = device.backend == "rocm"
+              ? "ROCm" + std::to_string(device.index) : device.backend;
+        }
+        for (bool retried = false;; retried = true) {
+          try {
+            auto runner = start_runner(precision.runner, path, options);
+            lock.lock();
+            slot.runner.emplace(std::move(runner));
+            break;
+          } catch (const RunnerError& ex) {
+            using LoadFailure = RunnerError::LoadFailure;
+            if (retried || ex.load_failure == LoadFailure::none) throw;
+            lock.lock();
+            if (closing_) throw;
+            const bool evicted = evict_idle(lock);
+            if (closing_ || (!evicted && ex.load_failure != LoadFailure::out_of_memory)) throw;
+            lock.unlock();
+          }
+        }
+      } catch (const std::exception& ex) {
+        if (!lock.owns_lock()) lock.lock();
+        slot.memory_gb = 0;
+        if (const auto* runner_error = dynamic_cast<const RunnerError*>(&ex)) {
+          if (!device.phone.empty())
+            if (auto memory = phone_memory_error(*runner_error, model, precision, files_dir_, model.id)) throw *memory;
+          throw;
+        }
+        throw RunnerError("could not prepare " + key + " for loading: " + ex.what());
+      }
+      check_open();
+    }
+    lease.port = slot.runner->port;
+    lease.log_path = slot.runner->log_path;
+  }
+
+  void expire() {
+    std::unique_lock lock(mutex_);
+    for (auto& [key, slot] : slots_) {
+      if (closing_) return;
+      if (idle(slot) && Clock::now() - slot.last_used >= keep_alive_) {
+        slot.busy = true;
+        unload(slot, lock);
+        slot.busy = false;
+        changed_.notify_all();
+      }
+    }
+  }
+
+  void close() {
+    {
+      std::lock_guard lock(mutex_);
+      closing_ = true;
+    }
+    changed_.notify_all();
+  }
+
+ private:
+  static bool idle(const Slot& slot) {
+    return slot.runner && !slot.busy && slot.waiters.empty();
+  }
+
+  void unload(Slot& slot, std::unique_lock<std::mutex>& lock) {
+    auto runner = std::move(*slot.runner);
+    slot.runner.reset();
+    ++stopping_;
+    lock.unlock();
+    stop_runner(runner);
+    lock.lock();
+    --stopping_;
+    slot.memory_gb = 0;
+    changed_.notify_all();
+  }
+
+  bool evict_idle(std::unique_lock<std::mutex>& lock) {
+    std::vector<Slot*> victims;
+    for (auto& [key, slot] : slots_) {
+      if (idle(slot)) victims.push_back(&slot);
+    }
+    // Claim the idle runners before unload releases the mutex to stop each process.
+    for (auto* slot : victims) slot->busy = true;
+    for (auto* slot : victims) {
+      unload(*slot, lock);
+      slot->busy = false;
+      changed_.notify_all();
+    }
+    return !victims.empty();
+  }
+
+  void reserve(Slot& slot, double memory, const std::string& key,
+               std::unique_lock<std::mutex>& lock, bool phone = false) {
+    if (memory > limit_ + 1e-9) {
+      // Estimates are per model, not per request shape, so a larger estimate is a warning, as in `run`: the model
+      // loads alone, with every idle runner unloaded first.
+      std::cerr << "warning: " << key << " needs about " << format_memory_gb(memory) << "; the router limit is "
+                << format_memory_gb(limit_) << ", so it runs alone (raise --max-memory to keep other models loaded)\n";
+      memory = limit_;
+    }
+    for (;;) {
+      check_open();
+      double used = 0;
+      Slot* oldest = nullptr;
+      for (auto& [name, candidate] : slots_) {
+        used += candidate.memory_gb;
+        if (idle(candidate) && (!oldest || candidate.last_used < oldest->last_used)) oldest = &candidate;
+      }
+      if (used + memory <= limit_ + 1e-9) {
+        slot.memory_gb = memory;
+        return;
+      }
+      if (oldest) {
+        oldest->busy = true;
+        unload(*oldest, lock);
+        oldest->busy = false;
+        changed_.notify_all();
+      } else if (stopping_) {
+        changed_.wait(lock);
+      } else {
+        if (phone) {
+          throw ServeError{503, "the iPhone runs one model at a time and another model is answering a request",
+                           "retry " + key + " after that request finishes", "memory_busy"};
+        }
+        throw ServeError{503, "not enough free runner memory for " + key,
+                         "retry after an active request finishes or raise --max-memory", "memory_busy"};
+      }
+    }
+  }
+
+  void remove_waiter(Lease& lease) {
+    lease.slot->waiters.erase(*lease.waiter);
+    lease.waiter.reset();
+    --waiting_;
+  }
+
+  void release(Lease& lease) {
+    std::unique_lock lock(mutex_);
+    if (lease.selecting) --waiting_;
+    if (!lease.slot) return;
+    Slot& slot = *lease.slot;
+    if (lease.waiter) {
+      remove_waiter(lease);
+    } else {
+      slot.last_used = Clock::now();
+      if (slot.runner && keep_alive_ == Seconds::zero() && slot.waiters.empty()) unload(slot, lock);
+      slot.busy = false;
+    }
+    changed_.notify_all();
+  }
+
+  void check_open() const {
+    if (closing_) throw ServeError{503, "the router is shutting down", "retry after restart", "shutting_down"};
+  }
+
+  RunOptions options_;
+  fs::path files_dir_;
+  double limit_;
+  Seconds keep_alive_;
+  std::string config_prefix_;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  std::map<std::string, Slot> slots_;
+  std::atomic<bool> closing_{false};
+  const size_t queue_limit_ = queue_limit();
+  size_t waiting_ = 0;
+  int stopping_ = 0;
+};
+
+struct RequestLog {
+  Clock::time_point started = Clock::now();
+  std::string model;
+  std::string_view start = "-";
+  fs::path runner_log;
+};
+thread_local RequestLog request_log;
+
+std::string log_field(std::string_view value) {
+  std::string out(value.substr(0, 160));
+  for (char& ch : out) {
+    if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = '?';
+  }
+  return out.empty() ? "-" : out;
+}
+
+void log_request(const httplib::Request& req, const httplib::Response& res) {
+  const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - request_log.started);
+  std::ostringstream out;
+  out << log_field(req.method) << ' ' << log_field(req.path)
+      << "  model=" << log_field(request_log.model) << "  runner=" << request_log.start
+      << "  status=" << res.status << "  time=" << std::fixed << std::setprecision(1) << elapsed.count() << " ms";
+  if (!request_log.runner_log.empty() && res.status >= 500)
+    out << "  log=" << log_field(request_log.runner_log.string());
+  out << '\n';
+  static std::mutex log_mutex;
+  std::lock_guard lock(log_mutex);
+  std::cerr << out.str();
+  request_log = {};
+}
+
+std::atomic_flag interrupted;
+
+void on_signal(int) { interrupted.test_and_set(std::memory_order_relaxed); }
+
+
+struct ForwardRequest {
+    std::string target, body, content_type;
+    // iPhone speech: the phone has no ffmpeg, so it returns PCM at `sample_rate` and the router encodes `encode`.
+    std::string encode{};
+    int sample_rate = 0;
+    fs::path encoder_log{};
+};
+
+
+[[noreturn]] void invalid_proxy_input(std::string message, std::string hint) {
+    throw ServeError{400, std::move(message), std::move(hint), "invalid_request"};
+}
+
+// The iPhone runner app has no ffmpeg: ask it for PCM and encode mp3, opus, aac or flac on this computer.
+void encode_on_host(ForwardRequest& forward, const Model& model, const httplib::Request& request) {
+    if (model.kind != "speech" || forward.content_type != "application/json") return;
+    // Accept: application/x-ndjson asks the speech route for its PCM event stream (server/src/server.cc), which
+    // the phone already returns as is.
+    if (request.get_header_value("Accept") == "application/x-ndjson") return;
+    auto body = json::parse(forward.body, nullptr, false);
+    if (!body.is_object()) return;
+    std::string format;
+    if (const auto value = body.find("response_format"); value == body.end() || value->is_null()) {
+        // The speech route's own default (server/src/host.cc, as OpenAI's) is mp3; /v1/generate always names one.
+        if (forward.target.starts_with("/v1/audio/speech")) format = "mp3";
+    } else if (value->is_string()) {
+        format = value->get<std::string>();
+    }
+    if (format != "mp3" && format != "opus" && format != "aac" && format != "flac") return;
+    // A null stream_format keeps the server's default (audio), as server/src/host.cc accepts it.
+    if (const auto stream_format = body.find("stream_format");
+        stream_format != body.end() && stream_format->is_string() && *stream_format == "sse")
+        invalid_proxy_input("server-sent events from the iPhone carry pcm or wav audio",
+                            "use response_format pcm or wav with stream_format sse, or stream_format audio");
+    body["response_format"] = "pcm";
+    forward.body = body.dump();
+    forward.encode = format;
+    forward.sample_rate = model.outputs.value("sample_rate", 24000);
+}
+
+// The iPhone runner app has no ffmpeg either for uploads: decode non-WAV audio to 16 kHz WAV (the rate speech
+// recognition uses) on this computer.
+void wav_upload_for_phone(httplib::MultipartFormDataItems& form) {
+    const auto file = std::find_if(form.begin(), form.end(), [](const auto& field) { return field.name == "file"; });
+    if (file == form.end()) return;
+    const std::string_view bytes = file->content;
+    if (bytes.size() >= 12 && bytes.substr(0, 4) == "RIFF" && bytes.substr(8, 4) == "WAVE") return;
+    static thread_local std::mt19937_64 rng(std::random_device{}());
+    const auto stem = fs::temp_directory_path() / ("multimodal-upload-" + std::to_string(rng()));
+    const fs::path input = stem.string() + ".in", output = stem.string() + ".wav";
+    struct Cleanup {
+        fs::path a, b;
+        ~Cleanup() { std::error_code ignored; fs::remove(a, ignored); fs::remove(b, ignored); }
+    } cleanup{input, output};
+    {
+        std::ofstream out(input, std::ios::binary);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!out) throw ServeError{500, "could not write the audio upload to " + input.string(), "check free disk space", "server_error"};
+    }
+    const auto result = run_tool({runner_ffmpeg_path().string(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                                  "-i", input.string(), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output.string()},
+                                 std::chrono::seconds(600));
+    std::ifstream in(output, std::ios::binary);
+    if (result.code != 0 || !in) {
+        auto detail = result.output.substr(0, result.output.find_last_not_of(" \r\n") + 1);
+        throw ServeError{400, "could not decode the audio upload" + (detail.empty() ? std::string() : ": " + detail),
+                         "send WAV, or audio that ffmpeg on this computer can read", "invalid_audio"};
+    }
+    file->content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (file->content.size() > ((iphone::max_body_mb - 1) << 20))
+        throw ServeError{413, "the audio is too long for the iPhone (" + std::to_string(file->content.size() >> 20) +
+                                  " MiB as 16 kHz WAV; the limit is " + std::to_string(iphone::max_body_mb - 1) + " MiB, about 34 minutes)",
+                         "send a shorter recording or split it", "request_too_large"};
+    file->filename = "audio.wav";
+    file->content_type = "audio/wav";
+}
+
+json proxy_json(const httplib::Request& request) {
+    auto body = json::parse(request.body, nullptr, false);
+    if (!body.is_object())
+        invalid_proxy_input("expected a JSON object", "send Content-Type: application/json");
+    return body;
+}
+
+std::string request_model(const httplib::Request& request) {
+    if (request.method == "GET") {
+        if (request.get_param_value_count("model") > 1)
+            invalid_proxy_input("multiple model query parameters", "send exactly one model parameter");
+        return request.get_param_value("model");
+    }
+    std::string model;
+    if (request.is_multipart_form_data()) {
+        const auto [begin, end] = request.files.equal_range("model");
+        if (begin != end && std::next(begin) == end && begin->second.filename.empty())
+            model = begin->second.content;
+    } else {
+        const auto body = proxy_json(request);
+        if (const auto value = body.find("model"); value != body.end() && value->is_string())
+            model = value->get<std::string>();
+    }
+    if (model.empty())
+        invalid_proxy_input("a single model ID is required", "choose a model from GET /v1/models");
+    return model;
+}
+
+// `multimodal run` fills catalog defaults for the parameters a request leaves out (e.g. indic-conformer's language "hi");
+// requests on the OpenAI routes get the same, keyed by each parameter's server field. A size given in one form
+// (size, or width/height) skips the defaults of the other, as in the CLI. control.* knobs keep the runner's own default
+// (the same value), since OpenAI clients may set them through top-level aliases such as x_vector_only. Only the audio
+// routes get defaults: image and video backends derive missing dimensions from the request (output_resolution, the
+// reference image), which a catalog default would override.
+template <typename Has, typename Set>
+void apply_param_defaults(const Model& model, const Has& has, const Set& set) {
+  const bool size = has("size"), axes = has("width") || has("height");
+  for (const auto& [name, param] : model.params) {
+    if (param.def.is_null()) continue;
+    const auto field = param.server.empty() ? name : param.server;
+    if (field.starts_with("control.")) continue;
+    if ((size && (field == "width" || field == "height")) || (axes && field == "size")) continue;
+    if (!has(field)) set(field, param.def);
+  }
+}
+
+ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormDataItems& form) {
+    for (const auto& field : form) {
+        if (field.name.empty() || field.name.find_first_of("\r\n\"\\") != std::string::npos ||
+            field.filename.find_first_of("\r\n\"\\") != std::string::npos ||
+            field.content_type.find_first_of("\r\n") != std::string::npos)
+            invalid_proxy_input("invalid multipart metadata", "use valid form field names and filenames");
+    }
+    // cpp-httplib's boundary generator uses a shared random engine.
+    static thread_local std::mt19937_64 rng(std::random_device{}());
+    std::string boundary;
+    do {
+        boundary = "multimodal-" + std::to_string(rng());
+    } while (std::any_of(form.begin(), form.end(), [&](const auto& field) {
+        return field.content.find(boundary) != std::string::npos;
+    }));
+    return {std::move(target), httplib::detail::serialize_multipart_formdata(form, boundary),
+            httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
+}
+
+constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
+
+bool public_input_address(const std::string& address) {
+    std::array<unsigned char, 16> bytes{};
+    if (inet_pton(AF_INET, address.c_str(), bytes.data()) == 1) {
+        const auto a = bytes[0], b = bytes[1], c = bytes[2];
+        return a != 0 && a != 10 && a != 127 && a < 224 &&
+               !(a == 100 && b >= 64 && b <= 127) && !(a == 169 && b == 254) &&
+               !(a == 172 && b >= 16 && b <= 31) &&
+               !(a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2)) || (b == 88 && c == 99))) &&
+               !(a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) &&
+               !(a == 203 && b == 0 && c == 113) && address != "168.63.129.16";
+    }
+    // Global IPv6 unicast, excluding special-purpose, documentation and 6to4 ranges.
+    return inet_pton(AF_INET6, address.c_str(), bytes.data()) == 1 && (bytes[0] & 0xe0) == 0x20 &&
+           !(bytes[0] == 0x20 && (bytes[1] == 2 || (bytes[1] == 1 &&
+             (bytes[2] <= 1 || (bytes[2] == 0x0d && bytes[3] == 0xb8))))) &&
+           !(bytes[0] == 0x3f && bytes[1] == 0xff);
+}
+
+#ifndef CPPHTTPLIB_OPENSSL_SUPPORT
+std::string curl_input_reference(const std::string& url, const std::string& pin, size_t limit) {
+    // The parent also caps the pipe for curl versions that only check known content lengths.
+    std::vector<std::string> args{"curl", "-q", "--silent", "--fail", "--globoff", "--noproxy", "*",
+        "--proto", "=https", "--path-as-is", "--connect-timeout", "4", "--max-time", "10",
+        "--max-filesize", std::to_string(limit), "--write-out", "%{http_code}", "--url", url};
+    if (!pin.empty()) args.insert(args.end(), {"--resolve", pin});
+    std::array<char, 16 * 1024> chunk{};
+    std::string bytes;
+#ifdef _WIN32
+    vc::win::Child child;
+    std::string error;
+    if (!vc::win::spawn(args, &child, &error))
+        invalid_proxy_input("could not start curl for this HTTPS input", "install curl or send base64");
+    child.input.reset();
+    bool ok = false;
+    while (bytes.size() <= limit + 3) {
+        DWORD count = 0;
+        const auto status = vc::win::transfer(child.output.get(), chunk.data(), DWORD(chunk.size()), false, 12000, &count);
+        if (status == ERROR_BROKEN_PIPE) {
+            ok = true;
+            break;
+        }
+        if (status != ERROR_SUCCESS || count == 0) break;
+        bytes.append(chunk.data(), count);
+    }
+    child.output.reset();
+    DWORD status = 1;
+    if (!ok || WaitForSingleObject(child.process.get(), 12000) != WAIT_OBJECT_0) {
+        TerminateProcess(child.process.get(), 1);
+    } else {
+        GetExitCodeProcess(child.process.get(), &status);
+    }
+#else
+    int pipe[2];
+    if (vc::pipe_cloexec(pipe) != 0)
+        invalid_proxy_input("could not open curl output", "retry or send base64");
+    posix_spawn_file_actions_t actions;
+    int rc = posix_spawn_file_actions_init(&actions);
+    const bool initialized = rc == 0;
+    if (!rc) rc = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    if (!rc) rc = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, pipe[1], STDOUT_FILENO);
+    std::vector<char*> argv;
+    for (auto& arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    pid_t pid{};
+    if (!rc) rc = vc::spawn_with_pipes(&pid, argv[0], &actions, argv.data(), environ, true);
+    if (initialized) posix_spawn_file_actions_destroy(&actions);
+    close(pipe[1]);
+    if (rc != 0) {
+        close(pipe[0]);
+        invalid_proxy_input("could not start curl for this HTTPS input", "install curl or send base64");
+    }
+    ssize_t count = -1;
+    while (bytes.size() <= limit + 3) {
+        count = read(pipe[0], chunk.data(), chunk.size());
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        bytes.append(chunk.data(), size_t(count));
+    }
+    close(pipe[0]);
+    if (count != 0) kill(pid, SIGKILL);
+    int status{};
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (waited != pid || !WIFEXITED(status)) status = 1;
+#endif
+    if (status != 0 || bytes.size() < 4 || bytes.size() > limit + 3 || bytes[bytes.size() - 3] != '2')
+        invalid_proxy_input("could not download URL input", "use a direct public URL or send base64");
+    bytes.resize(bytes.size() - 3);
+    return bytes;
+}
+#endif
+
+std::string fetch_input_reference(std::string_view url, size_t limit) {
+    const bool tls = url.starts_with("https://");
+    const auto invalid_url = [] {
+        invalid_proxy_input("input URL must name a public HTTP or HTTPS resource", "use a direct URL without credentials or send base64");
+    };
+    if (url.size() > 16384 || !std::all_of(url.begin(), url.end(), [](unsigned char ch) {
+        return ch > ' ' && ch < 127 && ch != '#' && ch != '\\';
+    })) invalid_url();
+
+    auto address = url.substr(tls ? 8 : 7);
+    const auto path_at = address.find_first_of("/?");
+    auto authority = address.substr(0, path_at);
+    std::string target = path_at == address.npos ? "/" : std::string(address.substr(path_at));
+    if (target.starts_with('?')) target.insert(0, "/");
+
+    auto host = authority;
+    std::string_view port;
+    if (host.starts_with('[')) {
+        const auto end = host.find(']');
+        if (end == host.npos || (end + 1 < host.size() && host[end + 1] != ':')) invalid_url();
+        if (end + 1 < host.size()) port = host.substr(end + 2);
+        host = host.substr(1, end - 1);
+        std::array<unsigned char, 16> ip{};
+        if (inet_pton(AF_INET6, std::string(host).c_str(), ip.data()) != 1) invalid_url();
+    } else {
+        if (const auto colon = host.find(':'); colon != host.npos) {
+            port = host.substr(colon + 1);
+            host = host.substr(0, colon);
+        }
+        if (host.empty() || !std::all_of(host.begin(), host.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
+        })) invalid_url();
+    }
+    int port_number = tls ? 443 : 80;
+    if (authority.ends_with(':')) invalid_url();
+    if (!port.empty()) {
+        const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), port_number);
+        if (error != std::errc{} || end != port.data() + port.size() || port_number <= 0 || port_number > 65535)
+            invalid_url();
+    }
+
+    const std::string hostname(host);
+    std::vector<std::string> addresses;
+    httplib::hosted_at(hostname, addresses);
+    const auto ip = std::find_if(addresses.begin(), addresses.end(), public_input_address);
+    if (ip == addresses.end()) invalid_url();
+#ifndef CPPHTTPLIB_OPENSSL_SUPPORT
+    if (tls) {
+        const auto pinned = ip->find(':') == std::string::npos ? *ip : "[" + *ip + "]";
+        // An IPv6 literal already fixes the connection address.
+        const auto pin = hostname.find(':') == std::string::npos ? hostname + ":" + std::to_string(port_number) + ":" + pinned : "";
+        return curl_input_reference(std::string(url), pin, limit);
+    }
+#endif
+    const auto connect_host = hostname.find(':') == std::string::npos ? hostname : "[" + hostname + "]";
+    httplib::Client client(std::string(tls ? "https://" : "http://") + connect_host + ":" + std::to_string(port_number));
+    if (!client.is_valid())
+        invalid_proxy_input("could not open a client for this input URL", "use a direct public URL or send base64");
+    client.set_hostname_addr_map({{hostname, *ip}});
+    client.set_follow_location(false);
+    client.set_url_encode(false);
+    client.set_connection_timeout(4);
+    client.set_read_timeout(6);
+    client.set_decompress(false);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    std::string result;
+    const auto response = client.Get(target, httplib::Headers{},
+        [](const httplib::Response& head) { return head.status >= 200 && head.status < 300; },
+        [&](const char* data, size_t size) {
+            if (size > limit - result.size() || std::chrono::steady_clock::now() > deadline) return false;
+            result.append(data, size);
+            return true;
+        });
+    if (!response || result.empty())
+        invalid_proxy_input("could not download URL input", "use a direct public URL or send base64");
+    return result;
+}
+
+std::string reference_bytes(const json& input, size_t& budget) {
+    if (!input.is_string() || input.get_ref<const std::string&>().empty())
+        invalid_proxy_input("input must be a nonempty base64 string or URL", "send base64 data or a public HTTP or HTTPS URL");
+    std::string_view value = input.get_ref<const std::string&>();
+    const auto limit = std::min(budget, max_reference_bytes);
+    std::string result;
+    if (value.starts_with("http://") || value.starts_with("https://")) {
+        result = fetch_input_reference(value, limit);
+    } else {
+        if (value.starts_with("data:")) {
+            const auto comma = value.find(',');
+            if (comma != value.npos && value.substr(0, comma).ends_with(";base64")) value.remove_prefix(comma + 1);
+        }
+        constexpr size_t piece = 8u << 20; // Limit of the native audio base64 decoder.
+        if (value.size() > ((limit + 2) / 3) * 4)
+            invalid_proxy_input("input exceeds the reference size limit", "send a smaller input");
+        result.reserve(value.size() / 4 * 3);
+        while (value.size() > piece) {
+            const auto part = value.substr(0, piece);
+            if (part.find('=') != part.npos || !vc::decode_reference_base64(part, result))
+                invalid_proxy_input("invalid base64 input", "send standard padded base64 or a public HTTP or HTTPS URL");
+            value.remove_prefix(piece);
+        }
+        if (!vc::decode_reference_base64(value, result))
+            invalid_proxy_input("invalid base64 input", "send standard padded base64 or a public HTTP or HTTPS URL");
+    }
+    if (result.size() > limit)
+        invalid_proxy_input("input exceeds the reference size limit", "send a smaller input");
+    budget -= result.size();
+    return result;
+}
+
+std::string proxy_input_field(const Model& model, const std::string& role) {
+    const auto& description = model.inputs.at(role);
+    if (description.contains("server")) return description.at("server").get<std::string>();
+    if (description.value("main", false)) {
+        if (model.kind == "speech") return "input";
+        if (model.kind == "transcription") return "file";
+        return "prompt";
+    }
+    if (role == "ref_audio" || role == "reference_audio")
+        return model.kind == "speech" ? "reference_audio_b64" : "audio_reference";
+    if (role == "ref_text") return "reference_text";
+    if (role == "first_frame" || role == "ref_image" || role == "reference_image") return "image";
+    if (role == "last_frame") return "end_image";
+    return role;
+}
+
+std::string proxy_text(const json& value) {
+    return value.is_string() ? value.get<std::string>() : value.dump();
+}
+
+ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
+    const auto body = proxy_json(request);
+    auto inputs = body.value("inputs", json::object());
+    auto params = body.value("params", json::object());
+    if (!inputs.is_object() || !params.is_object())
+        invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name");
+
+    for (auto field : {"task", "prompt"}) {
+        if (body.contains(field) && !body.at(field).is_string())
+            invalid_proxy_input(std::string(field) + " must be a string", "see GET /v1/models/" + model.id);
+    }
+    std::string task = body.value("task", "");
+    const auto prompt = body.value("prompt", "");
+    const bool speech = model.kind == "speech";
+    const bool asr = model.kind == "transcription";
+    std::string target = model.route;
+    json fields = {{"model", model.server_model}};
+
+    static constexpr std::array transport_keys{"stream", "response_format", "stream_format"};
+    for (const auto* key : transport_keys) {
+        if (auto found = params.find(key); found != params.end()) {
+            fields[key] = std::move(*found);
+            params.erase(found);
+        }
+    }
+    if ((fields.contains("stream") && !fields["stream"].is_boolean()) ||
+        (fields.contains("response_format") && !fields["response_format"].is_string()) ||
+        (fields.contains("stream_format") && !fields["stream_format"].is_string()))
+        invalid_proxy_input("invalid response or streaming options", "use a boolean stream and string format names");
+    const bool streaming = fields.value("stream", false);
+    if (streaming && !precision.stream)
+        invalid_proxy_input("this model does not support streamed output", "omit stream for a buffered response");
+    if (fields.contains("stream_format") && (!speech || (fields["stream_format"] != "audio" && fields["stream_format"] != "sse")))
+        invalid_proxy_input("unsupported stream_format", "speech accepts audio or sse");
+
+    if (task.empty() && !model.tasks.empty()) {
+        task = model.tasks.front();
+        if (model.kind == "video") {
+            bool image = false, end_image = false, audio = false;
+            for (const auto& [role, value] : inputs.items()) {
+                if (!model.inputs.contains(role)) continue;
+                const auto field = proxy_input_field(model, role);
+                image |= field == "image";
+                end_image |= field == "end_image";
+                audio |= field == "audio_reference";
+            }
+            task = audio ? "a2v" : end_image ? (image ? "flf2v" : "e2v") : image ? "i2v" : "t2v";
+        } else {
+            // A task-specific input implies its first supported task when omitted.
+            for (const auto& [role, value] : inputs.items()) {
+                const auto descriptor = model.inputs.find(role);
+                if (descriptor == model.inputs.end() || !descriptor->contains("tasks")) continue;
+                const auto& tasks = descriptor->at("tasks");
+                if (tasks.is_array() && !tasks.empty() && std::find(tasks.begin(), tasks.end(), task) == tasks.end()) {
+                    task = tasks.front().get<std::string>();
+                    break;
+                }
+            }
+        }
+    }
+
+    // The catalog accepts local paths too. Preserve input cardinality without
+    // passing untrusted URL or base64 strings to its local file check.
+    json present = json::object();
+    for (const auto& [role, value] : inputs.items()) {
+        if (value.is_array()) present[role] = std::vector<std::string>(value.size(), ".");
+        else present[role] = ".";
+    }
+    for (const auto& [role, info] : model.inputs.items()) {
+        if (!asr && !prompt.empty() && info.value("main", false)) present[role] = ".";
+        const auto required_on = info.value("required_on", std::vector<std::string>{});
+        if (!present.contains(role) && std::find(required_on.begin(), required_on.end(), task) != required_on.end())
+            invalid_proxy_input("missing required input '" + role + "'", "send inputs." + role + " as base64 or a public URL");
+    }
+    if (const auto error = validate_request(model, params, present, task); !error.empty())
+        invalid_proxy_input(error, "see accepted tasks, inputs and params at GET /v1/models/" + model.id);
+    for (const auto& [key, value] : params.items()) {
+        const auto& param = model.params.at(key);
+        const auto& field = param.server.empty() ? key : param.server;
+        if (field.starts_with("control.")) fields["control"][field.substr(8)] = value;
+        else fields[field] = value;
+    }
+
+    const auto formats = model.outputs.value("formats", json::array());
+    if (speech || asr) {
+        auto format = fields.value("response_format",
+            speech && streaming ? "pcm" : model.outputs.value("default", speech ? "wav" : "json"));
+        if (asr && format == "txt") format = "text";
+        if (!formats.empty() && std::find(formats.begin(), formats.end(), format) == formats.end() &&
+            !(asr && format == "text" && std::find(formats.begin(), formats.end(), "txt") != formats.end()))
+            invalid_proxy_input("unsupported response_format", "see supported formats at GET /v1/models/" + model.id);
+        fields["response_format"] = std::move(format);
+    } else if (fields.contains("response_format") && fields["response_format"] != "b64_json") {
+        invalid_proxy_input("unsupported response_format", "image and video routes return b64_json");
+    }
+
+    std::string audio;
+    const std::string text_field = speech ? "input" : "prompt";
+    if (!prompt.empty()) fields[asr ? "prompt" : text_field] = prompt;
+    size_t budget = 18u << 20;
+    for (const auto& [role, value] : inputs.items()) {
+        const auto field = proxy_input_field(model, role);
+        if (fields.contains(field) || (field == "file" && !audio.empty()))
+            invalid_proxy_input("multiple values for '" + field + "'", "send the value once in prompt, inputs, or params");
+        if (asr && field == "file") {
+            audio = reference_bytes(value, budget);
+        } else if (field == "input" || field == "prompt" || field == "reference_text") {
+            auto text = reference_bytes(value, budget);
+            if (text.find('\0') != std::string::npos)
+                invalid_proxy_input("invalid text input", "encode UTF-8 text as base64 or provide a text URL");
+            fields[field] = std::move(text);
+        } else if (model.kind == "image" && field == "image" && value.is_array()) {
+            if (value.empty()) invalid_proxy_input("at least one reference image is required", "send base64 reference images");
+            fields[field] = json::array();
+            for (const auto& item : value) fields[field].push_back(httplib::detail::base64_encode(reference_bytes(item, budget)));
+        } else {
+            fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget));
+        }
+    }
+    if (asr) {
+        if (audio.empty())
+            invalid_proxy_input("an audio input is required", "send inputs.audio as base64 or a public URL");
+        if (task == "translate" || task == "translation") target = "/v1/audio/translations";
+        httplib::MultipartFormDataItems form{{"file", std::move(audio), "audio", "application/octet-stream"}};
+        for (const auto& [key, value] : fields.items()) {
+            if (key == "timestamp_granularities" || key == "timestamp_granularities[]") {
+                for (const auto& timestamp : value) form.push_back({"timestamp_granularities[]", proxy_text(timestamp), {}, {}});
+            } else {
+                form.push_back({key, proxy_text(value), {}, {}});
+            }
+        }
+        if (phone) wav_upload_for_phone(form);
+        return multipart_proxy(std::move(target), form);
+    }
+    if (!fields.contains(text_field) || fields[text_field] == "")
+        invalid_proxy_input("a prompt is required", "send a nonempty prompt or the model's main text input");
+    if (model.kind == "image" && fields.contains("image")) target = "/v1/images/edits";
+    if (model.kind == "video" && !task.empty()) fields["task"] = task;
+    try {
+        return {std::move(target), fields.dump(), "application/json"};
+    } catch (const json::type_error&) {
+        invalid_proxy_input("invalid text input", "encode UTF-8 text as base64 or provide a text URL");
+    }
+}
+
+ForwardRequest map_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
+    if (request.path == "/v1/generate") return generic_request(request, model, precision, phone);
+    const std::string_view path = request.path;
+    const auto query_at = request.target.find('?');
+    const std::string_view parameters = query_at == request.target.npos
+        ? std::string_view{} : std::string_view(request.target).substr(query_at + 1);
+    std::string target(path);
+    if (!parameters.empty()) {
+        target += '?';
+        target += parameters;
+    }
+    const bool speech = path == "/v1/audio/speech" || path == "/v1/audio/speech/stream";
+    const bool asr = path == "/v1/audio/transcriptions" || path == "/v1/audio/translations" ||
+                     path == "/v1/audio/transcriptions/stream";
+    const bool image = path == "/v1/images/generations" || path == "/v1/images/edits";
+    if ((speech && model.kind != "speech") || (asr && model.kind != "transcription") ||
+        (image && model.kind != "image") || (!speech && !asr && !image && model.kind != "video"))
+        invalid_proxy_input("model '" + model.id + "' cannot serve this route", "see the model's route at GET /v1/models/" + model.id);
+
+    if (request.method == "GET") {
+        std::string upstream = std::string(path) + "?model=" + model.server_model;
+        if (!parameters.empty()) {
+            auto query = parameters;
+            while (!query.empty()) {
+                const auto amp = query.find('&');
+                const auto part = query.substr(0, amp);
+                const auto key = part.substr(0, part.find('='));
+                if (!part.empty() && httplib::detail::decode_url(std::string(key), true) != "model") {
+                    upstream += '&';
+                    upstream += part;
+                }
+                if (amp == query.npos) break;
+                query.remove_prefix(amp + 1);
+            }
+        }
+        return {std::move(upstream), {}, {}};
+    }
+    if (path == "/v1/videos") target.replace(0, path.size(), "/v1/clips");
+    if (asr) {
+        if (!request.is_multipart_form_data())
+            invalid_proxy_input("transcription requires multipart/form-data", "send model and file as form fields");
+        if (const auto file = request.files.find("file"); file == request.files.end() || file->second.content.empty())
+            invalid_proxy_input("an audio file is required", "send the audio upload in the file form field");
+        httplib::MultipartFormDataItems form;
+        for (const auto& [key, field] : request.files) {
+            form.push_back(field);
+            if (key == "model") form.back().content = model.server_model;
+        }
+        apply_param_defaults(model, [&](const std::string& field) { return request.files.count(field) > 0; },
+            [&](const std::string& field, const json& value) {
+                form.push_back({field, value.is_string() ? value.get<std::string>() : value.dump(), "", ""});
+            });
+        if (phone) wav_upload_for_phone(form);
+        return multipart_proxy(std::move(target), form);
+    }
+    auto body = proxy_json(request);
+    body["model"] = model.server_model;
+    if (speech)
+        apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
+            [&](const std::string& field, const json& value) { body[field] = value; });
+    return {std::move(target), body.dump(), "application/json"};
+}
+
+std::string_view authority_host(std::string_view authority) {
+    const auto end = authority.starts_with('[') ? authority.find(']') + 1 : authority.find(':');
+    if (end == 0) return {};
+    const auto host = authority.substr(0, end);
+    if (end < authority.size()) {
+        if (authority[end] != ':') return {};
+        const auto port = authority.substr(end + 1);
+        unsigned number = 0;
+        const auto parsed = std::from_chars(port.data(), port.data() + port.size(), number);
+        if (parsed.ec != std::errc{} || parsed.ptr != port.data() + port.size() ||
+            number == 0 || number > 65535) return {};
+    }
+    return host;
+}
+
+bool loopback_host(std::string_view host) {
+    return wire::case_ignore::equal(std::string(host), "localhost") || host == "127.0.0.1" || host == "[::1]";
+}
+
+bool loopback_address(std::string_view host) {
+    if (loopback_host(host)) return true;
+    if (host.starts_with('[') && host.ends_with(']')) host = host.substr(1, host.size() - 2);
+    const std::string address(host);
+    std::array<unsigned char, 16> bytes{};
+    if (inet_pton(AF_INET, address.c_str(), bytes.data()) == 1) return bytes[0] == 127;
+    if (inet_pton(AF_INET6, address.c_str(), bytes.data()) != 1) return false;
+    if (std::any_of(bytes.begin(), bytes.begin() + 10, [](unsigned char byte) { return byte != 0; })) return false;
+    if (bytes[10] == 255 && bytes[11] == 255) return bytes[12] == 127;
+    return std::all_of(bytes.begin() + 10, bytes.end() - 1, [](unsigned char byte) { return byte == 0; }) &&
+           bytes[15] == 1;
+}
+
+bool loopback_origin(std::string_view origin) {
+    if (origin.starts_with("http://")) origin.remove_prefix(7);
+    else if (origin.starts_with("https://")) origin.remove_prefix(8);
+    else return false;
+    return loopback_address(authority_host(origin));
+}
+
+// cpp-httplib's socket stream hides bytes read ahead of the HTTP header.
+// Keep them accessible so the tunnel can forward the runner's first WebSocket frame.
+class ProxyStream final : public httplib::Stream, public std::enable_shared_from_this<ProxyStream> {
+public:
+    ProxyStream(socket_t socket, time_t read_s, time_t read_us, time_t write_s, time_t write_us,
+                const std::atomic<socket_t>& listener, socket_t peer = INVALID_SOCKET)
+        : socket_(socket, read_s, read_us, write_s, write_us), listener_(listener), peer_(peer) {}
+
+    bool pending() const { return offset_ != end_; }
+
+    void begin_http_request() {
+        read_budget_ = 256u << 10;
+        close_after_response = false;
+    }
+    void allow_http_body() { read_budget_ += max_request_body; }
+    void allow_stream() { read_budget_ = std::numeric_limits<size_t>::max(); }
+    bool exceeded_budget() const { return read_budget_ == 0; }
+    bool close_after_response = false;
+    httplib::Server::Handler deferred;
+    bool listening() const { return listener_ != INVALID_SOCKET; }
+    const std::atomic<socket_t>& listener() const { return listener_; }
+
+    bool is_readable() const override {
+        if (pending()) return true;
+        if (peer_ == INVALID_SOCKET) return socket_.is_readable();
+        // Runners started by serve allow 3600 s per request (start_runner), so wait as long plus a margin.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3620);
+        while (listening() && wire::is_socket_alive(peer_)) {
+            const auto ready = wire::select_read(socket(), 0, 200000);
+            if (ready != 0) return ready > 0;
+            if (std::chrono::steady_clock::now() >= deadline) break;
+        }
+        return false;
+    }
+
+    bool is_writable() const override { return socket_.is_writable(); }
+
+    ssize_t read(char* data, size_t size) override {
+        if (!size) return 0;
+        if (exceeded_budget()) return -1;
+        const auto n = read_buffered(data, std::min(size, read_budget_));
+        if (n > 0) read_budget_ -= static_cast<size_t>(n);
+        return n;
+    }
+
+    ssize_t write(const char* data, size_t size) override { return socket_.write(data, size); }
+    void get_remote_ip_and_port(std::string& ip, int& port) const override { socket_.get_remote_ip_and_port(ip, port); }
+    void get_local_ip_and_port(std::string& ip, int& port) const override { socket_.get_local_ip_and_port(ip, port); }
+    socket_t socket() const override { return socket_.socket(); }
+
+private:
+    ssize_t read_buffered(char* data, size_t size) {
+        if (!pending()) {
+            if (!is_readable()) return -1;
+            if (size >= buffer_.size()) return socket_.read(data, size);
+            const auto n = socket_.read(buffer_.data(), buffer_.size());
+            if (n <= 0) return n;
+            offset_ = 0;
+            end_ = static_cast<size_t>(n);
+        }
+        const auto n = std::min(size, end_ - offset_);
+        std::memcpy(data, buffer_.data() + offset_, n);
+        offset_ += n;
+        return static_cast<ssize_t>(n);
+    }
+
+    size_t read_budget_ = std::numeric_limits<size_t>::max();
+    wire::SocketStream socket_;
+    const std::atomic<socket_t>& listener_;
+    socket_t peer_;
+    std::array<char, 4096> buffer_{};
+    size_t offset_ = 0, end_ = 0;
+};
+
+thread_local ProxyStream* downstream_stream = nullptr;
+
+class InferencePool {
+public:
+    ~InferencePool() { finish(); }
+
+    void enqueue(std::function<void()> task) {
+        std::lock_guard lock(mutex_);
+        // Every submitted action already holds a model lease or a queue place.
+        if (workers_.size() == running_ + jobs_.size())
+            workers_.emplace_back([this] { work(); });
+        jobs_.push_back(std::move(task));
+        changed_.notify_one();
+    }
+
+    void finish() {
+        {
+            std::lock_guard lock(mutex_);
+            closing_ = true;
+        }
+        changed_.notify_all();
+        for (auto& worker : workers_) worker.join();
+        workers_.clear();
+    }
+
+private:
+    void work() {
+        std::unique_lock lock(mutex_);
+        for (;;) {
+            changed_.wait(lock, [&] { return closing_ || !jobs_.empty(); });
+            if (jobs_.empty()) return;
+            auto job = std::move(jobs_.front());
+            jobs_.pop_front();
+            ++running_;
+            lock.unlock();
+            job();
+            job = {};
+            lock.lock();
+            --running_;
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::list<std::function<void()>> jobs_;
+    std::vector<std::thread> workers_;
+    size_t running_ = 0;
+    bool closing_ = false;
+};
+
+class ProxyServer final : public httplib::Server {
+public:
+    ProxyServer() {
+        new_task_queue = [] { return new httplib::ThreadPool(http_workers); };
+        set_tcp_nodelay(true);
+        set_socket_options([](socket_t socket) {
+            const int enabled = 1;
+#ifdef _WIN32
+            setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                       reinterpret_cast<const char*>(&enabled), sizeof(enabled));
+#else
+            setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
+#endif
+        });
+        set_post_routing_handler([](const auto&, httplib::Response& response) {
+            if (downstream_stream->close_after_response) {
+                response.headers.erase("Connection");
+                response.headers.erase("Keep-Alive");
+                response.set_header("Connection", "close");
+            }
+            if (response.status != 101) return;
+            response.headers.erase("Connection");
+            response.headers.erase("Keep-Alive");
+            response.headers.erase("Content-Type");
+            response.set_header("Connection", "Upgrade");
+        });
+    }
+
+    void finish_inference() { inference_.finish(); }
+
+    bool loopback_listener() const {
+        std::string address;
+        int port = 0;
+        wire::get_local_ip_and_port(svr_sock_, address, port);
+        return address.empty() || loopback_address(address);
+    }
+
+    void stop() {
+        std::lock_guard lock(mutex_);
+        if (svr_sock_ != INVALID_SOCKET) httplib::Server::stop();
+        for (auto socket : active_) wire::shutdown_socket(socket);
+    }
+
+private:
+    bool defer_response(httplib::Stream& wire_stream, httplib::Request& request, httplib::Response& response) override {
+        auto& stream = static_cast<ProxyStream&>(wire_stream);
+        if (!stream.deferred) return false;
+        auto client = stream.shared_from_this();
+        auto action = std::exchange(stream.deferred, {});
+        auto saved_request = std::make_shared<httplib::Request>(std::move(request));
+        try {
+            inference_.enqueue([this, client, saved_request, response = std::move(response),
+                                action = std::move(action), log = std::move(request_log)]() mutable {
+                downstream_stream = client.get();
+                request_log = std::move(log);
+                const auto reset = wire::scope_exit([] { downstream_stream = nullptr; });
+                try {
+                    action(*saved_request, response);
+                    write_deferred_response(*client, *saved_request, response);
+                } catch (const std::exception&) {
+                    // A connection that fails after its headers were sent must be closed.
+                }
+            });
+            return true;
+        } catch (const std::exception&) {
+            request = std::move(*saved_request);
+            response = httplib::Response{};
+            response.set_header("Retry-After", "1");
+            error_response(response, 503, "could not start an inference worker", "retry in 1 second", "worker_unavailable");
+            return false;
+        }
+    }
+
+    bool process_and_close_socket(socket_t socket) override {
+        auto stream = std::shared_ptr<ProxyStream>(
+            new ProxyStream(socket, read_timeout_sec_, read_timeout_usec_, write_timeout_sec_,
+                            write_timeout_usec_, svr_sock_),
+            [this, socket](ProxyStream* client) {
+            delete client;
+            std::lock_guard lock(mutex_);
+            active_.erase(socket);
+            wire::shutdown_socket(socket);
+            wire::close_socket(socket);
+        });
+        {
+            std::lock_guard lock(mutex_);
+            active_.insert(socket);
+        }
+        downstream_stream = stream.get();
+        const auto reset = wire::scope_exit([] { downstream_stream = nullptr; });
+        std::string remote, local;
+        int remote_port = 0, local_port = 0;
+        stream->get_remote_ip_and_port(remote, remote_port);
+        stream->get_local_ip_and_port(local, local_port);
+        bool handled = false;
+        for (size_t remaining = keep_alive_max_count_;
+             remaining > 0 && stream->listening() &&
+                 (stream->pending() || wire::keep_alive(svr_sock_, socket, keep_alive_timeout_sec_));
+             --remaining) {
+            bool closed = false;
+            stream->begin_http_request();
+            handled = process_request(*stream, remote, remote_port, local, local_port,
+                                      remaining == 1, closed, nullptr);
+            if (!handled || closed || stream->close_after_response) break;
+        }
+        return handled;
+    }
+
+    std::mutex mutex_;
+    std::unordered_set<socket_t> active_;
+    InferencePool inference_;
+};
+
+using HeaderNames = std::unordered_set<std::string, wire::case_ignore::hash, wire::case_ignore::equal_to>;
+
+HeaderNames connection_fields(const httplib::Headers& headers) {
+    HeaderNames fields;
+    const auto [first, last] = headers.equal_range("Connection");
+    for (auto it = first; it != last; ++it) {
+        const auto& value = it->second;
+        wire::split(value.data(), value.data() + value.size(), ',', [&](const char* start, const char* end) {
+            fields.insert(wire::trim_copy(std::string(start, end)));
+        });
+    }
+    return fields;
+}
+
+bool is_websocket_upgrade(const httplib::Request& request) {
+    return request.method == "GET" &&
+           wire::case_ignore::equal(request.get_header_value("Upgrade"), "websocket") &&
+           connection_fields(request.headers).contains("upgrade");
+}
+
+httplib::Headers end_to_end_headers(const httplib::Headers& headers) {
+    static const HeaderNames hop_by_hop{
+        "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
+        "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Content-Length",
+        "REMOTE_ADDR", "REMOTE_PORT", "LOCAL_ADDR", "LOCAL_PORT"
+    };
+    const auto connection = connection_fields(headers);
+    httplib::Headers forwarded;
+    for (const auto& [name, value] : headers) {
+        if (hop_by_hop.contains(name) || connection.contains(name)) continue;
+        if (name.find_first_not_of("!#$%&'*+-.^`_|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") !=
+            std::string::npos) continue;
+        forwarded.emplace(name, value);
+    }
+    return forwarded;
+}
+
+class RunnerConnection {
+public:
+    RunnerConnection(socket_t socket, ProxyStream& downstream)
+        : stream(socket, 30, 0, 30, 0, downstream.listener(), downstream.socket()) {}
+    ~RunnerConnection() {
+        wire::shutdown_socket(stream.socket());
+        wire::close_socket(stream.socket());
+    }
+    RunnerConnection(const RunnerConnection&) = delete;
+
+    ProxyStream stream;
+    httplib::Response response;
+};
+
+std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
+                                              int port, httplib::Response& response, bool websocket) {
+    if (!forward.target.starts_with("/") || std::any_of(forward.target.begin(), forward.target.end(),
+            [](unsigned char c) { return c <= ' ' || c == 127; })) {
+        error_response(response, 400, "Invalid request URL.", "Send a valid route and query string.", "invalid_request");
+        return {};
+    }
+    httplib::Error connect_error;
+    const auto socket = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr,
+                                                  2, 0, 30, 0, 30, 0, "", connect_error);
+    if (socket == INVALID_SOCKET) {
+        error_response(response, 503, "Could not connect to the model runner.",
+                       "Check the runner log and retry.", "runner_unavailable");
+        return {};
+    }
+    auto upstream = std::make_shared<RunnerConnection>(socket, *downstream_stream);
+    auto headers = end_to_end_headers(request.headers);
+    for (const auto* name : {"Accept-Encoding", "Content-Encoding", "Expect", "Host", "Range"}) headers.erase(name);
+    headers.emplace("Host", "127.0.0.1:" + std::to_string(port));
+    headers.emplace("Connection", websocket ? "Upgrade" : "close");
+    if (websocket) {
+        headers.emplace("Upgrade", "websocket");
+    } else {
+        headers.emplace("Content-Length", std::to_string(forward.body.size()));
+        if (!forward.content_type.empty()) {
+            headers.erase("Content-Type");
+            headers.emplace("Content-Type", forward.content_type);
+        }
+    }
+
+    wire::BufferStream head;
+    wire::write_request_line(head, request.method, forward.target);
+    wire::write_headers(head, headers);
+    const auto& bytes = head.get_buffer();
+    if (wire::write_data(upstream->stream, bytes.data(), bytes.size()) &&
+        wire::write_data(upstream->stream, forward.body.data(), forward.body.size())) {
+        std::array<char, 2048> line{};
+        wire::stream_line_reader reader(upstream->stream, line.data(), line.size());
+        while (reader.getline() && reader.end_with_crlf()) {
+            const std::string_view status(reader.ptr(), reader.size());
+            if (status.size() < 14 || status.size() > line.size() ||
+                (!status.starts_with("HTTP/1.1 ") && !status.starts_with("HTTP/1.0 ")) ||
+                status[9] < '1' || status[9] > '5' || status[10] < '0' || status[10] > '9' ||
+                status[11] < '0' || status[11] > '9' || (status[12] != ' ' && status[12] != '\r')) break;
+            upstream->response.status = (status[9] - '0') * 100 + (status[10] - '0') * 10 + status[11] - '0';
+            upstream->response.headers.clear();
+            if (!wire::read_headers(upstream->stream, upstream->response.headers)) break;
+            if (upstream->response.status >= 200 || upstream->response.status == 101) return upstream;
+        }
+    }
+
+    error_response(response, 503, "The model runner did not return a valid HTTP response.",
+                   "Check the runner log and retry.", "runner_unavailable");
+    return {};
+}
+
+bool read_runner_body(RunnerConnection& runner, const httplib::ContentReceiverWithProgress& receive) {
+    int status = runner.response.status;
+    return wire::read_content(runner.stream, runner.response, std::numeric_limits<size_t>::max(),
+                              status, nullptr, receive, false);
+}
+
+void runner_error(RunnerConnection& runner, httplib::Response& response) {
+    std::string body;
+    read_runner_body(runner, [&](const char* data, size_t n, uint64_t, uint64_t) {
+        if (n > 65536 - body.size()) return false;
+        body.append(data, n);
+        return true;
+    });
+    const auto parsed = json::parse(body, nullptr, false);
+    const auto lookup = [&](const char* field, std::string fallback) {
+        if (!parsed.is_object()) return fallback;
+        const auto error = parsed.find("error");
+        if (error == parsed.end() || !error->is_object()) return fallback;
+        const auto value = error->find(field);
+        return value != error->end() && value->is_string() ? value->get<std::string>() : fallback;
+    };
+    response.headers = end_to_end_headers(runner.response.headers);
+    response.headers.erase("Content-Encoding");
+    const int status = runner.response.status;
+    error_response(response, status,
+                   lookup("message", "The model runner returned HTTP " + std::to_string(status) + "."),
+                   lookup("hint", status >= 500 ? "Check the runner log and retry." : "Check the request and model parameters."),
+                   lookup("code", "runner_error"));
+}
+
+void proxy_http(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,
+                int port, std::shared_ptr<void> lease) {
+    auto runner = open_runner(request, forward, port, response, false);
+    if (!runner) return;
+    const auto& upstream = runner->response;
+    if (upstream.status >= 400) return runner_error(*runner, response);
+    if (upstream.status == 101) {
+        return error_response(response, 502, "The model runner unexpectedly upgraded the connection.",
+                              "Use the WebSocket streaming route for an upgrade.", "unexpected_upgrade");
+    }
+
+    response.status = upstream.status;
+    response.headers = end_to_end_headers(upstream.headers);
+    if (!forward.encode.empty() && request.method != "HEAD") {
+        // PCM from the phone goes through this computer's ffmpeg as it arrives; encoded bytes stream back.
+        response.headers.erase("Content-Type");
+        response.headers.erase("Content-Length");
+        auto args = pcm_encoder_args(forward.encode, forward.sample_rate, "pipe:1");
+        response.set_chunked_content_provider(audio_content_type(forward.encode),
+            [runner, lease = std::move(lease), args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
+                ToolInput encoder(args, log, true);
+                std::atomic<bool> stop{false};
+                bool fed = false;
+                std::thread feeder([&] {
+                    fed = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+                        return !stop.load() && encoder.write({bytes, n});
+                    });
+                    encoder.close_input();
+                });
+                std::array<char, 1 << 16> buffer{};
+                bool delivered = true;
+                // Drain ffmpeg to the end even after the client left, so it can exit and the feeder can finish.
+                while (const auto n = encoder.read(buffer.data(), buffer.size())) {
+                    if (delivered && !sink.write(buffer.data(), n)) {
+                        delivered = false;
+                        stop = true;
+                    }
+                }
+                feeder.join();
+                const int code = encoder.finish();
+                if (!delivered || !fed || code != 0) {
+                    if (delivered) std::cerr << "error    ffmpeg could not encode the iPhone's audio (exit " << code
+                                             << "); see " << log.string() << '\n';
+                    return false;
+                }
+                sink.done();
+                return true;
+            });
+        return;
+    }
+    const auto length = upstream.get_header_value_u64("Content-Length");
+    const bool chunked = wire::is_chunked_transfer_encoding(upstream.headers);
+    if (upstream.status == 204 || upstream.status == 304 || request.method == "HEAD" ||
+        (!chunked && upstream.has_header("Content-Length") && length == 0)) {
+        if (request.method == "HEAD" && upstream.has_header("Content-Length"))
+            response.set_header("Content-Length", std::to_string(length));
+        return;
+    }
+
+    const auto type = upstream.get_header_value("Content-Type", "application/octet-stream");
+    response.headers.erase("Content-Type");
+    auto deliver = [runner, lease = std::move(lease)](httplib::DataSink& sink) {
+        return read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+            return sink.write(bytes, n);
+        });
+    };
+    if (!chunked && length > 0 && length <= std::numeric_limits<size_t>::max()) {
+        response.set_content_provider(static_cast<size_t>(length), type,
+            [deliver](size_t, size_t, httplib::DataSink& sink) { return deliver(sink); });
+    } else {
+        response.set_chunked_content_provider(type, [deliver](size_t, httplib::DataSink& sink) {
+            if (!deliver(sink)) return false;
+            sink.done();
+            return true;
+        });
+    }
+}
+
+void relay_websocket(ProxyStream& client, ProxyStream& runner) {
+    const socket_t from_client = client.socket(), from_runner = runner.socket();
+    std::array<char, 16384> buffer{};
+    auto transfer = [&](ProxyStream& from, ProxyStream& to) {
+        const auto n = from.read(buffer.data(), buffer.size());
+        return n > 0 && wire::write_data(to, buffer.data(), static_cast<size_t>(n));
+    };
+    while (client.listening()) {
+        const bool buffered_client = client.pending(), buffered_runner = runner.pending();
+        if (buffered_client || buffered_runner) {
+            if (buffered_client && !transfer(client, runner)) return;
+            if (buffered_runner && !transfer(runner, client)) return;
+            continue;
+        }
+#ifdef CPPHTTPLIB_USE_POLL
+        pollfd sockets[] = {{from_client, POLLIN, 0}, {from_runner, POLLIN, 0}};
+        const auto ready = wire::handle_EINTR([&] { return poll(sockets, 2, 200); });
+        const bool client_ready = sockets[0].revents != 0, runner_ready = sockets[1].revents != 0;
+#else
+#ifndef _WIN32
+        if (from_client >= FD_SETSIZE || from_runner >= FD_SETSIZE) return;
+#endif
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(from_client, &readable);
+        FD_SET(from_runner, &readable);
+        timeval timeout{0, 200000};
+        const auto ready = select(static_cast<int>(std::max(from_client, from_runner) + 1),
+                                  &readable, nullptr, nullptr, &timeout);
+        const bool client_ready = FD_ISSET(from_client, &readable), runner_ready = FD_ISSET(from_runner, &readable);
+#endif
+        if (ready < 0) return;
+        if (ready == 0) continue;
+        if (client_ready && !transfer(client, runner)) return;
+        if (runner_ready && !transfer(runner, client)) return;
+    }
+}
+
+bool websocket_accepted(const httplib::Response& upstream) {
+    return upstream.status == 101 && upstream.has_header("Sec-WebSocket-Accept") &&
+           wire::case_ignore::equal(upstream.get_header_value("Upgrade"), "websocket") &&
+           connection_fields(upstream.headers).contains("upgrade");
+}
+
+void proxy_websocket(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,
+                     int port, std::shared_ptr<void> lease) {
+    auto runner = open_runner(request, forward, port, response, true);
+    if (!runner) return;
+    const auto& upstream = runner->response;
+    if (upstream.status >= 400) return runner_error(*runner, response);
+    if (!websocket_accepted(upstream)) {
+        return error_response(response, 502, "The model runner did not accept the WebSocket upgrade.",
+                              "Check that this runner supports the WebSocket route.", "upgrade_failed");
+    }
+
+    response.status = 101;
+    response.headers = end_to_end_headers(upstream.headers);
+    response.set_header("Upgrade", "websocket");
+    auto* client = downstream_stream;
+    response.set_content_provider("application/octet-stream",
+        [runner, client, lease = std::move(lease)](size_t, httplib::DataSink&) {
+            client->allow_stream();
+            relay_websocket(*client, runner->stream);
+            return false;
+        });
+}
+
+struct SelectedRequest {
+    ForwardRequest forward;
+    int port;
+    std::shared_ptr<void> lease;
+    std::string server_model;
+};
+
+using WebsocketSelector = std::function<std::optional<SelectedRequest>(std::string_view, httplib::Response&)>;
+using FrameMask = std::array<unsigned char, 4>;
+
+std::string websocket_accept(std::string_view key) {
+    // RFC 6455 always hashes the 24-byte key and 36-byte GUID in two SHA-1 blocks.
+    std::array<unsigned char, 128> data{};
+    constexpr std::string_view guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    std::copy(key.begin(), key.end(), data.begin());
+    std::copy(guid.begin(), guid.end(), data.begin() + key.size());
+    data[60] = 0x80;
+    data[126] = 0x01;
+    data[127] = 0xe0;
+
+    std::array<uint32_t, 5> digest{0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0};
+    for (size_t block = 0; block < data.size(); block += 64) {
+        std::array<uint32_t, 80> words{};
+        for (size_t i = 0; i < 64; ++i)
+            words[i / 4] = (words[i / 4] << 8) | data[block + i];
+        for (size_t i = 16; i < words.size(); ++i)
+            words[i] = std::rotl(words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16], 1);
+        auto [a, b, c, d, e] = digest;
+        for (size_t i = 0; i < words.size(); ++i) {
+            uint32_t f, k;
+            if (i < 20) {
+                f = (b & c) | (~b & d);
+                k = 0x5a827999;
+            } else if (i < 40) {
+                f = b ^ c ^ d;
+                k = 0x6ed9eba1;
+            } else if (i < 60) {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8f1bbcdc;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xca62c1d6;
+            }
+            const auto next = std::rotl(a, 5) + f + e + k + words[i];
+            e = d;
+            d = c;
+            c = std::rotl(b, 30);
+            b = a;
+            a = next;
+        }
+        digest[0] += a;
+        digest[1] += b;
+        digest[2] += c;
+        digest[3] += d;
+        digest[4] += e;
+    }
+    std::string bytes;
+    for (auto word : digest)
+        for (int shift = 24; shift >= 0; shift -= 8)
+            bytes.push_back(static_cast<char>(word >> shift));
+    return wire::base64_encode(bytes);
+}
+
+bool write_websocket_frame(ProxyStream& stream, unsigned char opcode, std::string payload,
+                           const FrameMask* mask = nullptr) {
+    std::string header(1, static_cast<char>(0x80 | opcode));
+    const unsigned char flag = mask ? 0x80 : 0;
+    const uint64_t size = payload.size();
+    if (size <= 125) {
+        header.push_back(static_cast<char>(flag | size));
+    } else {
+        const bool extended = size > 65535;
+        header.push_back(static_cast<char>(flag | (extended ? 127 : 126)));
+        for (int shift = extended ? 56 : 8; shift >= 0; shift -= 8)
+            header.push_back(static_cast<char>(size >> shift));
+    }
+    if (mask) {
+        for (auto byte : *mask) header.push_back(static_cast<char>(byte));
+        for (size_t i = 0; i < payload.size(); ++i) payload[i] ^= (*mask)[i % mask->size()];
+    }
+    return wire::write_data(stream, header.data(), header.size()) &&
+           wire::write_data(stream, payload.data(), payload.size());
+}
+
+enum class WebsocketRead { complete, closed, invalid };
+
+WebsocketRead read_websocket_text(ProxyStream& stream, bool masked, std::string& text, FrameMask& first_mask) {
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(30);
+    const auto read_exact = [&](void* bytes, size_t size) {
+        auto* data = static_cast<char*>(bytes);
+        while (size && stream.listening() && Clock::now() < deadline) {
+            if (!stream.pending()) {
+                const auto ready = wire::select_read(stream.socket(), 0, 200000);
+                if (ready < 0) return false;
+                if (ready == 0) continue;
+            }
+            const auto n = stream.read(data, size);
+            if (n <= 0) return false;
+            data += n;
+            size -= static_cast<size_t>(n);
+        }
+        return size == 0;
+    };
+    bool fragmented = false;
+    for (;;) {
+        std::array<unsigned char, 2> header{};
+        if (!read_exact(header.data(), header.size())) return WebsocketRead::closed;
+        const bool final = (header[0] & 0x80) != 0;
+        const auto opcode = header[0] & 0x0f;
+        const bool control = opcode >= 8;
+        uint64_t length = header[1] & 0x7f;
+        if ((header[0] & 0x70) != 0 || ((header[1] & 0x80) != 0) != masked ||
+            (control && (!final || length > 125 || opcode > 10)))
+            return WebsocketRead::invalid;
+        if (length >= 126) {
+            std::array<unsigned char, 8> size{};
+            const auto count = length == 126 ? 2u : 8u;
+            if (!read_exact(size.data(), count)) return WebsocketRead::closed;
+            length = 0;
+            for (size_t i = 0; i < count; ++i) length = (length << 8) | size[i];
+            if (length < (count == 2 ? 126u : 65536u)) return WebsocketRead::invalid;
+        }
+
+        constexpr size_t max_message = 1 << 20;
+        if (!control && (opcode != (fragmented ? 0 : 1) || length > max_message - text.size()))
+            return WebsocketRead::invalid;
+        FrameMask mask{};
+        if (masked && !read_exact(mask.data(), mask.size())) return WebsocketRead::closed;
+        std::string payload(static_cast<size_t>(length), '\0');
+        if (!read_exact(payload.data(), payload.size())) return WebsocketRead::closed;
+        if (masked) {
+            for (size_t i = 0; i < payload.size(); ++i) payload[i] ^= mask[i % mask.size()];
+        }
+
+        if (control) {
+            if (opcode == 8) {
+                if (masked) write_websocket_frame(stream, 8, std::move(payload));
+                return WebsocketRead::closed;
+            }
+            if (opcode == 9 && (!masked || !write_websocket_frame(stream, 10, std::move(payload))))
+                return WebsocketRead::invalid;
+            continue;
+        }
+        if (!fragmented) first_mask = mask;
+        text += payload;
+        if (final) return WebsocketRead::complete;
+        fragmented = true;
+    }
+}
+
+void websocket_error(ProxyStream& client, const httplib::Response& error) {
+    auto event = json::parse(error.body, nullptr, false);
+    if (!event.is_object()) {
+        event = {{"error", {{"message", "Unable to route the WebSocket session."},
+                            {"hint", "Check that the model is available and retry."},
+                            {"code", "websocket_routing_failed"}}}};
+    }
+    event["type"] = "error";
+    const std::string close = error.status >= 500 ? "\x03\xf3" : "\x03\xf0";
+    if (write_websocket_frame(client, 1, event.dump())) write_websocket_frame(client, 8, close);
+}
+
+void relay_selected_websocket(ProxyStream& client, httplib::Request request, const WebsocketSelector& select) {
+    static std::atomic<uint64_t> next_session{0};
+    if (!write_websocket_frame(client, 1, json{{"type", "session.created"},
+                                               {"id", "serve-" + std::to_string(++next_session)}}.dump())) return;
+    httplib::Response error;
+    std::string text;
+    FrameMask mask{};
+    const auto first = read_websocket_text(client, true, text, mask);
+    if (first == WebsocketRead::closed) return;
+    auto message = json::parse(text, nullptr, false);
+    json* options = nullptr;
+    if (first == WebsocketRead::complete && message.is_object()) {
+        const auto type = message.find("type");
+        if (type != message.end() && type->is_string()) {
+            if (*type == "speech.create") options = &message;
+            if (*type == "session.config" || *type == "session.update") {
+                const auto session = message.find("session");
+                options = session == message.end() ? &message : &*session;
+            }
+        }
+    }
+    if (!options || !options->is_object() || !options->contains("model") ||
+        !(*options)["model"].is_string() || (*options)["model"].get_ref<const std::string&>().empty()) {
+        error_response(error, 400, "The WebSocket session needs a model.",
+                       "Send the model in speech.create or session.config.", "invalid_websocket_model");
+        return websocket_error(client, error);
+    }
+
+    auto selection = select((*options)["model"].get_ref<const std::string&>(), error);
+    if (!selection) return websocket_error(client, error);
+    (*options)["model"] = selection->server_model;
+    request.headers.erase("Sec-WebSocket-Extensions");
+    request.headers.erase("Sec-WebSocket-Protocol");
+    auto runner = open_runner(request, selection->forward, selection->port, error, true);
+    if (!runner) return websocket_error(client, error);
+    if (runner->response.status >= 400) {
+        runner_error(*runner, error);
+        return websocket_error(client, error);
+    }
+    std::string welcome;
+    FrameMask ignored{};
+    if (!websocket_accepted(runner->response) ||
+        runner->response.has_header("Sec-WebSocket-Extensions") ||
+        runner->response.has_header("Sec-WebSocket-Protocol") ||
+        read_websocket_text(runner->stream, false, welcome, ignored) != WebsocketRead::complete) {
+        error_response(error, 502, "The model runner did not initialize the WebSocket session.",
+                       "Check that this runner supports the WebSocket route.", "upgrade_failed");
+        return websocket_error(client, error);
+    }
+    const auto event = json::parse(welcome, nullptr, false);
+    if (!event.is_object() || !event.contains("type") || event["type"] != "session.created") {
+        error_response(error, 502, "The model runner did not initialize the WebSocket session.",
+                       "Check that this runner supports the WebSocket route.", "upgrade_failed");
+        return websocket_error(client, error);
+    }
+    if (write_websocket_frame(runner->stream, 1, message.dump(), &mask))
+        relay_websocket(client, runner->stream);
+}
+
+void proxy_deferred_websocket(const httplib::Request& request, httplib::Response& response,
+                              WebsocketSelector select) {
+    const auto key = request.get_header_value("Sec-WebSocket-Key");
+    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (request.version != "HTTP/1.1" || request.get_header_value("Sec-WebSocket-Version") != "13" ||
+        request.get_header_value_count("Sec-WebSocket-Key") != 1 || key.size() != 24 ||
+        !key.ends_with("==") || key.substr(0, 22).find_first_not_of(alphabet) != std::string::npos) {
+        return error_response(response, 400, "Invalid WebSocket handshake.",
+                              "Use a WebSocket client with protocol version 13.", "invalid_upgrade");
+    }
+
+    response.status = 101;
+    response.set_header("Upgrade", "websocket");
+    response.set_header("Sec-WebSocket-Accept", websocket_accept(key));
+    auto* client = downstream_stream;
+    response.set_content_provider("application/octet-stream",
+        [client, request, select = std::move(select)](size_t, httplib::DataSink&) {
+            client->allow_stream();
+            relay_selected_websocket(*client, request, select);
+            return false;
+        });
+}
+
+std::set<std::string> allowed_models(const Catalog& catalog, std::string_view requested) {
+  std::set<std::string> allowed;
+  if (requested.empty()) return allowed;
+  for (;;) {
+    const auto comma = requested.find(',');
+    const auto id = requested.substr(0, comma);
+    const auto* model = catalog.find(id);
+    if (!model) throw CliError(2, "no model named '" + std::string(id) + "'", model_hint(catalog, id));
+    allowed.insert(model->id);
+    if (comma == std::string_view::npos) return allowed;
+    requested.remove_prefix(comma + 1);
+  }
+}
+
+}  // namespace
+
+int serve_main(const CliOptions& args, const Catalog& catalog) {
+  if (!args.device.empty()) select_device(args.device);
+  const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
+      {{"", 1}, {"MS", 0.001}, {"S", 1}, {"M", 60}, {"H", 3600}}, "5m"));
+  const double max_memory = quantity(args.max_memory, "--max-memory",
+      {{"", 1}, {"GB", 1 / gib_in_gb}, {"GIB", 1}, {"MB", 0.001 / gib_in_gb}, {"MIB", 1.0 / 1024}}, "24GB");
+  const auto allowed = allowed_models(catalog, args.models);
+  const auto offload = offload_value(args.offload);
+  const auto home = multimodal_home();
+  const auto files_dir = release_files_dir(home);
+  const auto timestamp = std::chrono::system_clock::now().time_since_epoch().count();
+  const auto config_prefix = "serve-" + std::to_string(args.port) + "-" + std::to_string(timestamp) + "-";
+  RunOptions options;
+  options.home = home;
+  options.threads = args.threads;
+  options.verbose = args.verbose;
+  RunnerPool runners(std::move(options), files_dir, max_memory, idle_time, config_prefix);
+  ProxyServer server;
+  server.set_payload_max_length(max_request_body);
+  const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
+  const auto bound_authority = bound_host + ':' + std::to_string(args.port);
+  bool local_only = true;
+  server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
+    request_log = {};
+    const auto reject = [&](int status, std::string message, std::string hint, std::string code) {
+      downstream_stream->close_after_response = true;
+      error_response(res, status, std::move(message), std::move(hint), std::move(code));
+      return httplib::Server::HandlerResponse::Handled;
+    };
+    const auto host_header = req.get_header_value("Host");
+    const auto host = authority_host(host_header);
+    const auto origin_headers = req.get_header_value_count("Origin");
+    if (req.get_header_value_count("Host") != 1 || host.empty() ||
+        (local_only && !loopback_host(host) && !wire::case_ignore::equal(host_header, bound_host) &&
+         !wire::case_ignore::equal(host_header, bound_authority)) ||
+        origin_headers > 1 || (origin_headers && !loopback_origin(req.get_header_value("Origin")))) {
+      return reject(403, "request Host or Origin is forbidden",
+                    "use the loopback server address and a loopback Origin", "forbidden_origin_or_host");
+    }
+    const auto lengths = req.get_header_value_count("Content-Length");
+    const auto encodings = req.get_header_value_count("Transfer-Encoding");
+    const auto content_length = req.get_header_value("Content-Length");
+    const auto transfer_encoding = req.get_header_value("Transfer-Encoding");
+    if (lengths > 1 || encodings > 1 || (lengths && encodings) ||
+        (lengths && (content_length.empty() || content_length.find_first_not_of("0123456789") != std::string::npos)) ||
+        (encodings && !wire::case_ignore::equal(transfer_encoding, "chunked")) ||
+        (req.method != "POST" && (encodings || (lengths && content_length != "0")))) {
+      return reject(400, "invalid HTTP request framing", "check Content-Length and Transfer-Encoding",
+                    "invalid_request");
+    }
+    if (lengths && req.get_header_value_u64("Content-Length", max_request_body + 1) > max_request_body) {
+      return reject(413, "request body exceeds 25 MiB", "send a smaller body", "request_too_large");
+    }
+    if (req.method == "POST" && !lengths && !encodings) {
+      return reject(411, "missing request length", "send Content-Length or Transfer-Encoding: chunked",
+                    "length_required");
+    }
+    if (req.has_header("Range")) {
+      return reject(416, "byte ranges are unavailable on this route",
+                    "retry without the Range header", "range_not_supported");
+    }
+    if (req.method == "POST") {
+      const bool multipart = req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations";
+      auto type = req.get_header_value("Content-Type");
+      if (const auto semicolon = type.find(';'); semicolon != type.npos) type.resize(semicolon);
+      type.resize(type.find_last_not_of(" \t") + 1);
+      const auto expected = multipart ? "multipart/form-data" : "application/json";
+      if (req.get_header_value_count("Content-Type") != 1 || !wire::case_ignore::equal(type, expected)) {
+        return reject(415, "unsupported Content-Type", std::string("send Content-Type: ") + expected,
+                      "unsupported_media_type");
+      }
+    }
+    downstream_stream->allow_http_body();
+    return httplib::Server::HandlerResponse::Unhandled;
+  });
+  server.set_logger(log_request);
+  server.set_exception_handler([](const auto&, auto& res, std::exception_ptr) {
+    error_response(res, 500, "could not process the request",
+                   "check the router configuration and logs", "router_error");
+  });
+  server.set_error_handler([](const httplib::Request& req, httplib::Response& response) {
+    if (!response.body.empty()) return;
+    downstream_stream->close_after_response = true;
+    if (downstream_stream->exceeded_budget()) {
+      error_response(response, 413, "request exceeds the router's size limit",
+                     "send a smaller request", "request_too_large");
+    } else if (response.status == 404) {
+      error_response(response, 404, "unknown route " + req.path,
+                     "see GET /v1/models or POST /v1/generate", "route_not_found");
+    } else {
+      error_response(response, response.status, "could not read the HTTP request",
+                     "check the request headers and body size", "invalid_request");
+    }
+  });
+
+  server.Get("/health", [](const auto&, auto& res) {
+    json_response(res, 200, {{"status", "ok"}});
+  });
+  server.Get("/v1/models", [&](const auto&, auto& res) {
+    json listing = json::array();
+    for (const auto* model : catalog.all()) {
+      json pulled = json::array();
+      for (const auto& [tag, precision] : model->precisions) {
+        if (needs_conversion(*model, precision) ? converted_any(precision, converted_dir(home, *model, precision))
+                                                : cached(precision, files_dir)) pulled.push_back(tag);
+      }
+      listing.push_back({{"id", model->id}, {"object", "model"}, {"kind", model->kind},
+                         {"name", model->name}, {"pulled", !pulled.empty()},
+                         {"pulled_precisions", std::move(pulled)}});
+    }
+    json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
+  });
+  server.Get(R"(/v1/models/([^/]+))", [&](const auto& req, auto& res) {
+    request_log.model = req.matches[1].str();
+    const auto* model = catalog.find(request_log.model);
+    if (model) return json_response(res, 200, model->manifest);
+    error_response(res, 404, "no model named '" + request_log.model + "'",
+                   model_hint(catalog, request_log.model), "model_not_found");
+  });
+
+  struct PendingRequest {
+    const Model* model;
+    const Precision* precision;
+    Device device;
+    ForwardRequest forward;
+    std::shared_ptr<RunnerPool::Lease> lease;
+  };
+  const auto select = [&](const httplib::Request& req, std::string_view selector,
+                          std::shared_ptr<RunnerPool::Lease> session = {}) -> PendingRequest {
+    request_log.model = selector;
+    const auto colon = selector.find(':');
+    const auto id = selector.substr(0, colon);
+    const auto tag = colon == selector.npos ? std::string_view{} : selector.substr(colon + 1);
+    if (id.empty() || (colon != selector.npos && (tag.empty() || tag.find(':') != tag.npos))) {
+      throw ServeError{400, "invalid model selector '" + std::string(selector) + "'",
+                       "use model[:precision]", "invalid_model"};
+    }
+    const auto* model = catalog.find(id);
+    if (!model) {
+      throw ServeError{404, "no model named '" + std::string(id) + "'",
+                       model_hint(catalog, id), "model_not_found"};
+    }
+    if (!allowed.empty() && !allowed.contains(model->id)) {
+      throw ServeError{404, "model '" + model->id + "' is unavailable on this router",
+                       "ask the operator to include it in --models", "model_disabled"};
+    }
+    auto device = select_device(args.device, model, tag);
+    const auto& precision = select_precision(*model, tag, device);
+    check_phone_precision(*model, precision, device, model->id);
+    request_log.model = model->id + ":" + precision.tag;
+    auto forward = map_request(req, *model, precision, !device.phone.empty());
+    if (!device.phone.empty()) encode_on_host(forward, *model, req);
+    auto lease = runners.admit(*model, precision, downstream_stream->socket(), std::move(session));
+    return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
+  };
+  const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
+    const auto& lease = pending.lease;
+    runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload,
+                    downstream_stream->socket(), request_log.start);
+    request_log.runner_log = lease->log_path;
+    if (!pending.forward.encode.empty()) {
+      static std::atomic<unsigned> encoders{0};
+      const auto dir = lease->log_path.empty() ? fs::temp_directory_path() : lease->log_path.parent_path();
+      pending.forward.encoder_log = dir /
+          ("iphone-ffmpeg-" + std::to_string(encoders.fetch_add(1) % 16) + ".log");
+    }
+    return {std::move(pending.forward), lease->port, lease, pending.model->server_model};
+  };
+
+  const auto respond = [](httplib::Response& res, const auto& action) {
+    try {
+      action();
+    } catch (const ServeError& ex) {
+      if (ex.code == "server_overloaded") res.set_header("Retry-After", "1");
+      error_response(res, ex.status, ex.message, ex.hint, ex.code);
+    } catch (const CliError& ex) {
+      error_response(res, 400, ex.what(), ex.hint, ex.code == 2 ? "precision_unavailable" : "invalid_request");
+    } catch (const RunnerError& ex) {
+      request_log.runner_log = ex.log_path;
+      error_response(res, 503, ex.what(), ex.hint.empty() ? "check the runner installation and its log on the router host" : ex.hint,
+                     "runner_load_failed");
+    } catch (const std::exception& ex) {
+      error_response(res, 500, ex.what(), "check the router configuration and logs", "router_error");
+    }
+  };
+
+  const auto route = [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      if (downstream_stream->exceeded_budget()) {
+        downstream_stream->close_after_response = true;
+        throw ServeError{413, "request exceeds the router's size limit", "send a smaller request", "request_too_large"};
+      }
+      const bool websocket = is_websocket_upgrade(req);
+      if (req.method == "GET" && !websocket) {
+        throw ServeError{426, "this route requires a WebSocket upgrade",
+                         "connect with a WebSocket client", "upgrade_required"};
+      }
+      downstream_stream->close_after_response = true;
+      const auto model = request_model(req);
+      if (websocket && model.empty()) {
+        auto session = runners.admit_session();
+        downstream_stream->deferred = [&, session = std::move(session)](const auto& request, auto& response) {
+          respond(response, [&] {
+            proxy_deferred_websocket(request, response, [&, request, session](std::string_view id, httplib::Response& error) {
+              std::optional<SelectedRequest> upstream;
+              respond(error, [&] {
+                auto pending = select(request, id, session);
+                upstream = acquire(pending);
+              });
+              return upstream;
+            });
+          });
+        };
+        return;
+      }
+      downstream_stream->deferred = [&, pending = select(req, model), websocket](const auto& request, auto& response) mutable {
+        respond(response, [&] {
+          auto upstream = acquire(pending);
+          if (websocket) proxy_websocket(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
+          else proxy_http(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
+        });
+      };
+    });
+  };
+  server.Get(R"(/v1/audio/(speech|transcriptions)/stream)", route);
+  server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations)|images/(generations|edits)|clips|videos))", route);
+
+  interrupted.clear(std::memory_order_relaxed);
+  std::signal(SIGINT, on_signal);
+  std::signal(SIGTERM, on_signal);
+#ifdef SIGHUP
+  // Close the runner stdin pipes immediately when the controlling terminal disappears.
+  std::signal(SIGHUP, [](int) { std::_Exit(130); });
+#endif
+#ifdef SIGBREAK
+  std::signal(SIGBREAK, on_signal);
+#endif
+#ifdef SIGPIPE
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
+  if (!server.bind_to_port(args.host, args.port)) {
+    throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
+                   "check the bind address or try a different --port");
+  }
+  local_only = server.loopback_listener();
+  if (!args.quiet) {
+    std::cerr << "serving  " << args.host << ':' << args.port << "   idle " << args.keep_alive
+              << "   runner memory " << format_memory_gb(max_memory) << '\n';
+  }
+  StopThread watcher([&](StopToken stop) {
+    while (!server.is_running() && !stop.stop_requested()) std::this_thread::sleep_for(2ms);
+    while (!stop.stop_requested()) {
+      if (interrupted.test(std::memory_order_relaxed)) {
+        runners.close();
+        server.stop();
+        return;
+      }
+      runners.expire();
+      std::this_thread::sleep_for(50ms);
+    }
+  });
+  const bool listened = server.listen_after_bind();
+  watcher.request_stop();
+  runners.close();
+  server.stop();
+  server.finish_inference();
+  if (interrupted.test(std::memory_order_relaxed)) return 130;
+  if (!listened) {
+    throw CliError(1, "the router stopped accepting connections", "check the listen address and network");
+  }
+  return 0;
+}
+
+}  // namespace mm

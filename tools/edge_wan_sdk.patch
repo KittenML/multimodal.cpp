@@ -1,0 +1,199 @@
+--- a/src/core/runtime/model_loader.cpp
++++ b/src/core/runtime/model_loader.cpp
+@@ -1596,8 +1596,21 @@
+         // that no other supported architecture uses, and a 3-D patch_embedding.
+         // Diffusers loading recognizes Wan via config.json's "Wan" class, but a
+         // converted GGUF has no config, so infer it from these signature tensors.
+-        // All Wan sub-variants map to VERSION_WAN2 here, matching infer_diffusers_version.
+         if (contains(name, "model.diffusion_model.blocks.") && contains(name, ".cross_attn.")) {
++            const auto patch = tensor_storage_map_.find("model.diffusion_model.patch_embedding.weight");
++            const auto head = tensor_storage_map_.find("model.diffusion_model.head.head.weight");
++            if (patch != tensor_storage_map_.end() && head != tensor_storage_map_.end()) {
++                const auto& input = patch->second;
++                const auto& output = head->second;
++                // The Safetensors reader combines the output and input axes
++                // of 3D convolution weights before reversing their dimensions.
++                const bool in_shape = input.ne[0] == 2 && input.ne[1] == 2 && input.ne[2] == 1 &&
++                    ((input.n_dims == 4 && input.ne[3] == 3072 * 48) ||
++                     (input.n_dims == 5 && input.ne[3] == 48 && input.ne[4] == 3072));
++                if (in_shape && output.n_dims == 2 && output.ne[0] == 3072 && output.ne[1] == 192) {
++                    return VERSION_WAN2_2_TI2V;
++                }
++            }
+             return VERSION_WAN2;
+         }
+         if (contains(name, "model.diffusion_model.double_blocks.") || contains(name, "transformer.double_blocks.")) {
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -33,14 +33,14 @@
+ //   T5 condition -> Flow denoise with WanModel -> WanVAE video decode.
+ //
+ // Stage-1 support:
+-//   - Wan T2V
++//   - Wan T2V and Wan2.2 TI2V-5B first-image conditioning
+ //   - Flow/Euler sampler
+ //   - CFG
+ //   - optional high-noise WanModel split, when high_noise_sample.steps > 0
+ //   - WanVAE / TinyVideoAutoEncoder decode
+ //
+ // Explicitly deferred:
+-//   - I2V/FLF2V c_concat construction
++//   - Legacy Wan I2V/FLF2V c_concat construction
+ //   - VACE control-frame context construction
+ //   - LoRA/cache/preview callbacks
+ //
+@@ -52,6 +52,38 @@
+
+ constexpr int kWanDefaultSteps = 20;
+ constexpr float kWanDefaultFlowShift = 5.0f;
++
++// Resize the source to cover the target canvas and crop its center, as in the
++// publisher's Wan TI2V preprocessing.
++static sd::Tensor<float> ti2v_reference_pixels(const ed_image_t& image, int width, int height) {
++    if (!image.data || !image.width || !image.height || !image.channels) {
++        return {};
++    }
++    sd::Tensor<float> source({image.width, image.height, 3, 1});
++    for (uint32_t y = 0; y < image.height; ++y) {
++        for (uint32_t x = 0; x < image.width; ++x) {
++            const auto* pixel = image.data + (size_t(y) * image.width + x) * image.channels;
++            for (int channel = 0; channel < 3; ++channel) {
++                source.index(x, y, channel, 0) = pixel[image.channels < 3 ? 0 : channel] / 255.0f;
++            }
++        }
++    }
++    if (image.width == static_cast<uint32_t>(width) && image.height == static_cast<uint32_t>(height)) {
++        return source.unsqueeze(2);
++    }
++    const double scale = std::max(double(width) / image.width, double(height) / image.height);
++    const auto resized_width = std::max<int64_t>(width, std::llround(image.width * scale));
++    const auto resized_height = std::max<int64_t>(height, std::llround(image.height * scale));
++    auto resized = sd::ops::interpolate(source, {resized_width, resized_height, 3, 1},
++                                        sd::ops::InterpolateMode::Lanczos, false, true);
++    const auto left = (resized_width - width) / 2;
++    const auto top = (resized_height - height) / 2;
++    auto crop = sd::ops::slice(sd::ops::slice(resized, 0, left, left + width), 1, top, top + height);
++    for (auto& pixel : crop.values()) {
++        pixel = std::clamp(pixel, 0.0f, 1.0f);
++    }
++    return crop.unsqueeze(2);
++}
+
+ static const char* safe_cstr(const char* p) {
+     return p != nullptr ? p : "";
+@@ -290,7 +322,10 @@
+
+     const auto& storage = loader.get_tensor_storage_map();
+     const bool offload = runtime_->offload_params_to_cpu();
+-    const bool vae_decode_only = true;
++    using_tae_for_main_ = loader.use_tae() && !loader.tae_preview_only();
++    ti2v_reference_enabled_ = version_ == VERSION_WAN2_2_TI2V && !using_tae_for_main_ &&
++                              has_prefix(loader, "first_stage_model.encoder.");
++    const bool vae_decode_only = !ti2v_reference_enabled_;
+
+     // Auto-allocate: seed tally with hard-cap budget min(--max-vram, free); finalize after.
+     // wan's DiT is small (~1.5GB q8) so it typically stays resident. Special components
+@@ -357,7 +392,6 @@
+                                                                   storage);
+     }
+
+-    using_tae_for_main_ = loader.use_tae() && !loader.tae_preview_only();
+     if (using_tae_for_main_) {
+         vae_ = std::make_shared<TinyVideoAutoEncoder>(runtime_->vae_backend(),
+                                                       vae_offload,
+@@ -494,9 +528,11 @@
+     if (using_tae_for_main_) {
+         registry.ignore_prefix("first_stage_model.");
+     } else {
+-        registry.ignore_prefix("first_stage_model.encoder");
+-        registry.ignore_prefix("first_stage_model.conv1");
+-        registry.ignore_prefix("first_stage_model.quant");
++        if (!ti2v_reference_enabled_) {
++            registry.ignore_prefix("first_stage_model.encoder");
++            registry.ignore_prefix("first_stage_model.conv1");
++            registry.ignore_prefix("first_stage_model.quant");
++        }
+         registry.ignore_prefix("tae.encoder");
+     }
+
+@@ -1298,6 +1334,9 @@
+         //   x_next = x + d * (sigma_next - sigma)
+         sd::Tensor<float> d = (x - denoised) / sigma;
+         x = x + d * (sigma_next - sigma);
++        if (!denoise_mask.empty() && version_ == VERSION_WAN2_2_TI2V) {
++            x = x * denoise_mask + init_latent * (1.0f - denoise_mask);
++        }
+
+         LOG_DEBUG("wan denoise step %d/%zu sigma %.5f -> %.5f",
+                   step,
+@@ -1356,6 +1395,9 @@
+     }
+
+     sd::Tensor<float> x = denoiser_->noise_scaling(sigmas.front(), noise, init_latent);
++    if (!denoise_mask.empty()) {
++        x = x * denoise_mask + init_latent * (1.0f - denoise_mask);
++    }
+
+     if (high_steps > 0) {
+         const size_t split = std::min<size_t>(static_cast<size_t>(high_steps), sigmas.size() - 1);
+@@ -1480,11 +1522,9 @@
+         return ED_STATUS_INVALID_ARGUMENT;
+     }
+
+-    // Stage-1 intentionally supports T2V.  For I2V/VACE the model components are
+-    // registered, but correct c_concat/vace_context construction still has to be
+-    // wired before generation is safe.
+-    if (clip_vision_ != nullptr || params->init_image != nullptr || params->end_image != nullptr) {
+-        set_error(error, "Wan I2V/FLF2V generation is not wired yet in WanPipeline stage 1");
++    if (clip_vision_ != nullptr || params->end_image != nullptr ||
++        (params->init_image != nullptr && !ti2v_reference_enabled_)) {
++        set_error(error, "Wan first-image conditioning requires Wan2.2 TI2V-5B and a complete VAE encoder");
+         return ED_STATUS_UNSUPPORTED;
+     }
+     if ((params->control_frames != nullptr && params->control_frame_count > 0) ||
+@@ -1530,6 +1570,26 @@
+         return ED_STATUS_GENERATION_FAILED;
+     }
+
++    sd::Tensor<float> denoise_mask;
++    if (params->init_image != nullptr) {
++        const auto pixels = ti2v_reference_pixels(*params->init_image, params->width, params->height);
++        if (pixels.empty()) {
++            set_error(error, "Wan reference image has no RGB samples");
++            return ED_STATUS_INVALID_ARGUMENT;
++        }
++        auto encoded = vae_->encode(runtime_->n_threads(), pixels, {});
++        auto shape = init_latent.shape();
++        shape[2] = 1;
++        if (encoded.shape() != shape) {
++            set_error(error, "Wan first-image VAE output does not match the video latent shape");
++            return ED_STATUS_GENERATION_FAILED;
++        }
++        const auto first_frame = vae_->vae_to_diffusion_latents(encoded);
++        sd::ops::slice_assign(&init_latent, 2, 0, 1, first_frame);
++        denoise_mask = sd::full<float>({shape[0], shape[1], init_latent.shape()[2], 1, 1}, 1.0f);
++        sd::ops::fill_slice(&denoise_mask, 2, 0, 1, 0.0f);
++    }
++
+     sd::Tensor<float> noise = sd::randn_like<float>(init_latent, rng_);
+     if (noise.empty()) {
+         set_error(error, "failed to create Wan noise latent");
+@@ -1553,7 +1613,7 @@
+                                                          conditions,
+                                                          init_latent,
+                                                          noise,
+-                                                         sd::Tensor<float>(),
++                                                         denoise_mask,
+                                                          sd::Tensor<float>(),
+                                                          error);
+     const int64_t sample_end = ggml_time_ms();
+--- a/src/dit_models/pipelines/wan_pipeline.hpp
++++ b/src/dit_models/pipelines/wan_pipeline.hpp
+@@ -76,6 +76,7 @@
+     std::shared_ptr<RNG> sampler_rng_;
+
+     bool using_tae_for_main_ = false;
++    bool ti2v_reference_enabled_ = false;
+     float default_flow_shift_ = 5.0f;
+
+     bool build_components(const ModelLoader& loader, std::string* error);

@@ -1,0 +1,218 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index c5d2640..28596f4 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -1311,6 +1311,23 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_gelu_quick(ggml_context* ctx,
+     return x;
+ }
+ 
++__STATIC_INLINE__ bool ed_bf16_act_round_enabled() {
++    static const bool on = [] {
++        const char* e = std::getenv("ED_BF16_ACT_ROUND");
++        return e != nullptr && e[0] == '1';
++    }();
++    return on;
++}
++
++// ED_BF16_ACT_ROUND=1: store this activation as BF16 values (F32 -> BF16 -> F32, round to nearest even), the way a
++// torch bfloat16 model stores it. Off by default.
++__STATIC_INLINE__ ggml_tensor* ed_bf16_round(ggml_context* ctx, ggml_tensor* x) {
++    if (!ed_bf16_act_round_enabled() || x == nullptr || x->type != GGML_TYPE_F32) {
++        return x;
++    }
++    return ggml_cast(ctx, ggml_cast(ctx, x, GGML_TYPE_BF16), GGML_TYPE_F32);
++}
++
+ __STATIC_INLINE__ ggml_tensor* ggml_ext_linear(ggml_context* ctx,
+                                                ggml_tensor* x,
+                                                ggml_tensor* w,
+@@ -1349,6 +1366,9 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_linear(ggml_context* ctx,
+     if (b != nullptr) {
+         x = ggml_add_inplace(ctx, x, b);
+     }
++    if (w->type == GGML_TYPE_BF16) {
++        x = ed_bf16_round(ctx, x);
++    }
+     return x;
+ }
+ 
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 131a990..055f314 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1302,6 +1302,7 @@ namespace LTXV {
+             v_norm      = LTXV::modulate(ctx->ggml_ctx, v_norm, v_mods[0], v_mods[1]);
+             auto v_sa   = attn1->forward(ctx, v_norm, nullptr, self_attention_mask, v_pe);
+             vx          = gated_residual(ctx->ggml_ctx, vx, v_sa, v_mods[2]);
++            vx = ed_bf16_round(ctx->ggml_ctx, vx);
+             auto v_txt  = apply_text_cross_attention(ctx,
+                                                      vx,
+                                                      v_context,
+@@ -1313,6 +1314,7 @@ namespace LTXV {
+                                                      v_dim,
+                                                      attention_mask);
+             vx          = ggml_add(ctx->ggml_ctx, vx, v_txt);
++            vx = ed_bf16_round(ctx->ggml_ctx, vx);
+ 
+             if (run_ax) {
+                 auto a_mods = get_ada_values(ctx, a_table, a_timestep, a_dim, cross_attention_adaln ? 9 : 6);
+@@ -1320,6 +1322,7 @@ namespace LTXV {
+                 a_norm      = LTXV::modulate(ctx->ggml_ctx, a_norm, a_mods[0], a_mods[1]);
+                 auto a_sa   = audio_attn1->forward(ctx, a_norm, nullptr, nullptr, a_pe);
+                 ax          = gated_residual(ctx->ggml_ctx, ax, a_sa, a_mods[2]);
++                ax = ed_bf16_round(ctx->ggml_ctx, ax);
+                 auto a_txt  = apply_text_cross_attention(ctx,
+                                                          ax,
+                                                          a_context,
+@@ -1331,6 +1334,7 @@ namespace LTXV {
+                                                          a_dim,
+                                                          attention_mask);
+                 ax          = ggml_add(ctx->ggml_ctx, ax, a_txt);
++                ax = ed_bf16_round(ctx->ggml_ctx, ax);
+ 
+                 auto vx_norm3 = rms_norm(ctx->ggml_ctx, vx);
+                 auto ax_norm3 = rms_norm(ctx->ggml_ctx, ax);
+@@ -1346,6 +1350,7 @@ namespace LTXV {
+                     auto a2v_gate_table  = ggml_ext_slice(ctx->ggml_ctx, params["scale_shift_table_a2v_ca_video"], 1, 4, 5);
+                     auto a2v_gate        = get_ada_values(ctx, a2v_gate_table, v_cross_gate_timestep, v_dim, 1)[0];
+                     vx                   = gated_residual(ctx->ggml_ctx, vx, a2v_out, a2v_gate);
++                    vx = ed_bf16_round(ctx->ggml_ctx, vx);
+                 }
+ 
+                 if (run_v2a) {
+@@ -1359,12 +1364,14 @@ namespace LTXV {
+                     auto v2a_gate_table  = ggml_ext_slice(ctx->ggml_ctx, params["scale_shift_table_a2v_ca_audio"], 1, 4, 5);
+                     auto v2a_gate        = get_ada_values(ctx, v2a_gate_table, a_cross_gate_timestep, a_dim, 1)[0];
+                     ax                   = gated_residual(ctx->ggml_ctx, ax, v2a_out, v2a_gate);
++                    ax = ed_bf16_round(ctx->ggml_ctx, ax);
+                 }
+                 auto a_ff_mods = get_ada_values(ctx, a_table, a_timestep, a_dim, cross_attention_adaln ? 9 : 6, 3, 3);
+                 auto ax_scaled = rms_norm(ctx->ggml_ctx, ax);
+                 ax_scaled      = LTXV::modulate(ctx->ggml_ctx, ax_scaled, a_ff_mods[0], a_ff_mods[1]);
+                 auto a_ff_out  = audio_ff->forward(ctx, ax_scaled);
+                 ax             = gated_residual(ctx->ggml_ctx, ax, a_ff_out, a_ff_mods[2]);
++                ax = ed_bf16_round(ctx->ggml_ctx, ax);
+             }
+ 
+             auto v_ff_mods = get_ada_values(ctx, v_table, v_timestep, v_dim, cross_attention_adaln ? 9 : 6, 3, 3);
+@@ -1372,6 +1379,7 @@ namespace LTXV {
+             vx_scaled      = LTXV::modulate(ctx->ggml_ctx, vx_scaled, v_ff_mods[0], v_ff_mods[1]);
+             auto v_ff_out  = ff->forward(ctx, vx_scaled);
+             vx             = gated_residual(ctx->ggml_ctx, vx, v_ff_out, v_ff_mods[2]);
++            vx = ed_bf16_round(ctx->ggml_ctx, vx);
+ 
+             return {vx, ax};
+         }
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index 34b2ea8..65402b6 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -3528,8 +3528,10 @@ namespace WAN {
+ 
+             auto q = q_proj->forward(ctx, x);
+             q      = norm_q->forward(ctx, q);
++            q      = ed_bf16_round(ctx->ggml_ctx, q);
+             auto k = k_proj->forward(ctx, x);
+             k      = norm_k->forward(ctx, k);
++            k      = ed_bf16_round(ctx->ggml_ctx, k);
+             auto v = v_proj->forward(ctx, x);  // [N, n_token, n_head*d_head]
+ 
+             q = ggml_reshape_4d(ctx->ggml_ctx, q, head_dim, num_heads, n_token, N);  // [N, n_token, n_head, d_head]
+@@ -3564,8 +3566,10 @@ namespace WAN {
+ 
+             auto q = q_proj->forward(ctx, x);
+             q      = norm_q->forward(ctx, q);
++            q      = ed_bf16_round(ctx->ggml_ctx, q);
+             auto k = k_proj->forward(ctx, x);
+             k      = norm_k->forward(ctx, k);
++            k      = ed_bf16_round(ctx->ggml_ctx, k);
+             auto v = v_proj->forward(ctx, x);
+ 
+             q = ggml_reshape_4d(ctx->ggml_ctx, q, head_dim, num_heads, local_n_token, N);
+@@ -3848,8 +3852,10 @@ namespace WAN {
+ 
+             auto q = q_proj->forward(ctx, x);
+             q      = norm_q->forward(ctx, q);
++            q      = ed_bf16_round(ctx->ggml_ctx, q);
+             auto k = k_proj->forward(ctx, context);  // [N, n_context, dim]
+             k      = norm_k->forward(ctx, k);
++            k      = ed_bf16_round(ctx->ggml_ctx, k);
+             auto v = v_proj->forward(ctx, context);  // [N, n_context, dim]
+ 
+             ggml_tensor* attn = nullptr;
+@@ -3911,8 +3917,10 @@ namespace WAN {
+ 
+             auto q = q_proj->forward(ctx, x);
+             q      = norm_q->forward(ctx, q);
++            q      = ed_bf16_round(ctx->ggml_ctx, q);
+             auto k = k_proj->forward(ctx, context);
+             k      = norm_k->forward(ctx, k);
++            k      = ed_bf16_round(ctx->ggml_ctx, k);
+             auto v = v_proj->forward(ctx, context);
+ 
+             ggml_tensor* attn = nullptr;
+@@ -4009,8 +4017,10 @@ namespace WAN {
+ 
+             auto q = q_proj->forward(ctx, x);
+             q      = norm_q->forward(ctx, q);
++            q      = ed_bf16_round(ctx->ggml_ctx, q);
+             auto k = k_proj->forward(ctx, context_txt);  // [N, context_txt_len, dim]
+             k      = norm_k->forward(ctx, k);
++            k      = ed_bf16_round(ctx->ggml_ctx, k);
+             auto v = v_proj->forward(ctx, context_txt);  // [N, context_txt_len, dim]
+ 
+             auto k_img = k_img_proj->forward(ctx, context_img);  // [N, context_img_len, dim]
+@@ -4163,6 +4173,7 @@ namespace WAN {
+             y      = self_attn->forward(ctx, y, pe);
+ 
+             x = residual_gate(ctx->ggml_ctx, x, y, es[2]);
++            x = ed_bf16_round(ctx->ggml_ctx, x);
+ 
+             // cross-attention
+             x = ggml_add(ctx->ggml_ctx,
+@@ -4174,6 +4185,7 @@ namespace WAN {
+                                                    name_prefix + "_cross"));
+ 
+             // ffn
++            x = ed_bf16_round(ctx->ggml_ctx, x);
+             y = norm2->forward(ctx, x);
+             y = modulate_shift_scale(ctx->ggml_ctx, y, es[3], es[4]);
+ 
+@@ -4182,6 +4194,7 @@ namespace WAN {
+             y = ffn_2->forward(ctx, y);
+ 
+             x = residual_gate(ctx->ggml_ctx, x, y, es[5]);
++            x = ed_bf16_round(ctx->ggml_ctx, x);
+ 
+             return x;
+         }
+@@ -4212,6 +4225,7 @@ namespace WAN {
+             y      = self_attn->forward_sp(ctx, y, pe, x_pad, name_prefix + "_self", prepared_pe);
+ 
+             x = residual_gate(ctx->ggml_ctx, x, y, es[2]);
++            x = ed_bf16_round(ctx->ggml_ctx, x);
+ 
+             x = ggml_add(ctx->ggml_ctx,
+                          x,
+@@ -4221,6 +4235,7 @@ namespace WAN {
+                                                 context_img_len,
+                                                 name_prefix + "_cross"));
+ 
++            x = ed_bf16_round(ctx->ggml_ctx, x);
+             y = norm2->forward(ctx, x);
+             y = modulate_shift_scale(ctx->ggml_ctx, y, es[3], es[4]);
+ 
+@@ -4229,6 +4244,7 @@ namespace WAN {
+             y = ffn_2->forward(ctx, y);
+ 
+             x = residual_gate(ctx->ggml_ctx, x, y, es[5]);
++            x = ed_bf16_round(ctx->ggml_ctx, x);
+ 
+             return x;
+         }
+diff --git a/third_party/ggml b/third_party/ggml
+--- a/third_party/ggml
++++ b/third_party/ggml
+@@ -1 +1 @@
+-Subproject commit f270346d688c7bec7c56bae2ae73343aba6817ad
++Subproject commit f270346d688c7bec7c56bae2ae73343aba6817ad-dirty

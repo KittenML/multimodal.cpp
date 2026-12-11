@@ -1,0 +1,48 @@
+diff --git a/src/backend.h b/src/backend.h
+index a097760..2f4fb72 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -68,6 +68,18 @@ static ggml_backend_t cpu_backend_new(int n_threads) {
+     return cpu;
+ }
+ 
++// Install (or clear with cb NULL) a CPU backend abort callback through the
++// registry, so a graph compute polls cb between nodes. No-op on backends
++// that do not export ggml_backend_set_abort_callback.
++static void backend_set_abort(ggml_backend_t backend, ggml_abort_callback cb, void * user_data) {
++    ggml_backend_dev_t dev = backend ? ggml_backend_get_device(backend) : NULL;
++    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : NULL;
++    auto fn = reg ? (ggml_backend_set_abort_callback_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback") : NULL;
++    if (fn) {
++        fn(backend, cb, user_data);
++    }
++}
++
+ // Collapse exact consecutive duplicate ggml log lines and report the total
+ // count when the run ends (tames the CUDA graph capture "reused" flood).
+ static void qt_ggml_log(enum ggml_log_level level, const char * text, void * user_data) {
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 107beb9..26f700e 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -1030,11 +1030,18 @@ static void tts_slot_complete(TtsEngine * e, TtsSlot & s) {
+                     row[(size_t) (seed + t)] = s.all_codes[(size_t) t][(size_t) k];
+                 }
+             }
+-            Timer              t_codec;
++            Timer t_codec;
++            // Cancel-on-disconnect: the AR loop polls params->cancel every frame, the codec decode after it
++            // polled nothing, so a client that left during a long decode kept the worker busy to the end.
++            backend_set_abort(pt->codec.backend, params->cancel, params->cancel_user_data);
+             std::vector<float> audio =
+                 codec_chunked_decode(&pt->codec, codes_kt.data(), num_codebooks, T_dec, chunk_frames, left_ctx_frames, seed);
++            backend_set_abort(pt->codec.backend, NULL, NULL);
+             s.perf.codec_ms += t_codec.ms();
+-            if (audio.empty()) {
++            if (params->cancel && params->cancel(params->cancel_user_data)) {
++                qt_log(QT_LOG_INFO, "[Pipeline] cancelled during codec decode");
++                st = QT_STATUS_CANCELLED;
++            } else if (audio.empty()) {
+                 qt_set_error("tts_slot_complete: codec decode returned no audio");
+                 qt_log(QT_LOG_ERROR, "[Pipeline] codec decode returned no audio");
+                 st = QT_STATUS_GENERATE_FAILED;

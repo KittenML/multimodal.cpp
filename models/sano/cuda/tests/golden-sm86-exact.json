@@ -1,0 +1,105 @@
+{
+ "schema": "sano-cuda-golden.v1",
+ "what": "sha256 of PCM16 (s16le, 22.05 kHz) from the cuda-sano backend, arith exact, multimodal.h COMPLETE pcm",
+ "gpu": "RTX 3060 (sm_86)",
+ "engine": "models/sano/cuda",
+ "pack_weights_sha256": "8a5e3665640cb4df561af2c297e0a9df12ea100555e380916dcc1064687e94f0",
+ "fixtures": [
+  {
+   "id": "en-load-0000",
+   "text": "Hello Jamie. Your reservation is scheduled for Monday at eleven. Please let us know if you need to change the time.",
+   "samples": 165120,
+   "sha256": "98fb4f4d8b0db789680f6fa1d4ffe66f14bf6a494881c3308133a1e133d3f840"
+  },
+  {
+   "id": "en-load-0001",
+   "text": "Hello Sam. Your appointment is scheduled for tomorrow at twelve. Please let us know if you need to change the time.",
+   "samples": 159488,
+   "sha256": "da0285d8cc5feca1a639807ee789ba99091fa6bcb761fc11922ba51ae40ab39a"
+  },
+  {
+   "id": "en-load-0002",
+   "text": "Hello Morgan. Your collection is scheduled for Wednesday at nine. Please let us know if you need to change the time.",
+   "samples": 162304,
+   "sha256": "41f1e457dd74aa99fb387e460be2211202c7a9451dd6dd3f5e6ea244f4a88c5a"
+  },
+  {
+   "id": "en-load-0003",
+   "text": "Hello Jamie. Your reservation is scheduled for tomorrow at eleven. Please let us know if you need to change the time.",
+   "samples": 166912,
+   "sha256": "dbc0118bb901bd0df4242718a259128ae74d1928e502a65d849cb09844b27ea6"
+  },
+  {
+   "id": "en-load-0004",
+   "text": "Hello Alex. Your reservation is scheduled for Sunday at four. Please let us know if you need to change the time.",
+   "samples": 162560,
+   "sha256": "1d829389798b6eefaa62a295760e7926ce5afe9b6c8f80330fcc5f716dde3365"
+  },
+  {
+   "id": "en-load-0005",
+   "text": "Hello Casey. Your collection is scheduled for Tuesday at one. Please let us know if you need to change the time.",
+   "samples": 160000,
+   "sha256": "307841856796b9864b3d319d48b128aa2c2135eee2dd33548776da4e557e1209"
+  },
+  {
+   "id": "en-load-0006",
+   "text": "Hello Morgan. Your appointment is scheduled for Tuesday at four. Please let us know if you need to change the time.",
+   "samples": 162048,
+   "sha256": "9249347dd60a54d5116a97629c8435dc1e5f26b0ec0e5c11cb0de8c3ebcfc754"
+  },
+  {
+   "id": "en-load-0007",
+   "text": "Hello Alex. Your appointment is scheduled for Tuesday at two. Please let us know if you need to change the time.",
+   "samples": 161024,
+   "sha256": "cf70d4b91fb4996ba21c02f8ff93ee85e94ecc7171d453ce2f4d5429fb47b6ef"
+  },
+  {
+   "id": "en-load-0008",
+   "text": "Hello Jordan. Your collection is scheduled for Sunday at four. Please let us know if you need to change the time.",
+   "samples": 157952,
+   "sha256": "f369c5bf40a4b4ef971683efa286f76fccb9faf5049fe35808223ea9c150c050"
+  },
+  {
+   "id": "en-load-0009",
+   "text": "Hello Casey. Your collection is scheduled for Thursday at one. Please let us know if you need to change the time.",
+   "samples": 157696,
+   "sha256": "dc506f0759dfc180f0346b96bbe6b8a515464f8d548d623fcbbc30adaafcd00a"
+  },
+  {
+   "id": "en-load-0010",
+   "text": "Hello Jamie. Your reservation is scheduled for Friday at four. Please let us know if you need to change the time.",
+   "samples": 165888,
+   "sha256": "72f5a93e0f0e0c60184e3d174350d8049d6e1680b232fbff8cf478b2279e1061"
+  },
+  {
+   "id": "en-load-0011",
+   "text": "Hello Robin. Your reservation is scheduled for Tuesday at eleven. Please let us know if you need to change the time.",
+   "samples": 168704,
+   "sha256": "f89fe04fcf256c51763382041b6c3d492f532fdea27e94e649addd59cc7673e6"
+  },
+  {
+   "id": "en-load-0012",
+   "text": "Hello Jamie. Your collection is scheduled for Tuesday at eleven. Please let us know if you need to change the time.",
+   "samples": 162048,
+   "sha256": "376a16246e66a488960d50f2bf2bb5bed3e907a2eb0ec5754ef105827e09b48a"
+  },
+  {
+   "id": "en-load-0013",
+   "text": "Hello Taylor. Your appointment is scheduled for Sunday at one. Please let us know if you need to change the time.",
+   "samples": 157184,
+   "sha256": "56309ed1b9f192d07809be7d3b73af1fdcf0bb789aa88142b048e7a2d0f35d22"
+  },
+  {
+   "id": "en-load-0014",
+   "text": "Hello Robin. Your collection is scheduled for Wednesday at ten. Please let us know if you need to change the time.",
+   "samples": 160768,
+   "sha256": "6ef12879ee2f07527cdf66420181704e34aeffb13b439506825c2fafdeb4512c"
+  },
+  {
+   "id": "en-load-0015",
+   "text": "Hello Robin. Your appointment is scheduled for Monday at three. Please let us know if you need to change the time.",
+   "samples": 160512,
+   "sha256": "88d77243a81b90febd52c4c63d5e3cedc71b6e92939aadaa46ab5703296b6d61"
+  }
+ ]
+}

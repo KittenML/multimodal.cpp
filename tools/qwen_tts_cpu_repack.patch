@@ -1,0 +1,203 @@
+diff --git a/src/code-predictor-weights.h b/src/code-predictor-weights.h
+index d6dca51..b620175 100644
+--- a/src/code-predictor-weights.h
++++ b/src/code-predictor-weights.h
+@@ -146,6 +146,7 @@ static bool code_predictor_weights_load(CodePredictorWeights * cw, const GGUFMod
+         layer.mlp.down_proj_w = gf_load_tensor(&wctx, gf, name);
+     }
+ 
++    wctx.repack_matmuls = true;  // every quantized 2-D tensor here except the embedding tables feeds a matmul
+     if (!wctx_alloc(&wctx, backend)) {
+         qt_log(QT_LOG_ERROR, "[CodePredictor] FATAL: backend allocation failed");
+         return false;
+diff --git a/src/talker-weights.h b/src/talker-weights.h
+index 37348e4..90ca56d 100644
+--- a/src/talker-weights.h
++++ b/src/talker-weights.h
+@@ -207,6 +207,7 @@ static bool talker_weights_load(TalkerWeights * tw, const GGUFModel & gf, ggml_b
+         layer.mlp.down_proj_w = gf_load_tensor(&wctx, gf, name);
+     }
+ 
++    wctx.repack_matmuls = true;  // every quantized 2-D tensor here except the embedding tables feeds a matmul
+     if (!wctx_alloc(&wctx, backend)) {
+         qt_log(QT_LOG_ERROR, "[Talker] FATAL: backend allocation failed");
+         return false;
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index 732a15d..baf4e45 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -18,6 +18,7 @@
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstdio>
++#include <cstring>
+ #include <memory>
+ #include <vector>
+ 
+@@ -26,6 +27,9 @@ struct WeightCtx {
+     ggml_backend_buffer_t buffer;
+     // Model owners keep GGUF mappings alive until this context is freed.
+     ggml_backend_buffer_t mapped_buffer = nullptr;
++    // CPU matmul weights re-laid out for the ggml CPU repack kernels (MM_QWEN_TTS_REPACK=1).
++    ggml_backend_buffer_t repack_buffer = nullptr;
++    bool                  repack_matmuls = false;  // set by loaders whose quantized 2-D tensors are matmul weights
+ 
+     struct PendingCopy {
+         struct ggml_tensor * tensor;
+@@ -97,7 +101,7 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     const WeightCtx::PendingCopy * first = nullptr;
+     size_t largest = 0;
+     for (const auto & copy : wctx->pending) {
+-        if (!copy.file_base || copy.offset != 0 || copy.nbytes != ggml_nbytes(copy.tensor)) {
++        if (!copy.file_base || copy.offset != 0 || copy.nbytes != ggml_nbytes(copy.tensor) || copy.tensor->buffer) {
+             continue;
+         }
+         if (!first) {
+@@ -118,7 +122,7 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+     size_t mapped = 0;
+     for (const auto & copy : wctx->pending) {
+-        if (copy.file_base != first->file_base || copy.offset != 0 ||
++        if (copy.file_base != first->file_base || copy.offset != 0 || copy.tensor->buffer ||
+             copy.nbytes != ggml_nbytes(copy.tensor) ||
+             reinterpret_cast<uintptr_t>(copy.src) % alignment != 0) {
+             continue;
+@@ -136,9 +140,91 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     return mapped;
+ }
+ 
++// MM_QWEN_TTS_REPACK=1 on a CPU backend (default on Android, =0 turns it off): quantized 2-D matmul weights go
++// to the CPU backend's repack buffer type (CPU_REPACK), which re-lays them out once at load into the interleaved
++// rows the dotprod/i8mm (ARM) or AVX2 GEMV/GEMM kernels read. Embedding tables (get_rows) keep the plain layout
++// and stay mapped. Q8_0 repacks only when ggml is built with ARM dotprod/i8mm. Returns the count.
++static size_t wctx_bind_repack(WeightCtx * wctx, ggml_backend_t backend) {
++    const char * option = std::getenv("MM_QWEN_TTS_REPACK");
++#if defined(__ANDROID__)
++    if (!option) {
++        option = "1";
++    }
++#endif
++    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++    if (!wctx->repack_matmuls || !option || std::strcmp(option, "1") != 0 || !dev ||
++        ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++        return 0;
++    }
++    auto get_extra = (ggml_backend_dev_get_extra_bufts_t) ggml_backend_reg_get_proc_address(
++        ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_get_extra_bufts");
++    ggml_backend_buffer_type_t buft = nullptr;
++    for (ggml_backend_buffer_type_t * p = get_extra ? get_extra(dev) : nullptr; p && *p; ++p) {
++        if (std::strcmp(ggml_backend_buft_name(*p), "CPU_REPACK") == 0) {
++            buft = *p;
++        }
++    }
++    if (!buft) {
++        return 0;
++    }
++    // Probe each candidate with the op it feeds (a matmul against one F32 column), as llama.cpp does.
++    struct ggml_init_params gp = { 4 * ggml_tensor_overhead(), NULL, true };
++    ggml_backend_buffer_t probe = ggml_backend_buft_alloc_buffer(buft, 0);
++    std::vector<struct ggml_tensor *> picked;
++    for (const auto & pc : wctx->pending) {
++        struct ggml_tensor * t = pc.tensor;
++        if (t->buffer || !ggml_is_quantized(t->type) || ggml_n_dims(t) != 2 || std::strstr(t->name, "embd") ||
++            (!picked.empty() && picked.back() == t)) {
++            continue;
++        }
++        struct ggml_context * tmp = ggml_init(gp);
++        struct ggml_tensor *  x   = ggml_new_tensor_2d(tmp, GGML_TYPE_F32, t->ne[0], 1);
++        struct ggml_tensor *  op  = ggml_mul_mat(tmp, t, x);
++        t->buffer                 = probe;
++        const bool ok             = probe && ggml_backend_dev_supports_op(dev, op);
++        t->buffer                 = nullptr;
++        ggml_free(tmp);
++        if (ok) {
++            picked.push_back(t);
++        }
++    }
++    if (probe) {
++        ggml_backend_buffer_free(probe);
++    }
++    if (picked.empty()) {
++        return 0;
++    }
++    const size_t align = ggml_backend_buft_get_alignment(buft);
++    size_t       size  = 0;
++    for (auto * t : picked) {
++        size += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
++    }
++    ggml_backend_buffer_t buffer = ggml_backend_buft_alloc_buffer(buft, size);
++    if (!buffer) {
++        return 0;
++    }
++    ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    char * base = (char *) ggml_backend_buffer_get_base(buffer);
++    size_t off  = 0;
++    for (auto * t : picked) {
++        ggml_backend_tensor_alloc(buffer, t, base + off);
++        off += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
++    }
++    wctx->repack_buffer = buffer;
++    qt_log(QT_LOG_INFO, "[WeightCtx] Repacked %zu matmul weights (%.1f MB) for the CPU kernels", picked.size(),
++           (float) size / (1024 * 1024));
++    return picked.size();
++}
++
+ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+-    const size_t mapped = wctx_bind_mapped(wctx, ggml_backend_get_device(backend));
+-    if (mapped != wctx->pending.size() || !mapped) {
++    // Repack first: those weights need their own re-laid-out copy; mapping then takes the rest (embedding tables).
++    wctx_bind_repack(wctx, backend);
++    wctx_bind_mapped(wctx, ggml_backend_get_device(backend));
++    bool unallocated = false;
++    for (struct ggml_tensor * t = ggml_get_first_tensor(wctx->ctx); t && !unallocated; t = ggml_get_next_tensor(wctx->ctx, t)) {
++        unallocated = t->data == NULL && t->view_src == NULL;
++    }
++    if (unallocated) {
+         wctx->buffer = ggml_backend_alloc_ctx_tensors(wctx->ctx, backend);
+         if (!wctx->buffer) {
+             if (wctx->mapped_buffer) {
+@@ -150,13 +236,28 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+         }
+         ggml_backend_buffer_set_usage(wctx->buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+     } else {
+-        wctx->buffer = wctx->mapped_buffer;
++        wctx->buffer = wctx->mapped_buffer ? wctx->mapped_buffer : wctx->repack_buffer;
+     }
+     size_t total = 0;
+-    for (auto & pc : wctx->pending) {
++    std::vector<uint8_t> whole;  // repacked tensors take one full-size set: fused QKV slices assemble here first
++    for (size_t i = 0; i < wctx->pending.size(); i++) {
++        auto & pc = wctx->pending[i];
+         if (wctx->mapped_buffer && pc.tensor->buffer == wctx->mapped_buffer) {
+             continue;
+         }
++        if (wctx->repack_buffer && pc.tensor->buffer == wctx->repack_buffer &&
++            (pc.offset != 0 || pc.nbytes != ggml_nbytes(pc.tensor))) {
++            whole.resize(ggml_nbytes(pc.tensor));
++            std::memcpy(whole.data() + pc.offset, pc.src, pc.nbytes);
++            if (pc.file_base) {
++                wctx_release_pages(pc.src, pc.nbytes);
++            }
++            total += pc.nbytes;
++            if (i + 1 == wctx->pending.size() || wctx->pending[i + 1].tensor != pc.tensor) {
++                ggml_backend_tensor_set(pc.tensor, whole.data(), 0, whole.size());
++            }
++            continue;
++        }
+         ggml_backend_tensor_set(pc.tensor, pc.src, pc.offset, pc.nbytes);
+         if (pc.file_base) {  // copied out of the checkpoint mapping
+             wctx_release_pages(pc.src, pc.nbytes);
+@@ -171,6 +272,13 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+ }
+ 
+ static void wctx_free(WeightCtx * wctx) {
++    if (wctx->repack_buffer) {
++        if (wctx->buffer == wctx->repack_buffer) {
++            wctx->buffer = nullptr;
++        }
++        ggml_backend_buffer_free(wctx->repack_buffer);
++        wctx->repack_buffer = nullptr;
++    }
+     if (wctx->mapped_buffer) {
+         if (wctx->buffer == wctx->mapped_buffer) {
+             wctx->buffer = nullptr;

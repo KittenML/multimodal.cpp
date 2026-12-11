@@ -1,0 +1,40 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 1086893..3ccaed5 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -1388,6 +1388,17 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_pad(ggml_context* ctx,
+     return ggml_ext_pad_ext(ctx, x, 0, p0, 0, p1, 0, p2, 0, p3, circular_x, circular_y);
+ }
+ 
++// CPU conv kernel type for the F16 -> cast below. Apple: F32, because ggml-cpu runs F32 conv GEMMs on
++// Accelerate SGEMM (AMX/SME) and has no NEON BF16 dot; ED_CONV_F32=0 restores BF16 there. Elsewhere BF16.
++__STATIC_INLINE__ ggml_type ed_cpu_conv_kernel_type() {
++#if defined(__APPLE__)
++    const char* f32 = std::getenv("ED_CONV_F32");
++    return (!f32 || f32[0] != '0') ? GGML_TYPE_F32 : GGML_TYPE_BF16;
++#else
++    return GGML_TYPE_BF16;
++#endif
++}
++
+ // w: [OC, IC, KH, KW]
+ // x: [N, IC, IH, IW]
+ // b: [OC,]
+@@ -1435,7 +1446,7 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_conv_2d(ggml_context* ctx,
+         const char* conv_bf16 = std::getenv("ED_CONV_BF16");
+         if ((!conv_bf16 || conv_bf16[0] != '0') && w->type == GGML_TYPE_F16 &&
+             sd_backend_is(backend, "CPU")) {
+-            w = ggml_cast(ctx, w, GGML_TYPE_BF16);
++            w = ggml_cast(ctx, w, ed_cpu_conv_kernel_type());
+         }
+ #endif
+         x = ggml_conv_2d_direct(ctx, w, x, s0, s1, p0, p1, d0, d1);
+@@ -1488,7 +1499,7 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_conv_3d(ggml_context* ctx,
+         const char* conv_bf16 = std::getenv("ED_CONV_BF16");
+         if ((!conv_bf16 || conv_bf16[0] != '0') && w->type == GGML_TYPE_F16 &&
+             sd_backend_is(backend, "CPU")) {
+-            w = ggml_cast(ctx, w, GGML_TYPE_BF16);
++            w = ggml_cast(ctx, w, ed_cpu_conv_kernel_type());
+         }
+ #endif
+     }

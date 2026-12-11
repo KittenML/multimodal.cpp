@@ -1,0 +1,89 @@
+{
+ "model": "whisper-turbo",
+ "backend": "vck-hip",
+ "decoding": "transcribe(beam_size=5, temperature=0, without_timestamps)",
+ "source": "LibriSpeech test-clean (CC-BY-4.0) https://www.openslr.org/resources/12/test-clean.tar.gz sha256 39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23",
+ "pack": "ggml fp16 conversion of openai large-v3-turbo.pt (sha256 aff26ae4...), board asr.convert_native --storage float16",
+ "clips": [
+  {
+   "id": "4446-2271-0012",
+   "text": "I say, Sir Harry, the little girl's going famously tonight, isn't she?",
+   "text_sha256": "861e4e98118330818402e5a4a681dc74e1be6a88b946f044c12d412da0ca3047"
+  },
+  {
+   "id": "7176-88083-0023",
+   "text": "He had a lot of line out, and the place was none too free for a long cast, but he was impatient to drop his flies again on the spot where the big fish was feeding.",
+   "text_sha256": "834ad2af5cca1c38089676e14fee43b44b1c117ae4c21bfd4bb2a2a02f4b15bc"
+  },
+  {
+   "id": "2094-142345-0029",
+   "text": "Did ever anybody see the like, screamed Mrs. Poyser, running towards the table, when her eye had fallen on the blue stream.",
+   "text_sha256": "cc78bd9822ee3320d898612e47a2158366133139668e0e70200105786a74da6d"
+  },
+  {
+   "id": "1284-1180-0019",
+   "text": "you must know said margolot when they were all seated together on the broad window-seat that my husband foolishly gave away all the powder of life he first made to old momby the witch who used to live in the country of the gillikins to the north of here",
+   "text_sha256": "5201462c8de30e7ad4d4031e939f7624e4f97d4cbc878fd0aab82a6fe781b4d0"
+  },
+  {
+   "id": "1320-122617-0029",
+   "text": "If you are not then knocked on the head, your being a non-composer will protect you, and you'll then have a good reason to expect to die in your bed.",
+   "text_sha256": "1f1283af9490aefbe1b0e1df0a0d5e02871a5426d8cef728a9bcdeb97638c2d3"
+  },
+  {
+   "id": "4446-2275-0032",
+   "text": "but i didn't know you've only to tell me now",
+   "text_sha256": "8ea2d7adcc5ca747f009f2b78b36b1f7e76ddfe4db5f6722f6336ccf6f38967f"
+  },
+  {
+   "id": "237-134500-0012",
+   "text": "in a few moments he heard the cherries dropping smartly into the pail and he began to swing his scythe with that long even stroke that few american boys ever learn",
+   "text_sha256": "3ebcf4524be8bec78bd7dbf204b86355be229960afc102c78163df3eb16b782f"
+  },
+  {
+   "id": "260-123286-0028",
+   "text": "Its jaw is enormous, and according to naturalists, it is ironed with no less than 182 teeth.",
+   "text_sha256": "938177c8e16f45096f87a99a8744b94d3680fef50b3c37caddef6ea5c3ec583c"
+  },
+  {
+   "id": "2961-960-0008",
+   "text": "we do not know how plato would have arranged his own dialogues or whether the thought of arranging any of them besides the two trilogies which he has expressly connected was ever present to his mind",
+   "text_sha256": "5743c7ed9fc553071c0f1e46d06c7eee1fd4705a39a029ad3c66bdd07a1343c4"
+  },
+  {
+   "id": "672-122797-0028",
+   "text": "This evening, they all said,",
+   "text_sha256": "25e64958e3c0e926c24d8df8c9682566af917e99a6d48253e55b6bf4c5e91a5d"
+  },
+  {
+   "id": "8455-210777-0009",
+   "text": "No doubt in process of time, the ladies will follow.",
+   "text_sha256": "18d38fa5e336a6b801d1dba2e914c7f8362a65ba93e759f47d2b142437035629"
+  },
+  {
+   "id": "1089-134686-0028",
+   "text": "The retreat will begin on Wednesday afternoon in honor of Saint Francis Xavier, whose feast day is Saturday.",
+   "text_sha256": "5ad5fb278d5d21a30dc49cf6bedd607b1ac296259304c6e5242d9ae4e4b55350"
+  },
+  {
+   "id": "5683-32866-0027",
+   "text": "a cold bright moon was shining with clear sharp lights and shadows",
+   "text_sha256": "eefcde5504baff32c744921a5fac3464aaf7b7df892171337d2d93b6a65f11c9"
+  },
+  {
+   "id": "7127-75947-0021",
+   "text": "Lavallier is quite a poetess, said Tonnet Charente.",
+   "text_sha256": "7119ac6857252361943e4889279560676c25d2f29acbdde84dd869513044e568"
+  },
+  {
+   "id": "2830-3980-0076",
+   "text": "On the other hand, we are not to regard them as so terrible that we must despair.",
+   "text_sha256": "27985a201f8e06b890206006019b85bee015b9309b2152c1c38413dee6992b8b"
+  },
+  {
+   "id": "4446-2273-0002",
+   "text": "lamb wouldn't care a great deal about many of them i fancy",
+   "text_sha256": "958dd9c9ef25cc7442ce146ac489704f8dcfab7866f4ebeba83704a3975a3ac0"
+  }
+ ]
+}

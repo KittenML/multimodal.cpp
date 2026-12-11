@@ -1,0 +1,38 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -7000,6 +7000,7 @@
+         }
+     }
+ 
++    bool reuse_language_encoding = false;
+     // auto-detect language if not specified
+     if (params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
+         std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);
+@@ -7023,6 +7024,12 @@
+         if (params.detect_language) {
+             return 0;
+         }
++
++        // The language probe encoded offset zero and left the cross-attention cache valid.
++        // Reuse it for the first window only if the encoder inputs and callback behavior match.
++        reuse_language_encoding = params.offset_ms == 0 &&
++            params.audio_ctx == state->exp_n_audio_ctx &&
++            params.encoder_begin_callback == nullptr && params.progress_callback == nullptr;
+     }
+ 
+     if (params.token_timestamps) {
+@@ -7225,7 +7232,12 @@
+         }
+ 
+         // encode audio features starting at offset seek
+-        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
++        if (reuse_language_encoding) {
++            reuse_language_encoding = false;
++            if (params.abort_callback && params.abort_callback(params.abort_callback_user_data)) {
++                return -6;
++            }
++        } else if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
+             WHISPER_LOG_ERROR("%s: failed to encode\n", __func__);
+             return -6;
+         }

@@ -1,0 +1,47 @@
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -75,6 +75,14 @@
+ bool gpu_bf16_capable(core::BackendType backend_type) {
+     return backend_type == core::BackendType::Cuda || backend_type == core::BackendType::Hip ||
+            backend_type == core::BackendType::Vulkan || backend_type == core::BackendType::Metal;
++}
++
++ggml_type breeze_cache_type(core::BackendType backend_type, bool bf16_reference) {
++    const auto * cache = std::getenv("MM_BREEZE_CUDA_BF16_KV");
++    const bool cuda_bf16 = backend_type == core::BackendType::Cuda && cache && std::string_view(cache) == "1";
++    return (backend_type == core::BackendType::Hip ||
++            (bf16_reference && (backend_type == core::BackendType::Metal || cuda_bf16)))
++        ? GGML_TYPE_BF16 : GGML_TYPE_F16;
+ }
+ 
+ modules::DecoderActivationCastPolicy breeze_bf16_activation_policy(core::BackendType backend_type) {
+@@ -159,14 +167,7 @@
+     out.decoder.stack.runtime.static_cache.update_mode = modules::DecoderStaticCacheUpdateMode::DirectSetRows;
+     out.decoder.stack.runtime.static_cache.set_rows_mode = modules::DecoderStaticCacheSetRowsMode::BackendViewOptimized;
+     if (gpu_bf16_capable(backend_type)) {
+-        // BF16 KV cache matches the reference implementation, but flash
+-        // attention only accelerates bf16 cache with native bf16 MMA
+-        // (sm_80+); on older parts it is ~3x slower, so only HIP always uses it.
+-        // Metal uses bf16 only on the reference bf16 path (bf16_activations=on).
+-        out.decoder.static_cache_type =
+-            (backend_type == core::BackendType::Hip ||
+-             (backend_type == core::BackendType::Metal && bf16_reference))
+-                ? GGML_TYPE_BF16 : GGML_TYPE_F16;
++        out.decoder.static_cache_type = breeze_cache_type(backend_type, bf16_reference);
+         if (bf16_reference) {
+             out.decoder.stack.activation_cast = breeze_bf16_activation_policy(backend_type);
+             if (skip_cache_round) {
+@@ -223,12 +224,7 @@
+     out.decoder.stack.runtime.static_cache.update_mode = modules::DecoderStaticCacheUpdateMode::DirectSetRows;
+     out.decoder.stack.runtime.static_cache.set_rows_mode = modules::DecoderStaticCacheSetRowsMode::BackendViewOptimized;
+     if (gpu_bf16_capable(backend_type)) {
+-        // See backbone_config: only HIP always uses a bf16 KV cache; Metal joins
+-        // it on the reference bf16 path, CUDA and Vulkan keep F16.
+-        out.decoder.static_cache_type =
+-            (backend_type == core::BackendType::Hip ||
+-             (backend_type == core::BackendType::Metal && bf16_reference))
+-                ? GGML_TYPE_BF16 : GGML_TYPE_F16;
++        out.decoder.static_cache_type = breeze_cache_type(backend_type, bf16_reference);
+         if (bf16_reference) {
+             out.decoder.stack.activation_cast = breeze_bf16_activation_policy(backend_type);
+             if (skip_cache_round) {

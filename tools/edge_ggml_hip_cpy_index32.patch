@@ -1,0 +1,37 @@
+diff --git a/src/ggml-cuda/cpy.cu b/src/ggml-cuda/cpy.cu
+index 258ebd0..64d9543 100644
+--- a/src/ggml-cuda/cpy.cu
++++ b/src/ggml-cuda/cpy.cu
+@@ -2,6 +2,7 @@
+ #include "dequantize.cuh"
+ #include "cpy-utils.cuh"
+ #include <cstdlib>
++#include <climits>
+ #if defined(GGML_USE_MUSA) && defined(GGML_MUSA_MUDNN_COPY)
+ #include "ggml-musa/mudnn.cuh"
+ #endif // GGML_USE_MUSA && GGML_MUSA_MUDNN_COPY
+@@ -23,6 +24,24 @@ static __global__ void cpy_scalar(const char * cx, char * cdst, const int64_t ne
+         return;
+     }
+ 
++#if defined(GGML_USE_HIP)
++    // ED: 32-bit index division when the tensor has < 2^31 elements. 64-bit integer division is emulated on AMD GPUs
++    // and made permute copies (Wan VAE) run far below memory bandwidth. Same offsets, same bytes copied.
++    if (ne <= INT_MAX) {
++        const int ii = (int) i;
++        const int s01 = (int) (ne00*ne01), s012 = (int) (ne00*ne01*ne02);
++        const int i03 = ii / s012;      int r = ii - i03*s012;
++        const int i02 = r / s01;        r -= i02*s01;
++        const int i01 = r / (int) ne00; const int i00 = r - i01*(int) ne00;
++        const int d01 = (int) (ne10*ne11), d012 = (int) (ne10*ne11*ne12);
++        const int i13 = ii / d012;      int q = ii - i13*d012;
++        const int i12 = q / d01;        q -= i12*d01;
++        const int i11 = q / (int) ne10; const int i10 = q - i11*(int) ne10;
++        cpy_1(cx + ((int64_t) i00*nb00 + (int64_t) i01*nb01 + (int64_t) i02*nb02 + (int64_t) i03*nb03),
++              cdst + ((int64_t) i10*nb10 + (int64_t) i11*nb11 + (int64_t) i12*nb12 + (int64_t) i13*nb13));
++        return;
++    }
++#endif
+     // determine indices i03/i13, i02/i12, i01/i11, i00/i10 as a function of index i of flattened tensor
+     // then combine those indices with the corresponding byte offsets to get the total offsets
+     const int64_t i03 = i/(ne00 * ne01 * ne02);

@@ -1,0 +1,30 @@
+if(CMAKE_CROSSCOMPILING)
+  return()
+endif()
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(NOT Python3_Interpreter_FOUND)
+  return()
+endif()
+find_package(Boost 1.74 QUIET)
+if(NOT Boost_FOUND)
+  message(STATUS "multimodal serve tests need Boost headers for the fake runner")
+  return()
+endif()
+find_package(nlohmann_json 3.10 REQUIRED)
+
+add_executable(mm_serve_fake_runner fake_runner.cc)
+target_link_libraries(mm_serve_fake_runner PRIVATE Boost::boost nlohmann_json::nlohmann_json Threads::Threads)
+if(WIN32)
+  target_compile_definitions(mm_serve_fake_runner PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+  target_link_libraries(mm_serve_fake_runner PRIVATE ws2_32 mswsock)
+endif()
+mm_target(mm_serve_fake_runner)
+
+foreach(case routing idle lru budget oversize streaming queue overload trust crash oom_retry exit_retry websocket websocket_deferred)
+  add_test(NAME mm_serve_${case}
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
+      "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
+      "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
+  set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
+endforeach()

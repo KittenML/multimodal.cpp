@@ -1,0 +1,110 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1ec5ebb..75fd353 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -230,6 +230,22 @@ if(ED_ENABLE_CUDA_ROPE AND ED_GGML_HIP)
+     )
+ endif()
+ 
++# ROCm: fused modulate (x + x*scale + shift) and gated residual (residual + x*gate) kernels for ggml-hip.
++if(ED_ENABLE_CUDA_MODULATION AND ED_GGML_HIP)
++    set(_ed_hip_modulation ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_cuda_modulation.cu)
++    set_source_files_properties(${_ed_hip_modulation} TARGET_DIRECTORY ggml-hip PROPERTIES LANGUAGE HIP)
++    target_sources(ggml-hip PRIVATE ${_ed_hip_modulation})
++    target_compile_definitions(ggml-hip PRIVATE ED_ENABLE_CUDA_MODULATION)
++    target_include_directories(ggml-hip
++        PRIVATE
++            ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/hip_shim
++            ${CMAKE_CURRENT_SOURCE_DIR}/src
++            ${CMAKE_CURRENT_SOURCE_DIR}/src/core
++            ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda
++            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/src/ggml-cuda
++    )
++endif()
++
+ if(ED_ENABLE_CUDA_NORM AND ED_GGML_CUDA)
+     find_package(CUDAToolkit REQUIRED)
+     target_sources(ggml-cuda
+@@ -423,7 +439,7 @@ if(ED_ENABLE_CUDNN_SDPA)
+     target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDNN_SDPA ED_ENABLE_CUDNN_CONV2D ED_ENABLE_CUDNN_CONV3D ED_ENABLE_CUDNN_CONV_TRANSPOSE_1D)
+ endif()
+ 
+-if(ED_ENABLE_CUDA_MODULATION AND ED_GGML_CUDA)
++if(ED_ENABLE_CUDA_MODULATION AND (ED_GGML_CUDA OR ED_GGML_HIP))
+     target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDA_MODULATION)
+ endif()
+ 
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index e5651f6..9a34950 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -73,6 +73,18 @@ namespace LTXV {
+         return ggml_mul(ctx, x, gate);
+     }
+ 
++    // residual + x * gate in one pass where the fused kernel is built (ED_ENABLE_CUDA_MODULATION).
++    __STATIC_INLINE__ ggml_tensor* gated_residual(ggml_context* ctx,
++                                                  ggml_tensor* residual,
++                                                  ggml_tensor* x,
++                                                  ggml_tensor* gate) {
++        if (frame_modulation(x, gate) && ggml_are_same_shape(residual, x)) {
++            auto y = dit::residual_gate(ctx, frame_tokens(ctx, residual, gate->ne[2]), frame_tokens(ctx, x, gate->ne[2]), gate, true);
++            return ggml_reshape_3d(ctx, y, x->ne[0], x->ne[1], x->ne[2]);
++        }
++        return dit::residual_gate(ctx, residual, x, align_token_modulation(ctx, x, gate), true);
++    }
++
+     __STATIC_INLINE__ int count_prefix_blocks(const String2TensorStorage& tensor_storage_map,
+                                               const std::string& prefix,
+                                               const std::string& marker) {
+@@ -1289,7 +1301,7 @@ namespace LTXV {
+             auto v_norm = rms_norm(ctx->ggml_ctx, vx);
+             v_norm      = LTXV::modulate(ctx->ggml_ctx, v_norm, v_mods[0], v_mods[1]);
+             auto v_sa   = attn1->forward(ctx, v_norm, nullptr, self_attention_mask, v_pe);
+-            vx          = ggml_add(ctx->ggml_ctx, vx, apply_gate(ctx->ggml_ctx, v_sa, v_mods[2]));
++            vx          = gated_residual(ctx->ggml_ctx, vx, v_sa, v_mods[2]);
+             auto v_txt  = apply_text_cross_attention(ctx,
+                                                      vx,
+                                                      v_context,
+@@ -1307,7 +1319,7 @@ namespace LTXV {
+                 auto a_norm = rms_norm(ctx->ggml_ctx, ax);
+                 a_norm      = LTXV::modulate(ctx->ggml_ctx, a_norm, a_mods[0], a_mods[1]);
+                 auto a_sa   = audio_attn1->forward(ctx, a_norm, nullptr, nullptr, a_pe);
+-                ax          = ggml_add(ctx->ggml_ctx, ax, apply_gate(ctx->ggml_ctx, a_sa, a_mods[2]));
++                ax          = gated_residual(ctx->ggml_ctx, ax, a_sa, a_mods[2]);
+                 auto a_txt  = apply_text_cross_attention(ctx,
+                                                          ax,
+                                                          a_context,
+@@ -1333,7 +1345,7 @@ namespace LTXV {
+                     auto a2v_out         = audio_to_video_attn->forward(ctx, vx_scaled, ax_scaled, nullptr, v_cross_pe, a_cross_pe);
+                     auto a2v_gate_table  = ggml_ext_slice(ctx->ggml_ctx, params["scale_shift_table_a2v_ca_video"], 1, 4, 5);
+                     auto a2v_gate        = get_ada_values(ctx, a2v_gate_table, v_cross_gate_timestep, v_dim, 1)[0];
+-                    vx                   = ggml_add(ctx->ggml_ctx, vx, apply_gate(ctx->ggml_ctx, a2v_out, a2v_gate));
++                    vx                   = gated_residual(ctx->ggml_ctx, vx, a2v_out, a2v_gate);
+                 }
+ 
+                 if (run_v2a) {
+@@ -1346,20 +1358,20 @@ namespace LTXV {
+                     auto v2a_out         = video_to_audio_attn->forward(ctx, ax_scaled, vx_scaled, nullptr, a_cross_pe, v_cross_pe);
+                     auto v2a_gate_table  = ggml_ext_slice(ctx->ggml_ctx, params["scale_shift_table_a2v_ca_audio"], 1, 4, 5);
+                     auto v2a_gate        = get_ada_values(ctx, v2a_gate_table, a_cross_gate_timestep, a_dim, 1)[0];
+-                    ax                   = ggml_add(ctx->ggml_ctx, ax, apply_gate(ctx->ggml_ctx, v2a_out, v2a_gate));
++                    ax                   = gated_residual(ctx->ggml_ctx, ax, v2a_out, v2a_gate);
+                 }
+                 auto a_ff_mods = get_ada_values(ctx, a_table, a_timestep, a_dim, cross_attention_adaln ? 9 : 6, 3, 3);
+                 auto ax_scaled = rms_norm(ctx->ggml_ctx, ax);
+                 ax_scaled      = LTXV::modulate(ctx->ggml_ctx, ax_scaled, a_ff_mods[0], a_ff_mods[1]);
+                 auto a_ff_out  = audio_ff->forward(ctx, ax_scaled);
+-                ax             = ggml_add(ctx->ggml_ctx, ax, apply_gate(ctx->ggml_ctx, a_ff_out, a_ff_mods[2]));
++                ax             = gated_residual(ctx->ggml_ctx, ax, a_ff_out, a_ff_mods[2]);
+             }
+ 
+             auto v_ff_mods = get_ada_values(ctx, v_table, v_timestep, v_dim, cross_attention_adaln ? 9 : 6, 3, 3);
+             auto vx_scaled = rms_norm(ctx->ggml_ctx, vx);
+             vx_scaled      = LTXV::modulate(ctx->ggml_ctx, vx_scaled, v_ff_mods[0], v_ff_mods[1]);
+             auto v_ff_out  = ff->forward(ctx, vx_scaled);
+-            vx             = ggml_add(ctx->ggml_ctx, vx, apply_gate(ctx->ggml_ctx, v_ff_out, v_ff_mods[2]));
++            vx             = gated_residual(ctx->ggml_ctx, vx, v_ff_out, v_ff_mods[2]);
+ 
+             return {vx, ax};
+         }

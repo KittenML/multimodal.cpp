@@ -1,0 +1,121 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 1086893..2e7ae30 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -2220,6 +2220,9 @@ struct GGMLRunnerContext {
+     // means "unknown" -> sage applies to all layers (stage-1 behavior).
+     int sage_layer_idx    = -1;
+     int sage_total_layers = -1;
++    // Wan: the text context was cut after its last prompt row plus one padding row; cross-attention repeats that
++    // padding row's K/V this many times to restore the full context length (0 = context not cut).
++    int64_t context_pad_repeat = 0;
+     size_t max_graph_vram_bytes = 0;
+     std::function<void(ggml_tensor*, const void*)> bind_backend_tensor_data;
+ };
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index 34b2ea8..64e6488 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -1,6 +1,7 @@
+ #ifndef __WAN_HPP__
+ #define __WAN_HPP__
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <cstdlib>
+ #include <cstring>
+@@ -3851,6 +3852,17 @@ namespace WAN {
+             auto k = k_proj->forward(ctx, context);  // [N, n_context, dim]
+             k      = norm_k->forward(ctx, k);
+             auto v = v_proj->forward(ctx, context);  // [N, n_context, dim]
++            if (ctx->context_pad_repeat > 0) {
++                // Padding rows are identical, so their K/V rows are too: repeat the one projected row.
++                auto repeat_last_row = [&](ggml_tensor* t) {
++                    ggml_tensor* last = ggml_view_3d(ctx->ggml_ctx, t, t->ne[0], 1, t->ne[2], t->nb[1], t->nb[2],
++                                                     (t->ne[1] - 1) * t->nb[1]);
++                    ggml_tensor* rep  = ggml_repeat_4d(ctx->ggml_ctx, last, t->ne[0], ctx->context_pad_repeat, t->ne[2], 1);
++                    return ggml_concat(ctx->ggml_ctx, t, rep, 1);
++                };
++                k = repeat_last_row(k);
++                v = repeat_last_row(v);
++            }
+ 
+             ggml_tensor* attn = nullptr;
+             const bool use_named_cudnn_cross_attn =
+@@ -3860,8 +3872,8 @@ namespace WAN {
+                 head_dim == 128;
+             if (use_named_cudnn_cross_attn) {
+                 ggml_tensor* q4 = ggml_reshape_4d(ctx->ggml_ctx, q, head_dim, num_heads, n_token, N);
+-                ggml_tensor* k4 = ggml_reshape_4d(ctx->ggml_ctx, k, head_dim, num_heads, context->ne[1], N);
+-                ggml_tensor* v4 = ggml_reshape_4d(ctx->ggml_ctx, v, head_dim, num_heads, context->ne[1], N);
++                ggml_tensor* k4 = ggml_reshape_4d(ctx->ggml_ctx, k, head_dim, num_heads, k->ne[1], N);
++                ggml_tensor* v4 = ggml_reshape_4d(ctx->ggml_ctx, v, head_dim, num_heads, v->ne[1], N);
+                 ggml_tensor* q_f16 = edgedit::ggml_ext::attention_v_prep_custom_f16(ctx->ggml_ctx, q4, false);
+                 ggml_tensor* k_f16 = edgedit::ggml_ext::attention_v_prep_custom_f16(ctx->ggml_ctx, k4, false);
+                 ggml_tensor* v_f16 = edgedit::ggml_ext::attention_v_prep_custom_f16(ctx->ggml_ctx, v4, false);
+@@ -4818,6 +4830,29 @@ namespace WAN {
+         Rope::MemoizedPe pe_memo_;
+         SDVersion version;
+         sd::Tensor<float> inject_feature_host_;  // kept alive across cache inject build
++        sd::Tensor<float> context_cut_host_;     // kept alive until the graph inputs are copied
++
++        // Rows after the last non-zero context row are umT5 padding (zeroed by the conditioner), identical for every
++        // row. Returns how many rows to keep (the prompt plus one padding row), or 0 to keep the context as is.
++        static int64_t wan_context_keep_rows(const sd::Tensor<float>& context) {
++            const auto& shape = context.shape();  // {text_dim, len, N}
++            if (shape.size() < 2) {
++                return 0;
++            }
++            const int64_t dim = shape[0], len = shape[1], batches = context.numel() / (dim * len);
++            int64_t last = -1;
++            for (int64_t b = 0; b < batches; ++b) {
++                for (int64_t r = len - 1; r > last; --r) {
++                    const float* row = context.data() + (b * len + r) * dim;
++                    if (std::any_of(row, row + dim, [](float x) { return x != 0.f; })) {
++                        last = r;
++                        break;
++                    }
++                }
++            }
++            // All-zero context (compute-buffer sizing) or too little padding to matter: keep everything.
++            return last >= 0 && last + 2 < len ? last + 2 : 0;
++        }
+ 
+         const std::vector<float>& get_wan_pe_vec(int t, int h, int w) {
+             const int pt = std::get<0>(wan_params.patch_size);
+@@ -4978,7 +5013,24 @@ namespace WAN {
+ 
+             ggml_tensor* x               = make_input(x_tensor);
+             ggml_tensor* timesteps       = make_input(timesteps_tensor);
+-            ggml_tensor* context         = make_optional_input(context_tensor);
++            // Cut the text context to the prompt plus one padding row; cross-attention repeats that row's K/V.
++            // Skipped with image (clip) or VACE context, sequence parallel and build-once graph reuse.
++            int64_t context_keep = 0;
++            if (!context_tensor.empty() && clip_fea_tensor.empty() && vace_context_tensor.empty() &&
++                !reuse_capture_mode_ && !(process_group_ && process_group_->enabled()) && std::getenv("ED_WAN_FULL_CONTEXT") == nullptr) {
++                context_keep = wan_context_keep_rows(context_tensor);
++            }
++            if (context_keep > 0) {
++                auto shape    = context_tensor.shape();
++                const int64_t dim = shape[0], len = shape[1], batches = context_tensor.numel() / (dim * len);
++                shape[1]      = context_keep;
++                context_cut_host_ = sd::Tensor<float>(shape);
++                for (int64_t b = 0; b < batches; ++b) {
++                    std::copy_n(context_tensor.data() + b * len * dim, context_keep * dim,
++                                context_cut_host_.data() + b * context_keep * dim);
++                }
++            }
++            ggml_tensor* context = make_optional_input(context_keep > 0 ? context_cut_host_ : context_tensor);
+             if (context != nullptr) {
+                 ggml_set_name(context, "wan.context");
+             }
+@@ -5004,6 +5056,9 @@ namespace WAN {
+             }
+ 
+             auto runner_ctx = get_context();
++            if (context_keep > 0) {
++                runner_ctx.context_pad_repeat = context_tensor.shape()[1] - context_keep;
++            }
+ 
+             ggml_tensor* out = wan.forward(&runner_ctx,
+                                            x,

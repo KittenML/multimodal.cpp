@@ -1,0 +1,116 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index d3f0c1f..745f857 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -110,6 +110,27 @@ static bool load_weights(Component& component, ModelLoader& loader, int n_thread
+     return loader.load_tensors(tensors, {""}, n_threads, false);
+ }
+ 
++// The VAE registers its tensors under an explicit prefix, so it gets its own pair.
++static void drop_vae_weights(VAE& vae) {
++    std::map<std::string, ggml_tensor*> tensors;
++    vae.get_param_tensors(tensors, "first_stage_model");
++    vae.free_params_buffer();
++    for (auto& item : tensors) {
++        item.second->data = nullptr;
++        item.second->buffer = nullptr;
++    }
++}
++
++static bool load_vae_weights(VAE& vae, ModelLoader& loader, int n_threads) {
++    vae.alloc_params_buffer();
++    if (vae.get_params_buffer_size() == 0) {
++        return false;
++    }
++    std::map<std::string, ggml_tensor*> tensors;
++    vae.get_param_tensors(tensors, "first_stage_model");
++    return loader.load_tensors(tensors, {""}, n_threads, false);
++}
++
+ static const char* safe_cstr(const char* p) {
+     return p != nullptr ? p : "";
+ }
+@@ -321,7 +342,9 @@ bool WanPipeline::prepare(const ed_context_params_t& params,
+     if (!ed_version_is_wan(version_)) {
+         return set_error(error, "WanPipeline got non-Wan model version");
+     }
+-    stage_weights_ = params.stage_weights;
++    // ED_WAN_STAGE_WEIGHTS=1 turns it on for servers built before the stage_weights option.
++    const char* stage_env = std::getenv("ED_WAN_STAGE_WEIGHTS");
++    stage_weights_ = params.stage_weights || (stage_env != nullptr && std::strcmp(stage_env, "0") != 0);
+     // The engine owns the loader (non-const) and keeps it alive for the pipeline's lifetime.
+     loader_ = const_cast<ModelLoader*>(&loader);
+ 
+@@ -540,8 +563,11 @@ bool WanPipeline::register_tensors(PipelineTensorRegistry& registry, std::string
+         high_noise_diffusion_->get_param_tensors(registry.tensors());
+     }
+ 
+-    vae_->alloc_params_buffer();
+-    vae_->get_param_tensors(registry.tensors(), using_tae_for_main_ ? "tae" : "first_stage_model");
++    stage_vae_ = stage_weights_ && !using_tae_for_main_;
++    if (!stage_vae_) {
++        vae_->alloc_params_buffer();
++        vae_->get_param_tensors(registry.tensors(), using_tae_for_main_ ? "tae" : "first_stage_model");
++    }
+ 
+     if (preview_vae_) {
+         preview_vae_->alloc_params_buffer();
+@@ -557,6 +583,9 @@ void WanPipeline::build_ignore_tensors(PipelineTensorRegistry& registry) const {
+         registry.ignore_prefix("text_encoders.");
+         registry.ignore_prefix("model.diffusion_model.");
+     }
++    if (stage_vae_) {
++        registry.ignore_prefix("first_stage_model.");
++    }
+     registry.ignore_prefix("model.diffusion_model.__x0__");
+     registry.ignore_prefix("model.diffusion_model.__32x32__");
+     registry.ignore_prefix("model.diffusion_model.__index_timestep_zero__");
+@@ -1489,12 +1518,20 @@ ed_status_t WanPipeline::decode_video_latent(const sd::Tensor<float>& latent,
+     const int64_t t0 = ggml_time_ms();
+     emit_phase_marker("decode", "begin");
+     sd::Tensor<float> vae_latent = vae_->diffusion_to_vae_latents(latent);
++    if (stage_vae_ && !load_vae_weights(*vae_, *loader_, runtime_->n_threads())) {
++        drop_vae_weights(*vae_);
++        set_error(error, "failed to load the Wan VAE weights");
++        return ED_STATUS_MODEL_LOAD_FAILED;
++    }
+     sd::Tensor<float> video = vae_->decode(runtime_->n_threads(),
+                                            vae_latent,
+                                            tiling,
+                                            true,
+                                            runtime_->circular_x(),
+                                            runtime_->circular_y());
++    if (stage_vae_) {
++        drop_vae_weights(*vae_);
++    }
+     emit_phase_marker("decode", "end");
+     const int64_t t1 = ggml_time_ms();
+     LOG_INFO("wan vae decode completed, taking %.2fs", (t1 - t0) / 1000.0f);
+@@ -1613,7 +1650,15 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+             set_error(error, "Wan reference image has no RGB samples");
+             return ED_STATUS_INVALID_ARGUMENT;
+         }
++        if (stage_vae_ && !load_vae_weights(*vae_, *loader_, runtime_->n_threads())) {
++            drop_vae_weights(*vae_);
++            set_error(error, "failed to load the Wan VAE weights");
++            return ED_STATUS_MODEL_LOAD_FAILED;
++        }
+         auto encoded = vae_->encode(runtime_->n_threads(), pixels, {});
++        if (stage_vae_) {
++            drop_vae_weights(*vae_);
++        }
+         auto shape = init_latent.shape();
+         shape[2] = 1;
+         if (encoded.shape() != shape) {
+diff --git a/src/dit_models/pipelines/wan_pipeline.hpp b/src/dit_models/pipelines/wan_pipeline.hpp
+index e870f05..03a99be 100644
+--- a/src/dit_models/pipelines/wan_pipeline.hpp
++++ b/src/dit_models/pipelines/wan_pipeline.hpp
+@@ -79,6 +79,7 @@ private:
+     bool ti2v_reference_enabled_ = false;
+     // stage_weights: text-encoder and DiT weights are loaded for their phase and freed after it.
+     bool stage_weights_ = false;
++    bool stage_vae_ = false;  // stage_weights_ also covers the VAE (not the tiny-AE path)
+     ModelLoader* loader_ = nullptr;
+     float default_flow_shift_ = 5.0f;
+ 

@@ -1,0 +1,63 @@
+--- a/src/ggml-cuda/ggml-cuda.cu	2026-12-09 23:49:10.061530136 +0000
++++ b/src/ggml-cuda/ggml-cuda.cu	2026-12-09 23:49:10.081530122 +0000
+@@ -7608,6 +7608,31 @@
+     ggml_tensor * node = cgraph->nodes[i];
+     ggml_cuda_debug_mul_mat_gelu_fusion_candidate(cgraph, i);
+ 
++    // A ggml_cast F32->BF16 whose only consumer is the next node, a ggml_cast BF16->F32 (the BF16 rounding that
++    // ED_BF16_ACT_ROUND inserts), runs as one rounding kernel: bit-identical, one pass instead of two.
++    // ED_DISABLE_BF16_ROUND_FUSION=1 keeps the two casts.
++    static const bool round_fusion = [] { const char * e = getenv("ED_DISABLE_BF16_ROUND_FUSION"); return !(e != nullptr && e[0] == '1'); }();
++    if (round_fusion && node->op == GGML_OP_CPY && i + 1 < cgraph->n_nodes) {
++        ggml_tensor *       back = cgraph->nodes[i + 1];
++        const ggml_tensor * x    = node->src[0];
++        // ggml_cast nodes reference themselves as src[1], so the BF16 temporary's use count is 2: itself and `back`.
++        if (back->op == GGML_OP_CPY && back->src[0] == node && node->src[1] == node && back->src[1] == back &&
++            x != nullptr && x->type == GGML_TYPE_F32 && node->type == GGML_TYPE_BF16 && back->type == GGML_TYPE_F32 &&
++            ggml_node_has_n_uses(cgraph, i, 2) && !(node->flags & GGML_TENSOR_FLAG_OUTPUT) &&
++            ggml_is_contiguous(x) && ggml_is_contiguous(node) && ggml_is_contiguous(back) &&
++            ggml_nelements(x) == ggml_nelements(back) &&
++            // The allocator frees x once `node` is placed, so `back` may land in x's old memory. Two kernels in sequence
++            // are fine with that; one fused kernel is only race-free if `back` is exactly x (each thread reads and
++            // writes its own element) or does not overlap x at all.
++            ((const char *) back->data == (const char *) x->data ||
++             (const char *) back->data + ggml_nbytes(back) <= (const char *) x->data ||
++             (const char *) x->data + ggml_nbytes(x) <= (const char *) back->data)) {
++            ggml_cuda_round_f32_via_bf16((const float *) x->data, (float *) back->data, ggml_nelements(back), cuda_ctx->stream());
++            CUDA_CHECK(cudaGetLastError());
++            return 1;
++        }
++    }
++
+     //topk-moe
+     if (cgraph->nodes[i]->op == GGML_OP_UNARY || cgraph->nodes[i]->op == GGML_OP_SOFT_MAX ||
+             cgraph->nodes[i]->op == GGML_OP_ARGSORT) {
+--- a/src/ggml-cuda/cpy.cu	2026-12-09 23:49:10.061530136 +0000
++++ b/src/ggml-cuda/cpy.cu	2026-12-09 23:49:10.081530122 +0000
+@@ -678,3 +678,18 @@
+     const ggml_tensor * src0 = dst->src[0];
+     ggml_cuda_cpy(ctx, src0, dst);
+ }
++
++// One-pass BF16 rounding of an F32 tensor (ggml_cuda_try_fuse: a ggml_cast F32->BF16 followed by a ggml_cast BF16->F32).
++// Same per-element conversion as the two CPY kernels (round to nearest even), so the result is bit-identical; it reads
++// 4 and writes 4 bytes per element in one launch instead of 4+2 and 2+4 bytes in two launches.
++static __global__ void k_round_f32_via_bf16(const float * __restrict__ x, float * __restrict__ y, const int64_t n) {
++    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
++    if (i < n) {
++        y[i] = ggml_cuda_cast<float>(ggml_cuda_cast<nv_bfloat16>(x[i]));
++    }
++}
++
++void ggml_cuda_round_f32_via_bf16(const float * x, float * y, const int64_t n, cudaStream_t stream) {
++    constexpr int block = 256;
++    k_round_f32_via_bf16<<<(n + block - 1) / block, block, 0, stream>>>(x, y, n);
++}
+--- a/src/ggml-cuda/cpy.cuh	2026-12-09 23:49:10.065530132 +0000
++++ b/src/ggml-cuda/cpy.cuh	2026-12-09 23:49:10.081530122 +0000
+@@ -5,3 +5,5 @@
+ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, ggml_tensor * src1);
+ 
+ void ggml_cuda_dup(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
++void ggml_cuda_round_f32_via_bf16(const float * x, float * y, int64_t n, cudaStream_t stream);

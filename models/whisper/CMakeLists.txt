@@ -1,0 +1,13 @@
+# Whisper large-v3-turbo.
+# Backend directories (cpu/, cuda/, hip/) register enabled sources through backend.cmake.
+# The backend selected from lanes.json determines the model loader.
+add_library(mm_model_whisper OBJECT plugin.cc)
+target_link_libraries(mm_model_whisper PUBLIC mm_core_iface)
+target_include_directories(mm_model_whisper PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+mm_target(mm_model_whisper)
+set_target_properties(mm_model_whisper PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+foreach(_vc_whisper_dir IN ITEMS cpu cuda hip ggml)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_vc_whisper_dir}/backend.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/${_vc_whisper_dir}/backend.cmake")
+  endif()
+endforeach()

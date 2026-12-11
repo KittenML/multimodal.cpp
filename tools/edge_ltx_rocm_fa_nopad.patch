@@ -1,0 +1,18 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index e67729f..d944112 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -1938,7 +1938,12 @@ __STATIC_INLINE__ ggml_tensor* ggml_ext_attention_ext(ggml_context* ctx,
+         // attention at ~1844 GFLOP/s while Flux (L_k=1536=6*256, no pad) hit AMX.
+         const bool cpu_skip_pad = mask == nullptr && sd_backend_is(backend, "CPU") &&
+                                   !ggml_ext_env_flag_enabled("ED_CPU_FLASH_NOPAD_OFF");
+-        if (pad_kv_for_flash_attn && can_use_flash_attn && !prefer_cudnn_unpadded && !cpu_skip_pad && L_k % 256 != 0) {
++        // ggml f270346d ROCm flash attention takes any L_k without a mask; padding K/V to 256 adds a -inf mask,
++        // 9% more keys at 2352 video tokens and ~5x at 52 audio tokens. ED_FA_KV_PAD=1 restores the padding.
++        const bool rocm_skip_pad = mask == nullptr && sd_backend_is(backend, "ROCm") &&
++                                   !ggml_ext_env_flag_enabled("ED_FA_KV_PAD");
++        if (pad_kv_for_flash_attn && can_use_flash_attn && !prefer_cudnn_unpadded && !cpu_skip_pad && !rocm_skip_pad &&
++            L_k % 256 != 0) {
+             kv_pad = GGML_PAD(L_k, 256) - static_cast<int>(L_k);
+         }
+ 

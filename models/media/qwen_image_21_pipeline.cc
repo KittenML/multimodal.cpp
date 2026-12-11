@@ -1,0 +1,945 @@
+#include "qwen_image_21_pipeline.h"
+
+#include "minimax_h3_vision.h"
+#include "minimax_h3_weights.h"
+#include "qwen3_vl_text.h"
+#include "qwen_image_21_checkpoint.h"
+#include "ggml_weight_stream.h"
+#include "qwen_image_21_preprocess.h"
+#include "qwen_image_21_vae.h"
+#include "qwen_image_tokenizer.h"
+
+#include <ggml-alloc.h>
+#include <ggml-backend.h>
+#include <ggml-cpu.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <random>
+#include <stdexcept>
+#include <string>
+
+namespace vc::media {
+namespace {
+
+using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
+using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
+using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
+using Workspace = std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)>;
+
+class CpuGraphCancellation {
+ public:
+  CpuGraphCancellation(ggml_backend_t backend, const std::function<void()>& check_cancel)
+      : backend_(backend), check_cancel_(check_cancel) {
+    if (backend_) ggml_backend_cpu_set_abort_callback(backend_, abort, this);
+  }
+
+  CpuGraphCancellation(const CpuGraphCancellation&) = delete;
+  CpuGraphCancellation& operator=(const CpuGraphCancellation&) = delete;
+
+  ~CpuGraphCancellation() {
+    if (backend_) ggml_backend_cpu_set_abort_callback(backend_, nullptr, nullptr);
+  }
+
+ private:
+  static bool abort(void* data) noexcept {
+    try {
+      static_cast<const CpuGraphCancellation*>(data)->check_cancel_();
+      return false;
+    } catch (...) {
+      return true;
+    }
+  }
+
+  ggml_backend_t backend_;
+  const std::function<void()>& check_cancel_;
+};
+
+Context tensor_context(size_t bytes) {
+  Context context(ggml_init({bytes, nullptr, true}), &ggml_free);
+  if (!context) throw std::runtime_error("Qwen Image tensor metadata allocation failed");
+  return context;
+}
+
+Buffer allocate(ggml_context* context, ggml_backend_t backend) {
+  Buffer buffer(ggml_backend_alloc_ctx_tensors(context, backend), &ggml_backend_buffer_free);
+  if (!buffer) throw std::runtime_error("Qwen Image tensor allocation failed");
+  return buffer;
+}
+
+// bf16_weight_gemm: products with a BF16 weight keep the default precision, so GGML CUDA/HIP rounds the activations to
+// BF16 and runs the tensor-core GEMM with FP32 accumulation (cuBLAS/hipBLAS COMPUTE_32F) instead of widening the
+// weights and running an FP32 GEMM. Activation-by-activation products (attention) keep the FP32 flags.
+ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_inputs, bool cast_weights = false,
+                         std::span<ggml_tensor* const> extra_outputs = {}, bool bf16_weight_gemm = false) {
+  const auto expand = [&] {
+    auto* graph = ggml_new_graph_custom(context, 8192, false);
+    ggml_set_output(output);
+    ggml_build_forward_expand(graph, output);
+    for (auto* extra : extra_outputs) {
+      ggml_set_output(extra);
+      ggml_build_forward_expand(graph, extra);
+    }
+    return graph;
+  };
+  auto* graph = expand();
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+    auto* node = ggml_graph_node(graph, i);
+    if (node->op == GGML_OP_MUL_MAT) {
+      if (bf16_weight_gemm && node->src[0]->type == GGML_TYPE_BF16) continue;
+      if (cast_weights && node->src[0]->type == GGML_TYPE_BF16)
+        node->src[0] = ggml_cast(context, node->src[0], GGML_TYPE_F32);
+      ggml_prec_set_acc(node, GGML_PREC_F32);
+      if (float_inputs) ggml_prec_set_src(node, GGML_PREC_F32, 1);
+    }
+  }
+  if (cast_weights) graph = expand();
+  return graph;
+}
+
+Workspace allocate_graph(ggml_backend_t backend, ggml_cgraph* graph) {
+  Workspace memory(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
+  if (!memory || !ggml_gallocr_alloc_graph(memory.get(), graph))
+    throw std::runtime_error("Qwen Image graph workspace allocation failed");
+  return memory;
+}
+
+void compute(ggml_backend_t backend, ggml_cgraph* graph) {
+  if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS)
+    throw std::runtime_error("Qwen Image graph compute failed");
+}
+
+void set(ggml_tensor* tensor, const void* data) {
+  ggml_backend_tensor_set(tensor, data, 0, ggml_nbytes(tensor));
+}
+
+std::vector<float> read_floats(ggml_tensor* tensor) {
+  if (tensor->type != GGML_TYPE_F32) throw std::runtime_error("Qwen Image expected an FP32 graph output");
+  std::vector<float> result(ggml_nelements(tensor));
+  ggml_backend_tensor_get(tensor, result.data(), 0, ggml_nbytes(tensor));
+  return result;
+}
+
+Backend cpu_backend(int threads) {
+  if (threads < 1 || threads > 128) throw std::invalid_argument("invalid Qwen Image CPU thread count");
+  ggml_backend_load_all();
+  Backend backend(ggml_backend_init_by_name("CPU", nullptr), &ggml_backend_free);
+  if (!backend) throw std::runtime_error("Qwen Image GGML CPU backend is unavailable");
+  ggml_backend_cpu_set_n_threads(backend.get(), threads);
+  return backend;
+}
+
+Backend cpu_blas_backend(bool enabled, int threads, std::string_view device) {
+  Backend blas(nullptr, &ggml_backend_free);
+  if (!enabled) return blas;
+  if (device != "CPU") throw std::invalid_argument("Qwen Image cpu_blas requires the CPU device");
+  blas.reset(ggml_backend_init_by_name("BLAS", nullptr));
+  if (!blas) throw std::runtime_error("Qwen Image cpu_blas requires a GGML BLAS backend");
+  const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(blas.get()));
+  const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
+      ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));
+  if (!set_threads) throw std::runtime_error("Qwen Image GGML BLAS backend cannot set its thread count");
+  set_threads(blas.get(), threads);
+  return blas;
+}
+
+constexpr int kTextWidth = 4096;
+constexpr int kVisionPatch = 16;
+constexpr int kVisionTile = 2 * kVisionPatch;
+constexpr std::array kTextWeights{
+    &Qwen3VLTextWeights::input_norm, &Qwen3VLTextWeights::query, &Qwen3VLTextWeights::key,
+    &Qwen3VLTextWeights::value, &Qwen3VLTextWeights::query_norm, &Qwen3VLTextWeights::key_norm,
+    &Qwen3VLTextWeights::projection, &Qwen3VLTextWeights::output_norm, &Qwen3VLTextWeights::gate,
+    &Qwen3VLTextWeights::up, &Qwen3VLTextWeights::down};
+// The seven projection matrices among kTextWeights (the rest are norm scales).
+constexpr std::array<bool, kTextWeights.size()> kTextProjection{false, true, true, true, false, false, true, false, true, true, true};
+
+struct VisionEmbedding {
+  int width;
+  int height;
+  std::vector<float> tokens;
+  std::array<std::vector<float>, 3> deepstack;
+};
+
+struct DenoiseCondition {
+  std::vector<float> embeddings;
+  QwenImage21Sequence sequence;
+};
+
+struct DenoiseInput {
+  ggml_tensor* prompt{};
+  ggml_tensor* indices{};
+  ggml_tensor* timestep_indices{};
+  ggml_tensor* mask{};
+  std::array<ggml_tensor*, 3> coordinates{};
+};
+
+DenoiseInput denoise_input(ggml_context* context, const DenoiseCondition& condition) {
+  const auto joint = static_cast<int64_t>(condition.sequence.joint_indices.size());
+  DenoiseInput input;
+  input.prompt = ggml_new_tensor_2d(context, GGML_TYPE_F32, kTextWidth, condition.embeddings.size() / kTextWidth);
+  input.indices = ggml_new_tensor_1d(context, GGML_TYPE_I32, joint);
+  input.timestep_indices = ggml_new_tensor_1d(context, GGML_TYPE_I32, joint);
+  input.mask = ggml_new_tensor_2d(context, GGML_TYPE_F16, joint, joint);
+  for (auto*& coordinate : input.coordinates) coordinate = ggml_new_tensor_1d(context, GGML_TYPE_I32, joint);
+  return input;
+}
+
+void upload_denoise_input(const DenoiseInput& input, const DenoiseCondition& condition) {
+  const auto& sequence = condition.sequence;
+  set(input.prompt, condition.embeddings.data());
+  set(input.indices, sequence.joint_indices.data());
+  set(input.timestep_indices, sequence.timestep_indices.data());
+  for (size_t i = 0; i < input.coordinates.size(); ++i) set(input.coordinates[i], sequence.positions[i].data());
+  const size_t joint = sequence.joint_indices.size();
+  std::vector<ggml_fp16_t> attention_mask(joint * joint);
+  const auto blocked = ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity());
+  for (size_t row = 0; row < joint; ++row) {
+    for (size_t key = row + 1; key < joint; ++key) {
+      if (sequence.image_ids[row] < 0 || sequence.image_ids[row] != sequence.image_ids[key])
+        attention_mask[row * joint + key] = blocked;
+    }
+  }
+  set(input.mask, attention_mask.data());
+}
+
+struct VisionWeights {
+  Context context = tensor_context(1 << 20);
+  Buffer buffer{nullptr, &ggml_backend_buffer_free};
+  std::map<std::string, ggml_tensor*> tensors;
+};
+
+class TextEncoder {
+ public:
+  TextEncoder(const std::filesystem::path& index, ggml_backend_t backend, bool discard_converted_pages,
+              ggml_backend_t stream_device, ggml_backend_t vision_device, bool stream_weights)
+      : weights_(index), embedding_(weights_.at("model.language_model.embed_tokens.weight")),
+        constants_(tensor_context(1 << 20)), buffer_(nullptr, &ggml_backend_buffer_free), backend_(backend),
+        discard_converted_pages_(discard_converted_pages), stream_device_(stream_device), vision_device_(vision_device),
+        stream_weights_(stream_weights) {
+    if (stream_device_ == backend_) throw std::invalid_argument("Qwen Image edit text streaming requires an accelerator");
+    direct_ = stream_weights_ && !stream_device_ && ggml_backend_is_cpu(backend_) && qwen_image_21_cpu_gemm_available();
+    if (embedding_.type != GGML_TYPE_BF16 || embedding_.shape[0] != 4096)
+      throw std::runtime_error("unexpected Qwen Image text embedding weights");
+    constexpr std::array names{
+        "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight",
+        "self_attn.q_norm.weight", "self_attn.k_norm.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
+        "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight"};
+    std::vector<std::pair<ggml_tensor*, const MiniMaxH3Weight*>> uploads;
+    for (int layer = 0; layer < 36; ++layer) {
+      const auto prefix = "model.language_model.layers." + std::to_string(layer) + '.';
+      Qwen3VLTextWeights parameters{};
+      std::array<const MiniMaxH3Weight*, kTextWeights.size()> sources{};
+      static_assert(names.size() == kTextWeights.size());
+      for (size_t i = 0; i < names.size(); ++i) {
+        const auto name = prefix + names[i];
+        auto* tensor = weights_.tensor(constants_.get(), name, GGML_TYPE_F32);
+        parameters.*kTextWeights[i] = tensor;
+        sources[i] = &weights_.at(name);
+        if (!stream_weights_) uploads.emplace_back(tensor, sources[i]);
+      }
+      layers_.push_back(parameters);
+      if (stream_weights_) sources_.push_back(sources);
+      for (size_t i = 0; i < names.size(); ++i)
+        if (kTextProjection[i] && sources[i]->type != GGML_TYPE_BF16) direct_ = false;
+    }
+    if (!stream_weights_) {
+      buffer_ = allocate(constants_.get(), backend_);
+      ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+      for (const auto& [tensor, source] : uploads) weights_.upload(tensor, *source, discard_converted_pages);
+    }
+  }
+
+  VisionEmbedding encode_vision(QwenImage21Extent extent, std::span<const uint8_t> rgba) const {
+    auto* device = vision_device_ ? vision_device_ : backend_;
+    constexpr int hidden = 1152;
+    constexpr int patch_elements = 3 * 2 * kVisionPatch * kVisionPatch;
+    constexpr int table_side = 48;
+    constexpr int frequencies = 36;
+    const auto width = extent.width / kVisionPatch, height = extent.height / kVisionPatch;
+    const auto count = size_t(width) * height;
+    auto data = tensor_context(1 << 20);
+    auto operations = tensor_context(16 << 20);
+    auto* patches = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, patch_elements, count);
+    auto* positional = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, hidden, count);
+    auto* cosine = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, frequencies, 1, count);
+    auto* sine = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, frequencies, 1, count);
+    auto loading = vision_ ? nullptr : std::make_unique<VisionWeights>();
+    auto& weights = vision_ ? *vision_ : *loading;
+    const auto features = minimax_h3_vision(operations.get(), patches, positional, cosine, sine, [&](const std::string& key) {
+      const auto found = weights.tensors.find(key);
+      if (found != weights.tensors.end()) return found->second;
+      if (!loading) throw std::runtime_error("missing prepared Qwen Image vision weight " + key);
+      auto* tensor = weights_.tensor(weights.context.get(), key, GGML_TYPE_F32);
+      weights.tensors.emplace(key, tensor);
+      return tensor;
+    }, false, ggml_backend_is_cpu(device));
+    if (loading) {
+      weights.buffer = allocate(weights.context.get(), device);
+      ggml_backend_buffer_set_usage(weights.buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+      for (const auto& [key, tensor] : weights.tensors)
+        weights_.upload(tensor, weights_.at(key), discard_converted_pages_);
+      vision_ = std::move(loading);
+    }
+    auto* graph = build_graph(operations.get(), features.embedded, false, false, features.deepstack);
+    auto storage = allocate(data.get(), device);
+    auto workspace = allocate_graph(device, graph);
+    std::vector<float> pixels(count * patch_elements), positions(count * hidden);
+    std::vector<float> cosines(count * frequencies), sines(count * frequencies);
+    const auto& position_table = weights_.at("model.visual.pos_embed.weight");
+    if (position_table.type != GGML_TYPE_BF16 || position_table.shape[0] != hidden ||
+        position_table.shape[1] != table_side * table_side)
+      throw std::runtime_error("unexpected Qwen Image vision position table");
+    const auto* table = reinterpret_cast<const ggml_bf16_t*>(position_table.data);
+    std::array<float, hidden> corner{};
+    for (size_t row = 0; row < count; ++row) {
+      const size_t group = row / 4;
+      const int y = (group / (width / 2)) * 2 + (row % 4) / 2;
+      const int x = (group % (width / 2)) * 2 + row % 2;
+      for (int channel = 0; channel < 3; ++channel) {
+        for (int py = 0; py < kVisionPatch; ++py) {
+          for (int px = 0; px < kVisionPatch; ++px) {
+            const auto pixel = 4 * (size_t(y * kVisionPatch + py) * extent.width + x * kVisionPatch + px);
+            const int alpha = rgba[pixel + 3];
+            const int rgb = (rgba[pixel + channel] * alpha + 255 * (255 - alpha) + 127) / 255;
+            const auto normalized = (float(rgb) * (1.0f / 255) - 0.5f) * 2;
+            const auto offset = row * patch_elements + channel * 2 * kVisionPatch * kVisionPatch + py * kVisionPatch + px;
+            pixels[offset] = normalized;
+            pixels[offset + kVisionPatch * kVisionPatch] = normalized;
+          }
+        }
+      }
+      const float grid_y = float(y) * float(table_side - 1) / float(height - 1);
+      const float grid_x = float(x) * float(table_side - 1) / float(width - 1);
+      const int lo_y = int(grid_y), lo_x = int(grid_x);
+      const int hi_y = std::min(lo_y + 1, table_side - 1), hi_x = std::min(lo_x + 1, table_side - 1);
+      const float fy = grid_y - lo_y, fx = grid_x - lo_x;
+      const std::array corners{lo_y * table_side + lo_x, lo_y * table_side + hi_x,
+                               hi_y * table_side + lo_x, hi_y * table_side + hi_x};
+      const std::array coefficients{(1 - fy) * (1 - fx), (1 - fy) * fx, fy * (1 - fx), fy * fx};
+      for (size_t i = 0; i < corners.size(); ++i) {
+        ggml_bf16_to_fp32_row(table + size_t(corners[i]) * hidden, corner.data(), hidden);
+        for (size_t j = 0; j < corner.size(); ++j) positions[row * hidden + j] += corner[j] * coefficients[i];
+      }
+      for (int i = 0; i < frequencies / 2; ++i) {
+        const auto scale = std::pow(10000.0f, float(i) / (frequencies / 2));
+        cosines[row * frequencies + i] = std::cos(float(y) / scale);
+        sines[row * frequencies + i] = std::sin(float(y) / scale);
+        cosines[row * frequencies + i + frequencies / 2] = std::cos(float(x) / scale);
+        sines[row * frequencies + i + frequencies / 2] = std::sin(float(x) / scale);
+      }
+    }
+    set(patches, pixels.data());
+    set(positional, positions.data());
+    set(cosine, cosines.data());
+    set(sine, sines.data());
+    compute(device, graph);
+    return {width / 2, height / 2, read_floats(features.embedded),
+            {read_floats(features.deepstack[0]), read_floats(features.deepstack[1]), read_floats(features.deepstack[2])}};
+  }
+
+  std::vector<float> encode(const QwenImageTokens& tokens, std::span<const VisionEmbedding> references,
+                            const std::function<void()>& check_cancel) const {
+    const auto count = static_cast<int64_t>(tokens.ids.size());
+    constexpr int width = kTextWidth;
+    const int limit = references.empty() ? 512 : 4096;
+    if (count <= 0 || count > limit || tokens.system_tokens >= tokens.ids.size() ||
+        tokens.reference_offsets.size() != references.size())
+      throw std::invalid_argument("Qwen Image prompt exceeds the token limit or has invalid reference offsets");
+    auto data = tensor_context(1 << 20);
+    auto operations = tensor_context(16 << 20);
+    auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, width, count);
+    auto* cosine = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 64, 1, count);
+    auto* sine = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 64, 1, count);
+    auto* mask = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, count, count);
+    const bool streamed = stream_weights_ || (!references.empty() && stream_device_);
+    const auto device = streamed && stream_device_ ? stream_device_ : backend_;
+    // CPU streaming: the projection GEMM reads each layer's BF16 matrices straight from the mapped GGUF
+    // (no per-request F32 copy; ~2 s of conversion and 2x the memory traffic per request before).
+    const bool direct = streamed && direct_ && device == backend_;
+    auto mapped = tensor_context(1 << 16);
+    std::array<ggml_tensor*, 3> deepstack{};
+    Qwen3VLTextWeights staged{};
+    const auto point = [&](size_t layer) {
+      for (size_t i = 0; i < kTextWeights.size(); ++i)
+        if (kTextProjection[i]) (staged.*kTextWeights[i])->data = const_cast<uint8_t*>(sources_[layer][i]->data);
+    };
+    ggml_tensor* output;
+    if (streamed) {
+      for (size_t i = 0; i < kTextWeights.size(); ++i) {
+        auto* like = layers_.front().*kTextWeights[i];
+        staged.*kTextWeights[i] = direct && kTextProjection[i]
+            ? ggml_new_tensor(mapped.get(), GGML_TYPE_BF16, ggml_n_dims(like), like->ne)
+            : ggml_dup_tensor(data.get(), like);
+      }
+      if (direct) point(0);
+      output = qwen3_vl_text_layer(operations.get(), input, cosine, sine, mask, staged, false, direct);
+      if (!references.empty()) {
+        deepstack[0] = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, width, count);
+        output = ggml_add(operations.get(), output, deepstack[0]);
+      }
+    } else {
+      if (!references.empty())
+        for (auto*& feature : deepstack) feature = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, width, count);
+      const auto features = references.empty() ? std::span<ggml_tensor* const>{} : std::span<ggml_tensor* const>(deepstack);
+      output = qwen3_vl_text_prefill(operations.get(), input, cosine, sine, mask, layers_, features);
+    }
+    auto* graph = build_graph(operations.get(), output, false);
+    auto storage = allocate(data.get(), device);
+    auto workspace = allocate_graph(device, graph);
+    std::vector<float> embeddings(count * width), cosines(count * 64), sines(count * 64), triangle(count * count);
+    const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding_.data);
+    for (int64_t row = 0; row < count; ++row) {
+      const auto id = tokens.ids[row];
+      if (id < 0 || id >= embedding_.shape[1]) throw std::invalid_argument("Qwen Image token ID outside the model vocabulary");
+      ggml_bf16_to_fp32_row(table + size_t(id) * width, embeddings.data() + row * width, width);
+      std::fill(triangle.begin() + row * count + row + 1, triangle.begin() + (row + 1) * count,
+                -std::numeric_limits<float>::infinity());
+    }
+    size_t index = 0;
+    size_t position = 0;
+    const auto rotary = [&](size_t row, std::array<size_t, 3> coordinates) {
+      for (int column = 0; column < 64; ++column) {
+        const int axis = column < 60 ? column % 3 : 0;
+        const float angle = float(coordinates[axis]) / std::pow(5000000.0f, float(column) / 64.0f);
+        cosines[row * 64 + column] = std::cos(angle);
+        sines[row * 64 + column] = std::sin(angle);
+      }
+    };
+    const auto text_positions = [&](size_t end) {
+      while (index < end) {
+        rotary(index++, {position, position, position});
+        ++position;
+      }
+    };
+    for (size_t i = 0; i < references.size(); ++i) {
+      const auto& ref = references[i];
+      const auto offset = tokens.reference_offsets[i];
+      text_positions(offset);
+      for (int y = 0; y < ref.height; ++y)
+        for (int x = 0; x < ref.width; ++x) rotary(index++, {position, position + y, position + x});
+      position += std::max(ref.height, ref.width);
+      std::copy(ref.tokens.begin(), ref.tokens.end(), embeddings.begin() + offset * width);
+    }
+    text_positions(tokens.ids.size());
+    std::vector<float> values;
+    if (!references.empty()) values.resize(count * width);
+    const auto upload_features = [&](ggml_tensor* tensor, size_t layer) {
+      std::fill(values.begin(), values.end(), 0.0f);
+      if (layer < deepstack.size()) {
+        for (size_t i = 0; i < references.size(); ++i) {
+          const auto& source = references[i].deepstack[layer];
+          std::copy(source.begin(), source.end(), values.begin() + tokens.reference_offsets[i] * width);
+        }
+      }
+      set(tensor, values.data());
+    };
+    set(input, embeddings.data());
+    set(cosine, cosines.data());
+    set(sine, sines.data());
+    set(mask, triangle.data());
+    if (streamed) {
+      // Stage one FP32 layer. The state and rotary tensors stay resident
+      // while all layers use the same graph and scratch space.
+      for (size_t layer = 0; layer < layers_.size(); ++layer) {
+        check_cancel();
+        for (size_t i = 0; i < kTextWeights.size(); ++i) {
+          const auto member = kTextWeights[i];
+          if (direct && kTextProjection[i]) continue;
+          if (stream_weights_) weights_.upload(staged.*member, *sources_[layer][i], discard_converted_pages_);
+          else ggml_backend_tensor_copy(layers_[layer].*member, staged.*member);
+        }
+        if (direct) point(layer);
+        if (deepstack[0] && layer <= deepstack.size()) upload_features(deepstack[0], layer);
+        compute(device, graph);
+        if (direct && discard_converted_pages_)
+          for (size_t i = 0; i < kTextWeights.size(); ++i)
+            if (kTextProjection[i]) weights_.discard(*sources_[layer][i]);
+        if (layer + 1 < layers_.size()) ggml_backend_tensor_copy(output, input);
+      }
+    } else {
+      if (!references.empty())
+        for (size_t layer = 0; layer < deepstack.size(); ++layer) upload_features(deepstack[layer], layer);
+      compute(device, graph);
+    }
+    std::vector<float> result((tokens.ids.size() - tokens.system_tokens) * width);
+    ggml_backend_tensor_get(output, result.data(), tokens.system_tokens * width * sizeof(float), result.size() * sizeof(float));
+    return result;
+  }
+
+ private:
+  MiniMaxH3Weights weights_;
+  const MiniMaxH3Weight& embedding_;
+  Context constants_;
+  Buffer buffer_;
+  ggml_backend_t backend_;
+  bool discard_converted_pages_;
+  ggml_backend_t stream_device_;
+  ggml_backend_t vision_device_;
+  bool stream_weights_;
+  bool direct_ = false;
+  std::vector<Qwen3VLTextWeights> layers_;
+  std::vector<std::array<const MiniMaxH3Weight*, kTextWeights.size()>> sources_;
+  mutable std::unique_ptr<VisionWeights> vision_;
+};
+
+}  // namespace
+
+// The GGUF pack (tools/get_model.py) holds one GGUF per component; the publisher Safetensors layout still loads.
+static std::filesystem::path weights_file(const std::filesystem::path& checkpoint, const char* gguf, const char* safetensors) {
+  auto path = checkpoint / gguf;
+  return std::filesystem::exists(path) ? path : checkpoint / safetensors;
+}
+
+struct QwenImage21Pipeline::Model {
+  Model(const std::filesystem::path& checkpoint, const std::filesystem::path& shared_checkpoint,
+        int threads, std::string_view device, bool float_denoise_inputs,
+        bool cast_denoise_weights, bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
+        bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks, bool cache_edit_prefix,
+        bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention)
+      : text_backend(cpu_backend(threads)),
+        accelerator(device == "CPU" ? nullptr : ggml_backend_init_by_name(std::string(device).c_str(), nullptr),
+                    &ggml_backend_free),
+        blas(cpu_blas_backend(cpu_blas, threads, device)),
+        backend(device == "CPU" ? text_backend.get() : accelerator.get()),
+        tokenizer(shared_checkpoint / "processor/tokenizer.json"),
+        text(weights_file(shared_checkpoint, "text_encoder.gguf", "text_encoder/model.safetensors.index.json"),
+             text_backend.get(), discard_text_pages,
+             stream_edit_text ? compute_device() : nullptr, accelerator_vision ? compute_device() : nullptr,
+             stream_text_weights),
+        transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
+                    device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks),
+        // With the AVX2 GEMM, im2col convolutions beat the direct ones (VAE decode 256x256 ~1.7 s vs ~2.6 s).
+        vae(weights_file(shared_checkpoint, "vae.gguf", "vae/diffusion_pytorch_model.safetensors"), compute_device(),
+            direct_vae_convolution && !qwen_image_21_cpu_gemm_available(),
+            stream_denoise_blocks && !transformer.uses_mapped_blocks()),
+        float_denoise_inputs(float_denoise_inputs), cast_denoise_weights(cast_denoise_weights && !bf16_denoise_gemm),
+        cache_edit_prefix(cache_edit_prefix), transpose_attention_values(transpose_attention_values),
+        bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention) {
+    if ((cache_edit_prefix || transpose_attention_values || direct_vae_convolution) && device != "CPU")
+      throw std::invalid_argument("Qwen Image cache_edit_prefix, transpose_attention_values and direct_vae_convolution require the CPU device");
+    if ((bf16_denoise_gemm || flash_attention) && device == "CPU")
+      throw std::invalid_argument("Qwen Image bf16_denoise_gemm and flash_attention require an accelerator device");
+    std::ifstream config(shared_checkpoint / "vae/config.json");
+    const auto values = nlohmann::json::parse(config);
+    latent_mean = values.at("latents_mean").get<std::array<float, 64>>();
+    latent_std = values.at("latents_std").get<std::array<float, 64>>();
+  }
+
+  // CPU graph workspaces live across requests: a fresh multi-GB workspace per request paid ~0.5-4 s of page faults
+  // (VAE decode, first denoising step). Graphs run one at a time (generate holds the mutex); GPUs keep per-call ones.
+  Workspace workspace_for(Workspace& slot, ggml_cgraph* graph) const {
+    if (!ggml_backend_is_cpu(backend)) return allocate_graph(backend, graph);
+    if (!slot) slot.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
+    if (!slot || !ggml_gallocr_alloc_graph(slot.get(), graph)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    return Workspace(nullptr, &ggml_gallocr_free);
+  }
+
+  ggml_backend_t compute_device() const {
+    if (!backend) throw std::runtime_error("Qwen Image accelerator is unavailable");
+    return backend;
+  }
+
+  std::vector<float> denoise(const DenoiseCondition& positive, const DenoiseCondition* negative,
+                             float guidance_scale, std::span<const float> image_latents, int steps,
+                             const std::function<void()>& check_cancel) const {
+    const int64_t image_tokens = positive.sequence.image_tokens;
+    const int64_t target_tokens = positive.sequence.target_tokens;
+    if (image_latents.size() != size_t(image_tokens) * 64)
+      throw std::invalid_argument("Qwen Image latent count does not match the reference and target grids");
+    auto data = tensor_context(1 << 20);
+    auto operations = tensor_context(16 << 20);
+    auto* image = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 64, image_tokens);
+    auto* timesteps = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 2);
+    auto* delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
+    // Text and reference rows never attend to the target and keep the frozen t=0 timestep, so their keys and values
+    // are identical at every step: compute them once, then run only the target rows. This holds for generation too
+    // (text rows only). Not combined with guidance, whose second branch has different text rows.
+    const auto joint = static_cast<int64_t>(positive.sequence.joint_indices.size());
+    const auto prefix_tokens = joint - target_tokens;
+    const bool cache_prefix = cache_edit_prefix && !negative && steps > 1 && prefix_tokens > 0;
+    std::vector<QwenImage21PrefixKV> prefixes;
+    std::vector<ggml_tensor*> captures;
+    if (cache_prefix) {
+      for (size_t i = 0; i < transformer.blocks().size(); ++i)
+        prefixes.push_back({ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 128, prefix_tokens, 32),
+                            ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, prefix_tokens, 128, 32)});
+      captures.resize(prefixes.size() * 2);
+    }
+    const auto predict = [&](const DenoiseInput& input) {
+      return qwen_image_21_transformer(operations.get(), input.prompt, image, input.indices, timesteps,
+          input.timestep_indices, input.coordinates, input.mask, target_tokens, transformer.projection(),
+          transformer.blocks(), prefixes, captures, transpose_attention_values, flash_attention);
+    };
+    const auto positive_input = denoise_input(data.get(), positive);
+    DenoiseInput negative_input;
+    if (negative) negative_input = denoise_input(data.get(), *negative);
+    // Staged blocks: a prefix graph projects the inputs, one block graph runs every branch through the block
+    // currently on the device, and the main graph projects the outputs. Each block is uploaded once per step.
+    struct Branch {
+      const DenoiseInput* input;
+      ggml_tensor* projected;
+      QwenImage21Conditioning conditioning;
+      ggml_tensor* hidden;
+      QwenImage21Conditioning staged;
+      ggml_tensor* output;
+    };
+    std::vector<Branch> branches;
+    ggml_cgraph* prefix_graph = nullptr;
+    ggml_cgraph* block_graph = nullptr;
+    const auto* staged_block = transformer.staged_block();
+    if (staged_block) {
+      const auto& projection = transformer.projection();
+      std::vector<ggml_tensor*> prefix_outputs, block_outputs;
+      for (const DenoiseInput* input : std::array<const DenoiseInput*, 2>{&positive_input, negative ? &negative_input : nullptr}) {
+        if (!input) continue;
+        Branch branch{input};
+        branch.projected = qwen_image_21_project_input(operations.get(), input->prompt, image, input->indices, projection);
+        branch.conditioning = qwen_image_21_condition(operations.get(), timesteps, input->timestep_indices, projection);
+        branch.hidden = ggml_dup_tensor(data.get(), branch.projected);
+        branch.staged.embedding = ggml_dup_tensor(data.get(), branch.conditioning.embedding);
+        prefix_outputs.push_back(branch.projected);
+        prefix_outputs.push_back(branch.conditioning.embedding);
+        for (size_t i = 0; i < branch.staged.modulation.size(); ++i) {
+          branch.staged.modulation[i] = ggml_dup_tensor(data.get(), branch.conditioning.modulation[i]);
+          prefix_outputs.push_back(branch.conditioning.modulation[i]);
+        }
+        const auto& mod = branch.staged.modulation;
+        auto* attended = qwen_image_21_attention(operations.get(), branch.hidden, mod[0], mod[1], input->coordinates,
+                                                 input->mask, staged_block->attention, nullptr, {}, false,
+                                                 flash_attention ? target_tokens : 0);
+        branch.output = qwen_image_21_feed_forward(operations.get(), attended, mod[2], mod[3], staged_block->feed_forward);
+        block_outputs.push_back(branch.output);
+        branches.push_back(branch);
+      }
+      prefix_graph = build_graph(operations.get(), prefix_outputs.front(), float_denoise_inputs, cast_denoise_weights,
+                                 std::span(prefix_outputs).subspan(1), bf16_denoise_gemm);
+      block_graph = build_graph(operations.get(), block_outputs.front(), float_denoise_inputs, cast_denoise_weights,
+                                std::span(block_outputs).subspan(1), bf16_denoise_gemm);
+    }
+    const auto predict_staged = [&](const Branch& branch) {
+      return qwen_image_21_project_output(operations.get(), branch.hidden, branch.staged.embedding,
+                                          branch.input->timestep_indices, target_tokens, transformer.projection());
+    };
+    auto* prediction = staged_block ? predict_staged(branches.front()) : predict(positive_input);
+    if (negative) {
+      auto* unconditional = staged_block ? predict_staged(branches.back()) : predict(negative_input);
+      auto* guidance = ggml_scale(operations.get(), ggml_sub(operations.get(), prediction, unconditional), guidance_scale);
+      prediction = ggml_add(operations.get(), unconditional, guidance);
+    }
+    // Only the target's noise is updated. Reference latents stay frozen at t=0.
+    auto* target = target_tokens == image_tokens ? image : ggml_view_2d(operations.get(), image, 64, target_tokens,
+                                                                        image->nb[1], (image_tokens - target_tokens) * image->nb[1]);
+    auto* next = ggml_add(operations.get(), target, ggml_mul(operations.get(), prediction, delta));
+    auto* graph = build_graph(operations.get(), next, float_denoise_inputs, cast_denoise_weights, captures,
+                              bf16_denoise_gemm);
+    Context cached_operations(nullptr, &ggml_free);
+    ggml_cgraph* cached_graph = nullptr;
+    ggml_tensor* cached_next = nullptr;
+    if (cache_prefix) {
+      cached_operations = tensor_context(16 << 20);
+      auto* ctx = cached_operations.get();
+      const auto target_rows = [&](ggml_tensor* source) {
+        return ggml_view_1d(ctx, source, target_tokens, prefix_tokens * source->nb[0]);
+      };
+      std::array<ggml_tensor*, 3> target_coordinates{};
+      for (size_t axis = 0; axis < target_coordinates.size(); ++axis)
+        target_coordinates[axis] = target_rows(positive_input.coordinates[axis]);
+      auto* target_mask = ggml_view_2d(ctx, positive_input.mask, joint, target_tokens, positive_input.mask->nb[1],
+                                       prefix_tokens * positive_input.mask->nb[1]);
+      auto* target_latents = ggml_view_2d(ctx, image, 64, target_tokens, image->nb[1],
+                                          (image_tokens - target_tokens) * image->nb[1]);
+      auto* target_prediction = qwen_image_21_transformer(ctx, nullptr, target_latents, nullptr, timesteps,
+          target_rows(positive_input.timestep_indices), target_coordinates, target_mask, target_tokens,
+          transformer.projection(), transformer.blocks(), prefixes, {}, transpose_attention_values);
+      cached_next = ggml_add(ctx, target_latents, ggml_mul(ctx, target_prediction, delta));
+      cached_graph = build_graph(ctx, cached_next, float_denoise_inputs, cast_denoise_weights);
+    }
+    auto storage = allocate(data.get(), backend);
+    Workspace workspace(nullptr, &ggml_gallocr_free);
+    std::unique_ptr<ggml_backend_sched, decltype(&ggml_backend_sched_free)> scheduler(nullptr, &ggml_backend_sched_free);
+    if (blas) {
+      ggml_backend_t backends[] = {blas.get(), backend};
+      scheduler.reset(ggml_backend_sched_new(backends, nullptr, 2, 8192, false, true));
+      if (!scheduler) throw std::runtime_error("Qwen Image BLAS scheduler initialization failed");
+      for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        auto* node = ggml_graph_node(graph, i);
+        if (node->op == GGML_OP_MUL_MAT && ggml_backend_supports_op(blas.get(), node))
+          ggml_backend_sched_set_tensor_backend(scheduler.get(), node, blas.get());
+      }
+      if (!ggml_backend_sched_alloc_graph(scheduler.get(), graph))
+        throw std::runtime_error("Qwen Image BLAS graph workspace allocation failed");
+    } else {
+      workspace = workspace_for(main_workspace_, graph);
+    }
+    Workspace prefix_workspace(nullptr, &ggml_gallocr_free);
+    Workspace block_workspace(nullptr, &ggml_gallocr_free);
+    if (staged_block) {
+      if (scheduler) throw std::invalid_argument("Qwen Image block staging does not combine with cpu_blas");
+      prefix_workspace = allocate_graph(backend, prefix_graph);
+      block_workspace = allocate_graph(backend, block_graph);
+    }
+    // Pinned host uploads overlap compute. Metal fills the slot directly from the mapping below.
+    std::unique_ptr<vc::GgmlWeightStream> stream;
+    if (staged_block && !transformer.uses_mapped_blocks()) {
+      stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
+      stream->prefetch(transformer.block_sources(0));
+    }
+    // shortcut: the cached-prefix graph always runs on the plain CPU backend (cpu_blas is not used for it).
+    auto cached_workspace = cached_graph ? workspace_for(cached_workspace_, cached_graph) : Workspace(nullptr, &ggml_gallocr_free);
+    upload_denoise_input(positive_input, positive);
+    if (negative) upload_denoise_input(negative_input, *negative);
+    set(image, image_latents.data());
+    const auto frozen = qwen_image_21_timestep(0.0f);
+    ggml_backend_tensor_set(timesteps, frozen.data(), sizeof(frozen), sizeof(frozen));
+    const auto sigmas = qwen_image_21_sigmas(target_tokens, steps);
+    for (int step = 0; step < steps; ++step) {
+      check_cancel();
+      const auto active = qwen_image_21_timestep(sigmas[step]);
+      ggml_backend_tensor_set(timesteps, active.data(), 0, sizeof(active));
+      const float interval = sigmas[step + 1] - sigmas[step];
+      set(delta, &interval);
+      if (step > 0 && cached_graph) {
+        compute(backend, cached_graph);
+        ggml_backend_tensor_copy(cached_next, target);
+        continue;
+      }
+      if (staged_block) {
+        compute(backend, prefix_graph);
+        for (auto& branch : branches) {
+          ggml_backend_tensor_copy(branch.projected, branch.hidden);
+          ggml_backend_tensor_copy(branch.conditioning.embedding, branch.staged.embedding);
+          for (size_t i = 0; i < branch.staged.modulation.size(); ++i)
+            ggml_backend_tensor_copy(branch.conditioning.modulation[i], branch.staged.modulation[i]);
+        }
+        for (size_t layer = 0; layer < transformer.blocks().size(); ++layer) {
+          check_cancel();
+          if (stream) {
+            stream->take();
+            if (layer + 1 < transformer.blocks().size()) stream->prefetch(transformer.block_sources(layer + 1));
+            else if (step + 1 < steps && !cached_graph) stream->prefetch(transformer.block_sources(0));
+          } else {
+            transformer.upload_mapped_block(layer);
+          }
+          compute(backend, block_graph);
+          for (auto& branch : branches) ggml_backend_tensor_copy(branch.output, branch.hidden);
+        }
+      }
+      if (scheduler) {
+        if (ggml_backend_sched_graph_compute(scheduler.get(), graph) != GGML_STATUS_SUCCESS)
+          throw std::runtime_error("Qwen Image BLAS graph compute failed");
+      } else {
+        compute(backend, graph);
+      }
+      ggml_backend_tensor_copy(next, target);
+    }
+    return read_floats(target);
+  }
+
+  void encode_reference(QwenImage21Extent extent, std::span<const uint8_t> rgba, std::vector<float>& latents) const {
+    auto data = tensor_context(1 << 20);
+    auto operations = tensor_context(16 << 20);
+    const auto staged_vae = vae.acquire();
+    auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, extent.width, extent.height, 4);
+    auto* output = vae.encode(operations.get(), input);
+    auto* graph = build_graph(operations.get(), output, true);
+    auto storage = allocate(data.get(), backend);
+    auto workspace = workspace_for(vae_workspace_, graph);
+    const size_t pixels = size_t(extent.width) * extent.height;
+    std::vector<float> planar(pixels * 4);
+    for (size_t channel = 0; channel < 4; ++channel)
+      for (size_t pixel = 0; pixel < pixels; ++pixel)
+        planar[channel * pixels + pixel] = float(rgba[pixel * 4 + channel]) / 255.0f * 2.0f - 1.0f;
+    set(input, planar.data());
+    compute(backend, graph);
+    const auto encoded = read_floats(output);
+    const size_t tokens = pixels / (16 * 16);
+    if (encoded.size() != tokens * 64) throw std::runtime_error("Qwen Image reference VAE returned an unexpected shape");
+    for (size_t pixel = 0; pixel < tokens; ++pixel)
+      for (size_t channel = 0; channel < 64; ++channel)
+        latents.push_back((encoded[channel * tokens + pixel] - latent_mean[channel]) / latent_std[channel]);
+  }
+
+  std::vector<uint8_t> decode(std::span<const float> latents, int width, int height) const {
+    auto data = tensor_context(1 << 20);
+    auto operations = tensor_context(16 << 20);
+    const auto staged_vae = vae.acquire();
+    auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width, height, 64);
+    auto* output = vae.decode(operations.get(), input);
+    auto* graph = build_graph(operations.get(), output, true);
+    auto storage = allocate(data.get(), backend);
+    auto workspace = workspace_for(vae_workspace_, graph);
+    const size_t plane = size_t(width) * height;
+    std::vector<float> planar(latents.size());
+    for (size_t channel = 0; channel < 64; ++channel)
+      for (size_t pixel = 0; pixel < plane; ++pixel)
+        planar[channel * plane + pixel] = latents[pixel * 64 + channel] * latent_std[channel] + latent_mean[channel];
+    set(input, planar.data());
+    compute(backend, graph);
+    const auto rgba = read_floats(output);
+    const size_t pixels = plane * 256;
+    if (rgba.size() != pixels * 4) throw std::runtime_error("Qwen Image VAE returned an unexpected output shape");
+    std::vector<uint8_t> packed(rgba.size());
+    for (size_t index = 0; index < pixels; ++index) {
+      for (size_t channel = 0; channel < 4; ++channel) {
+        const float sample = rgba[channel * pixels + index];
+        if (!std::isfinite(sample)) throw std::runtime_error("Qwen Image VAE returned nonfinite pixels");
+        packed[4 * index + channel] = static_cast<uint8_t>(std::nearbyint((std::clamp(sample, -1.0f, 1.0f) + 1.0f) * 127.5f));
+      }
+    }
+    return packed;
+  }
+
+  Backend text_backend;
+  Backend accelerator;
+  Backend blas;
+  ggml_backend_t backend;
+  QwenImageTokenizer tokenizer;
+  TextEncoder text;
+  QwenImage21Checkpoint transformer;
+  QwenImage21Vae vae;
+  bool float_denoise_inputs;
+  bool cast_denoise_weights;
+  bool cache_edit_prefix;
+  bool transpose_attention_values;
+  bool bf16_denoise_gemm;
+  bool flash_attention;
+  std::array<float, 64> latent_mean{}, latent_std{};
+  std::mutex mutex;
+  // One per graph kind, so each stays at its own size after the first request (sharing one regrew it).
+  mutable Workspace main_workspace_{nullptr, &ggml_gallocr_free}, cached_workspace_{nullptr, &ggml_gallocr_free},
+      vae_workspace_{nullptr, &ggml_gallocr_free};
+};
+
+QwenImage21Pipeline::QwenImage21Pipeline(const std::filesystem::path& checkpoint,
+                                         const std::filesystem::path& shared_checkpoint, int threads,
+                                         std::string_view device, bool float_denoise_inputs, bool cast_denoise_weights,
+                                         bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
+                                         bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks,
+                                         bool cache_edit_prefix, bool transpose_attention_values,
+                                         bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention)
+    : model_(std::make_unique<Model>(checkpoint, shared_checkpoint, threads, device,
+                                    float_denoise_inputs, cast_denoise_weights,
+                                    discard_text_pages, stream_edit_text, accelerator_vision, stream_text_weights,
+                                    cpu_blas, stream_denoise_blocks, cache_edit_prefix, transpose_attention_values,
+                                    direct_vae_convolution, bf16_denoise_gemm, flash_attention)) {}
+
+QwenImage21Pipeline::~QwenImage21Pipeline() = default;
+
+QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
+                                                const std::function<void()>& check_cancel, std::span<const float> noise,
+                                                std::span<const QwenImage21Reference> references, int output_resolution,
+                                                std::optional<std::string_view> negative_prompt, float guidance_scale) const {
+  if (prompt.empty() || width < 32 || height < 32 || width > 1024 || height > 1024 ||
+      width % 32 || height % 32 || steps < 1 || steps > 100)
+    throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
+  std::lock_guard lock(model_->mutex);
+  const auto cpu = model_->accelerator ? nullptr : model_->text_backend.get();
+  CpuGraphCancellation cancel_graph(cpu, check_cancel);
+  const int grid_width = width / 16, grid_height = height / 16;
+  const size_t samples = size_t(grid_width) * grid_height * 64;
+  std::vector<float> generated_noise;
+  if (noise.empty()) {
+    std::seed_seq sequence{static_cast<uint32_t>(seed), static_cast<uint32_t>(seed >> 32)};
+    std::mt19937 random(sequence);
+    std::normal_distribution<float> gaussian;
+    generated_noise.resize(samples);
+    for (auto& sample : generated_noise) sample = gaussian(random);
+    noise = generated_noise;
+  }
+  if (noise.size() != samples) throw std::invalid_argument("Qwen Image noise shape does not match the requested image");
+
+  std::vector<QwenImage21ImageShape> shapes;
+  std::vector<size_t> reference_slots;
+  std::vector<QwenImage21Extent> extents;
+  size_t image_tokens = size_t(grid_width) * grid_height;
+  for (const auto& reference : references) {
+    const auto extent = qwen_image_21_reference_extent(reference.extent, output_resolution);
+    const auto slots = size_t(extent.width / kVisionTile) * (extent.height / kVisionTile);
+    extents.push_back(extent);
+    reference_slots.push_back(slots);
+    shapes.push_back({extent.height / 16, extent.width / 16});
+    image_tokens += slots * 4;
+  }
+  shapes.push_back({grid_height, grid_width});
+  if (image_tokens > kQwenImage21MaxLatentTokens)
+    throw std::invalid_argument("Qwen Image edit exceeds the combined latent token limit");
+  const auto tokenize = [&](std::string_view value) {
+    auto tokens = model_->tokenizer.text_to_image(value.empty() ? std::string_view{" "} : value, reference_slots);
+    if (tokens.ids.size() > (references.empty() ? 512 : 4096))
+      throw std::invalid_argument("Qwen Image prompt exceeds the token limit");
+    return tokens;
+  };
+  const auto prompt_tokens = tokenize(prompt);
+  std::optional<QwenImageTokens> negative_tokens;
+  if (guidance_scale > 1.0f && negative_prompt) negative_tokens = tokenize(*negative_prompt);
+
+  // Phase timer: one stderr line per request (vision, reference VAE, text, denoise, decode) in milliseconds.
+  auto mark = std::chrono::steady_clock::now();
+  std::string phases;
+  const auto phase = [&](const char* name) {
+    const auto now = std::chrono::steady_clock::now();
+    phases += std::string(" ") + name + '=' + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - mark).count());
+    mark = now;
+  };
+  std::vector<VisionEmbedding> vision;
+  std::vector<float> all_latents;
+  if (!references.empty()) all_latents.reserve(image_tokens * 64);
+  for (size_t index = 0; index < references.size(); ++index) {
+    check_cancel();
+    const auto extent = extents[index];
+    const auto rgba = qwen_image_21_resize_rgba(references[index], extent);
+    vision.push_back(model_->text.encode_vision(extent, rgba));
+    phase("vision");
+    check_cancel();
+    model_->encode_reference(extent, rgba, all_latents);
+    phase("vae_encode");
+  }
+  if (!references.empty()) {
+    all_latents.insert(all_latents.end(), noise.begin(), noise.end());
+    noise = all_latents;
+  }
+  const auto condition = [&](const QwenImageTokens& tokens) {
+    check_cancel();
+    auto embeddings = model_->text.encode(tokens, vision, check_cancel);
+    std::vector<uint8_t> slots(tokens.ids.size() - tokens.system_tokens);
+    if (!references.empty()) {
+      for (size_t i = 0; i < references.size(); ++i) {
+        const auto start = tokens.reference_offsets[i] - tokens.system_tokens;
+        std::fill_n(slots.begin() + start, reference_slots[i], uint8_t{1});
+      }
+      // The DiT inserts VAE latents at the image slots and only projects the remaining text rows.
+      size_t text_rows = 0;
+      for (size_t row = 0; row < slots.size(); ++row) {
+        if (slots[row]) continue;
+        if (row != text_rows)
+          std::copy_n(embeddings.data() + row * kTextWidth, kTextWidth, embeddings.data() + text_rows * kTextWidth);
+        ++text_rows;
+      }
+      embeddings.resize(text_rows * kTextWidth);
+    }
+    slots.insert(slots.end(), size_t(grid_width) * grid_height / 4, 1);
+    return DenoiseCondition{std::move(embeddings), qwen_image_21_sequence(slots, shapes)};
+  };
+  const auto positive = condition(prompt_tokens);
+  std::optional<DenoiseCondition> negative;
+  if (negative_tokens) negative = condition(*negative_tokens);
+  phase("text");
+  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, steps, check_cancel);
+  phase("denoise");
+  check_cancel();
+  auto rgba = model_->decode(latents, grid_width, grid_height);
+  phase("vae_decode");
+  std::fprintf(stderr, "qwen-image phases ms:%s\n", phases.c_str());
+  return {std::move(rgba), std::move(latents)};
+}
+
+}  // namespace vc::media

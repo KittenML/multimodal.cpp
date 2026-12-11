@@ -1,0 +1,139 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index a13735c..40f36ed 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -51,6 +51,10 @@
+ #include "llamafile/sgemm.h"
+ #endif
+ 
++#if defined(GGML_USE_ACCELERATE)
++#include <Accelerate/Accelerate.h>
++#endif
++
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+ #    include "spacemit/ime.h"
+ #endif
+@@ -1309,6 +1313,33 @@ void ggml_compute_forward_mul_mat(
+     // nb01 >= nb00 - src0 is not transposed
+     //   compute by src0 rows
+ 
++#if defined(GGML_USE_ACCELERATE)
++    // Apple: large F32 x F32 products (the codec's transposed convs, n >= 64) run as one Accelerate SGEMM per batch
++    // slice on the matrix unit (AMX/SME, 3-5x llamafile's NEON tiles on these shapes, M4) from thread 0; the pool waits
++    // at the node barrier. Decode GEMVs (n = 1) and the prefill (quantized weights) never qualify. MM_GGML_ACCEL=0 off.
++    {
++        static int accel = -1;
++        if (accel < 0) {
++            const char * v = getenv("MM_GGML_ACCEL");
++            accel          = !(v && v[0] == '0');
++        }
++        if (accel && !params->use_ref && src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && ne00 >= 64 &&
++            ne01 >= 64 && ne11 >= 64 && ne12 % ne02 == 0 && ne13 % ne03 == 0) {
++            if (ith == 0) {
++                for (int64_t i13 = 0; i13 < ne13; i13++) {
++                    for (int64_t i12 = 0; i12 < ne12; i12++) {
++                        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, ne11, ne01, ne00, 1.0f,
++                                    (const float *) ((const char *) src1->data + i12*nb12 + i13*nb13), nb11/sizeof(float),
++                                    (const float *) ((const char *) src0->data + (i12/(ne12/ne02))*nb02 + (i13/(ne13/ne03))*nb03),
++                                    nb01/sizeof(float), 0.0f, (float *) ((char *) dst->data + i12*nb2 + i13*nb3), nb1/sizeof(float));
++                    }
++                }
++            }
++            return;
++        }
++    }
++#endif
++
+     // TODO: extract to "extra_op"
+ #if GGML_USE_LLAMAFILE
+     // broadcast factors
+@@ -2969,6 +3000,11 @@ struct ggml_cplan ggml_graph_plan(
+                 case GGML_OP_CONV_3D:
+                     {
+                         cur = GGML_IM2COL_WORK_SIZE;
++#if defined(GGML_USE_ACCELERATE)
++                        if (node->op == GGML_OP_CONV_2D) {  // Accelerate conv1d path: the kernel repacked to F32
++                            cur = MAX(cur, ggml_nelements(node->src[0])*sizeof(float) + 64);
++                        }
++#endif
+                     } break;
+                 case GGML_OP_CONV_TRANSPOSE_2D:
+                     {
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index 697cf6e..0b18839 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -7509,6 +7509,61 @@ static bool ggml_compute_forward_conv_2d_tfirst(const ggml_compute_params * para
+ #endif
+ 
+ 
++#if defined(GGML_USE_ACCELERATE)
++// Apple fast path for the same 1-row conv1d (kernel [K, 1, IC, OC], src [T_in, 1, IC, N], stride 1, no padding): K
++// accumulated Accelerate SGEMMs, y[OC][t] += W_k[OC][IC] * x[IC][t + k*d], where x + k*d is a strided view of the input
++// rows (ld T_in), so there is no im2col. Accelerate runs SGEMM on the matrix unit (AMX/SME): 1.5-4x the NEON tile on
++// the DAC shapes (M4, 192..768 channels). All threads repack W to F32 [k][oc][ic] in the work buffer, then thread 0 runs
++// the SGEMMs while the pool waits at the node barrier. F32 accumulation. MM_GGML_ACCEL=0 keeps the NEON tile.
++static bool ggml_qt_accel_enabled() {
++    static const bool on = getenv("MM_GGML_ACCEL") == nullptr || getenv("MM_GGML_ACCEL")[0] != '0';
++    return on;
++}
++
++static bool ggml_compute_forward_conv_2d_tfirst_accel(const ggml_compute_params * params, const ggml_tensor * kernel,
++                                                      const ggml_tensor * src, ggml_tensor * dst) {
++    const int32_t stride_x = dst->op_params[0], stride_y = dst->op_params[1];
++    const int32_t pad_x = dst->op_params[2], pad_y = dst->op_params[3];
++    const int32_t dil_x = dst->op_params[4];
++    if (!ggml_qt_accel_enabled() || kernel->ne[1] != 1 || src->ne[1] != 1 || dst->ne[1] != 1 || stride_x != 1 ||
++        stride_y != 1 || pad_x != 0 || pad_y != 0 || dil_x < 1 || src->type != GGML_TYPE_F32 ||
++        dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(src) || !ggml_is_contiguous(dst) ||
++        !ggml_is_contiguous(kernel) || (kernel->type != GGML_TYPE_F32 && kernel->type != GGML_TYPE_F16)) {
++        return false;
++    }
++    const int64_t K = kernel->ne[0], IC = kernel->ne[2], OC = kernel->ne[3];
++    const int64_t T_in = src->ne[0], T_out = dst->ne[0], N = src->ne[3];
++    if (src->ne[2] != IC || dst->ne[2] != OC || dst->ne[3] != N || T_out != T_in - (K - 1) * dil_x || T_out < 1 ||
++        (size_t) (K * OC * IC) * sizeof(float) + 64 > params->wsize) {
++        return false;
++    }
++    float * wk = (float *) (((uintptr_t) params->wdata + 63) & ~(uintptr_t) 63);
++    const int64_t per = (OC + params->nth - 1) / params->nth;
++    for (int64_t oc = params->ith * per; oc < std::min(OC, (params->ith + 1) * per); oc++) {
++        for (int64_t ic = 0; ic < IC; ic++) {
++            for (int64_t k = 0; k < K; k++) {
++                const int64_t j = (oc * IC + ic) * K + k;
++                wk[(k * OC + oc) * IC + ic] = kernel->type == GGML_TYPE_F32 ?
++                                                  ((const float *) kernel->data)[j] :
++                                                  GGML_CPU_FP16_TO_FP32(((const ggml_fp16_t *) kernel->data)[j]);
++            }
++        }
++    }
++    ggml_barrier(params->threadpool);
++    if (params->ith == 0) {
++        for (int64_t n = 0; n < N; n++) {
++            const float * x = (const float *) ((const char *) src->data + n * src->nb[3]);
++            float *       y = (float *) ((char *) dst->data + n * dst->nb[3]);
++            for (int64_t k = 0; k < K; k++) {
++                cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, OC, T_out, IC, 1.0f, wk + k * OC * IC, IC,
++                            x + k * dil_x, T_in, k ? 1.0f : 0.0f, y, T_out);
++            }
++        }
++    }
++    return true;
++}
++#endif
++
+ #if defined(__ARM_NEON) && defined(__aarch64__)
+ // NEON fast path for the 1-row "conv1d" use of CONV_2D on a time-first layout: kernel [K, 1, IC, OC] (F32 or F16),
+ // src [T_in, 1, IC, N] F32, stride 1, no padding (callers pad explicitly), dilation d. As a GEMM,
+@@ -7782,6 +7837,11 @@ void ggml_compute_forward_conv_2d(
+         return;
+     }
+ #endif
++#if defined(GGML_USE_ACCELERATE)
++    if (getenv("MM_GGML_CONV_GENERIC") == nullptr && ggml_compute_forward_conv_2d_tfirst_accel(params, src0, src1, dst)) {
++        return;
++    }
++#endif
+ #if defined(__ARM_NEON) && defined(__aarch64__)
+     static const bool generic = getenv("MM_GGML_CONV_GENERIC") != nullptr;  // A/B switch: force the generic path
+     if (!generic && ggml_compute_forward_conv_2d_tfirst_neon(params, src0, src1, dst)) {

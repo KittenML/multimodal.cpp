@@ -1,0 +1,265 @@
+diff --git a/external/ggml/src/ggml-cuda/common.cuh b/external/ggml/src/ggml-cuda/common.cuh
+index ed2a4f6..195917d 100644
+--- a/external/ggml/src/ggml-cuda/common.cuh
++++ b/external/ggml/src/ggml-cuda/common.cuh
+@@ -1560,6 +1560,7 @@ struct ggml_cuda_mm_fusion_args_host {
+     const ggml_tensor * gate_bias = nullptr;
+     ggml_glu_op glu_op;
+     bool residual_only = false;
++    bool round_bf16 = false;  // store bf16-rounded results (bf16-reference graphs)
+ };
+ struct ggml_cuda_mm_fusion_args_device {
+     const void * x_bias = nullptr;
+@@ -1567,4 +1568,5 @@ struct ggml_cuda_mm_fusion_args_device {
+     const void * gate_bias = nullptr;
+     ggml_glu_op glu_op;
+     bool residual_only = false;
++    bool round_bf16 = false;  // store bf16-rounded results (bf16-reference graphs)
+ };
+diff --git a/external/ggml/src/ggml-cuda/ggml-cuda.cu b/external/ggml/src/ggml-cuda/ggml-cuda.cu
+index 133ce7a..93f855f 100644
+--- a/external/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/external/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -4483,6 +4483,29 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+             return 1;
+         }
+     }
++    // MUL_MAT [-> RESHAPE] -> ROUND_BF16 on the mat-vec path: round in the kernel's store
++    // instead of a separate ~1 us launch that re-reads the product.
++    if (cuda_ctx->round_bf16_fusion && node->op == GGML_OP_MUL_MAT && ggml_cuda_is_elidable(cgraph, i) &&
++        ggml_is_contiguous(node) && ggml_cuda_should_fuse_mul_mat_vec_f(node)) {
++        int r = i + 1;
++        if (r < cgraph->n_nodes && cgraph->nodes[r]->op == GGML_OP_RESHAPE && cgraph->nodes[r]->src[0] == node &&
++            ggml_node_get_use_count(cgraph, r) == 1) {
++            ++r;
++        }
++        if (ggml_cuda_is_round_bf16_of(cgraph, r, r == i + 1 ? node : cgraph->nodes[i + 1])) {
++            ggml_tensor * round = cgraph->nodes[r];
++            // The kernel writes the rounded rows while other blocks still read src1.
++            if (!ggml_cuda_ranges_overlap(round, node->src[1]) && !ggml_cuda_ranges_overlap(round, node->src[0])) {
++                ggml_tensor out = *node;
++                out.data = round->data;
++                out.buffer = round->buffer;
++                ggml_cuda_mm_fusion_args_host fusion{};
++                fusion.round_bf16 = true;
++                ggml_cuda_mul_mat_vec_f(*cuda_ctx, node->src[0], node->src[1], nullptr, &out, &fusion);
++                return r - i;
++            }
++        }
++    }
+     if (cuda_ctx->round_bf16_fusion && node->op == GGML_OP_UNARY &&
+         ggml_get_unary_op(node) == GGML_UNARY_OP_ROUND_BF16 && ggml_cuda_can_fuse_swiglu_round_bf16(cgraph, i)) {
+         ggml_cuda_op_swiglu_round_bf16(*cuda_ctx, node->src[0], cgraph->nodes[i + 3], cgraph->nodes[i + 6]);
+diff --git a/external/ggml/src/ggml-cuda/mmvf.cu b/external/ggml/src/ggml-cuda/mmvf.cu
+index a05dd67..8021235 100644
+--- a/external/ggml/src/ggml-cuda/mmvf.cu
++++ b/external/ggml/src/ggml-cuda/mmvf.cu
+@@ -364,6 +364,9 @@ static __global__ void mul_mat_vec_f(
+                     break;
+             }
+         }
++        if (fusion.round_bf16) {
++            value = __bfloat162float(__float2bfloat16(value));  // same as the ROUND_BF16 kernel
++        }
+     }
+ 
+     dst[tid*stride_col_dst + row] = value;
+@@ -382,7 +385,7 @@ static void mul_mat_vec_f_switch_fusion(
+         const uint3 sample_ratio, const int stride_sample_x, const int stride_sample_y, const int stride_sample_dst,
+         const dim3 & block_dims, const dim3 & block_nums, const int nbytes_shared, const int ids_stride, const cudaStream_t stream) {
+ 
+-    const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr;
++    const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr || fusion.round_bf16;
+     if constexpr (ncols_dst == 1) {
+         if (has_fusion) {
+             mul_mat_vec_f<T, type_acc, ncols_dst, block_size, true, is_multi_token_id><<<block_nums, block_dims, nbytes_shared, stream>>>
+@@ -437,7 +440,7 @@ void launch_mul_mat_vec_f_cuda(
+         }
+     }
+ 
+-    const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr;
++    const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr || fusion.round_bf16;
+ 
+     const int nbytes_shared = warp_size*sizeof(float) + (has_fusion ? warp_size*sizeof(float) : 0);
+     const dim3 block_nums(nrows, nchannels_dst, nsamples_or_ntokens);
+@@ -668,6 +671,7 @@ void ggml_cuda_mul_mat_vec_f(ggml_backend_cuda_context & ctx, const ggml_tensor
+             fusion_local.gate_bias = fusion->gate_bias->data;
+         }
+         fusion_local.glu_op = fusion->glu_op;
++        fusion_local.round_bf16 = fusion->round_bf16;
+     }
+ 
+     const int64_t s01 = src0->nb[1] / ts_src0;
+diff --git a/src/framework/modules/transformers/causal_decoder_runtime.cpp b/src/framework/modules/transformers/causal_decoder_runtime.cpp
+index 4658a99..370ce3b 100644
+--- a/src/framework/modules/transformers/causal_decoder_runtime.cpp
++++ b/src/framework/modules/transformers/causal_decoder_runtime.cpp
+@@ -1633,6 +1633,9 @@ private:
+         if (decode_buffer_ == nullptr) {
+             throw std::runtime_error("failed to allocate QwenCausalDecodeRuntime decode graph");
+         }
++        // Static per-step graph: give it a uid so the CUDA backend skips the
++        // per-step node-property comparison before replaying its CUDA graph.
++        decode_graph_ = ggml_graph_slice(decode_ctx_.get(), decode_graph_, 0, ggml_graph_n_nodes(decode_graph_));
+         if (decode_logits_readback_token_ids_ != nullptr) {
+             upload_logits_readback_token_ids(decode_logits_readback_token_ids_, config_);
+         }
+diff --git a/src/models/breeze_tts/generator.cpp b/src/models/breeze_tts/generator.cpp
+index 029bb70..7f0d774 100644
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -18,6 +18,7 @@
+ #include <chrono>
+ #include <cmath>
+ #include <cstdint>
++#include <future>
+ #include <limits>
+ #include <memory>
+ #include <random>
+@@ -852,6 +853,30 @@ public:
+         release();
+     }
+ 
++    static void fill_noise(
++        std::vector<float> & out,
++        uint64_t seed,
++        uint64_t population,
++        uint64_t offset_blocks,
++        uint64_t step_blocks,
++        int64_t steps,
++        const sampling::TorchCudaSamplingPolicy & policy) {
++        for (int64_t step = 0; step < steps; ++step) {
++            const uint64_t offset = offset_blocks + static_cast<uint64_t>(step) * step_blocks;
++            float * row = out.data() + step * kCodecCodebookSize;
++            for (int64_t token = 0; token < kCodecCodebookSize; ++token) {
++                const float exponential = sampling::torch_cuda_tensor_iterator_exponential_element_at_offset(
++                    seed,
++                    population,
++                    static_cast<uint64_t>(token),
++                    offset,
++                    policy.multiprocessor_count,
++                    policy.max_threads_per_multiprocessor);
++                row[token] = static_cast<float>(-std::log(static_cast<double>(exponential)));
++            }
++        }
++    }
++
+     static int64_t candidates_for(int64_t top_k) {
+         return top_k <= 0 || top_k > kCodecCodebookSize ? kCodecCodebookSize : top_k;
+     }
+@@ -887,20 +912,28 @@ public:
+         if (policy.cuda_fast_path) {
+             const auto population = static_cast<uint64_t>(config_.vocab_size);
+             const uint64_t step_blocks = sampling::torch_cuda_tensor_iterator_offset_blocks(population, policy);
+-            for (int64_t step = 0; step < steps; ++step) {
+-                const uint64_t offset = offset_blocks + static_cast<uint64_t>(step) * step_blocks;
+-                float * row = noise_staging_.data() + step * kCodecCodebookSize;
+-                for (int64_t token = 0; token < kCodecCodebookSize; ++token) {
+-                    const float exponential = sampling::torch_cuda_tensor_iterator_exponential_element_at_offset(
+-                        request.seed,
+-                        population,
+-                        static_cast<uint64_t>(token),
+-                        offset,
+-                        policy.multiprocessor_count,
+-                        policy.max_threads_per_multiprocessor);
+-                    row[token] = static_cast<float>(-std::log(static_cast<double>(exponential)));
++            // The draws depend only on (seed, offset). The previous frame started
++            // this frame's draws on a helper thread while the GPU ran the
++            // backbone; use them when the offset matches, else draw here.
++            if (prefetch_.valid()) {
++                prefetch_.get();
++                if (prefetch_seed_ == request.seed && prefetch_offset_ == offset_blocks) {
++                    noise_staging_.swap(prefetch_noise_);
++                } else {
++                    fill_noise(noise_staging_, request.seed, population, offset_blocks, step_blocks, steps, policy);
+                 }
++            } else {
++                fill_noise(noise_staging_, request.seed, population, offset_blocks, step_blocks, steps, policy);
+             }
++            // Next frame: this frame's depth draws, then one backbone draw.
++            const uint64_t next_offset = offset_blocks + static_cast<uint64_t>(steps) * step_blocks +
++                sampling::torch_cuda_tensor_iterator_offset_blocks(static_cast<uint64_t>(config_.lm_head_size), policy);
++            prefetch_noise_.resize(noise_staging_.size());
++            prefetch_seed_ = request.seed;
++            prefetch_offset_ = next_offset;
++            prefetch_ = std::async(std::launch::async, [this, seed = request.seed, population, next_offset, step_blocks, steps, policy] {
++                fill_noise(prefetch_noise_, seed, population, next_offset, step_blocks, steps, policy);
++            });
+         } else {
+             for (float & value : noise_staging_) {
+                 const double uniform = (static_cast<double>(rng()) + 0.5) / 4294967296.0;
+@@ -944,6 +977,10 @@ private:
+     };
+ 
+     void release() {
++        if (prefetch_.valid()) {
++            prefetch_.wait();
++            prefetch_ = {};
++        }
+         if (graph_ != nullptr) {
+             core::release_backend_graph_resources(backend_, graph_);
+             graph_ = nullptr;
+@@ -1127,6 +1164,9 @@ private:
+         if (gallocr_ == nullptr || !ggml_gallocr_reserve(gallocr_, graph_) || !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
+             throw std::runtime_error("failed to allocate BreezeTTS fused depth graph");
+         }
++        // A full-range slice carries a graph uid, so the CUDA backend reuses its
++        // captured graph without re-comparing ~4.5k node descriptors per frame.
++        graph_ = ggml_graph_slice(g, graph_, 0, ggml_graph_n_nodes(graph_));
+         key_ = key;
+         engine::debug::trace_log_scalar("breeze_tts.fused_depth.graph_nodes", static_cast<int64_t>(ggml_graph_n_nodes(graph_)));
+     }
+@@ -1157,6 +1197,10 @@ private:
+     std::vector<ggml_tensor *> open_masks_in_;
+     std::vector<ggml_tensor *> tokens_out_;
+     std::vector<float> noise_staging_;
++    std::vector<float> prefetch_noise_;
++    std::future<void> prefetch_;
++    uint64_t prefetch_seed_ = 0;
++    uint64_t prefetch_offset_ = 0;
+     Key key_;
+ };
+ 
+diff --git a/src/models/breeze_tts/text_encoder.cpp b/src/models/breeze_tts/text_encoder.cpp
+index 3e32942..c602487 100644
+--- a/src/models/breeze_tts/text_encoder.cpp
++++ b/src/models/breeze_tts/text_encoder.cpp
+@@ -85,6 +85,7 @@ modules::T5GemmaEncoderLayerWeights load_text_layer(
+ 
+ struct BreezeT5Gemma2TextWeights {
+     std::shared_ptr<core::BackendWeightStore> store;
++    std::shared_ptr<core::BackendWeightStore> embed_store;
+     modules::T5GemmaEncoderWeights encoder;
+     modules::LinearWeights projector;
+ };
+@@ -102,7 +103,19 @@ std::shared_ptr<const BreezeT5Gemma2TextWeights> load_text_weights(
+         weight_context_bytes);
+     const auto & source = *assets.weights;
+     const auto & config = assets.config;
+-    out->encoder.embed_tokens = out->store->load_tensor(
++    // The 262k-row token table (576 MiB at bf16) is read for a few rows once per
++    // request: on CUDA it stays in pinned host memory, which get_rows reads in place.
++    auto * embed_store = out->store.get();
++    if (execution.backend_type() == core::BackendType::Cuda) {
++        out->embed_store = std::make_shared<core::BackendWeightStore>(
++            execution.backend(),
++            execution.backend_type(),
++            "breeze_tts.text_encoder.embed_weights",
++            weight_context_bytes,
++            ggml_backend_dev_host_buffer_type(ggml_backend_get_device(execution.backend())));
++        embed_store = out->embed_store.get();
++    }
++    out->encoder.embed_tokens = embed_store->load_tensor(
+         source,
+         "text_encoder.embed_tokens.weight",
+         storage_type,
+@@ -121,6 +134,9 @@ std::shared_ptr<const BreezeT5Gemma2TextWeights> load_text_weights(
+         config.text_hidden_size,
+         false);
+     out->store->upload();
++    if (out->embed_store != nullptr) {
++        out->embed_store->upload();
++    }
+     return out;
+ }
+ 

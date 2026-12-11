@@ -1,0 +1,23 @@
+diff --git a/src/ggml-metal/ggml-metal.cpp b/src/ggml-metal/ggml-metal.cpp
+index 9bed642..ab69d2e 100644
+--- a/src/ggml-metal/ggml-metal.cpp
++++ b/src/ggml-metal/ggml-metal.cpp
+@@ -1012,7 +1012,18 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
+     ggml_metal_fusion_info_set_enabled((struct ggml_metal_fusion_info *) finfo, enabled);
+ }
+ 
++// GPU-private buffer type of a device, whatever the shared-buffer default: for data the CPU never reads back
++// (weights written once by blit), so it stays out of the process's mapped pages.
++static ggml_backend_buffer_type_t ggml_backend_metal_dev_private_buffer_type(ggml_backend_dev_t dev) {
++    ggml_metal_device_t ctx_dev = (ggml_metal_device_t)dev->context;
++
++    return ggml_backend_metal_buffer_type_private(ggml_metal_device_get_props(ctx_dev)->device);
++}
++
+ static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
++    if (strcmp(name, "ggml_backend_metal_dev_private_buffer_type") == 0) {
++        return (void *)ggml_backend_metal_dev_private_buffer_type;
++    }
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_metal_get_features;
+     }

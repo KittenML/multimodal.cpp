@@ -1,0 +1,987 @@
+#include "download.h"
+
+#include "gguf_release.h"
+#include "../../models/vieneu/cpu/sha256.h"
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+#include <httplib.h>
+#endif
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <set>
+#include <sstream>
+#include <system_error>
+#include <thread>
+#include <utility>
+
+#ifdef _WIN32
+#include <vc/windows_process.h>
+#else
+#include <vc/posix_process.h>
+#include <csignal>
+#include <sys/file.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
+
+namespace mm {
+
+std::string format_size(std::uintmax_t bytes) {
+  std::ostringstream out;
+  if (bytes >= 1'000'000'000) out << std::fixed << std::setprecision(1) << bytes / 1e9 << " GB";
+  else if (bytes >= 1'000'000) out << std::fixed << std::setprecision(1) << bytes / 1e6 << " MB";
+  else if (bytes >= 1'000) out << std::fixed << std::setprecision(1) << bytes / 1e3 << " kB";
+  else out << bytes << " B";
+  return out.str();
+}
+
+namespace {
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+constexpr auto cache_hint = "check MULTIMODAL_HOME, available disk space and file permissions";
+constexpr auto download_hint = "check your network and HF_ENDPOINT, then retry multimodal pull";
+
+std::string env(const char* name) {
+  const char* value = std::getenv(name);
+  return value ? value : "";
+}
+
+std::string hf_token() {
+  auto token = env("HF_TOKEN");
+  if (!token.empty()) return token;
+  fs::path path = env("HF_TOKEN_PATH");
+  if (path.empty()) {
+    fs::path home = env("HF_HOME");
+    if (home.empty()) {
+      fs::path cache = env("XDG_CACHE_HOME");
+      if (cache.empty()) {
+#ifdef _WIN32
+        const fs::path user = env("USERPROFILE");
+#else
+        const fs::path user = env("HOME");
+#endif
+        if (user.empty()) return {};
+        cache = user / ".cache";
+      }
+      home = cache / "huggingface";
+    }
+    path = home / "token";
+  }
+  std::ifstream input(path);
+  std::getline(input, token);
+  const auto first = token.find_first_not_of(" \t\r");
+  if (first == std::string::npos) return {};
+  return token.substr(first, token.find_last_not_of(" \t\r") - first + 1);
+}
+
+bool interrupted(const DownloadOptions& options) {
+  return options.interrupted && options.interrupted();
+}
+
+void check_interrupt(const DownloadOptions& options) {
+  if (interrupted(options)) {
+    throw DownloadError("download interrupted", "rerun multimodal pull to resume any partial files", true);
+  }
+}
+
+const json& release() {
+  static const auto pinned = json::parse(mm_gguf_release);
+  return pinned;
+}
+
+const std::string& pinned_hash(const std::string& file) {
+  const auto& hashes = release().at("sha256");
+  const fs::path path(file);
+  const auto entry = hashes.find(file);
+  if (path.empty() || path.has_root_path() || file.find('\\') != std::string::npos ||
+      file.find(':') != std::string::npos || entry == hashes.end() ||
+      std::any_of(path.begin(), path.end(), [](const auto& part) { return part == ".." || part == "."; })) {
+    throw DownloadError("no pinned SHA-256 for '" + file + "'", "use a catalog from the same Multimodal.cpp release");
+  }
+  return entry->get_ref<const std::string&>();
+}
+
+fs::path partial_path(fs::path path) {
+  path += ".part";
+  return path;
+}
+
+bool regular_file(const fs::path& path) {
+  const auto status = fs::symlink_status(path);
+  if (fs::is_regular_file(status)) return true;
+  if (fs::exists(status)) throw DownloadError("expected a regular file at '" + path.string() + "'", cache_hint);
+  return false;
+}
+
+std::string sha256(const fs::path& path, const DownloadOptions& options) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
+  vcvn::Sha256 digest;
+  std::array<char, 1 << 16> block;
+  for (input.read(block.data(), block.size()); input.gcount(); input.read(block.data(), block.size())) {
+    check_interrupt(options);
+    digest.update(block.data(), static_cast<std::size_t>(input.gcount()));
+  }
+  if (!input.eof() || input.bad()) throw DownloadError("could not read '" + path.string() + "'", cache_hint);
+  return digest.hex();
+}
+
+class CacheLock {
+ public:
+  CacheLock(const fs::path& dir, const DownloadOptions& options = {}) {
+    fs::create_directories(dir);
+    const auto path = dir / ".lock";
+#ifdef _WIN32
+    lock_.reset(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!lock_) throw std::system_error(GetLastError(), std::system_category(), "open model cache lock");
+    OVERLAPPED range{};
+    while (!LockFileEx(lock_.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
+      const auto error = GetLastError();
+      if (error != ERROR_LOCK_VIOLATION) throw std::system_error(error, std::system_category(), "lock model cache");
+      check_interrupt(options);
+      std::this_thread::sleep_for(100ms);
+    }
+#else
+    const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd == -1) throw std::system_error(errno, std::generic_category(), "open model cache lock");
+    try {
+      while (flock(fd, LOCK_EX | LOCK_NB) == -1) {
+        if (errno != EWOULDBLOCK && errno != EINTR) {
+          throw std::system_error(errno, std::generic_category(), "lock model cache");
+        }
+        check_interrupt(options);
+        std::this_thread::sleep_for(100ms);
+      }
+    } catch (...) {
+      close(fd);
+      throw;
+    }
+    lock_ = fd;
+#endif
+  }
+  CacheLock(const CacheLock&) = delete;
+  CacheLock& operator=(const CacheLock&) = delete;
+#ifndef _WIN32
+  ~CacheLock() { close(lock_); }
+#endif
+
+ private:
+#ifdef _WIN32
+  vc::win::Handle lock_;
+#else
+  int lock_ = -1;
+#endif
+};
+
+fs::path marker_path(const fs::path& dir, const std::string& key) {
+  if (key.empty() || key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._") !=
+                         std::string::npos) {
+    throw DownloadError("invalid model cache key", "use the model name and precision from multimodal list");
+  }
+  return dir / ".refs" / (key + ".json");
+}
+
+bool cache_file_matches(const fs::path& path, const std::string& data) {
+  if (!regular_file(path) || fs::file_size(path) != data.size()) return false;
+  std::ifstream file(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(file), {}) == data;
+}
+
+void write_cache_file(const fs::path& path, const std::string& data) {
+  if (cache_file_matches(path, data)) return;
+  fs::create_directories(path.parent_path());
+  const auto pending = partial_path(path);
+  regular_file(pending);
+  std::ofstream output(pending, std::ios::binary | std::ios::trunc);
+  output << data;
+  output.close();
+  if (!output) throw DownloadError("could not save '" + path.string() + "'", cache_hint);
+  fs::rename(pending, path);
+}
+
+std::string verification_stamp(const fs::path& path, const std::string& hash) {
+  // shortcut: an edit that preserves size and mtime needs a full recheck, which explicit pull performs.
+  return hash + ' ' + std::to_string(fs::file_size(path)) + ' ' +
+         std::to_string(static_cast<long long>(
+             std::chrono::duration_cast<std::chrono::nanoseconds>(fs::last_write_time(path).time_since_epoch()).count())) + '\n';
+}
+
+class Progress {
+ public:
+  Progress(const DownloadOptions& options, const std::string& file, bool many)
+      : enabled_(options.progress), label_(options.label) {
+    if (label_.empty() || many) {
+      if (!label_.empty()) label_ += "  ";
+      label_ += fs::path(file).filename().string();
+    }
+  }
+
+  ~Progress() {
+    if (width_) std::cerr << '\n';
+  }
+
+  void update(std::uint64_t bytes, std::uint64_t total, std::uint64_t offset, bool force = false) {
+    if (!enabled_) return;
+    const auto now = Clock::now();
+    if (!force && now - last_ < 250ms) return;
+    last_ = now;
+    const auto elapsed = std::max(0.1, std::chrono::duration<double>(now - start_).count());
+    const auto speed = bytes > offset ? (bytes - offset) / elapsed : 0;
+    std::ostringstream out;
+    out << "pulling  " << label_ << "  " << format_size(total ? total : bytes);
+    if (total) {
+      constexpr int bar_size = 20;
+      const double fraction = std::min(1.0, double(bytes) / total);
+      const int done = int(bar_size * fraction);
+      out << "  [" << std::string(done, '#') << std::string(bar_size - done, '-') << "]  "
+          << std::setw(3) << int(100 * fraction) << '%';
+    }
+    out << "  " << format_size(static_cast<std::uint64_t>(speed)) << "/s";
+    if (speed > 0 && total > bytes) {
+      const auto seconds = static_cast<std::uint64_t>((total - bytes) / speed);
+      out << "  " << seconds / 60 << ':' << std::setfill('0') << std::setw(2) << seconds % 60 << " left";
+    }
+    const auto line = out.str();
+    std::cerr << '\r' << line << std::string(width_ > line.size() ? width_ - line.size() : 0, ' ') << std::flush;
+    width_ = line.size();
+  }
+
+ private:
+  bool enabled_;
+  std::string label_;
+  Clock::time_point start_ = Clock::now(), last_{};
+  std::size_t width_ = 0;
+};
+
+std::uint64_t parse_size(std::string_view value) {
+  std::uint64_t size = 0;
+  const auto result = std::from_chars(value.data(), value.data() + value.size(), size);
+  return result.ec == std::errc{} && result.ptr == value.data() + value.size() ? size : 0;
+}
+
+std::uint64_t downloaded_size(const fs::path& path) {
+  std::error_code error;
+  const auto size = fs::file_size(path, error);
+  return error ? 0 : size;
+}
+
+struct Url {
+  std::string origin;
+  std::string path;
+  bool https;
+};
+
+Url parse_url(const std::string& value) {
+  const bool https = value.starts_with("https://");
+  if (!https && !value.starts_with("http://")) {
+    throw DownloadError("invalid model download URL", "set HF_ENDPOINT to an HTTPS base URL or a local HTTP mirror");
+  }
+  const auto authority_start = https ? 8 : 7;
+  const auto path_start = value.find_first_of("/?#", authority_start);
+  const auto authority = value.substr(authority_start, path_start == std::string::npos ? path_start :
+                                                                                path_start - authority_start);
+  const auto colon = authority.find(':');
+  const auto host = authority.substr(0, colon);
+  const bool loopback = host == "localhost" || host == "127.0.0.1" ||
+                        authority == "[::1]" || authority.starts_with("[::1]:");
+  if ((!https && !loopback) || authority.empty() || authority.find_first_of("@%") != std::string::npos ||
+      std::any_of(value.begin(), value.end(), [](unsigned char c) { return c <= 32 || c >= 127 || c == '\\'; })) {
+    throw DownloadError("invalid model download URL", "set HF_ENDPOINT to an HTTPS base URL or a local HTTP mirror");
+  }
+  auto path = path_start == std::string::npos ? std::string("/") : value.substr(path_start);
+  if (const auto fragment = path.find('#'); fragment != std::string::npos) path.resize(fragment);
+  if (path.empty() || path.front() != '/') path.insert(path.begin(), '/');
+  return {value.substr(0, path_start), std::move(path), https};
+}
+
+std::string asset_url(const std::string& file) {
+  auto endpoint = env("HF_ENDPOINT");
+  if (endpoint.empty()) endpoint = "https://huggingface.co";
+  parse_url(endpoint);
+  if (endpoint.find_first_of("?#") != std::string::npos) {
+    throw DownloadError("invalid Hugging Face endpoint", "set HF_ENDPOINT to a base URL without a query or fragment");
+  }
+  while (endpoint.back() == '/') endpoint.pop_back();
+  std::string encoded;
+  for (const unsigned char c : file) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '.' || c == '_' || c == '~' || c == '/') {
+      encoded.push_back(static_cast<char>(c));
+    } else {
+      constexpr char hex[] = "0123456789ABCDEF";
+      encoded += {'%', hex[c >> 4], hex[c & 15]};
+    }
+  }
+  const auto& pinned = release();
+  return endpoint + '/' + pinned.at("repository").get<std::string>() + "/resolve/" +
+         pinned.at("revision").get<std::string>() + '/' + encoded;
+}
+
+struct Transfer {
+  int status = 0;
+  std::string error;
+  bool complete = false;
+  bool gated = false;
+  bool try_curl = false;
+  bool retry = false;  // the transfer broke after it started (dropped, stalled or cut short): worth resuming
+};
+
+constexpr std::size_t max_error_detail = 8192;
+constexpr int stall_seconds = 20;
+// Mobile and other unreliable networks drop long downloads and new connections, sometimes for minutes. A transfer that
+// breaks part-way, or a connection that cannot be opened, is retried this many times, resuming from the partial file:
+// the waits double from 1 s and are capped at 30 s (1, 2, 4, 8, 16, then 30 s five times: about 3 minutes in all).
+// Same rule on every platform.
+constexpr int network_retries = 10;
+constexpr int max_retry_wait_seconds = 30;
+
+[[noreturn]] void cache_write_error(const fs::path& partial, int error = 0) {
+  const auto dir = partial.parent_path();
+  std::error_code ec;
+  if (error == ENOSPC || fs::space(dir, ec).available == 0) {
+    throw DownloadError("not enough disk space in " + dir.string(),
+                        "free space, then rerun multimodal pull to resume");
+  }
+  throw DownloadError("could not write the partial download '" + partial.string() + "'",
+                      "check model cache permissions and available disk space, then retry multimodal pull");
+}
+
+bool gate_message(std::string_view detail) {
+  std::string lower(detail);
+  std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+  return lower.find("gatedrepo") != std::string::npos ||
+         lower.find("gated repo") != std::string::npos ||
+         lower.find("gated model") != std::string::npos ||
+         lower.find("is gated") != std::string::npos ||
+         lower.find("you are not in the authorized list") != std::string::npos;
+}
+
+#if defined(CPPHTTPLIB_OPENSSL_SUPPORT)
+Url redirect_url(const Url& current, const std::string& location) {
+  if (location.starts_with("//")) return parse_url((current.https ? "https:" : "http:") + location);
+  if (location.starts_with('/')) return parse_url(current.origin + location);
+  if (location.find("://") != std::string::npos) return parse_url(location);
+  auto path = current.path.substr(0, current.path.find('?'));
+  if (!location.starts_with('?')) path.resize(path.rfind('/') + 1);
+  return parse_url(current.origin + path + location);
+}
+
+Transfer fetch_http(const std::string& address, const fs::path& partial, const std::string& token,
+                    std::uint64_t offset, Progress& progress, const DownloadOptions& options) {
+  auto url = parse_url(address);
+  const auto initial_origin = url.origin;
+  for (int redirects = 0; redirects <= 10; ++redirects) {
+    check_interrupt(options);
+    httplib::Client client(url.origin);
+    client.set_connection_timeout(15);
+    client.set_read_timeout(stall_seconds);
+    client.set_write_timeout(stall_seconds);
+    client.set_url_encode(false);
+    httplib::Headers headers;
+    if (offset) headers.emplace("Range", "bytes=" + std::to_string(offset) + '-');
+    if (!token.empty() && url.origin == initial_origin) headers.emplace("Authorization", "Bearer " + token);
+    auto cert = env("CURL_CA_BUNDLE");
+    if (cert.empty()) cert = env("SSL_CERT_FILE");
+    const auto cert_dir = env("SSL_CERT_DIR");
+    if (!cert.empty() || !cert_dir.empty()) client.set_ca_cert_path(cert, cert_dir);
+    std::ofstream output;
+    std::string failure, error_body;
+    int write_error = 0;
+    int status = 0;
+    bool gated = false;
+    std::uint64_t actual_offset = 0, written = 0, total = 0;
+    auto result = client.Get(url.path, headers, [&](const httplib::Response& response) {
+      status = response.status;
+      if (status == 403) {
+        gated = gate_message(response.get_header_value("X-Error-Code")) ||
+                gate_message(response.get_header_value("X-Error-Message"));
+        if (gated) return false;
+      }
+      if (response.status != 200 && response.status != 206) return response.status < 400 || response.status == 403;
+      if (response.status == 206) {
+        const auto range = response.get_header_value("Content-Range");
+        if (!range.starts_with("bytes " + std::to_string(offset) + '-')) {
+          failure = "server returned an unexpected byte range";
+          return false;
+        }
+        actual_offset = offset;
+        const auto slash = range.find('/');
+        if (slash != std::string::npos) total = parse_size(std::string_view(range).substr(slash + 1));
+      }
+      if (!total) {
+        const auto length = parse_size(response.get_header_value("Content-Length"));
+        if (length) total = actual_offset + length;
+      }
+      written = actual_offset;
+      output.open(partial, std::ios::binary | (actual_offset ? std::ios::app : std::ios::trunc));
+      if (!output) {
+        write_error = errno ? errno : EIO;
+        return false;
+      }
+      progress.update(written, total, actual_offset);
+      return true;
+    }, [&](const char* bytes, std::size_t size) {
+      if (interrupted(options)) return false;
+      if (!output.is_open()) {
+        if (status == 403) {
+          error_body.append(bytes, std::min(size, max_error_detail - error_body.size()));
+          return error_body.size() < max_error_detail;
+        }
+        return true;
+      }
+      output.write(bytes, static_cast<std::streamsize>(size));
+      if (!output) {
+        write_error = errno ? errno : EIO;
+        return false;
+      }
+      written += size;
+      progress.update(written, total, actual_offset);
+      return true;
+    });
+    if (output.is_open()) {
+      output.close();
+      if (!output && !write_error) write_error = errno ? errno : EIO;
+    }
+    check_interrupt(options);
+    if (write_error) cache_write_error(partial, write_error);
+    if (!failure.empty()) return {0, std::move(failure), false};
+    if (status == 403) return {status, {}, false, gated || gate_message(error_body)};
+    if (status >= 400) return {status, {}, false};
+    if (!result) {
+      const auto error = result.error();
+      const bool tls = error == httplib::Error::SSLLoadingCerts || error == httplib::Error::SSLServerVerification;
+      if (error == httplib::Error::Read) {
+        Transfer broken{0, "network read failed (connection closed or stalled)", false};
+        broken.retry = true;
+        return broken;
+      }
+      Transfer failed{0, "network error: " + httplib::to_string(error), false, false, tls};
+      // Phone networks also drop new connections between files: retry those like a broken transfer.
+      failed.retry = error == httplib::Error::Connection || error == httplib::Error::ConnectionTimeout;
+      return failed;
+    }
+    if (status >= 300 && status < 400 && result->has_header("Location")) {
+      auto next = redirect_url(url, result->get_header_value("Location"));
+      if (url.https && !next.https) return {0, "server redirected HTTPS to an insecure URL", false};
+      url = std::move(next);
+      continue;
+    }
+    if (result->status == 200 || result->status == 206) {
+      if (total && written != total) {
+        Transfer early{0, "server ended the download early", false};
+        early.retry = true;
+        return early;
+      }
+      progress.update(written, total ? total : written, actual_offset, true);
+      return {result->status, {}, true};
+    }
+    return {result->status, {}, false};
+  }
+  return {0, "too many redirects", false};
+}
+#endif
+
+struct CurlHeaders {
+  std::string line;
+  int status = 0;
+  std::uint64_t total = 0;
+  std::string range;
+  bool gated = false;
+  bool capture_body = false;
+  bool reading_body = false;
+  std::string body;
+
+  void read(std::string_view text) {
+    for (auto c : text) {
+      if (reading_body) {
+        if (body.size() < max_error_detail) body.push_back(c);
+        continue;
+      }
+      if (c != '\n') {
+        if (line.size() < 8192) line.push_back(c);
+        continue;
+      }
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.starts_with("HTTP/")) {
+        const auto space = line.find(' ');
+        if (space != std::string::npos) {
+          status = static_cast<int>(parse_size(std::string_view(line).substr(space + 1, 3)));
+          total = 0;
+          range.clear();
+          gated = false;
+        }
+      } else if (line.size() == 3) {
+        const auto code = parse_size(line);
+        if (code >= 100 && code <= 599) status = static_cast<int>(code);
+      } else if (const auto colon = line.find(':'); colon != std::string::npos) {
+        auto key = line.substr(0, colon);
+        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char b) { return std::tolower(b); });
+        const auto pos = line.find_first_not_of(" \t", colon + 1);
+        const auto value = pos == std::string::npos ? std::string() : line.substr(pos);
+        if (key == "content-length" && status == 200) total = parse_size(value);
+        if (status == 403 && (key == "x-error-code" || key == "x-error-message")) gated |= gate_message(value);
+        if (key == "content-range" && status == 206) {
+          range = value;
+          const auto slash = value.find('/');
+          if (slash != std::string::npos) total = parse_size(std::string_view(value).substr(slash + 1));
+        }
+      }
+      if (line.empty() && status == 403 && capture_body) reading_body = true;
+      line.clear();
+    }
+  }
+};
+
+#ifndef _WIN32
+struct Pipe {
+  Pipe() {
+    if (vc::pipe_cloexec(fd) == -1) throw std::system_error(errno, std::generic_category(), "create curl pipe");
+  }
+  ~Pipe() {
+    close(fd[0]);
+    close(fd[1]);
+  }
+  void close_write() {
+    close(fd[1]);
+    fd[1] = -1;
+  }
+  int fd[2];
+};
+#endif
+
+int run_curl(std::vector<std::string> args, std::string authorization, CurlHeaders& headers,
+             const fs::path& partial, std::uint64_t offset, Progress& progress, const DownloadOptions& options) {
+  char buffer[4096];
+  const auto update = [&] {
+    if (!headers.capture_body && (headers.status == 200 || headers.status == 206)) {
+      progress.update(downloaded_size(partial), headers.total, offset);
+    }
+  };
+#ifdef _WIN32
+  vc::win::Child child;
+  std::string error;
+  if (!vc::win::spawn(args, &child, &error)) {
+    throw DownloadError("could not start curl.exe", "install curl or rebuild multimodal with OpenSSL");
+  }
+  if (!authorization.empty()) {
+    DWORD count = 0;
+    const auto status = vc::win::transfer(child.input.get(), authorization.data(),
+                                           static_cast<DWORD>(authorization.size()), true, 1000, &count);
+    if (status != ERROR_SUCCESS || count != authorization.size()) {
+      TerminateProcess(child.process.get(), 1);
+      WaitForSingleObject(child.process.get(), INFINITE);
+      throw DownloadError("could not pass credentials to curl.exe", "check the installed curl executable");
+    }
+  }
+  child.input.reset();
+  for (;;) {
+    if (interrupted(options)) {
+      TerminateProcess(child.process.get(), 130);
+      WaitForSingleObject(child.process.get(), INFINITE);
+      check_interrupt(options);
+    }
+    DWORD size = 0;
+    const auto status = vc::win::transfer(child.output.get(), buffer, sizeof buffer, false, 100, &size);
+    if (status == ERROR_SUCCESS && size) headers.read(std::string_view(buffer, size));
+    update();
+    if (status == ERROR_BROKEN_PIPE || (status == ERROR_SUCCESS && !size)) break;
+    if (status != ERROR_SUCCESS && status != ERROR_TIMEOUT) {
+      TerminateProcess(child.process.get(), 1);
+      WaitForSingleObject(child.process.get(), INFINITE);
+      return -1;
+    }
+  }
+  WaitForSingleObject(child.process.get(), INFINITE);
+  DWORD code = 0;
+  return GetExitCodeProcess(child.process.get(), &code) ? static_cast<int>(code) : -1;
+#else
+  Pipe input, output;
+  if (!authorization.empty()) {
+    // Write before spawning, bounded by one atomic pipe write. Both ends are still open.
+    const auto limit = fpathconf(input.fd[1], _PC_PIPE_BUF);
+    if (limit <= 0 || authorization.size() > static_cast<std::size_t>(limit) ||
+        write(input.fd[1], authorization.data(), authorization.size()) != static_cast<ssize_t>(authorization.size())) {
+      throw DownloadError("could not pass credentials to curl", "check HF_TOKEN and retry multimodal pull");
+    }
+  }
+  input.close_write();
+  if (fcntl(output.fd[0], F_SETFL, O_NONBLOCK) == -1) {
+    throw std::system_error(errno, std::generic_category(), "configure curl output pipe");
+  }
+  std::vector<char*> argv;
+  argv.reserve(args.size() + 1);
+  for (auto& arg : args) argv.push_back(arg.data());
+  argv.push_back(nullptr);
+  posix_spawn_file_actions_t actions;
+  int error = posix_spawn_file_actions_init(&actions);
+  if (error) throw std::system_error(error, std::generic_category(), "initialize curl process");
+  if (!error) error = posix_spawn_file_actions_adddup2(&actions, input.fd[0], STDIN_FILENO);
+  if (!error) error = posix_spawn_file_actions_adddup2(&actions, output.fd[1], STDOUT_FILENO);
+  if (!error) error = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  pid_t pid = 0;
+  if (!error) error = vc::spawn_with_pipes(&pid, argv[0], &actions, argv.data(), environ, true);
+  posix_spawn_file_actions_destroy(&actions);
+  if (error) throw DownloadError("could not start curl", "install curl or rebuild multimodal with OpenSSL");
+  output.close_write();
+  const auto drain = [&] {
+    for (ssize_t size = read(output.fd[0], buffer, sizeof buffer); size > 0;
+         size = read(output.fd[0], buffer, sizeof buffer)) {
+      headers.read(std::string_view(buffer, static_cast<std::size_t>(size)));
+    }
+  };
+  for (int status = 0;;) {
+    if (interrupted(options)) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
+      check_interrupt(options);
+    }
+    drain();
+    update();
+    const auto waited = waitpid(pid, &status, WNOHANG);
+    if (waited == pid) {
+      drain();
+      return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+    if (waited == -1 && errno != EINTR) return -1;
+    std::this_thread::sleep_for(100ms);
+  }
+#endif
+}
+
+Transfer fetch_curl(const std::string& address, const fs::path& partial, const std::string& token, std::uint64_t offset,
+                    Progress& progress, const DownloadOptions& options) {
+  const auto url = parse_url(address);
+  const auto proto = url.https ? "=https" : "=http,https";
+  const auto filename = partial.u8string();
+  std::vector<std::string> args{
+#ifdef _WIN32
+      "curl.exe",
+#else
+      "curl",
+#endif
+      "-q", "--globoff", "--silent", "--location", "--max-redirs", "10", "--proto", proto,
+      "--proto-redir", proto, "--connect-timeout", "15"};
+  // curl drops Authorization when redirects cross origins. The token is supplied over stdin.
+  if (!token.empty()) args.insert(args.end(), {"--header", "@-"});
+  args.insert(args.end(), {"--url", address});
+  auto download_args = args;
+  download_args.insert(download_args.end(),
+                       {"--fail", "--speed-limit", "1", "--speed-time", std::to_string(stall_seconds), "--dump-header", "-",
+                        "--write-out", "\n%{http_code}\n", "--output", std::string(filename.begin(), filename.end())});
+  if (offset) download_args.insert(download_args.end(), {"--continue-at", "-"});
+  const auto authorization = token.empty() ? "" : "Authorization: Bearer " + token + '\n';
+  CurlHeaders headers;
+  const auto code = run_curl(std::move(download_args), authorization,
+                             headers, partial, offset, progress, options);
+  check_interrupt(options);
+  if (headers.status == 403) {
+    if (headers.gated) return {403, {}, false, true};
+    // Curl's --fail protects the partial file. Inspect a small error body separately.
+    args.insert(args.end(), {"--include", "--max-filesize", std::to_string(max_error_detail), "--max-time", "5"});
+    CurlHeaders probe;
+    probe.capture_body = true;
+    run_curl(std::move(args), authorization, probe, partial, offset, progress, options);
+    return {403, {}, false, probe.status == 403 && (probe.gated || gate_message(probe.body))};
+  }
+  if (headers.status >= 400) return {headers.status, {}, false};
+  if (code == 33) return {416, {}, false};  // This server did not accept the resume request.
+  if (code == 23) cache_write_error(partial);
+  const auto broken = [](std::string error) {
+    Transfer transfer{0, std::move(error), false};
+    transfer.retry = true;
+    return transfer;
+  };
+  if (code == 5) return {0, "could not resolve the network proxy", false};
+  if (code == 6) return {0, "could not resolve the download host", false};
+  if (code == 7) return broken("could not connect to the download host");
+  if (code == 28) return broken("network timeout (connection or download stalled)");
+  if (code == 35 || code == 60 || code == 77) return {0, "TLS connection or certificate verification failed", false};
+  if (code == 18 || code == 52 || code == 55 || code == 56)
+    return broken("network connection ended before the download completed");
+  if (code) return {0, "download transfer failed (curl exit " + std::to_string(code) + ')', false};
+  if (headers.status != 200 && headers.status != 206) return {headers.status, {}, false};
+  if (headers.status == 206 && !headers.range.starts_with("bytes " + std::to_string(offset) + '-')) {
+    return {0, "server returned an unexpected byte range", false};
+  }
+  const auto written = downloaded_size(partial);
+  if (headers.total && written != headers.total) return broken("server ended the download early");
+  progress.update(written, headers.total ? headers.total : written, offset, true);
+  return {headers.status, {}, true};
+}
+
+[[noreturn]] void gated_model(const DownloadOptions& options) {
+  std::string url = options.gated ? options.license_url : std::string{};
+  if (url.empty()) url = "https://huggingface.co/" + release().at("repository").get<std::string>();
+  throw DownloadError("this model is gated on Hugging Face", "accept the licence at " + url + ", then set HF_TOKEN");
+}
+
+[[noreturn]] void unavailable_model(const DownloadOptions& options, const std::string& file, int status, bool token) {
+  const auto model = options.label.empty() ? std::string("model") : options.label.substr(0, options.label.find(':'));
+  const auto repo = release().at("repository").get<std::string>();
+  if (!token) {
+    throw DownloadError(model + " files are unavailable (HTTP " + std::to_string(status) +
+                        "); set HF_TOKEN if " + repo + " is private.", "");
+  }
+  if (status == 401) {
+    // Hugging Face answers 401 to a token it does not recognise (expired, revoked or mistyped).
+    throw DownloadError("Hugging Face rejected HF_TOKEN (HTTP 401)",
+                        "check the token at https://huggingface.co/settings/tokens and set HF_TOKEN to it");
+  }
+  if (status == 403) {
+    throw DownloadError("access to " + model + " files was denied (HTTP 403)",
+                        "check access to " + repo + " and the permissions of HF_TOKEN");
+  }
+  throw DownloadError(model + " files are not available (HTTP 404, private or missing repo)",
+                      "verify '" + file + "' is published in " + repo + ", or set HF_TOKEN with access to the repo");
+}
+
+Transfer fetch(const std::string& address, const fs::path& part, const std::string& token, std::uint64_t& offset,
+               Progress& progress, const DownloadOptions& options) {
+  Transfer response;
+  response.try_curl = true;
+#if defined(CPPHTTPLIB_OPENSSL_SUPPORT)
+  // Curl handles system proxy environment variables and their NO_PROXY exceptions.
+  if (env("HTTPS_PROXY").empty() && env("https_proxy").empty() && env("ALL_PROXY").empty() &&
+      env("all_proxy").empty() && env("HTTP_PROXY").empty() && env("http_proxy").empty()) {
+    response = fetch_http(address, part, token, offset, progress, options);
+    if (response.try_curl) offset = downloaded_size(part);
+  }
+#endif
+  if (response.try_curl) response = fetch_curl(address, part, token, offset, progress, options);
+  return response;
+}
+
+void wait_before_retry(int retry, const DownloadOptions& options) {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(std::min(1 << retry, max_retry_wait_seconds));
+  while (std::chrono::steady_clock::now() < until) {
+    check_interrupt(options);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+}
+
+void download_file(const std::string& file, const fs::path& dest, const std::string& hash,
+                   const DownloadOptions& options, bool many) {
+  const auto part = partial_path(dest);
+  fs::create_directories(dest.parent_path());
+  regular_file(part);
+  const auto token = hf_token();
+  if (token.size() > 256 || std::any_of(token.begin(), token.end(), [](unsigned char c) { return c <= 32 || c >= 127; })) {
+    throw DownloadError("HF_TOKEN is malformed", "set HF_TOKEN to your Hugging Face access token");
+  }
+  if (token.find_first_of("\"'") != std::string::npos) {
+    throw DownloadError("HF_TOKEN contains quotes", "set HF_TOKEN to the token alone, without the quotes from the .env line");
+  }
+  const auto address = asset_url(file);
+  Progress progress(options, file, many);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    std::uint64_t offset = 0;
+    Transfer response;
+    // Every retry starts again from the resolve URL, so an expired signed CDN redirect is replaced, and resumes
+    // with a Range request from what the partial file holds. The last failure is reported as before.
+    for (int retry = 0;; ++retry) {
+      check_interrupt(options);
+      offset = downloaded_size(part);
+      response = fetch(address, part, token, offset, progress, options);
+      if (!response.retry || retry == network_retries) break;
+      wait_before_retry(retry, options);
+    }
+    if (response.status == 416 && offset && attempt == 0) {
+      if (sha256(part, options) == hash) break;
+      fs::remove(part);
+      continue;
+    }
+    if (response.complete) {
+      if (sha256(part, options) == hash) break;
+      fs::remove(part);
+      // A previously interrupted download may have supplied an invalid prefix.
+      if (offset && attempt == 0) continue;
+      throw DownloadError("SHA-256 verification failed for '" + file + "'", download_hint);
+    }
+    if (response.status == 403 && response.gated) gated_model(options);
+    if (response.status == 401 || response.status == 403 || response.status == 404) {
+      unavailable_model(options, file, response.status, !token.empty());
+    }
+    const auto reason = response.status ? "HTTP " + std::to_string(response.status) : response.error;
+    throw DownloadError("could not download '" + file + "' (" + reason + ')', download_hint);
+  }
+  fs::rename(part, dest);
+}
+
+// A pinned file from any HTTPS address (never sends the Hugging Face token).
+void download_pinned(const std::string& address, const fs::path& dest, const std::string& hash,
+                     const DownloadOptions& options) {
+  const auto part = partial_path(dest);
+  fs::create_directories(dest.parent_path());
+  fs::remove(part);
+  Progress progress(options, dest.filename().string(), false);
+  Transfer response;
+  // The same retry window as Hugging Face files; each attempt starts the file again.
+  for (int retry = 0;; ++retry) {
+    check_interrupt(options);
+    fs::remove(part);
+    response = Transfer{};
+    response.try_curl = true;
+#if defined(CPPHTTPLIB_OPENSSL_SUPPORT)
+    if (env("HTTPS_PROXY").empty() && env("https_proxy").empty() && env("ALL_PROXY").empty() &&
+        env("all_proxy").empty() && env("HTTP_PROXY").empty() && env("http_proxy").empty()) {
+      response = fetch_http(address, part, {}, 0, progress, options);
+      if (response.try_curl) fs::remove(part);
+    }
+#endif
+    if (response.try_curl) response = fetch_curl(address, part, {}, 0, progress, options);
+    if (response.complete || !response.retry || retry == network_retries) break;
+    wait_before_retry(retry, options);
+  }
+  if (!response.complete) {
+    const auto reason = response.status ? "HTTP " + std::to_string(response.status) : response.error;
+    throw DownloadError("could not download " + address + " (" + reason + ')', download_hint);
+  }
+  if (sha256(part, options) != hash) {
+    fs::remove(part);
+    throw DownloadError("SHA-256 verification failed for " + address, download_hint);
+  }
+  fs::rename(part, dest);
+}
+
+}  // namespace
+
+void download_url(const std::string& address, const fs::path& dest, const std::string& sha256_hex,
+                  const DownloadOptions& options) {
+  download_pinned(address, dest, sha256_hex, options);
+}
+
+DownloadError::DownloadError(std::string message, std::string hint, bool interrupted)
+    : std::runtime_error(std::move(message)), hint(std::move(hint)), interrupted(interrupted) {}
+
+fs::path multimodal_home() {
+#ifdef _WIN32
+  if (const auto* custom = _wgetenv(L"MULTIMODAL_HOME"); custom && *custom) return fs::absolute(custom);
+  if (const auto* home = _wgetenv(L"LOCALAPPDATA"); home && *home) return fs::absolute(fs::path(home) / "multimodal");
+#else
+  if (const auto custom = env("MULTIMODAL_HOME"); !custom.empty()) return fs::absolute(custom);
+  if (const auto home = env("HOME"); !home.empty()) return fs::absolute(fs::path(home) / ".cache" / "multimodal");
+#endif
+  throw DownloadError("could not locate the model cache", "set MULTIMODAL_HOME to a writable directory");
+}
+
+fs::path release_files_dir(const fs::path& home) {
+  const auto& pinned = release();
+  return home / "models" / pinned.at("repository").get<std::string>() / pinned.at("revision").get<std::string>();
+}
+
+bool files_cached(const fs::path& files_dir, const std::vector<std::string>& files) {
+  if (files.empty()) return false;
+  return std::all_of(files.begin(), files.end(), [&](const auto& file) {
+    return release().at("sha256").contains(file) && regular_file(files_dir / file);
+  });
+}
+
+PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
+  try {
+    if (files.empty()) return {};
+    for (const auto& file : files) pinned_hash(file);
+    const auto marker = options.cache_key.empty() ? fs::path() : marker_path(files_dir, options.cache_key);
+    CacheLock lock(files_dir, options);
+    PullResult result;
+    for (const auto& file : files) {
+      check_interrupt(options);
+      const auto dest = files_dir / file;
+      const auto& hash = pinned_hash(file);
+      const auto stamp = files_dir / ".verified" / file;
+      if (regular_file(dest)) {
+        const auto signature = verification_stamp(dest, hash);
+        if (options.reuse_verification && cache_file_matches(stamp, signature)) continue;
+        if (sha256(dest, options) == hash) {
+          write_cache_file(stamp, signature);
+          continue;
+        }
+      }
+      fs::remove(stamp);
+      download_file(file, dest, hash, options, files.size() > 1);
+      write_cache_file(stamp, verification_stamp(dest, hash));
+      result.downloaded = true;
+      result.bytes += fs::file_size(dest);
+    }
+    for (const auto& file : options.sha256_sidecars) {
+      if (std::find(files.begin(), files.end(), file) == files.end()) {
+        throw DownloadError("no downloaded weight for the SHA-256 sidecar of '" + file + "'",
+                            "use a catalog from the same Multimodal.cpp release");
+      }
+      if (std::find(files.begin(), files.end(), file + ".sha256") == files.end()) {
+        write_cache_file(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
+      }
+    }
+    if (!marker.empty()) write_cache_file(marker, json(files).dump() + '\n');
+    return result;
+  } catch (const std::system_error& error) {
+    throw DownloadError(error.what(), cache_hint);
+  }
+}
+
+std::size_t remove_files(const fs::path& files_dir, const std::vector<std::string>& files,
+                         const std::vector<std::string>& retain, const std::string& cache_key) {
+  try {
+    if (!fs::exists(files_dir)) return 0;
+    const auto marker = cache_key.empty() ? fs::path() : marker_path(files_dir, cache_key);
+    CacheLock lock(files_dir);
+    std::set<std::string> kept(retain.begin(), retain.end());
+    const auto refs = files_dir / ".refs";
+    if (fs::exists(refs)) {
+      for (const auto& ref : fs::directory_iterator(refs)) {
+        if (ref.path() == marker || ref.path().extension() != ".json") continue;
+        if (!regular_file(ref.path())) continue;
+        std::ifstream input(ref.path());
+        const auto shared = json::parse(input, nullptr, false);
+        if (!shared.is_array() || !std::all_of(shared.begin(), shared.end(), [](const auto& v) { return v.is_string(); })) {
+          throw DownloadError("could not read cache references from '" + ref.path().string() + "'", cache_hint);
+        }
+        for (const auto& file : shared) kept.insert(file.get<std::string>());
+      }
+    }
+    for (const auto& file : files) pinned_hash(file);
+    // shortcut: a concurrent rm can remove the same model after pull and before a runner opens its files;
+    // add a runner lifetime lease if concurrent removal of active models must be supported.
+    std::size_t removed = 0;
+    for (const auto& file : files) {
+      if (kept.contains(file)) continue;
+      const auto path = files_dir / file;
+      const auto partial = partial_path(path);
+      fs::remove(files_dir / ".verified" / file);
+      if (regular_file(path) && fs::remove(path)) ++removed;
+      if (regular_file(partial)) fs::remove(partial);
+      const auto sidecar = file + ".sha256";
+      if (!release().at("sha256").contains(sidecar) && regular_file(files_dir / sidecar)) fs::remove(files_dir / sidecar);
+      // Runners extract a packed .tar next to it on first use (vc::resolve_data_dir); remove that copy too.
+      if (path.extension() == ".tar") {
+        auto extracted = path;
+        extracted += ".d";
+        if (fs::is_directory(fs::symlink_status(extracted))) fs::remove_all(extracted);
+        auto lock = extracted;
+        lock += ".lock";
+        if (regular_file(lock)) fs::remove(lock);
+      }
+    }
+    if (!marker.empty()) fs::remove(marker);
+    return removed;
+  } catch (const std::system_error& error) {
+    throw DownloadError(error.what(), cache_hint);
+  }
+}
+
+}  // namespace mm

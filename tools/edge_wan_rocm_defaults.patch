@@ -1,0 +1,17 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 6268b40..05f7354 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -323,6 +323,12 @@ bool WanPipeline::prepare(const ed_context_params_t& params,
+                           std::string* error) {
+     ready_ = false;
+     runtime_ = &runtime;
++#if !defined(_WIN32)
++    // ROCm speed defaults for Wan (RX 7900 XTX, 768x448x49 clip): WMMA flash attention and hipBLASLt GEMMs. Both are
++    // read on first use (first attention / first GEMM), after prepare. Set either to 0 to opt out; other backends ignore them.
++    setenv("ED_HIP_FA_MMA", "1", 0);
++    setenv("ROCBLAS_USE_HIPBLASLT", "1", 0);
++#endif
+     version_ = loader.version();
+     registry.clear();
+     distilled_default_steps_ = detect_distilled_default_steps(loader.file_paths(),

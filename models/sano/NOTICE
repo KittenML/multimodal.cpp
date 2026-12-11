@@ -1,0 +1,12 @@
+multimodal Sano CPU engine
+
+src/frontend.cpp ports the piperlite text front end and the dynamic eSpeak-ng
+binding from audio.cpp (https://github.com/0xShug0/audio.cpp, pin
+44ec8089ca2298a08283939bb1900bac954c0327), Copyright 2026 ShugoAI LLC,
+licensed under the Apache License, Version 2.0. The torch.linspace emulation,
+duration rounding and feature construction in src/model.cpp follow audio.cpp's
+src/community_models/sanotts/graph_common.h.
+
+The SanoTTS amy weights (ampixa/sanoTTS) are GPL-3.0 data and are not part of
+this source tree. eSpeak-ng (GPL-3.0) is loaded at run time; a binary that
+links or loads it in-process is the "GPL build" (built with `-DMM_GPL=ON`).

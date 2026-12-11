@@ -1,0 +1,30 @@
+{
+  "models": [
+    {
+      "name": "ltx-2.5-dev",
+      "backend": "edge-ltx",
+      "max_inflight": 1,
+      "identity": {
+        "model_revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+        "dtype": "mixed",
+        "quant": "q8_0"
+      },
+      "assets": {
+        "diffusion": "assets/ltx-2.5-22b-dev-transformer-Q8_0.gguf",
+        "text_encoder": "assets/gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf",
+        "vae": "assets/ltx-2.5-video-vae-conv-bf16.gguf",
+        "audio_vae": "assets/ltx-2.5-audio-vae-bf16.gguf"
+      },
+      "defaults": {
+        "negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"
+      },
+      "options": {
+        "threads": 4,
+        "max_vram_gb": 23.3,
+        "dit_offload": true,
+        "vae_offload": true,
+        "mapped_weights": true
+      }
+    }
+  ]
+}

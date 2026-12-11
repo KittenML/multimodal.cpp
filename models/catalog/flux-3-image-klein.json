@@ -1,0 +1,372 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "flux-3-image-klein",
+  "aliases": ["flux"],
+  "name": "FLUX.3 Image Klein",
+  "kind": "image",
+  "runner": "image",
+  "server_model": "flux-3-image-klein",
+  "license": "FLUX Kommunity License",
+  "license_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md",
+  "gated": true,
+  "tasks": ["t2i", "i2i"],
+  "inputs": {
+    "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
+    "image": {"types": ["png"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 10}
+  },
+  "params": {
+    "width": {"type": "int", "server": "width", "default": 512, "min": 64, "max": 1024},
+    "height": {"type": "int", "server": "height", "default": 512, "min": 64, "max": 1024},
+    "steps": {"type": "int", "server": "steps", "default": 16, "min": 1, "max": 100, "flag": "--steps"},
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 417,
+      "min": 0,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 1, "max": 1},
+    "boxes": {"type": "array", "server": "boxes"}
+  },
+  "outputs": {"formats": ["png"], "default": "png", "stream": false},
+  "route": "/v1/images/generations",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-f32.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+      ],
+      "memory_gb": 36,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "flux-3-image-klein",
+        "backend": "flux-image-3",
+        "max_inflight": 1,
+        "identity": {"model_revision": "3b767ff9b5261d71645e2ec49d87d298d955238d", "dtype": "fp32", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-f32.gguf",
+          "text": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+          "upsampler_prompts": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6,
+          "text_threads": 6,
+          "stream_text": true,
+          "direct_vae_decode": true,
+          "pin_text_weights": true,
+          "text_float32": false,
+          "text_float32_compute": false,
+          "prompt_cache_mb": 64
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16",
+              "text_threads": "$cpu_limit:half-hardware-16",
+              "weight_storage": "packed",
+              "float32_compute": true,
+              "direct_vae_decode": null,
+              "pin_text_weights": null
+            }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false}
+          },
+          "cuda": {"options": {"weight_storage": "packed", "float16_activations": false}}
+        }
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-bf16.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+      ],
+      "memory_gb": 20.3959643841,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 18,
+          "memory_gb_source": "estimate"
+        },
+        "cuda": {
+          "memory_gb": 20.3959643841,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 19,
+          "memory_gb_source": "estimate"
+        }
+      },
+      "server_config": {
+        "name": "flux-3-image-klein",
+        "backend": "flux-image-3",
+        "max_inflight": 1,
+        "identity": {"model_revision": "3b767ff9b5261d71645e2ec49d87d298d955238d", "dtype": "bf16", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-bf16.gguf",
+          "text": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+          "upsampler_prompts": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6,
+          "text_threads": 6,
+          "stream_text": true,
+          "direct_vae_decode": true,
+          "pin_text_weights": true,
+          "text_float32": false,
+          "text_float32_compute": false,
+          "prompt_cache_mb": 64
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16",
+              "text_threads": "$cpu_limit:half-hardware-16",
+              "weight_storage": "packed",
+              "float32_compute": true,
+              "direct_vae_decode": null,
+              "pin_text_weights": null
+            }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false}
+          },
+          "cuda": {"options": {"weight_storage": "packed", "float16_activations": false}}
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-f16.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "flux-3-image-klein",
+        "backend": "flux-image-3",
+        "max_inflight": 1,
+        "identity": {"model_revision": "3b767ff9b5261d71645e2ec49d87d298d955238d", "dtype": "fp16", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-f16.gguf",
+          "text": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+          "upsampler_prompts": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6,
+          "text_threads": 6,
+          "stream_text": true,
+          "direct_vae_decode": true,
+          "pin_text_weights": true,
+          "text_float32": false,
+          "text_float32_compute": false,
+          "prompt_cache_mb": 64
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16",
+              "text_threads": "$cpu_limit:half-hardware-16",
+              "weight_storage": "packed",
+              "float32_compute": true,
+              "direct_vae_decode": null,
+              "pin_text_weights": null
+            }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false}
+          },
+          "cuda": {"options": {"weight_storage": "packed", "float16_activations": false}}
+        }
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": [
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+      ],
+      "memory_gb": 24,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 6.5302734375,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 10.353515625,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 7,
+          "memory_gb_source": "estimate"
+        },
+        "metal": {
+          "memory_gb": 12.2492,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "process footprint (lifetime peak)"
+        }
+      },
+      "server_config": {
+        "name": "flux-3-image-klein",
+        "backend": "flux-image-3",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "57dfa91df2284f4985a4107c399d05d12e0f9b63",
+          "dtype": "fp32",
+          "quant": "q8_0-dequantized"
+        },
+        "assets": {
+          "diffusion": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
+          "text": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+          "upsampler_prompts": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6,
+          "text_threads": 6,
+          "stream_text": true,
+          "direct_vae_decode": true,
+          "pin_text_weights": true,
+          "text_float32": false,
+          "text_float32_compute": true,
+          "prompt_cache_mb": 64
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16",
+              "text_threads": "$cpu_limit:half-hardware-16",
+              "weight_storage": "packed",
+              "float32_compute": true,
+              "direct_vae_decode": null,
+              "pin_text_weights": null
+            }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true}
+          },
+          "cuda": {"options": {"weight_storage": "packed"}},
+          "metal": {
+            "queue_timeout_ms": 600000,
+            "options": {"device": "MTL0", "weight_storage": "packed", "pin_text_weights": null}
+          }
+        }
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q4_k.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+        "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+      ],
+      "memory_gb": 24,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 7.8984375,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 7.8984375,
+          "memory_gb_source": "estimate"
+        },
+        "metal": {
+          "memory_gb": 9.7963,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "process footprint (lifetime peak)"
+        }
+      },
+      "server_config": {
+        "name": "flux-3-image-klein",
+        "backend": "flux-image-3",
+        "max_inflight": 1,
+        "identity": {"model_revision": "57dfa91df2284f4985a4107c399d05d12e0f9b63", "dtype": "q4_k", "quant": "q4_k"},
+        "assets": {
+          "diffusion": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q4_k.gguf",
+          "text": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.3-Image-Klein-GGUF/flux2-vae.gguf",
+          "upsampler_prompts": "$file:FLUX.3-Image-Klein-GGUF/flux-3-image-klein-system-prompts.json"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6,
+          "text_threads": 6,
+          "stream_text": true,
+          "direct_vae_decode": true,
+          "pin_text_weights": true,
+          "text_float32": false,
+          "text_float32_compute": true,
+          "prompt_cache_mb": 64
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16",
+              "text_threads": "$cpu_limit:half-hardware-16",
+              "weight_storage": "packed",
+              "float32_compute": true,
+              "direct_vae_decode": null,
+              "pin_text_weights": null
+            }
+          },
+          "rocm": {
+            "queue_timeout_ms": 60000,
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true}
+          },
+          "cuda": {"options": {"weight_storage": "packed"}},
+          "metal": {
+            "queue_timeout_ms": 600000,
+            "options": {"device": "MTL0", "weight_storage": "packed", "pin_text_weights": null}
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "text_to_image": "now",
+    "image_edit": "partial",
+    "layout": "partial",
+    "prompt_upsampling": "partial",
+    "edit_prompt_upsampling": "future"
+  }
+}

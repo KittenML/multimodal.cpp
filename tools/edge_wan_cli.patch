@@ -1,0 +1,19 @@
+diff --git a/examples/cli/cli_common.hpp b/examples/cli/cli_common.hpp
+index a2d0486..7b92ba0 100644
+--- a/examples/cli/cli_common.hpp
++++ b/examples/cli/cli_common.hpp
+@@ -1008,7 +1008,13 @@ inline bool parse_args(int argc, char** argv, FluxCliArgs* args) {
+         args->vae_path != nullptr && std::strlen(args->vae_path) > 0 &&
+         args->llm_path != nullptr && std::strlen(args->llm_path) > 0;
+ 
+-    if (!has_full_model && !has_components && !has_minimax_h3_components) {
++    // Wan (umT5 only, no CLIP): DiT + VAE + T5.
++    const bool has_wan_components =
++        args->diffusion_model_path != nullptr && std::strlen(args->diffusion_model_path) > 0 &&
++        args->vae_path != nullptr && std::strlen(args->vae_path) > 0 &&
++        args->t5xxl_path != nullptr && std::strlen(args->t5xxl_path) > 0;
++
++    if (!has_full_model && !has_components && !has_minimax_h3_components && !has_wan_components) {
+         std::fprintf(stderr, "--model, --diffusion-model/--vae/--clip_l/(--t5xxl or --no-t5), or --diffusion-model/--vae/--llm is required\n");
+         return false;
+     }

@@ -1,0 +1,15 @@
+--- a/src/ggml-cuda/ggml-cuda.cu	2026-12-09 21:21:37.851571665 +0000
++++ b/src/ggml-cuda/ggml-cuda.cu	2026-12-09 21:21:37.859571660 +0000
+@@ -4614,6 +4614,12 @@
+         (GGML_CUDA_CC_IS_MTHREADS(cc) && cc >= GGML_CUDA_CC_QY2);
+ 
+     int32_t effective_prec = ggml_cuda_mul_mat_effective_prec(dst);
++    // ED_BF16_GEMM_F32_OUT=1: BF16-weight GEMMs write F32 straight from the FP32 accumulator (GGML_PREC_F32 route)
++    // instead of a BF16 result that a second kernel widens to F32: one fewer pass over the output, one fewer rounding.
++    static const bool ed_bf16_gemm_f32_out = ggml_cuda_env_flag_enabled("ED_BF16_GEMM_F32_OUT");
++    if (ed_bf16_gemm_f32_out && src0->type == GGML_TYPE_BF16) {
++        effective_prec = GGML_PREC_F32;
++    }
+     const bool h3_sm90_q4k_fc2_f32_cublas = ggml_cuda_h3_sm90_q4k_fc2_needs_f32_cublas(src0, src1, dst, cc);
+     const bool h3_sm90_q4k_qkv_f32_output = ggml_cuda_h3_sm90_q4k_qkv_f32_output(src0, src1, dst, cc);
+     const bool h3_sm90_q4k_fc1_f32_output = ggml_cuda_h3_sm90_q4k_fc1_f32_output(src0, src1, dst, cc);

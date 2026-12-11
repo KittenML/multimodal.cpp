@@ -1,0 +1,1 @@
+// kernels/hip/vieneu: kernels of vieneu-hip (no shared-family registration: consumed only by models/vieneu/hip).

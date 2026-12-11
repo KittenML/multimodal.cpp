@@ -1,0 +1,34 @@
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -568,16 +568,17 @@
+                                                      ggml_tensor* pe,
+                                                      int64_t heads,
+                                                      int64_t dim_head,
+-                                                     bool rope_interleaved) {
++                                                     bool rope_interleaved,
++                                                     ggml_backend_t backend) {
+         GGML_ASSERT(x->ne[0] == heads * dim_head);
+         auto x4 = ggml_reshape_4d(ctx, x, dim_head, heads, x->ne[1], x->ne[2]);
+         if (pe != nullptr && pe->ne[3] == x->ne[1] * heads) {
+             auto x_flat   = ggml_reshape_4d(ctx, x4, dim_head, 1, x->ne[1] * heads, x->ne[2]);
+-            auto out_flat = Rope::apply_rope(ctx, x_flat, pe, rope_interleaved);
++            auto out_flat = Rope::apply_rope(ctx, x_flat, pe, rope_interleaved, backend);
+             auto out4     = ggml_reshape_4d(ctx, out_flat, dim_head, heads, x->ne[1], x->ne[2]);
+             return ggml_reshape_3d(ctx, out4, heads * dim_head, x->ne[1], x->ne[2]);
+         }
+-        return Rope::apply_rope(ctx, x4, pe, rope_interleaved);
++        return Rope::apply_rope(ctx, x4, pe, rope_interleaved, backend);
+     }
+ 
+     struct TimestepEmbedder : public GGMLBlock {
+@@ -720,8 +721,8 @@
+                 if (k_pe == nullptr) {
+                     k_pe = pe;
+                 }
+-                q = apply_hidden_rope(ctx->ggml_ctx, q, pe, heads, dim_head, rope_interleaved);
+-                k = apply_hidden_rope(ctx->ggml_ctx, k, k_pe, heads, dim_head, rope_interleaved);
++                q = apply_hidden_rope(ctx->ggml_ctx, q, pe, heads, dim_head, rope_interleaved, ctx->backend);
++                k = apply_hidden_rope(ctx->ggml_ctx, k, k_pe, heads, dim_head, rope_interleaved, ctx->backend);
+             }
+ 
+             auto out = ggml_ext_attention_ext(ctx->ggml_ctx,

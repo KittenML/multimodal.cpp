@@ -1,0 +1,130 @@
+diff --git a/src/ggml-cuda/conv2d.cu b/src/ggml-cuda/conv2d.cu
+index c5e1836..edaf353 100644
+--- a/src/ggml-cuda/conv2d.cu
++++ b/src/ggml-cuda/conv2d.cu
+@@ -2,6 +2,8 @@
+ #include "convert.cuh"
+ #include "mma.cuh"
+ 
++#include <cstdlib>
++
+ struct conv_params {
+     const int64_t IW, IH;
+     const int64_t OW, OH;
+@@ -287,6 +289,88 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
+     }
+ }
+ 
++// F32 implicit GEMM (SIMT, F32 FMA, no tensor cores so no TF32): C[OC, OW*OH] = W[OC, IC*KH*KW] x im2col(X), with the
++// patches expanded only in shared memory. Same tiling as the F16 SIMT branch above, but F32 tiles and F32 inputs, so
++// an F32 kernel keeps F32 weights and activations end to end. Unpadded convolutions only (callers pre-pad).
++static __global__ void conv2d_implicit_gemm_f32(const float * __restrict__ input,
++                                                const float * __restrict__ weight,
++                                                float * __restrict__ output,
++                                                const conv_params P,
++                                                const int         split_k) {
++    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
++    constexpr int nthreads  = 4 * warp_size;
++    constexpr int BM = 64, BN = 64, BK = 32;
++    constexpr int RM = 4, RN = BM * BN / (nthreads * RM);
++    __shared__ float a_s[BK][BM + 4];  // weight tile, k-major so each thread reads RM consecutive rows
++    __shared__ float b_s[BK][BN + 4];  // patch tile
++
++    const int tid = threadIdx.y * warp_size + threadIdx.x;
++    const int iw = int(P.IW), ih = int(P.IH), ow = int(P.OW), oh = int(P.OH);
++    const int kw = int(P.KW), kh = int(P.KH);
++    const int ic = int(P.IC), oc = int(P.OC);
++    const int sx = int(P.ST_X), sy = int(P.ST_Y);
++    const int dx = int(P.DL_X), dy = int(P.DL_Y);
++    const int n = blockIdx.z / split_k, split = blockIdx.z % split_k;
++    const int m0 = blockIdx.y * BM, n0 = blockIdx.x * BN;
++    const int k_total = ic * kw * kh, spatial_total = ow * oh;
++
++    const int simt_m = tid / (BN / RN) * RM, simt_n = tid % (BN / RN) * RN;
++    float     c[RM][RN] = {};
++    const int tiles = (k_total + BK - 1) / BK;
++    const int begin = int(int64_t(tiles) * split / split_k) * BK;
++    const int end   = int(int64_t(tiles) * (split + 1) / split_k) * BK;
++    for (int k0 = begin; k0 < end; k0 += BK) {
++        // weight tile: consecutive threads read consecutive k of one output channel (coalesced)
++        for (int i = tid; i < BM * BK; i += nthreads) {
++            const int row = i / BK, col = i % BK;
++            a_s[col][row] = m0 + row < oc && k0 + col < k_total ? weight[int64_t(m0 + row) * k_total + k0 + col] : 0.0f;
++        }
++        // patch tile: consecutive threads read consecutive output positions (coalesced for stride 1)
++        for (int i = tid; i < BK * BN; i += nthreads) {
++            const int k = i / BN, s = i % BN;
++            const int ki = k0 + k, sp = n0 + s;
++            float     v  = 0.0f;
++            if (ki < k_total && sp < spatial_total) {
++                const int ci = ki / (kw * kh), ky = ki / kw % kh, kx = ki % kw;
++                const int y = sp / ow, x = sp % ow;
++                v = input[((int64_t(n) * ic + ci) * ih + y * sy + ky * dy) * iw + x * sx + kx * dx];
++            }
++            b_s[k][s] = v;
++        }
++        __syncthreads();
++#pragma unroll 8
++        for (int k = 0; k < BK; ++k) {
++            float a[RM], b[RN];
++#pragma unroll
++            for (int i = 0; i < RM; ++i) {
++                a[i] = a_s[k][simt_m + i];
++            }
++#pragma unroll
++            for (int j = 0; j < RN; ++j) {
++                b[j] = b_s[k][simt_n + j];
++            }
++#pragma unroll
++            for (int i = 0; i < RM; ++i) {
++#pragma unroll
++                for (int j = 0; j < RN; ++j) {
++                    c[i][j] = fmaf(a[i], b[j], c[i][j]);
++                }
++            }
++        }
++        __syncthreads();
++    }
++#pragma unroll
++    for (int i = 0; i < RM; ++i) {
++#pragma unroll
++        for (int j = 0; j < RN; ++j) {
++            const int co = m0 + simt_m + i, pos = n0 + simt_n + j;
++            if (co < oc && pos < spatial_total) {
++                output[(int64_t(blockIdx.z) * oc + co) * spatial_total + pos] = c[i][j];
++            }
++        }
++    }
++}
++
+ static __global__ void conv2d_reduce_split_k(const float * __restrict__ partial,
+                                              float * __restrict__ output,
+                                              const int total,
+@@ -439,6 +523,27 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+         return;
+     }
+ 
++    // F32 kernels: tiled F32 implicit GEMM for unpadded convolutions with a long enough reduction; the per-output
++    // direct kernel below re-reads every input and weight from global memory once per output element.
++    if (kernel->type == GGML_TYPE_F32 && PD_X == 0 && PD_Y == 0 && ST_X > 0 && ST_Y > 0 && DL_X > 0 && DL_Y > 0 &&
++        !small_conv && device.warp_size == 32 && ggml_nelements(input) <= limit && ggml_nelements(kernel) <= limit &&
++        total <= limit && (OC + 63) / 64 <= 65535 && B <= 65535 && getenv("GGML_CUDA_CONV2D_F32_DIRECT") == nullptr) {
++        const int64_t blocks  = ((OW * OH + 63) / 64) * ((OC + 63) / 64) * B;
++        const int     target  = 8 * device.nsm;
++        const int     split_k = int(std::min({ int64_t(32), int64_t(65535) / B, (IC * KW * KH + 31) / 32,
++                                               std::max(int64_t(1), (target + blocks - 1) / blocks) }));
++        ggml_cuda_pool_alloc<float> partial(ctx.pool());
++        float *    result = split_k == 1 ? Y_D : partial.alloc(total * split_k);
++        const dim3 block(device.warp_size, 4);
++        const dim3 grid(unsigned((OW * OH + 63) / 64), unsigned((OC + 63) / 64), unsigned(B * split_k));
++        conv2d_implicit_gemm_f32<<<grid, block, 0, st>>>(X_D, K_D, result, params, split_k);
++        if (split_k > 1) {
++            conv2d_reduce_split_k<<<(total + 255) / 256, 256, 0, st>>>(result, Y_D, int(total), int(OC * OW * OH),
++                                                                       split_k);
++        }
++        return;
++    }
++
+     if (kernel->type == GGML_TYPE_F16) {
+         conv2d_cuda_f16(X_D, (half *) K_D, Y_D, params, st);
+     } else {

@@ -1,0 +1,20 @@
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 10693bc..0f3f7a8 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -374,6 +374,15 @@ bool WanPipeline::prepare(const ed_context_params_t& params,
+                           const ModelLoader& loader,
+                           PipelineTensorRegistry& registry,
+                           std::string* error) {
++#if defined(__ANDROID__)
++    // Phone defaults: a phone cannot hold the Wan pack resident (all three components ~7.7 GB vs ~6.7 GB available on a
++    // 12 GB Galaxy S25), so stage it and keep the umT5 token table compact. Each stays overridable (e.g. ED_CPU_REPACK=0).
++    for (const auto& kv : {std::make_pair("ED_WAN_STAGE_WEIGHTS", "1"), std::make_pair("ED_T5_EMBEDDING_Q6_K", "1"),
++                           std::make_pair("ED_UMT5_SPARSE_EMBED", "1"), std::make_pair("ED_CONV_BF16", "0"),
++                           std::make_pair("ED_CPU_REPACK", "1")}) {
++        setenv(kv.first, kv.second, 0);
++    }
++#endif
+     ready_ = false;
+     runtime_ = &runtime;
+     version_ = loader.version();

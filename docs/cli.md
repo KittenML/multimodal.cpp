@@ -1,0 +1,179 @@
+# Command line
+
+```text
+multimodal pull <model[:precision]>
+multimodal run <model[:precision]> ["prompt" | input-file] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
+multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b]
+multimodal list [--all]
+multimodal show <model>
+multimodal rm <model[:precision]>
+```
+
+Leave off `:precision` to use the selected device's default for the model. An existing file after the model name fills its main input role, such as an audio file for transcription or a text file for speech. Use `--in` for named inputs. The CLI checks roles, parameter names and values before it loads the model. See [`serve` options](server.md).
+
+| Flag | Use |
+| --- | --- |
+| `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
+| `--offload auto\|none\|SIZE` | Set offloading for models that support it. A size such as `12GB` sets the device memory budget. |
+| `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
+| `--set key=value` | Set a model parameter. Repeat for additional parameters. |
+| `--task NAME` | Choose a task supported by the model, such as `translate`. |
+| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. |
+| `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
+| `--threads N` | Set the number of CPU threads. |
+| `--stream` | Receive output as it is generated, where supported. |
+| `-o FILE\|-`, `--output FILE\|-` | Choose a file and format by extension, or use `-` for standard output. |
+| `-v`, `--verbose` | Show startup, request and log details on standard error. |
+| `-q`, `--quiet` | Show only the result, warnings and errors. |
+| `--json` | Print machine-readable JSON on standard output. Use a file for binary output. |
+| `-h`, `--help` | Show command help. |
+
+Raw `.pcm` output is mono signed 16-bit little-endian (`s16le`) at the model's native sample rate, shown by `multimodal show`.
+
+## What you see
+
+Stage timings go to standard error. Progress displays appear in a terminal. The output path or transcript goes to standard output.
+
+```sh
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+```text
+cached   kokoro:f32                                             0.00 s
+loaded   kokoro:f32 on CPU                                      2.06 s
+speaking 5 chars (RTF 0.14)                                     0.20 s
+wrote    hello.wav   1.4 s, 24 kHz mono
+hello.wav
+```
+
+With `-v`, you also see the worker command, configuration and log paths, HTTP status and lines prefixed with `[runner]`. Here is the HTTP excerpt.
+
+```sh
+multimodal run kokoro "Hello" -o hello.wav -v
+```
+
+```text
+http     POST /v1/audio/speech
+http     200 OK
+```
+
+Use `-q` to print just the result and any warnings or errors.
+
+```sh
+multimodal run kokoro "Hello" -o hello.wav -q
+```
+
+```text
+hello.wav
+```
+
+With `--json`, `run` prints one object with the model, precision, device, backend, timings in seconds, output path and warnings.
+
+```sh
+multimodal run kokoro "Hello" -o hello.wav --json
+```
+
+```json
+{"backend":"cpu","cache_hit":true,"device":"cpu","model":"kokoro","output_path":"hello.wav","precision":"f32","timings":{"first_output":0.184560558,"load":2.108292245,"pull":4.1743e-05,"total":2.420575768},"warnings":[]}
+```
+
+## Errors and exit codes
+
+Errors come with a hint on standard error. If a model worker started, the CLI includes its log path and up to 20 lines from the end of the log.
+
+| Exit | Meaning | What to try |
+| --- | --- | --- |
+| 0 | Success | |
+| 1 | Invalid command, input, parameter or output path | Check `multimodal --help` or the options in `multimodal show kokoro` for Kokoro. |
+| 2 | Unknown model, unsupported device or unavailable precision | Check `multimodal list --all` and choose a device and precision available in your package. |
+| 3 | Download or checksum failure | Retry the pull. If access is gated, accept the licence at the URL in the hint and set `HF_TOKEN`. |
+| 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload auto` where supported. |
+| 5 | Inference or output failed | Check the request and log. |
+| 130 | Interrupted | Run the command again to retry. |
+
+An unknown model gets a suggestion when there is a close match.
+
+```sh
+multimodal run qwen3-tts "Hello" --device cpu
+```
+
+```text
+error: no model named 'qwen3-tts'
+hint: did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list
+```
+
+An unsupported precision gets the options for that device.
+
+```sh
+multimodal run ltx-2.5:f32 "A red kite sways over a grassy field" --device cuda:0
+```
+
+```text
+error: ltx-2.5:f32 is not available on CUDA
+hint: available here: q8_0 (default), q4_k
+```
+
+An out-of-range parameter gets the accepted range.
+
+```sh
+multimodal run ltx-2.5 "A red kite sways over a grassy field" --device cuda:0 --set frames=9999
+```
+
+```text
+error: --set frames=9999 is out of range (1-625) for ltx-2.5
+hint: valid --set keys: audio, audio_start_time, flow_shift, fps, frames, guidance, height, negative, seed, size, steps, width
+```
+
+When a model's CUDA or ROCm memory estimate exceeds free GPU memory, `run` warns and continues.
+
+```sh
+multimodal run ltx-2.5:q8_0 "A red kite sways over a grassy field" --device cuda:0
+```
+
+```text
+warning: ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)
+```
+
+If Hugging Face refuses access during this download, the hint points to the page where you can accept the licence.
+
+```sh
+multimodal pull ltx-2.5:q8_0
+```
+
+```text
+error: this model is gated on Hugging Face
+hint: accept the licence at https://huggingface.co/Lightricks/LTX-2.5, then set HF_TOKEN
+```
+
+## Manage models
+
+```sh
+multimodal list --all
+multimodal show kokoro
+multimodal pull kokoro:f32
+multimodal list
+```
+
+`list` shows cached models. `list --all` shows the full catalog. `show` lists precisions, supported devices, input roles, output formats and parameters. `run` downloads any missing model files. Use `pull` to download ahead of time. Downloads are resumable and checked with SHA-256. If a model needs local preparation, `pull` prints the preparation command. Set `HF_ENDPOINT` to use a Hugging Face mirror.
+
+Remove a cached precision with `rm`. Files shared with other pulled models or precisions stay in the cache.
+
+```sh
+multimodal rm kokoro:f32
+```
+
+## Files and offline use
+
+Set `MULTIMODAL_HOME` to use a different cache. The default is `~/.cache/multimodal` on Linux and macOS or `%LOCALAPPDATA%\multimodal` on Windows.
+
+| Directory | Contents |
+| --- | --- |
+| `models/<repo>/<revision>/` | Model files |
+| `runners/` | Generated model worker configurations |
+| `logs/` | Model worker logs |
+
+While online, use `multimodal pull kokoro:f32`. Once it finishes, use the same model, precision and `MULTIMODAL_HOME` offline.
+
+```sh
+multimodal run kokoro:f32 "Hello" -o hello.wav
+```

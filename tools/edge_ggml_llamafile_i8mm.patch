@@ -1,0 +1,51 @@
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -42,7 +42,8 @@
+ #include <omp.h>
+ #endif
+ 
+-#if defined(__ARM_FEATURE_SVE) || defined(__ARM_FEATURE_MATMUL_INT8)
++// edge: i8mm keeps llamafile for its F16/F32 GEMMs (sgemm.cpp leaves Q8_0/Q4_0 to the i8mm kernels there)
++#if defined(__ARM_FEATURE_SVE)
+ #undef GGML_USE_LLAMAFILE
+ #endif
+ 
+--- a/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -3862,7 +3862,17 @@
+         if (n < 8)
+             return false;
+         if (Btype == GGML_TYPE_F16) {
+-            tinyBLAS<8, float16x8_t, float16x8_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
++            // edge: widen to F32 before the FMA (as the VXE path does), so the K-long sums do not accumulate in FP16.
++            // ED_LLAMAFILE_F16_ACC=1 keeps upstream's FP16 accumulators: ~2x faster F16 GEMMs, less accurate.
++            static const bool f16_acc = getenv("ED_LLAMAFILE_F16_ACC") != nullptr && getenv("ED_LLAMAFILE_F16_ACC")[0] == '1';
++            if (f16_acc) {
++                tinyBLAS<8, float16x8_t, float16x8_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
++                    k, (const ggml_fp16_t *)A, lda,
++                    (const ggml_fp16_t *)B, ldb,
++                    (float *)C, ldc};
++                return tb.matmul(m, n);
++            }
++            tinyBLAS<4, float32x4_t, float32x4_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
+                 k, (const ggml_fp16_t *)A, lda,
+                 (const ggml_fp16_t *)B, ldb,
+                 (float *)C, ldc};
+@@ -3936,7 +3946,7 @@
+             params->ith, params->nth};
+         tb.matmul(m, n);
+         return true;
+-#elif defined(__ARM_FEATURE_DOTPROD)
++#elif defined(__ARM_FEATURE_DOTPROD) && !defined(__ARM_FEATURE_MATMUL_INT8)
+         tinyBLAS_Q0_ARM<block_q8_0> tb{
+             k, (const block_q8_0 *)A, lda,
+             (const block_q8_0 *)B, ldb,
+@@ -3973,7 +3983,7 @@
+             params->ith, params->nth};
+         tb.matmul(m, n);
+         return true;
+-#elif defined(__ARM_FEATURE_DOTPROD)
++#elif defined(__ARM_FEATURE_DOTPROD) && !defined(__ARM_FEATURE_MATMUL_INT8)
+         tinyBLAS_Q0_ARM<block_q4_0> tb{
+             k, (const block_q4_0 *)A, lda,
+             (const block_q8_0 *)B, ldb,

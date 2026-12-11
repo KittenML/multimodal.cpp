@@ -1,0 +1,200 @@
+"""Exercise the documented CLI errors without downloading a model."""
+
+import json
+import os
+
+if os.name != "nt":
+    import pty
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def check_errors(executable, env, cases):
+    for args, code, error, hint in cases:
+        result = subprocess.run(
+            [str(executable), *args],
+            env=env,
+            cwd=env["MULTIMODAL_HOME"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        expected = f"error: {error}\nhint: {hint}\n"
+        if (result.returncode, result.stdout, result.stderr) != (code, "", expected):
+            raise AssertionError(
+                f"multimodal {' '.join(args)}\n"
+                f"Expected exit {code} and stderr:\n{expected}"
+                f"Got exit {result.returncode}, stdout {result.stdout!r} and stderr:\n{result.stderr}"
+            )
+        print(f"PASS (exit {code}) multimodal {' '.join(args)}")
+
+
+def main(executable, published_catalog=None, backend="cpu"):
+    executable = Path(executable).resolve()
+    fixture_catalog = Path(__file__).resolve().parent / "catalog"
+    catalog = Path(published_catalog).resolve() if published_catalog else fixture_catalog
+    ltx_manifest = "ltx-2.5-dev.json" if published_catalog else "ltx-2.5.json"
+    ltx = json.loads((catalog / ltx_manifest).read_text(encoding="utf-8"))
+    ltx_keys = ", ".join(sorted(ltx["params"]))
+    cases = [
+        (
+            ["run", "qwen3-tts", "hello", "--device", "cpu"],
+            2,
+            "no model named 'qwen3-tts'",
+            "did you mean qwen3-tts-custom or qwen3-tts-base? See: multimodal list",
+        ),
+    ]
+    if backend == "cuda":
+        cases += [
+            (
+                ["run", "ltx-2.5:f32", "a kite", "--device", "cuda:0"],
+                2,
+                "ltx-2.5:f32 is not available on CUDA",
+                "available here: q8_0 (default), q4_k",
+            ),
+            (
+                ["run", "ltx-2.5", "a kite", "--device", "cuda:0", "--set", "frames=9999"],
+                1,
+                "--set frames=9999 is out of range (1-625) for ltx-2.5",
+                "valid --set keys: " + ltx_keys,
+            ),
+            (
+                ["run", "ltx-2.5", "a kite", "--device", "cuda:0", "--offload", "8..5GiB"],
+                1,
+                "invalid offload size '8..5GiB'",
+                "use --offload auto, none or a size such as 8GB",
+            ),
+            (
+                ["run", "ltx-2.5", "a kite", "--device", "cuda:0", "--offload", "8.5GiB", "-o", "-", "--json"],
+                1,
+                "binary stdout cannot be combined with --json",
+                "pass -o FILE to save the output",
+            ),
+        ]
+    with tempfile.TemporaryDirectory(prefix="multimodal-cli-errors-") as temp:
+        path = Path(temp)
+        env = os.environ.copy()
+        env.pop("HF_TOKEN", None)
+        env.update(
+            HF_ENDPOINT="http://127.0.0.1:1",
+            MULTIMODAL_HOME=temp,
+            MULTIMODAL_CATALOG_DIR=str(catalog),
+        )
+        check_errors(executable, env, cases)
+        if published_catalog:
+            (path / "blank.txt").write_text(" \t\n", encoding="utf-8")
+            (path / "wrong.png").touch()
+            output = path / "missing" / "audio.wav"
+            directory = path / "dir.wav"
+            directory.mkdir()
+            run = ["run", "kokoro"]
+            blank = ("kokoro needs text to speak", "pass nonblank text or a text file after the model name")
+            unsupported = "cuda" if backend != "cuda" else "rocm"
+            backend_label = {"cpu": "CPU", "cuda": "CUDA", "rocm": "ROCm", "metal": "Metal"}[backend]
+            unsupported_label = {"cuda": "CUDA", "rocm": "ROCm"}[unsupported]
+            check_errors(executable, env, [
+                (run + [" \t"], 1, *blank),
+                (run + ["blank.txt"], 1, *blank),
+                (run + ["Hello", "--voice", "af_heart+missing"], 1, "unknown voice 'missing' for kokoro",
+                 "see voices in multimodal show kokoro"),
+                (run + ["Hello", "-o", str(output)], 1, f"could not open output '{output}'",
+                 "choose a writable path with -o"),
+                (run + ["Hello", "-o", str(directory)], 1, f"could not write output '{directory}'",
+                 "choose a writable path with -o"),
+                (["run", "parakeet", "wrong.png"], 1,
+                 "input 'audio' needs one of these file types: wav, mp3, flac, opus, aac, m4a, ogg",
+                 "valid input roles: audio. See: multimodal show parakeet for accepted file types"),
+                (run + ["Hello", "--device", unsupported + ":0"], 2,
+                 f"{unsupported_label} is not available in this package ({backend_label} build)",
+                 f"install the {unsupported} package or use --device cpu"),
+                (["serve", "--device", unsupported + ":0"], 2,
+                 f"{unsupported_label} is not available in this package ({backend_label} build)",
+                 f"install the {unsupported} package or use --device cpu"),
+                (["run", "kokoro:q8_0", "Hello", "--device", "cpu"], 2, "kokoro:q8_0 is not available on CPU",
+                 "available here: f32 (default), bf16, f16, f32-multilingual, q4_k"),
+            ])
+            assert not (path / "models").exists(), "invalid input touched the model cache"
+            # A runner that this package does not build is refused before any download, as Kyutai and Mithi are in
+            # the Android package (cpu_platforms). The copy names a platform no host reports.
+            elsewhere = path / "elsewhere-catalog"
+            elsewhere.mkdir()
+            kyutai = json.loads((catalog / "kyutai.json").read_text(encoding="utf-8"))
+            for precision in kyutai["precisions"].values():
+                precision["cpu_platforms"] = ["ios-arm64"]
+            (elsewhere / "kyutai.json").write_text(json.dumps(kyutai), encoding="utf-8")
+            refused = ("runs on CPU only on ios-arm64", "see: multimodal show kyutai")
+            check_errors(executable, {**env, "MULTIMODAL_CATALOG_DIR": str(elsewhere)}, [
+                (["pull", "kyutai"], 2, "kyutai " + refused[0], refused[1]),
+                (["pull", "kyutai:bf16"], 2, "kyutai:bf16 " + refused[0], refused[1]),
+                (["run", "kyutai", "Hello", "--device", "cpu"], 2, "kyutai " + refused[0], refused[1]),
+            ])
+            assert not (path / "models").exists(), "a refused model touched the model cache"
+            # --device iphone reads the catalog as the phone's package (ios-arm64) on every computer: runners that
+            # ship only for other platforms, converted models and CPU-only precisions of Metal models are refused
+            # before any download or phone contact.
+            def manifest(name):
+                return json.loads((catalog / f"{name}.json").read_text(encoding="utf-8"))
+
+            phone_cases = []
+            for name in ("kyutai", "mithi", "chatterbox-turbo-clone"):
+                platforms = next(iter(manifest(name)["precisions"].values()))["cpu_platforms"]
+                assert "ios-arm64" not in platforms, name
+                for command in (["pull", name], ["run", name, "Hello"]):
+                    phone_cases.append((command + ["--device", "iphone"], 2,
+                                        f"{name} runs on CPU only on {', '.join(platforms)}",
+                                        f"see: multimodal show {name}"))
+            metal = [f"kokoro:{tag}" for tag, entry in sorted(manifest("kokoro")["precisions"].items())
+                     if "metal" in entry["backends"]]
+            phone_cases.append((["pull", "kokoro:bf16", "--device", "iphone"], 2,
+                                "kokoro:bf16 does not run on the iPhone",
+                                "on the iPhone kokoro runs on the GPU: use " + " or ".join(metal)))
+            converted = next(iter(manifest("minimax-h3-image")["precisions"]))
+            phone_cases.append((["pull", f"minimax-h3-image:{converted}", "--device", "iphone"], 2,
+                                f"minimax-h3-image:{converted} does not run on the iPhone",
+                                "it is converted from its original weights on a computer and runs there: "
+                                "see multimodal show minimax-h3-image"))
+            check_errors(executable, env, phone_cases)
+            assert not (path / "models").exists(), "a model refused on the iPhone touched the model cache"
+            # The Qwen3-TTS runner renders at speed 1.0 only, so the catalog offers no speed and the CLI refuses it
+            # before loading the model, on every platform.
+            qwen_keys = {
+                name: ", ".join(sorted(json.loads((catalog / f"{name}.json").read_text(encoding="utf-8"))["params"]))
+                for name in ("qwen3-tts-custom", "qwen3-tts-base")
+            }
+            check_errors(executable, env, [
+                (["run", "qwen3-tts-custom", "Hello", "--speed", "1.5", "--device", "cpu"], 1,
+                 "--speed is not supported by qwen3-tts-custom", "valid --set keys: " + qwen_keys["qwen3-tts-custom"]),
+                (["run", "qwen3-tts-base", "Hello", "--set", "speed=1.5", "--device", "cpu"], 1,
+                 "--set key 'speed' is not supported by qwen3-tts-base", "valid --set keys: " + qwen_keys["qwen3-tts-base"]),
+            ])
+            assert not (path / "models").exists(), "a refused speed touched the model cache"
+            if os.name != "nt":
+                master, slave = pty.openpty()
+                try:
+                    result = subprocess.run([executable, *run, "Hello", "-o", "-"], stdout=slave, stderr=subprocess.PIPE,
+                                            env=env, cwd=path, text=True, timeout=3)
+                    assert result.returncode == 1 and result.stderr == (
+                        "error: refusing to write binary output to a terminal\nhint: redirect stdout or use -o FILE\n"
+                    ), result
+                finally:
+                    os.close(slave)
+                    os.close(master)
+            ffmpeg = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+            missing_ffmpeg = path / ffmpeg
+            env["MULTIMODAL_FFMPEG"] = str(missing_ffmpeg)
+            check_errors(executable, env, [
+                (
+                    ["run", "kokoro", "hello", "--device", "cpu", "-o", "spoken.mp3"],
+                    5,
+                    f"ffmpeg was not found at {missing_ffmpeg}",
+                    f"restore the bundled executable at {executable.parent / ffmpeg}"
+                    " or set MULTIMODAL_FFMPEG to an executable path",
+                ),
+            ])
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

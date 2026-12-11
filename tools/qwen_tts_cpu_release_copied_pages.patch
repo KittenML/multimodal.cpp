@@ -1,0 +1,90 @@
+diff --git a/src/causal-trans-conv.h b/src/causal-trans-conv.h
+index 6f47234..5ad4288 100644
+--- a/src/causal-trans-conv.h
++++ b/src/causal-trans-conv.h
+@@ -74,6 +74,7 @@ static struct ggml_tensor * qwen_load_ctw_f32(WeightCtx * wctx, const GGUFModel
+         }
+     }
+ 
++    wctx_release_pages(raw, (size_t) IC * (size_t) K * (size_t) OC * ggml_type_size(src->type));
+     wctx->pending.push_back({ dst, dstp, (size_t) IC * (size_t) K * (size_t) OC * sizeof(float), 0 });
+     wctx->staging.push_back(std::move(buf));
+     return dst;
+diff --git a/src/gguf-weights.h b/src/gguf-weights.h
+index 1bb9469..976df34 100644
+--- a/src/gguf-weights.h
++++ b/src/gguf-weights.h
+@@ -260,6 +260,7 @@ static struct ggml_tensor * gf_load_tensor_f32(WeightCtx * wctx, const GGUFModel
+         ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw, data, (int) n);
+     }
+ 
++    wctx_release_pages(raw, n * ggml_type_size(src->type));
+     wctx->pending.push_back({ tensor, data, n * sizeof(float), 0 });
+     wctx->staging.push_back(std::move(buf));
+     return tensor;
+@@ -322,9 +323,9 @@ static struct ggml_tensor * gf_load_qkv_fused(WeightCtx *         wctx,
+         return gf.mapping + gf.data_offset + gguf_get_tensor_offset(gf.gguf, idx);
+     };
+ 
+-    wctx->pending.push_back({ fused, get_data(q_name), q_bytes, 0 });
+-    wctx->pending.push_back({ fused, get_data(k_name), k_bytes, q_bytes });
+-    wctx->pending.push_back({ fused, get_data(v_name), v_bytes, q_bytes + k_bytes });
++    wctx->pending.push_back({ fused, get_data(q_name), q_bytes, 0, gf.mapping, gf.file_size });
++    wctx->pending.push_back({ fused, get_data(k_name), k_bytes, q_bytes, gf.mapping, gf.file_size });
++    wctx->pending.push_back({ fused, get_data(v_name), v_bytes, q_bytes + k_bytes, gf.mapping, gf.file_size });
+     return fused;
+ }
+ 
+@@ -379,6 +380,7 @@ static struct ggml_tensor * gf_load_conv(WeightCtx * wctx, const GGUFModel & gf,
+         ggml_fp32_to_fp16_row(f32.data(), data, (int) n);
+     }
+ 
++    wctx_release_pages(raw, n * ggml_type_size(src->type));
+     wctx->pending.push_back({ tensor, (const void *) data, n * sizeof(ggml_fp16_t), 0 });
+     wctx->staging.push_back(std::move(buf));
+     return tensor;
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index fb6a905..ac236e5 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -44,6 +44,30 @@ struct WeightCtx {
+     std::vector<std::unique_ptr<float[]>> staging;
+ };
+ 
++#if defined(__linux__)
++#    include <sys/mman.h>
++#    include <unistd.h>
++#endif
++
++// Drop the whole pages of a read-only checkpoint range nothing reads again
++// (its bytes now live in a backend buffer, or in a converted copy) from
++// this process. They would otherwise stay resident as mapped file pages
++// next to the copy for the life of the model; a later touch would only
++// refault the same bytes from the page cache.
++static void wctx_release_pages(const void * src, size_t nbytes) {
++#if defined(__linux__)
++    const uintptr_t page  = (uintptr_t) sysconf(_SC_PAGESIZE);
++    const uintptr_t first = ((uintptr_t) src + page - 1) & ~(page - 1);
++    const uintptr_t last  = ((uintptr_t) src + nbytes) & ~(page - 1);
++    if (last > first) {
++        madvise((void *) first, (size_t) (last - first), MADV_DONTNEED);
++    }
++#else
++    (void) src;
++    (void) nbytes;
++#endif
++}
++
+ static void wctx_init(WeightCtx * wctx, int n_tensors) {
+     size_t                  ctx_size = (size_t) n_tensors * ggml_tensor_overhead() + 1024;
+     struct ggml_init_params params   = {
+@@ -127,6 +151,9 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+             continue;
+         }
+         ggml_backend_tensor_set(pc.tensor, pc.src, pc.offset, pc.nbytes);
++        if (pc.file_base) {  // copied out of the checkpoint mapping
++            wctx_release_pages(pc.src, pc.nbytes);
++        }
+         total += pc.nbytes;
+     }
+     qt_log(QT_LOG_INFO, "[WeightCtx] Loaded %zu tensors, %.1f MB into backend", wctx->pending.size(),

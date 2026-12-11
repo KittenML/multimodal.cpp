@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
+set -euo pipefail
+
+usage='usage: build_kitten_asr_sdk.sh PREFIX cpu|metal|rocm|cuda|android|ios [GPU_ARCH]'
+destination=${1:?$usage}
+backend=${2:?$usage}
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/multimodal-kasr.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+
+llama_pin=9048bad8d6e3a0f9f1726e238e451181c7e02613
+options=(-DGGML_METAL=OFF -DGGML_HIP=OFF -DGGML_CUDA=OFF)
+case "$backend" in
+  cpu) ;;
+  android)
+    ndk=${ANDROID_NDK:?Set ANDROID_NDK to Android NDK r27c or newer}
+    options+=("-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake"
+              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static
+              -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
+              # The package's ARM64 baseline (packaging/runners.json, checked by the CLI): without it ggml builds for
+              # plain Armv8.0 and its matrix kernels have no dot-product or FP16 instructions.
+              -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16)
+    ;;
+  metal)
+    if [[ $(uname -s) != Darwin ]]; then
+      printf '%s\n' 'The KittenASR Metal SDK requires macOS.' >&2
+      exit 2
+    fi
+    options+=(-DGGML_METAL=ON -DCMAKE_OSX_ARCHITECTURES=arm64)
+    ;;
+  ios)
+    options+=("-DCMAKE_TOOLCHAIN_FILE=${IOS_TOOLCHAIN:?Set IOS_TOOLCHAIN to the iPhoneOS toolchain file}"
+              -DGGML_METAL=ON -DGGML_CPU_ARM_ARCH=armv8.6-a+dotprod+i8mm+fp16)
+    ;;
+  rocm)
+    rocm=${ROCM_PATH:-/opt/rocm}
+    export PATH="$rocm/bin:$PATH"
+    options+=(-DGGML_HIP=ON "-DCMAKE_HIP_ARCHITECTURES=${3:-gfx1100}"
+              "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$rocm" "-DCMAKE_PREFIX_PATH=$rocm")
+    ;;
+  cuda)
+    options+=(-DGGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=${3:-86}")
+    ;;
+  *) printf '%s\n' "$usage" >&2; exit 2 ;;
+esac
+
+fetch_pin() {
+  local checkout=$1 repository=$2 revision=$3
+  git init -q "$checkout"
+  git -C "$checkout" -c http.version=HTTP/1.1 fetch --quiet --depth=1 "$repository" "$revision"
+  test "$(git -C "$checkout" rev-parse FETCH_HEAD)" = "$revision"
+}
+
+# The engine is models/kitten_asr/kasr; its ggml, libllama and libmtmd come from llama.cpp at llama_pin plus
+# KittenML's changes (llama.cpp.patch). KASR_LLAMA_SOURCE may name an existing checkout of llama_pin.
+engine="$root/../models/kitten_asr/kasr"
+llama="$scratch/llama.cpp"
+if [[ -n ${KASR_LLAMA_SOURCE:-} ]]; then
+  git init -q "$llama"
+  git -C "$KASR_LLAMA_SOURCE" archive "$llama_pin" | tar -xf - -C "$llama"
+else
+  fetch_pin "$llama" https://github.com/ggml-org/llama.cpp.git "$llama_pin"
+  git -C "$llama" -c core.autocrlf=false checkout --quiet --detach FETCH_HEAD
+fi
+git -C "$llama" apply --check "$engine/llama.cpp.patch"
+git -C "$llama" apply "$engine/llama.cpp.patch"
+
+mkdir -p "$destination"
+prefix=$(cd "$destination" && pwd)
+cmake -S "$engine" -B "$scratch/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      "-DKASR_LLAMA_DIR=$llama" "${options[@]}"
+cmake --build "$scratch/build" --target kasr --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+cmake --install "$scratch/build" --component sdk --prefix "$prefix"
+if [[ "$backend" == ios ]]; then
+  if [[ $(uname -s) == Darwin ]]; then
+    libtool=(xcrun --sdk iphoneos libtool)
+  else
+    libtool=("llvm-libtool-darwin${IOS_LLVM_SUFFIX:--19}")
+  fi
+  llama="$scratch/build/llama.cpp"
+  ggml="$llama/ggml/src"
+  "${libtool[@]}" -static -o "$prefix/lib/libkasr.a" "$scratch/build/libkasr.a" \
+    "$llama/src/libllama.a" "$llama/tools/mtmd/libmtmd.a" "$llama/vendor/hash/libvendor-hash.a" \
+    "$ggml/libggml.a" "$ggml/libggml-base.a" "$ggml/libggml-cpu.a" "$ggml/ggml-metal/libggml-metal.a"
+fi

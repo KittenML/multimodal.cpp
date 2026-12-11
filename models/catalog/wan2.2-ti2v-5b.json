@@ -1,0 +1,289 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "wan2.2-ti2v-5b",
+  "aliases": ["wan"],
+  "name": "Wan2.2 TI2V-5B",
+  "kind": "video",
+  "runner": "video",
+  "server_model": "wan2.2-ti2v-5b",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B",
+  "gated": false,
+  "tasks": ["t2v", "i2v"],
+  "inputs": {
+    "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
+    "image": {"types": ["png"], "tasks": ["i2v"], "required": true, "server": "image"}
+  },
+  "params": {
+    "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 4096},
+    "height": {"type": "int", "server": "height", "default": 320, "min": 32, "max": 4096},
+    "frames": {"type": "int", "server": "num_frames", "default": 9, "min": 1, "max": 625},
+    "fps": {"type": "int", "server": "fps", "default": 24, "min": 1, "max": 120},
+    "steps": {"type": "int", "server": "steps", "default": 6, "min": 1, "max": 250, "flag": "--steps"},
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 84037,
+      "min": 0,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 6, "min": 0, "max": 100},
+    "negative_prompt": {
+      "type": "string",
+      "server": "negative_prompt",
+      "default": "text, subtitles, distorted shapes, frozen motion, clipping"
+    },
+    "flow_shift": {"type": "float", "server": "flow_shift", "default": 3, "min": 0, "max": 20}
+  },
+  "outputs": {"formats": ["mp4"], "default": "mp4", "stream": false},
+  "route": "/v1/clips",
+  "precisions": {
+    "mixed": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm"],
+      "files": [
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-f16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
+      ],
+      "memory_gb": 22,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.2-ti2v-5b",
+        "backend": "edge-wan",
+        "max_inflight": 1,
+        "identity": {"model_revision": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e", "dtype": "mixed", "quant": "q8_0"},
+        "assets": {
+          "diffusion": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-f16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+          "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "stage_weights": true
+            }
+          }
+        }
+      },
+      "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-bf16.gguf", "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-bf16.gguf", "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-bf16.gguf"],
+      "memory_gb": 23,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 21.693359375,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 15.1357421875,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "wan2.2-ti2v-5b",
+        "backend": "edge-wan",
+        "max_inflight": 1,
+        "identity": {"model_revision": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e", "dtype": "bf16", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-bf16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-bf16.gguf",
+          "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-bf16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "stage_weights": true
+            }
+          },
+          "rocm": {"options": {"text_encoder_offload": true}},
+          "metal": {"options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+        }
+      },
+      "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-f16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "wan2.2-ti2v-5b",
+        "backend": "edge-wan",
+        "max_inflight": 1,
+        "identity": {"model_revision": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e", "dtype": "fp16", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-f16.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f16.gguf",
+          "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "stage_weights": true
+            }
+          },
+          "rocm": {"options": {"text_encoder_offload": true}},
+          "metal": {"options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+        }
+      },
+      "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
+    },
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-f32.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f32.gguf",
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "wan2.2-ti2v-5b",
+        "backend": "edge-wan",
+        "max_inflight": 1,
+        "identity": {"model_revision": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e", "dtype": "fp32", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-f32.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f32.gguf",
+          "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f32.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "stage_weights": true
+            }
+          },
+          "rocm": {"options": {"text_encoder_offload": true}},
+          "metal": {"options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+        }
+      },
+      "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-q8_0.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "wan2.2-ti2v-5b",
+        "backend": "edge-wan",
+        "max_inflight": 1,
+        "identity": {"model_revision": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e", "dtype": "q8_0", "quant": "q8_0"},
+        "assets": {
+          "diffusion": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-q8_0.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
+          "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "stage_weights": true
+            }
+          },
+          "rocm": {"options": {"text_encoder_offload": true}},
+          "metal": {"options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+        }
+      },
+      "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["metal"],
+      "files": [
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-q4_k_s.gguf",
+        "Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q4_k_s.gguf",
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf",
+        "Wan2.2-TI2V-5B-GGUF/wan2.2-vae-pig-fp32-f16.gguf"
+      ],
+      "memory_gb": 8,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "wan2.2-ti2v-5b",
+        "backend": "edge-wan",
+        "max_inflight": 1,
+        "identity": {"model_revision": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e", "dtype": "q4_k", "quant": "q4_k"},
+        "assets": {
+          "diffusion": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-ti2v-5b-q4_k_s.gguf",
+          "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q4_k_s.gguf",
+          "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "stage_weights": true
+            }
+          },
+          "rocm": {"options": {"text_encoder_offload": true}},
+          "metal": {
+            "assets": {"vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-pig-fp32-f16.gguf"},
+            "identity": {"dtype": "mixed", "quant": "q4_k_s"},
+            "options": {"threads": 6, "max_vram_gb": 0}
+          }
+        }
+      },
+      "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
+    }
+  },
+  "features": {
+    "text_to_video": "now",
+    "image_to_video": "partial",
+    "flow_shift": "now",
+    "publisher_resolution": "partial"
+  }
+}

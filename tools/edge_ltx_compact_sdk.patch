@@ -1,0 +1,36 @@
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -3,6 +3,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
+ #include <memory>
+ #include <string>
+ #include <tuple>
+@@ -1174,6 +1175,24 @@
+             }
+             auto t      = ggml_reshape_3d(ctx->ggml_ctx, timestep, dim, coeff, timestep->ne[1]);
+             auto s      = ggml_reshape_3d(ctx->ggml_ctx, table, dim, coeff, 1);
++            static const bool compact_modulation = [] {
++                const char* setting = std::getenv("ED_LTX_COMPACT_MODULATION");
++                return setting != nullptr && setting[0] == '1' && setting[1] == '\0';
++            }();
++            if (compact_modulation && t->type == GGML_TYPE_F32 && s->type == GGML_TYPE_F32 && t->ne[2] > 1) {
++                // Add only the selected coefficients. The learned row broadcasts
++                // across tokens, so the graph need not materialize either repeat.
++                std::vector<ggml_tensor*> values;
++                values.reserve(static_cast<size_t>(count));
++                for (int64_t i = start; i < start + count; ++i) {
++                    auto token_values = ggml_view_3d(ctx->ggml_ctx, t, dim, 1, t->ne[2],
++                                                     t->nb[1], t->nb[2], static_cast<size_t>(i) * t->nb[1]);
++                    auto learned_row = ggml_view_3d(ctx->ggml_ctx, s, dim, 1, 1,
++                                                    s->nb[1], s->nb[2], static_cast<size_t>(i) * s->nb[1]);
++                    values.push_back(ggml_add(ctx->ggml_ctx, token_values, learned_row));
++                }
++                return values;
++            }
+             auto e      = ggml_new_tensor_3d(ctx->ggml_ctx, timestep->type, dim, coeff, timestep->ne[1]);
+             t           = ggml_repeat(ctx->ggml_ctx, t, e);
+             s           = ggml_repeat(ctx->ggml_ctx, s, e);

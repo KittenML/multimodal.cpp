@@ -1,0 +1,6 @@
+{"engines": {"default": {"device_kind": "hip", "device": 0, "lane": "amd-rx7900xtx",
+                         "lanes_json": "./turbo-hip/config/lanes.json"}},
+ "models": [{"name": "chatterbox-turbo", "backend": "multimodal", "plugin": "chatterbox-turbo",
+             "options": {"pack": "assets/turbo/turbo.vcpack", "max_slots": 64, "render_workers": 3,
+                         "kv_mb": 6144, "max_new": 1001, "graphs": true},
+             "default_voice": "default", "max_inflight": 64, "max_queue": 256, "queue_timeout_ms": 900000}]}

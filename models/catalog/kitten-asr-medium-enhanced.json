@@ -1,0 +1,123 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "kitten-asr-medium-enhanced",
+  "aliases": [],
+  "name": "KittenASR Medium Enhanced",
+  "kind": "transcription",
+  "runner": "kitten-asr",
+  "server_model": "kitten-asr-medium-enhanced",
+  "license": "No listed weight licence",
+  "license_url": "https://huggingface.co/KittenML/kitten-asr-medium-enhanced/tree/f29a5f182e92c172315e1f306fdf29b2a615c3ce",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "params": {
+    "language": {"type": "string", "flag": "--language", "server": "language"},
+    "prompt": {"type": "string", "server": "prompt"},
+    "timestamps": {"type": "enum", "values": ["segment"], "server": "timestamp_granularities[]"},
+    "max_chunk_sec": {"type": "float", "min": 10, "max": 300, "server": "control.max_chunk_sec"}
+  },
+  "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": [
+        "KittenASR-Medium-Enhanced-GGUF/bf16/encoder.gguf",
+        "KittenASR-Medium-Enhanced-GGUF/bf16/decoder.gguf",
+        "KittenASR-Medium-Enhanced-GGUF/bf16/manifest.json"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 4.4312744140625,
+          "memory_gb_source": "measured"
+        },
+        "metal": {
+          "memory_gb": 4.219970703125,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "host RSS"
+        }
+      },
+      "server_config": {
+        "name": "kitten-asr-medium-enhanced",
+        "backend": "multimodal",
+        "pack": "$dir:KittenASR-Medium-Enhanced-GGUF/bf16/manifest.json",
+        "revision": "f29a5f182e92c172315e1f306fdf29b2a615c3ce",
+        "dtype": "bf16",
+        "quant": "none",
+        "options": {"runtime": "native"}
+      }
+    },
+    "int4": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "KittenASR-Medium-Enhanced-GGUF/int4/encoder.gguf",
+        "KittenASR-Medium-Enhanced-GGUF/int4/decoder.gguf",
+        "KittenASR-Medium-Enhanced-GGUF/int4/manifest.json"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 2.917,
+          "memory_gb_source": "measured"
+        },
+        "metal": {
+          "memory_gb": 2.408,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "host RSS"
+        }
+      },
+      "server_config": {
+        "name": "kitten-asr-medium-enhanced",
+        "backend": "multimodal",
+        "pack": "$dir:KittenASR-Medium-Enhanced-GGUF/int4/manifest.json",
+        "revision": "f29a5f182e92c172315e1f306fdf29b2a615c3ce",
+        "dtype": "bf16",
+        "quant": "q4_k_m",
+        "options": {"runtime": "native"}
+      }
+    },
+    "int8": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": [
+        "KittenASR-Medium-Enhanced-GGUF/int8/encoder.gguf",
+        "KittenASR-Medium-Enhanced-GGUF/int8/decoder.gguf",
+        "KittenASR-Medium-Enhanced-GGUF/int8/manifest.json"
+      ],
+      "memory_gb": 0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 4.266,
+          "memory_gb_source": "measured"
+        },
+        "metal": {
+          "memory_gb": 2.455,
+          "memory_gb_source": "estimate",
+          "memory_gb_scope": "host RSS"
+        }
+      },
+      "server_config": {
+        "name": "kitten-asr-medium-enhanced",
+        "backend": "multimodal",
+        "pack": "$dir:KittenASR-Medium-Enhanced-GGUF/int8/manifest.json",
+        "revision": "f29a5f182e92c172315e1f306fdf29b2a615c3ce",
+        "dtype": "bf16",
+        "quant": "q8_0",
+        "options": {"runtime": "native"}
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "language": "partial",
+    "prompt": "partial",
+    "timestamps": "partial",
+    "long_audio": "partial",
+    "batch": "future",
+    "annotations": "now"
+  }
+}

@@ -1,0 +1,61 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 2a50571..4c639a8 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -4453,6 +4453,39 @@ protected:
+         runtime_const_cache_.clear();
+     }
+ 
++    static bool async_view_check_enabled() {
++        static const bool on = [] {
++            const char* e = std::getenv("ED_ASYNC_VIEW_CHECK");
++            return e != nullptr && e[0] == '1';
++        }();
++        return on;
++    }
++
++    void log_stale_graph_views(ggml_cgraph* gf) {
++        size_t stale = 0;
++        const auto check = [&](ggml_tensor* t, const char* kind) {
++            if (t == nullptr || t->view_src == nullptr || t->view_src->data == nullptr || t->data == nullptr) {
++                return;
++            }
++            void* want = static_cast<char*>(t->view_src->data) + t->view_offs;
++            if (t->data != want) {
++                if (stale < 8) {
++                    LOG_WARN("%s stale %s view '%s' of '%s': data=%p expected=%p (src buffer %s)", get_desc().c_str(), kind,
++                             t->name, t->view_src->name, t->data, want,
++                             t->view_src->buffer != nullptr ? ggml_backend_buffer_name(t->view_src->buffer) : "none");
++                }
++                ++stale;
++            }
++        };
++        const int n_leafs = sd::ggml_graph_cut::leaf_count(gf);
++        for (int i = 0; i < n_leafs; ++i) check(sd::ggml_graph_cut::leaf_tensor(gf, i), "leaf");
++        const int n_nodes = ggml_graph_n_nodes(gf);
++        for (int i = 0; i < n_nodes; ++i) check(ggml_graph_node(gf, i), "node");
++        if (stale > 0) {
++            LOG_WARN("%s async segment: %zu graph views had stale weight bindings (refreshed)", get_desc().c_str(), stale);
++        }
++    }
++
+     void refresh_graph_view_bindings(ggml_cgraph* gf) {
+         GGML_ASSERT(gf != nullptr);
+         const int n_leafs = sd::ggml_graph_cut::leaf_count(gf);
+@@ -6647,8 +6680,14 @@ protected:
+         // touches views whose view_src is already materialized, so compute
+         // intermediates are untouched. Skipped when params were pre-swapped by the
+         // async double-buffer caller or when no offload is configured.
+-        if (!params_already_resident &&
+-            params_backend != runtime_backend) {
++        if (params_backend != runtime_backend) {
++            // The async segment prefetch swaps weights into its slot buffer before this call, so views
++            // built over those weights (e.g. per-block slices) still carry the host / mapped-file address.
++            // Re-derive them on that path too; with mapped (pageable) weights a stale view is an illegal
++            // device access, with pinned host weights it silently read over PCIe.
++            if (params_already_resident && async_view_check_enabled()) {
++                log_stale_graph_views(gf);
++            }
+             refresh_graph_view_bindings(gf);
+         }
+ 

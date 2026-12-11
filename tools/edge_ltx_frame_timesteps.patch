@@ -1,0 +1,103 @@
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index e908b42..e5651f6 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -35,10 +35,28 @@ namespace LTXV {
+         return mod;
+     }
+ 
++    // Per-frame modulation [dim, 1, frames] (see LTXAVRunner::frame_timesteps): broadcast it over each
++    // frame's tokens (frame-major order) instead of materialising a [dim, tokens] tensor per value.
++    __STATIC_INLINE__ bool frame_modulation(const ggml_tensor* x, const ggml_tensor* mod) {
++        return mod != nullptr && x != nullptr && mod->ne[1] == 1 && mod->ne[2] > 1 && mod->ne[3] == 1 &&
++               mod->ne[2] != x->ne[1] && x->ne[1] % mod->ne[2] == 0 && x->ne[3] == 1;
++    }
++
++    __STATIC_INLINE__ ggml_tensor* frame_tokens(ggml_context* ctx, ggml_tensor* x, int64_t frames) {
++        if (!ggml_is_contiguous(x)) {
++            x = ggml_cont(ctx, x);
++        }
++        return ggml_reshape_4d(ctx, x, x->ne[0], x->ne[1] / frames, frames, x->ne[2]);
++    }
++
+     __STATIC_INLINE__ ggml_tensor* modulate(ggml_context* ctx,
+                                             ggml_tensor* x,
+                                             ggml_tensor* shift,
+                                             ggml_tensor* scale) {
++        if (frame_modulation(x, shift) && frame_modulation(x, scale) && shift->ne[2] == scale->ne[2]) {
++            auto y = dit::modulate(ctx, frame_tokens(ctx, x, shift->ne[2]), shift, scale, true);
++            return ggml_reshape_3d(ctx, y, x->ne[0], x->ne[1], x->ne[2]);
++        }
+         shift = align_token_modulation(ctx, x, shift);
+         scale = align_token_modulation(ctx, x, scale);
+         return dit::modulate(ctx, x, shift, scale, true);
+@@ -47,6 +65,10 @@ namespace LTXV {
+     __STATIC_INLINE__ ggml_tensor* apply_gate(ggml_context* ctx,
+                                               ggml_tensor* x,
+                                               ggml_tensor* gate) {
++        if (frame_modulation(x, gate)) {
++            auto y = ggml_mul(ctx, frame_tokens(ctx, x, gate->ne[2]), gate);
++            return ggml_reshape_3d(ctx, y, x->ne[0], x->ne[1], x->ne[2]);
++        }
+         gate = align_token_modulation(ctx, x, gate);
+         return ggml_mul(ctx, x, gate);
+     }
+@@ -2132,6 +2154,38 @@ namespace LTXV {
+             return measure_compute_buffer(get_graph);
+         }
+ 
++        // I2V conditions whole latent frames, so its per-token timesteps are constant within each frame:
++        // pass one per frame and the blocks broadcast them (LTXV::frame_modulation). That skips the
++        // per-token AdaLN GEMMs and the per-token [dim, tokens] modulation tensors in every block.
++        // ED_LTX_FRAME_TIMESTEPS=0 keeps per-token timesteps.
++        sd::Tensor<float> frame_timesteps_;
++        const sd::Tensor<float>& frame_timesteps(const sd::Tensor<float>& x, const sd::Tensor<float>& ts, bool audio_uses_video_ts) {
++            static const bool enabled = [] {
++                const char* v = std::getenv("ED_LTX_FRAME_TIMESTEPS");
++                return v == nullptr || std::string_view(v) != "0";
++            }();
++            // Audio without its own timesteps would share the video ones; keep that path per-token.
++            if (!enabled || audio_uses_video_ts || x.dim() < 3 || ts.dim() != 1) {
++                return ts;
++            }
++            const int64_t hw = x.shape()[0] * x.shape()[1], frames = x.shape()[2];
++            if (frames < 2 || hw < 2 || ts.numel() != hw * frames) {
++                return ts;
++            }
++            std::vector<float> per_frame(static_cast<size_t>(frames));
++            const float* v = ts.data();
++            for (int64_t f = 0; f < frames; ++f) {
++                for (int64_t i = 1; i < hw; ++i) {
++                    if (v[f * hw + i] != v[f * hw]) {
++                        return ts;
++                    }
++                }
++                per_frame[static_cast<size_t>(f)] = v[f * hw];
++            }
++            frame_timesteps_ = sd::Tensor<float>::from_vector(std::move(per_frame));
++            return frame_timesteps_;
++        }
++
+         sd::Tensor<float> compute(int n_threads,
+                                   const sd::Tensor<float>& x,
+                                   const sd::Tensor<float>& timesteps,
+@@ -2141,8 +2195,9 @@ namespace LTXV {
+                                   int audio_length                         = 0,
+                                   float frame_rate                         = 24.f,
+                                   const sd::Tensor<float>& video_positions = {}) {
++            const sd::Tensor<float>& ts = frame_timesteps(x, timesteps, audio_timesteps.empty() && (!audio_x.empty() || audio_length > 0));
+             auto get_graph = [&]() -> ggml_cgraph* {
+-                return build_graph(x, timesteps, context, audio_x, audio_timesteps, audio_length, frame_rate, video_positions);
++                return build_graph(x, ts, context, audio_x, audio_timesteps, audio_length, frame_rate, video_positions);
+             };
+             if (reuse_graph_enabled() && !can_attempt_graph_cut_segmented_compute()) {
+                 // Build the step graph once per request and refresh only its inputs. ordered_inputs follows
+@@ -2153,7 +2208,7 @@ namespace LTXV {
+                 const sd::Tensor<float>& ax = audio_x.empty() ? split.second : audio_x;
+                 std::vector<const sd::Tensor<float>*> ordered_inputs{&split.first};
+                 if (!ax.empty()) ordered_inputs.push_back(&ax);
+-                ordered_inputs.push_back(&timesteps);
++                ordered_inputs.push_back(&ts);
+                 if (!audio_timesteps.empty()) ordered_inputs.push_back(&audio_timesteps);
+                 if (!context.empty()) ordered_inputs.push_back(&context);
+                 return restore_trailing_singleton_dims(GGMLRunner::compute_reuse<float>(get_graph, ordered_inputs, n_threads),

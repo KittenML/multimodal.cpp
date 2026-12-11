@@ -1,0 +1,4 @@
+// kernels/hip/conv/kernels.def: the conv kernels for hip, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Owner: the conv family agent (one writer per family). Example (not compiled):
+//   MM_KERNEL(conv, example_f32, hip, mm_conv_example_f32_launch, "f32", BatchInvariant)

@@ -1,0 +1,133 @@
+--- a/qwen_asr.c
++++ b/qwen_asr.c
+@@ -1230,11 +1230,30 @@
+  *   ([cached windows] + [current partial window]).
+  * ======================================================================== */
+ 
++#define QWEN_LIVE_ABORTED 2
++
++void qwen_live_audio_cancel(qwen_live_audio_t *live) {
++    pthread_mutex_lock(&live->mutex);
++    live->eof = QWEN_LIVE_ABORTED;
++    live->n_samples = 0;
++    pthread_cond_signal(&live->cond);
++    pthread_mutex_unlock(&live->mutex);
++}
++
++static int live_audio_cancelled(qwen_live_audio_t *live) {
++    if (!live) return 0;
++    pthread_mutex_lock(&live->mutex);
++    int cancelled = live->eof == QWEN_LIVE_ABORTED;
++    pthread_mutex_unlock(&live->mutex);
++    return cancelled;
++}
++
+ /* Internal streaming implementation. When live!=NULL, audio is read
+  * incrementally from the live buffer; when NULL, samples/n_samples
+  * provide the complete audio upfront. */
+ static char *stream_impl(qwen_ctx_t *ctx, const float *samples, int n_samples,
+                           qwen_live_audio_t *live) {
++    if (live_audio_cancelled(live)) return NULL;
+     const qwen_config_t *cfg = &ctx->config;
+     int dim = cfg->dec_hidden;
+     int chunk_samples = (int)(ctx->stream_chunk_sec * QWEN_SAMPLE_RATE);
+@@ -1460,6 +1479,10 @@
+             while (live->sample_offset + live->n_samples < want && !live->eof)
+                 pthread_cond_wait(&live->cond, &live->mutex);
+ 
++            if (live->eof == QWEN_LIVE_ABORTED) {
++                pthread_mutex_unlock(&live->mutex);
++                break;
++            }
+             int64_t live_start = live->sample_offset;
+             int64_t live_count = live->n_samples;
+             int64_t live_end = live_start + live_count;
+@@ -1562,6 +1585,10 @@
+             int enc_failed = 0;
+ 
+             while (next_window_start < full_end) {
++                if (live_audio_cancelled(live)) {
++                    enc_failed = 1;
++                    break;
++                }
+                 int64_t ws = next_window_start;
+                 int64_t ws_local_off = ws - local_base_sample;
+                 if (ws_local_off < 0 ||
+@@ -1605,7 +1632,7 @@
+ 
+             float *partial_enc = NULL;
+             int partial_seq = 0;
+-            if (!enc_failed && full_end < audio_cursor) {
++            if (!enc_failed && full_end < audio_cursor && !live_audio_cancelled(live)) {
+                 int64_t partial_samples64 = audio_cursor - full_end;
+                 int64_t partial_off64 = full_end - local_base_sample;
+                 if (partial_samples64 > INT_MAX || partial_off64 < 0 ||
+@@ -1711,6 +1738,11 @@
+             }
+         }
+ 
++        if (live_audio_cancelled(live)) {
++            free(enc_output);
++            break;
++        }
++
+         /* ---- Build input embeddings ---- */
+         /* [PREFIX_HEAD] [prompt] [PREFIX_TAIL] [audio] [SUFFIX_BASE] [force-lang] [prefix_tokens] */
+         int prefix_len = PREFIX_HEAD_LEN + ctx->n_prompt_tokens + PREFIX_TAIL_LEN;
+@@ -1767,6 +1799,11 @@
+                                   ctx->decoder.tok_embeddings_bf16,
+                                   raw_tokens[prefix_offset + i], dim);
+ 
++        if (live_audio_cancelled(live)) {
++            free(input_embeds);
++            break;
++        }
++
+         /* ---- Decoder prefill + first token ---- */
+         t0 = get_time_ms();
+         int prefill_len = total_seq - 1;
+@@ -1790,6 +1827,10 @@
+                                  input_embeds + (size_t)reused_prefill * dim,
+                                  delta_prefill);
+         }
++        if (live_audio_cancelled(live)) {
++            free(input_embeds);
++            break;
++        }
+         prefill_total_tokens += prefill_len;
+         prefill_reused_tokens += reused_prefill;
+ 
+@@ -1840,7 +1881,7 @@
+         }
+         int n_chunk_tokens = 0;
+ 
+-        while (n_generated < max_new_tokens) {
++        while (n_generated < max_new_tokens && !live_audio_cancelled(live)) {
+             n_generated++;
+             if (token == QWEN_TOKEN_ENDOFTEXT || token == QWEN_TOKEN_IM_END) break;
+ 
+@@ -1850,6 +1891,11 @@
+             token = qwen_decoder_forward(ctx, tmp_embed);
+         }
+ 
++        if (live_audio_cancelled(live)) {
++            free(chunk_tokens);
++            break;
++        }
++
+         double decode_ms = get_time_ms() - t0;
+         ctx->perf_decode_ms += decode_ms;
+         if (qwen_verbose >= 2)
+--- a/qwen_asr.h
++++ b/qwen_asr.h
+@@ -304,6 +304,10 @@
+  * Tokens are emitted via the token callback as they become "fixed". */
+ char *qwen_transcribe_stream_live(qwen_ctx_t *ctx, qwen_live_audio_t *live);
+ 
++/* Wake a live stream and stop at the next encoder or decoder boundary. */
++#define QWEN_LIVE_ASR_CANCELLATION 1
++void qwen_live_audio_cancel(qwen_live_audio_t *live);
++
+ /* ========================================================================
+  * Internal Functions
+  * ======================================================================== */

@@ -1,0 +1,55 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace vc::media {
+
+struct MiniMaxH3Image {
+  size_t height;
+  size_t width;
+  std::vector<float> rgb;
+};
+
+struct MiniMaxH3ImageReference {
+  size_t height;
+  size_t width;
+  std::vector<float> normalized_pixels;
+  size_t vision_height;
+  size_t vision_width;
+  size_t prompt_offset;
+  std::vector<float> vision_patches;
+};
+
+// Executes MiniMax-H3-Image's original safetensors through GGML. Token IDs are the
+// publisher tokenizer's verbatim prompt encoding with no inserted special tokens.
+class MiniMaxH3ImageRuntime {
+ public:
+  MiniMaxH3ImageRuntime(const std::filesystem::path& model, std::string backend, bool resident_activations = false,
+                        size_t resident_denoising_layers = 0, bool release_weight_pages = false,
+                        bool pin_denoising_weights = false, int threads = 0, size_t prompt_cache_entries = 4,
+                        // >= 0: keep as many denoising layers resident as fit (0 = free memory, else this many MiB)
+                        // and stream the rest from pinned memory, double-buffered; overrides resident_denoising_layers.
+                        int64_t offload_budget_mib = -1);
+  ~MiniMaxH3ImageRuntime();
+  MiniMaxH3ImageRuntime(const MiniMaxH3ImageRuntime&) = delete;
+  MiniMaxH3ImageRuntime& operator=(const MiniMaxH3ImageRuntime&) = delete;
+
+  MiniMaxH3Image generate(std::span<const int32_t> tokens, size_t height, size_t width, uint64_t seed,
+                          std::span<const float> initial_noise = {});
+  MiniMaxH3Image edit(std::span<const int32_t> tokens, size_t height, size_t width, uint64_t seed,
+                      std::span<const MiniMaxH3ImageReference> references);
+  void request_cancel() noexcept;
+  void clear_cancel() noexcept;
+
+ private:
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace vc::media

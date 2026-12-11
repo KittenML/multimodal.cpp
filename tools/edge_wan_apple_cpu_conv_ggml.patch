@@ -1,0 +1,159 @@
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index df35c01..d631c8d 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -6751,6 +6751,53 @@ void ggml_compute_forward_im2col_3d(
+     }
+ }
+ 
++#if defined(GGML_USE_ACCELERATE)
++// edge-dit (Apple CPU): an F32 conv kernel runs the im2col GEMM on Accelerate SGEMM (AMX/SME) instead of ggml's
++// vec_dot GEMM (no register blocking; its BF16 dot has no NEON path). a = im2col [m patches, k], b = kernel [n, k].
++// With cdst (batch 1, contiguous dst) the product is written channel-major straight into dst (row stride ldd),
++// so the strided per-element permute is skipped (returns 2); otherwise c[m, n] = a * b^T (returns 1).
++// ED_CONV_SGEMM_SPLIT=1: every ggml thread runs SGEMM on its own patch rows instead of thread 0 alone.
++extern "C" int  ggml_ed_park_begin(const ggml_compute_params * params);
++extern "C" void ggml_ed_park_end(const ggml_compute_params * params, int gen);
++extern "C" void ggml_ed_sgemm_qos(void);
++extern "C" void ggml_ed_sgemm_log(const char * what, int64_t m, int64_t n, int64_t k, int64_t ldc, int64_t t0_us);
++
++static int ggml_conv_sgemm(const ggml_compute_params * params, ggml_type type, int64_t m, int64_t n, int64_t k,
++                           const void * a, const void * b, float * c, float * cdst, int64_t ldd) {
++    if (type != GGML_TYPE_F32) {
++        return 0;
++    }
++    static const bool split = getenv("ED_CONV_SGEMM_SPLIT") && getenv("ED_CONV_SGEMM_SPLIT")[0] == '1';
++    const int64_t i0 = split ? m * params->ith / params->nth : 0;
++    const int64_t i1 = split ? m * (params->ith + 1) / params->nth : m;
++    const float * fa = (const float *) a + i0 * k;
++    const int park = split ? -1 : ggml_ed_park_begin(params);
++    if ((split || params->ith == 0) && i1 > i0) {
++        if (!split) {
++            ggml_ed_sgemm_qos();
++        }
++        const int64_t t0 = ggml_time_us();
++        if (cdst) {
++            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, i1 - i0, k, 1.0f, (const float *) b, k, fa, k,
++                        0.0f, cdst + i0, ldd);
++        } else {
++            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, i1 - i0, n, k, 1.0f, fa, k, (const float *) b, k,
++                        0.0f, c + i0 * n, n);
++        }
++        if (params->ith == 0) {
++            ggml_ed_sgemm_log("conv", n, i1 - i0, k, cdst ? ldd : n, t0);
++        }
++    }
++    ggml_ed_park_end(params, park);
++    return cdst ? 2 : 1;
++}
++#else
++static int ggml_conv_sgemm(const ggml_compute_params *, ggml_type, int64_t, int64_t, int64_t, const void *,
++                           const void *, float *, float *, int64_t) {
++    return 0;
++}
++#endif
++
+ static void ggml_call_mul_mat(ggml_type type, const ggml_compute_params * params, int64_t m, int64_t n, int64_t k,
+                               void * a, void * b, float * c) {
+     const ggml_type_traits * traits = ggml_get_type_traits(type);
+@@ -6925,9 +6972,17 @@ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params
+         GGML_ASSERT(gemm_output + patch_n * c_out <= (float*)tmp + params->wsize);
+ 
+         // GEMM: patches[patch_n, knl_n] × kernel[knl_n, c_out] = output[patch_n, c_out]
+-        ggml_call_mul_mat(kernel_type, params, patch_n, c_out, knl_n, tmp, knl_data, gemm_output);
++        float * direct = dst->ne[3] == 1 && ggml_is_contiguous(dst) ? dst_data + patch_start_batch : nullptr;
++        const int sg = ggml_conv_sgemm(params, kernel_type, patch_n, c_out, knl_n, tmp, knl_data, gemm_output,
++                                       direct, dst_w * dst_h);
++        if (!sg) {
++            ggml_call_mul_mat(kernel_type, params, patch_n, c_out, knl_n, tmp, knl_data, gemm_output);
++        }
+ 
+         ggml_barrier(params->threadpool);
++        if (sg == 2) {
++            continue;  // already in dst
++        }
+ 
+ 
+         //permute back [OC, N, OH, OW] to [N, OC, OH, OW]
+@@ -7045,6 +7100,32 @@ static void ggml_compute_forward_conv_3d_impl(const ggml_compute_params * params
+     const float * src_data = (float *) src->data;
+     void  * knl_data       = kernel->data;
+     float * dst_data       = (float *) dst->data;
++#if defined(GGML_USE_ACCELERATE)
++    // Apple: an F16 kernel is widened to F32 into a grow-only scratch at the start of each call, so the im2col GEMM
++    // runs on Accelerate SGEMM (~1.9 TFLOP/s) instead of ggml's F16 GEMM (~0.49). Unlike a graph-level cast, no F32
++    // copy of the weights enters the compute buffer. ED_CONV3D_F32=0 keeps the F16 path.
++    // shortcut: one process-wide scratch, so two CPU graphs must not run conv3d at once; per-threadpool if that changes.
++    static float * ed_k32   = nullptr;
++    static size_t  ed_k32_n = 0;
++    static const bool ed_k32_on = !(getenv("ED_CONV3D_F32") && getenv("ED_CONV3D_F32")[0] == '0');
++    if (kernel_type == GGML_TYPE_F16 && ed_k32_on) {
++        const size_t nk = (size_t) ggml_nelements(kernel);
++        if (params->ith == 0 && ed_k32_n < nk) {
++            free(ed_k32);
++            ed_k32   = (float *) malloc(nk * sizeof(float));
++            ed_k32_n = ed_k32 ? nk : 0;
++        }
++        ggml_barrier(params->threadpool);
++        if (ed_k32) {
++            const size_t lo = nk * params->ith / params->nth, hi = nk * (params->ith + 1) / params->nth;
++            ggml_cpu_fp16_to_fp32((const ggml_fp16_t *) kernel->data + lo, ed_k32 + lo, (int64_t) (hi - lo));
++            ggml_barrier(params->threadpool);
++            knl_data    = ed_k32;
++            kernel_type = GGML_TYPE_F32;
++            traits      = ggml_get_type_traits(GGML_TYPE_F32);
++        }
++    }
++#endif
+ 
+ #if GGML_USE_ONEDNN
+     // bf16 kernel: route CONV_3D through oneDNN's native AMX conv primitive
+@@ -7082,13 +7163,21 @@ static void ggml_compute_forward_conv_3d_impl(const ggml_compute_params * params
+     void * tmp = params->wdata;
+ 
+     for (int64_t batch_i = 0; batch_i < batch_n; ++batch_i) {
++        // edge-dit: the im2col fill hands out 32-patch chunks dynamically, so fast and slow cores (Apple P/E) finish
++        // together. The GEMM below may use the same counter (ggml mul_mat), so reset it for every batch.
++        if (params->ith == 0) {
++            ggml_threadpool_chunk_set(params->threadpool, params->nth);
++        }
++        ggml_barrier(params->threadpool);
+         const int64_t patch_start_batch = batch_i * patches_per_batch;
+         const int64_t patch_end_batch   = std::min(patch_start_batch + patches_per_batch, patch_total);
+         const int64_t patch_n_in_batch  = patch_end_batch - patch_start_batch;
+ 
+-        const int64_t patch_per_thread  = (patch_n_in_batch + params->nth - 1) / params->nth;
+-        const int64_t patch_start       = patch_start_batch + params->ith * patch_per_thread;
+-        const int64_t patch_end         = std::min(patch_start + patch_per_thread, patch_end_batch);
++        const int64_t fill_chunk = 32;
++        const int64_t fill_nchunk = (patch_n_in_batch + fill_chunk - 1) / fill_chunk;
++        for (int64_t chunk = params->ith; chunk < fill_nchunk; chunk = ggml_threadpool_chunk_add(params->threadpool, 1)) {
++        const int64_t patch_start       = patch_start_batch + chunk * fill_chunk;
++        const int64_t patch_end         = std::min(patch_start + fill_chunk, patch_end_batch);
+ 
+         for (int64_t p = patch_start; p < patch_end; ++p) {
+             const int64_t p_in_batch = p % (dst_w * dst_h * dst_d);
+@@ -7195,12 +7284,22 @@ static void ggml_compute_forward_conv_3d_impl(const ggml_compute_params * params
+             }
+         }
+ 
++        }  // fill chunks
++
+         ggml_barrier(params->threadpool);
+ 
+         float * gemm_output = (float *) ((char *) tmp + patches_per_batch * knl_n_total * traits->type_size);
+-        ggml_call_mul_mat(kernel_type, params, patch_n_in_batch, oc, knl_n_total, tmp, knl_data, gemm_output);
++        float * direct = n == 1 && ggml_is_contiguous(dst) ? dst_data + patch_start_batch : nullptr;
++        const int sg = ggml_conv_sgemm(params, kernel_type, patch_n_in_batch, oc, knl_n_total, tmp, knl_data,
++                                       gemm_output, direct, dst_w * dst_h * dst_d);
++        if (!sg) {
++            ggml_call_mul_mat(kernel_type, params, patch_n_in_batch, oc, knl_n_total, tmp, knl_data, gemm_output);
++        }
+ 
+         ggml_barrier(params->threadpool);
++        if (sg == 2) {
++            continue;  // already in dst
++        }
+ 
+         const int64_t permute_per_thread = (patch_n_in_batch + params->nth - 1) / params->nth;
+         const int64_t permute_start = params->ith * permute_per_thread;

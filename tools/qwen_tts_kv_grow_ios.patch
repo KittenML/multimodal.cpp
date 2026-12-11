@@ -1,0 +1,136 @@
+diff --git a/src/kv-cache.h b/src/kv-cache.h
+index d724076..7193eca 100644
+--- a/src/kv-cache.h
++++ b/src/kv-cache.h
+@@ -126,7 +126,7 @@ static bool kv_cache_init(KVCache *      kv,
+     ggml_backend_buffer_clear(kv->buffer, 0);
+ 
+     size_t bytes_per_layer =
+-        (size_t) head_dim * (size_t) max_seq_len * (size_t) n_kv_heads * (size_t) n_sets * sizeof(float);
++        (size_t) head_dim * (size_t) max_seq_len * (size_t) n_kv_heads * (size_t) n_sets * ggml_type_size(type);
+     size_t total_mb = (size_t) (2 * n_layers) * bytes_per_layer / (1024 * 1024);
+     qt_log(QT_LOG_INFO, "[KVCache] Allocated: %d layers, %d KV heads, head_dim %d, max_seq_len %d, %d sets -> %zu MB",
+            n_layers, n_kv_heads, head_dim, max_seq_len, n_sets, total_mb);
+@@ -150,6 +150,37 @@ static void kv_cache_copy_set(KVCache * kv, int src, int dst) {
+     kv->cur_len[(size_t) dst] = kv->cur_len[(size_t) src];
+ }
+ 
++static void kv_cache_free(KVCache * kv);
++
++// Reallocate the cache at new_max positions, keeping each set's [0, cur_len)
++// rows. F16/F32 rows are contiguous on hd, so each (set, layer, head) span is
++// one block copy; the zero cleared tail matches what a fresh cache reads.
++static bool kv_cache_grow(KVCache * kv, int new_max, ggml_type type, ggml_backend_t backend) {
++    KVCache nk;
++    if (!kv_cache_init(&nk, kv->n_layers, kv->n_kv_heads, kv->head_dim, new_max, kv->n_sets, type, backend)) {
++        return false;
++    }
++    std::vector<unsigned char> tmp;
++    for (int s = 0; s < kv->n_sets; s++) {
++        const size_t n = (size_t) kv->cur_len[(size_t) s] * (size_t) kv->head_dim * ggml_type_size(type);
++        tmp.resize(n);
++        for (int l = 0; n > 0 && l < kv->n_layers; l++) {
++            struct ggml_tensor * src[2] = { kv_cache_k(kv, s, l), kv_cache_v(kv, s, l) };
++            struct ggml_tensor * dst[2] = { kv_cache_k(&nk, s, l), kv_cache_v(&nk, s, l) };
++            for (int i = 0; i < 2; i++) {
++                for (int h = 0; h < kv->n_kv_heads; h++) {
++                    ggml_backend_tensor_get(src[i], tmp.data(), (size_t) h * src[i]->nb[2], n);
++                    ggml_backend_tensor_set(dst[i], tmp.data(), (size_t) h * dst[i]->nb[2], n);
++                }
++            }
++        }
++        nk.cur_len[(size_t) s] = kv->cur_len[(size_t) s];
++    }
++    kv_cache_free(kv);
++    *kv = nk;
++    return true;
++}
++
+ static void kv_cache_free(KVCache * kv) {
+     if (kv->buffer) {
+         ggml_backend_buffer_free(kv->buffer);
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index c6fa13a..4533287 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -19,6 +19,7 @@
+ #include "talker-forward.h"
+ #include "timer.h"
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -255,8 +256,17 @@ bool pipeline_tts_load(PipelineTTS * pt,
+     // to 4096 positions (the longest ICL prompt observed is ~250 +
+     // max_new_tokens ~ 1500, so 4096 has 60% headroom). Predictor holds
+     // one frame of 16 sub-steps per slot.
++    // The cache starts at MM_QWEN_TTS_KV_INIT positions (256 granular) and
++    // pipeline_tts_kv_reserve doubles it on demand up to 4096, so a short
++    // request keeps only the KV memory it uses. The iOS SDK starts at 256
++    // for both CPU and Metal, which share the app's memory budget.
++    // An explicit setting can restore a larger initial allocation.
++    int        kv_init = 256;
++    if (const char * v = std::getenv("MM_QWEN_TTS_KV_INIT")) {
++        kv_init = std::min(4096, std::max(256, (int) GGML_PAD(std::atoi(v), 256)));
++    }
+     if (!kv_cache_init(&pt->talker_kv, pt->talker.num_hidden_layers, pt->talker.num_key_value_heads,
+-                       pt->talker.head_dim, 4096, pt->max_batch, kv_type, pt->backend)) {
++                       pt->talker.head_dim, kv_init, pt->max_batch, kv_type, pt->backend)) {
+         ggml_backend_sched_free(pt->sched);
+         pt->sched = NULL;
+         pipeline_codec_free(&pt->codec);
+@@ -440,6 +450,29 @@ static bool fill_qt_audio(const std::vector<float> & audio, qt_audio * out) {
+     return true;
+ }
+ 
++// Make the talker KV cache hold `need` positions. Past 4096 it leaves the
++// cache alone and the forward's overflow check reports the error.
++static bool pipeline_tts_kv_reserve(PipelineTTS * pt, int need) {
++    int cap = pt->talker_kv.max_seq_len;
++    if (need <= cap || cap >= 4096) {
++        return true;
++    }
++    while (cap < need && cap < 4096) {
++        cap *= 2;
++    }
++    cap = std::min(cap, 4096);
++    const ggml_type kv_type = pt->use_flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
++    if (!kv_cache_grow(&pt->talker_kv, cap, kv_type, pt->backend)) {
++        return false;
++    }
++    // Decode graphs view the old cache tensors: drop them, they rebuild lazily.
++    for (TalkerDecodeGraph & g : pt->talker_decode_graphs) {
++        talker_decode_graph_free(&g);
++    }
++    pt->talker_decode_graphs.resize(((size_t) cap + 255) / 256);
++    return true;
++}
++
+ int pipeline_tts_duration_sec_to_tokens(const PipelineTTS * /*pt*/, float duration_sec) {
+     // The 12 Hz Qwen3-TTS tokenizer has a fixed hop of 1920 samples at
+     // 24 kHz, so the frame rate is 24000 / 1920 = 12.5 Hz regardless of
+@@ -926,7 +959,8 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+     // measured span is the batch's join cost.
+     TalkerForwardOutput fw;
+     Timer               t_prefill;
+-    if (!talker_forward_prefill(&pt->talker, &pt->talker_kv, slot_idx, pt->sched, &pt->talker_arena, pt->hidden_bridge,
++    if (!pipeline_tts_kv_reserve(pt, s.prompt.T_ctx + 1) ||
++        !talker_forward_prefill(&pt->talker, &pt->talker_kv, slot_idx, pt->sched, &pt->talker_arena, pt->hidden_bridge,
+                                 s.prompt.input_embed.data(), s.prompt.T_ctx, pt->use_flash_attn, pt->clamp_fp16,
+                                 params->dump_dir, &fw)) {
+         // The lane just attached is the tail one; dropping it needs no
+@@ -1101,7 +1135,12 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+         }
+         TalkerForwardOutput fw;
+         Timer               t_talker;
+-        if (!talker_forward_decode(&pt->talker, &pt->talker_kv, pt->backend, pt->talker_decode_graphs,
++        int need = 0;
++        for (int i = 0; i < N_dec; i++) {
++            need = std::max(need, pt->talker_kv.cur_len[(size_t) i] + 1);
++        }
++        if (!pipeline_tts_kv_reserve(pt, need) ||
++            !talker_forward_decode(&pt->talker, &pt->talker_kv, pt->backend, pt->talker_decode_graphs,
+                                    pt->hidden_bridge, ids.data(), pt->code_predictor.codec_embedding.data(), n_acoustic,
+                                    overlays.data(), N_dec, pt->use_flash_attn, pt->clamp_fp16, any_dump, &fw)) {
+             qt_set_error("tts_engine_step: talker decode failed");

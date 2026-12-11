@@ -1,0 +1,44 @@
+# Windows
+
+## What you need
+
+- x64 Windows and PowerShell.
+- For NVIDIA, a driver compatible with CUDA 13.0. The Windows CUDA download targets sm_89 (RTX 40 series and L4).
+
+For Linux under WSL2, use the [NVIDIA](nvidia.md#what-you-need) or [AMD](amd.md#wsl2) guide.
+
+## Install
+
+Run in PowerShell.
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1')))
+```
+
+The installer picks CUDA when `nvidia-smi -L` finds a GPU and CPU otherwise. It checks SHA-256, installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. To uninstall, see [Install](../install.md#uninstall).
+
+## Run
+
+```powershell
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+Choose a GPU with `--device cuda:N` or the CPU with `--device cpu`. See the [CLI reference](../cli.md).
+
+## Models
+
+These models run on an NVIDIA GPU.
+
+| Kind | Models |
+|---|---|
+| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice |
+| Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
+
+These models run on the CPU: IndicConformer 600M, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash †, Sano and VieNeu V3 Turbo.
+
+† Requires [source setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
+
+## Benchmarks
+
+Windows results are labelled `Windows L4 CUDA` under [Deployment and opt-in measurements](../benchmarks.md#deployment-and-opt-in-measurements).

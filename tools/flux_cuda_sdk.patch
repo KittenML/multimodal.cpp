@@ -1,0 +1,428 @@
+diff --git a/src/ggml-cuda/fusion.cu b/src/ggml-cuda/fusion.cu
+index 0a31c21..c31ac91 100644
+--- a/src/ggml-cuda/fusion.cu
++++ b/src/ggml-cuda/fusion.cu
+@@ -1,3 +1,4 @@
++#include "q8planes.cuh"
+ #include "fusion.cuh"
+ #include "graph.cuh"
+ #include "binbcast.cuh"
+@@ -37,6 +38,11 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
+                                           const ggml_tensor * ffn_gate_bias = nullptr) {
+     const bool has_bias = ffn_up_bias != nullptr || ffn_gate_bias != nullptr;
+ 
++    const int q8planes_cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
++    if (ggml_cuda_should_use_q8planes(ffn_up, q8planes_cc) || ggml_cuda_should_use_q8planes(ffn_gate, q8planes_cc)) {
++        return false;
++    }
++
+     if (has_bias && (!ffn_up_bias || !ffn_gate_bias)) {
+         return false;
+     }
+@@ -153,6 +159,10 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
+     ggml_tensor *       src1 = tensor->src[1];
+     const ggml_tensor * dst  = tensor;
+ 
++    if (ggml_cuda_should_use_q8planes(tensor, ggml_cuda_info().devices[ggml_cuda_get_device()].cc)) {
++        return false;
++    }
++
+     const bool bad_padding_clear = ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE &&
+                                    ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) &&
+                                    src0->view_src;
+@@ -269,6 +279,10 @@ static bool ggml_cuda_mul_mat_q_fusion_matches(const ggml_tensor * up, const ggm
+ }
+ 
+ static bool ggml_cuda_should_fuse_mul_mat_q(const ggml_tensor * up, const ggml_tensor * gate, const ggml_tensor * glu) {
++    const int q8planes_cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
++    if (ggml_cuda_should_use_q8planes(up, q8planes_cc) || ggml_cuda_should_use_q8planes(gate, q8planes_cc)) {
++        return false;
++    }
+     // A hinted matmul can be fused, but its unfused path may be faster (e.g. FWHT for GGML_HINT_SRC0_IS_HADAMARD).
+     if (ggml_get_op_params_i32(up, 1) != GGML_HINT_NONE || ggml_get_op_params_i32(gate, 1) != GGML_HINT_NONE) {
+         return false;
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index fbac41f..b8c5000 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -62,6 +62,7 @@
+ #include "ggml-cuda/upscale.cuh"
+ #include "ggml-cuda/wkv.cuh"
+ #include "ggml-cuda/gla.cuh"
++#include "ggml-cuda/q8planes.cuh"
+ #include "ggml-cuda/gated_delta_net.cuh"
+ #include "ggml-cuda/dsv4-hc.cuh"
+ #include "ggml-cuda/set.cuh"
+@@ -2220,6 +2221,11 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+         return false;
+     }
+ 
++    if (ggml_cuda_should_use_q8planes(dst, ggml_cuda_info().devices[ctx.device].cc)) {
++        ggml_cuda_mul_mat_q8planes(ctx, src0, src1, dst);
++        return false;
++    }
++
+     // mmvq and mmq can fold the weight scale (src[2]) into their epilogue for NVFP4 per-tensor scales
+     const bool scale_fold = ggml_get_src_scale(dst, 0) != NULL &&
+         src0->type == GGML_TYPE_NVFP4 && ggml_nelements(ggml_get_src_scale(dst, 0)) == 1;
+@@ -4242,9 +4248,13 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+                     a->type == GGML_TYPE_F8_E4M3 && (b->type == GGML_TYPE_F32 || b->type == GGML_TYPE_BF16) && op->type == GGML_TYPE_F32 &&
+                     ggml_cuda_should_use_mmvf(a, b->type, cc_dev, ggml_cuda_info().devices[dev_ctx->device].warp_size, b->ne[2],
+                         /*mul_mat_id =*/ true);
+-                if (prec_src1 == GGML_PREC_F32 && !fp8_id_mmvf && (op->op == GGML_OP_MUL_MAT_ID || !f32_src1_ok || a->type != GGML_TYPE_F32)) {
++                const bool q8planes = ggml_cuda_should_use_q8planes(op, cc_dev);
++                if (prec_src1 == GGML_PREC_F32 && !q8planes && !fp8_id_mmvf && (op->op == GGML_OP_MUL_MAT_ID || !f32_src1_ok || a->type != GGML_TYPE_F32)) {
+                     return false;
+                 }
++                if (prec_src1 == GGML_PREC_F16 && a->type == GGML_TYPE_Q8_0 && !q8planes) {
++                    return false; // MMQ would quantize src1 to 8 bits
++                }
+                 if (prec_src1 == GGML_PREC_BF16 && (op->op == GGML_OP_MUL_MAT_ID || a->type != GGML_TYPE_F32)) {
+                     return false;
+                 }
+diff --git a/src/ggml-cuda/q8planes-kernels.cuh b/src/ggml-cuda/q8planes-kernels.cuh
+new file mode 100644
+index 0000000..2e68c56
+--- /dev/null
++++ b/src/ggml-cuda/q8planes-kernels.cuh
+@@ -0,0 +1,247 @@
++// q8planes.cuh: Y[t][n] = sum_k X[t][k] * W[n][k] with Q8_0 weights W read in place (the GGUF bytes) and FP32
++// activations X carried as P int8 planes per 32-value block: x = s * (a0 + a1/254 + a2/254^2), |a_i| <= 127.
++// P = 3 keeps ~24 bits of each block (FP32 class), P = 2 ~16 bits, P = 1 is the 8-bit MMQ class.
++// Products run on int8 tensor cores (mma.sync m16n8k32, exact int32 sums per block); each block's sum is scaled
++// by d_w * s_x in FP32, like the Q8_0 x FP32 reference does per block.
++#pragma once
++#include <cuda_fp16.h>
++#include <stdint.h>
++
++namespace q8p {
++
++constexpr int QK = 32;     // values per Q8_0 block
++constexpr int MAXT = 18;   // n8 token tiles per CTA
++constexpr int TM = MAXT * 8;
++constexpr int STAGES = 2;  // cp.async stages of activation planes (one stage = 2 blocks = 64 k)
++constexpr float R = 254.0f;
++
++__host__ __device__ constexpr int smem_bytes(int P) { return STAGES * (2 * P * TM * QK + 2 * TM * 4); }
++
++// planes: [K/32][P][Mpad][32] int8; scales: [K/32][Mpad] float (s/254 for P > 1, s for P = 1). One warp per block.
++template <int P>
++__global__ void quantize(const float* __restrict__ x, int64_t ldx, int M, int Mpad, int K, int8_t* __restrict__ planes,
++                         float* __restrict__ scales) {
++  const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
++  const int lane = threadIdx.x & 31;
++  if (w >= int64_t(K / QK) * Mpad) return;
++  const int64_t b = w / Mpad;
++  const int t = int(w % Mpad);
++  const float v0 = t < M ? x[int64_t(t) * ldx + b * QK + lane] : 0.0f;
++  float amax = fabsf(v0);
++#pragma unroll
++  for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
++  const float s = amax / 127.0f;
++  float v = s > 0.0f ? __fdiv_rn(v0, s) : 0.0f;  // |v| <= 127
++  int8_t* out = planes + (b * P * Mpad + t) * QK + lane;
++#pragma unroll
++  for (int p = 0; p < P; ++p) {
++    const float a = rintf(v);
++    out[int64_t(p) * Mpad * QK] = int8_t(a);
++    v = (v - a) * R;  // v - a is exact and in [-0.5, 0.5], so the next plane stays within +-127
++  }
++  if (lane == 0) scales[b * Mpad + t] = P > 1 ? s / R : s;
++}
++
++#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
++#define Q8P_SM80 1
++#endif
++
++__device__ __forceinline__ void mma(int (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
++#ifdef Q8P_SM80
++  asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
++               : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3])
++               : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++#endif
++}
++
++__device__ __forceinline__ void ldsm4(uint32_t (&r)[4], uint32_t addr) {
++#ifdef Q8P_SM80
++  asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
++               : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(addr));
++#endif
++}
++
++__device__ __forceinline__ void cp16(uint32_t dst, const void* src) {
++#ifdef Q8P_SM80
++  asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(dst), "l"(src));
++#endif
++}
++
++// exact int -> float for |v| < 2^22 without the quarter-rate conversion unit
++__device__ __forceinline__ float small_int(int v) { return __int_as_float(v + 0x4B400000) - 12582912.0f; }
++
++// Raw words of one weight row for a pair of Q8_0 blocks (68 bytes, 4-byte aligned): the 8 this thread needs.
++struct Pair {
++  uint32_t w0, wt, wt1, w4t, w5t, w8, w9t, w13t;
++};
++
++__device__ __forceinline__ Pair load_pair(const uint32_t* __restrict__ p, int tig) {
++  return {__ldg(p), __ldg(p + tig), __ldg(p + tig + 1), __ldg(p + 4 + tig), __ldg(p + 5 + tig), __ldg(p + 8),
++          __ldg(p + 9 + tig), __ldg(p + 13 + tig)};
++}
++
++// Y (or a split-K partial) [M][ldy] = X planes x W^T. grid: x = token chunk of TM, y = WARPS*16 weight rows, z = K split.
++template <int P, int WARPS>
++__global__ void __launch_bounds__(WARPS * 32)
++gemm(const char* __restrict__ w, int64_t row_bytes, const int8_t* __restrict__ planes, const float* __restrict__ scales,
++     float* __restrict__ y, int64_t ldy, int64_t split_stride, int N, int M, int Mpad, int pairs, int pairs_per_split) {
++#ifndef Q8P_SM80
++  __trap();  // callers check for Ampere or newer
++#else
++  extern __shared__ __align__(16) unsigned char smem[];
++  constexpr int STAGE = 2 * P * TM * QK + 2 * TM * 4;
++  const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32, g = lane / 4, tig = lane % 4;
++  const int t0 = blockIdx.x * TM;
++  const int tokens = min(TM, Mpad - t0);  // multiple of 16
++  const int nt = tokens / 8;
++  const int p_begin = blockIdx.z * pairs_per_split, p_end = min(pairs, p_begin + pairs_per_split);
++  const int r0 = blockIdx.y * (WARPS * 16) + warp * 16 + g, r1 = r0 + 8;
++  const uint32_t* row0 = reinterpret_cast<const uint32_t*>(w + int64_t(min(r0, N - 1)) * row_bytes);
++  const uint32_t* row1 = reinterpret_cast<const uint32_t*>(w + int64_t(min(r1, N - 1)) * row_bytes);
++  const uint32_t sbase = static_cast<uint32_t>(__cvta_generic_to_shared(smem));
++
++  // stage s holds blocks 2i, 2i+1: planes [blk][p][TM][32] with the 16-byte halves swizzled by (token >> 2) & 1, then scales
++  const auto issue = [&](int i) {
++    if (i < p_end) {
++      const uint32_t st = sbase + (i % STAGES) * STAGE;
++      const int chunks = 2 * P * tokens * 2;
++      for (int c = tid; c < chunks; c += WARPS * 32) {
++        const int half = c & 1, t = (c >> 1) % tokens, bp = (c >> 1) / tokens;  // bp = blk * P + p
++        const int blk = bp / P, p = bp % P;
++        const int64_t b = 2 * int64_t(i) + blk;
++        cp16(st + ((bp * TM + t) * QK) + 16 * (half ^ ((t >> 2) & 1)),
++             planes + ((b * P + p) * Mpad + t0 + t) * QK + 16 * half);
++      }
++      const int schunks = 2 * tokens / 4;
++      for (int c = tid; c < schunks; c += WARPS * 32) {
++        const int blk = c / (tokens / 4), q = c % (tokens / 4);
++        cp16(st + 2 * P * TM * QK + (blk * TM + 4 * q) * 4, scales + (2 * int64_t(i) + blk) * Mpad + t0 + 4 * q);
++      }
++    }
++    asm volatile("cp.async.commit_group;\n" ::);
++  };
++
++  float acc[MAXT][4];
++#pragma unroll
++  for (int j = 0; j < MAXT; ++j) acc[j][0] = acc[j][1] = acc[j][2] = acc[j][3] = 0.0f;
++
++  for (int s = 0; s < STAGES - 1; ++s) issue(p_begin + s);
++  Pair n0 = load_pair(row0 + 17 * p_begin, tig), n1 = load_pair(row1 + 17 * p_begin, tig);
++
++  for (int i = p_begin; i < p_end; ++i) {
++    issue(i + STAGES - 1);
++    const Pair c0 = n0, c1 = n1;
++    if (i + 1 < p_end) {
++      n0 = load_pair(row0 + 17 * (i + 1), tig);
++      n1 = load_pair(row1 + 17 * (i + 1), tig);
++    }
++    asm volatile("cp.async.wait_group %0;\n" ::"n"(STAGES - 1));
++    __syncthreads();
++    const uint32_t st = sbase + (i % STAGES) * STAGE;
++    const float* sx = reinterpret_cast<const float*>(smem + (i % STAGES) * STAGE + 2 * P * TM * QK);
++#pragma unroll
++    for (int blk = 0; blk < 2; ++blk) {
++      uint32_t a[4];
++      float d0, d1;
++      if (blk == 0) {  // block 2i: d in bytes 0-1, values in bytes 2-33 (2-byte aligned)
++        a[0] = __byte_perm(c0.wt, c0.wt1, 0x5432);
++        a[1] = __byte_perm(c1.wt, c1.wt1, 0x5432);
++        a[2] = __byte_perm(c0.w4t, c0.w5t, 0x5432);
++        a[3] = __byte_perm(c1.w4t, c1.w5t, 0x5432);
++        d0 = __half2float(__ushort_as_half(uint16_t(c0.w0 & 0xffffu)));
++        d1 = __half2float(__ushort_as_half(uint16_t(c1.w0 & 0xffffu)));
++      } else {  // block 2i+1: d in bytes 34-35, values in bytes 36-67 (4-byte aligned)
++        a[0] = c0.w9t;
++        a[1] = c1.w9t;
++        a[2] = c0.w13t;
++        a[3] = c1.w13t;
++        d0 = __half2float(__ushort_as_half(uint16_t(c0.w8 >> 16)));
++        d1 = __half2float(__ushort_as_half(uint16_t(c1.w8 >> 16)));
++      }
++      // lanes 0-7 / 8-15 address halves 0 / 1 of tile j, lanes 16-31 the same for tile j + 1
++      const int lt = ((lane >> 4) << 3) + (lane & 7), lh = (lane >> 3) & 1;
++#pragma unroll
++      for (int j = 0; j < MAXT; j += 2) {
++        if (j >= nt) break;
++        const int t = 8 * j + lt;
++        uint32_t b[P][4];
++#pragma unroll
++        for (int p = 0; p < P; ++p)
++          ldsm4(b[p], st + ((blk * P + p) * TM + t) * QK + 16 * (lh ^ ((t >> 2) & 1)));
++#pragma unroll
++        for (int h = 0; h < 2; ++h) {
++          int c[4] = {0, 0, 0, 0};
++          mma(c, a, b[0][2 * h], b[0][2 * h + 1]);
++          float f[4];
++          if constexpr (P == 1) {
++#pragma unroll
++            for (int e = 0; e < 4; ++e) f[e] = float(c[e]);
++          } else {
++#pragma unroll
++            for (int e = 0; e < 4; ++e) c[e] *= 254;
++            mma(c, a, b[1][2 * h], b[1][2 * h + 1]);  // S0 * 254 + S1, |.| < 2^27
++            if constexpr (P == 3) {
++              int c2[4] = {0, 0, 0, 0};
++              mma(c2, a, b[2][2 * h], b[2][2 * h + 1]);  // |S2| <= 32 * 127 * 127 < 2^22
++#pragma unroll
++              for (int e = 0; e < 4; ++e) f[e] = fmaf(small_int(c2[e]), 1.0f / R, float(c[e]));
++            } else {
++#pragma unroll
++              for (int e = 0; e < 4; ++e) f[e] = float(c[e]);
++            }
++          }
++          const float2 s = *reinterpret_cast<const float2*>(sx + blk * TM + 8 * (j + h) + 2 * tig);
++          acc[j + h][0] = fmaf(f[0], d0 * s.x, acc[j + h][0]);
++          acc[j + h][1] = fmaf(f[1], d0 * s.y, acc[j + h][1]);
++          acc[j + h][2] = fmaf(f[2], d1 * s.x, acc[j + h][2]);
++          acc[j + h][3] = fmaf(f[3], d1 * s.y, acc[j + h][3]);
++        }
++      }
++    }
++    __syncthreads();
++  }
++  asm volatile("cp.async.wait_group 0;\n" ::);
++
++  float* out = y + blockIdx.z * split_stride;
++#pragma unroll
++  for (int j = 0; j < MAXT; ++j) {
++    if (j >= nt) break;
++    const int t = t0 + 8 * j + 2 * tig;
++    if (r0 < N) {
++      if (t < M) out[int64_t(t) * ldy + r0] = acc[j][0];
++      if (t + 1 < M) out[int64_t(t + 1) * ldy + r0] = acc[j][1];
++    }
++    if (r1 < N) {
++      if (t < M) out[int64_t(t) * ldy + r1] = acc[j][2];
++      if (t + 1 < M) out[int64_t(t + 1) * ldy + r1] = acc[j][3];
++    }
++  }
++#endif
++}
++
++// dst[t][n] = sum of the split partials in split order (deterministic).
++__global__ void reduce(const float* __restrict__ part, int64_t split_stride, int splits, float* __restrict__ y, int64_t ldy,
++                       int N, int M) {
++  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
++  if (i >= int64_t(N) * M) return;
++  const int64_t t = i / N, n = i % N;
++  float s = 0.0f;
++  for (int k = 0; k < splits; ++k) s += part[k * split_stride + t * N + n];
++  y[t * ldy + n] = s;
++}
++
++struct Plan {
++  int warps, splits;
++};
++
++// 8 warps (128 weight rows) per CTA. Few row tiles: split K so the CTAs fill about one wave (one CTA per SM).
++// Many row tiles: split K in 4 so whole-wave rounding loses little (measured best on RTX 4090 at 144 tokens).
++inline Plan plan(int N, int M, int K, int sms) {
++  const int pairs = K / 64, ctas = (N + 127) / 128 * ((M + TM - 1) / TM);
++  int splits = ctas < sms ? (sms + ctas / 2) / ctas : 4;
++  splits = splits < 1 ? 1 : splits > 8 ? 8 : splits;
++  while (splits > 1 && pairs / splits < 4) --splits;
++  return {8, splits};
++}
++
++}  // namespace q8p
+diff --git a/src/ggml-cuda/q8planes.cu b/src/ggml-cuda/q8planes.cu
+new file mode 100644
+index 0000000..35ec803
+--- /dev/null
++++ b/src/ggml-cuda/q8planes.cu
+@@ -0,0 +1,72 @@
++#include "q8planes.cuh"
++#include "q8planes-kernels.cuh"
++
++bool ggml_cuda_should_use_q8planes(const ggml_tensor * dst, int cc) {
++#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
++    GGML_UNUSED(dst);
++    GGML_UNUSED(cc);
++    return false;
++#else
++    if (dst->op != GGML_OP_MUL_MAT) {
++        return false;
++    }
++    const ggml_prec prec = ggml_prec_get_src(dst, 1);
++    const ggml_tensor * src0 = dst->src[0];
++    const ggml_tensor * src1 = dst->src[1];
++    return (prec == GGML_PREC_F32 || prec == GGML_PREC_F16) && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE &&
++        src0->type == GGML_TYPE_Q8_0 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        ggml_is_contiguous(src0) && src0->ne[2] == 1 && src0->ne[3] == 1 && src0->ne[0] % 64 == 0 &&
++        src1->nb[0] == sizeof(float) && src1->nb[1] % sizeof(float) == 0 &&
++        src1->nb[2] == src1->ne[1]*src1->nb[1] && src1->nb[3] == src1->ne[2]*src1->nb[2] && ggml_is_contiguous(dst);
++#endif
++}
++
++template <int P>
++static void q8planes_launch(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    const int K = src0->ne[0];
++    const int N = src0->ne[1];
++    const int M = ggml_nrows(src1);
++    const int Mpad = (M + 15) / 16 * 16;
++    const int device = ctx.device;
++    cudaStream_t stream = ctx.stream();
++
++    ggml_cuda_pool_alloc<int8_t> planes(ctx.pool(), (size_t) (K / q8p::QK) * P * Mpad * q8p::QK);
++    ggml_cuda_pool_alloc<float>  scales(ctx.pool(), (size_t) (K / q8p::QK) * Mpad);
++    const int64_t nwarps = (int64_t) (K / q8p::QK) * Mpad;
++    q8p::quantize<P><<<(nwarps * 32 + 255) / 256, 256, 0, stream>>>(
++        (const float *) src1->data, src1->nb[1] / sizeof(float), M, Mpad, K, planes.get(), scales.get());
++    CUDA_CHECK(cudaGetLastError());
++
++    const q8p::Plan plan = q8p::plan(N, M, K, ggml_cuda_info().devices[device].nsm);
++    const int pairs = K / 64;
++    const int per = (pairs + plan.splits - 1) / plan.splits;
++    const int splits = (pairs + per - 1) / per;
++    const int64_t stride = (int64_t) M * N;
++    ggml_cuda_pool_alloc<float> part(ctx.pool());
++    float * out = splits > 1 ? part.alloc(splits * stride) : (float *) dst->data;
++    const int64_t ldy = splits > 1 ? N : dst->nb[1] / sizeof(float);
++
++    const int smem = q8p::smem_bytes(P);
++    static bool smem_set[GGML_CUDA_MAX_DEVICES] = {false};
++    if (!smem_set[device]) {
++        CUDA_CHECK(cudaFuncSetAttribute(q8p::gemm<P, 8>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
++        smem_set[device] = true;
++    }
++    const dim3 grid((Mpad + q8p::TM - 1) / q8p::TM, (N + 127) / 128, splits);
++    q8p::gemm<P, 8><<<grid, 256, smem, stream>>>((const char *) src0->data, src0->nb[1], planes.get(), scales.get(), out, ldy,
++                                                 stride, N, M, Mpad, pairs, per);
++    CUDA_CHECK(cudaGetLastError());
++    if (splits > 1) {
++        q8p::reduce<<<(stride + 255) / 256, 256, 0, stream>>>(part.get(), stride, splits, (float *) dst->data,
++                                                             dst->nb[1] / sizeof(float), N, M);
++        CUDA_CHECK(cudaGetLastError());
++    }
++}
++
++void ggml_cuda_mul_mat_q8planes(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    if (ggml_prec_get_src(dst, 1) == GGML_PREC_F32) {
++        q8planes_launch<3>(ctx, src0, src1, dst);
++    } else {
++        q8planes_launch<2>(ctx, src0, src1, dst);
++    }
++}
+diff --git a/src/ggml-cuda/q8planes.cuh b/src/ggml-cuda/q8planes.cuh
+new file mode 100644
+index 0000000..bc45c1e
+--- /dev/null
++++ b/src/ggml-cuda/q8planes.cuh
+@@ -0,0 +1,9 @@
++#pragma once
++
++#include "common.cuh"
++
++// Q8_0 weights x F32 activations on int8 tensor cores, with the activations carried as int8 planes per 32-value block:
++// src1 precision GGML_PREC_F32 -> 3 planes (~24 bits per block, FP32 class), GGML_PREC_F16 -> 2 planes (~16 bits).
++bool ggml_cuda_should_use_q8planes(const ggml_tensor * dst, int cc);
++
++void ggml_cuda_mul_mat_q8planes(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);

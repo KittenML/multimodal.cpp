@@ -1,0 +1,21 @@
+{
+  "models": [
+    {
+      "name": "flux-3-image-klein",
+      "backend": "flux-image-3",
+      "max_inflight": 1,
+      "identity": {
+        "model_revision": "57dfa91df2284f4985a4107c399d05d12e0f9b63",
+        "dtype": "fp32",
+        "quant": "q8_0-dequantized"
+      },
+      "assets": {
+        "diffusion": "assets/flux-klein-q8.gguf",
+        "text": "assets/flux-qwen3vl-4b",
+        "vae": "assets/flux2-vae.safetensors",
+        "upsampler_prompts": "assets/flux-upsampler-prompts.json"
+      },
+      "options": {"device": "CUDA0", "threads": 6, "text_threads": 6}
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+// kernels/gpu/vieneu/kernels.def: VieNeu-TTS v3 Turbo CUDA kernels (launchers in vn_lm.cu / vn_codec.cu).
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+MM_KERNEL(gemm, vieneu_skinny_bf16_tc, cuda, vn_kreg_gemm, "bf16xbf16->f32acc", BatchInvariant)
+MM_KERNEL(attention, vieneu_bb_gqa_decode, cuda, vn_kreg_bb_attn, "bf16", BatchInvariant)
+MM_KERNEL(attention, vieneu_local_mha17, cuda, vn_kreg_loc_attn, "bf16", BatchInvariant)
+MM_KERNEL(sampler, vieneu_vendor_stream, cuda, vn_kreg_sample, "f32", BatchInvariant)
+MM_KERNEL(attention, vieneu_codec_ring_window, cuda, vn_kreg_codec_attn, "f32", BatchInvariant)

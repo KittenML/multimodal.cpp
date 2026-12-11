@@ -1,0 +1,4 @@
+// kernels/hip/norm/kernels.def: the norm kernels for hip, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Owner: the norm family agent (one writer per family). Example (not compiled):
+//   MM_KERNEL(norm, example_f32, hip, mm_norm_example_f32_launch, "f32", BatchInvariant)

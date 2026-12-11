@@ -1,0 +1,297 @@
+diff --git a/src/gguf-weights.h b/src/gguf-weights.h
+index 1bb9469..d5fbdcf 100644
+--- a/src/gguf-weights.h
++++ b/src/gguf-weights.h
+@@ -46,6 +46,13 @@ struct GGUFModel {
+ #endif
+ };
+ 
++// Mapping fields of a PendingCopy that reads straight from this file.
++#ifdef _WIN32
++#    define QT_GF_FILE(gf) (gf).mapping, (gf).file_size
++#else
++#    define QT_GF_FILE(gf) (gf).mapping, (gf).file_size, (gf).fd
++#endif
++
+ static void gf_close(GGUFModel * gf) {
+     if (gf->gguf) {
+         gguf_free(gf->gguf);
+@@ -199,7 +206,7 @@ static struct ggml_tensor * gf_load_tensor(WeightCtx *         wctx,
+     const void * data   = gf.mapping + gf.data_offset + offset;
+     size_t       nbytes = ggml_nbytes(src);
+ 
+-    wctx->pending.push_back({ tensor, data, nbytes, 0, gf.mapping, gf.file_size });
++    wctx->pending.push_back({ tensor, data, nbytes, 0, QT_GF_FILE(gf) });
+     return tensor;
+ }
+ 
+@@ -322,9 +329,9 @@ static struct ggml_tensor * gf_load_qkv_fused(WeightCtx *         wctx,
+         return gf.mapping + gf.data_offset + gguf_get_tensor_offset(gf.gguf, idx);
+     };
+ 
+-    wctx->pending.push_back({ fused, get_data(q_name), q_bytes, 0 });
+-    wctx->pending.push_back({ fused, get_data(k_name), k_bytes, q_bytes });
+-    wctx->pending.push_back({ fused, get_data(v_name), v_bytes, q_bytes + k_bytes });
++    wctx->pending.push_back({ fused, get_data(q_name), q_bytes, 0, QT_GF_FILE(gf) });
++    wctx->pending.push_back({ fused, get_data(k_name), k_bytes, q_bytes, QT_GF_FILE(gf) });
++    wctx->pending.push_back({ fused, get_data(v_name), v_bytes, q_bytes + k_bytes, QT_GF_FILE(gf) });
+     return fused;
+ }
+ 
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 40d6776..a90457c 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -164,15 +164,6 @@ bool pipeline_tts_load(PipelineTTS * pt,
+     pt->use_flash_attn = use_fa && bp.has_gpu;
+     pt->clamp_fp16     = clamp_fp16;
+ 
+-    // ROCm runs BF16 talker weights with F32 activations and accumulation
+-    // (qt_mm), reproducing the F32 GGUF at half the device memory.
+-    // MM_QWEN_TTS_F32_ACC=1/0 forces it on/off on any backend.
+-    {
+-        const char * acc = std::getenv("MM_QWEN_TTS_F32_ACC");
+-        const char * name = ggml_backend_name(bp.backend);
+-        qt_bf16_f32_acc  = acc && *acc ? std::strcmp(acc, "0") != 0 : (name && std::strncmp(name, "ROCm", 4) == 0);
+-    }
+-
+     if (!gf_load(&pt->gguf_talker, talker_gguf_path)) {
+         qt_log(QT_LOG_ERROR, "[Pipeline] failed to load talker GGUF: %s", talker_gguf_path);
+         return false;
+@@ -189,6 +180,20 @@ bool pipeline_tts_load(PipelineTTS * pt,
+     pt->tokenizer_type  = gf_get_str(pt->gguf_talker, "qwen3-tts.tokenizer_type");
+     pt->model_size      = gf_get_str(pt->gguf_talker, "qwen3-tts.model_size");
+     pt->model_type      = gf_get_str(pt->gguf_talker, "qwen3-tts.model_type");
++
++    // ROCm runs BF16 talker weights with F32 activations and accumulation
++    // (qt_mm), reproducing the F32 GGUF at half the device memory. Metal does
++    // so for Base only: CustomVoice ran away with F32-path (half) activations
++    // on Metal and keeps the stock bfloat tiles.
++    // MM_QWEN_TTS_F32_ACC=1/0 forces it on/off on any backend.
++    {
++        const char * acc  = std::getenv("MM_QWEN_TTS_F32_ACC");
++        const char * name = ggml_backend_name(bp.backend);
++        pt->f32_acc       = acc && *acc ? std::strcmp(acc, "0") != 0 :
++                                          (name && (std::strncmp(name, "ROCm", 4) == 0 ||
++                                                    (std::strncmp(name, "MTL", 3) == 0 && pt->model_type == "base")));
++        qt_bf16_f32_acc   = pt->f32_acc;
++    }
+     pt->num_code_groups = (int) gf_get_u32(pt->gguf_talker, "qwen3-tts.num_code_groups");
+ 
+     parse_codec_specials(pt->gguf_talker, pt->codec_specials);
+diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
+index b8ee5d9..ca45f99 100644
+--- a/src/pipeline-tts.h
++++ b/src/pipeline-tts.h
+@@ -122,6 +122,7 @@ struct PipelineTTS {
+     std::string tokenizer_type;
+     std::string model_size;
+     std::string model_type;
++    bool        f32_acc = false;  // BF16 talker weights with F32 math (qt_mm)
+     int         num_code_groups;
+ 
+     // Batch capacity: number of KV sets, bridge columns and maximum
+diff --git a/src/prompt-builder.h b/src/prompt-builder.h
+index b5380fc..4fc5c5d 100644
+--- a/src/prompt-builder.h
++++ b/src/prompt-builder.h
+@@ -147,13 +147,13 @@ static bool project_text_ids_backend(PipelineTTS * pt, const int32_t * ids, int
+ 
+     struct ggml_tensor * h = ggml_get_rows(gctx, pt->talker.text_embedding, ids_in);
+     ggml_set_name(h, "prompt_text_embeds");
+-    h = ggml_mul_mat(gctx, pt->talker.text_proj_fc1_w, h);
+-    ggml_prec_set_acc(h, GGML_PREC_F32);
++    // The F32 tag selects F32-path (half) tiles for BF16 on Metal, so it comes
++    // from qt_mm only: per model (CustomVoice keeps bfloat activations there).
++    h = qt_mm(gctx, pt->talker.text_proj_fc1_w, h);
+     h = ggml_add(gctx, h, pt->talker.text_proj_fc1_b);
+     h = ggml_silu(gctx, h);
+ 
+-    struct ggml_tensor * out = ggml_mul_mat(gctx, pt->talker.text_proj_fc2_w, h);
+-    ggml_prec_set_acc(out, GGML_PREC_F32);
++    struct ggml_tensor * out = qt_mm(gctx, pt->talker.text_proj_fc2_w, h);
+     out = ggml_add(gctx, out, pt->talker.text_proj_fc2_b);
+     ggml_set_name(out, "prompt_text_projection");
+     ggml_set_output(out);
+diff --git a/src/qwen.cpp b/src/qwen.cpp
+index 0974624..5bd195c 100644
+--- a/src/qwen.cpp
++++ b/src/qwen.cpp
+@@ -371,6 +371,7 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
+ // done flag under mu and a cv_done broadcast so the blocked callers
+ // wake.
+ static void qt_worker(qt_context * q) {
++    qt_bf16_f32_acc = q->pt.f32_acc;  // this thread builds the pipeline's graphs from here on
+     TtsEngine *                  e = tts_engine_new(&q->pt, &q->tok);
+     std::vector<TtsJob *>        retired;
+     std::unique_lock<std::mutex> lk(q->mu);
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index d1d90f9..b815a27 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -14,20 +14,28 @@
+ #include "ggml.h"
+ #include "qt-error.h"
+ 
++#include <algorithm>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstdio>
++#include <cstring>
+ #include <memory>
++#include <utility>
+ #include <vector>
++#ifndef _WIN32
++#    include <sys/mman.h>
++#    include <unistd.h>
++#endif
+ 
+ // BF16 weights with F32 math: ggml_mul_mat on a BF16 weight, flagged for F32
+ // accumulation when qt_bf16_f32_acc is set. ggml-cuda then keeps the
+ // activations in F32 (MMVF for small batches, F32 GEMM on converted
+ // weights otherwise), which is the arithmetic of the F32 (upcast) GGUF at
+-// half the weight bytes. Set once at load (pipeline_tts_load), before any
+-// graph is built.
+-inline bool qt_bf16_f32_acc = false;
++// half the weight bytes. Per thread, from PipelineTTS::f32_acc, on the
++// threads that build a pipeline's graphs (pipeline_tts_load, qt_worker), so
++// two models in one process keep their own setting.
++inline thread_local bool qt_bf16_f32_acc = false;
+ 
+ static inline struct ggml_tensor * qt_mm(struct ggml_context * ctx, struct ggml_tensor * w, struct ggml_tensor * x) {
+     struct ggml_tensor * y = ggml_mul_mat(ctx, w, x);
+@@ -50,6 +58,7 @@ struct WeightCtx {
+         size_t               offset;  // byte offset into dst tensor (0 for regular loads)
+         uint8_t *            file_base = nullptr;
+         size_t               file_size = 0;
++        int                  file_fd   = -1;  // lets wctx_alloc drop the file pages it copied (Metal)
+     };
+ 
+     std::vector<PendingCopy> pending;
+@@ -75,8 +84,10 @@ static void wctx_init(WeightCtx * wctx, int n_tensors) {
+ 
+ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     const auto * option = std::getenv("MM_QWEN_TTS_MAPPED_WEIGHTS");
++    // Metal shares memory with the CPU, so it can run on the read-only mapping too.
++    const bool metal = std::strncmp(ggml_backend_dev_name(device), "MTL", 3) == 0;
+     if (!option || option[0] != '1' || option[1] != '\0' ||
+-        ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++        (ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU && !metal)) {
+         return 0;
+     }
+     const WeightCtx::PendingCopy * first = nullptr;
+@@ -95,7 +106,37 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     if (!first) {
+         return 0;
+     }
+-    auto buffer = ggml_backend_dev_buffer_from_host_ptr(device, first->file_base, first->file_size, largest);
++    uint8_t * span_base = first->file_base;
++    size_t    span_size = first->file_size;
++    if (metal) {
++        // Metal keeps a wrapped range resident, so wrap only the largest run of
++        // bound tensors with no gap over 64 MiB: a big table read elsewhere (the
++        // host text embedding) stays out. Tensors outside the run are copied.
++        std::vector<std::pair<uintptr_t, uintptr_t>> runs;
++        for (const auto & copy : wctx->pending) {
++            if (copy.file_base == first->file_base && copy.offset == 0 && copy.nbytes == ggml_nbytes(copy.tensor)) {
++                runs.emplace_back(reinterpret_cast<uintptr_t>(copy.src), reinterpret_cast<uintptr_t>(copy.src) + copy.nbytes);
++            }
++        }
++        std::sort(runs.begin(), runs.end());
++        uintptr_t best_lo = 0, best_hi = 0;
++        size_t    best = 0;
++        for (size_t i = 0; i < runs.size();) {
++            uintptr_t lo = runs[i].first, hi = runs[i].second;
++            size_t    bytes = 0;
++            for (; i < runs.size() && runs[i].first <= hi + ((uintptr_t) 64 << 20); ++i) {
++                hi = std::max(hi, runs[i].second);
++                bytes += runs[i].second - runs[i].first;
++            }
++            if (bytes > best) {
++                best = bytes, best_lo = lo, best_hi = hi;
++            }
++        }
++        best_lo -= best_lo % (uintptr_t) sysconf(_SC_PAGESIZE);
++        span_base = reinterpret_cast<uint8_t *>(best_lo);
++        span_size = best_hi - best_lo;
++    }
++    auto buffer = ggml_backend_dev_buffer_from_host_ptr(device, span_base, span_size, largest);
+     if (!buffer) {
+         return 0;
+     }
+@@ -105,7 +146,9 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     for (const auto & copy : wctx->pending) {
+         if (copy.file_base != first->file_base || copy.offset != 0 ||
+             copy.nbytes != ggml_nbytes(copy.tensor) ||
+-            reinterpret_cast<uintptr_t>(copy.src) % alignment != 0) {
++            reinterpret_cast<uintptr_t>(copy.src) % alignment != 0 ||
++            static_cast<const uint8_t *>(copy.src) < span_base ||
++            static_cast<const uint8_t *>(copy.src) + copy.nbytes > span_base + span_size) {
+             continue;
+         }
+         if (ggml_backend_tensor_alloc(buffer, copy.tensor, const_cast<void *>(copy.src)) == GGML_STATUS_SUCCESS) {
+@@ -121,10 +164,36 @@ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     return mapped;
+ }
+ 
++// On by default on Metal, off elsewhere; NAME=0/1 overrides.
++static bool wctx_metal_default(const char * name, ggml_backend_dev_t dev) {
++    const char * env = std::getenv(name);
++    if (env && *env) {
++        return std::strcmp(env, "0") != 0;
++    }
++    return dev && std::strncmp(ggml_backend_dev_name(dev), "MTL", 3) == 0;
++}
++
++// Metal: weights the CPU never reads back live in GPU-private memory (filled by
++// blit from the checkpoint), outside the process's mapped pages, while compute
++// buffers stay shared. MM_QWEN_TTS_METAL_PRIVATE_WEIGHTS=0 keeps them shared.
++static ggml_backend_buffer_type_t wctx_weight_buft(ggml_backend_t backend) {
++    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++    if (!dev || std::strncmp(ggml_backend_dev_name(dev), "MTL", 3) != 0 ||
++        !wctx_metal_default("MM_QWEN_TTS_METAL_PRIVATE_WEIGHTS", dev)) {
++        return nullptr;
++    }
++    using private_buft_fn = ggml_backend_buffer_type_t (*)(ggml_backend_dev_t);
++    auto fn = (private_buft_fn) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev),
++                                                                  "ggml_backend_metal_dev_private_buffer_type");
++    return fn ? fn(dev) : nullptr;
++}
++
+ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+     const size_t mapped = wctx_bind_mapped(wctx, ggml_backend_get_device(backend));
+     if (mapped != wctx->pending.size() || !mapped) {
+-        wctx->buffer = ggml_backend_alloc_ctx_tensors(wctx->ctx, backend);
++        ggml_backend_buffer_type_t buft = wctx_weight_buft(backend);
++        wctx->buffer = buft ? ggml_backend_alloc_ctx_tensors_from_buft(wctx->ctx, buft) :
++                              ggml_backend_alloc_ctx_tensors(wctx->ctx, backend);
+         if (!wctx->buffer) {
+             if (wctx->mapped_buffer) {
+                 ggml_backend_buffer_free(wctx->mapped_buffer);
+@@ -147,6 +216,25 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+     }
+     qt_log(QT_LOG_INFO, "[WeightCtx] Loaded %zu tensors, %.1f MB into backend", wctx->pending.size(),
+            (float) total / (1024 * 1024));
++#ifndef _WIN32
++    // The copies leave the checkpoint pages they read resident in this process.
++    // Dropping them maps each file afresh at the same address (contents unchanged,
++    // nothing resident): default on Metal, MM_QWEN_TTS_DROP_COPIED_WEIGHT_PAGES=0/1
++    // overrides. Skipped when tensors run on the mapping (MM_QWEN_TTS_MAPPED_WEIGHTS=1).
++    const char * mapped_env = std::getenv("MM_QWEN_TTS_MAPPED_WEIGHTS");
++    if (wctx_metal_default("MM_QWEN_TTS_DROP_COPIED_WEIGHT_PAGES", ggml_backend_get_device(backend)) &&
++        !(mapped_env && std::strcmp(mapped_env, "1") == 0)) {
++        uint8_t * done = nullptr;
++        for (const auto & pc : wctx->pending) {
++            if (pc.file_base && pc.file_fd >= 0 && pc.file_base != done) {
++                if (mmap(pc.file_base, pc.file_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, pc.file_fd, 0) == MAP_FAILED) {
++                    qt_log(QT_LOG_WARN, "[WeightCtx] could not drop the copied checkpoint pages");
++                }
++                done = pc.file_base;
++            }
++        }
++    }
++#endif
+     wctx->pending.clear();
+     wctx->staging.clear();
+     return true;

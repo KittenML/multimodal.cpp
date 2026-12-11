@@ -1,0 +1,175 @@
+diff --git a/onnxruntime/core/providers/migraphx/migraphx_execution_provider.cc b/onnxruntime/core/providers/migraphx/migraphx_execution_provider.cc
+index a593478..15e8529 100644
+--- a/onnxruntime/core/providers/migraphx/migraphx_execution_provider.cc
++++ b/onnxruntime/core/providers/migraphx/migraphx_execution_provider.cc
+@@ -373,7 +373,15 @@ std::vector<int> toVector(const ONNX_NAMESPACE::int64s& nums) {
+ static bool IsUnsupportedOpMode(const onnxruntime::GraphViewer& graph_viewer, const Node* node) {
+   std::vector<NodeIndex> input_nodes;
+   const auto& optype = node->OpType();
+-  if (optype == "ArgMax" || optype == "ArgMin") {
++  if (optype == "LSTM") {
++    const auto* input_shape = node->InputDefs()[0]->Shape();
++    const auto& attributes = node->GetAttributes();
++    auto layout = attributes.find("layout");
++    const int sequence_axis = layout != attributes.end() && (*layout).second.i() == 1 ? 1 : 0;
++    // MIGraphX expands the recurrence using a concrete sequence length.
++    return input_shape == nullptr || input_shape->dim_size() != 3 ||
++           !input_shape->dim(sequence_axis).has_dim_value();
++  } else if (optype == "ArgMax" || optype == "ArgMin") {
+     const auto& attributes = node->GetAttributes();
+     // we do not support select_last_index = 1 for now
+     auto sli_attr = attributes.find("select_last_index");
+@@ -1266,7 +1274,7 @@ std::string to_hex(const uint64_t v) {
+ template <typename T>
+ std::string make_hash(T v) {
+   std::array<std::uint32_t, 4> temp{};
+-  MurmurHash3::x86_128(v.data(), gsl::narrow_cast<int32_t>(v.size()), temp[0], temp.data());
++  MurmurHash3::x86_128(v.data(), gsl::narrow_cast<int32_t>(v.size() * sizeof(*v.data())), temp[0], temp.data());
+   return to_hex(temp[0] | static_cast<uint64_t>(temp[1]) << 32);
+ }
+ 
+@@ -1281,7 +1289,6 @@ constexpr std::uint64_t MIGraphX_Version =
+ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>& fused_nodes,
+                                           std::vector<NodeComputeInfo>& node_compute_funcs) {
+   migraphx::onnx_options options;
+-  bool no_input_shape = false;
+   for (const auto& fused_node_graph : fused_nodes) {
+     const GraphViewer& graph_body_viewer = fused_node_graph.filtered_graph;
+     const Node& fused_node = fused_node_graph.fused_node;
+@@ -1300,18 +1307,6 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+       session_input_names.insert(i->Name());
+     }
+ 
+-    // empty cache path means the MXR caching is disabled - always compile
+-    if (!model_cache_path_.empty()) {
+-      std::vector<std::int64_t> input_shapes;
+-      for (std::size_t i = 0; i < session_input_names.size(); ++i) {
+-        auto tensor_shape = input_tensor[i]->Shape();
+-        for (int j = 1; j < tensor_shape->dim_size(); ++j) {
+-          input_shapes.push_back(tensor_shape->dim(j).dim_value());
+-        }
+-      }
+-      model_cache_file = model_cache_path_ / (mxr_filename_prefix + make_hash(input_shapes) + ".mxr");
+-    }
+-
+     // map parameter input name to index
+     std::unordered_map<std::string, std::size_t> input_name_index;
+     const auto& input_defs = fused_node.InputDefs();
+@@ -1335,7 +1330,17 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+     }
+ 
+     std::vector<std::string> input_names, output_names;
+-    no_input_shape = no_input_shape || get_input_output_names(graph_body_viewer, input_names, output_names);
++    const bool no_input_shape = get_input_output_names(graph_body_viewer, input_names, output_names);
++    if (!no_input_shape && !model_cache_path_.empty()) {
++      std::vector<std::int64_t> input_shapes;
++      for (const auto* input_def : input_defs) {
++        const auto* shape = input_def->Shape();
++        ORT_ENFORCE(shape != nullptr);
++        input_shapes.push_back(shape->dim_size());
++        for (const auto& dim : shape->dim()) input_shapes.push_back(dim.dim_value());
++      }
++      model_cache_file = model_cache_path_ / (mxr_filename_prefix + "shapes-" + make_hash(input_shapes) + ".mxr");
++    }
+ 
+     // by parsing the model_proto, create a program corresponding to
+     // the input fused_node
+@@ -1388,7 +1393,13 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+         delete static_cast<MIGraphXFuncState*>(state);
+     };
+ 
+-    compute_info.compute_func = [this, mxr_filename_prefix](FunctionState state, const OrtApi* api, OrtKernelContext* context) {
++    std::vector<bool> scalar_outputs;
++    for (const auto* output : fused_node.OutputDefs()) {
++      const auto* shape = output->Shape();
++      scalar_outputs.push_back(shape != nullptr && shape->dim_size() == 0);
++    }
++    compute_info.compute_func = [this, mxr_filename_prefix, scalar_outputs = std::move(scalar_outputs)](
++                                    FunctionState state, const OrtApi* api, OrtKernelContext* context) {
+       Ort::KernelContext ctx(context);
+       MIGraphXFuncState* mgx_state = reinterpret_cast<MIGraphXFuncState*>(state);
+ 
+@@ -1409,7 +1420,6 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+       // from input data
+       bool input_shape_match = true;
+       migraphx::program_parameter_shapes param_shapes;
+-      std::vector<std::int64_t> input_shapes;
+ 
+       if (no_input_shape) {
+         LOGS_DEFAULT(VERBOSE) << "Missing input shape setting input parameters again";
+@@ -1450,7 +1460,6 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+                 cmp_options.set_input_parameter_shape(name, ort_lens);
+                 input_shape_match = false;
+               }
+-              input_shapes.insert(input_shapes.end(), tensor_shape.begin(), tensor_shape.end());
+             }
+           }
+         }
+@@ -1462,7 +1471,19 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+         std::filesystem::path model_cache_file;
+         // empty cache path means the MXR caching is disabled - always compile
+         if (!model_cache_path_.empty()) {
+-          model_cache_file = mgx_state->model_cache_dir / (mxr_filename_prefix + make_hash(input_shapes) + ".mxr");
++          std::vector<std::int64_t> input_shapes;
++          for (std::size_t i = 0; i < ctx.GetInputCount(); ++i) {
++            const auto tensor = ctx.GetInput(i);
++            if (tensor == nullptr) {
++              input_shapes.push_back(-1);
++              continue;
++            }
++            const auto shape = tensor.GetTensorTypeAndShapeInfo().GetShape();
++            input_shapes.push_back(static_cast<std::int64_t>(shape.size()));
++            input_shapes.insert(input_shapes.end(), shape.begin(), shape.end());
++          }
++          model_cache_file = mgx_state->model_cache_dir /
++                             (mxr_filename_prefix + "shapes-" + make_hash(input_shapes) + ".mxr");
+         }
+         if (!load_precompiled_model(prog, model_cache_file)) {
+           LOGS_DEFAULT(VERBOSE) << "Input shape mismatch detected. Recompiling";
+@@ -1539,8 +1560,9 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+                 return -1;
+               }
+ 
+-              const auto index_str = sv.substr(pos + out_name_prefix.length());
+-              return ToInteger(Trim(index_str, std::isdigit));
++              auto index_str = sv.substr(pos + out_name_prefix.length());
++              if (!index_str.empty() && index_str.front() == ':') index_str.remove_prefix(1);
++              return ToInteger(index_str);
+             };
+ 
+             int output_index = compute_output_index(name);
+@@ -1548,6 +1570,10 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+               prog_output_indices.push_back(output_index);
+               auto mgx_output_shape = prog_output_shapes[output_index];
+               auto lens = mgx_output_shape.lengths();
++              if (scalar_outputs.at(output_index)) {
++                ORT_ENFORCE(mgx_output_shape.elements() == 1);
++                lens.clear();
++              }
+               std::vector<int64_t> ort_output_shape(lens.begin(), lens.end());
+               auto output_tensor = ctx.GetOutput(output_index, ort_output_shape.data(), ort_output_shape.size());
+               void* output_data = output_tensor.GetTensorMutableRawData();
+@@ -1577,6 +1603,10 @@ Status MIGraphXExecutionProvider::Compile(const std::vector<FusedNodeAndGraph>&
+             auto gpu_res = prog_outputs[i];
+             migraphx::shape res_shape = gpu_res.get_shape();
+             auto res_lens = res_shape.lengths();
++            if (scalar_outputs.at(i)) {
++              ORT_ENFORCE(res_shape.elements() == 1);
++              res_lens.clear();
++            }
+             std::vector<int64_t> ort_shape{res_lens.begin(), res_lens.end()};
+             auto output_tensor = ctx.GetOutput(i, ort_shape.data(), ort_shape.size());
+             void* output_data = output_tensor.GetTensorMutableRawData();
+diff --git a/onnxruntime/core/providers/migraphx/migraphx_execution_provider_info.cc b/onnxruntime/core/providers/migraphx/migraphx_execution_provider_info.cc
+index 33ef366..4d45ac6 100644
+--- a/onnxruntime/core/providers/migraphx/migraphx_execution_provider_info.cc
++++ b/onnxruntime/core/providers/migraphx/migraphx_execution_provider_info.cc
+@@ -100,7 +100,7 @@ ProviderOptions MIGraphXExecutionProviderInfo::ToProviderOptions() const {
+       {std::string{migraphx_provider_option::kGpuExternalAlloc}, MakeStringWithClassicLocale(external_alloc)},
+       {std::string{migraphx_provider_option::kGpuExternalFree}, MakeStringWithClassicLocale(external_free)},
+       {std::string{migraphx_provider_option::kGpuExternalEmptyCache}, MakeStringWithClassicLocale(external_empty_cache)},
+-      {std::string{migraphx_provider_option::kModelCacheDir}, MakeStringWithClassicLocale(model_cache_dir)},
++      {std::string{migraphx_provider_option::kModelCacheDir}, model_cache_dir.string()},
+   };
+ }
+ 

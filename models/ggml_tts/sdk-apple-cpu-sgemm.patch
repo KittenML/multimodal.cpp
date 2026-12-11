@@ -1,0 +1,219 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -750,6 +750,9 @@
+     src/framework/sampling/torch_random.cpp
+ )
+ audiocpp_configure_runtime_object(engine_core)
++if(APPLE AND GGML_ACCELERATE AND ACCELERATE_FRAMEWORK)
++    target_compile_definitions(engine_core PRIVATE ENGINE_QWEN_APPLE_CPU_ACCELERATE)
++endif()
+ 
+ # These two small built-in model paths are kept outside the selectable composite list for now.
+ add_library(engine_model_silero_vad OBJECT
+--- a/external/ggml/include/ggml.h
++++ b/external/ggml/include/ggml.h
+@@ -451,6 +451,7 @@
+     enum ggml_op_hint {
+         GGML_HINT_NONE                         = 0,
+         GGML_HINT_SRC0_IS_HADAMARD             = 1,
++        GGML_HINT_APPLE_ACCELERATE_F32          = 2,
+     };
+ 
+     enum ggml_mul_mat_lowering {
+--- a/external/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/external/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -14,6 +14,10 @@
+ #include "ops.h"
+ #include "ggml.h"
+ #include "common.h"
++
++#if defined(GGML_USE_ACCELERATE) && defined(__aarch64__)
++#include <Accelerate/Accelerate.h>
++#endif
+ 
+ #if defined(_MSC_VER) || defined(__MINGW32__)
+ #include <malloc.h> // using malloc.h with MSC/MINGW
+@@ -1267,6 +1271,24 @@
+         return;
+     }
+ 
++#if defined(GGML_USE_ACCELERATE) && defined(__aarch64__)
++    if (hint == GGML_HINT_APPLE_ACCELERATE_F32 && !params->use_ref &&
++        src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        ggml_n_dims(src0) == 2 && ggml_n_dims(src1) == 2 && ggml_n_dims(dst) == 2 &&
++        ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) &&
++        src0->ne[0] >= 64 && src0->ne[1] >= 64 && src1->ne[1] >= 16 &&
++        src0->ne[0] <= INT_MAX && src0->ne[1] <= INT_MAX && src1->ne[1] <= INT_MAX) {
++        if (params->ith == 0) {
++            const int k = (int) src0->ne[0];
++            const int n = (int) src0->ne[1];
++            const int m = (int) src1->ne[1];
++            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans,
++                        m, n, k, 1.0f, src1->data, k, src0->data, k, 0.0f, dst->data, n);
++        }
++        return;
++    }
++#endif
++
+     // Ternary weights own their activation quantization, so they cannot use the
+     // vec_dot_type path below: that quantizes src1 one row at a time into a
+     // fixed row_size and hands the kernel nothing but two row pointers, while
+--- a/include/engine/framework/codecs/qwen3_audio_tokenizer_runtime.h
++++ b/include/engine/framework/codecs/qwen3_audio_tokenizer_runtime.h
+@@ -92,7 +92,9 @@
+         engine::assets::TensorStorageType linear_weight_storage_type,
+         engine::assets::TensorStorageType conv_weight_storage_type,
+         bool flash_attention,
+-        bool stateful_stream = false);
++        bool stateful_stream = false,
++        int decoder_threads = 0,
++        bool apple_cpu_sgemm = false);
+     ~Qwen3SpeechTokenizerDecoderRuntime();
+ 
+     runtime::AudioBuffer decode(const Qwen3SpeechCodes & codec_codes) const;
+@@ -111,6 +113,8 @@
+     bool flash_attention_ = false;
+     std::unique_ptr<core::ConstantTensorCache> constants_;
+     std::unique_ptr<Qwen3SpeechDecoderStreamState> stream_state_;
++    int decoder_threads_ = 1;
++    bool apple_cpu_sgemm_ = false;
+     mutable int64_t stream_graph_capacity_ = 0;
+     mutable std::map<int64_t, std::unique_ptr<Qwen3SpeechTokenizerDecoderGraph>> stateful_graphs_;
+     mutable std::unique_ptr<Qwen3SpeechTokenizerDecoderGraph> graph_;
+--- a/src/framework/codecs/qwen3_audio_tokenizer_decoder.cpp
++++ b/src/framework/codecs/qwen3_audio_tokenizer_decoder.cpp
+@@ -1053,12 +1053,15 @@
+         core::ConstantTensorCache & constants,
+         size_t graph_arena_bytes,
+         bool flash_attention,
+-        Qwen3SpeechDecoderStreamState * stream_state = nullptr)
++        Qwen3SpeechDecoderStreamState * stream_state = nullptr,
++        int decoder_threads = 0,
++        bool apple_cpu_sgemm = false)
+         : weights_(std::move(weights)),
+           stream_state_(stream_state),
+           code_frames_(code_frames),
+           backend_(execution_context.backend()),
+-          compute_threads_(std::max(1, execution_context.config().threads)),
++          compute_threads_(decoder_threads > 0 ? decoder_threads
++                                                : std::max(1, execution_context.config().threads)),
+           flash_attention_(flash_attention) {
+         if (weights_ == nullptr) {
+             throw std::runtime_error("Qwen3 speech decoder graph requires weights");
+@@ -1166,6 +1169,14 @@
+         ggml_set_output(output_);
+         graph_ = ggml_new_graph_custom(ctx_.get(), graph_node_capacity(config), false);
+         ggml_build_forward_expand(graph_, output_);
++        if (apple_cpu_sgemm) {
++            for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
++                ggml_tensor * node = ggml_graph_node(graph_, i);
++                if (node->op == GGML_OP_MUL_MAT && node->op_params[1] == GGML_HINT_NONE) {
++                    ggml_mul_mat_set_hint(node, GGML_HINT_APPLE_ACCELERATE_F32);
++                }
++            }
++        }
+         if (stream_ != nullptr) {
+             stream_->expand(build_ctx, graph_);
+             stream_state_->allocate(backend_);
+@@ -1332,10 +1343,19 @@
+     assets::TensorStorageType linear_weight_storage_type,
+     assets::TensorStorageType conv_weight_storage_type,
+     bool flash_attention,
+-    bool stateful_stream)
++    bool stateful_stream,
++    int decoder_threads,
++    bool apple_cpu_sgemm)
+     : execution_context_(&execution_context),
+       graph_arena_bytes_(graph_arena_bytes),
+-      flash_attention_(flash_attention) {
++      flash_attention_(flash_attention),
++      decoder_threads_(decoder_threads > 0 ? decoder_threads : std::max(1, execution_context.config().threads)),
++      apple_cpu_sgemm_(apple_cpu_sgemm) {
++#if !defined(ENGINE_QWEN_APPLE_CPU_ACCELERATE) || !defined(__aarch64__)
++    if (apple_cpu_sgemm_) {
++        throw std::runtime_error("Qwen3 Apple CPU SGEMM requires arm64 and Accelerate");
++    }
++#endif
+     if (stateful_stream) {
+         stream_state_ = std::make_unique<Qwen3SpeechDecoderStreamState>(graph_arena_bytes_);
+     }
+@@ -1391,7 +1411,7 @@
+             const auto dst = chunk.begin() + static_cast<std::ptrdiff_t>(frame * codec_codes.code_groups);
+             std::copy(src, src + codec_codes.code_groups, dst);
+         }
+-        const int threads = std::max(1, execution_context_->config().threads);
++        const int threads = decoder_threads_;
+         auto * graph_slot = &graph_;
+ #if defined(ENGINE_HIP_STRIX_HALO_OPTIMIZATIONS)
+         if (optimized_cache_enabled) {
+@@ -1415,7 +1435,7 @@
+                 *execution_context_,
+                 *constants_,
+                 graph_arena_bytes_,
+-                flash_attention_);
++                flash_attention_, nullptr, threads, apple_cpu_sgemm_);
+             graph_build_ms += engine::debug::elapsed_ms(build_start, Clock::now());
+             graph = std::move(replacement);
+             ++graph_rebuilds;
+--- a/src/models/qwen3_tts/session.cpp
++++ b/src/models/qwen3_tts/session.cpp
+@@ -404,6 +404,18 @@
+           {{"ggml", {options.backend.type}, {}, {}},
+            {"rknn", {}, {"main"}, {"first", "window"}}}}});
+     const auto & decoder_plan = exec_plan.at("speech_decoder");
++    const auto decoder_threads = runtime::parse_i64_option(options.options, {"qwen3_tts.speech_decoder_threads"});
++    if (decoder_threads && (*decoder_threads < 1 || *decoder_threads > 128)) {
++        throw std::runtime_error("qwen3_tts.speech_decoder_threads must be between 1 and 128");
++    }
++    const auto sgemm_option = runtime::find_option(options.options, {"qwen3_tts.apple_cpu_sgemm"});
++    const bool apple_cpu_sgemm = sgemm_option &&
++        runtime::parse_bool_option(*sgemm_option, "qwen3_tts.apple_cpu_sgemm");
++    if ((decoder_threads || apple_cpu_sgemm) &&
++        (task_.mode != runtime::RunMode::Offline || options.backend.type != core::BackendType::Cpu ||
++         decoder_plan.impl != "ggml")) {
++        throw std::runtime_error("Qwen3 speech decoder CPU options require offline GGML CPU");
++    }
+     std::string rknn_model_path, rknn_first_path, rknn_window_path;
+     if (decoder_plan.impl == "rknn") {
+         const auto & model_dir = assets_->resources.model_directory();
+@@ -433,6 +445,8 @@
+             key != "qwen3_tts.talker_weight_type" &&
+             key != "qwen3_tts.speech_encoder_weight_type" &&
+             key != "qwen3_tts.speech_decoder_weight_type" &&
++            key != "qwen3_tts.speech_decoder_threads" &&
++            key != "qwen3_tts.apple_cpu_sgemm" &&
+             key != "qwen3_tts.voice_prompt_cache_slots" &&
+             key != "qwen3_tts.exec_plan" &&
+             key != "qwen3_tts.perf_mode" &&
+@@ -482,7 +496,8 @@
+             assets_->speech_tokenizer_weights, decoder_config, execution_context(),
+             speech_decoder_graph_arena_bytes_, speech_decoder_constant_context_bytes_,
+             speech_decoder_weight_storage_type_, conv_weight_storage_type_,
+-            attention_mode == Qwen3TTSPerfMode::FlashAttention, perf.stateful_decoder);
++            attention_mode == Qwen3TTSPerfMode::FlashAttention, perf.stateful_decoder,
++            static_cast<int>(decoder_threads.value_or(0)), apple_cpu_sgemm);
+     }
+     if (assets_->config.variant == Qwen3TTSVariant::Base &&
+         task_.task != runtime::VoiceTaskKind::Tts &&
+--- a/model_specs/qwen3_tts.json
++++ b/model_specs/qwen3_tts.json
+@@ -215,6 +215,19 @@
+         "default": false
+       },
+       {
++        "name": "speech_decoder_threads",
++        "type": "int",
++        "description": "CPU threads for buffered GGML speech decode. Accepts 1 to 128. By default it inherits the session thread count.",
++        "required": false
++      },
++      {
++        "name": "apple_cpu_sgemm",
++        "type": "bool",
++        "description": "Use Accelerate for suitable FP32 speech-decoder matrix multiplies in buffered Apple ARM64 CPU sessions. Off by default. Changes FP32 accumulation order and may change waveform samples.",
++        "required": false,
++        "default": false
++      },
++      {
+         "name": "stitch_decode",
+         "type": "bool",
+         "description": "Voice the concatenated speech codes of all text chunks in one decoder pass instead of voicing each chunk separately; default false. Per-chunk voicing re-voices the voice-clone reference once per chunk and restarts the stateful vocoder cache at every chunk boundary; the stitched pass costs device memory proportional to the utterance.",

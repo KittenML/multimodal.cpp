@@ -1,0 +1,195 @@
+diff --git a/src/ggml-cuda/common.cuh b/src/ggml-cuda/common.cuh
+index 11c84f5..15b6431 100644
+--- a/src/ggml-cuda/common.cuh
++++ b/src/ggml-cuda/common.cuh
+@@ -1373,7 +1373,9 @@ struct ggml_backend_cuda_context {
+ 
+     cudaStream_t streams[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = { { nullptr } };
+     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+     cublasLtHandle_t cublaslt_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
++#endif
+ 
+     int curr_stream_no = 0;
+ 
+@@ -1463,6 +1465,7 @@ struct ggml_backend_cuda_context {
+         return cublas_handle(device);
+     }
+ 
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+     cublasLtHandle_t cublaslt_handle(int device) {
+         if (cublaslt_handles[device] == nullptr) {
+             ggml_cuda_set_device(device);
+@@ -1474,6 +1477,7 @@ struct ggml_backend_cuda_context {
+     cublasLtHandle_t cublaslt_handle() {
+         return cublaslt_handle(device);
+     }
++#endif
+ 
+     // pool
+     std::unique_ptr<ggml_cuda_pool> pools[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS];
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 221cf71..84e423b 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -67,6 +67,7 @@
+ #include "ggml.h"
+ 
+ #include "parallel/sp_recv_placeholder.hpp"
++#include "backend/ggml/ed_ggml_sp_flux_ext.hpp"
+ 
+ #ifdef ED_ENABLE_CUDNN_CONV2D
+ #include "ed_cudnn_conv2d.h"
+@@ -86,7 +87,6 @@
+ #include "ed_cuda_sp_flux.h"
+ #include "backend/ggml/ed_ggml_attention_ext.hpp"
+ #include "backend/ggml/ed_ggml_rope_ext.hpp"
+-#include "backend/ggml/ed_ggml_sp_flux_ext.hpp"
+ #endif
+ #ifdef ED_ENABLE_CUDA_MODULATION
+ #include "ed_cuda_modulation.h"
+@@ -1539,9 +1539,11 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+         if (cublas_handles[i] != nullptr) {
+             CUBLAS_CHECK(cublasDestroy(cublas_handles[i]));
+         }
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+         if (cublaslt_handles[i] != nullptr) {
+             CUBLAS_CHECK(cublasLtDestroy(cublaslt_handles[i]));
+         }
++#endif
+     }
+ }
+ 
+@@ -2480,11 +2482,16 @@ typedef void (*ggml_cuda_op_mul_mat_t)(
+     const int64_t src1_padded_row_size, const ggml_tensor * fused_bias, cudaStream_t stream);
+ 
+ static bool ggml_cuda_mul_mat_bias_fusion_disabled() {
++#if defined(GGML_USE_HIP)
++    // The fused FP16/BF16 bias primitives are unavailable on ROCm.
++    return true;
++#else
+     static const bool disabled = []() {
+         const char * env = std::getenv("ED_DISABLE_CUDA_MUL_MAT_BIAS_FUSION");
+         return env != nullptr && std::atoi(env) != 0;
+     }();
+     return disabled;
++#endif
+ }
+ 
+ static int32_t ggml_cuda_mul_mat_effective_prec(const ggml_tensor * dst) {
+@@ -4107,7 +4114,7 @@ static bool ggml_cuda_bf16_linear_bias_cublaslt(
+         int64_t src1_ncols,
+         int64_t ne10,
+         cudaStream_t stream) {
+-#if defined(CUBLAS_VERSION) && CUBLAS_VERSION >= 11000
++#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(CUBLAS_VERSION) && CUBLAS_VERSION >= 11000
+     if (!ggml_cuda_bf16_reduced_precision_reduction_enabled() ||
+         fused_bias == nullptr ||
+         fused_bias->type != GGML_TYPE_F32 ||
+@@ -4332,7 +4339,7 @@ static __global__ void ggml_cuda_h3_fake_q8_1_to_f16_kernel(const float * src, h
+     float amax = fabsf(value);
+ #pragma unroll
+     for (int offset = 16; offset > 0; offset >>= 1) {
+-        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFF, amax, offset));
++        amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFF, amax, offset, 32));
+     }
+     if (amax == 0.0f) {
+         dst[index] = __float2half(0.0f);
+diff --git a/src/ggml-cuda/im2col.cu b/src/ggml-cuda/im2col.cu
+index 28c79ab..c3a3639 100644
+--- a/src/ggml-cuda/im2col.cu
++++ b/src/ggml-cuda/im2col.cu
+@@ -1,4 +1,5 @@
+ #include "im2col.cuh"
++#include <climits>
+ 
+ #define MAX_GRIDDIM_Y 65535
+ #define MAX_GRIDDIM_Z 65535
+@@ -133,16 +134,28 @@ static  __global__ void im2col_3d_kernel(
+     GGML_UNUSED(N); GGML_UNUSED(OC); GGML_UNUSED(OH_OW); GGML_UNUSED(OD); GGML_UNUSED(OW); GGML_UNUSED(KD); GGML_UNUSED(KH);
+     GGML_UNUSED(ID_IH_IW); GGML_UNUSED(IH_IW); GGML_UNUSED(IC_ID_IH_IW); GGML_UNUSED(OW_KD_KH_KW);
+ 
+-    const int64_t iic = i / KD_KH_KW;
+-    const int64_t ikd = (i - iic * KD_KH_KW) / KH_KW;
+-    const int64_t ikh = (i - iic * KD_KH_KW - ikd * KH_KW) / KW;
+-    const int64_t ikw = i % KW;
++    // 32-bit index division: 64-bit integer division is emulated and dominates this kernel on AMD GPUs.
++    // The host asserts that IC*KD*KH*KW and N*OD*OH fit in int.
++    const int ii = (int) i;
++    const int kdkhkw = (int) KD_KH_KW;
++    const int khkw = (int) KH_KW;
++    const int kw = (int) KW;
++    const int64_t iic = ii / kdkhkw;
++    const int rem_kd = ii - (int) iic * kdkhkw;
++    const int64_t ikd = rem_kd / khkw;
++    const int rem_kh = rem_kd - (int) ikd * khkw;
++    const int64_t ikh = rem_kh / kw;
++    const int64_t ikw = rem_kh - (int) ikh * kw;
++    const int odoh = (int) OD_OH;
++    const int oh = (int) OH;
+ 
+     for (int64_t iow = blockIdx.y; iow < OW; iow += MAX_GRIDDIM_Y) {
+         for (int64_t iz = blockIdx.z; iz < N_OD_OH; iz += MAX_GRIDDIM_Z) {
+-            const int64_t in  = iz / OD_OH;
+-            const int64_t iod = (iz - in*OD_OH) / OH;
+-            const int64_t ioh = iz % OH;
++            const int izz = (int) iz;
++            const int64_t in  = izz / odoh;
++            const int rem_od = izz - (int) in * odoh;
++            const int64_t iod = rem_od / oh;
++            const int64_t ioh = rem_od - (int) iod * oh;
+ 
+             const int64_t iiw = iow * s0 + ikw * d0 - p0;
+             const int64_t iih = ioh * s1 + ikh * d1 - p1;
+@@ -180,6 +193,7 @@ static void im2col_3d_cuda(const float * src, T* dst,
+     const int64_t OD_OH_OW_IC_KD_KH_KW = OD*OH*OW*IC*KD*KH*KW;
+     const int64_t OH_OW_IC_KD_KH_KW = OH*OW*IC*KD*KH*KW;
+     const int64_t OW_IC_KD_KH_KW = OW*IC*KD*KH*KW;
++    GGML_ASSERT(IC_KD_KH_KW <= INT_MAX && N_OD_OH <= INT_MAX);
+     const int64_t num_blocks = (IC_KD_KH_KW + CUDA_IM2COL_BLOCK_SIZE - 1) / CUDA_IM2COL_BLOCK_SIZE;
+     dim3 block_nums(num_blocks, MIN(OW, MAX_GRIDDIM_Y), MIN(N_OD_OH, MAX_GRIDDIM_Z));
+     im2col_3d_kernel<<<block_nums, MIN(IC_KD_KH_KW, CUDA_IM2COL_BLOCK_SIZE) , 0, stream>>>(src, dst, N, IC, ID, IH, IW, OC, KD, KH, KW, OD, OH, OW,
+diff --git a/src/ggml-cuda/mmq.cu b/src/ggml-cuda/mmq.cu
+index cf57d02..090c8f0 100644
+--- a/src/ggml-cuda/mmq.cu
++++ b/src/ggml-cuda/mmq.cu
+@@ -148,7 +148,7 @@ static cudaEvent_t ggml_cuda_mmq_phase_profile_start(cudaStream_t stream) {
+         return nullptr;
+     }
+     cudaEvent_t event = nullptr;
+-    CUDA_CHECK(cudaEventCreateWithFlags(&event, cudaEventDefault));
++    CUDA_CHECK(cudaEventCreate(&event));
+     CUDA_CHECK(cudaEventRecord(event, stream));
+     return event;
+ }
+@@ -160,7 +160,7 @@ static void ggml_cuda_mmq_phase_profile_stop(cudaEvent_t start, cudaStream_t str
+         return;
+     }
+     cudaEvent_t stop = nullptr;
+-    CUDA_CHECK(cudaEventCreateWithFlags(&stop, cudaEventDefault));
++    CUDA_CHECK(cudaEventCreate(&stop));
+     CUDA_CHECK(cudaEventRecord(stop, stream));
+     CUDA_CHECK(cudaEventSynchronize(stop));
+     float elapsed_ms = 0.0f;
+diff --git a/src/ggml-cuda/vendors/hip.h b/src/ggml-cuda/vendors/hip.h
+index 5e0e22c..b20e065 100644
+--- a/src/ggml-cuda/vendors/hip.h
++++ b/src/ggml-cuda/vendors/hip.h
+@@ -63,7 +63,9 @@
+ #define cudaErrorMemoryAllocation hipErrorOutOfMemory
+ #define cudaErrorPeerAccessAlreadyEnabled hipErrorPeerAccessAlreadyEnabled
+ #define cudaErrorPeerAccessNotEnabled hipErrorPeerAccessNotEnabled
++#define cudaEventCreate hipEventCreate
+ #define cudaEventCreateWithFlags hipEventCreateWithFlags
++#define cudaEventElapsedTime hipEventElapsedTime
+ #define cudaEventDisableTiming hipEventDisableTiming
+ #define cudaEventRecord hipEventRecord
+ #define cudaEventSynchronize hipEventSynchronize
+@@ -95,6 +97,7 @@
+ #define cudaMemcpyHostToDevice hipMemcpyHostToDevice
+ #define cudaMemcpyKind hipMemcpyKind
+ #define cudaMemset hipMemset
++#define cudaMemset2DAsync hipMemset2DAsync
+ #define cudaMemsetAsync hipMemsetAsync
+ #define cudaMemGetInfo hipMemGetInfo
+ #define cudaOccupancyMaxPotentialBlockSize hipOccupancyMaxPotentialBlockSize

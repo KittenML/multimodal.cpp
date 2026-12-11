@@ -1,0 +1,165 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "whisper-turbo",
+  "aliases": ["whisper-large-v3-turbo", "whisper"],
+  "name": "Whisper large-v3-turbo",
+  "kind": "transcription",
+  "runner": "whisper",
+  "server_model": "whisper-turbo",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+  "gated": false,
+  "tasks": ["transcribe", "translate"],
+  "inputs": {
+    "audio": {
+      "types": ["wav", "mp3", "flac", "m4a", "mp4", "ogg", "opus", "webm", "mpeg", "mpga"],
+      "main": true,
+      "required": true,
+      "server": "file"
+    },
+    "mic": {"status": "planned"}
+  },
+  "params": {
+    "language": {"type": "string", "default": "auto", "flag": "--language", "server": "language"},
+    "prompt": {"type": "string", "server": "prompt"},
+    "temperature": {"type": "float", "min": 0, "max": 1, "default": 0, "server": "temperature"},
+    "timestamps": {
+      "type": "enum",
+      "values": ["none", "segment", "word"],
+      "default": "none",
+      "server": "timestamp_granularities[]"
+    },
+    "beam_size": {"type": "int", "min": 0, "max": 8, "default": 0, "server": "beam_size"}
+  },
+  "outputs": {
+    "formats": ["txt", "json", "srt", "vtt", "verbose_json"],
+    "default": "txt",
+    "stream": true
+  },
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-f32.gguf"],
+      "memory_gb": 4.7,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 3.50771484375,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 4.3330078125,
+          "memory_gb_source": "measured"
+        },
+        "metal": {
+          "memory_gb": 3.5016357421875,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "whisper-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-f32.gguf",
+        "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+        "dtype": "fp32",
+        "quant": "none"
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-bf16.gguf"],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "whisper-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-bf16.gguf",
+        "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+        "dtype": "bf16w+fp32acc",
+        "quant": "none",
+        "$backend": {
+          "cpu": {"dtype": "bf16w+fp32"}
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-f16.gguf"],
+      "memory_gb": 2.5,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 2.265625,
+          "memory_gb_source": "measured"
+        },
+        "metal": {
+          "memory_gb": 1.7998046875,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "whisper-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-f16.gguf",
+        "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+        "dtype": "fp16w+fp32acc",
+        "quant": "none",
+        "$backend": {
+          "cpu": {"dtype": "fp16w+fp32"}
+        }
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q8_0.gguf"],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "whisper-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q8_0.gguf",
+        "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+        "dtype": "q8_0w+fp32acc",
+        "quant": "q8_0",
+        "$backend": {
+          "cpu": {"dtype": "q8_0w+fp32"}
+        }
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q4_k.gguf"],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "whisper-turbo",
+        "backend": "multimodal",
+        "pack": "$file:Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q4_k.gguf",
+        "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+        "dtype": "q4_kw+fp32acc",
+        "quant": "q4_k",
+        "$backend": {
+          "cpu": {"dtype": "q4_kw+fp32"}
+        }
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "language": "now",
+    "translation": "now",
+    "prompt": "now",
+    "subtitle_and_verbose_json_output": "now",
+    "segment_timestamps": "now",
+    "word_timestamps": "partial",
+    "stream": "partial",
+    "live_microphone": "planned",
+    "beam_size": "planned",
+    "vad": "planned",
+    "diarization": "future",
+    "precisions": "now"
+  }
+}

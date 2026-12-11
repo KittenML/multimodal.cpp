@@ -1,0 +1,398 @@
+#include "flux_image_3_text.h"
+
+#include "flux_image_3.h"
+#include "minimax_h3_weights.h"
+#include "qwen3_vl_text.h"
+#include "qwen_image_tokenizer.h"
+
+#include <ggml-alloc.h>
+#include <ggml-backend.h>
+
+#include <algorithm>
+#include <vector>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+namespace vc::media {
+namespace {
+
+constexpr int kWidth = 2560;
+constexpr int kLayers = 32;
+constexpr int kAllLayers = 36;
+constexpr int kRopeHalf = 64;
+constexpr size_t kPadMultiple = 80;
+constexpr size_t kMaxTokens = 4096;
+constexpr int32_t kPad = 151643;
+using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
+using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
+
+Context context(size_t bytes) {
+  Context value(ggml_init({bytes, nullptr, true}), &ggml_free);
+  if (!value) throw std::runtime_error("FLUX text tensor allocation failed");
+  return value;
+}
+
+Buffer allocate(ggml_context* data, ggml_backend* backend) {
+  Buffer value(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free);
+  if (!value) throw std::runtime_error("FLUX text buffer allocation failed");
+  return value;
+}
+
+// A GGUF pack file holds the weights and tokenizer; otherwise the publisher's safetensors directory.
+bool gguf(const std::filesystem::path& checkpoint) { return checkpoint.extension() == ".gguf"; }
+
+}  // namespace
+
+struct FluxImage3Text::Model {
+  Model(const std::filesystem::path& checkpoint, ggml_backend* device, bool float32, ggml_backend* stream_device,
+        bool float32_compute, bool pin_weights, bool q8, bool upsampler)
+      : tokenizer(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json"),
+        // release_pages: after each layer is copied into its own buffer, drop the mapped file pages so they are
+        // not counted twice in host memory (they re-fault from the file if read again).
+        weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
+        embedding(weights.at("model.language_model.embed_tokens.weight")), parameters(context(1 << 20)),
+        buffer(nullptr, &ggml_backend_buffer_free), backend(device), stream_device(stream_device),
+        float32_compute(float32_compute) {
+    // Streamed text on a CPU reads each layer's BF16 weights in place from the mapped GGUF and drops its pages
+    // after the layer runs, so the encoder never holds more than one layer (the weights are read once per prompt).
+    // Prompt upsampling reads every layer per token, so it keeps the pages until the caption is done.
+    mapped_layers = stream_device && ggml_backend_dev_type(ggml_backend_get_device(stream_device)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+    // A GGUF whose layer matrices are already block-quantized (Q4_K, Q4_0, Q8_0, ...; vc-gguf-quantize) runs them at
+    // their stored type: no widening or requantizing at load, so a mapped CPU stream reads the 4-bit blocks in place.
+    prequantized = gguf(checkpoint) && ggml_is_quantized(weights.at("model.language_model.layers.0.mlp.up_proj.weight").type);
+    if (prequantized && (float32 || q8))
+      throw std::invalid_argument("FLUX text GGUF " + checkpoint.filename().string() + " is already quantized (" +
+                                  ggml_type_name(weights.at("model.language_model.layers.0.mlp.up_proj.weight").type) +
+                                  "); turn off text_float32 and text_q8");
+    if (mapped_layers) {
+      if (float32 || q8 || pin_weights || !gguf(checkpoint))
+        throw std::invalid_argument("FLUX streamed text on a CPU needs the BF16 or pre-quantized GGUF text without "
+                                    "text_float32, text_q8 or pin_text_weights");
+      this->stream_device = nullptr;
+    }
+    std::vector<std::pair<ggml_tensor*, const MiniMaxH3Weight*>> uploads;
+    const auto place = [&](ggml_tensor* tensor, const std::string& name) {
+      const auto& source = weights.at(name);
+      if (mapped_layers && source.type == tensor->type)
+        tensor->data = const_cast<uint8_t*>(source.data);  // read-only mapping; ggml never writes weights
+      else
+        uploads.emplace_back(tensor, &source);
+    };
+    if (embedding.type != GGML_TYPE_BF16 || embedding.shape[0] != kWidth)
+      throw std::runtime_error("unexpected FLUX text embedding dimensions or precision");
+    constexpr std::array names{
+        "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight",
+        "self_attn.q_norm.weight", "self_attn.k_norm.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
+        "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight"};
+    const auto weight = [&](const std::string& name, bool matrix) {
+      const auto type = prequantized ? weights.at(name).type
+                        : matrix && q8 ? GGML_TYPE_Q8_0 : !matrix || q8 || float32 ? GGML_TYPE_F32 : GGML_TYPE_BF16;
+      auto* tensor = weights.tensor(parameters.get(), name, type);
+      place(tensor, name);
+      return tensor;
+    };
+    // The prompt upsampler runs the whole instruct model: 4 more layers, the final norm and the tied output head.
+    const int total_layers = upsampler ? kAllLayers : kLayers;
+    // Streamed text builds one layer graph from layer 0 and swaps in each layer's data, so every streamed layer must
+    // store each matrix at layer 0's type (a mixed pack would have its bytes read with the wrong block layout).
+    std::array<ggml_type, names.size()> layer0_types{};
+    for (int layer = 0; layer < total_layers; ++layer) {
+      const auto prefix = "model.language_model.layers." + std::to_string(layer) + '.';
+      std::array<ggml_tensor*, names.size()> values{};
+      for (size_t i = 0; i < names.size(); ++i) {
+        const auto name = prefix + names[i];
+        // Q8_0 text keeps the one-dimensional norm scales in FP32. Pre-quantized text keeps every stored type.
+        const auto stored = weights.at(name).type;
+        const auto type = prequantized ? stored
+                          : q8 && weights.at(name).dimensions >= 2 ? GGML_TYPE_Q8_0 : q8 || float32 ? GGML_TYPE_F32 : GGML_TYPE_BF16;
+        if (prequantized && weights.at(name).dimensions >= 2 && !ggml_is_quantized(stored) && stored != GGML_TYPE_BF16)
+          throw std::runtime_error("FLUX pre-quantized text matrix is neither block-quantized nor BF16: " + name);
+        if (prequantized && weights.at(name).dimensions < 2 && stored != GGML_TYPE_BF16 && stored != GGML_TYPE_F32)
+          throw std::runtime_error("FLUX pre-quantized text norm scale must stay BF16 or F32: " + name);
+        if (layer == 0) layer0_types[i] = stored;
+        if (prequantized && stream_device && stored != layer0_types[i])
+          throw std::runtime_error("FLUX streamed pre-quantized text needs the same type in every layer: " + name + " is " +
+                                   ggml_type_name(stored) + ", layer 0 has " + ggml_type_name(layer0_types[i]));
+        values[i] = weights.tensor(parameters.get(), name, type);
+        if (mapped_layers && stored != type)
+          throw std::runtime_error("FLUX streamed CPU text needs BF16 or pre-quantized weights: " + name);
+        place(values[i], name);
+      }
+      const Qwen3VLTextWeights loaded{values[0], values[1], values[2], values[3], values[4], values[5],
+                                      values[6], values[7], values[8], values[9], values[10]};
+      (layer < kLayers ? layers[layer] : tail.emplace_back()) = loaded;
+    }
+    if (upsampler) {
+      final_norm = weight("model.language_model.norm.weight", false);
+      output_head = weight("model.language_model.embed_tokens.weight", true);
+    }
+    if (pin_weights) {
+      // Page-locked host weights let each streamed layer copy run at full PCIe bandwidth.
+      auto* pinned = stream_device ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(stream_device)) : nullptr;
+      if (!pinned) throw std::invalid_argument("FLUX pinned text weights require streamed text on an accelerator");
+      buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(parameters.get(), pinned));
+      if (!buffer) throw std::runtime_error("FLUX pinned text buffer allocation failed");
+    } else if (!uploads.empty()) {
+      buffer = allocate(parameters.get(), backend);
+    }
+    if (buffer) ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    for (const auto& [tensor, from] : uploads) weights.upload(tensor, *from, true);
+  }
+
+  FluxImage3Prompt encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
+    std::string request = "<|im_start|>user\n";
+    request.append(prompt);
+    request.append("<|im_end|>\n<|im_start|>assistant\n");
+    auto ids = tokenizer.tokenize(request);
+    const auto real = std::min(ids.size(), kMaxTokens);
+    ids.resize(std::min((real + kPadMultiple - 1) / kPadMultiple * kPadMultiple, kMaxTokens), kPad);
+    const auto count = ids.size();
+
+    auto data = context(1 << 20);
+    auto operations = context(16 << 20);
+    auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kWidth, count);
+    auto* cosines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
+    auto* sines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
+    auto* mask = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, count, count);
+    auto* device = stream_device ? stream_device : backend;
+    ggml_tensor* features = nullptr;
+    Qwen3VLTextWeights working_weights{};
+    if (stream_device || mapped_layers) {
+      for (auto member : layer_fields) {
+        working_weights.*member = ggml_dup_tensor(data.get(), layers.front().*member);
+        // Already placed: the graph allocator and the input buffer skip it; each layer swaps in its own pages.
+        if (mapped_layers) (working_weights.*member)->data = (layers.front().*member)->data;
+      }
+      features = qwen3_vl_text_layer(operations.get(), input, cosines, sines, mask, working_weights, float32_compute);
+    } else {
+      ggml_tensor* hidden = input;
+      for (size_t i = 0; i < layers.size(); ++i) {
+        hidden = qwen3_vl_text_layer(operations.get(), hidden, cosines, sines, mask, layers[i], float32_compute);
+        if ((i + 1) % 4 == 0) features = features ? ggml_concat(operations.get(), features, hidden, 0) : hidden;
+      }
+    }
+    ggml_set_output(features);
+    auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
+    if (float32_compute) flux_image_3_float32_weights(operations.get(), features, nullptr, graph);
+    ggml_build_forward_expand(graph, features);
+    auto storage = allocate(data.get(), device);
+    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace(
+        ggml_gallocr_new(ggml_backend_get_default_buffer_type(device)), &ggml_gallocr_free);
+    if (!workspace || !ggml_gallocr_alloc_graph(workspace.get(), graph))
+      throw std::runtime_error("FLUX text graph allocation failed");
+
+    std::vector<float> input_rows(count * kWidth), cos_rows(count * kRopeHalf), sin_rows(count * kRopeHalf), triangle(count * count);
+    const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding.data);
+    for (size_t row = 0; row < count; ++row) {
+      if (ids[row] < 0 || ids[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX text token outside the model vocabulary");
+      ggml_bf16_to_fp32_row(table + size_t(ids[row]) * kWidth, input_rows.data() + row * kWidth, kWidth);
+      const float position = row < real ? float(row) : 1.0f;
+      for (int col = 0; col < kRopeHalf; ++col) {
+        const float angle = position / std::pow(5000000.0f, float(col) / kRopeHalf);
+        cos_rows[row * kRopeHalf + col] = std::cos(angle);
+        sin_rows[row * kRopeHalf + col] = std::sin(angle);
+      }
+      const auto begin = row * count + std::min(row + 1, real);
+      std::fill(triangle.begin() + begin, triangle.begin() + (row + 1) * count, -std::numeric_limits<float>::infinity());
+    }
+    ggml_backend_tensor_set(input, input_rows.data(), 0, ggml_nbytes(input));
+    ggml_backend_tensor_set(cosines, cos_rows.data(), 0, ggml_nbytes(cosines));
+    ggml_backend_tensor_set(sines, sin_rows.data(), 0, ggml_nbytes(sines));
+    ggml_backend_tensor_set(mask, triangle.data(), 0, ggml_nbytes(mask));
+    const auto compute = [&] {
+      if (ggml_backend_graph_compute(device, graph) != GGML_STATUS_SUCCESS)
+        throw std::runtime_error("FLUX text graph execution failed");
+    };
+    std::vector<float> output(count * kWidth * (kLayers / 4));
+    if (stream_device || mapped_layers) {
+      std::vector<float> layer_output(count * kWidth);
+      for (size_t i = 0; i < layers.size(); ++i) {
+        if (check_cancel) check_cancel();
+        for (auto member : layer_fields) {
+          if (mapped_layers) (working_weights.*member)->data = (layers[i].*member)->data;
+          else ggml_backend_tensor_copy(layers[i].*member, working_weights.*member);
+        }
+        compute();
+        if (mapped_layers)
+          for (auto member : layer_fields) weights.release(weights.at(ggml_get_name(layers[i].*member)));
+        if (i + 1 < layers.size()) ggml_backend_tensor_copy(features, input);
+        if ((i + 1) % 4 == 0) {
+          ggml_backend_tensor_get(features, layer_output.data(), 0, ggml_nbytes(features));
+          for (size_t token = 0; token < count; ++token) {
+            std::copy_n(layer_output.data() + token * kWidth, kWidth,
+                        output.data() + (token * (kLayers / 4) + i / 4) * kWidth);
+          }
+        }
+      }
+    } else {
+      compute();
+      ggml_backend_tensor_get(features, output.data(), 0, ggml_nbytes(features));
+    }
+    return {std::move(ids), std::move(output)};
+  }
+
+  QwenImageTokenizer tokenizer;
+  MiniMaxH3Weights weights;
+  const MiniMaxH3Weight& embedding;
+  Context parameters;
+  Buffer buffer;
+  ggml_backend* backend;
+  ggml_backend* stream_device;
+  bool float32_compute;
+  bool mapped_layers = false;
+  bool prequantized = false;
+  static constexpr std::array layer_fields{
+      &Qwen3VLTextWeights::input_norm, &Qwen3VLTextWeights::query, &Qwen3VLTextWeights::key,
+      &Qwen3VLTextWeights::value, &Qwen3VLTextWeights::query_norm, &Qwen3VLTextWeights::key_norm,
+      &Qwen3VLTextWeights::projection, &Qwen3VLTextWeights::output_norm,
+      &Qwen3VLTextWeights::gate, &Qwen3VLTextWeights::up, &Qwen3VLTextWeights::down};
+  std::array<Qwen3VLTextWeights, kLayers> layers{};
+  std::vector<Qwen3VLTextWeights> tail;
+  ggml_tensor* final_norm = nullptr;
+  ggml_tensor* output_head = nullptr;
+
+  // Greedy decoding of the instruct model with a KV cache, on the backend that holds the text weights.
+  std::string generate(std::string_view system, std::string_view user, int max_new_tokens, float presence_penalty,
+                       const std::function<void()>& check_cancel) const {
+    if (!output_head) throw std::invalid_argument("FLUX prompt upsampling needs the prompt_upsampler server option");
+    struct Release {  // drop the mapped pages the caption touched, also when it fails
+      const Model& model;
+      ~Release() {
+        if (!model.mapped_layers) return;
+        const auto drop = [&](const ggml_tensor* tensor) { model.weights.release(model.weights.at(ggml_get_name(tensor))); };
+        for (const auto& layer : model.layers) for (auto member : layer_fields) drop(layer.*member);
+        for (const auto& layer : model.tail) for (auto member : layer_fields) drop(layer.*member);
+        drop(model.output_head);
+      }
+    } release{*this};
+    std::string request = "<|im_start|>system\n";
+    request.append(system).append("<|im_end|>\n<|im_start|>user\n").append(user).append("<|im_end|>\n<|im_start|>assistant\n");
+    const auto prompt = tokenizer.tokenize(request);
+    constexpr int32_t kEnd = 151645, kText = 151643;  // <|im_end|>, <|endoftext|>
+    const int64_t capacity = int64_t(prompt.size()) + max_new_tokens, head = 128, kv_heads = 8, heads = 32;
+    auto cache_meta = context(1 << 16);
+    std::vector<std::pair<ggml_tensor*, ggml_tensor*>> cache;
+    const auto all = [&](size_t i) -> const Qwen3VLTextWeights& { return i < layers.size() ? layers[i] : tail[i - layers.size()]; };
+    const size_t depth = layers.size() + tail.size();
+    for (size_t i = 0; i < depth; ++i)
+      cache.emplace_back(ggml_new_tensor_3d(cache_meta.get(), GGML_TYPE_F32, head, kv_heads, capacity),
+                         ggml_new_tensor_3d(cache_meta.get(), GGML_TYPE_F32, head, kv_heads, capacity));
+    auto cache_buffer = allocate(cache_meta.get(), backend);
+    std::vector<int32_t> generated;
+    std::vector<float> logits(size_t(output_head->ne[1]));
+    std::vector<bool> seen(logits.size());
+    std::vector<int32_t> step = prompt;
+    for (int64_t past = 0; int64_t(generated.size()) < max_new_tokens;) {
+      if (check_cancel) check_cancel();
+      const int64_t count = int64_t(step.size()), total = past + count;
+      auto data = context(1 << 20);
+      auto operations = context(64 << 20);
+      auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kWidth, count);
+      auto* cosines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
+      auto* sines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
+      auto* mask = count > 1 ? ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, total, count) : nullptr;
+      auto* x = input;
+      auto* c = operations.get();
+      const auto norm = [&](ggml_tensor* value, ggml_tensor* scale) {
+        return ggml_mul(c, ggml_rms_norm(c, value, 1e-6f), scale->type == GGML_TYPE_F32 ? scale : ggml_cast(c, scale, GGML_TYPE_F32));
+      };
+      const auto rope = [&](ggml_tensor* value, int64_t n_heads) {  // rotate-half with explicit cos/sin, as the encoder
+        const auto half = [&](size_t offset) {
+          return ggml_view_3d(c, value, head / 2, n_heads, count, value->nb[1], value->nb[2], offset * value->nb[0]);
+        };
+        auto* low = half(0);
+        auto* high = half(head / 2);
+        auto* left = ggml_sub(c, ggml_mul(c, low, cosines), ggml_mul(c, high, sines));
+        auto* right = ggml_add(c, ggml_mul(c, high, cosines), ggml_mul(c, low, sines));
+        return ggml_concat(c, left, right, 0);
+      };
+      for (size_t i = 0; i < depth; ++i) {
+        const auto& w = all(i);
+        auto* h = norm(x, w.input_norm);
+        auto* q = rope(norm(ggml_reshape_3d(c, ggml_mul_mat(c, w.query, h), head, heads, count), w.query_norm), heads);
+        auto* k = rope(norm(ggml_reshape_3d(c, ggml_mul_mat(c, w.key, h), head, kv_heads, count), w.key_norm), kv_heads);
+        auto* v = ggml_reshape_3d(c, ggml_mul_mat(c, w.value, h), head, kv_heads, count);
+        auto [key_cache, value_cache] = cache[i];
+        const auto slot = [&](ggml_tensor* cache_tensor, int64_t from, int64_t n) {
+          return ggml_view_3d(c, cache_tensor, head, kv_heads, n, cache_tensor->nb[1], cache_tensor->nb[2], from * cache_tensor->nb[2]);
+        };
+        auto* stored_k = ggml_cpy(c, k, slot(key_cache, past, count));
+        auto* stored_v = ggml_cpy(c, v, slot(value_cache, past, count));
+        // Views of the whole cache that depend on this step's writes.
+        auto* keys = ggml_view_3d(c, stored_k, head, kv_heads, total, key_cache->nb[1], key_cache->nb[2], -past * int64_t(key_cache->nb[2]));
+        auto* values = ggml_view_3d(c, stored_v, head, kv_heads, total, value_cache->nb[1], value_cache->nb[2], -past * int64_t(value_cache->nb[2]));
+        auto* key_heads = ggml_cont(c, ggml_permute(c, keys, 0, 2, 1, 3));          // [head, total, kv_heads]
+        auto* value_heads = ggml_cont(c, ggml_permute(c, values, 1, 2, 0, 3));      // [total, head, kv_heads]
+        auto* query_heads = ggml_cont(c, ggml_permute(c, q, 0, 2, 1, 3));          // [head, count, heads]
+        auto* score = ggml_mul_mat(c, key_heads, query_heads);                      // [total, count, heads]
+        auto* probability = ggml_soft_max_ext(c, score, mask, 1.0f / std::sqrt(float(head)), 0.0f);
+        auto* attention = ggml_mul_mat(c, value_heads, probability);               // [head, count, heads]
+        attention = ggml_reshape_2d(c, ggml_cont(c, ggml_permute(c, attention, 0, 2, 1, 3)), head * heads, count);
+        x = ggml_add(c, x, ggml_mul_mat(c, w.projection, attention));
+        auto* m = norm(x, w.output_norm);
+        x = ggml_add(c, x, ggml_mul_mat(c, w.down, ggml_mul(c, ggml_silu(c, ggml_mul_mat(c, w.gate, m)), ggml_mul_mat(c, w.up, m))));
+      }
+      auto* last = ggml_view_2d(c, x, kWidth, 1, x->nb[1], (count - 1) * x->nb[1]);
+      auto* output = ggml_mul_mat(c, output_head, norm(ggml_cont(c, last), final_norm));
+      ggml_set_output(output);
+      auto* graph = ggml_new_graph_custom(c, 16384, false);
+      ggml_build_forward_expand(graph, output);
+      auto storage = allocate(data.get(), backend);
+      std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace(
+          ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
+      if (!workspace || !ggml_gallocr_alloc_graph(workspace.get(), graph)) throw std::runtime_error("FLUX upsampler graph allocation failed");
+      std::vector<float> rows(size_t(count) * kWidth), cos_rows(size_t(count) * kRopeHalf), sin_rows(size_t(count) * kRopeHalf);
+      const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding.data);
+      for (int64_t row = 0; row < count; ++row) {
+        if (step[row] < 0 || step[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX upsampler token outside the vocabulary");
+        ggml_bf16_to_fp32_row(table + size_t(step[row]) * kWidth, rows.data() + row * kWidth, kWidth);
+        for (int col = 0; col < kRopeHalf; ++col) {
+          const float angle = float(past + row) / std::pow(5000000.0f, float(col) / kRopeHalf);
+          cos_rows[row * kRopeHalf + col] = std::cos(angle);
+          sin_rows[row * kRopeHalf + col] = std::sin(angle);
+        }
+      }
+      ggml_backend_tensor_set(input, rows.data(), 0, ggml_nbytes(input));
+      ggml_backend_tensor_set(cosines, cos_rows.data(), 0, ggml_nbytes(cosines));
+      ggml_backend_tensor_set(sines, sin_rows.data(), 0, ggml_nbytes(sines));
+      if (mask) {
+        std::vector<float> triangle(size_t(total) * count, 0.0f);
+        for (int64_t row = 0; row < count; ++row)
+          std::fill(triangle.begin() + row * total + past + row + 1, triangle.begin() + (row + 1) * total,
+                    -std::numeric_limits<float>::infinity());
+        ggml_backend_tensor_set(mask, triangle.data(), 0, ggml_nbytes(mask));
+      }
+      if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("FLUX upsampler step failed");
+      ggml_backend_tensor_get(output, logits.data(), 0, ggml_nbytes(output));
+      for (size_t token = 0; token < seen.size(); ++token)
+        if (seen[token]) logits[token] -= presence_penalty;  // vLLM presence penalty: once per token already generated
+      const auto next = int32_t(std::max_element(logits.begin(), logits.end()) - logits.begin());
+      past = total;
+      if (next == kEnd || next == kText) break;
+      seen[size_t(next)] = true;
+      generated.push_back(next);
+      step = {next};
+    }
+    return tokenizer.decode(generated);
+  }
+};
+
+FluxImage3Text::FluxImage3Text(const std::filesystem::path& checkpoint, ggml_backend* backend, bool float32,
+                                   ggml_backend* stream_device, bool float32_compute, bool pin_weights, bool q8, bool upsampler)
+    : model_(std::make_unique<Model>(checkpoint, backend, float32, stream_device, float32_compute, pin_weights, q8, upsampler)) {}
+
+FluxImage3Text::~FluxImage3Text() = default;
+
+std::string FluxImage3Text::upsample(std::string_view system, std::string_view user, int max_new_tokens,
+                                     float presence_penalty, const std::function<void()>& check_cancel) const {
+  return model_->generate(system, user, max_new_tokens, presence_penalty, check_cancel);
+}
+
+FluxImage3Prompt FluxImage3Text::encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
+  return model_->encode(prompt, check_cancel);
+}
+
+}  // namespace vc::media

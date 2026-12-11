@@ -1,0 +1,297 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index b5a145f..0fa129c 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -2004,27 +2004,39 @@ struct LTXAVEmbedder : public Conditioner {
+                                    {},
+                                    out_layers);
+         GGML_ASSERT(!hidden.empty());
+-        hidden = apply_token_weights(std::move(hidden), weights);
++        // All-ones weights make apply_token_weights an exact identity (x * 1, then x * (m / m) = x * 1);
++        // skipping it avoids three CPU passes over the 49-layer x 1024-token hidden-state stack.
++        if (std::any_of(weights.begin(), weights.end(), [](float w) { return w != 1.f; })) {
++            hidden = apply_token_weights(std::move(hidden), weights);
++        }
+         if (!mask.empty()) {
+             int64_t valid_tokens = 0;
+             for (float value : mask) {
+                 valid_tokens += value > 0.f;
+             }
+             hidden = sd::ops::slice(hidden, 1, hidden.shape()[1] - valid_tokens, hidden.shape()[1]);
+-            hidden.reshape_({kHiddenSize, kNumStates, valid_tokens});
+-            hidden = hidden.permute({1, 0, 2});
+-
++            // Fused [channel, state, token] -> [state, channel, token] permute + per-state normalisation with
++            // direct offsets. Same float/double operations in the same order as the per-element Tensor::index
++            // version (one heap-allocated coordinate per access), so the output is bit-identical.
++            GGML_ASSERT(hidden.numel() == kHiddenSize * kNumStates * valid_tokens);
++            const float* src = hidden.data();
++            sd::Tensor<float> permuted({kNumStates, kHiddenSize, valid_tokens});
++            float* dst = permuted.data();
++            auto src_row = [&](int64_t state, int64_t token) { return src + kHiddenSize * (state + kNumStates * token); };
++            auto dst_at = [&](int64_t state, int64_t channel, int64_t token) -> float& {
++                return dst[state + kNumStates * (channel + kHiddenSize * token)];
++            };
+             if (dual_projection) {
+                 for (int64_t state = 0; state < kNumStates; ++state) {
+                     for (int64_t token = 0; token < valid_tokens; ++token) {
++                        const float* row = src_row(state, token);
+                         double square_sum = 0.0;
+                         for (int64_t channel = 0; channel < kHiddenSize; ++channel) {
+-                            const float value = hidden.index(state, channel, token);
+-                            square_sum += static_cast<double>(value) * value;
++                            square_sum += static_cast<double>(row[channel]) * row[channel];
+                         }
+                         const float inv_rms = 1.f / std::sqrt(static_cast<float>(square_sum / kHiddenSize) + 1e-6f);
+                         for (int64_t channel = 0; channel < kHiddenSize; ++channel) {
+-                            hidden.index(state, channel, token) *= inv_rms;
++                            dst_at(state, channel, token) = row[channel] * inv_rms;
+                         }
+                     }
+                 }
+@@ -2034,23 +2046,24 @@ struct LTXAVEmbedder : public Conditioner {
+                     float min_value = std::numeric_limits<float>::infinity();
+                     float max_value = -std::numeric_limits<float>::infinity();
+                     for (int64_t token = 0; token < valid_tokens; ++token) {
++                        const float* row = src_row(state, token);
+                         for (int64_t channel = 0; channel < kHiddenSize; ++channel) {
+-                            const float value = hidden.index(state, channel, token);
+-                            sum += value;
+-                            min_value = std::min(min_value, value);
+-                            max_value = std::max(max_value, value);
++                            sum += row[channel];
++                            min_value = std::min(min_value, row[channel]);
++                            max_value = std::max(max_value, row[channel]);
+                         }
+                     }
+                     const float mean = static_cast<float>(sum / (kHiddenSize * valid_tokens));
+                     const float scale = 8.f / (max_value - min_value + 1e-6f);
+                     for (int64_t token = 0; token < valid_tokens; ++token) {
++                        const float* row = src_row(state, token);
+                         for (int64_t channel = 0; channel < kHiddenSize; ++channel) {
+-                            hidden.index(state, channel, token) =
+-                                (hidden.index(state, channel, token) - mean) * scale;
++                            dst_at(state, channel, token) = (row[channel] - mean) * scale;
+                         }
+                     }
+                 }
+             }
++            hidden = std::move(permuted);
+         }
+         return projector->compute(n_threads, hidden.reshape({kHiddenSize * kNumStates, hidden.shape()[2]}));
+     }
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index b21d499..e908b42 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -2144,10 +2144,31 @@ namespace LTXV {
+             auto get_graph = [&]() -> ggml_cgraph* {
+                 return build_graph(x, timesteps, context, audio_x, audio_timesteps, audio_length, frame_rate, video_positions);
+             };
++            if (reuse_graph_enabled() && !can_attempt_graph_cut_segmented_compute()) {
++                // Build the step graph once per request and refresh only its inputs. ordered_inputs follows
++                // build_graph's make_input order: vx, ax?, timesteps, audio_timesteps?, context?. The RoPE
++                // tables are step-invariant member leaves; the pipeline frees the buffer (and so this graph)
++                // before and after sampling, so a new request never reuses stale positions or frame rate.
++                auto split = split_av_latents(x, audio_length);
++                const sd::Tensor<float>& ax = audio_x.empty() ? split.second : audio_x;
++                std::vector<const sd::Tensor<float>*> ordered_inputs{&split.first};
++                if (!ax.empty()) ordered_inputs.push_back(&ax);
++                ordered_inputs.push_back(&timesteps);
++                if (!audio_timesteps.empty()) ordered_inputs.push_back(&audio_timesteps);
++                if (!context.empty()) ordered_inputs.push_back(&context);
++                return restore_trailing_singleton_dims(GGMLRunner::compute_reuse<float>(get_graph, ordered_inputs, n_threads),
++                                                       x.dim());
++            }
+             auto out = restore_trailing_singleton_dims(GGMLRunner::compute<float>(get_graph, n_threads, false, false), x.dim());
+             return out;
+         }
+ 
++        // ED_LTX_REUSE_GRAPH=0 restores one graph build per denoising pass.
++        static bool reuse_graph_enabled() {
++            const char* value = std::getenv("ED_LTX_REUSE_GRAPH");
++            return value == nullptr || std::string_view(value) != "0";
++        }
++
+     };
+ 
+ };  // namespace LTXV
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 1c6557e..b695c79 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -826,12 +826,47 @@ ed_status_t LTX2Pipeline::generate_image(const ed_image_generation_params_t*,
+     return ED_STATUS_UNSUPPORTED;
+ }
+ 
++size_t LTX2Pipeline::condition_cache_capacity() {
++    const char* value = std::getenv("ED_LTX_CONDITION_CACHE");
++    return value == nullptr || *value == '\0' ? 4 : static_cast<size_t>(std::max(0L, std::strtol(value, nullptr, 10)));
++}
++
++std::string LTX2Pipeline::condition_cache_key(const ed_video_generation_params_t& params) {
++    const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
++    std::string key = params.prompt != nullptr ? params.prompt : "";
++    key.push_back('\0');
++    if (cfg != 1.f) {  // the negative prompt is encoded only with guidance
++        key += params.negative_prompt != nullptr ? params.negative_prompt : "";
++        key.push_back('\1');
++    }
++    return key;
++}
++
++LTX2Pipeline::CachedConditions* LTX2Pipeline::find_cached_conditions(const ed_video_generation_params_t& params) {
++    const std::string key = condition_cache_key(params);
++    for (auto it = condition_cache_.begin(); it != condition_cache_.end(); ++it) {
++        if (it->key == key) {
++            condition_cache_.splice(condition_cache_.begin(), condition_cache_, it);
++            return &condition_cache_.front();
++        }
++    }
++    return nullptr;
++}
++
+ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params,
+                                       Conditions* conditions,
+                                       std::string* error) {
+     if (conditions == nullptr || conditioner_ == nullptr) {
+         return set_error(error, "LTX-2.3 conditioner is not initialized");
+     }
++    const size_t cache_capacity = condition_cache_capacity();
++    if (cache_capacity > 0) {
++        if (const auto* cached = find_cached_conditions(params)) {
++            *conditions = cached->conditions;
++            LOG_INFO("LTX-2.3 prompt conditioning cache hit");
++            return true;
++        }
++    }
+     PhaseParamsGuard<LTXAVEmbedder> phase_guard(conditioner_.get());
+     if (text_offload_) {
+         const size_t params_bytes = conditioner_->get_params_buffer_size();
+@@ -865,6 +900,12 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+             return set_error(error, "LTX-2.3 negative prompt encoding failed");
+         }
+     }
++    if (cache_capacity > 0) {
++        condition_cache_.push_front({condition_cache_key(params), *conditions, {}, {}});
++        while (condition_cache_.size() > cache_capacity) {
++            condition_cache_.pop_back();
++        }
++    }
+     return true;
+ }
+ 
+@@ -896,7 +937,16 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     sd::Tensor<float> processed_cond;
+     sd::Tensor<float> processed_uncond;
+     const char* prepare_context = std::getenv("ED_LTX_PREPARE_CONTEXT");
+-    if (prepare_context != nullptr && std::string_view(prepare_context) == "1" && audio_length > 0) {
++    const bool prepare = prepare_context != nullptr && std::string_view(prepare_context) == "1" && audio_length > 0;
++    CachedConditions* cached = prepare && condition_cache_capacity() > 0 ? find_cached_conditions(params) : nullptr;
++    if (cached != nullptr && !cached->prepared_cond.empty() &&
++        (conditions.uncond.empty() || !cached->prepared_uncond.empty())) {
++        cond_context = &cached->prepared_cond;
++        if (!conditions.uncond.empty()) {
++            uncond_context = &cached->prepared_uncond;
++        }
++        LOG_INFO("LTX connector contexts reused from the prompt cache");
++    } else if (prepare) {
+         const int64_t started = ggml_time_ms();
+         PhaseParamsGuard<LTXAVModel> connector_guard(diffusion_.get());
+         const char* stage_connector = std::getenv("ED_LTX_RESIDENT_CONNECTORS_ONLY");
+@@ -925,6 +975,10 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             uncond_context = &processed_uncond;
+         }
+         LOG_INFO("LTX connector contexts prepared in %.3fs", (ggml_time_ms() - started) / 1000.0);
++        if (cached != nullptr) {
++            cached->prepared_cond = processed_cond;
++            cached->prepared_uncond = processed_uncond;
++        }
+     }
+     PhaseParamsGuard<LTXAVModel> phase_guard(diffusion_.get());
+     if (diffusion_offload_) {
+@@ -980,6 +1034,12 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
+     const float frame_rate = params.fps > 0 ? static_cast<float>(params.fps) : 24.f;
+     GenerationControl* control = runtime_->generation_control();
++    // With graph reuse the compute buffer (and the reused step graph) lives for the whole loop; free it
++    // first so a graph left by an earlier request is never reused.
++    const bool reuse_graph = LTXV::LTXAVRunner::reuse_graph_enabled();
++    if (reuse_graph) {
++        diffusion_->free_compute_buffer();
++    }
+ 
+     for (int step = 0; step < steps; ++step) {
+         if (control != nullptr && control->should_cancel()) {
+@@ -1064,7 +1124,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             denoised = denoised * denoise_mask + init_latent * (1.f - denoise_mask);
+             x += ((x - denoised) / sigma) * (sigma_next - sigma);
+         }
+-        diffusion_->free_compute_buffer();
++        if (!reuse_graph) {
++            diffusion_->free_compute_buffer();
++        }
+         if (control != nullptr) {
+             control->step_done();
+         }
+@@ -1075,6 +1137,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                  sigma,
+                  sigma_next);
+     }
++    if (reuse_graph) {
++        diffusion_->free_compute_buffer();
++    }
+     return x;
+ }
+ 
+@@ -1204,12 +1269,12 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+             set_error(error, "failed to allocate LTX-2.3 frame pixels");
+             return ED_STATUS_OUT_OF_MEMORY;
+         }
+-        for (size_t pixel = 0; pixel < pixels; ++pixel) {
+-            const int x = static_cast<int>(pixel % width);
+-            const int y = static_cast<int>(pixel / width);
+-            for (int channel = 0; channel < channels; ++channel) {
+-                frames[frame].data[pixel * channels + channel] =
+-                    to_u8(video.index(x, y, frame, channel, 0));
++        // video is [width, height, frames, channels, 1] with width fastest: one plane per (channel, frame).
++        // Direct plane reads replace a per-sample Tensor::index (one heap-allocated coordinate each).
++        for (int channel = 0; channel < channels; ++channel) {
++            const float* plane = video.data() + (static_cast<size_t>(channel) * decoded_frames + frame) * pixels;
++            for (size_t pixel = 0; pixel < pixels; ++pixel) {
++                frames[frame].data[pixel * channels + channel] = to_u8(plane[pixel]);
+             }
+         }
+     }
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index fcaa3bc..8c47c63 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <list>
+ #include <memory>
+ #include <string>
+ 
+@@ -53,6 +54,20 @@ private:
+         SDCondition uncond;
+     };
+ 
++    // Prompt-conditioning cache: the Gemma encode and the connector precompute are deterministic in the
++    // prompt pair, so a repeated pair skips both (and the 14 GB text-encoder upload). Most recent first;
++    // ED_LTX_CONDITION_CACHE sets the entry count (default 4, 0 disables).
++    struct CachedConditions {
++        std::string key;
++        Conditions conditions;
++        sd::Tensor<float> prepared_cond;
++        sd::Tensor<float> prepared_uncond;
++    };
++    std::list<CachedConditions> condition_cache_;
++    static size_t condition_cache_capacity();
++    static std::string condition_cache_key(const ed_video_generation_params_t& params);
++    CachedConditions* find_cached_conditions(const ed_video_generation_params_t& params);
++
+     struct Latents {
+         sd::Tensor<float> init;
+         sd::Tensor<float> denoise_mask;

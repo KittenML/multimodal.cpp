@@ -1,0 +1,155 @@
+# KittenTTS
+
+## Run it
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull kitten-tts-nano-0.8
+multimodal pull kitten-tts-2-mini
+multimodal pull kitten-tts-2-gguf:q8_0
+multimodal serve
+```
+
+### Text to speech
+
+Use a compact pack for short English text, or the GGUF pack for KittenTTS 2. Substitute another compact model from the table below to use that checkpoint. The compact CUDA pack also accepts `--device cpu`.
+
+```sh
+multimodal run kitten-tts-nano-0.8 'Hello from KittenTTS.' -o nano.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-nano-0.8","input":"Hello from KittenTTS.","response_format":"wav"}' \
+  -o nano.wav
+```
+
+```sh
+multimodal run kitten-tts-2-mini 'Hello from KittenTTS.' -o mini.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-2-mini","input":"Hello from KittenTTS.","response_format":"wav"}' \
+  -o mini.wav
+```
+
+```sh
+multimodal run kitten-tts-2-gguf:q8_0 'Hello from KittenTTS.' -o kitten.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-2-gguf:q8_0","input":"Hello from KittenTTS.","response_format":"wav"}' \
+  -o kitten.wav
+```
+
+### Preset voices
+
+The GGUF pack uses Bruno. The compact Nano 0.8 pack supports Jasper on Linux x86-64 CPU.
+
+```sh
+multimodal run kitten-tts-2-gguf:q8_0 'Hello from KittenTTS.' --voice Bruno -o kitten.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-2-gguf:q8_0","input":"Hello from KittenTTS.","voice":"Bruno","response_format":"wav"}' \
+  -o kitten.wav
+```
+
+```sh
+multimodal run kitten-tts-nano-0.8 'Hello from KittenTTS.' --voice Jasper -o nano.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-nano-0.8","input":"Hello from KittenTTS.","voice":"Jasper","response_format":"wav"}' \
+  -o nano.wav
+```
+
+### Speed
+
+The compact 0.8 and KittenTTS 2 packs accept a speed multiplier on Linux x86-64 CPU.
+
+```sh
+multimodal run kitten-tts-nano-0.8 'Hello from KittenTTS.' --set speed=0.9 -o nano.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-nano-0.8","input":"Hello from KittenTTS.","speed":0.9,"response_format":"wav"}' \
+  -o nano.wav
+```
+
+```sh
+multimodal run kitten-tts-2-mini 'Hello from KittenTTS.' --set speed=0.9 -o mini.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-2-mini","input":"Hello from KittenTTS.","speed":0.9,"response_format":"wav"}' \
+  -o mini.wav
+```
+
+### Languages
+
+The compact 0.8 and KittenTTS 2 packs here read English text. The examples also work with the other compact sizes in the table below.
+
+```sh
+multimodal run kitten-tts-nano-0.8 'Good morning.' -o nano.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-nano-0.8","input":"Good morning.","response_format":"wav"}' \
+  -o nano.wav
+```
+
+```sh
+multimodal run kitten-tts-2-mini 'Good morning.' -o mini.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-2-mini","input":"Good morning.","response_format":"wav"}' \
+  -o mini.wav
+```
+
+### Streaming
+
+The `ternary` pack streams raw 24 kHz PCM on Linux x86-64 with supported CUDA or ROCm GPUs. Pull `kitten-tts-2-gguf:ternary` and start the server on the same device as the CLI example. CUDA requires compute capability 7.5 or newer, and ROCm requires a supported Radeon RX 7000 or 9000 GPU.
+
+```sh
+multimodal run kitten-tts-2-gguf:ternary 'Hello from KittenTTS.' --device cuda:0 --stream -o kitten.pcm
+```
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kitten-tts-2-gguf:ternary","input":"Hello from KittenTTS.","stream":true,"response_format":"pcm"}' \
+  -o kitten.pcm
+```
+
+## Precisions and memory
+
+| Model | Precision |
+| --- | --- |
+| `kitten-tts-2-gguf` | `q8_0`, `ternary` (Linux CUDA and ROCm) |
+| `kitten-tts-2-mini`, `kitten-tts-2-nano`, `kitten-tts-2-pico` | `int8`, `int4` |
+| `kitten-tts-mini-0.8`, `kitten-tts-micro-0.8`, `kitten-tts-nano-0.8` | `f32` |
+| `kitten-tts-nano-0.8-int8` | `int8` |
+
+`kitten-tts-2-gguf` downloads 3.3 GB and peaked at about 8 GB of memory on an Apple silicon Mac (5.5 GB with `--device cpu`). `kitten-tts-2-gguf:ternary` downloads 2.0 GB and reserves about 13.5 GB of GPU memory on a 24 GB card; on a GPU with less free memory it switches to a smaller profile that needs about 4.3 GB. `kitten-tts-nano-0.8` and `kitten-tts-2-mini:int4` each used under 250 MB on CPU, so use them on 8 GB machines.
+
+Send up to 8,192 UTF-8 bytes per request to compact packs. [Build from source](../build.md#kittentts)

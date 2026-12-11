@@ -1,0 +1,64 @@
+# Qwen Image 2.1
+
+## Run it
+
+The weights are for non-commercial research and evaluation. Use `--offload auto` when BF16 generation exceeds device memory.
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull qwen-image-2.1
+multimodal serve
+```
+
+The HTTP examples use `jq` to extract PNGs.
+
+### Text to image
+
+Generate a PNG from a text prompt.
+
+```sh
+multimodal run qwen-image-2.1 'A red kite over a grassy field' --size 128x128 --steps 4 --seed 42 -o kite.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","size":"128x128","steps":4,"seed":42}' \
+  | jq -er .image_b64 | base64 -d > kite.png
+```
+
+### Image editing
+
+Use an RGBA PNG and describe the change. The server accepts ordered references. CUDA edits missed the pixel tolerance in testing.
+
+```sh
+multimodal run qwen-image-2.1 'Make the kite blue and keep the sky as it is' --size 256x256 --set output_resolution=256 --in image=kite.png -o blue-kite.png
+```
+
+```bash
+jq -n --rawfile ref1 <(base64 < kite.png | tr -d '\n') \
+  '{"model":"qwen-image-2.1","prompt":"Make the kite blue and keep the sky as it is","size":"256x256","output_resolution":256,"image":$ref1}' \
+  | curl -fsS http://127.0.0.1:8000/v1/images/edits \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .image_b64 | base64 -d > blue-kite.png
+```
+
+### Transparency
+
+The Linux CPU image server writes PNGs with an alpha channel. Ask for a transparent background in the prompt.
+
+```sh
+multimodal run qwen-image-2.1 'A red kite on a transparent background' --size 128x128 --steps 4 --seed 42 -o transparent.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-image-2.1","prompt":"A red kite on a transparent background","size":"128x128","steps":4,"seed":42}' \
+  | jq -er .image_b64 | base64 -d > transparent.png
+```
+
+## Precision and memory
+
+BF16 is the default and uses about 34 GB of disk. The ready precisions share a text encoder, VAE and tokenizer. Budget about 19 GB of GPU memory for BF16. On Apple silicon, Q8_0 (the default there) and Q4_K run on Metal and the CPU; Metal reads the transformer blocks from the mapped file, so a 16 GB Mac is enough. Q8_0 downloads about 25 GB and Q4_K about 20 GB. See `multimodal show qwen-image-2.1` for available precisions. For conversion and runtime builds, see [Build from source](../build.md#image-runtime).

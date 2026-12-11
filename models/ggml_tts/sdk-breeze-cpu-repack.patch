@@ -1,0 +1,199 @@
+diff --git a/src/models/breeze_tts/generator.cpp b/src/models/breeze_tts/generator.cpp
+index 3edf05e..4cf6eda 100644
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -12,6 +12,7 @@
+ #include "engine/models/breeze_tts/speech_decoder.h"
+ #include "engine/models/breeze_tts/speech_encoder.h"
+ 
++#include <cstdlib>
+ #include <ggml-alloc.h>
+ 
+ #include <algorithm>
+@@ -277,6 +278,37 @@ std::vector<float> llama3_rope_factors(
+     return out;
+ }
+ 
++// CPU only: Q4_0 matmul weights live in ggml's CPU_REPACK buffer (rows interleaved by 8 for the AVX2
++// q4_0_8x8 GEMV); everything else stays in the plain store. Weights here are only ever MUL_MAT src0.
++core::BackendWeightStore & matmul_store(
++    core::BackendWeightStore & store,
++    core::BackendWeightStore * repack,
++    const assets::TensorSource & source,
++    const std::string & name,
++    assets::TensorStorageType storage_type,
++    int64_t rows) {
++    if (repack == nullptr || rows % 8 != 0) {
++        return store;
++    }
++    const auto type = assets::ggml_type_for_tensor_storage(assets::resolve_tensor_storage_type(source, name, storage_type));
++    return type == GGML_TYPE_Q4_0 ? *repack : store;
++}
++
++ggml_backend_buffer_type_t cpu_repack_buffer_type() {
++    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
++    if (dev == nullptr) {
++        return nullptr;
++    }
++    auto get_extra = reinterpret_cast<ggml_backend_dev_get_extra_bufts_t>(
++        ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_get_extra_bufts"));
++    for (auto * buft = get_extra != nullptr ? get_extra(dev) : nullptr; buft != nullptr && *buft != nullptr; ++buft) {
++        if (std::string_view(ggml_backend_buft_name(*buft)) == "CPU_REPACK") {
++            return *buft;
++        }
++    }
++    return nullptr;
++}
++
+ // Pack [a; b; ...] projection rows into a single tensor, matching the
+ // higgs_audio_tts loader: fewer, larger matmuls per layer. Parts may have
+ // different row counts (e.g. q vs k/v in GQA models).
+@@ -286,7 +318,15 @@ core::TensorValue pack_projection_rows(
+     const std::vector<std::pair<std::string, int64_t>> & parts,
+     assets::TensorStorageType storage_type,
+     int64_t in_dim,
+-    bool direct_upload) {
++    bool direct_upload,
++    core::BackendWeightStore * repack = nullptr) {
++    int64_t rows = 0;
++    for (const auto & part : parts) {
++        rows += part.second;
++    }
++    if (auto & target = matmul_store(store, repack, source, parts.front().first, storage_type, rows); &target != &store) {
++        return pack_projection_rows(target, source, parts, storage_type, in_dim, false);
++    }
+     if (direct_upload) {
+         std::vector<core::BackendWeightStore::TensorPart> tensors;
+         tensors.reserve(parts.size());
+@@ -324,7 +364,8 @@ modules::DecoderLayerWeights load_backbone_layer(
+     assets::TensorStorageType storage_type,
+     const std::optional<core::TensorValue> & rope_factors,
+     int64_t layer,
+-    bool direct_upload) {
++    bool direct_upload,
++    core::BackendWeightStore * repack = nullptr) {
+     const std::string prefix = "backbone_model.layers." + std::to_string(layer);
+     const int64_t q_out = config.heads * config.head_dim;
+     const int64_t kv_out = config.kv_heads * config.head_dim;
+@@ -339,8 +380,10 @@ modules::DecoderLayerWeights load_backbone_layer(
+          {prefix + ".self_attn.v_proj.weight", kv_out}},
+         storage_type,
+         config.hidden_size,
+-        direct_upload);
+-    out.self_attention.out_weight = store.load_tensor(source, prefix + ".self_attn.o_proj.weight", storage_type, {config.hidden_size, config.heads * config.head_dim});
++        direct_upload,
++        repack);
++    out.self_attention.out_weight = matmul_store(store, repack, source, prefix + ".self_attn.o_proj.weight", storage_type, config.hidden_size)
++        .load_tensor(source, prefix + ".self_attn.o_proj.weight", storage_type, {config.hidden_size, config.heads * config.head_dim});
+     out.q_norm = binding::norm_weight_from_source(store, source, prefix + ".self_attn.q_norm", config.head_dim);
+     out.k_norm = binding::norm_weight_from_source(store, source, prefix + ".self_attn.k_norm", config.head_dim);
+     out.post_norm = binding::norm_weight_from_source(store, source, prefix + ".post_attention_layernorm", config.hidden_size);
+@@ -352,10 +395,13 @@ modules::DecoderLayerWeights load_backbone_layer(
+              {prefix + ".mlp.up_proj.weight", config.intermediate_size}},
+             storage_type,
+             config.hidden_size,
+-            direct_upload),
++            direct_upload,
++            repack),
+         std::nullopt,
+     };
+-    out.mlp.down_proj = binding::linear_from_source(store, source, prefix + ".mlp.down_proj", storage_type, config.hidden_size, config.intermediate_size, false);
++    out.mlp.down_proj = binding::linear_from_source(
++        matmul_store(store, repack, source, prefix + ".mlp.down_proj.weight", storage_type, config.hidden_size),
++        source, prefix + ".mlp.down_proj", storage_type, config.hidden_size, config.intermediate_size, false);
+     out.rope_frequency_factors = rope_factors;
+     return out;
+ }
+@@ -367,7 +413,8 @@ modules::DecoderLayerWeights load_depth_layer(
+     assets::TensorStorageType storage_type,
+     const std::optional<core::TensorValue> & rope_factors,
+     int64_t layer,
+-    bool direct_upload) {
++    bool direct_upload,
++    core::BackendWeightStore * repack = nullptr) {
+     const std::string prefix = "depth_decoder.model.layers." + std::to_string(layer);
+     const int64_t q_out = config.depth_heads * config.depth_head_dim;
+     const int64_t kv_out = config.depth_kv_heads * config.depth_head_dim;
+@@ -382,8 +429,10 @@ modules::DecoderLayerWeights load_depth_layer(
+          {prefix + ".self_attn.v_proj.weight", kv_out}},
+         storage_type,
+         config.depth_hidden_size,
+-        direct_upload);
+-    out.self_attention.out_weight = store.load_tensor(source, prefix + ".self_attn.o_proj.weight", storage_type, {config.depth_hidden_size, config.depth_heads * config.depth_head_dim});
++        direct_upload,
++        repack);
++    out.self_attention.out_weight = matmul_store(store, repack, source, prefix + ".self_attn.o_proj.weight", storage_type, config.depth_hidden_size)
++        .load_tensor(source, prefix + ".self_attn.o_proj.weight", storage_type, {config.depth_hidden_size, config.depth_heads * config.depth_head_dim});
+     out.post_norm = binding::norm_weight_from_source(store, source, prefix + ".post_attention_layernorm", config.depth_hidden_size);
+     out.mlp.gate_up_proj = modules::LinearWeights{
+         pack_projection_rows(
+@@ -393,10 +442,13 @@ modules::DecoderLayerWeights load_depth_layer(
+              {prefix + ".mlp.up_proj.weight", config.depth_intermediate_size}},
+             storage_type,
+             config.depth_hidden_size,
+-            direct_upload),
++            direct_upload,
++            repack),
+         std::nullopt,
+     };
+-    out.mlp.down_proj = binding::linear_from_source(store, source, prefix + ".mlp.down_proj", storage_type, config.depth_hidden_size, config.depth_intermediate_size, false);
++    out.mlp.down_proj = binding::linear_from_source(
++        matmul_store(store, repack, source, prefix + ".mlp.down_proj.weight", storage_type, config.depth_hidden_size),
++        source, prefix + ".mlp.down_proj", storage_type, config.depth_hidden_size, config.depth_intermediate_size, false);
+     out.rope_frequency_factors = rope_factors;
+     return out;
+ }
+@@ -438,6 +490,7 @@ int32_t sample_logits(
+ 
+ struct BreezeWeights {
+     std::shared_ptr<core::BackendWeightStore> store;
++    std::shared_ptr<core::BackendWeightStore> repack_store;
+     modules::CausalDecoderRuntimeWeights backbone;
+     modules::CausalDecoderRuntimeWeights depth;
+     std::vector<float> audio_embedding;
+@@ -464,6 +517,17 @@ std::shared_ptr<const BreezeWeights> load_weights(
+     const auto & source = *assets.weights;
+     const auto & config = assets.config;
+     const bool direct_upload = execution.backend_type() == core::BackendType::Cpu;
++    const char * repack_env = std::getenv("AUDIOCPP_BREEZE_CPU_REPACK");
++    // Only when the pack really holds Q4_0 decoder weights (an empty repack store cannot be allocated).
++    const bool q4_0_pack = assets::ggml_type_for_tensor_storage(assets::resolve_tensor_storage_type(
++        source, "backbone_model.layers.0.mlp.down_proj.weight", storage_type)) == GGML_TYPE_Q4_0;
++    if (direct_upload && q4_0_pack && (repack_env == nullptr || std::string_view(repack_env) != "0")) {
++        if (auto * buft = cpu_repack_buffer_type(); buft != nullptr) {
++            out->repack_store = std::make_shared<core::BackendWeightStore>(
++                execution.backend(), execution.backend_type(), "breeze_tts.generator.repack_weights", weight_context_bytes, buft);
++        }
++    }
++    engine::debug::trace_log_scalar("breeze_tts.cpu_repack", out->repack_store != nullptr);
+     std::optional<core::TensorValue> backbone_rope_factors;
+     if (config.rope_scaling_enabled) {
+         backbone_rope_factors = out->store->make_f32(
+@@ -496,7 +560,7 @@ std::shared_ptr<const BreezeWeights> load_weights(
+     out->backbone.stack.layers.reserve(static_cast<size_t>(config.layers));
+     for (int64_t layer = 0; layer < config.layers; ++layer) {
+         out->backbone.stack.layers.push_back(load_backbone_layer(
+-            *out->store, source, config, storage_type, backbone_rope_factors, layer, direct_upload));
++            *out->store, source, config, storage_type, backbone_rope_factors, layer, direct_upload, out->repack_store.get()));
+     }
+     out->backbone.final_norm = binding::norm_weight_from_source(*out->store, source, "backbone_model.norm", config.hidden_size);
+     out->backbone.lm_head = binding::linear_from_source(
+@@ -512,7 +576,7 @@ std::shared_ptr<const BreezeWeights> load_weights(
+     out->depth.stack.layers.reserve(static_cast<size_t>(config.depth_layers));
+     for (int64_t layer = 0; layer < config.depth_layers; ++layer) {
+         out->depth.stack.layers.push_back(load_depth_layer(
+-            *out->store, source, config, storage_type, depth_rope_factors, layer, direct_upload));
++            *out->store, source, config, storage_type, depth_rope_factors, layer, direct_upload, out->repack_store.get()));
+     }
+     out->depth.final_norm = binding::norm_weight_from_source(*out->store, source, "depth_decoder.model.norm", config.depth_hidden_size);
+ 
+@@ -553,6 +617,9 @@ std::shared_ptr<const BreezeWeights> load_weights(
+         core::TensorShape::from_dims({config.num_codebooks - 1, config.vocab_size, config.depth_hidden_size}),
+         transposed_depth_heads);
+     out->store->upload();
++    if (out->repack_store != nullptr) {
++        out->repack_store->upload();
++    }
+     if (cpu_embedding_candidate) {
+         const auto * tensor = out->backbone.token_embedding.tensor;
+         out->use_native_cpu_audio_embedding = ggml_backend_buffer_is_host(tensor->buffer);

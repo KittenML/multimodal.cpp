@@ -1,0 +1,32 @@
+diff --git a/src/backend.h b/src/backend.h
+index d73e8d8..03b5384 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -26,9 +26,25 @@ struct BackendPair {
+ 
+ // Physical core count heuristic (logical / 2 for HT/SMT).
+ // Used for GGML CPU thread count: GEMM shares SIMD units across hyperthreads,
+-// so one thread per physical core is optimal.
++// so one thread per physical core is optimal. MM_QWEN_TTS_CPU_THREADS overrides.
++// Apple silicon has no SMT: logical / 2 left half the cores idle (5 of 10 on an
++// M4). The decode GEMVs keep scaling onto the efficiency cores, so take every
++// core but two, which stay free for the server's request and I/O threads
++// (M4 sweep, Q8_0 talker: 4 threads 1.93 s, 6: 1.73, 8: 1.60, 9: 1.63, 10: 1.79).
+ static int backend_cpu_n_threads(void) {
+-    int n = (int) std::thread::hardware_concurrency() / 2;
++    if (const char * env = getenv("MM_QWEN_TTS_CPU_THREADS")) {
++        const int n = atoi(env);
++        if (n > 0) {
++            return n;
++        }
++    }
++    const int logical = (int) std::thread::hardware_concurrency();
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (logical > 4) {
++        return logical - 2;
++    }
++#endif
++    const int n = logical / 2;
+     return n > 0 ? n : 1;
+ }
+ 

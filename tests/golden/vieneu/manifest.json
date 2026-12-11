@@ -1,0 +1,10 @@
+{"model": "vieneu-v3-turbo", "backend": "vcn-x86", "pack_manifest_sha256": "ac683388d39dd8e3385c6628b1433d1d7f1f2dbb119939635617a2135947495a", "format": "pcm s16le 48 kHz mono", "rows": [
+  {"i": 0, "seed": 1000, "samples": 111360, "pcm_sha256": "62c341e7f25e6224c2d0188faa1ec35120d105cd17799b5a7fdd2949596993a9"},
+  {"i": 1, "seed": 1001, "samples": 122880, "pcm_sha256": "d860ab5411d7f53586d7e42b52f59e447c73ae895f60a60a1bd3048dc6d66091"},
+  {"i": 2, "seed": 1002, "samples": 311040, "pcm_sha256": "dac24208cf163e385c71f507749c2289ae04bc59efdcaaa4c6dbe18c5d5e2ed5"},
+  {"i": 3, "seed": 1003, "samples": 99840, "pcm_sha256": "2e0f3a468cf45a07f48ab31bff01985ffa3f04ae15ab6a14f19fe796615b6ea2"},
+  {"i": 4, "seed": 1004, "samples": 210720, "pcm_sha256": "ca17068ed7577dad854a78f1e2b413ae460cd86a1170d56a9d68de955b643c4c"},
+  {"i": 5, "seed": 1005, "samples": 192000, "pcm_sha256": "841775d538dce9532281b147115811155959f84b7ee248a8c46f425cc3bbb4d1"},
+  {"i": 6, "seed": 1006, "samples": 23040, "pcm_sha256": "b1ff69ed1ffdf9648f3314687d886ed2095004804a65fa871a17b7f9c064c731"},
+  {"i": 7, "seed": 1007, "samples": 280320, "pcm_sha256": "9fb3b1b03498f042ce481f6525d5241e75fbca09366ff64f7182c8520a53191e"}
+]}

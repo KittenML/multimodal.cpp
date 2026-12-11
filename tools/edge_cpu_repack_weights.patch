@@ -1,0 +1,112 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 5d89a8c..e3766c7 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -2676,6 +2676,7 @@ protected:
+ 
+     ggml_context* params_ctx                    = nullptr;
+     ggml_backend_buffer_t params_buffer         = nullptr;
++    ggml_backend_buffer_t repack_params_buffer  = nullptr;  // see cpu_repack_weights
+     ggml_context* offload_ctx                   = nullptr;
+     ggml_backend_buffer_t runtime_params_buffer = nullptr;
+     bool params_on_runtime_backend              = false;
+@@ -7077,7 +7078,69 @@ public:
+         alloc_compute_ctx();
+     }
+ 
++    // ED_CPU_REPACK=1 on a runner that opts in: its Q4_K/Q5_K matmul weights live in ggml's CPU_REPACK buffer, which
++    // interleaves 8 rows at load for the NEON dotprod/i8mm (x86: AVX2) GEMM kernels instead of one-row vec_dot.
++    bool cpu_repack_weights = false;
++
++    void alloc_repack_params() {
++        const char* env = std::getenv("ED_CPU_REPACK");
++        if (!cpu_repack_weights || env == nullptr || std::strcmp(env, "0") == 0 || params_backend == nullptr ||
++            !ggml_backend_is_cpu(params_backend) || repack_params_buffer != nullptr) {
++            return;
++        }
++        ggml_backend_dev_t dev = ggml_backend_get_device(params_backend);
++        ggml_backend_reg_t reg = dev != nullptr ? ggml_backend_dev_backend_reg(dev) : nullptr;
++        auto get_extra         = reg != nullptr ? (ggml_backend_dev_get_extra_bufts_t)ggml_backend_reg_get_proc_address(
++                                                      reg, "ggml_backend_dev_get_extra_bufts")
++                                                : nullptr;
++        ggml_backend_buffer_type_t buft = nullptr;
++        for (ggml_backend_buffer_type_t* b = get_extra != nullptr ? get_extra(dev) : nullptr; b != nullptr && *b != nullptr; ++b) {
++            if (std::strcmp(ggml_backend_buft_name(*b), "CPU_REPACK") == 0) {
++                buft = *b;
++            }
++        }
++        if (buft == nullptr) {
++            return;
++        }
++        auto get_features = (ggml_backend_get_features_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
++        auto has          = [&](const char* name) {
++            for (ggml_backend_feature* f = get_features != nullptr ? get_features(reg) : nullptr; f != nullptr && f->name != nullptr; ++f) {
++                if (std::strcmp(f->name, name) == 0) {
++                    return true;
++                }
++            }
++            return false;
++        };
++        // Only types this ggml repacks on this CPU (repack.cpp ggml_repack_get_optimal_repack_type); the chunked loader
++        // sets tensors <= 64 MiB in one call, which the repack set_tensor requires.
++        const bool arm_dot  = has("NEON") && has("DOTPROD");
++        const bool x86_avx2 = has("AVX2");
++        const size_t align = ggml_backend_buft_get_alignment(buft);
++        std::vector<ggml_tensor*> picked;
++        size_t size = 0;
++        for (ggml_tensor* t = ggml_get_first_tensor(params_ctx); t != nullptr; t = ggml_get_next_tensor(params_ctx, t)) {
++            const bool type_ok = (t->type == GGML_TYPE_Q4_K && (arm_dot || x86_avx2)) ||
++                                 (t->type == GGML_TYPE_Q5_K && arm_dot);
++            if (t->data == nullptr && t->view_src == nullptr && type_ok && ggml_n_dims(t) == 2 && t->ne[1] % 8 == 0 &&
++                ggml_nbytes(t) <= (static_cast<size_t>(64) << 20)) {
++                picked.push_back(t);
++                size += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
++            }
++        }
++        if (picked.empty() || (repack_params_buffer = ggml_backend_buft_alloc_buffer(buft, size)) == nullptr) {
++            return;
++        }
++        ggml_tallocr talloc = ggml_tallocr_new(repack_params_buffer);
++        for (ggml_tensor* t : picked) {
++            GGML_ASSERT(ggml_tallocr_alloc(&talloc, t) == GGML_STATUS_SUCCESS);
++            GGML_ASSERT(t->extra != nullptr);  // the repack buffer found a kernel layout for it
++        }
++        ggml_backend_buffer_set_usage(repack_params_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        LOG_INFO("%s: %zu matmul weights (%.1f MiB) in CPU_REPACK", get_desc().c_str(), picked.size(), size / 1048576.0);
++    }
++
+     bool alloc_params_buffer() {
++        alloc_repack_params();
+         size_t num_tensors = ggml_tensor_num(params_ctx);
+         // When params live on CPU for offload (params_backend != runtime_backend),
+         // allocate them from the runtime device's pinned host buffer type so the
+@@ -7120,11 +7183,16 @@ public:
+             ggml_backend_buffer_free(params_buffer);
+             params_buffer = nullptr;
+         }
++        if (repack_params_buffer != nullptr) {
++            ggml_backend_buffer_free(repack_params_buffer);
++            repack_params_buffer = nullptr;
++        }
+     }
+ 
+     size_t get_params_buffer_size() {
++        size_t size = repack_params_buffer != nullptr ? ggml_backend_buffer_get_size(repack_params_buffer) : 0;
+         if (params_buffer != nullptr) {
+-            return ggml_backend_buffer_get_size(params_buffer);
++            return size + ggml_backend_buffer_get_size(params_buffer);
+         }
+         return 0;
+     }
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index d3b1ab6..10693bc 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -468,6 +468,7 @@ bool WanPipeline::build_components(const ModelLoader& loader, std::string* error
+                                             storage,
+                                             "model.diffusion_model",
+                                             version_);
++    std::static_pointer_cast<WanModel>(diffusion_)->wan.cpu_repack_weights = true;  // used only with ED_CPU_REPACK=1
+ 
+     if (has_prefix(loader, "model.high_noise_diffusion_model.")) {
+         high_noise_diffusion_ = std::make_shared<WanModel>(runtime_->backend(),

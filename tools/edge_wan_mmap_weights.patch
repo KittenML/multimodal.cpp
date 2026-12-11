@@ -1,0 +1,326 @@
+diff --git a/include/edge-dit.h b/include/edge-dit.h
+index c548ec6..ffd6424 100644
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -214,6 +214,7 @@ typedef struct ed_context_params_t {
+     const char * latent_upscaler_path;
+     int fit_fps;                  // target video fps for audio-aware compute-buffer measurement (0 = default 24)
+     bool stage_weights;           // Wan: hold each component's weights on the device only for its phase, reloading them from the model files per request
++    bool mmap_weights;            // Wan + stage_weights: map the model files and use the weights in place (no copy) where the file type is the runtime type
+ } ed_context_params_t;
+ 
+ typedef struct ed_sample_params_t {
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 25ad6df..8fc7368 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -27,6 +27,10 @@
+ #include <unordered_set>
+ #include <vector>
+ 
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
+ #include "ggml.h"
+@@ -2770,6 +2774,109 @@ protected:
+     // lazily on the runtime backend; handed to the engine's state manager via
+     // cache_device_store(). Freed with the runner.
+     std::unique_ptr<RunnerCacheDeviceStore> cache_device_store_;
++    struct MappedParams {
++        ggml_backend_buffer_t buffer;
++        void* base;
++        size_t size;
++    };
++    std::vector<MappedParams> mapped_params_;
++
++public:
++    // Zero-copy weights: bind every weight whose bytes in its model file already have the runtime type and size to a
++    // read-only mapping of that file, wrapped as a host-pointer buffer of the params device (Metal:
++    // newBufferWithBytesNoCopy). Clean file-backed pages can be dropped and re-read by the OS, so they are not part of
++    // the process footprint. Returns the bound names; the caller loads the rest into a normal params buffer.
++    std::set<std::string> map_params_from_files(const std::map<std::string, ggml_tensor*>& tensors,
++                                                const String2TensorStorage& storage,
++                                                const std::vector<std::string>& files) {
++        std::set<std::string> bound;
++        ggml_backend_dev_t dev = params_backend ? ggml_backend_get_device(params_backend) : nullptr;
++        if (dev == nullptr) {
++            return bound;
++        }
++        ggml_backend_dev_props props;
++        ggml_backend_dev_get_props(dev, &props);
++        if (!props.caps.buffer_from_host_ptr) {
++            return bound;
++        }
++        std::map<size_t, std::vector<std::pair<const std::string*, ggml_tensor*>>> by_file;
++        for (const auto& item : tensors) {
++            ggml_tensor* t = item.second;
++            auto it = storage.find(item.first);
++            if (t == nullptr || t->data != nullptr || t->view_src != nullptr || it == storage.end()) {
++                continue;
++            }
++            const TensorStorage& s = it->second;
++            if (s.type != t->type || s.is_f8_e4m3 || s.is_f8_e5m2 || s.is_f64 || s.is_i64 || s.swap_swiglu_halves ||
++                static_cast<size_t>(s.nbytes()) != ggml_nbytes(t) || static_cast<size_t>(s.nbytes_to_read()) != ggml_nbytes(t) ||
++                s.file_index >= files.size()) {
++                continue;
++            }
++            by_file[s.file_index].push_back({&item.first, t});
++        }
++        for (auto& [file_index, list] : by_file) {
++            const int fd = open(files[file_index].c_str(), O_RDONLY);
++            struct stat st {};
++            if (fd < 0 || fstat(fd, &st) != 0 || st.st_size <= 0) {
++                if (fd >= 0) close(fd);
++                continue;
++            }
++            const size_t size = static_cast<size_t>(st.st_size);
++            void* base = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
++            close(fd);
++            if (base == MAP_FAILED) {
++                continue;
++            }
++            size_t max_tensor = 0;
++            for (auto& entry : list) {
++                max_tensor = std::max(max_tensor, ggml_nbytes(entry.second));
++            }
++            ggml_backend_buffer_t buffer = ggml_backend_dev_buffer_from_host_ptr(dev, base, size, max_tensor);
++            if (buffer == nullptr) {
++                munmap(base, size);
++                continue;
++            }
++            const size_t alignment = ggml_backend_buffer_get_alignment(buffer);
++            size_t n = 0;
++            for (auto& [name, t] : list) {
++                char* addr = static_cast<char*>(base) + storage.find(*name)->second.offset;
++                if (reinterpret_cast<uintptr_t>(addr) % alignment != 0 ||
++                    addr + ggml_backend_buffer_get_alloc_size(buffer, t) > static_cast<char*>(base) + size ||
++                    ggml_backend_tensor_alloc(buffer, t, addr) != GGML_STATUS_SUCCESS) {
++                    continue;
++                }
++                bound.insert(*name);
++                ++n;
++            }
++            ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++            mapped_params_.push_back({buffer, base, size});
++            LOG_INFO("%s mapped %zu tensors in place from %s (%.2f MB file)", get_desc().c_str(), n,
++                     files[file_index].c_str(), size / (1024.f * 1024.f));
++        }
++        rebuild_params_tensor_set();
++        return bound;
++    }
++
++    bool has_mapped_params() const { return !mapped_params_.empty(); }
++
++    void unmap_params() {
++        for (auto& m : mapped_params_) {
++            ggml_backend_buffer_free(m.buffer);
++            munmap(m.base, m.size);
++        }
++        mapped_params_.clear();
++    }
++
++    // alloc_params_buffer() for whatever map_params_from_files() left unbound (nothing to do when it bound everything).
++    bool alloc_unbound_params() {
++        for (ggml_tensor* t = ggml_get_first_tensor(params_ctx); t != nullptr; t = ggml_get_next_tensor(params_ctx, t)) {
++            if (t->data == nullptr && t->view_src == nullptr) {
++                return alloc_params_buffer();
++            }
++        }
++        return true;
++    }
++
+ public:
+     // Public so pipelines can hand it to CacheEngine::init(). The field stays
+     // protected; only lazy access is exposed.
+@@ -7008,6 +7115,7 @@ public:
+     }
+ 
+     virtual ~GGMLRunner() {
++        unmap_params();
+         release_params_after_phase();
+         free_runtime_const_cache();
+         free_params_buffer();
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index b5a145f..134b086 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -257,6 +257,7 @@ public:
+     virtual void free_params_buffer()                                                      = 0;
+     virtual void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors)           = 0;
+     virtual size_t get_params_buffer_size()                                                = 0;
++    virtual GGMLRunner* weights_runner() { return nullptr; }  // the runner holding the weights (zero-copy staging)
+     virtual void set_max_graph_vram_bytes(size_t max_vram_bytes) {}
+     virtual void set_flash_attention_enabled(bool enabled) = 0;
+     virtual void set_weight_adapter(const std::shared_ptr<WeightAdapter>& adapter) {}
+@@ -1495,6 +1496,7 @@ struct FluxCLIPEmbedder : public Conditioner {
+ struct T5CLIPEmbedder : public Conditioner {
+     T5UniGramTokenizer t5_tokenizer;
+     std::shared_ptr<T5Runner> t5;
++    GGMLRunner* weights_runner() override { return t5.get(); }
+     size_t chunk_len = 512;
+     bool use_mask    = false;
+     int mask_pad     = 0;
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+index 17c745f..52ebdde 100644
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -79,6 +79,7 @@ struct DiffusionModel {
+     virtual void free_compute_buffer()                                           = 0;
+     virtual void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors) = 0;
+     virtual size_t get_params_buffer_size()                                      = 0;
++    virtual GGMLRunner* weights_runner() { return nullptr; }  // the runner holding the weights (zero-copy staging)
+     virtual void set_weight_adapter(const std::shared_ptr<WeightAdapter>& adapter){};
+     virtual void set_process_group(std::shared_ptr<edgedit::parallel::ProcessGroup> process_group) = 0;
+     virtual int64_t get_adm_in_channels()                            = 0;
+@@ -524,6 +525,7 @@ struct AnimaModel : public DiffusionModel {
+ struct WanModel : public DiffusionModel {
+     std::string prefix;
+     WAN::WanRunner wan;
++    GGMLRunner* weights_runner() override { return &wan; }
+ 
+     WanModel(ggml_backend_t backend,
+              bool offload_params_to_cpu,
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 6268b40..db1fbb5 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -90,6 +90,11 @@ static sd::Tensor<float> ti2v_reference_pixels(const ed_image_t& image, int widt
+     return crop.unsqueeze(2);
+ }
+ 
++// The GGML runner that owns a staged component's weights (nullptr: no zero-copy for that component).
++static GGMLRunner* weights_runner(VAE& component) { return &component; }
++static GGMLRunner* weights_runner(Conditioner& component) { return component.weights_runner(); }
++static GGMLRunner* weights_runner(DiffusionModel& component) { return component.weights_runner(); }
++
+ // stage_weights: free a component's weights after its phase. The tensor descriptors stay, so
+ // load_weights() can allocate a fresh buffer and read the same tensors back from the model files.
+ template <typename Component, typename... Prefix>
+@@ -97,6 +102,9 @@ static void drop_weights(Component& component, const Prefix&... prefix) {
+     std::map<std::string, ggml_tensor*> tensors;
+     component.get_param_tensors(tensors, prefix...);
+     component.free_params_buffer();
++    if (GGMLRunner* runner = weights_runner(component)) {
++        runner->unmap_params();
++    }
+     for (auto& item : tensors) {
+         item.second->data = nullptr;
+         item.second->buffer = nullptr;
+@@ -105,19 +113,33 @@ static void drop_weights(Component& component, const Prefix&... prefix) {
+ 
+ // `others` names the other components' tensor prefixes: the loader skips them, and still fails on
+ // any tensor of this component that is missing from the files.
++// mmap_weights: weights already in their runtime type are used in place from a mapping of the file (no copy).
+ template <typename Component, typename... Prefix>
+ static bool load_weights(Component& component,
+                          ModelLoader& loader,
+                          int n_threads,
++                         bool mmap_weights,
+                          const std::set<std::string>& others,
+                          const Prefix&... prefix) {
+-    component.alloc_params_buffer();
+-    if (component.get_params_buffer_size() == 0) {
+-        return false;
+-    }
+     std::map<std::string, ggml_tensor*> tensors;
+     component.get_param_tensors(tensors, prefix...);
+-    return loader.load_tensors(tensors, others, n_threads, false);
++    std::set<std::string> skip = others;
++    GGMLRunner* runner = mmap_weights ? weights_runner(component) : nullptr;
++    if (runner != nullptr) {
++        for (const auto& name : runner->map_params_from_files(tensors, loader.get_tensor_storage_map(), loader.file_paths())) {
++            tensors.erase(name);
++            skip.insert(name);
++        }
++        if (!runner->alloc_unbound_params()) {
++            return false;
++        }
++    } else {
++        component.alloc_params_buffer();
++        if (component.get_params_buffer_size() == 0) {
++            return false;
++        }
++    }
++    return tensors.empty() || loader.load_tensors(tensors, skip, n_threads, false);
+ }
+ 
+ static const char* safe_cstr(const char* p) {
+@@ -334,6 +356,9 @@ bool WanPipeline::prepare(const ed_context_params_t& params,
+     // ED_WAN_STAGE_WEIGHTS=1 turns it on for servers built before the stage_weights option.
+     const char* stage_env = std::getenv("ED_WAN_STAGE_WEIGHTS");
+     stage_weights_ = params.stage_weights || (stage_env != nullptr && std::strcmp(stage_env, "0") != 0);
++    // ED_WAN_MMAP_WEIGHTS=1 turns zero-copy staged weights on for servers built before the mmap_weights option.
++    const char* mmap_env = std::getenv("ED_WAN_MMAP_WEIGHTS");
++    mmap_weights_ = stage_weights_ && (params.mmap_weights || (mmap_env != nullptr && std::strcmp(mmap_env, "0") != 0));
+     // Reloads are copy-bound: 8 readers keep PCIe busy (DiT 9.5 GB in ~0.6 s on an RTX 4090 host; 4 took ~1.2 s).
+     load_threads_ = std::max(runtime.n_threads(), 8);
+     // The engine owns the loader (non-const) and keeps it alive for the pipeline's lifetime.
+@@ -555,8 +580,10 @@ bool WanPipeline::register_tensors(PipelineTensorRegistry& registry, std::string
+         high_noise_diffusion_->get_param_tensors(registry.tensors());
+     }
+ 
+-    vae_->alloc_params_buffer();
+-    vae_->get_param_tensors(registry.tensors(), using_tae_for_main_ ? "tae" : "first_stage_model");
++    if (!stage_weights_ || !mmap_weights_) {  // zero-copy staging maps the VAE per phase (ensure_vae_weights), not at init
++        vae_->alloc_params_buffer();
++        vae_->get_param_tensors(registry.tensors(), using_tae_for_main_ ? "tae" : "first_stage_model");
++    }
+ 
+     if (preview_vae_) {
+         preview_vae_->alloc_params_buffer();
+@@ -571,6 +598,9 @@ void WanPipeline::build_ignore_tensors(PipelineTensorRegistry& registry) const {
+     if (stage_weights_) {  // loaded per phase in generate_video
+         registry.ignore_prefix("text_encoders.");
+         registry.ignore_prefix("model.diffusion_model.");
++        if (mmap_weights_) {
++            registry.ignore_prefix(vae_prefix_ + ".");
++        }
+     }
+     registry.ignore_prefix("model.diffusion_model.__x0__");
+     registry.ignore_prefix("model.diffusion_model.__32x32__");
+@@ -1556,10 +1586,10 @@ ed_status_t WanPipeline::generate_image(const ed_image_generation_params_t*,
+ }
+ 
+ bool WanPipeline::ensure_vae_weights(std::string* error) {
+-    if (!stage_weights_ || vae_->get_params_buffer_size() != 0) {
++    if (!stage_weights_ || vae_->get_params_buffer_size() != 0 || vae_->has_mapped_params()) {
+         return true;
+     }
+-    if (load_weights(*vae_, *loader_, load_threads_, {"text_encoders.", "model."}, vae_prefix_)) {
++    if (load_weights(*vae_, *loader_, load_threads_, mmap_weights_, {"text_encoders.", "model."}, vae_prefix_)) {
+         return true;
+     }
+     drop_weights(*vae_, vae_prefix_);
+@@ -1668,7 +1698,7 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+     }
+     WanVideoConditionPack conditions;
+     emit_phase_marker("encode", "begin");
+-    if (stage_weights_ && !load_weights(*conditioner_, *loader_, load_threads_, {"model.", "first_stage_model.", "tae."})) {
++    if (stage_weights_ && !load_weights(*conditioner_, *loader_, load_threads_, mmap_weights_, {"model.", "first_stage_model.", "tae."})) {
+         drop_weights(*conditioner_);
+         set_error(error, "failed to load the Wan text encoder weights");
+         return ED_STATUS_MODEL_LOAD_FAILED;
+@@ -1684,7 +1714,7 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+     if (!conditioned) {
+         return ED_STATUS_GENERATION_FAILED;
+     }
+-    if (stage_weights_ && !load_weights(*diffusion_, *loader_, load_threads_, {"text_encoders.", "first_stage_model.", "tae.", "model.diffusion_model.__"})) {
++    if (stage_weights_ && !load_weights(*diffusion_, *loader_, load_threads_, mmap_weights_, {"text_encoders.", "first_stage_model.", "tae.", "model.diffusion_model.__"})) {
+         drop_weights(*diffusion_);
+         set_error(error, "failed to load the Wan DiT weights");
+         return ED_STATUS_MODEL_LOAD_FAILED;
+diff --git a/src/dit_models/pipelines/wan_pipeline.hpp b/src/dit_models/pipelines/wan_pipeline.hpp
+index 3203008..9fd5eee 100644
+--- a/src/dit_models/pipelines/wan_pipeline.hpp
++++ b/src/dit_models/pipelines/wan_pipeline.hpp
+@@ -79,6 +79,7 @@ private:
+     bool ti2v_reference_enabled_ = false;
+     // stage_weights: text-encoder, DiT and VAE weights are loaded for their phase and freed after it.
+     bool stage_weights_ = false;
++    bool mmap_weights_ = false;
+     int load_threads_ = 4;
+     std::string vae_prefix_ = "first_stage_model";
+     ModelLoader* loader_ = nullptr;

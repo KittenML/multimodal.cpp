@@ -1,0 +1,107 @@
+# Chatterbox Turbo
+
+## Run it
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull chatterbox-turbo
+multimodal pull chatterbox-turbo-clone
+multimodal serve
+```
+
+### Text to speech
+
+The preset model reads English text and returns a complete WAV.
+
+```sh
+multimodal run chatterbox-turbo 'Hello there.' -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chatterbox-turbo","input":"Hello there.","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Preset voice
+
+Use `default` to select the included voice.
+
+```sh
+multimodal run chatterbox-turbo 'Hello there.' --voice default -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chatterbox-turbo","input":"Hello there.","voice":"default","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Expression tags
+
+Put a cue such as `[laugh]` in the English text. The preset and clone packs accept the cue on Linux x86-64 CPU.
+
+```sh
+multimodal run chatterbox-turbo '[laugh] Hello there.' --voice default -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chatterbox-turbo","input":"[laugh] Hello there.","voice":"default","response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Voice cloning
+
+The clone pack runs on Linux x86-64 CPU. Save a mono PCM WAV longer than five seconds and up to sixty seconds as `reference.wav`. The recording is the only reference input.
+
+```sh
+multimodal run chatterbox-turbo-clone 'Hello there.' --in ref_audio=reference.wav -o clone.wav
+```
+
+```sh
+printf '{"model":"chatterbox-turbo-clone","input":"Hello there.","response_format":"wav","reference_audio_b64":"%s"}' \
+  "$(base64 < reference.wav | tr -d '\n')" |
+  curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- -o clone.wav
+```
+
+### Streaming
+
+The Linux x86-64 CPU clone returns watermarked PCM by sentence. Use the same reference WAV.
+
+```sh
+multimodal run chatterbox-turbo-clone '[laugh] Hello there. How are you today?' --in ref_audio=reference.wav --stream -o clone.pcm
+```
+
+```sh
+printf '{"model":"chatterbox-turbo-clone","input":"[laugh] Hello there. How are you today?","stream":true,"response_format":"pcm","reference_audio_b64":"%s"}' \
+  "$(base64 < reference.wav | tr -d '\n')" |
+  curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- -o clone.pcm
+```
+
+### Watermark
+
+The preset adds a watermark to the generated audio. The Linux CPU clone adds one too.
+
+```sh
+multimodal run chatterbox-turbo 'Hello there.' -o watermarked.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chatterbox-turbo","input":"Hello there.","response_format":"wav"}' \
+  -o watermarked.wav
+```
+
+## Precisions and memory
+
+The preset defaults to `q8_0` with a memory estimate of 2.4 GB. It also offers `f32`, `bf16`, `f16` and `q4_k`. The CPU clone uses `f32`.
+
+[Build from source](../build.md#chatterbox-turbo).

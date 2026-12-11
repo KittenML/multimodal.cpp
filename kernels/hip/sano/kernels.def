@@ -1,0 +1,7 @@
+// kernels/hip/sano/kernels.def: Sano HIP kernels. FP32 FFMA, BatchInvariant (bytes do not
+// depend on the batch composition, launch plan or halo tiling). Not registered as MM_KERNEL lines yet: the generated
+// kernel index references every launcher from libmultimodal for all HIP builds, while these kernels are compiled only
+// in the GPL build with models/sano. Registration requires the index to skip models outside MM_MODELS. Kernels:
+//   conv_direct / conv_direct2  frame-stage and residual-bank convs (LDS tile, lrelu-on-load, fused epilogues)
+//   convt_poly / convt_poly2    polyphase ConvTranspose1d (K = 2S)
+//   post_pcm                    lrelu(0.01) + conv k7 24->1 + tanh + int16

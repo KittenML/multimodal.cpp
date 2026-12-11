@@ -1,0 +1,150 @@
+diff --git a/external/ggml/src/ggml-cuda/ggml-cuda.cu b/external/ggml/src/ggml-cuda/ggml-cuda.cu
+index 133ce7a..028486f 100644
+--- a/external/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/external/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -4298,7 +4298,7 @@ static bool ggml_cuda_safe_bias_fusion(const ggml_cgraph * graph, int i) {
+ }
+ #endif
+ 
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA) // HIP too: the bf16 rounding fusions are plain CUDA kernels
+ // bf16-reference graphs (see ggml_round_bf16) insert a ROUND_BF16 after most
+ // activations, which breaks the usual fusion patterns. These helpers match the
+ // rounding that directly follows a fusable op so it can run in that op's kernel.
+@@ -4457,6 +4457,8 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph
+         }
+     }
+ 
++#endif
++#if !defined(GGML_USE_MUSA)
+     // bf16-reference rounding folded into the producing kernel; opt-in per backend
+     // through ggml_backend_cuda_set_round_bf16_fusion().
+     if (cuda_ctx->round_bf16_fusion && node->op == GGML_OP_RMS_NORM && ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL }, {}) &&
+diff --git a/src/framework/core/backend.cpp b/src/framework/core/backend.cpp
+index c2cbbdd..023246d 100644
+--- a/src/framework/core/backend.cpp
++++ b/src/framework/core/backend.cpp
+@@ -724,7 +724,7 @@ void set_backend_stream_priority(ggml_backend_t backend, int priority) {
+ }
+ 
+ void set_backend_round_bf16_fusion(ggml_backend_t backend, bool enabled) {
+-    if (backend == nullptr || !is_cuda_backend_handle(backend)) return;
++    if (backend == nullptr || (!is_cuda_backend_handle(backend) && !is_hip_backend_handle(backend))) return;
+     ggml_backend_dev_t device = ggml_backend_get_device(backend);
+     if (device == nullptr) return;
+     auto fn = (void (*)(ggml_backend_t, bool))
+diff --git a/src/models/breeze_tts/generator.cpp b/src/models/breeze_tts/generator.cpp
+index 029bb70..7135985 100644
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -286,24 +286,14 @@ core::TensorValue pack_projection_rows(
+     const std::vector<std::pair<std::string, int64_t>> & parts,
+     assets::TensorStorageType storage_type,
+     int64_t in_dim) {
+-    std::vector<std::byte> packed;
+-    int64_t total_out = 0;
+-    ggml_type packed_type = GGML_TYPE_COUNT;
++    // Upload each projection through a view of its row range at upload time, so the
++    // host never holds a packed copy of every layer at once (load-time peak RSS).
++    std::vector<core::BackendWeightStore::TensorPart> tensors;
++    tensors.reserve(parts.size());
+     for (const auto & [name, out_dim] : parts) {
+-        const auto part = source.require_tensor(name, storage_type, {out_dim, in_dim});
+-        if (packed_type == GGML_TYPE_COUNT) {
+-            packed_type = part.type;
+-        } else if (part.type != packed_type) {
+-            throw std::runtime_error("BreezeTTS packed projection weights require matching storage types");
+-        }
+-        packed.insert(packed.end(), part.bytes.begin(), part.bytes.end());
+-        total_out += out_dim;
++        tensors.push_back({name, {out_dim, in_dim}});
+     }
+-    return store.make_tensor(
+-        core::TensorShape::from_dims({total_out, in_dim}),
+-        packed_type,
+-        packed.data(),
+-        packed.size());
++    return store.load_tensor(source, tensors, storage_type);
+ }
+ 
+ modules::DecoderLayerWeights load_backbone_layer(
+@@ -912,13 +902,24 @@ public:
+         if (core::compute_backend_graph(backend_, graph_, nullptr, "breeze_tts.fused_depth") != GGML_STATUS_SUCCESS) {
+             throw std::runtime_error("BreezeTTS fused depth graph compute failed");
+         }
++        // One host round trip for all tokens: queue the reads into pinned memory, then sync once.
++        int32_t * pinned = tokens_host_ != nullptr ? static_cast<int32_t *>(ggml_backend_buffer_get_base(tokens_host_)) : nullptr;
++        if (pinned != nullptr) {
++            for (size_t k = 0; k < tokens_out_.size(); ++k) {
++                ggml_backend_tensor_get_async(backend_, tokens_out_[k], pinned + k, 0, sizeof(int32_t));
++            }
++        }
+         ggml_backend_synchronize(backend_);
+         std::vector<int32_t> frame;
+         frame.reserve(static_cast<size_t>(config_.num_codebooks));
+         frame.push_back(first_token);
+-        for (auto * token : tokens_out_) {
++        for (size_t k = 0; k < tokens_out_.size(); ++k) {
+             int32_t value = 0;
+-            ggml_backend_tensor_get(token, &value, 0, sizeof(int32_t));
++            if (pinned != nullptr) {
++                value = pinned[k];
++            } else {
++                ggml_backend_tensor_get(tokens_out_[k], &value, 0, sizeof(int32_t));
++            }
+             if (value < 0 || value >= kCodecCodebookSize) {
+                 throw std::runtime_error(
+                     "BreezeTTS fused depth sampled an invalid token " + std::to_string(value) + " at codebook " +
+@@ -957,6 +958,10 @@ private:
+             ggml_backend_buffer_free(inputs_buffer_);
+             inputs_buffer_ = nullptr;
+         }
++        if (tokens_host_ != nullptr) {
++            ggml_backend_buffer_free(tokens_host_);
++            tokens_host_ = nullptr;
++        }
+         inputs_ctx_.reset();
+         masks_in_.clear();
+         open_masks_in_.clear();
+@@ -1127,6 +1132,13 @@ private:
+         if (gallocr_ == nullptr || !ggml_gallocr_reserve(gallocr_, graph_) || !ggml_gallocr_alloc_graph(gallocr_, graph_)) {
+             throw std::runtime_error("failed to allocate BreezeTTS fused depth graph");
+         }
++        // HIP/CUDA expose a pinned host buffer type; other backends keep the per-token reads.
++        ggml_backend_dev_t device = ggml_backend_get_device(backend_);
++        ggml_backend_buffer_type_t host_type = device != nullptr && backend_type_ == core::BackendType::Hip
++            ? ggml_backend_dev_host_buffer_type(device) : nullptr;
++        if (host_type != nullptr) {
++            tokens_host_ = ggml_backend_buft_alloc_buffer(host_type, static_cast<size_t>(steps) * sizeof(int32_t));
++        }
+         key_ = key;
+         engine::debug::trace_log_scalar("breeze_tts.fused_depth.graph_nodes", static_cast<int64_t>(ggml_graph_n_nodes(graph_)));
+     }
+@@ -1146,6 +1158,7 @@ private:
+     core::TensorValue table_;
+     std::unique_ptr<ggml_context, GgmlContextDeleter> inputs_ctx_;
+     ggml_backend_buffer_t inputs_buffer_ = nullptr;
++    ggml_backend_buffer_t tokens_host_ = nullptr;
+     std::unique_ptr<ggml_context, GgmlContextDeleter> graph_ctx_;
+     ggml_gallocr_t gallocr_ = nullptr;
+     ggml_cgraph * graph_ = nullptr;
+@@ -1195,7 +1208,9 @@ struct BreezeGeneratorRuntime::Impl {
+         const bool bf16_reference = bf16_reference_enabled(bf16_activations, execution.backend_type());
+         engine::debug::trace_log_scalar("breeze_tts.bf16_activations", bf16_reference);
+         const bool cuda = execution.backend_type() == core::BackendType::Cuda;
+-        const bool perf_backend = cuda || execution.backend_type() == core::BackendType::Vulkan ||
++        // HIP builds the same ggml CUDA backend code, so it takes the same fast paths.
++        const bool hip = execution.backend_type() == core::BackendType::Hip;
++        const bool perf_backend = cuda || hip || execution.backend_type() == core::BackendType::Vulkan ||
+             execution.backend_type() == core::BackendType::Metal;
+         backbone_runtime_config = backbone_config(
+             config, execution.backend_type(), graph_arena_bytes, allow_backbone_flash, bf16_reference,
+@@ -1229,7 +1244,7 @@ struct BreezeGeneratorRuntime::Impl {
+                 weights->depth_heads);
+         }
+         engine::debug::trace_log_scalar("breeze_tts.fused_depth", fused_depth != nullptr);
+-        backbone_batched_cfg = cuda && perf.batched_cfg;
++        backbone_batched_cfg = (cuda || hip) && perf.batched_cfg;
+         engine::debug::trace_log_scalar("breeze_tts.backbone_batched_cfg", backbone_batched_cfg);
+         speech_encoder = std::make_unique<BreezeSpeechEncoderRuntime>(
+             this->assets,

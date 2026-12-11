@@ -1,0 +1,5 @@
+*.patch text eol=lf
+# Kitten engines: keep their bytes (line endings included) on every checkout.
+/models/kitten_tts/lite/** -text
+/models/kitten_tts/kt2n/** -text
+/models/kitten_asr/kasr/** -text

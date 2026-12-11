@@ -1,0 +1,538 @@
+"""Build the documented runner recipes and archive their installed layout."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+from iphone_tools import stage_iphone
+from package_runtime import bundle_release, prepare_runtimes
+
+
+def sha256_stream(stream):
+    """SHA-256 of an open binary stream (hashlib.file_digest needs Python 3.11; macOS ships 3.9)."""
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+ROOT = Path(__file__).resolve().parents[1]
+KITTEN_ENGINES = {"kitten-tts": "models/kitten_tts/lite", "kitten-asr": "models/kitten_asr/kasr"}
+KILLED = re.compile(r"\bKilled\b|\bsignal\s*:?\s*9\b|\bSIGKILL\b", re.IGNORECASE)
+
+
+class BuildKilled(ValueError):
+    pass
+
+
+def run(command, env, log, runner_help=False, cwd=ROOT, retry=None):
+    with log.open("a", encoding="utf-8") as stream:
+        start = stream.tell()
+        print(shlex.join(map(str, command)), file=stream, flush=True)
+        result = subprocess.run(command, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT)
+    if result.returncode or runner_help:
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            stream.seek(start)
+            lines = stream.read().splitlines()[-16:]
+        tail = "\n".join(line if len(line) <= 360 else line[:220] + " … " + line[-130:] for line in lines)
+        if not (runner_help and result.returncode in (0, 2) and "usage: multimodal-server " in tail):
+            detail = f"{shlex.join(map(str, command))} exited {result.returncode}\n{tail}\nlog: {log}"
+            if result.returncode in (-9, 137) or any(KILLED.search(line) for line in lines):
+                if retry is not None:
+                    print(f"  compiler was killed. Retrying with one job.\n  log: {log}", flush=True)
+                    run(retry, dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), log, cwd=cwd)
+                    return
+                raise BuildKilled(detail)
+            raise ValueError(detail)
+
+
+def expand(value, variables):
+    return re.sub(r"\$\{([a-z]+)\}", lambda match: str(variables[match[1]]), value)
+
+
+def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
+    build = build_dir / name
+    base = cache / name.removesuffix("-cpu")
+    sdk = base / "sdk"
+    downloads = base / "downloads"
+    variables = dict(variables, build=build, sdk=sdk, downloads=downloads)
+    log = build_dir / f"{name}.log"
+    log.write_text("", encoding="utf-8")
+
+    def command(argv):
+        return [expand(arg, variables) for arg in argv]
+
+    env = dict(env, TMPDIR=str(downloads), TEMP=str(downloads), TMP=str(downloads))
+    env.update({key: expand(value, variables) for key, value in recipe.get("env", {}).items()})
+    if os.name == "nt" and variables["backend"] == "cuda":
+        # GPU-free build hosts must be able to run --help before any CUDA driver call.
+        env["_LINK_"] = (env.get("_LINK_", "") + " /DELAYLOAD:nvcuda.dll /DEFAULTLIB:delayimp.lib /IGNORE:4199").strip()
+    if name.removesuffix("-cpu") == "video" and os.name != "nt":
+        prefix = str(ffmpeg)
+        env["CMAKE_PREFIX_PATH"] = os.pathsep.join(filter(None, [prefix, env.get("CMAKE_PREFIX_PATH")]))
+        env["PKG_CONFIG_PATH"] = os.pathsep.join(filter(None, [f"{prefix}/lib/pkgconfig", env.get("PKG_CONFIG_PATH")]))
+        if variables.get("toolchain"):
+            env["PKG_CONFIG_LIBDIR"] = f"{prefix}/lib/pkgconfig"
+        # The local apt sysroot must not rewrite the absolute paths from the freshly built SDK.
+        env.pop("PKG_CONFIG_SYSROOT_DIR", None)
+    downloads.mkdir(parents=True, exist_ok=True)
+    sdk_dirs = recipe.get("sdk_dirs", ["${sdk}"] if recipe.get("sdk") else [])
+    if recipe.get("sdk"):
+        fingerprint = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode())
+        fingerprint.update(str(variables["arch"]).encode())
+        for dependency in sorted((ROOT / "tools").glob("*")):
+            if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
+                fingerprint.update(dependency.read_bytes())
+        if engine := KITTEN_ENGINES.get(name.removesuffix("-cpu")):  # SDKs built from the engines in models/
+            for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
+                fingerprint.update(source.relative_to(ROOT).as_posix().encode())
+                fingerprint.update(source.read_bytes())
+        for key in ("CUDAARCHS", "HIPARCHS", "MACOSX_DEPLOYMENT_TARGET", "CC", "CXX", "ANDROID_NDK"):
+            fingerprint.update(env.get(key, "").encode())
+        stamp = sdk / ".release-sdk"
+        revision = fingerprint.hexdigest()
+        if not stamp.is_file() or stamp.read_text() != revision:
+            for directory in (sdk, downloads, build.with_name(build.name + "-dep")):
+                if directory.exists():
+                    shutil.rmtree(directory)
+            sdk.mkdir(parents=True)
+            downloads.mkdir()
+            print(f"  {name:<14} building SDK", flush=True)
+            for step in recipe["sdk"]:
+                run(command(step), env, log)
+            stamp.write_text(revision)
+
+    if sys.platform.startswith("linux") and sdk_dirs:
+        library_dirs = [
+            str(Path(prefix) / subdir)
+            for prefix in command(sdk_dirs)
+            for subdir in ("lib", "lib64")
+            if (Path(prefix) / subdir).is_dir()
+        ]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [*library_dirs, env.get("LD_LIBRARY_PATH")]))
+
+    print(f"  {name:<14} building runner", flush=True)
+    run(command(recipe["configure"]) + [
+        f"-DMM_INSTALL_RUNNER={name}", "-DMM_BUILD_TESTS=OFF", "-DMM_BUILD_CLI=OFF",
+        "-DMM_INSTALL_SDK_DIRS=" + ";".join(command(sdk_dirs)),
+    ], env, log)
+    run(command(recipe["build"]), env, log)
+    run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
+         "--component", "MultimodalRunner"], env, log)
+    if os.name == "nt" and name == "kokoro":
+        run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
+             "--component", "MultimodalHostRuntime"], env, log)
+    print(f"  {name:<14} installed", flush=True)
+    if env.get("GITHUB_ACTIONS") == "true" and os.name != "nt":
+        for directory in (build, build.with_name(build.name + "-dep"), base):
+            if directory.exists():
+                shutil.rmtree(directory)
+
+
+def build_cli(args, recipes, build_dir, stage, env):
+    build = build_dir / "frontend"
+    log = build_dir / "frontend.log"
+    log.write_text("", encoding="utf-8")
+    if not (ROOT / "tools/multimodal/main.cc").is_file() or not any((ROOT / "models/catalog").glob("*.json")):
+        if args.preview:
+            print("  multimodal     preview includes runners only (CLI or catalog source is absent)", flush=True)
+            return
+        raise ValueError("the multimodal CLI and model catalog are required for a release")
+    if args.android:
+        preset = "android"
+        toolchain, deps = args.android
+        flags = [f"-DCMAKE_TOOLCHAIN_FILE={toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29",
+                 f"-DOPENSSL_ROOT_DIR={deps}", "-DOPENSSL_USE_STATIC_LIBS=ON"]
+    else:
+        preset = "windows-cpu" if os.name == "nt" else "cpu"
+        flags = [
+            expand(flag, {"root": ROOT})
+            for flag in recipes["kokoro"]["configure"]
+            if flag.startswith(("-DCMAKE_TOOLCHAIN_FILE=", "-DCMAKE_OSX_ARCHITECTURES=", "-DMM_CPU_ISA="))
+        ]
+    run(["cmake", "--preset", preset, "-B", build, "-DMM_MODELS=stub", "-DMM_BUILD_TESTS=OFF",
+         "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_CLI=ON", f"-DMM_MULTIMODAL_DEFAULT_BACKEND={args.backend}", *flags], env, log)
+    run(["cmake", "--build", build, "--config", "Release", "--parallel",
+         env["CMAKE_BUILD_PARALLEL_LEVEL"], "--target", "multimodal"], env, log)
+    run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
+         "--component", "MultimodalCLI"], env, log)
+    print("  multimodal     installed", flush=True)
+
+
+def check_cli(stage, env, log):
+    cli = stage / "bin" / ("multimodal.exe" if os.name == "nt" else "multimodal")
+    if cli.is_file():
+        run([cli, "list"], env, log)
+        print("  multimodal     passed installed list", flush=True)
+
+
+def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime):
+    ffmpeg_bin = stage / "bin" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    run([ffmpeg_bin, "-L"], clean_env, log)
+    if not re.search(r"GNU\s+Lesser\s+General\s+Public\s+License", log.read_text(errors="replace")):
+        raise ValueError("the packaged FFmpeg must be LGPL\nhint: rebuild with GPL features disabled")
+    run([ffmpeg_bin, "-hide_banner", "-encoders"], clean_env, log)
+    if not re.search(r"^\s*V\S+\s+libopenh264\s", log.read_text(errors="replace"), re.MULTILINE):
+        raise ValueError("the packaged FFmpeg is missing the OpenH264 encoder\nhint: rebuild FFmpeg with libopenh264 enabled")
+    if os.name != "nt":
+        check_cli(stage, clean_env, build_dir / "frontend.log")
+    for name, _, backend in runners:
+        server = stage / "libexec" / "multimodal" / name / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")
+        runner_env = dict(clean_env)
+        if windows_cuda and backend == "cuda":
+            runner_env["PATH"] = os.pathsep.join([str(runtime), runner_env["PATH"]])
+        run([server, "--help"], runner_env, build_dir / f"{name}.log", runner_help=True)
+        print(f"  {name:<14} passed installed --help", flush=True)
+
+
+def runtime_notes(backend, host, arch):
+    notes = []
+    if backend == "cuda":
+        cuda = "13.0" if host == "windows-x64" else "12.8"
+        notes.append(f"CUDA requires an NVIDIA driver compatible with CUDA {cuda}. SDK builds target sm_{arch.replace(';', ', sm_')}.")
+        if host == "windows-x64":
+            notes.append(r"For a manually extracted archive, add its libexec\multimodal\runtime directory to PATH.")
+    if backend == "rocm":
+        notes.append(f"ROCm targets {arch.replace(';', ', ')} and requires the AMDGPU driver and access to /dev/kfd. "
+                     "On WSL2 install ROCDXG and set HSA_ENABLE_DXG_DETECTION=1.")
+    return "\n".join(notes) + "\n" if notes else ""
+
+
+PORTABLE_CC = """#!/bin/sh
+# Release builds must run on any x86-64-v3 (AVX2/FMA) CPU, not only on the build host. Some runner SDKs default to
+# -march=native, which on an AVX-512 build host emits EVEX code that dies with SIGILL on AVX2-only CPUs. Rewrite it.
+name=${0##*/}
+real=$(PATH="$MM_REAL_PATH" command -v "$name") || { echo "$name: not found" >&2; exit 127; }
+n=$#
+while [ "$n" -gt 0 ]; do
+  arg=$1; shift; n=$((n - 1))
+  case $arg in
+    -march=native) arg=-march=x86-64-v3 ;;
+    -mtune=native) arg=-mtune=generic ;;
+  esac
+  set -- "$@" "$arg"
+done
+exec "$real" "$@"
+"""
+
+
+def portable_compilers(env, directory):
+    """Put x86-64-v3 compiler wrappers first on PATH (Linux x86-64 release builds only)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in ("cc", "c++", "gcc", "g++", "clang", "clang++"):
+        wrapper = directory / name
+        wrapper.write_text(PORTABLE_CC, encoding="utf-8")
+        wrapper.chmod(0o755)
+    env["MM_REAL_PATH"] = env["PATH"]
+    env["PATH"] = os.pathsep.join([str(directory), env["PATH"]])
+
+
+PARTS_MANIFEST = "runner-parts.json"
+
+
+def head_commit():
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
+def stage_paths(stage):
+    """Every file, link and directory under the stage: relative POSIX path -> (mode, size, mtime)."""
+    found = {}
+    for directory, subdirs, files in os.walk(stage):
+        for name in [*subdirs, *files]:
+            path = Path(directory) / name
+            status = path.lstat()
+            found[path.relative_to(stage).as_posix()] = (status.st_mode, status.st_size, status.st_mtime_ns)
+    return found
+
+
+def write_runner_parts(stage, before, built, archive, key):
+    """Archive everything the built runners installed or replaced in the stage, for --assemble."""
+    server = "multimodal-server.exe" if os.name == "nt" else "multimodal-server"
+    for name, _, _ in built:
+        if not (stage / "libexec" / "multimodal" / name / server).is_file():
+            raise ValueError(f"{name} did not install {server}")
+    installed = sorted(path for path, status in stage_paths(stage).items() if before.get(path) != status)
+    manifest = {"key": key, "commit": head_commit(), "runners": {name: backend for name, _, backend in built}}
+    data = (json.dumps(manifest, indent=2) + "\n").encode()
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    pending = archive.with_name(archive.name + ".part")
+    with tarfile.open(pending, "w") as parts:
+        info = tarfile.TarInfo(PARTS_MANIFEST)
+        info.size = len(data)
+        info.mode = 0o644
+        parts.addfile(info, io.BytesIO(data))
+        for path in installed:
+            parts.add(stage / path, arcname=path, recursive=False)
+    pending.replace(archive)
+
+
+def unpack_runner_parts(directory, stage, key, fallback, runners):
+    """Install the files from every runner-parts-*.tar under directory into the stage, in runner order (later
+    files replace earlier ones, as successive runner installs do), renaming CPU fallback runners."""
+    expected = {name: backend for name, _, backend in runners}
+    order = {name: index for index, (name, _, _) in enumerate(runners)}
+    archives = sorted(directory.rglob("runner-parts-*.tar"))
+    if not archives:
+        raise ValueError(f"no runner-parts-*.tar under {directory}")
+    commit = head_commit()
+    found = {}
+    plans = []
+    for path in archives:
+        with tarfile.open(path) as parts:
+            manifest = json.loads(parts.extractfile(PARTS_MANIFEST).read())
+        if manifest["key"] not in (key, fallback):
+            raise ValueError(f"{path.name} holds {manifest['key']} runners, not {key}"
+                             + (f" or its {fallback} fallbacks" if fallback else ""))
+        if manifest["commit"] != commit:
+            raise ValueError(f"{path.name} was built from {manifest['commit'][:12]}, not {commit[:12]}")
+        targets = {}
+        for name, backend in manifest["runners"].items():
+            target = name
+            if manifest["key"] != key and expected.get(name + "-cpu") == "cpu":
+                target = name + "-cpu"
+            if expected.get(target) != backend:
+                raise ValueError(f"{path.name} holds a {backend} {name} runner that {key} does not package")
+            if target in found:
+                raise ValueError(f"{target} is in both {found[target]} and {path.name}")
+            found[target] = path.name
+            targets[name] = target
+        plans.append((min(order[target] for target in targets.values()), path, targets))
+    missing = [name for name in expected if name not in found]
+    if missing:
+        raise ValueError(f"no runner parts for {', '.join(missing)}\nhint: build them with --runners and put the "
+                         f"runner-parts-*.tar files under {directory}")
+    for _, path, targets in sorted(plans, key=lambda plan: plan[0]):
+        with tarfile.open(path) as parts, tempfile.TemporaryDirectory(prefix="parts-", dir=stage.parent) as scratch:
+            if hasattr(tarfile, "tar_filter"):
+                parts.extractall(scratch, filter="tar")
+            else:
+                parts.extractall(scratch)
+            for member in parts.getmembers():
+                if member.isdir() or member.name == PARTS_MANIFEST:
+                    continue
+                relative = Path(member.name)
+                if relative.parts[:2] == ("libexec", "multimodal") and relative.parts[2] in targets:
+                    relative = Path("libexec", "multimodal", targets[relative.parts[2]], *relative.parts[3:])
+                destination = stage / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.is_symlink() or destination.exists():
+                    destination.unlink()
+                os.replace(Path(scratch) / member.name, destination)
+        for name, target in targets.items():
+            print(f"  {target:<14} unpacked from {path.name}", flush=True)
+
+
+def package(args):
+    android = args.platform == "android-arm64"
+    if android and args.backend != "cpu":
+        raise ValueError("android-arm64 packages are CPU only\nhint: pass cpu as the backend")
+    if android and (args.runners is not None or args.assemble or args.export_runners):
+        raise ValueError("android-arm64 is built as one package\nhint: drop --runners, --assemble and --export-runners")
+    # Android has one package per ABI, named without a backend: multimodal-VERSION-android-arm64.tar.gz.
+    key = args.platform if android else f"{args.platform}-{args.backend}"
+    manifest = json.loads((ROOT / "packaging/runners.json").read_text())
+    profiles = manifest["platforms"]
+    if key not in profiles:
+        raise ValueError(f"unsupported package {key}\nhint: choose from {', '.join(profiles)}")
+    systems = {"linux-x64": "Linux", "linux-arm64": "Linux", "macos-arm64": "Darwin", "windows-x64": "Windows",
+               "android-arm64": "Linux"}
+    machine = {"linux-x64": ("x86_64", "AMD64"), "linux-arm64": ("aarch64", "arm64"),
+               "macos-arm64": ("arm64",), "windows-x64": ("AMD64", "x86_64"), "android-arm64": ("x86_64", "AMD64")}
+    if systems[args.platform] != platform.system() or platform.machine() not in machine[args.platform]:
+        host = "Linux x86-64 cross-compilation" if android else f"native {args.platform} build"
+        raise ValueError(f"{key} requires a {host} host")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
+        raise ValueError("version must use letters, digits, dots, hyphens, underscores or plus signs")
+
+    cache_home = ROOT / ".mmhome"
+    cache = cache_home / "packaging" / key
+    cache.mkdir(parents=True, exist_ok=True)
+    build_dir = ROOT / "build" / "packaging" / key
+    build_dir.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, MULTIMODAL_HOME=str(cache_home), CARGO_HOME=str(cache_home / "packaging" / "cargo"),
+               CARGO_BUILD_JOBS="1")
+    jobs = int(env.get("CMAKE_BUILD_PARALLEL_LEVEL", "3"))
+    if jobs < 1:
+        raise ValueError("CMAKE_BUILD_PARALLEL_LEVEL must be a positive integer")
+    env["CMAKE_BUILD_PARALLEL_LEVEL"] = str(jobs)
+    if args.platform == "linux-x64":
+        portable_compilers(env, build_dir / "portable-cc")
+    cuda_arch = "89" if args.platform == "windows-x64" else "75;80;86;89;90;100;120"
+    presets = json.loads((ROOT / "CMakePresets.json").read_text())["configurePresets"]
+    rocm_preset = next(preset for preset in presets if preset["name"] == "rocm")
+    rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
+    arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
+    variables = dict(root=ROOT, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs)
+    args.android = None
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
+    fallback = manifest["cpu_fallbacks"].get(key)
+    if fallback:
+        for name, recipe in profiles[fallback].items():
+            runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
+    to_build = runners
+    if args.assemble:
+        to_build = []
+    elif args.runners is not None:
+        wanted = [name for name in args.runners.split(",") if name]
+        unknown = sorted(set(wanted) - {name for name, _, _ in runners})
+        if not wanted or unknown:
+            raise ValueError(f"unknown runner {', '.join(unknown) or '(none)'} for {key}\n"
+                             f"hint: choose from {', '.join(name for name, _, _ in runners)}")
+        to_build = [runner for runner in runners if runner[0] in wanted]
+    if args.assemble:
+        print(f"Assembling {key} from runner parts in {args.assemble}", flush=True)
+    elif args.runners is not None:
+        print(f"Building {key} runners {', '.join(name for name, _, _ in to_build)} ({jobs} build jobs)", flush=True)
+    else:
+        print(f"Packaging {key} ({jobs} build jobs)", flush=True)
+    with tempfile.TemporaryDirectory(prefix="stage-", dir=build_dir) as working:
+        stage = Path(working)
+        log = build_dir / "runtime.log"
+        log.write_text("", encoding="utf-8")
+        runtime_sources = cache_home / "packaging" / "runtime-sources"
+        if android:
+            import package_android
+
+            print("  android        building OpenSSL, libpng and ICU for arm64", flush=True)
+            toolchain, deps = package_android.prepare_dependencies(cache / "android", run, env, log)
+            args.android = (toolchain, deps)
+            variables.update(toolchain=toolchain, deps=deps, ndk=env["ANDROID_NDK"])
+            env["MM_PACKAGE_STRIP"] = str(package_android.llvm(Path(env["ANDROID_NDK"])) / "bin" / "llvm-strip")
+            print("  runtimes       preparing eSpeak NG and LGPL FFmpeg for arm64", flush=True)
+            ffmpeg = package_android.prepare_runtimes(cache / "android", stage, run, env, log, toolchain)
+        elif args.runners is not None:
+            # Runner parts carry only what the runners install; FFmpeg is built here only to link the video runner.
+            ffmpeg = None
+            if any(name.removesuffix("-cpu") == "video" for name, _, _ in to_build):
+                print("  runtimes       preparing LGPL FFmpeg for the video runner", flush=True)
+                ffmpeg = prepare_runtimes(runtime_sources, stage / ".runtime", run, env, log)
+                shutil.rmtree(stage / ".runtime")
+        else:
+            print("  runtimes       preparing eSpeak NG and LGPL FFmpeg", flush=True)
+            ffmpeg = prepare_runtimes(runtime_sources, stage, run, env, log)
+        before_runners = stage_paths(stage)
+        clean_env = dict(env)
+        clean_env.pop("LD_LIBRARY_PATH", None)
+        clean_env.pop("DYLD_LIBRARY_PATH", None)
+        if os.name == "nt" and args.runners is None:
+            clean_env["PATH"] = str(Path(env["SYSTEMROOT"]) / "System32")
+            build_cli(args, profiles[key], build_dir, stage, env)
+            check_cli(stage, clean_env, build_dir / "frontend.log")
+            before_runners = stage_paths(stage)
+        failures = []
+        if args.assemble:
+            unpack_runner_parts(args.assemble.resolve(), stage, key, fallback, runners)
+        for name, recipe, backend in to_build:
+            runner_variables = dict(variables, backend=backend, arch=arch.get(backend, ""))
+            runner_cache = cache / "cpu" if args.backend != "cpu" and backend == "cpu" else cache
+            runner_env = env
+            previous = build_dir / f"{name}.log"
+            if jobs > 1 and previous.is_file() and KILLED.search("\n".join(previous.read_text(errors="replace").splitlines()[-16:])):
+                previous.replace(build_dir / f"{name}-killed.log")
+                print(f"  {name:<14} previous compiler was killed. Retrying with one job.", flush=True)
+                runner_variables["jobs"] = 1
+                runner_env = dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1")
+            try:
+                try:
+                    build_runner(name, recipe, build_dir, runner_cache, runner_variables, stage, runner_env, ffmpeg)
+                except BuildKilled:
+                    if runner_variables["jobs"] == 1:
+                        raise
+                    (build_dir / f"{name}.log").rename(build_dir / f"{name}-killed.log")
+                    print(f"  {name:<14} compiler was killed. Retrying with one job.", flush=True)
+                    build_runner(name, recipe, build_dir, runner_cache, dict(runner_variables, jobs=1), stage,
+                                 dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), ffmpeg)
+            except (OSError, ValueError) as error:
+                failures.append(name)
+                print(f"error: {name} could not be packaged\n{error}", file=sys.stderr, flush=True)
+        if failures:
+            raise ValueError(f"{len(failures)} runners failed: {', '.join(failures)}\nhint: see logs in {build_dir}")
+        if to_build and (args.runners is not None or args.export_runners):
+            parts = out if args.runners is not None else args.export_runners.resolve()
+            suffix = "" if to_build is runners else "-" + "+".join(name for name, _, _ in to_build)
+            parts_archive = parts / f"runner-parts-{key}{suffix}.tar"
+            write_runner_parts(stage, before_runners, to_build, parts_archive, key)
+            print(f"Wrote {parts_archive.name} ({parts_archive.stat().st_size:,} bytes)", flush=True)
+            if args.runners is not None:
+                return
+        if os.name != "nt":
+            build_cli(args, profiles[key], build_dir, stage, env)
+        print("  runtimes       staging shared libraries and checking installed binaries", flush=True)
+        if android:
+            # Phone binaries cannot run on the build host: check every NEEDED library resolves inside the package.
+            package_android.bundle_release(stage, Path(env["ANDROID_NDK"]), run, env, log)
+        else:
+            bundle_release(stage, cache_home / "packaging", args.backend, run, env, log)
+        runtime = stage / "libexec" / "multimodal" / "runtime"
+        windows_cuda = os.name == "nt" and args.backend == "cuda"
+        if windows_cuda:
+            gpu_runners = [name for name, _, backend in runners if backend == "cuda"]
+            (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
+        if not android:  # phone binaries cannot run here; FFmpeg's LGPL configuration was checked when it was built
+            check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime)
+            # --device iphone: go-ios and the runner app (tools/iphone_tools.py)
+            stage_iphone(stage, args.platform, cache_home / "packaging" / "iphone")
+        shutil.copy2(ROOT / "LICENSE", stage)
+        shutil.copy2(ROOT / "NOTICE", stage)
+        if any(name.removesuffix("-cpu") == "sano" for name, _, _ in runners):
+            sano = stage / "share" / "licenses" / "sano"
+            sano.mkdir(parents=True)
+            shutil.copy2(ROOT / "models" / "sano" / "NOTICE", sano)
+            espeak_license = stage / "share" / "licenses" / "espeak-ng" / "COPYING"
+            shutil.copy2(espeak_license, sano / "GPL-3")
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+            (sano / "source.txt").write_text(
+                f"Corresponding source: https://github.com/KittenML/multimodal.cpp/archive/{commit}.tar.gz\n",
+                encoding="utf-8",
+            )
+        notes = runtime_notes(args.backend, args.platform, arch.get(args.backend, ""))
+        if notes:
+            (stage / "RUNTIME.txt").write_text(notes, encoding="utf-8")
+        basename = f"multimodal-{args.version}-{key}"
+        archive_format = "zip" if args.platform == "windows-x64" else "gztar"
+        with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
+            temporary = Path(working_archive)
+            pending = Path(shutil.make_archive(str(temporary / basename), archive_format, stage))
+            with pending.open("rb") as stream:
+                digest = sha256_stream(stream)
+            checksums = temporary / "SHA256SUMS"
+            checksums.write_text(f"{digest}  {pending.name}\n", encoding="ascii")
+            archive = pending.replace(out / pending.name)
+            checksums.replace(out / checksums.name)
+    print(f"Wrote {archive.name} ({archive.stat().st_size:,} bytes) and SHA256SUMS", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Build, install and archive a multimodal release.")
+    parser.add_argument("version")
+    parser.add_argument("platform")
+    parser.add_argument("backend")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--preview", action="store_true", help="allow a branch with only the runner sources")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--runners", metavar="NAME,NAME",
+                       help="build only these runners and write their installed files to "
+                            "OUTPUT/runner-parts-PLATFORM-BACKEND-NAMES.tar instead of an archive")
+    modes.add_argument("--assemble", type=Path, metavar="DIR",
+                       help="build no runners: unpack every runner-parts-*.tar under DIR (from --runners and, for the "
+                            "CPU fallbacks, --export-runners) and archive them like a full build")
+    modes.add_argument("--export-runners", type=Path, metavar="DIR",
+                       help="after a full build, also write the runners as installed, before runtime bundling, to "
+                            "DIR/runner-parts-PLATFORM-BACKEND.tar, for --assemble to reuse as CPU fallbacks")
+    try:
+        package(parser.parse_args())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"error: {error}")

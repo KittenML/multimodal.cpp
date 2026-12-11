@@ -1,0 +1,293 @@
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index 32c8997..0ff07c7 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -1017,6 +1017,10 @@ void pipeline_codec_free(PipelineCodec * pc) {
+         pc->enc_loaded = false;
+     }
+     wctx_free(&pc->pre_conv_wctx);
++    if (pc->own_backend) {
++        ggml_backend_free(pc->own_backend);
++        pc->own_backend = nullptr;
++    }
+     dac_decoder_free(&pc->dac);
+     upsample_stage_free(&pc->upsample);
+     tok_trans_free(&pc->transformer);
+diff --git a/src/pipeline-codec.h b/src/pipeline-codec.h
+index 5e62643..f6d3513 100644
+--- a/src/pipeline-codec.h
++++ b/src/pipeline-codec.h
+@@ -130,6 +130,9 @@ struct PipelineCodec {
+     // the snapshot mirrors.
+     int                               stream_sets;
+     bool                              stream_ready;
++    // Private CPU backend of the async buffered decode (pipeline-tts.cpp),
++    // NULL when the codec shares the talker backend. Freed with the codec.
++    ggml_backend_t                    own_backend = nullptr;
+     struct ggml_context *             stream_ctx;
+     ggml_backend_buffer_t             stream_buf;
+     struct ggml_tensor *              stream_pre_conv;  // pre_conv k=3, [2, 512, S]
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 26f700e..070b66e 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -22,6 +22,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <thread>
+ 
+ static void parse_codec_specials(const GGUFModel & gf, CodecSpecials & cs) {
+     cs.pad_id       = (int) gf_get_u32(gf, "qwen3-tts.codec.pad_id");
+@@ -205,12 +206,24 @@ bool pipeline_tts_load(PipelineTTS * pt,
+     pt->has_speaker_encoder = (pt->model_type == "base");
+     pt->spk_enc_loaded      = false;
+ 
+-    if (!pipeline_codec_load(&pt->codec, codec_gguf_path, bp)) {
++    BackendPair    codec_bp      = bp;
++    ggml_backend_t codec_own     = NULL;
++    const char *   codec_threads = std::getenv("MM_QWEN_TTS_CODEC_THREADS");
++    if (!bp.has_gpu && pt->max_batch == 1 && codec_threads && std::atoi(codec_threads) > 0 &&
++        (codec_own = cpu_backend_new(std::atoi(codec_threads)))) {
++        codec_bp = { codec_own, codec_own, false };
++    }
++    pt->codec_async = codec_own != NULL;
++    if (!pipeline_codec_load(&pt->codec, codec_gguf_path, codec_bp)) {
++        if (codec_own) {
++            ggml_backend_free(codec_own);
++        }
+         code_predictor_weights_free(&pt->code_predictor);
+         talker_weights_free(&pt->talker);
+         gf_close(&pt->gguf_talker);
+         return false;
+     }
++    pt->codec.own_backend = codec_own;
+     // One codec stream state set per lane plus the staging set for ICL
+     // reference priming; must land before the first stream call, which
+     // allocates the [t, c, S] state tensors from it.
+@@ -523,6 +536,8 @@ struct TtsSlot {
+     // compacted [0, codec_M) span of the shared multi set codec state.
+     // -1 for buffered and wav slots.
+     bool                              streaming;
++    bool                              codec_internal;  // buffered slot decoded through the async stream lane
++    std::vector<float>                audio_acc;       // its audio so far
+     int                               codec_set;
+     std::vector<std::vector<int32_t>> all_codes;
+ 
+@@ -553,6 +568,16 @@ struct TtsEngine {
+     std::vector<int32_t> codec_codes;      // [T, K, M] flush upload layout
+     std::vector<float>   codec_audio;      // [lane][8 * hop] flush output
+     std::vector<float *> codec_outs;       // per lane out or NULL
++
++    // Async buffered decode (pt->codec_async, lane 0 only): one job in
++    // flight on the codec backend, joined before any other codec use.
++    std::thread          codec_th;
++    bool                 codec_busy = false;
++    bool                 codec_ok   = true;
++    std::vector<int32_t> job_rows;  // [t][K]
++    int                  job_n  = 0;
++    double               job_ms = 0.0;
++    std::vector<float>   job_audio;
+ };
+ 
+ TtsEngine * tts_engine_new(PipelineTTS * pt, BPETokenizer * tok) {
+@@ -576,6 +601,9 @@ TtsEngine * tts_engine_new(PipelineTTS * pt, BPETokenizer * tok) {
+ }
+ 
+ void tts_engine_free(TtsEngine * e) {
++    if (e->codec_busy) {
++        e->codec_th.join();
++    }
+     delete e;
+ }
+ 
+@@ -592,6 +620,66 @@ static TtsSlot * tts_engine_codec_lane_slot(TtsEngine * e, int m) {
+     return nullptr;
+ }
+ 
++// Decode n rows [t][K] of lane 0 through the greedy stream classes,
++// appending the samples to out.
++static bool tts_codec_decode_rows(PipelineCodec * pc, const int32_t * rows, int n, int K, std::vector<float> * out) {
++    std::vector<int32_t> codes((size_t) (1 << (CODEC_STREAM_CLASSES - 1)) * (size_t) K);
++    for (int t0 = 0; t0 < n;) {
++        int T = 1 << (CODEC_STREAM_CLASSES - 1);
++        while (T > n - t0) {
++            T >>= 1;
++        }
++        for (int k = 0; k < K; k++) {
++            for (int t = 0; t < T; t++) {
++                codes[(size_t) k * (size_t) T + (size_t) t] = rows[(size_t) (t0 + t) * (size_t) K + (size_t) k];
++            }
++        }
++        const size_t at = out->size();
++        out->resize(at + (size_t) T * (size_t) TOKENIZER_HOP_LENGTH);
++        float * outs[1] = { out->data() + at };
++        if (!pipeline_codec_decode_stream_batch(pc, codes.data(), T, 1, outs)) {
++            return false;
++        }
++        t0 += T;
++    }
++    return true;
++}
++
++// Wait for the in flight async decode and hand its audio to lane 0.
++static bool tts_engine_codec_join(TtsEngine * e) {
++    if (!e->codec_busy) {
++        return true;
++    }
++    e->codec_th.join();
++    e->codec_busy = false;
++    TtsSlot * s   = tts_engine_codec_lane_slot(e, 0);
++    if (s) {
++        s->audio_acc.insert(s->audio_acc.end(), e->job_audio.begin(), e->job_audio.end());
++        s->perf.codec_ms += e->job_ms;
++    }
++    e->job_audio.clear();
++    return e->codec_ok;
++}
++
++// Move the pending rows of lane 0 into the async job and return at once:
++// the codec threads decode them while the engine generates the next rows.
++static bool tts_engine_codec_submit(TtsEngine * e) {
++    if (!tts_engine_codec_join(e)) {
++        return false;
++    }
++    const int K = e->pt->num_code_groups;
++    e->job_n    = e->codec_pending_n;
++    e->job_rows.assign(e->codec_pending.begin(), e->codec_pending.begin() + (size_t) e->job_n * (size_t) K);
++    e->codec_pending_n = 0;
++    e->codec_busy      = true;
++    e->codec_th        = std::thread([e, K] {
++        Timer t;
++        e->codec_ok = tts_codec_decode_rows(&e->pt->codec, e->job_rows.data(), e->job_n, K, &e->job_audio);
++        e->job_ms   = t.ms();
++    });
++    return true;
++}
++
+ // Drain the shared pending rows through greedy width classes: one
+ // batched graph compute decodes all codec_M lanes per chunk, then each
+ // lane's samples go to its slot's on_chunk. A cancelled slot or a lane
+@@ -604,7 +692,10 @@ static bool tts_engine_codec_flush(TtsEngine * e) {
+     const int     M   = e->codec_M;
+     const int     K   = pt->num_code_groups;
+     const int     hop = TOKENIZER_HOP_LENGTH;
+-    Timer         t_codec;
++    if (!tts_engine_codec_join(e)) {
++        return false;
++    }
++    Timer t_codec;
+     while (e->codec_pending_n > 0) {
+         int T = 1 << (CODEC_STREAM_CLASSES - 1);
+         while (T > e->codec_pending_n) {
+@@ -621,7 +712,7 @@ static bool tts_engine_codec_flush(TtsEngine * e) {
+         for (int m = 0; m < M; m++) {
+             TtsSlot *  s    = tts_engine_codec_lane_slot(e, m);
+             const bool want = s && e->codec_live[(size_t) m] && s->fin_status != QT_STATUS_CANCELLED &&
+-                              s->job->params->on_chunk != NULL;
++                              (s->job->params->on_chunk != NULL || s->codec_internal);
+             e->codec_outs[(size_t) m] =
+                 want ? e->codec_audio.data() + (size_t) m * (size_t) (1 << (CODEC_STREAM_CLASSES - 1)) * (size_t) hop :
+                        nullptr;
+@@ -638,7 +729,12 @@ static bool tts_engine_codec_flush(TtsEngine * e) {
+             if (!e->codec_outs[(size_t) m]) {
+                 continue;
+             }
+-            TtsSlot *                    s = tts_engine_codec_lane_slot(e, m);
++            TtsSlot * s = tts_engine_codec_lane_slot(e, m);
++            if (s->codec_internal) {
++                s->audio_acc.insert(s->audio_acc.end(), e->codec_outs[(size_t) m],
++                                    e->codec_outs[(size_t) m] + (size_t) T * (size_t) hop);
++                continue;
++            }
+             const struct qt_tts_params * p = s->job->params;
+             if (!p->on_chunk(e->codec_outs[(size_t) m], T * hop, p->on_chunk_user_data)) {
+                 qt_log(QT_LOG_INFO, "[Pipeline] on_chunk callback aborted the synthesis (lane %d)", m);
+@@ -668,7 +764,7 @@ static bool tts_engine_codec_admit(TtsEngine * e, TtsSlot * s) {
+     PipelineTTS *   pt = e->pt;
+     PipelineCodec * pc = &pt->codec;
+     const int       K  = pt->num_code_groups;
+-    if (e->codec_pending_n > 0 && !tts_engine_codec_flush(e)) {
++    if (!tts_engine_codec_join(e) || (e->codec_pending_n > 0 && !tts_engine_codec_flush(e))) {
+         return false;
+     }
+     const int set = e->codec_M;
+@@ -824,6 +920,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+     s.pending_c0       = -1;
+     s.has_frame        = false;
+     s.streaming        = (params->on_chunk != NULL);
++    s.codec_internal   = !s.streaming && pt->codec_async;
+     s.codec_set        = -1;
+     s.finished         = false;
+     s.fin_status       = QT_STATUS_OK;
+@@ -913,12 +1010,15 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+     // callback fires with it. ICL clone priming runs the full reference
+     // through the staging set, matching the upstream reference plus
+     // generated decode exactly.
+-    if (s.streaming) {
++    if (s.streaming || s.codec_internal) {
+         if (!tts_engine_codec_admit(e, &s)) {
+             qt_set_error("tts_engine_admit: codec stream lane admit failed");
+             e->slots.pop_back();
+             return tts_admit_fail(job, QT_STATUS_GENERATE_FAILED);
+         }
++        if (s.codec_internal) {
++            e->codec_target = 1 << (CODEC_STREAM_CLASSES - 1);  // no first audio latency to win: widest chunks
++        }
+     }
+ 
+     // Talker prefill into KV set slot_idx: the joining request stalls
+@@ -985,6 +1085,15 @@ static void tts_slot_complete(TtsEngine * e, TtsSlot & s) {
+             }
+             s.perf.total_ms = s.t_total.ms();
+             tts_log_perf(s.perf);
++        } else if (s.codec_internal) {
++            // Async buffered decode: the stream lane already produced the
++            // whole utterance (the finishing step drained it).
++            if (!fill_qt_audio(s.audio_acc, job->out)) {
++                st = QT_STATUS_OOM;
++            } else {
++                s.perf.total_ms = s.t_total.ms();
++                tts_log_perf(s.perf);
++            }
+         } else if (s.all_codes.empty()) {
+             // Buffered path: empty all_codes means EOS at step 0 with
+             // no audio. Return success and an empty qt_audio struct;
+@@ -1359,7 +1468,8 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+             any_stage  = any_stage || s.has_frame;
+         }
+         bool ok = true;
+-        if (any_finish && e->codec_pending_n > 0) {
++        // A finishing slot also collects an in flight async chunk (it may have taken every pending row).
++        if (any_finish && (e->codec_pending_n > 0 || e->codec_busy)) {
+             ok = tts_engine_codec_flush(e);
+         }
+         if (ok && any_stage) {
+@@ -1380,7 +1490,9 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+             if (any_finish) {
+                 ok = tts_engine_codec_flush(e);
+             } else if (e->codec_pending_n >= e->codec_target) {
+-                ok = tts_engine_codec_flush(e);
++                TtsSlot * lane0 = tts_engine_codec_lane_slot(e, 0);
++                ok = (pt->codec_async && lane0 && lane0->codec_internal) ? tts_engine_codec_submit(e) :
++                                                                           tts_engine_codec_flush(e);
+                 if (ok && e->codec_target < (1 << (CODEC_STREAM_CLASSES - 1))) {
+                     e->codec_target <<= 1;
+                 }
+diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
+index b8ee5d9..fb75118 100644
+--- a/src/pipeline-tts.h
++++ b/src/pipeline-tts.h
+@@ -129,6 +129,12 @@ struct PipelineTTS {
+     // single sequence layout and behavior.
+     int max_batch;
+ 
++    // Async buffered codec decode: CPU only, max_batch 1, enabled by
++    // MM_QWEN_TTS_CODEC_THREADS. The codec runs on its own CPU backend and
++    // decodes each finished 8 frame chunk through the stream lane while the
++    // talker and predictor generate the next ones.
++    bool codec_async;
++
+     // Codec decode framing of the buffered path, in 12.5 Hz frames.
+     // chunk sizes the decode window and comes from the caller; left_ctx
+     // is the warmup the decoder needs and derives from its own sliding

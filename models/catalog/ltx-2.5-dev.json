@@ -1,0 +1,367 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "ltx-2.5-dev",
+  "aliases": ["ltx-2.5", "ltx"],
+  "name": "LTX-2.5",
+  "kind": "video",
+  "runner": "video",
+  "server_model": "ltx-2.5-dev",
+  "license": "LTX-2.x Community License",
+  "license_url": "https://huggingface.co/Lightricks/LTX-2.5",
+  "gated": true,
+  "tasks": ["t2v", "i2v", "e2v", "flf2v", "a2v"],
+  "inputs": {
+    "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
+    "image": {
+      "types": ["png"],
+      "tasks": ["i2v", "flf2v", "a2v"],
+      "required_on": ["i2v", "flf2v"],
+      "server": "image"
+    },
+    "end_image": {
+      "types": ["png"],
+      "tasks": ["e2v", "flf2v", "a2v"],
+      "required_on": ["e2v", "flf2v"],
+      "server": "end_image"
+    },
+    "audio": {"types": ["wav"], "tasks": ["a2v"], "required": true, "server": "audio_reference"}
+  },
+  "params": {
+    "width": {"type": "int", "min": 32, "max": 4096, "step": 32, "default": 768, "server": "width"},
+    "height": {"type": "int", "min": 32, "max": 4096, "step": 32, "default": 448, "server": "height"},
+    "size": {
+      "type": "size",
+      "min": 32,
+      "max": 4096,
+      "step": 32,
+      "default": "768x448",
+      "flag": "--size",
+      "server": "size"
+    },
+    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 9, "server": "num_frames"},
+    "fps": {"type": "int", "min": 1, "max": 120, "default": 24, "server": "fps"},
+    "steps": {"type": "int", "min": 1, "max": 250, "default": 6, "flag": "--steps", "server": "steps"},
+    "seed": {
+      "type": "int",
+      "min": 0,
+      "max": 9223372036854775807,
+      "default": 84037,
+      "flag": "--seed",
+      "server": "seed"
+    },
+    "guidance": {"type": "float", "max": 100, "default": 3, "server": "guidance_scale"},
+    "flow_shift": {"type": "float", "status": "planned", "min": 0, "max": 20, "server": "flow_shift"},
+    "audio": {"type": "bool", "default": true, "server": "audio"},
+    "audio_start_time": {"type": "float", "min": 0, "max": 3600, "server": "audio_start_time"},
+    "negative": {
+      "type": "string",
+      "default": "text, subtitles, distorted shapes, frozen motion, clipping",
+      "server": "negative_prompt"
+    }
+  },
+  "outputs": {
+    "formats": ["mp4"],
+    "default": "mp4",
+    "stream": false
+  },
+  "route": "/v1/clips",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "rocm"],
+      "default_on": [],
+      "files": [
+        "LTX-2.5-GGUF/ltx-2.5-22b-dev-f32.gguf",
+        "LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-f32.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-video-vae-f32.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-audio-vae-f32.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
+      ],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "ltx-2.5-dev",
+        "backend": "edge-ltx",
+        "max_inflight": 1,
+        "identity": {"model_revision": "69ecadd4932572caf956135d41cbcdbd697aa442", "dtype": "fp32", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:LTX-2.5-GGUF/ltx-2.5-22b-dev-f32.gguf",
+          "text_encoder": "$file:LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-f32.gguf",
+          "vae": "$file:LTX-2.5-GGUF/ltx-2.5-video-vae-f32.gguf",
+          "audio_vae": "$file:LTX-2.5-GGUF/ltx-2.5-audio-vae-f32.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {
+          "threads": 4,
+          "max_vram_gb": 23.3,
+          "dit_offload": true,
+          "vae_offload": true,
+          "mapped_weights": true
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "mapped_weights": true
+            }
+          },
+          "rocm": {
+            "options": {"max_vram_gb": 22.0}
+          }
+        }
+      },
+      "runner_env": {"ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json"}
+    },
+    "bf16": {
+      "backends": ["cpu", "rocm"],
+      "default_on": [],
+      "files": [
+        "LTX-2.5-GGUF/ltx-2.5-22b-dev-bf16.gguf",
+        "LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
+      ],
+      "memory_gb": 0.0,
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 46.89013671875,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "ltx-2.5-dev",
+        "backend": "edge-ltx",
+        "max_inflight": 1,
+        "identity": {"model_revision": "69ecadd4932572caf956135d41cbcdbd697aa442", "dtype": "bf16", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:LTX-2.5-GGUF/ltx-2.5-22b-dev-bf16.gguf",
+          "text_encoder": "$file:LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-bf16.gguf",
+          "vae": "$file:LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+          "audio_vae": "$file:LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {
+          "threads": 4,
+          "max_vram_gb": 23.3,
+          "dit_offload": true,
+          "vae_offload": true,
+          "mapped_weights": true
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "mapped_weights": true
+            }
+          },
+          "rocm": {
+            "options": {"max_vram_gb": 22.0}
+          }
+        }
+      },
+      "runner_env": {"ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json"}
+    },
+    "f16": {
+      "backends": ["cpu", "rocm"],
+      "default_on": [],
+      "files": [
+        "LTX-2.5-GGUF/ltx-2.5-22b-dev-f16.gguf",
+        "LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-f16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-video-vae-f16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-audio-vae-f16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
+      ],
+      "memory_gb": 0.0,
+      "server_config": {
+        "name": "ltx-2.5-dev",
+        "backend": "edge-ltx",
+        "max_inflight": 1,
+        "identity": {"model_revision": "69ecadd4932572caf956135d41cbcdbd697aa442", "dtype": "fp16", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:LTX-2.5-GGUF/ltx-2.5-22b-dev-f16.gguf",
+          "text_encoder": "$file:LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-f16.gguf",
+          "vae": "$file:LTX-2.5-GGUF/ltx-2.5-video-vae-f16.gguf",
+          "audio_vae": "$file:LTX-2.5-GGUF/ltx-2.5-audio-vae-f16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {
+          "threads": 4,
+          "max_vram_gb": 23.3,
+          "dit_offload": true,
+          "vae_offload": true,
+          "mapped_weights": true
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "mapped_weights": true
+            }
+          },
+          "rocm": {
+            "options": {"max_vram_gb": 22.0}
+          }
+        }
+      },
+      "runner_env": {"ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json"}
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm"],
+      "files": [
+        "LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
+        "LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-q8_0.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
+      ],
+      "memory_gb": 28,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "ltx-2.5-dev",
+        "backend": "edge-ltx",
+        "max_inflight": 1,
+        "identity": {"model_revision": "69ecadd4932572caf956135d41cbcdbd697aa442", "dtype": "mixed", "quant": "q8_0"},
+        "assets": {
+          "diffusion": "$file:LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
+          "text_encoder": "$file:LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-q8_0.gguf",
+          "vae": "$file:LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+          "audio_vae": "$file:LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {
+          "threads": 4,
+          "max_vram_gb": 23.3,
+          "dit_offload": true,
+          "vae_offload": true,
+          "mapped_weights": true
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "mapped_weights": true
+            }
+          },
+          "rocm": {
+            "options": {"max_vram_gb": 22.0}
+          }
+        }
+      },
+      "runner_env": {"ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json"}
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["metal"],
+      "files": [
+        "LTX-2.5-GGUF/ltx-2.5-22b-dev-q4_k.gguf",
+        "LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-q4_k.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
+      ],
+      "memory_gb": 17,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 7.171183824539185,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "process footprint (lifetime peak)"
+        },
+        "rocm": {
+          "memory_gb": 15.50732421875,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "ltx-2.5-dev",
+        "backend": "edge-ltx",
+        "max_inflight": 1,
+        "identity": {"model_revision": "69ecadd4932572caf956135d41cbcdbd697aa442", "dtype": "q4_k", "quant": "q4_k"},
+        "assets": {
+          "diffusion": "$file:LTX-2.5-GGUF/ltx-2.5-22b-dev-q4_k.gguf",
+          "text_encoder": "$file:LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-q4_k.gguf",
+          "vae": "$file:LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+          "audio_vae": "$file:LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf"
+        },
+        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "options": {
+          "threads": 4,
+          "max_vram_gb": 23.3,
+          "dit_offload": true,
+          "vae_offload": true,
+          "mapped_weights": true
+        },
+        "$backend": {
+          "cpu": {
+            "options": {
+              "threads": 16,
+              "max_vram_gb": 0,
+              "dit_offload": false,
+              "text_encoder_offload": false,
+              "vae_offload": false,
+              "mapped_weights": true
+            }
+          },
+          "rocm": {
+            "options": {"max_vram_gb": 22.0}
+          },
+          "metal": {
+            "options": {
+              "threads": 6,
+              "max_vram_gb": 6.0,
+              "dit_offload": true,
+              "vae_offload": true,
+              "text_encoder_offload": true,
+              "mapped_weights": true,
+              "dit_segment_mb": 600
+            }
+          }
+        }
+      },
+      "runner_env": {
+        "ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json",
+        "$backend": {
+          "metal": {
+            "ED_MAPPED_SCRATCH": "0",
+            "ED_NO_UMA_SHORTCIRCUIT": "1",
+            "ED_ASYNC_OFFLOAD": "0",
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1"
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "text_to_video": "now",
+    "image_to_video": "now",
+    "end_image": "now",
+    "audio_output": "now",
+    "audio_guidance": "partial",
+    "generation_settings": "now",
+    "offload": "now",
+    "precisions": "now",
+    "interior_keyframes": "future",
+    "retake": "future",
+    "video_reference": "future",
+    "lora": "future",
+    "upscale": "future",
+    "stream": "future"
+  }
+}

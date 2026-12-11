@@ -1,0 +1,647 @@
+#include "catalog.h"
+#include "cli_options.h"
+#include "download.h"
+#include "iphone.h"
+#include "request.h"
+#include "runner.h"
+#include "android.h"
+
+#ifdef MM_HAVE_SERVE
+#include "serve.h"
+#endif
+
+#ifdef _WIN32
+#include <io.h>
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <algorithm>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <functional>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <utility>
+
+namespace fs = std::filesystem;
+
+namespace mm {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+volatile std::sig_atomic_t stop_requested = 0;
+
+void on_interrupt(int) { stop_requested = 1; }
+bool interrupted() { return stop_requested != 0; }
+
+constexpr std::string_view help =
+    "Usage: multimodal <command> [options]\n\n"
+    "  pull  <model[:precision]>               Download model weights\n"
+    "  run   <model[:precision]> [prompt|file] Run inference\n"
+    "  serve                                  Start the model router\n"
+    "  list  [--all] [--device iphone]         List cached or available models\n"
+    "  show  <model>                           Show model capabilities\n"
+    "  rm    <model[:precision]>               Remove cached weights\n\n"
+    "Run options:\n"
+    "  --in role=file      --set key=value    --task name\n"
+    "  --device cpu|cuda:N|rocm:N|metal|iphone[:UDID]\n"
+    "  --offload auto|none|SIZE\n"
+    "  --seed N   --steps N   --size WxH      --threads N\n"
+    "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
+    "  --stream            -o FILE|-\n\n"
+    "Serve options:\n"
+    "  --host ADDRESS      --port N           --keep-alive 5m\n"
+    "  --max-memory 24GB   --models a,b\n\n"
+    "Output options: --json  -v, --verbose  -q, --quiet\n";
+
+bool terminal(FILE* file) {
+#ifdef _WIN32
+  return _isatty(_fileno(file)) != 0;
+#else
+  return isatty(fileno(file)) != 0;
+#endif
+}
+
+double elapsed(Clock::time_point start) {
+  return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+void stage(const std::string& name, const std::string& detail, double seconds) {
+  std::ostringstream line;
+  line << std::left << std::setw(9) << name << (name.size() >= 9 ? " " : "") << std::setw(51) << detail
+       << std::right << std::fixed << std::setprecision(2) << std::setw(8) << seconds << " s";
+  std::cerr << line.str() << '\n';
+}
+
+void diagnostic(const std::string& message, const std::string& hint, const fs::path& log = {}) {
+  const auto one_line = [](std::string value) {
+    for (char& c : value) if (static_cast<unsigned char>(c) < 32) c = ' ';
+    return value;
+  };
+  std::cerr << "error: " << one_line(message) << '\n';
+  if (!hint.empty()) std::cerr << "hint: " << one_line(hint) << '\n';
+  if (!log.empty()) print_runner_tail(log, std::cerr);
+}
+
+fs::path catalog_dir() {
+  if (const char* directory = std::getenv("MULTIMODAL_CATALOG_DIR"); directory && *directory) return utf8_path(directory);
+  const auto installed = frontend_prefix() / MM_CATALOG_INSTALL_PATH;
+  if (fs::is_directory(installed)) return installed;
+  return utf8_path(MM_CATALOG_SOURCE_PATH);
+}
+
+std::pair<std::string, std::string> parse_model(const std::string& value) {
+  const auto colon = value.find(':');
+  if (colon == std::string::npos) return {value, {}};
+  if (colon == 0 || colon + 1 == value.size() || value.find(':', colon + 1) != std::string::npos) {
+    throw CliError(1, "invalid model selector '" + value + "'", "use model[:precision]");
+  }
+  return {value.substr(0, colon), value.substr(colon + 1)};
+}
+
+fs::path write_config(const fs::path& home, const std::string& key, const json& config) {
+  const auto started = std::chrono::system_clock::now().time_since_epoch().count();
+#ifdef _WIN32
+  const int pid = _getpid();
+#else
+  const auto pid = getpid();
+#endif
+  const auto dir = home / "runners";
+  fs::create_directories(dir);
+  const auto path = dir / (key + "-" + std::to_string(started) + "-" + std::to_string(pid) + ".json");
+  std::ofstream file(path);
+  file << config.dump(2) << '\n';
+  file.close();
+  if (!file) throw CliError(4, "could not write runner config " + path.string(), "check space and permissions in MULTIMODAL_HOME");
+  return path;
+}
+
+json run_report(const Model& model, const Precision& precision, const Device& device,
+                const json& timings, json output_path) {
+  return {{"model", model.id}, {"precision", precision.tag}, {"device", device.name},
+          {"backend", device.backend}, {"timings", timings}, {"output_path", std::move(output_path)},
+          {"warnings", json::array()}};
+}
+
+void render_catalog(const Catalog& catalog, const fs::path& home, const fs::path& files_dir, const CliOptions& options,
+                    const std::optional<std::vector<std::string>>& phone = std::nullopt) {
+  std::vector<std::string> pulled;
+  json models = json::array();
+  const auto cached = [&](const Model& model, const Precision& precision) {
+    if (!phone) {
+      return needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                                : files_cached(files_dir, precision.files);
+    }
+    return !precision.files.empty() && std::all_of(precision.files.begin(), precision.files.end(), [&](const std::string& file) {
+      return std::find(phone->begin(), phone->end(), file) != phone->end();
+    });
+  };
+  for (const auto* model : catalog.all()) {
+    json installed = json::array();
+    for (const auto& [tag, precision] : model->precisions) {
+      if (!cached(*model, precision)) continue;
+      if (options.json) installed.push_back(tag);
+      else pulled.push_back(model->id + ":" + tag);
+    }
+    if (options.json && (options.all || !installed.empty())) {
+      models.push_back({{"id", model->id}, {"name", model->name}, {"kind", model->kind},
+                        {"pulled", std::move(installed)}, {"source", model->source}});
+    }
+  }
+  if (options.json) std::cout << json{{"models", std::move(models)}}.dump() << '\n';
+  else std::cout << render_list(catalog, pulled, options.all);
+}
+
+// The iPhone runner has no ffmpeg: compressed audio is decoded and encoded by this computer's ffmpeg.
+bool compressed_audio(const fs::path& path) {
+  auto extension = path.extension().string();
+  std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
+  return !extension.empty() && extension != ".wav" && extension != ".txt" && extension != ".json" &&
+         extension != ".png" && extension != ".jpg" && extension != ".jpeg" && extension != ".webp";
+}
+
+void run_ffmpeg(const std::vector<std::string>& args, const std::string& what) {
+  std::vector<std::string> command{runner_ffmpeg_path().string(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y"};
+  command.insert(command.end(), args.begin(), args.end());
+  const auto result = run_tool(command, std::chrono::seconds(600));
+  if (result.code != 0) throw CliError(5, "ffmpeg could not " + what + ": " + result.output, "check the file");
+}
+
+// Scratch files of one iPhone run (decoded inputs, raw PCM, the encoder log), removed when the run ends either way.
+struct PhoneScratch {
+  std::vector<fs::path> paths;
+  PhoneScratch() = default;
+  PhoneScratch(const PhoneScratch&) = delete;
+  PhoneScratch& operator=(const PhoneScratch&) = delete;
+  ~PhoneScratch() {
+    for (const auto& path : paths) {
+      std::error_code ignored;
+      fs::remove(path, ignored);
+    }
+  }
+};
+
+fs::path phone_scratch(const fs::path& home, const std::string& name) {
+  const auto dir = home / "iphone" / "io";
+  fs::create_directories(dir);
+  return dir / (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + name);
+}
+
+int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir) {
+  const auto [id, tag] = parse_model(options.model);
+  const Model* model = catalog.find(id);
+  if (!model) throw CliError(2, "no model named '" + id + "'", model_hint(catalog, id));
+  if (options.command == "show") {
+    if (options.json) std::cout << model->manifest.dump() << '\n';
+    else std::cout << render_show(*model);
+    return 0;
+  }
+  const auto device = select_device(options.device, model, tag);
+  // rm with an explicit precision removes it whichever device it was pulled for.
+  const auto cached = options.command == "rm" && !tag.empty() ? model->precisions.find(std::string(tag))
+                                                              : model->precisions.end();
+  const auto& precision = cached != model->precisions.end() ? cached->second : select_precision(*model, tag, device, id);
+  const auto label = model->id + ":" + precision.tag;
+  const auto key = model->id + "--" + precision.tag;
+  const bool show_stages = !options.json && !options.quiet;
+  const bool progress = show_stages && terminal(stderr);
+  const auto started = Clock::now();
+  json timings = {{"pull", 0.0}, {"load", nullptr}, {"first_output", nullptr}, {"total", 0.0}};
+  if (options.command == "rm") {
+    std::size_t removed = 0;
+    if (!device.phone.empty()) {
+      // Keep files that another precision fully present on the phone still uses (a shared tokenizer, say).
+      const auto listed = iphone::phone_files(device.phone, home);
+      const std::set<std::string> on_phone(listed.begin(), listed.end());
+      std::set<std::string> shared;
+      for (const auto* other : catalog.all()) {
+        for (const auto& [tag, candidate] : other->precisions) {
+          if (other == model && tag == precision.tag) continue;
+          if (std::all_of(candidate.files.begin(), candidate.files.end(), [&](const auto& file) { return on_phone.contains(file); }))
+            shared.insert(candidate.files.begin(), candidate.files.end());
+        }
+      }
+      std::vector<std::string> unshared;
+      for (const auto& file : precision.files)
+        if (!shared.contains(file)) unshared.push_back(file);
+      removed = iphone::remove_files(device.phone, home, unshared);
+    } else if (needs_conversion(*model, precision)) {
+      // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
+      const auto dir = converted_dir(home, *model, precision);
+      std::error_code error;
+      for (fs::recursive_directory_iterator it(dir, error), end; !error && it != end; it.increment(error))
+        if (it->is_regular_file(error)) ++removed;
+      fs::remove_all(dir, error);
+      if (error) throw CliError(3, "could not remove " + dir.string(), error.message());
+      if (fs::is_empty(dir.parent_path(), error) && !error) fs::remove(dir.parent_path(), error);
+    } else {
+      removed = remove_files(files_dir, precision.files, {}, key);
+    }
+    if (options.json) {
+      auto result = run_report(*model, precision, device, timings, nullptr);
+      result["removed_files"] = removed;
+      result["timings"]["total"] = elapsed(started);
+      std::cout << result.dump() << '\n';
+    } else {
+      std::cout << (removed ? "removed " : "no unshared files cached for ") << label << '\n';
+    }
+    return 0;
+  }
+
+  check_architecture(*model, precision, device, id);
+  PhoneScratch scratch;
+  json params = json::object();
+  json inputs = json::object();
+  json offload;
+  std::string prompt, task, output = options.output;
+  if (options.command == "run") {
+    params = parse_params(*model, options.params);
+    prompt = prepare_inputs(*model, options, inputs);
+    task = resolve_task(*model, options, inputs);
+    offload = offload_value(options.offload);
+    if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {
+      const auto name = error.rfind(model->id);
+      if (name != std::string::npos && id != model->id) error.replace(name, model->id.size(), id);
+      if (error.starts_with("unknown voice '"))
+        throw CliError(1, error, "see voices in multimodal show " + model->id);
+      if (const auto values = error.find(". Valid values: "); values != std::string::npos)
+        throw CliError(1, error.substr(0, values), "use one of: " + error.substr(values + 16));
+      const auto hint = error.starts_with("input '") || error.starts_with("missing input '") ||
+                        error.starts_with("invalid number of files for input '")
+          ? inputs_hint(*model) : params_hint(*model);
+      throw CliError(1, error, hint);
+    }
+    if (model->kind == "transcription" && inputs.empty()) {
+      throw CliError(1, model->id + " needs an audio input", "pass an audio file after the model name");
+    }
+    if (model->kind == "speech") {
+      if (const auto text = inputs.find("text"); text != inputs.end()) {
+        try {
+          prompt = read_input_file(text->get<std::string>());
+        } catch (const std::exception& error) {
+          throw CliError(1, error.what(), "pass a readable text file after the model name");
+        }
+        inputs.erase(text);
+      }
+      if (prompt.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
+        throw CliError(1, model->id + " needs text to speak", "pass nonblank text or a text file after the model name");
+    }
+    if (options.json && options.output == "-" && model->kind != "transcription") {
+      throw CliError(1, "binary stdout cannot be combined with --json", "pass -o FILE to save the output");
+    }
+    if (output == "-" && model->kind != "transcription" && terminal(stdout)) {
+      throw CliError(1, "refusing to write binary output to a terminal", "redirect stdout or use -o FILE");
+    }
+    std::string format;
+    try {
+      format = output_format(*model, precision, options.output, options.stream);
+    } catch (const std::exception& ex) {
+      throw CliError(1, ex.what(), "see: multimodal show " + model->id);
+    }
+    if (output.empty() && model->kind != "transcription") output = model->id + "." + format;
+    try {
+      probe_output(output);
+    } catch (const std::exception& ex) {
+      throw CliError(1, ex.what(), "choose a writable path with -o");
+    }
+    const bool compressed_speech = model->kind == "speech" && format != "pcm" && format != "wav";
+    bool compressed_input = false;
+    if (model->kind == "transcription") {
+      for (const auto& [role, file] : inputs.items()) {
+        if (!file.is_string()) continue;
+        const auto extension = utf8_path(file.get<std::string>()).extension().string();
+        compressed_input |= extension != ".wav" && extension != ".WAV";
+      }
+    }
+    if (compressed_speech || compressed_input) {
+      const auto ffmpeg = runner_ffmpeg_path();
+      if (!ffmpeg_available(ffmpeg)) {
+        throw CliError(5, "ffmpeg was not found at " + ffmpeg.string(),
+                       "restore the bundled executable at " + bundled_ffmpeg_path().string() +
+                       " or set MULTIMODAL_FFMPEG to an executable path");
+      }
+    }
+    if (!device.phone.empty()) {
+      for (auto& [role, file] : inputs.items()) {
+        if (!file.is_string() || !compressed_audio(utf8_path(file.get<std::string>()))) continue;
+        const auto wav = scratch.paths.emplace_back(phone_scratch(home, role + ".wav"));
+        // Speech recognition runs at 16 kHz: decoding at that rate keeps long recordings within the phone's body limit.
+        std::vector<std::string> decode{"-i", file.get<std::string>(), "-ac", "1"};
+        if (model->kind == "transcription") decode.insert(decode.end(), {"-ar", "16000"});
+        decode.insert(decode.end(), {"-c:a", "pcm_s16le", wav.string()});
+        run_ffmpeg(decode, "decode " + file.get<std::string>());
+        file = wav.string();
+      }
+    }
+    const bool explicit_size = params.contains("size");
+    const bool explicit_axes = params.contains("width") || params.contains("height");
+    for (const auto& [name, param] : model->params) {
+      if ((explicit_size && (name == "width" || name == "height")) ||
+          (explicit_axes && name == "size")) continue;
+      if (!params.contains(name) && !param.def.is_null()) params[name] = param.def;
+    }
+    warn_low_memory(*model, precision, device, options.offload, id);
+  }
+
+  // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
+  fs::path model_files = files_dir;
+  if (needs_conversion(*model, precision)) {
+    const auto command = precision.convert_command.empty() ? model->convert_command : precision.convert_command;
+    if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
+    model_files = converted_dir(home, *model, precision);
+    if (!converted(precision, device.backend, model_files)) {
+      if (options.command == "run") {
+        throw CliError(3, label + " needs conversion", conversion_hint(*model, precision, device.backend, model_files));
+      }
+      if (options.json) {
+        auto result = run_report(*model, precision, device, timings, nullptr);
+        result["convert_command"] = command;
+        result["converted_dir"] = model_files.string();
+        std::cout << result.dump() << '\n';
+      } else {
+        std::cout << command << '\n';
+        std::cerr << conversion_hint(*model, precision, device.backend, model_files) << '\n';
+      }
+      return 0;
+    }
+  }
+
+  const auto pulling = Clock::now();
+  DownloadOptions download;
+  download.label = label;
+  download.license_url = model->license_url;
+  download.cache_key = key;
+  download.sha256_sidecars = precision.sha256_sidecars;
+  download.gated = model->gated;
+  download.progress = progress;
+  download.reuse_verification = options.command == "run";
+  download.interrupted = interrupted;
+  // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
+  // needed and would need the network.
+  const auto pull = needs_conversion(*model, precision) ? PullResult{}
+                                                        : pull_files(model_files, precision.files, download);
+  const double pull_seconds = elapsed(pulling);
+  timings["pull"] = pull_seconds;
+
+  if (options.command == "pull" && !device.phone.empty()) {
+    // pull --device iphone: the computer's cache first, then the phone's runner app.
+    const auto copying = Clock::now();
+    const auto copied = iphone::push_files(device.phone, home, files_dir, precision.files);
+    timings["copy_to_phone"] = elapsed(copying);
+    if (options.json) {
+      timings["total"] = elapsed(started);
+      auto result = run_report(*model, precision, device, timings, nullptr);
+      result["cache_hit"] = !pull.downloaded;
+      result["copied_bytes"] = copied;
+      std::cout << result.dump() << '\n';
+    } else {
+      std::cout << label << (copied ? " copied to the iPhone  " + format_size(copied) : std::string(" already on the iPhone"))
+                << '\n';
+    }
+    return 0;
+  }
+  if (options.command == "pull") {
+    if (options.json) {
+      timings["total"] = elapsed(started);
+      auto result = run_report(*model, precision, device, timings, model_files.string());
+      result["cache_hit"] = !pull.downloaded;
+      std::cout << result.dump() << '\n';
+    } else if (pull.downloaded) {
+      std::cout << label << " pulled  " << format_size(pull.bytes) << "  "
+                << std::fixed << std::setprecision(1) << pull_seconds << " s\n";
+    } else {
+      std::cout << label << " already up to date\n";
+    }
+    return 0;
+  }
+  if (show_stages) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
+
+  json config = runner_config(*model, precision, device.backend, model_files);
+  select_gpu(config, device.backend, device.index);
+  auto& model_config = config["models"].at(0);
+  if (options.threads != 0) model_config["options"]["threads"] = options.threads;
+  if (!offload.is_null()) model_config["options"]["offload"] = std::move(offload);
+  auto path = write_config(home, key, config);
+  RunOptions run;
+  run.home = home;
+  run.threads = options.threads;
+  run.verbose = options.verbose;
+  run.cancelled = interrupted;
+  run.backend = device.backend;
+  run.model = id;
+  run.environment = runner_environment(precision, device.backend, model_files);
+  run.phone = device.phone;
+  run.files_dir = files_dir;
+  run.files = precision.files;
+  const auto backend = model_config.value("backend", "");
+  if (backend == "edge-wan" || backend == "edge-ltx") {
+    run.environment["ED_BACKEND"] = device.backend == "rocm" ? "ROCm" + std::to_string(device.index) : device.backend;
+  }
+
+  const auto loading = Clock::now();
+  const auto device_detail = label + " on " + device.label;
+  const std::string loading_line = progress && !options.verbose ? "loading  " + device_detail + "…" : "";
+  if (!loading_line.empty()) std::cerr << loading_line << '\r' << std::flush;
+  const auto clear_loading = [&] {
+    if (!loading_line.empty()) std::cerr << '\r' << std::string(loading_line.size(), ' ') << '\r';
+  };
+  RunnerHandle runner;
+  try {
+    runner = start_runner(precision.runner, path, run);
+  } catch (const RunnerError& error) {
+    clear_loading();
+    if (!device.phone.empty())
+      if (auto memory = phone_memory_error(error, *model, precision, files_dir, model->id)) throw *memory;
+    throw;
+  } catch (...) {
+    clear_loading();
+    throw;
+  }
+  clear_loading();
+  timings["load"] = elapsed(loading);
+  if (show_stages) stage("loaded", device_detail, timings["load"].get<double>());
+  const auto generating = Clock::now();
+  GenerationResult result;
+  // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes
+  // the audio as it arrives (streaming stays streaming).
+  std::string phone_encoded;
+  std::unique_ptr<ToolInput> encoder;
+  fs::path encoder_log;
+  std::function<bool(std::string_view, int)> audio_tap;
+  if (!device.phone.empty() && model->kind == "speech" && output != "-" && !output.empty()) {
+    const auto format = output_format(*model, precision, output, options.stream);
+    if (format == "mp3" || format == "opus" || format == "aac" || format == "flac") {
+      phone_encoded = output;
+      output = scratch.paths.emplace_back(phone_scratch(home, "speech.pcm")).string();
+      encoder_log = scratch.paths.emplace_back(phone_scratch(home, "ffmpeg.log"));
+      audio_tap = [&, format](std::string_view data, int rate) {
+        if (!encoder) {
+          encoder = std::make_unique<ToolInput>(pcm_encoder_args(format, rate, phone_encoded), encoder_log);
+        }
+        return encoder->write(data);
+      };
+    }
+  }
+  try {
+    result = generate(*model, precision, runner.port, params, inputs, prompt, task, output, options.stream,
+                      options.json, options.verbose, progress, interrupted, audio_tap);
+    if (!phone_encoded.empty()) {
+      const int code = encoder ? encoder->finish() : -1;
+      std::error_code ignored;
+      fs::remove(utf8_path(output), ignored);
+      if (code != 0) {
+        std::ifstream log_file(encoder_log);
+        const std::string detail((std::istreambuf_iterator<char>(log_file)), std::istreambuf_iterator<char>());
+        throw CliError(5, "ffmpeg could not encode " + phone_encoded + (detail.empty() ? "" : ": " + detail),
+                       "check the output name and that ffmpeg supports the format");
+      }
+      result.output_path = phone_encoded;
+    }
+  } catch (const std::exception& ex) {
+    const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;
+    const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
+    const bool invalid_input = response_error && (response_error->status == 400 || response_error->status == 422);
+    const auto failure = interrupted() || invalid_input ? std::nullopt : runner_request_failure(runner, id, connection_lost);
+    stop_runner(runner);
+    if (interrupted()) {
+      diagnostic("interrupted", "run the command again to retry");
+      return 130;
+    }
+    if (failure) {
+      if (!device.phone.empty()) {
+        if (auto memory = phone_memory_error(*failure, *model, precision, files_dir, model->id)) {
+          diagnostic(memory->what(), memory->hint, memory->log_path);
+          return 4;  // out of memory: the same exit code as a model that cannot load
+        }
+      }
+      diagnostic(failure->what(), failure->hint, failure->log_path);
+      return 5;
+    }
+    const std::string_view error = ex.what();
+    std::string hint = "see: multimodal show " + model->id + " for accepted inputs and parameters";
+    if (response_error && !response_error->hint.empty()) {
+      hint = response_error->hint;
+    } else if (error.starts_with("unsupported OmniVoice instruct items")) {
+      hint = "use comma-separated voice attributes such as female, young adult, moderate pitch, british accent";
+    } else if (connection_lost) {
+      hint = "the runner disconnected before completing inference; see the runner log";
+    } else if (error.find("FFmpeg") != std::string_view::npos) {
+      hint = "check that this runner was built with the required FFmpeg codec";
+    }
+    if (!invalid_input && error == "request deadline exceeded") {
+      diagnostic("the request took longer than 1 hour", "use a smaller size, fewer steps or frames, or a GPU");
+      return 5;
+    }
+    // A rejected request is not a runner failure: keep its error and hint last on stderr, without the log tail.
+    diagnostic(ex.what(), hint, invalid_input ? fs::path{} : runner.log_path);
+    return invalid_input ? 1 : 5;
+  }
+  timings["first_output"] = result.first_output_s;
+  if (show_stages) {
+    const std::string mode = model->kind == "speech" ? "speaking" : model->kind == "transcription" ? "listening" : "generating";
+    const double generation_time = elapsed(generating);
+    if (model->kind == "speech") {
+      std::ostringstream description;
+      description << result.input_chars << (result.input_chars == 1 ? " char" : " chars");
+      if (result.audio_s > 0) description << " (RTF " << std::fixed << std::setprecision(2) << generation_time / result.audio_s << ")";
+      stage(mode, description.str(), generation_time);
+    } else stage(mode, label, generation_time);
+    if (!result.output_path.empty() && result.output_path != "-") {
+      std::cerr << "wrote    " << result.output_path;
+      if (!result.summary.empty()) std::cerr << "   " << result.summary;
+      std::cerr << '\n';
+    }
+  }
+  stop_runner(runner);
+  timings["total"] = elapsed(started);
+  if (options.json) {
+    auto json_result = run_report(*model, precision, device, timings,
+                                  result.output_path.empty() ? json(nullptr) : json(result.output_path));
+    json_result["cache_hit"] = !pull.downloaded;
+    if (result.sample_rate > 0) json_result["sample_rate"] = result.sample_rate;
+    if (!result.text.empty()) json_result["text"] = result.text;
+    std::cout << json_result.dump() << '\n';
+  } else if (!result.output_path.empty() && result.output_path != "-") {
+    std::cout << result.output_path << '\n';
+  } else if (!result.text.empty()) {
+    std::cout << result.text;
+    if (result.text.back() != '\n') std::cout << '\n';
+  }
+  return 0;
+}
+
+int start_serve(const CliOptions& options, const Catalog& catalog) {
+#ifdef MM_HAVE_SERVE
+  return serve_main(options, catalog);
+#else
+  (void)options;
+  (void)catalog;
+  throw CliError(1, "serve is unavailable in this build", "build with the multimodal serve sources");
+#endif
+}
+
+}  // namespace
+}  // namespace mm
+
+int main(int argc, char** argv) {
+  using namespace mm;
+  try {
+    const auto options = parse_cli(argc, argv);
+    if (options.help) {
+      std::cout << help;
+      return 0;
+    }
+#if defined(__ANDROID__)
+    prepare_android_environment();
+#endif
+    check_cpu();
+    // --device iphone reads the catalog as the phone's package would, so a runner that ships only for other
+    // platforms (cpu_platforms) is refused before anything is downloaded or copied.
+    if (iphone::requested(options.device)) set_target_platform(iphone::cpu_platform, iphone::cpu_cores);
+    const auto catalog = Catalog::load(catalog_dir());
+    if (options.command == "serve") return start_serve(options, catalog);
+    std::signal(SIGINT, on_interrupt);
+    std::signal(SIGTERM, on_interrupt);
+#ifdef SIGHUP
+    std::signal(SIGHUP, [](int) { std::_Exit(130); });
+#endif
+#ifdef SIGPIPE
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+    const auto home = multimodal_home();
+    const auto files = release_files_dir(home);
+    if (options.command == "list") {
+      if (iphone::requested(options.device)) render_catalog(catalog, home, files, options, iphone::phone_files(options.device, home));
+      else render_catalog(catalog, home, files, options);
+      return 0;
+    }
+    return run_model(catalog, options, home, files);
+  } catch (const CliError& ex) {
+    diagnostic(ex.what(), ex.hint);
+    return ex.code;
+  } catch (const DownloadError& ex) {
+    diagnostic(ex.what(), ex.hint);
+    return ex.interrupted || interrupted() ? 130 : 3;
+  } catch (const RunnerError& ex) {
+    diagnostic(interrupted() ? "interrupted" : ex.what(),
+               interrupted() ? "run the command again to retry" :
+               ex.hint.empty() ? "check the runner installation and log" : ex.hint,
+               interrupted() ? fs::path{} : ex.log_path);
+    return interrupted() ? 130 : 4;
+  } catch (const std::exception& ex) {
+    diagnostic(interrupted() ? "interrupted" : ex.what(),
+               interrupted() ? "run the command again to retry" : "check the catalog, inputs and MULTIMODAL_HOME");
+    return interrupted() ? 130 : 1;
+  }
+}

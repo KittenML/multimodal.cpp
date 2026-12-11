@@ -1,0 +1,12 @@
+{
+  "models": [
+    {
+      "name": "minimax-h3-image",
+      "backend": "minimax-h3-image",
+      "max_inflight": 1,
+      "queue_timeout_ms": 600000,
+      "assets": {"root": "assets/minimax-h3-image"},
+      "options": {"device": "CUDA0", "resident_activations": true, "pin_denoising_weights": true, "resident_denoising_layers": 0}
+    }
+  ]
+}

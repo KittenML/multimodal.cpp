@@ -1,0 +1,74 @@
+# FLUX.3 Image Klein
+
+## Run it
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull flux
+multimodal serve
+```
+
+The HTTP examples use `jq` to extract PNGs.
+
+### Text to image
+
+Generate a PNG from a text prompt.
+
+```sh
+multimodal run flux 'A red kite over a grassy field' --size 128x128 --steps 4 --seed 42 -o kite.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"flux","prompt":"A red kite over a grassy field","width":128,"height":128,"steps":4,"seed":42}' \
+  | jq -er .image_b64 | base64 -d > kite.png
+```
+
+### Image editing
+
+Use a text prompt and an existing PNG. The CUDA build accepts up to ten ordered PNG references.
+
+```sh
+multimodal run flux 'Make the kite blue' --size 128x128 --steps 4 --in image=kite.png -o blue-kite.png
+```
+
+```bash
+jq -n --rawfile ref1 <(base64 < kite.png | tr -d '\n') \
+  '{"model":"flux","prompt":"Make the kite blue","width":128,"height":128,"steps":4,"image":$ref1}' \
+  | curl -fsS http://127.0.0.1:8000/v1/images/edits \
+  -H 'Content-Type: application/json' --data-binary @- \
+  | jq -er .image_b64 | base64 -d > blue-kite.png
+```
+
+### Layout boxes
+
+The CUDA build accepts boxes with normalized coordinates in `[y_min,x_min,y_max,x_max]` order.
+
+```sh
+multimodal run flux 'A grassy field' --size 512x512 --steps 8 --set 'boxes=[{"bbox":[0.1,0.1,0.4,0.4],"desc":"red kite"}]' -o layout.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"flux","prompt":"A grassy field","width":512,"height":512,"steps":8,"boxes":[{"bbox":[0.1,0.1,0.4,0.4],"desc":"red kite"}]}' \
+  | jq -er .image_b64 | base64 -d > layout.png
+```
+
+## Precision and memory
+
+Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 used about 11 GB of device memory at 1024×1024, and Q4_K used about 8.5 GB. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
+
+For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#image-runtime).
+
+## Smaller text encoder (source builds)
+
+With a [source build](../build.md), quantize the BF16 text GGUF ahead of time:
+
+```sh
+build/images-cpu/bin/vc-gguf-quantize flux-text-bf16.gguf flux-text-q4_k.gguf q4_k --keep embed_tokens
+```
+
+Matrices become Q4_K. Norms and the embedding table stay as they are, so the text weights drop from 8.0 GB to 2.8 GB. In the server config, point `assets.text` at the new file and set `"text_float32": false`. With `"stream_text": true` on a CPU, the 4-bit layers are read in place from the mapped file. Pre-quantized text on CUDA and ROCm is untested. On ARM CPUs such as phones, set `"cpu_repack": true` with a Q4_K or Q4_0 denoiser. It is off by default.

@@ -1,0 +1,26 @@
+# Multimodal.cpp IndicConformer CPU engine. Standalone until core/ and
+# subbackends/ort/.
+cmake_minimum_required(VERSION 3.20)
+project(mm_indic_cpu CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+# Same flags as the rest of the CPU lane: x86-64-v3 (AVX2/FMA, Zen 2). The ORT/MLAS kernels
+# dispatch at run time and are unaffected; these flags only touch the frontend and glue.
+set(CMAKE_CXX_FLAGS_RELEASE "-O2 -march=x86-64-v3 -fno-fast-math -ffp-contract=off")
+set(ORT_ROOT "" CACHE PATH "onnxruntime-linux-x64-<ver> release directory")
+if(NOT ORT_ROOT)
+  message(FATAL_ERROR "set -DORT_ROOT=/path/to/onnxruntime-linux-x64-1.20.1")
+endif()
+add_library(mm_indic SHARED src/indic_engine.cpp src/fbank.cpp)
+target_include_directories(mm_indic PUBLIC include PRIVATE src ${ORT_ROOT}/include)
+target_link_directories(mm_indic PUBLIC ${ORT_ROOT}/lib)
+target_link_libraries(mm_indic PUBLIC onnxruntime)
+set_target_properties(mm_indic PROPERTIES BUILD_RPATH ${ORT_ROOT}/lib INSTALL_RPATH ${ORT_ROOT}/lib)
+add_executable(mm_indic_cli tools/mm_indic_cli.cpp)
+target_link_libraries(mm_indic_cli PRIVATE mm_indic)
+set_target_properties(mm_indic_cli PROPERTIES BUILD_RPATH "${ORT_ROOT}/lib;${CMAKE_BINARY_DIR}")
+add_executable(fbank_split_check tools/fbank_split_check.cc src/fbank.cpp)
+target_include_directories(fbank_split_check PRIVATE src)

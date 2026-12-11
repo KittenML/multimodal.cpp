@@ -1,0 +1,317 @@
+"""Exercise the frontend through fake loopback runners without downloading weights."""
+
+import argparse
+import base64
+from email import policy
+from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+
+PCM = b"\x01\x00\x02\x00"
+VOICE_RATE = 48000
+CATALOG_RATE = 24000
+PNG = b"\x89PNG\r\n\x1a\nfixture"
+MP4 = b"\x00\x00\x00\x0cftypmp42"
+ESPEAK = "libespeak-ng.1.dylib" if sys.platform == "darwin" else "libespeak-ng.so.1"
+
+
+def wav_bytes():
+    data = io.BytesIO()
+    with wave.open(data, "wb") as audio:
+        audio.setparams((1, 2, VOICE_RATE, 0, "NONE", "not compressed"))
+        audio.writeframes(PCM)
+    return data.getvalue()
+
+
+class Runner(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def reply(self, body, content_type, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json_reply(self, body, status=200):
+        self.reply(json.dumps(body).encode(), "application/json", status)
+
+    def stream(self, content_type, frames, pause=False, complete=True):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for index, frame in enumerate(frames):
+            self.wfile.write(f"{len(frame):x}\r\n".encode() + frame + b"\r\n")
+            self.wfile.flush()
+            if index == 0 and pause:
+                deadline = time.monotonic() + 5
+                while not Path("release-stream").exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+        if complete:
+            self.wfile.write(b"0\r\n\r\n")
+        else:
+            self.close_connection = True
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.json_reply({"status": "ok"})
+        elif self.path == "/v1/models/fake-voice":
+            self.json_reply({"sample_rate": VOICE_RATE})
+        else:
+            self.json_reply({"error": {"message": "unexpected GET " + self.path}}, 404)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        try:
+            if self.path in ("/v1/audio/transcriptions", "/v1/audio/translations"):
+                self.transcribe(body)
+            elif self.path == "/v1/audio/speech":
+                self.speak(json.loads(body))
+            else:
+                self.media(json.loads(body))
+        except AssertionError as error:
+            self.json_reply({"error": {"message": f"fixture rejected {self.path}: {error}"}}, 422)
+
+    def speak(self, body):
+        assert body["model"] == "fake-voice", body
+        assert body["stream_format"] == "audio", body
+        if body["input"] == "broken":
+            self.stream("audio/pcm", [PCM[:2]], complete=False)
+        elif body["stream"]:
+            assert body["response_format"] == "pcm", body
+            self.stream("audio/pcm", [PCM[:2], PCM[2:]], pause=body["input"] == "live")
+        elif body["response_format"] == "pcm":
+            self.reply(PCM, "audio/pcm")
+        else:
+            assert body["input"] == "read this from café", body
+            assert body["voice"] == "calm" and body["speed"] == 0.85, body
+            assert body["response_format"] == "wav", body
+            assert base64.b64decode(body["reference_audio_b64"]) == wav_bytes(), body
+            assert body["reference_text"] == "reference transcript", body
+            self.reply(wav_bytes(), "audio/wav")
+
+    def transcribe(self, body):
+        mime = ("Content-Type: " + self.headers["Content-Type"] + "\r\n\r\n").encode()
+        form = BytesParser(policy=policy.default).parsebytes(mime + body)
+        parts = {}
+        for part in form.iter_parts():
+            parts[part.get_param("name", header="content-disposition")] = part.get_payload(decode=True)
+        assert parts["model"] == b"fake-whisper" and parts["file"] == wav_bytes(), parts.keys()
+        if self.path.endswith("translations"):
+            assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
+            self.reply(b"1\n00:00:00,000 --> 00:00:01,000\nhello\n", "text/plain")
+        else:
+            assert parts["stream"] == b"true" and parts["response_format"] == b"text", parts
+            delta = b'data: {"type":"transcript.text.delta","delta":"hello"}\n\n'
+            final = b'data: {"type":"transcript.text.done","text":"hello world"}\n\n'
+            self.stream("text/event-stream", [delta[:12], delta[12:], final])
+
+    def media(self, body):
+        assert body["prompt"] == "a kite" and body["response_format"] == "b64_json", body
+        if self.path == "/v1/clips":
+            assert body["model"] == "fake-video" and body["num_frames"] == 9, body
+            assert body["task"] == "i2v" and base64.b64decode(body["image"]) == PNG, body
+            self.json_reply({"video_b64": base64.b64encode(MP4).decode()})
+        else:
+            assert body["model"] == "fake-image" and body["seed"] == 42, body
+            if self.path == "/v1/images/edits":
+                assert base64.b64decode(body["image"]) == PNG, body
+            else:
+                assert self.path == "/v1/images/generations" and "image" not in body, body
+            self.json_reply({"image_b64": base64.b64encode(PNG).decode()})
+
+
+def manifest(directory, model, kind, route, tasks, inputs, params, formats, stream=False):
+    value = dict(
+        schema="multimodal.model.v1",
+        id=model,
+        aliases=[],
+        name=model,
+        kind=kind,
+        runner="fake",
+        server_model="fake-" + model,
+        route=route,
+        license="MIT",
+        inputs=inputs,
+        params=params,
+        tasks=tasks,
+        outputs=dict(formats=formats, default=formats[0], stream=stream),
+        features={},
+        precisions={"f32": dict(backends=["cpu"], default_on=["cpu"], files=[])},
+    )
+    if kind == "speech":
+        value["outputs"]["sample_rate"] = CATALOG_RATE
+    (directory / (model + ".json")).write_text(json.dumps(value), encoding="utf-8")
+
+
+def fixtures(root):
+    catalog = root / "catalog"
+    catalog.mkdir()
+    text = dict(main=True, types=["txt"])
+    image = dict(types=["png"])
+    audio = dict(types=["wav"])
+    manifest(catalog, "voice", "speech", "/v1/audio/speech", ["tts", "clone"],
+             {"text": text, "ref_audio": dict(audio, tasks=["clone"]), "ref_text": dict(types=["txt"], tasks=["clone"])},
+             {"voice": dict(type="string", flag="--voice"), "speed": dict(type="float")}, ["wav", "pcm"], True)
+    manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
+             {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text", "srt"], True)
+    manifest(catalog, "image", "image", "/v1/images/generations", ["t2i", "i2i"],
+             {"prompt": text, "image": dict(image, tasks=["i2i"])},
+             {"seed": dict(type="int", flag="--seed")}, ["png"])
+    manifest(catalog, "video", "video", "/v1/clips", ["t2v", "i2v"],
+             {"prompt": text, "image": dict(image, tasks=["i2v"])},
+             {"frames": dict(type="int", server="num_frames")}, ["mp4"])
+    (root / "input.txt").write_text("read this from café", encoding="utf-8")
+    (root / "ref.txt").write_text("reference transcript", encoding="utf-8")
+    (root / "ref.wav").write_bytes(wav_bytes())
+    (root / "ref.png").write_bytes(PNG)
+    runner = root / "multimodal-server"
+    runner.write_bytes(b"#!/usr/bin/env python3\n" + Path(__file__).read_bytes())
+    runner.chmod(0o700)
+    return catalog
+
+
+def test(executable, root):
+    env = dict(os.environ, MULTIMODAL_HOME=str(root / "cache"), MULTIMODAL_RUNNER_DIR=str(root),
+               MULTIMODAL_CATALOG_DIR=str(fixtures(root)), MULTIMODAL_FFMPEG=shutil.which("true") or "/bin/true")
+    options = dict(cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def cli(*args, code=0):
+        result = subprocess.run([executable, "run", *args, "--device", "cpu"], timeout=15, **options)
+        assert result.returncode == code, (args, result.stdout, result.stderr)
+        if "--json" in args:
+            assert result.stderr == b"", (args, result.stderr)
+        else:
+            assert b"\r" not in result.stderr and b"loading " not in result.stderr, result.stderr
+        return result
+
+    result = cli("voice", "input.txt", "--task", "clone", "--in", "ref_audio=ref.wav",
+                 "--in", "ref_text=ref.txt", "--voice", "calm", "--set", "speed=0.85", "-o", "spoken.wav")
+    assert result.stdout == b"spoken.wav\n"
+    assert [line.split()[0] for line in result.stderr.splitlines()] == [b"cached", b"loaded", b"speaking", b"wrote"]
+    assert b"speaking 19 chars" in result.stderr
+    assert (root / "spoken.wav").read_bytes() == wav_bytes()
+    print("PASS speech clone, text file input, WAV output")
+
+    result = cli("voice", "streamed", "--stream", "--json", "-o", "streamed.wav")
+    assert json.loads(result.stdout)["sample_rate"] == VOICE_RATE
+    assert (root / "streamed.wav").read_bytes() == wav_bytes()
+    args = [executable, "run", "voice", "live", "--device", "cpu", "--stream", "-o", "-", "-q"]
+    with subprocess.Popen(args, **options) as process:
+        try:
+            ready, _, _ = select.select([process.stdout], [], [], 10)
+            assert ready and os.read(process.stdout.fileno(), 2) == PCM[:2] and process.poll() is None
+        finally:
+            (root / "release-stream").touch()
+        out, error = process.communicate(timeout=10)
+        assert (process.returncode, out, error) == (0, PCM[2:], b""), (out, error)
+    print("PASS streamed WAV file and live PCM stdout before completion")
+
+    result = cli("voice", "streamed", "--stream", "-o", "streamed.pcm")
+    assert b"wrote    streamed.pcm   0.0 s, 48 kHz mono s16le" in result.stderr
+    assert (root / "streamed.pcm").read_bytes() == PCM
+    result = cli("voice", "buffered", "--json", "-o", "buffered.pcm")
+    assert json.loads(result.stdout)["sample_rate"] == VOICE_RATE
+    assert (root / "buffered.pcm").read_bytes() == PCM
+    result = subprocess.run([executable, "show", "voice"], timeout=15, check=True, **options)
+    assert b"24 kHz, mono s16le" in result.stdout
+    result = subprocess.run([executable, "show", "voice", "--json"], timeout=15, check=True, **options)
+    assert json.loads(result.stdout)["outputs"]["sample_rate"] == CATALOG_RATE
+    print("PASS PCM sample rate in file output, run JSON and catalog show")
+
+    (root / "keep.pcm").write_bytes(b"previous output")
+    result = cli("voice", "broken", "--stream", "-o", "keep.pcm", "-q", code=5)
+    assert result.stderr.startswith(b"error: could not read the runner response")
+    assert (root / "keep.pcm").read_bytes() == b"previous output" and not list(root.glob("keep.pcm.part-*"))
+    print("PASS truncated speech stream preserves previous output")
+
+    cli("whisper", "ref.wav", "--task", "translate", "--language", "es", "-o", "translated.srt")
+    assert (root / "translated.srt").read_text().endswith("hello\n")
+    result = cli("whisper", "ref.wav", "--stream", "--json", "-o", "-")
+    payload = json.loads(result.stdout)
+    assert payload["text"] == "hello world" and payload["timings"]["first_output"] > 0
+    print("PASS multipart translation and streamed transcription JSON")
+
+    cli("image", "a kite", "--seed", "42", "-o", "generated.png")
+    cli("image", "a kite", "--task", "i2i", "--in", "image=ref.png", "--seed", "42", "-o", "edited.png")
+    assert (root / "generated.png").read_bytes() == (root / "edited.png").read_bytes() == PNG
+    cli("video", "a kite", "--task", "i2v", "--in", "image=ref.png", "--set", "frames=9", "-o", "video.mp4")
+    assert (root / "video.mp4").read_bytes() == MP4
+    print("PASS image generation and editing and reference-guided video routes")
+
+
+def test_installed(executable, root, backend="cpu"):
+    bundle = root / "bundle"
+    bin_dir = bundle / "bin"
+    bin_dir.mkdir(parents=True)
+    installed = bin_dir / "multimodal"
+    shutil.copy2(executable, installed)
+    shutil.copy2(shutil.which("true") or "/bin/true", bin_dir / "ffmpeg")
+    shutil.copytree(root / "catalog", bundle / "share" / "multimodal" / "catalog")
+    runner_dir = bundle / "libexec" / "multimodal" / "fake-cpu"
+    runner_dir.mkdir(parents=True)
+    shutil.copy2(root / "multimodal-server", runner_dir / "multimodal-server")
+    default_runner = runner_dir.with_name("fake")
+    default_runner.mkdir()
+    shutil.copy2(shutil.which("false") or "/bin/false", default_runner / "multimodal-server")
+    runtime = runner_dir.with_name("runtime")
+    (runtime / "espeak-ng-data").mkdir(parents=True)
+    (runtime / ESPEAK).touch()
+    env = dict(os.environ, MULTIMODAL_HOME=str(root / "cache"))
+    for name in ("MULTIMODAL_RUNNER_DIR", "MULTIMODAL_CATALOG_DIR", "MULTIMODAL_FFMPEG"):
+        env.pop(name, None)
+    result = subprocess.run([installed, "run", "voice", "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
+                            cwd=root, env=env, capture_output=True, timeout=15)
+    assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+    print("PASS installed CPU companion, catalog, FFmpeg and eSpeak paths")
+
+    voice_path = bundle / "share" / "multimodal" / "catalog" / "voice.json"
+    voice = json.loads(voice_path.read_text(encoding="utf-8"))
+    for key in ("backends", "default_on"):
+        voice["precisions"]["f32"][key].append("rocm")
+    voice_path.write_text(json.dumps(voice), encoding="utf-8")
+    for lib in ("rocblas", "hipblaslt"):
+        (runtime / lib / "library").mkdir(parents=True)
+    if backend == "rocm":
+        shutil.copy2(root / "multimodal-server", default_runner / "multimodal-server")
+        result = subprocess.run([installed, "run", "voice", "installed", "--device", "rocm:0", "--stream", "-o", "-", "-q"],
+                                cwd=root, env=env, capture_output=True, timeout=15)
+        assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+        print("PASS installed ROCm kernel paths")
+
+
+if __name__ == "__main__":
+    if "--port" in sys.argv:
+        parser = argparse.ArgumentParser(add_help=False)
+        parser.add_argument("--host", required=True)
+        parser.add_argument("--port", type=int, required=True)
+        parser.add_argument("--ffmpeg", type=Path, required=True)
+        args, _ = parser.parse_known_args()
+        runner_dir = Path(sys.argv[0]).parent
+        if runner_dir.name == "fake-cpu":
+            runtime = runner_dir.with_name("runtime")
+            assert args.ffmpeg == runner_dir.parents[2] / "bin" / "ffmpeg"
+            assert os.environ["AUDIOCPP_ESPEAK_LIBRARY"] == str(runtime / ESPEAK)
+            assert os.environ["AUDIOCPP_ESPEAK_DATA"] == str(runtime / "espeak-ng-data")
+        if runner_dir.name == "fake":
+            runtime = runner_dir.with_name("runtime")
+            assert os.environ["ROCBLAS_TENSILE_LIBPATH"] == str(runtime / "rocblas" / "library")
+            assert os.environ["HIPBLASLT_TENSILE_LIBPATH"] == str(runtime / "hipblaslt" / "library")
+        HTTPServer((args.host, args.port), Runner).serve_forever()
+    else:
+        with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
+            executable = str(Path(sys.argv[1]).resolve())
+            test(executable, Path(temp))
+            test_installed(executable, Path(temp), *sys.argv[2:])

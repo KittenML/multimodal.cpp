@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Convert the pinned whisper.cpp ggml-large-v3-turbo.bin into the one Whisper GGUF pack, and verify it.
+
+The GGUF keeps every tensor exactly (name, shape, type, bytes) and stores the legacy header parts as data:
+  KV       whisper.<hparam> (int32) for the 11 hparams, whisper.source_sha256
+  tensors  whisper.mel_filters (F32, ne = [n_fft, n_mel]), whisper.vocab (I8, the legacy vocab block:
+           int32 n then per token uint32 length + bytes), then every model tensor in source order.
+`verify` rebuilds the legacy byte stream from the GGUF, the same way models/whisper/ggml/gguf_loader.cc
+feeds whisper.cpp, and checks that it is byte-identical to the source file.
+
+  python whisper_gguf.py convert ggml-large-v3-turbo.bin whisper-large-v3-turbo-f16.gguf [NATIVE_DIR]
+(The pinned ggml-large-v3-turbo-q8_0.bin converts the same way, to whisper-large-v3-turbo-q8_0.gguf: Q8_0 blocks are
+copied as they are.)
+NATIVE_DIR (optional) holds meta.json and vocab.bin from models/whisper/cuda/tools/convert.py: the tokenizer and decoding
+metadata the hand-written fast paths read, stored as whisper.native.meta_json (string) and whisper.native.vocab_bin (I8).
+  python whisper_gguf.py verify  whisper-large-v3-turbo-f16.gguf ggml-large-v3-turbo.bin
+  python whisper_gguf.py verify-f32 whisper-large-v3-turbo-f16.gguf ggml-model-f32.bin
+verify-f32 checks the load option weight_type "f32" (FP16 tensors streamed as FP32, ftype 0) against a whisper.cpp
+FP32 conversion of the same checkpoint.
+Needs `pip install gguf numpy`.
+"""
+import hashlib
+import struct
+import sys
+
+import numpy as np
+
+HPARAMS = ("n_vocab", "n_audio_ctx", "n_audio_state", "n_audio_head", "n_audio_layer", "n_text_ctx",
+           "n_text_state", "n_text_head", "n_text_layer", "n_mels", "ftype")
+MAGIC = 0x67676D6C
+NP_TYPES = {0: np.float32, 1: np.float16}
+Q8_0 = 8  # ggml block quantisation: 32 values = FP16 scale + 32 int8 (34 bytes); the pinned *-q8_0.bin uses it
+
+
+def read_legacy(path):
+    data = memoryview(open(path, "rb").read())
+    pos = 0
+
+    def take(n):
+        nonlocal pos
+        chunk = data[pos:pos + n]
+        if len(chunk) != n:
+            raise ValueError("truncated ggml file")
+        pos += n
+        return chunk
+
+    if struct.unpack("<I", take(4))[0] != MAGIC:
+        raise ValueError("not a legacy ggml Whisper file")
+    hparams = dict(zip(HPARAMS, struct.unpack("<11i", take(44))))
+    n_mel, n_fft = struct.unpack("<2i", take(8))
+    mel = np.frombuffer(take(4 * n_mel * n_fft), dtype="<f4").reshape(n_mel, n_fft)
+    vocab_start = pos
+    (n_vocab,) = struct.unpack("<i", take(4))
+    for _ in range(n_vocab):
+        (length,) = struct.unpack("<I", take(4))
+        take(length)
+    vocab = np.frombuffer(data[vocab_start:pos], dtype=np.int8)
+    tensors = []
+    while pos < len(data):
+        n_dims, length, ttype = struct.unpack("<3i", take(12))
+        ne = struct.unpack(f"<{n_dims}i", take(4 * n_dims))
+        name = bytes(take(length)).decode()
+        count = int(np.prod(ne))
+        if ttype == Q8_0:  # kept as raw blocks, rows of ne[0] values
+            rows = count // ne[0]
+            array = np.frombuffer(take(count // 32 * 34), dtype=np.uint8).reshape(rows, ne[0] // 32 * 34)
+            tensors.append((name, array, Q8_0))
+            continue
+        if ttype not in NP_TYPES:
+            raise ValueError(f"unsupported tensor type {ttype} for {name}")
+        dtype = np.dtype(NP_TYPES[ttype]).newbyteorder("<")
+        array = np.frombuffer(take(count * dtype.itemsize), dtype=dtype).reshape(tuple(reversed(ne)))
+        tensors.append((name, array, None))
+    return hparams, mel, vocab, tensors
+
+
+def convert(source, output, native=None):
+    import gguf
+    from pathlib import Path
+
+    hparams, mel, vocab, tensors = read_legacy(source)
+    writer = gguf.GGUFWriter(output, "whisper")
+    writer.add_name("whisper-large-v3-turbo")
+    for key in HPARAMS:
+        writer.add_int32(f"whisper.{key}", hparams[key])
+    writer.add_string("whisper.source_sha256", hashlib.sha256(open(source, "rb").read()).hexdigest())
+    writer.add_tensor("whisper.mel_filters", np.ascontiguousarray(mel))
+    writer.add_tensor("whisper.vocab", np.ascontiguousarray(vocab))
+    if native:
+        writer.add_string("whisper.native.meta_json", (Path(native) / "meta.json").read_text())
+        writer.add_tensor("whisper.native.vocab_bin", np.frombuffer((Path(native) / "vocab.bin").read_bytes(), dtype=np.int8))
+    for name, array, quant in tensors:
+        if quant == Q8_0:
+            writer.add_tensor(name, np.ascontiguousarray(array), raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+        else:
+            writer.add_tensor(name, np.ascontiguousarray(array))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+def legacy_stream(path, widen=False):
+    import gguf
+
+    reader = gguf.GGUFReader(path)
+    fields = reader.fields
+    out = [struct.pack("<I", MAGIC)]
+    hparams = [int(fields[f"whisper.{k}"].parts[-1][0]) for k in HPARAMS]
+    if widen:
+        hparams[-1] = 0
+    out.append(struct.pack("<11i", *hparams))
+    by_name = {t.name: t for t in reader.tensors}
+    mel = by_name["whisper.mel_filters"]
+    out.append(struct.pack("<2i", int(mel.shape[1]), int(mel.shape[0])))
+    out.append(np.asarray(mel.data).tobytes())
+    out.append(np.asarray(by_name["whisper.vocab"].data).tobytes())
+    for tensor in reader.tensors:
+        if tensor.name.startswith("whisper."):
+            continue
+        ne = [int(x) for x in tensor.shape]
+        name = tensor.name.encode()
+        data = np.asarray(tensor.data)
+        ttype = int(tensor.tensor_type)
+        if widen and ttype == 1:
+            data, ttype = data.astype("<f4"), 0
+        out.append(struct.pack(f"<3i{len(ne)}i", len(ne), len(name), ttype, *ne) + name)
+        out.append(data.tobytes())
+    return b"".join(out)
+
+
+def main(argv):
+    if len(argv) in (3, 4) and argv[0] == "convert":
+        convert(*argv[1:])
+    elif len(argv) == 3 and argv[0] in ("verify", "verify-f32"):
+        rebuilt = hashlib.sha256(legacy_stream(argv[1], argv[0] == "verify-f32")).hexdigest()
+        source = hashlib.sha256(open(argv[2], "rb").read()).hexdigest()
+        print({"rebuilt_sha256": rebuilt, "source_sha256": source, "identical": rebuilt == source})
+        return 0 if rebuilt == source else 1
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

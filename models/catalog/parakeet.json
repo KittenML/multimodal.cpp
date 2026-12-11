@@ -1,0 +1,145 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "parakeet",
+  "aliases": ["parakeet-tdt-0.6b-v3"],
+  "name": "Parakeet TDT 0.6B v3",
+  "kind": "transcription",
+  "runner": "gguf-asr",
+  "server_model": "parakeet",
+  "license": "CC-BY-4.0",
+  "license_url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "params": {"timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"}},
+  "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-f32.gguf"],
+      "memory_gb": 3.3,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 2.6,
+          "memory_gb_source": "estimate"
+        },
+        "cuda": {
+          "memory_gb": 3.0,
+          "memory_gb_source": "estimate"
+        },
+        "rocm": {
+          "memory_gb": 3.1,
+          "memory_gb_source": "estimate"
+        },
+        "metal": {
+          "memory_gb": 2.5,
+          "memory_gb_source": "estimate"
+        }
+      },
+      "server_config": {
+        "name": "parakeet",
+        "backend": "multimodal",
+        "pack": "$file:Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-f32.gguf",
+        "revision": "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+        "dtype": "fp32",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"options": {"decode_on_cpu": false}}}
+      }
+    },
+    "bf16": {
+      "backends": ["cpu"],
+      "default_on": [],
+      "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-bf16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "parakeet",
+        "backend": "multimodal",
+        "pack": "$file:Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-bf16.gguf",
+        "revision": "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+        "dtype": "bf16",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"options": {"decode_on_cpu": false}}}
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-f16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "parakeet",
+        "backend": "multimodal",
+        "pack": "$file:Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-f16.gguf",
+        "revision": "b7ed82dbfba6e63da0ef9cf5104f5fc67da44414",
+        "dtype": "fp16",
+        "quant": "none",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"options": {"decode_on_cpu": false}}}
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "parakeet",
+        "backend": "multimodal",
+        "pack": "$file:Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf",
+        "revision": "b7ed82dbfba6e63da0ef9cf5104f5fc67da44414",
+        "dtype": "mixed",
+        "quant": "q8_0",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"options": {"decode_on_cpu": false}}}
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q4_k.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "parakeet",
+        "backend": "multimodal",
+        "pack": "$file:Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q4_k.gguf",
+        "revision": "b7ed82dbfba6e63da0ef9cf5104f5fc67da44414",
+        "dtype": "q4_k",
+        "quant": "q4_k",
+        "options": {"runtime": "speech_cpp", "threads": 4},
+        "$cpu_platform": {
+          "linux": {"options": {"threads": "$cpu_limit:quota"}},
+          "windows": {"options": {"threads": "$cpu_limit:quota"}}
+        },
+        "$backend": {"cuda": {"options": {"decode_on_cpu": false}}, "rocm": {"options": {"decode_on_cpu": false}}}
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "language_detection": "now",
+    "timestamps": "partial",
+    "stream": "partial",
+    "long_audio": "future"
+  }
+}

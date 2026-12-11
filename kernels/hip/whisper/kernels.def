@@ -1,0 +1,3 @@
+// kernels/hip/whisper/kernels.def: Whisper-specific HIP kernels. Their host launchers are
+// C++ functions with arguments (whisper_kernels.h), called only by models/whisper/hip/engine.cc, so none is
+// registered in the void() launcher table (vc/kernel_registry.h). List of kernels: whisper_kernels.h.

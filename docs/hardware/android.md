@@ -1,0 +1,163 @@
+# Android
+
+## What you need
+
+- A 64-bit ARM phone (`arm64-v8a`) with Android 10 or later and an ARMv8.2-A CPU with dot-product and FP16 instructions (Cortex-A55, Cortex-A75 or newer).
+- One of these shells:
+  - [Termux](https://termux.dev) on the phone.
+  - `adb` from Android Platform Tools on a computer, with USB debugging turned on.
+
+The Android package runs every model on the phone's CPU, so no driver is needed. It includes the same `multimodal` CLI as the desktop packages, plus FFmpeg and eSpeak NG.
+
+## Install with Termux
+
+```sh
+pkg install curl
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh
+export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
+```
+
+The installer detects Termux and picks the `android-arm64` archive. Models are cached in `~/.cache/multimodal`. See [Install](../install.md) for the install location and how to uninstall.
+
+## Install with adb
+
+Download the Android archive on your computer, copy it to the phone and unpack it.
+
+```sh
+gh release download --repo KittenML/multimodal.cpp --pattern '*-android-arm64.tar.gz'
+adb push multimodal-*-android-arm64.tar.gz /data/local/tmp/multimodal.tar.gz
+adb shell 'mkdir -p /data/local/tmp/multimodal && tar xzf /data/local/tmp/multimodal.tar.gz -C /data/local/tmp/multimodal'
+```
+
+Run the CLI from `adb shell`. Models are cached in `/data/local/tmp/multimodal/cache`.
+
+```sh
+adb shell
+export PATH=/data/local/tmp/multimodal/bin:$PATH
+cd /data/local/tmp
+```
+
+## Run
+
+The commands are the same as on a desktop.
+
+```sh
+multimodal run kokoro "Hello" -o hello.wav
+multimodal run whisper-turbo speech.wav
+```
+
+The first run downloads the model. By default the CLI uses the phone's performance cores. To set the thread count, use `--threads N`. When you work over adb, copy the output to your computer with `adb pull /data/local/tmp/hello.wav`. See the [CLI reference](../cli.md).
+
+To serve the [HTTP API](../server.md), run `multimodal serve` on the phone. Over adb, forward the port to your computer first.
+
+```sh
+adb forward tcp:8000 tcp:8000
+curl http://127.0.0.1:8000/v1/models
+```
+
+## Converted models
+
+Some models are prepared on a computer and then copied to the phone. The first `run` of such a model on the phone prints the command to use.
+
+```sh
+multimodal run minimax-h3-image "A red kite over a grassy field" -o kite.png
+```
+
+```text
+error: minimax-h3-image:bf16 needs conversion
+hint: on a computer with a Multimodal.cpp checkout, run: python3 tools/get_model.py minimax-h3 --backend cpu; then copy the contents of the folder it prints (FOLDER) to /data/local/tmp/multimodal/cache/converted/minimax-h3-image/bf16 (over adb: adb push FOLDER/. /data/local/tmp/multimodal/cache/converted/minimax-h3-image/bf16)
+```
+
+Run the command on the computer, then copy the folder it prints to the path in the hint. Over adb, use the `adb push` command from the hint. In Termux the path is under `~/.cache/multimodal/converted`. After that, `multimodal list` shows the model as pulled and `run` works as usual. To remove the converted files, use `multimodal rm minimax-h3-image:bf16`.
+
+## Models
+
+Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, Mithi V1 Flash and VieNeu V3 Turbo. `multimodal` refuses these four before it downloads anything.
+
+| Kind | Models |
+|---|---|
+| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
+| Transcription | IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Image | FLUX.3 Image Klein, MiniMax-H3-Image ‡, Qwen Image 2.1 |
+| Video | LTX-2.5, Wan2.2 TI2V-5B |
+
+‡ Converted on a computer; see [Converted models](#converted-models). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
+
+## Results on phones
+
+| Phone | Chip | RAM | Android |
+|---|---|---|---|
+| Galaxy S25 | Snapdragon 8 Elite | 12 GB | 16 |
+| Pixel 9 | Google Tensor G4 | 12 GB | 16 |
+| Galaxy S24 | Snapdragon 8 Gen 3 | 8 GB | 14 |
+| Galaxy A36 | Snapdragon 6 Gen 3 | 6 GB | 16 |
+| Galaxy A16 | MediaTek Helio G99 | 4 GB | 14 |
+
+Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription is an 11-second English clip, speech is one sentence, and image and video are 128×128 with 4 steps (video: 9 frames). × means the weights are more than 1.5 times the phone's RAM; — means not run on that phone.
+
+| Model | Task | Galaxy S25 | Pixel 9 | Galaxy S24 | Galaxy A36 | Galaxy A16 |
+|---|---|---|---|---|---|---|
+| IndicConformer 600M | transcribe (q4_k) | 2.7 s | 4.7 s | 3.5 s | 7.8 s | 40.8 s |
+| IndicConformer 600M NeMo Hindi CTC | transcribe (f32) | 2.9 s | 5.3 s | 6.3 s | 13.7 s | 29.0 s |
+| KittenASR Medium Enhanced | transcribe (bf16) | 92.3 s | 89.2 s | 311.2 s | 452.0 s | 582.3 s |
+| KittenASR Medium Enhanced | transcribe (int8) ‡ | — | 10.3 s | — | — | — |
+| KittenASR Medium Enhanced | transcribe (int4) ‡ | — | 9.4 s | — | — | — |
+| KittenASR Small Enhanced | transcribe (bf16) | 31.0 s | 33.8 s | 28.4 s | 38.5 s | 75.9 s |
+| KittenASR Small Enhanced | transcribe (int8) ‡ | — | 5.2 s | — | — | — |
+| KittenASR Small Enhanced | transcribe (int4) ‡ | — | 5.3 s | — | — | — |
+| KittenASR Tiny | transcribe (bf16) | 12.6 s | 14.7 s | 11.7 s | 15.7 s | 30.1 s |
+| KittenASR Tiny | transcribe (int8) ‡ | — | 3.2 s | — | — | — |
+| KittenASR Tiny | transcribe (int4) ‡ | — | 3.1 s | — | — | — |
+| Parakeet TDT 0.6B v3 | transcribe (q4_k) | 2.5 s | 2.9 s | 3.9 s | 2.9 s | 6.5 s |
+| Qwen3-ASR 0.6B | transcribe (q4_k) | 2.8 s | 6.1 s | 13.9 s | 5.8 s | 11.7 s |
+| Whisper large-v3-turbo | transcribe (q4_k) | 12.4 s | 30.1 s | 23.9 s | 37.9 s | 53.0 s |
+| BreezeTTS 2 | tts (q4_k) | — | — | 25.6 s | — | — |
+| Chatterbox Turbo | tts (q4_k) | 8.7 s | 14.1 s | 11.9 s | 18.3 s | 50.1 s |
+| Drama3 Small | tts (iq3_xxs) | — | — | — | × | × |
+| KittenTTS 2 GGUF | tts (q8_0) | — | — | — | 396.1 s | — |
+| KittenTTS 2 Mini | tts (int4) | — | — | — | 6.3 s | — |
+| KittenTTS 2 Nano | tts (int4) | — | — | — | 2.2 s | — |
+| KittenTTS 2 Pico | tts (int4) | — | — | — | 1.7 s | — |
+| KittenTTS Micro 0.8 | tts (f32) | — | — | — | 3.0 s | — |
+| KittenTTS Mini 0.8 | tts (f32) | — | — | — | 4.0 s | — |
+| KittenTTS Nano 0.8 | tts (f32) | — | — | — | 2.1 s | — |
+| KittenTTS Nano 0.8 INT8 | tts (int8) | — | — | — | 2.9 s | — |
+| Kokoro-82M | tts (q4_k) | — | — | — | 4.1 s | — |
+| OmniVoice | tts (q8_0) | — | — | — | 124.8 s | — |
+| Qwen3-TTS 12Hz Base | clone (q8_0) | — | — | 15.1 s | — | — |
+| Qwen3-TTS 12Hz CustomVoice | tts (q4_k) | — | — | 5.8 s | — | — |
+| Sano (Amy) | tts (f32) | — | — | 0.6 s | — | — |
+| FLUX.3 Image Klein | i2i (q4_k) | 137.6 s | — | — | — | — |
+| Qwen Image 2.1 | t2i (q4_k) | × | × | × | × | × |
+| LTX-2.5 | t2v (q4_k) | × | × | × | × | × |
+| Wan2.2 TI2V-5B | t2v (q4_k) | 683.4 s | — | — | — | — |
+
+‡ Pixel 9 only, same route as the other rows, median of 3 warm runs.
+
+## Benchmarks
+
+Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row.
+
+| Model | Hardware | Multimodal.cpp | Baselines |
+|---|---|---|---|
+| Kokoro | Galaxy S25 · Android CPU | **8,666.7 ms** | audio.cpp 21,736.5 ms |
+| Qwen3-TTS Base | Galaxy S25 · Android CPU | **5,437.0 ms** | audio.cpp 18,530.0 ms |
+| Qwen3-ASR 0.6B | Galaxy S25 · Android CPU | **12,327.4 ms** | audio.cpp 14,158.7 ms |
+| Parakeet TDT 0.6B v3 | Galaxy S25 · Android CPU | **6,337.4 ms** | audio.cpp 6,432.2 ms |
+| IndicConformer 600M | Galaxy S25 · Android CPU | **1,086.9 ms** | IndicConformer.cpp 1,704.6 ms · Publisher ONNX 1,212.8 ms |
+| Whisper large-v3-turbo | Galaxy S25 · Android CPU | 17.582 s | audio.cpp **17.518 s** |
+| Wan2.2 TI2V-5B | Galaxy S25 · Android CPU | **47,641.8 ms** T2V (Q4_K_S) | stable-diffusion.cpp (Q4_K_S) 151,698.3 ms T2V |
+
+Rows labelled `Galaxy S25` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.
+
+## Build into an Android app
+
+On a Linux x86-64 host with CMake 3.28+, Ninja, a JDK, `patchelf`, `zip` and NDK r27c or newer in `ANDROID_NDK`, build the AAR.
+
+```sh
+cmake --preset android
+cmake --build --preset android
+bash packaging/android/build_aar.sh
+```
+
+Add the AAR in `dist` to your app as a file dependency. It targets `arm64-v8a` and API 24 or later. Include the native libraries required by the selected model plugins. Copy the bundled model registry to an app-private file and pass its path to `new Engine(0, null, registryPath)`. Call `Engine.load` with the model ID, pack path and optional JSON model options. The Java API also provides `Model.transcribe` with prompt, timestamps and model-specific controls when the matching transcription plugin is built. The default build includes Kokoro.

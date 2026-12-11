@@ -1,0 +1,106 @@
+diff --git a/src/talker-weights.h b/src/talker-weights.h
+index 37348e4..e88e413 100644
+--- a/src/talker-weights.h
++++ b/src/talker-weights.h
+@@ -1,4 +1,6 @@
+ #pragma once
++#include <cstdlib>
++#include <string>
+ // talker-weights.h: Qwen3-style autoregressive Talker LM weights.
+ //
+ // Carries 28 decoder layers in 0.6B (36 in 1.7B), each with pre-norm
+@@ -135,6 +137,10 @@ struct TalkerWeights {
+ 
+     struct ggml_context * weight_ctx;
+     ggml_backend_buffer_t weight_buf;
++
++    // Host copy of the text embedding table (GPU backends only, see below).
++    struct ggml_context * host_weight_ctx;
++    ggml_backend_buffer_t host_weight_buf;
+ };
+ 
+ static bool talker_weights_load(TalkerWeights * tw, const GGUFModel & gf, ggml_backend_t backend) {
+@@ -172,7 +178,22 @@ static bool talker_weights_load(TalkerWeights * tw, const GGUFModel & gf, ggml_b
+     wctx_init(&wctx, n_tensors);
+ 
+     tw->codec_embedding = gf_load_tensor(&wctx, gf, "talker.codec_embd.weight");
+-    tw->text_embedding  = gf_load_tensor(&wctx, gf, "talker.text_embd.weight");
++    // The text embedding table (151936 x 2048, 594 MiB in BF16, a third of the
++    // talker) is only read by one get_rows per prompt. On a GPU backend keep it
++    // in host memory: the scheduler runs that get_rows on the CPU and uploads
++    // the few gathered rows, so the device never holds the table.
++    // MM_QWEN_TTS_HOST_TEXT_EMBD=0 restores device placement (A/B only).
++    const char * host_embd_env = std::getenv("MM_QWEN_TTS_HOST_TEXT_EMBD");
++    ggml_backend_dev_t embd_dev = ggml_backend_get_device(backend);
++    const bool host_embd = embd_dev && ggml_backend_dev_type(embd_dev) != GGML_BACKEND_DEVICE_TYPE_CPU &&
++                           !(host_embd_env && std::string(host_embd_env) == "0");
++    WeightCtx hctx;
++    if (host_embd) {
++        wctx_init(&hctx, 1);
++        tw->text_embedding = gf_load_tensor(&hctx, gf, "talker.text_embd.weight");
++    } else {
++        tw->text_embedding = gf_load_tensor(&wctx, gf, "talker.text_embd.weight");
++    }
+     tw->text_proj_fc1_w = gf_load_tensor(&wctx, gf, "talker.text_proj.fc1.weight");
+     tw->text_proj_fc1_b = gf_load_tensor(&wctx, gf, "talker.text_proj.fc1.bias");
+     tw->text_proj_fc2_w = gf_load_tensor(&wctx, gf, "talker.text_proj.fc2.weight");
+@@ -213,6 +234,44 @@ static bool talker_weights_load(TalkerWeights * tw, const GGUFModel & gf, ggml_b
+     }
+     tw->weight_ctx = wctx.ctx;
+     tw->weight_buf = wctx.buffer;
++    tw->host_weight_ctx = NULL;
++    tw->host_weight_buf = NULL;
++    if (host_embd) {
++        // Zero copy when the table is used as stored: point the tensor at the
++        // read-only GGUF mapping (kept alive by the pipeline until free), so
++        // only the rows a prompt touches become resident. Otherwise copy it
++        // into a host buffer.
++        bool mapped = false;
++        if (hctx.staging.empty() && hctx.pending.size() == 1 && hctx.pending[0].offset == 0 &&
++            hctx.pending[0].nbytes == ggml_nbytes(tw->text_embedding) &&
++            reinterpret_cast<uintptr_t>(hctx.pending[0].src) % 32 == 0) {  // ggml TENSOR_ALIGNMENT; GGUF guarantees 32
++            void * src = const_cast<void *>(hctx.pending[0].src);
++            hctx.buffer = ggml_backend_cpu_buffer_from_ptr(src, hctx.pending[0].nbytes);
++            mapped = hctx.buffer && ggml_backend_tensor_alloc(hctx.buffer, tw->text_embedding, src) == GGML_STATUS_SUCCESS;
++            if (mapped) {
++                ggml_backend_buffer_set_usage(hctx.buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++                hctx.pending.clear();
++            } else if (hctx.buffer) {
++                ggml_backend_buffer_free(hctx.buffer);
++                hctx.buffer = NULL;
++            }
++        }
++        if (!mapped) {
++            ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, NULL);
++            const bool ok = cpu && wctx_alloc(&hctx, cpu);
++            if (cpu) {
++                ggml_backend_free(cpu);  // the buffer outlives the backend handle
++            }
++            if (!ok) {
++                qt_log(QT_LOG_ERROR, "[Talker] FATAL: host text embedding allocation failed");
++                return false;
++            }
++        }
++        tw->host_weight_ctx = hctx.ctx;
++        tw->host_weight_buf = hctx.buffer;
++        qt_log(QT_LOG_INFO, "[Talker] text embedding table kept in host memory (%.1f MiB, %s)",
++               (double) ggml_nbytes(tw->text_embedding) / (1024.0 * 1024.0), mapped ? "mapped" : "copied");
++    }
+ 
+     qt_log(QT_LOG_INFO,
+            "[Talker] Loaded: %d layers, hidden %d, heads %d/%d, head_dim %d, "
+@@ -224,6 +283,14 @@ static bool talker_weights_load(TalkerWeights * tw, const GGUFModel & gf, ggml_b
+ }
+ 
+ static void talker_weights_free(TalkerWeights * tw) {
++    if (tw->host_weight_buf) {
++        ggml_backend_buffer_free(tw->host_weight_buf);
++        tw->host_weight_buf = NULL;
++    }
++    if (tw->host_weight_ctx) {
++        ggml_free(tw->host_weight_ctx);
++        tw->host_weight_ctx = NULL;
++    }
+     if (tw->weight_buf) {
+         ggml_backend_buffer_free(tw->weight_buf);
+         tw->weight_buf = NULL;

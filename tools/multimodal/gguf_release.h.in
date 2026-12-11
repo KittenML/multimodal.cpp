@@ -1,0 +1,3 @@
+#pragma once
+
+inline constexpr char mm_gguf_release[] = R"mm_release(@MM_GGUF_RELEASE_JSON@)mm_release";

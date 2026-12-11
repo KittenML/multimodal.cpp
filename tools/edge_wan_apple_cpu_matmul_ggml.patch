@@ -1,0 +1,165 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index 155892f..7cb60ea 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -1156,6 +1156,133 @@ void ggml_set_f32_nd(const struct ggml_tensor * tensor, int i0, int i1, int i2,
+ 
+ // ggml_compute_forward_mul_mat
+ 
++#if defined(GGML_USE_ACCELERATE)
++// edge-dit (Apple CPU): a large 2-D matmul dequantises src0 to F32 in the work buffer (all threads), then runs
++// Accelerate SGEMM (AMX/SME) on thread 0. ggml's quantised vec_dot GEMM reaches ~0.6 TFLOP/s on an M6.
++// ED_MUL_MAT_SGEMM=0 disables it; ED_MUL_MAT_SGEMM_MIN = minimum src1 rows (default 32).
++// The planner calls this first on one thread, so the static init is not racy.
++static bool ggml_mul_mat_use_sgemm(const struct ggml_tensor * dst) {
++    static int enabled = -1;
++    static int64_t min_rows = 32;
++    if (enabled < 0) {
++        const char * e = getenv("ED_MUL_MAT_SGEMM");
++        const char * m = getenv("ED_MUL_MAT_SGEMM_MIN");
++        enabled  = !(e && e[0] == '0');
++        min_rows = m ? atoll(m) : 32;
++    }
++    const struct ggml_tensor * src0 = dst->src[0];
++    const struct ggml_tensor * src1 = dst->src[1];
++    return enabled && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++           ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) &&
++           src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 &&
++           src1->ne[1] >= min_rows && src0->ne[1] >= 32 && src0->ne[0] >= 32 &&
++           (src0->type == GGML_TYPE_F32 || ggml_get_type_traits(src0->type)->to_float != NULL);
++}
++
++// While thread 0 runs one large Accelerate SGEMM, the other ggml threads would spin in ggml_barrier on every core and
++// compete with Accelerate's own worker threads; they sleep on a condvar instead (ED_SGEMM_PARK=0: spin as before).
++// Correctness never depends on this: every caller still reaches a real ggml_barrier before the result is used.
++static pthread_mutex_t ed_park_mu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t  ed_park_cv = PTHREAD_COND_INITIALIZER;
++static atomic_int      ed_park_gen;
++
++// Thread 0 drives the matrix unit (SME) for the whole SGEMM. macOS picks P or E cores from QoS and recent load, and after
++// the 12-thread im2col fill thread 0 can be left on an efficiency core; USER_INTERACTIVE asks for a performance core
++// (ED_SGEMM_QOS=0: leave QoS alone). ED_SGEMM_LOG=1 logs shape, time and QoS of the first 400 SGEMM calls (diagnostic).
++#include <pthread/qos.h>
++void ggml_ed_sgemm_qos(void) {
++    static int on = -1;
++    if (on < 0) {
++        const char * e = getenv("ED_SGEMM_QOS");
++        on = !(e && e[0] == '0');
++    }
++    if (on) {
++        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++    }
++}
++
++void ggml_ed_sgemm_log(const char * what, int64_t m, int64_t n, int64_t k, int64_t ldc, int64_t t0_us) {
++    static int on = -1;
++    static atomic_int count;
++    if (on < 0) {
++        const char * e = getenv("ED_SGEMM_LOG");
++        on = e && e[0] == '1';
++    }
++    if (!on || atomic_fetch_add(&count, 1) >= 400) {
++        return;
++    }
++    const double ms = (ggml_time_us() - t0_us) / 1e3;
++    qos_class_t q = QOS_CLASS_UNSPECIFIED;
++    int rel = 0;
++    pthread_get_qos_class_np(pthread_self(), &q, &rel);
++    GGML_LOG_INFO("ed-sgemm %s m=%lld n=%lld k=%lld ldc=%lld %.2f ms %.0f GFLOP/s qos=0x%x\n", what, (long long) m,
++                  (long long) n, (long long) k, (long long) ldc, ms, ms > 0 ? 2.0 * m * n * k / (ms * 1e6) : 0.0, (unsigned) q);
++}
++
++int ggml_ed_park_begin(const struct ggml_compute_params * params) {
++    static int on = -1;
++    if (on < 0) {
++        const char * e = getenv("ED_SGEMM_PARK");
++        on = !(e && e[0] == '0');
++    }
++    if (!on || params->nth == 1) {
++        return -1;
++    }
++    const int gen = atomic_load(&ed_park_gen) & 0x3fffffff;
++    ggml_barrier(params->threadpool);  // every thread holds gen before thread 0 can bump it: no lost wake-up
++    return gen;
++}
++
++void ggml_ed_park_end(const struct ggml_compute_params * params, int gen) {
++    if (gen < 0) {
++        return;
++    }
++    pthread_mutex_lock(&ed_park_mu);
++    if (params->ith == 0) {
++        atomic_fetch_add(&ed_park_gen, 1);
++        pthread_cond_broadcast(&ed_park_cv);
++    } else {
++        while ((atomic_load(&ed_park_gen) & 0x3fffffff) == gen) {
++            pthread_cond_wait(&ed_park_cv, &ed_park_mu);
++        }
++    }
++    pthread_mutex_unlock(&ed_park_mu);
++}
++
++static void ggml_compute_forward_mul_mat_sgemm(const struct ggml_compute_params * params, struct ggml_tensor * dst) {
++    const struct ggml_tensor * src0 = dst->src[0];
++    const struct ggml_tensor * src1 = dst->src[1];
++    const int64_t K = src0->ne[0], N = src0->ne[1], M = src1->ne[1];
++    const float * w = (const float *) src0->data;
++    if (src0->type != GGML_TYPE_F32) {
++        float * wf = (float *) params->wdata;
++        const ggml_to_float_t to_float = ggml_get_type_traits(src0->type)->to_float;
++        // 16-row chunks handed out dynamically, so fast and slow cores (Apple P/E) finish together
++        if (params->ith == 0) {
++            ggml_threadpool_chunk_set(params->threadpool, params->nth);
++        }
++        ggml_barrier(params->threadpool);
++        const int64_t nchunk = (N + 15) / 16;
++        for (int64_t c = params->ith; c < nchunk; c = ggml_threadpool_chunk_add(params->threadpool, 1)) {
++            for (int64_t r = c * 16; r < MIN(N, c * 16 + 16); ++r) {
++                to_float((const char *) src0->data + r * src0->nb[1], wf + r * K, K);
++            }
++        }
++        ggml_barrier(params->threadpool);
++        w = wf;
++    }
++    const int park = ggml_ed_park_begin(params);
++    if (params->ith == 0) {
++        ggml_ed_sgemm_qos();
++        const int64_t t0 = ggml_time_us();
++        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, M, N, K, 1.0f, (const float *) src1->data, K, w, K,
++                    0.0f, (float *) dst->data, N);
++        ggml_ed_sgemm_log("matmul", M, N, K, N, t0);
++    }
++    ggml_ed_park_end(params, park);
++}
++#endif
++
+ static void ggml_compute_forward_mul_mat_one_chunk(
+     const struct ggml_compute_params * params,
+     struct ggml_tensor * dst,
+@@ -1258,6 +1385,12 @@ void ggml_compute_forward_mul_mat(
+         ggml_compute_forward_fwht(params, dst);
+         return;
+     }
++#if defined(GGML_USE_ACCELERATE)
++    if (ggml_mul_mat_use_sgemm(dst)) {
++        ggml_compute_forward_mul_mat_sgemm(params, dst);
++        return;
++    }
++#endif
+ 
+     GGML_TENSOR_BINARY_OP_LOCALS
+ 
+@@ -2865,6 +2998,13 @@ struct ggml_cplan ggml_graph_plan(
+                     {
+                         const enum ggml_type vec_dot_type = type_traits_cpu[node->src[0]->type].vec_dot_type;
+ 
++#if defined(GGML_USE_ACCELERATE)
++                        if (ggml_mul_mat_use_sgemm(node)) {
++                            if (node->src[0]->type != GGML_TYPE_F32) {
++                                cur = sizeof(float) * node->src[0]->ne[0] * node->src[0]->ne[1];
++                            }
++                        } else
++#endif
+                         if (node->src[1]->type != vec_dot_type) {
+                             cur = ggml_row_size(vec_dot_type, ggml_nelements(node->src[1]));
+                         }

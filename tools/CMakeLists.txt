@@ -1,0 +1,30 @@
+if(MM_BUILD_CLI)
+  add_executable(multimodal-cli multimodal-cli/main.cc)
+  target_link_libraries(multimodal-cli PRIVATE multimodal_core)
+  mm_target(multimodal-cli)
+  set_target_properties(multimodal-cli PROPERTIES BUILD_RPATH_USE_ORIGIN ON INSTALL_RPATH "${MM_EXE_INSTALL_RPATH}")
+  install(TARGETS multimodal-cli RUNTIME DESTINATION ${MM_EXE_INSTALL_DIR})
+  if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mm_cli_help COMMAND multimodal-cli --help)
+    set_tests_properties(mm_cli_help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: multimodal-cli")
+    if("stub" IN_LIST MM_MODELS)
+      add_test(NAME mm_cli_output COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:multimodal-cli>"
+        "-DLANES=${CMAKE_SOURCE_DIR}/config/lanes.json"
+        "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/cli-output"
+        -P "${CMAKE_SOURCE_DIR}/tests/cli_output.cmake")
+      set_tests_properties(mm_cli_output PROPERTIES TIMEOUT 30)
+    endif()
+  endif()
+endif()
+
+# The multimodal frontend starts runners with posix_spawn, which Android provides from API 28.
+string(REGEX REPLACE "^android-" "" mm_android_api "${ANDROID_PLATFORM}")
+if(MM_BUILD_CLI AND (NOT ANDROID OR (mm_android_api MATCHES "^[0-9]+$" AND mm_android_api GREATER_EQUAL 28)))
+  find_package(nlohmann_json 3.10 QUIET)
+  if(nlohmann_json_FOUND)
+    add_subdirectory(multimodal)
+  else()
+    message(STATUS "multimodal frontend unavailable: nlohmann_json 3.10 or newer is required")
+  endif()
+endif()

@@ -1,0 +1,5 @@
+// kernels/cpu/whisper/kernels.def: Whisper-specific x86 CPU kernels. Their entry points are
+// C++ functions with arguments (mm_kernels.h: packed-fp16 6x16 FMA GEMM with fused epilogues, encoder attention,
+// LayerNorm, GELU, softmax, the pinned fork-join pool), called only by models/whisper/cpu/whisper_cpu.cc and compiled
+// into the plugin by models/whisper/cpu/backend.cmake, so none is registered in the void() launcher table
+// (vc/kernel_registry.h).

@@ -1,0 +1,100 @@
+--- a/src/onnx_backend.cpp
++++ b/src/onnx_backend.cpp
+@@ -173,7 +173,7 @@
+ 
+ class OnnxBackend final : public Backend {
+  public:
+-  explicit OnnxBackend(const BundleManifest& manifest)
++  explicit OnnxBackend(const BundleManifest& manifest, int device = -2)
+       : env_(ORT_LOGGING_LEVEL_WARNING, "chatterboxcpp"),
+         memory_(Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeCPU)),
+         variant_(manifest.variant) {
+@@ -185,16 +185,19 @@
+     session_options_.EnableMemPattern();
+     session_options_.EnableCpuMemArena();
+ 
+-    // CUDA EP for GPU acceleration
+-    try {
+-      OrtCUDAProviderOptions cuda_options{};
+-      cuda_options.device_id = 0;
+-      cuda_options.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchDefault;
+-      cuda_options.gpu_mem_limit = 0;
+-      cuda_options.arena_extend_strategy = 1;
+-      cuda_options.do_copy_in_default_stream = 1;
+-      session_options_.AppendExecutionProvider_CUDA(cuda_options);
+-    } catch (...) {}
++    const auto enable_cuda = [&](int ordinal) {
++      OrtCUDAProviderOptions options{};
++      options.device_id = ordinal;
++      options.arena_extend_strategy = 1;
++      options.do_copy_in_default_stream = 1;
++      session_options_.AppendExecutionProvider_CUDA(options);
++    };
++    if (device >= 0) {
++      enable_cuda(device);
++    } else if (device == -2) {
++      // Preserve automatic selection for external callers that omit a device.
++      try { enable_cuda(0); } catch (const Ort::Exception&) {}
++    }
+ 
+     const auto root = manifest.root;
+     embed_ = std::make_unique<Ort::Session>(
+@@ -563,6 +566,10 @@
+   return std::make_unique<OnnxBackend>(manifest);
+ }
+ 
++std::unique_ptr<Backend> create_onnx_backend(const BundleManifest& manifest, int device) {
++  return std::make_unique<OnnxBackend>(manifest, device);
++}
++
+ }  // namespace chatterbox
+ 
+ #endif
+--- a/src/chatterbox.cpp
++++ b/src/chatterbox.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include <algorithm>
+ #include <cctype>
++#include <charconv>
+ #include <cmath>
+ #include <cstdlib>
+ #include <filesystem>
+@@ -16,6 +17,9 @@
+ #include <vector>
+ 
+ namespace chatterbox {
++#ifdef CHATTERBOXCPP_WITH_ONNXRUNTIME
++std::unique_ptr<Backend> create_onnx_backend(const BundleManifest& manifest, int device);
++#endif
+ namespace {
+ 
+ class MissingBackend final : public Backend {
+@@ -1575,8 +1579,25 @@
+ }
+ 
+ ChatterboxTurboTTS ChatterboxTurboTTS::from_local(const std::string& bundle_dir,
+-                                                  const std::string&) {
+-  return from_local(bundle_dir);
++                                                const std::string& device) {
++  const BundleManifest manifest = load_variant_manifest(bundle_dir, "turbo", "ChatterboxTurboTTS");
++  if (device == "cpu") {
++#ifdef CHATTERBOXCPP_WITH_ONNXRUNTIME
++    if (manifest.backend == "onnx") return ChatterboxTurboTTS(manifest, create_onnx_backend(manifest, -1));
++#endif
++    return ChatterboxTurboTTS(manifest);
++  }
++#ifdef CHATTERBOXCPP_WITH_ONNXRUNTIME
++  if (manifest.backend == "onnx" && device.compare(0, 5, "cuda:") == 0) {
++    int ordinal = -1;
++    const auto end = device.data() + device.size();
++    const auto parsed = std::from_chars(device.data() + 5, end, ordinal);
++    if (parsed.ec == std::errc{} && parsed.ptr == end && ordinal >= 0) {
++      return ChatterboxTurboTTS(manifest, create_onnx_backend(manifest, ordinal));
++    }
++  }
++#endif
++  throw Error("Chatterbox Turbo cannot select the requested inference device: " + device);
+ }
+ 
+ ChatterboxTurboTTS ChatterboxTurboTTS::from_pretrained() {

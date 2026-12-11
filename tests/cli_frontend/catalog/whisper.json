@@ -1,0 +1,27 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "whisper",
+  "aliases": ["whisper-large-v3-turbo"],
+  "name": "Whisper large-v3-turbo",
+  "kind": "transcription",
+  "runner": "whisper",
+  "server_model": "whisper",
+  "license": "MIT",
+  "license_url": "https://huggingface.co/openai/whisper-large-v3-turbo",
+  "gated": true,
+  "tasks": ["transcribe", "translate"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus"], "main": true}},
+  "params": {"language": {"type": "string", "flag": "--language", "server": "language"}},
+  "outputs": {"formats": ["txt", "json", "srt", "vtt"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q8_0.gguf"],
+      "memory_gb": 1,
+      "server_config": {"plugin": "whisper", "quant": "q8_0"}
+    }
+  },
+  "features": {"stream": "planned"}
+}

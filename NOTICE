@@ -1,0 +1,53 @@
+Multimodal.cpp
+Copyright 2026 KittenML
+
+KittenML's original code is licensed under the Apache License, Version 2.0.
+See LICENSE. Third-party code carries its own copyright and license notices.
+
+- The shared CPU executor comes from Kitten TTS 0.8.
+- The KittenTTS and KittenASR engines (models/kitten_tts, models/kitten_asr) are
+  KittenML code. KittenASR builds llama.cpp and ggml (MIT) from a pinned upstream
+  commit with KittenML's patch (models/kitten_asr/kasr/llama.cpp.patch).
+- The tokenizer character tables were generated from Python 3.11's Unicode 14
+  database. Tokenizer classes follow Hugging Face Tokenizers 0.22.2.
+- Code from audio.cpp (https://github.com/0xShug0/audio.cpp), Copyright 2026
+  ShugoAI LLC, Apache-2.0, is used in Kokoro's text frontend, the ggml-tts and
+  turbo runners and Sano's text frontend.
+- gguf-asr includes speech.cpp (MIT). The Linux x64 CPU runner also includes
+  sherpa-onnx (Apache-2.0) and ONNX Runtime (MIT).
+- The optional Sano distribution is GPL-3.0.
+- Wan2.2 and LTX-2.5 run through edge-dit.cpp (https://github.com/THU-MIG/edge-dit.cpp),
+  Copyright 2026 edge-dit.cpp contributors, licensed under the Apache License,
+  Version 2.0. Multimodal.cpp applies patches to revision
+  fb064ff05cab769707c11741e11fb69226635b39. Its third-party components include
+  ggml, nlohmann/json, cpp-httplib and stb_image_write (MIT or public domain).
+- edge-dit.cpp's Wan2.2 and LTX-2.5 model code includes code from
+  stable-diffusion.cpp (https://github.com/leejet/stable-diffusion.cpp),
+  Copyright (c) 2023 leejet, licensed under the MIT License.
+
+- Qwen3-TTS includes qwentts.cpp (https://github.com/ServeurpersoCom/qwentts.cpp),
+  Copyright (c) 2023-2026 The omnivoice.cpp authors, MIT.
+- Whisper includes whisper.cpp (https://github.com/ggml-org/whisper.cpp), and
+  every ggml runner includes ggml, Copyright (c) 2023-2026 The ggml authors, MIT.
+- Chatterbox voice cloning includes chatterboxcpp
+  (https://github.com/birdup000/chatterboxcpp), Copyright (c) 2025 Resemble AI and
+  Copyright (c) 2026 chatterboxcpp contributors, MIT.
+- The AMD ASR builds include qwen-asr (https://github.com/antirez/qwen-asr),
+  Copyright (c) 2026 Salvatore Sanfilippo, MIT, and NeMo-Speech.cpp
+  (https://github.com/NVIDIA/NeMo-Speech.cpp), Copyright (c) 2026 NVIDIA
+  CORPORATION & AFFILIATES, Apache-2.0.
+- VieNeu includes sea-g2p (https://github.com/pnnbao97/sea-g2p), Apache-2.0.
+- KittenTTS 2 text processing includes OpenFst (https://www.openfst.org), Apache-2.0.
+- The turbo runner includes SIMDe (https://github.com/simd-everywhere/simde),
+  Copyright (c) 2017 Evan Nemerson, MIT.
+- Binary archives bundle eSpeak NG 1.52.0 (GPL-3.0-or-later, source:
+  https://github.com/espeak-ng/espeak-ng/tree/1.52.0). Only separate helper
+  programs load it: Kokoro's pronunciation helper, Mithi's eSpeak helper and Sano.
+  Those programs, as distributed, are covered by GPL-3.0-or-later; the rest of
+  Multimodal.cpp stays Apache-2.0. Their source is in this repository.
+- Binary archives bundle FFmpeg (LGPL-2.1-or-later build, --disable-gpl), LAME
+  (LGPL-2.0-or-later), Opus (BSD-3-Clause) and OpenH264 (BSD-2-Clause) as shared
+  libraries. Their licences and source references are in share/licenses.
+
+Binary archives carry runner notices under libexec/multimodal and shared
+runtime notices under share/licenses. Model weights have separate licenses.

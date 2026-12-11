@@ -1,0 +1,106 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev
+      - run: cmake --preset cpu
+      - run: cmake --build --preset cpu --parallel 2
+      - run: ctest --preset cpu
+      - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack
+      - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub
+      - run: cmake --build build/stub --parallel 2
+      - run: ctest --test-dir build/stub --output-on-failure
+
+  kitten-cpu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev
+      - name: KittenTTS (docs/build.md)
+        run: |
+          mkdir -p build
+          curl -fL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz -o build/ort.tgz
+          tar -xzf build/ort.tgz -C build
+          sdk="$PWD/build/lite-sdk"
+          cmake -S models/kitten_tts/lite -B build/lite-sdk-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DKITTEN_BUILD_C_LIBRARY=ON \
+            -DENABLE_OPENMP=OFF -DENABLE_NATIVE_ARCH=OFF -DENABLE_X86_AVX2=ON -DENABLE_CUDA=OFF
+          cmake --build build/lite-sdk-build --target kitten_tts08 --parallel 2
+          cmake --install build/lite-sdk-build --component c_library --prefix "$sdk"
+          cmake --preset cpu -B build/compact -DMM_MODELS='stub;kitten_tts' -DMM_BUILD_TESTS=OFF \
+            -DMM_KITTEN_NATIVE_ROOT="$sdk" -DMM_KITTEN_ORT_ROOT="$PWD/build/onnxruntime-linux-x64-1.23.2"
+          cmake --build build/compact --target multimodal-server --parallel 2
+      - name: KittenASR (docs/build.md)
+        run: |
+          tools/build_kitten_asr_sdk.sh "$PWD/build/kitten-asr-sdk" cpu
+          cmake --preset cpu -B build/kitten-asr -DMM_MODELS='stub;kitten_asr' -DMM_BUILD_TESTS=OFF \
+            -DMM_KITTEN_ASR_ROOT="$PWD/build/kitten-asr-sdk"
+          cmake --build build/kitten-asr --parallel 2 --target multimodal-server
+
+  windows-cpu:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Install Windows build dependencies
+        run: |
+          $vcpkg = "$env:RUNNER_TEMP/vcpkg"
+          git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git $vcpkg
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            & "$vcpkg/vcpkg.exe" install boost-asio boost-beast nlohmann-json --triplet x64-windows
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { exit $LASTEXITCODE }
+            Start-Sleep 10
+          }
+      - run: cmake --preset windows-cpu -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake"
+      - run: cmake --build --preset windows-cpu --parallel 2
+      - run: ctest --preset windows-cpu
+
+  gpu-compile:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - preset: cuda-sm86
+            image: nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43
+          - preset: rocm
+            image: rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: apt-get update && apt-get install -y build-essential cmake ninja-build libboost-dev nlohmann-json3-dev
+      - if: matrix.preset == 'rocm'
+        run: apt-get install -y --no-install-recommends rocblas-dev=5.2.0.70204-93~24.04
+      - run: cmake --preset ${{ matrix.preset }} -DMM_BUILD_TESTS=OFF
+      - run: cmake --build --preset ${{ matrix.preset }} --parallel 2
+
+  kitten-gpu-compile:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.8.1-devel-ubuntu24.04@sha256:4b9ed5fa8361736996499f64ecebf25d4ec37ff56e4d11323ccde10aa36e0c43
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: apt-get update && apt-get install -y build-essential cmake ninja-build curl libboost-dev nlohmann-json3-dev
+      - run: tools/build_kt2n_text_deps.sh "$PWD/build/kt2n-text"
+      - run: >-
+          cmake --preset cuda-sm86 -DMM_BUILD_TESTS=OFF -DMM_MODELS='stub;kitten_tts'
+          -DMM_KITTEN_TTS_PLUGINS=kitten2 -DKT2N_TEXT_DEPS="$PWD/build/kt2n-text"
+      - run: cmake --build --preset cuda-sm86 --parallel 2 --target multimodal-server

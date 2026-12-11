@@ -1,0 +1,60 @@
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index b421536..ddfa797 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -387,6 +387,55 @@ static void ggml_compute_forward_dup_bytes(
+                     id += rs * (ne01 - ir1);
+                 }
+             }
++        } else if (type_size == 4 && nb01 == 4) {
++            // Transposed 4-byte view (dim 1 contiguous in the source, e.g. cont(transpose(V)) in attention): 8x8
++            // register tiles, 8 contiguous source floats in and 8 contiguous destination floats out per row, instead
++            // of one 4-byte memcpy per element. Same bytes out. This thread owns rows [ir0, ir1) of dim 1.
++            for (int64_t i03 = 0; i03 < ne03; i03++) {
++                for (int64_t i02 = 0; i02 < ne02; i02++) {
++                    const char * sp = (const char *) src0->data + i02*nb02 + i03*nb03;
++                    float *      dp = (float *) (dst_ptr + (i03*ne02 + i02)*ne01*rs);
++                    int64_t      i01 = ir0;
++#if defined(__AVX2__)
++                    for (; i01 + 8 <= ir1; i01 += 8) {
++                        int64_t i00 = 0;
++                        for (; i00 + 8 <= ne00; i00 += 8) {
++                            __m256 r[8], t[8];
++                            for (int k = 0; k < 8; k++) {
++                                r[k] = _mm256_loadu_ps((const float *) (sp + (i00 + k)*nb00) + i01);
++                            }
++                            t[0] = _mm256_unpacklo_ps(r[0], r[1]); t[1] = _mm256_unpackhi_ps(r[0], r[1]);
++                            t[2] = _mm256_unpacklo_ps(r[2], r[3]); t[3] = _mm256_unpackhi_ps(r[2], r[3]);
++                            t[4] = _mm256_unpacklo_ps(r[4], r[5]); t[5] = _mm256_unpackhi_ps(r[4], r[5]);
++                            t[6] = _mm256_unpacklo_ps(r[6], r[7]); t[7] = _mm256_unpackhi_ps(r[6], r[7]);
++                            r[0] = _mm256_shuffle_ps(t[0], t[2], 0x44); r[1] = _mm256_shuffle_ps(t[0], t[2], 0xEE);
++                            r[2] = _mm256_shuffle_ps(t[1], t[3], 0x44); r[3] = _mm256_shuffle_ps(t[1], t[3], 0xEE);
++                            r[4] = _mm256_shuffle_ps(t[4], t[6], 0x44); r[5] = _mm256_shuffle_ps(t[4], t[6], 0xEE);
++                            r[6] = _mm256_shuffle_ps(t[5], t[7], 0x44); r[7] = _mm256_shuffle_ps(t[5], t[7], 0xEE);
++                            const __m256 o[8] = {
++                                _mm256_permute2f128_ps(r[0], r[4], 0x20), _mm256_permute2f128_ps(r[1], r[5], 0x20),
++                                _mm256_permute2f128_ps(r[2], r[6], 0x20), _mm256_permute2f128_ps(r[3], r[7], 0x20),
++                                _mm256_permute2f128_ps(r[0], r[4], 0x31), _mm256_permute2f128_ps(r[1], r[5], 0x31),
++                                _mm256_permute2f128_ps(r[2], r[6], 0x31), _mm256_permute2f128_ps(r[3], r[7], 0x31) };
++                            for (int k = 0; k < 8; k++) {
++                                _mm256_storeu_ps(dp + (i01 + k)*ne00 + i00, o[k]);
++                            }
++                        }
++                        for (; i00 < ne00; i00++) {
++                            const float * row = (const float *) (sp + i00*nb00);
++                            for (int k = 0; k < 8; k++) {
++                                dp[(i01 + k)*ne00 + i00] = row[i01 + k];
++                            }
++                        }
++                    }
++#endif
++                    for (; i01 < ir1; i01++) {
++                        for (int64_t i00 = 0; i00 < ne00; i00++) {
++                            dp[i01*ne00 + i00] = *(const float *) (sp + i00*nb00 + i01*4);
++                        }
++                    }
++                }
++            }
+         } else {
+             //printf("%s: this is not optimal - fix me\n", __func__);
+ 

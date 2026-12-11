@@ -1,0 +1,39 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "ltx-2.5",
+  "aliases": ["ltx"],
+  "name": "LTX-2.5",
+  "kind": "video",
+  "runner": "ltx",
+  "server_model": "ltx-2.5-dev",
+  "license": "LTX-2.5 Community License",
+  "tasks": ["text-to-video"],
+  "inputs": {"prompt": {"types": ["txt"], "main": true}},
+  "params": {"frames": {"type": "int", "min": 1, "max": 625, "server": "num_frames"}},
+  "outputs": {"formats": ["mp4"], "default": "mp4", "stream": false},
+  "route": "/v1/clips",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu"],
+      "default_on": ["cpu"],
+      "files": ["LTX-2.5-GGUF/ltx-2.5-22b-dev-f32.gguf"],
+      "memory_gb": 80,
+      "server_config": {"plugin": "ltx", "dtype": "f32"}
+    },
+    "q8_0": {
+      "backends": ["cuda", "rocm"],
+      "default_on": ["cuda", "rocm"],
+      "files": ["LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf"],
+      "memory_gb": 28,
+      "server_config": {"plugin": "ltx", "quant": "q8_0"}
+    },
+    "q4_k": {
+      "backends": ["cuda", "rocm"],
+      "default_on": [],
+      "files": ["LTX-2.5-GGUF/ltx-2.5-22b-dev-q4_k.gguf"],
+      "memory_gb": 19,
+      "server_config": {"plugin": "ltx", "quant": "q4_k"}
+    }
+  },
+  "features": {"stream": "planned"}
+}

@@ -1,0 +1,68 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "sano",
+  "aliases": ["sano-amy"],
+  "name": "Sano (Amy)",
+  "kind": "speech",
+  "runner": "sano",
+  "server_model": "sano",
+  "license": "GPL-3.0",
+  "license_url": "https://huggingface.co/ampixa/sanoTTS/tree/4a8194aa1dd958033ee449b3ad30c37e536b216e",
+  "gated": false,
+  "tasks": ["tts"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true}
+  },
+  "params": {
+    "voice": {"type": "enum", "values": ["amy", "default"], "default": "amy", "flag": "--voice", "server": "voice"},
+    "language": {"type": "enum", "values": ["en", "en-us"], "default": "en-us", "flag": "--language", "server": "language"},
+    "speed": {"type": "float", "min": 0.5, "max": 2, "default": 1.0, "server": "speed"}
+  },
+  "outputs": {
+    "sample_rate": 22050,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": true
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm"],
+      "files": [
+        "SanoTTS/amy/amy-f32.gguf",
+        "SanoTTS/amy/config.json",
+        "SanoTTS/cuda/config.tsv",
+        "SanoTTS/cuda/index.tsv",
+        "SanoTTS/cuda/phonemes.tsv",
+        "SanoTTS/cuda/weights.fp16.bin",
+        "SanoTTS/espeak/libespeak-ng.so",
+        "SanoTTS/espeak/NOTICE.md",
+        "SanoTTS/espeak/espeak-ng-data.tar"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "sano",
+        "backend": "multimodal",
+        "pack": "$dir:SanoTTS/amy/amy-f32.gguf",
+        "revision": "4a8194aa1dd958033ee449b3ad30c37e536b216e",
+        "dtype": "fp32",
+        "quant": "none",
+        "default_voice": "amy",
+        "options": {
+          "espeak_library": "$file:SanoTTS/espeak/libespeak-ng.so",
+          "espeak_data": "$file:SanoTTS/espeak/espeak-ng-data.tar"
+        },
+        "$backend": {
+          "cuda": {"pack": "$dir:SanoTTS/cuda/weights.fp16.bin"}
+        }
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "preset_voices": "now",
+    "speed": "partial",
+    "stream": "partial"
+  }
+}

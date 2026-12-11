@@ -1,0 +1,255 @@
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -18,6 +18,8 @@
+ #include <chrono>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdlib>
++#include <future>
+ #include <limits>
+ #include <memory>
+ #include <random>
+@@ -69,6 +71,23 @@
+     return backend_type != core::BackendType::Metal;
+ }
+ 
++// The fused depth graph (4,505 CUDA nodes per frame) is launched as slices.
++// Each slice has its own graph uid, so the CUDA backend replays its captured
++// CUDA graph without re-comparing all 4,505 nodes on the host first, and the
++// GPU runs slice i while the host launches slice i + 1 (the host gap before
++// the depth graph fell from 2.2 to 1.25 ms per frame on an RTX 4090). Same
++// nodes, order and stream: bit-identical PCM. MM_BREEZE_DEPTH_GRAPH_SLICE sets
++// the slice size for A/B runs (0 = one launch, the previous behaviour).
++int64_t depth_graph_slice_nodes(core::BackendType backend_type) {
++    if (backend_type != core::BackendType::Cuda) {
++        return 0;
++    }
++    if (const auto * value = std::getenv("MM_BREEZE_DEPTH_GRAPH_SLICE")) {
++        return std::max<int64_t>(0, std::strtoll(value, nullptr, 10));
++    }
++    return 256;
++}
++
+ bool gpu_bf16_capable(core::BackendType backend_type) {
+     return backend_type == core::BackendType::Cuda || backend_type == core::BackendType::Hip ||
+            backend_type == core::BackendType::Vulkan || backend_type == core::BackendType::Metal;
+@@ -846,6 +865,7 @@
+     }
+ 
+     ~BreezeFusedDepthRuntime() {
++        discard_prefetch();
+         release();
+     }
+ 
+@@ -882,21 +902,8 @@
+         // each token, so the device picks the token it would have picked.
+         const int64_t steps = config_.num_codebooks - 1;
+         if (policy.cuda_fast_path) {
+-            const auto population = static_cast<uint64_t>(config_.vocab_size);
+-            const uint64_t step_blocks = sampling::torch_cuda_tensor_iterator_offset_blocks(population, policy);
+-            for (int64_t step = 0; step < steps; ++step) {
+-                const uint64_t offset = offset_blocks + static_cast<uint64_t>(step) * step_blocks;
+-                float * row = noise_staging_.data() + step * kCodecCodebookSize;
+-                for (int64_t token = 0; token < kCodecCodebookSize; ++token) {
+-                    const float exponential = sampling::torch_cuda_tensor_iterator_exponential_element_at_offset(
+-                        request.seed,
+-                        population,
+-                        static_cast<uint64_t>(token),
+-                        offset,
+-                        policy.multiprocessor_count,
+-                        policy.max_threads_per_multiprocessor);
+-                    row[token] = static_cast<float>(-std::log(static_cast<double>(exponential)));
+-                }
++            if (!take_prefetched_noise(request.seed, offset_blocks)) {
++                fill_torch_noise(noise_staging_.data(), steps, config_.vocab_size, request.seed, offset_blocks, policy);
+             }
+         } else {
+             for (float & value : noise_staging_) {
+@@ -906,8 +913,16 @@
+         }
+         ggml_backend_tensor_set(noise_in_, noise_staging_.data(), 0, noise_staging_.size() * sizeof(float));
+         core::set_backend_threads(backend_, threads_);
+-        if (core::compute_backend_graph(backend_, graph_, nullptr, "breeze_tts.fused_depth") != GGML_STATUS_SUCCESS) {
+-            throw std::runtime_error("BreezeTTS fused depth graph compute failed");
++        if (slices_.empty()) {
++            if (core::compute_backend_graph(backend_, graph_, nullptr, "breeze_tts.fused_depth") != GGML_STATUS_SUCCESS) {
++                throw std::runtime_error("BreezeTTS fused depth graph compute failed");
++            }
++        } else {
++            for (auto * slice : slices_) {
++                if (ggml_backend_graph_compute_async(backend_, slice) != GGML_STATUS_SUCCESS) {
++                    throw std::runtime_error("BreezeTTS fused depth graph slice compute failed");
++                }
++            }
+         }
+         ggml_backend_synchronize(backend_);
+         std::vector<int32_t> frame;
+@@ -926,7 +941,71 @@
+         return frame;
+     }
+ 
++    // The torch-policy noise of the next frame depends only on the seed and the
++    // RNG offset, which advances by a fixed amount per draw. Computing it on a
++    // host thread while the GPU runs the backbone step takes 30,720 Philox draws
++    // (~1.1 ms per frame) off the serial host path between the two graphs.
++    void prefetch_noise(uint64_t seed, uint64_t offset_blocks, const sampling::TorchCudaSamplingPolicy & policy) {
++        if (!policy.cuda_fast_path) {
++            return;
++        }
++        discard_prefetch();
++        const int64_t steps = config_.num_codebooks - 1;
++        const int64_t vocab = config_.vocab_size;
++        prefetch_seed_ = seed;
++        prefetch_offset_ = offset_blocks;
++        prefetch_ = std::async(std::launch::async, [steps, vocab, seed, offset_blocks, policy] {
++            std::vector<float> noise(static_cast<size_t>(kCodecCodebookSize * steps));
++            fill_torch_noise(noise.data(), steps, vocab, seed, offset_blocks, policy);
++            return noise;
++        });
++    }
++
+ private:
++    static void fill_torch_noise(
++        float * out,
++        int64_t steps,
++        int64_t vocab,
++        uint64_t seed,
++        uint64_t offset_blocks,
++        const sampling::TorchCudaSamplingPolicy & policy) {
++        const auto population = static_cast<uint64_t>(vocab);
++        const uint64_t step_blocks = sampling::torch_cuda_tensor_iterator_offset_blocks(population, policy);
++        for (int64_t step = 0; step < steps; ++step) {
++            const uint64_t offset = offset_blocks + static_cast<uint64_t>(step) * step_blocks;
++            float * row = out + step * kCodecCodebookSize;
++            for (int64_t token = 0; token < kCodecCodebookSize; ++token) {
++                const float exponential = sampling::torch_cuda_tensor_iterator_exponential_element_at_offset(
++                    seed,
++                    population,
++                    static_cast<uint64_t>(token),
++                    offset,
++                    policy.multiprocessor_count,
++                    policy.max_threads_per_multiprocessor);
++                row[token] = static_cast<float>(-std::log(static_cast<double>(exponential)));
++            }
++        }
++    }
++
++    bool take_prefetched_noise(uint64_t seed, uint64_t offset_blocks) {
++        if (!prefetch_.valid()) {
++            return false;
++        }
++        auto noise = prefetch_.get();
++        if (prefetch_seed_ != seed || prefetch_offset_ != offset_blocks || noise.size() != noise_staging_.size()) {
++            return false;  // a skipped (pad) frame moved the offset: recompute
++        }
++        noise_staging_.swap(noise);
++        return true;
++    }
++
++    void discard_prefetch() {
++        if (prefetch_.valid()) {
++            prefetch_.wait();
++            prefetch_ = {};
++        }
++    }
++
+     struct Key {
+         int64_t batch = 0;
+         float guidance = 1.0F;
+@@ -941,6 +1020,11 @@
+     };
+ 
+     void release() {
++        for (auto * slice : slices_) {
++            core::release_backend_graph_resources(backend_, slice);
++        }
++        slices_.clear();
++        slice_ctx_.reset();
+         if (graph_ != nullptr) {
+             core::release_backend_graph_resources(backend_, graph_);
+             graph_ = nullptr;
+@@ -1126,6 +1210,29 @@
+         }
+         key_ = key;
+         engine::debug::trace_log_scalar("breeze_tts.fused_depth.graph_nodes", static_cast<int64_t>(ggml_graph_n_nodes(graph_)));
++        build_slices();
++    }
++
++    // Views over graph_ (ggml_graph_slice gives each its own uid, so the CUDA
++    // backend caches one CUDA graph per slice and skips the per-node property
++    // check on replay). Tensors stay allocated by the whole-graph allocator.
++    void build_slices() {
++        const int64_t chunk = depth_graph_slice_nodes(backend_type_);
++        const int64_t nodes = ggml_graph_n_nodes(graph_);
++        if (chunk <= 0 || nodes <= chunk) {
++            engine::debug::trace_log_scalar("breeze_tts.fused_depth.launch_slices", int64_t{1});
++            return;
++        }
++        const int64_t count = (nodes + chunk - 1) / chunk;
++        slice_ctx_.reset(ggml_init({ggml_graph_overhead_custom(1, false) * static_cast<size_t>(count + 1), nullptr, true}));
++        if (slice_ctx_ == nullptr) {
++            throw std::runtime_error("failed to initialize BreezeTTS fused depth slice context");
++        }
++        for (int64_t begin = 0; begin < nodes; begin += chunk) {
++            slices_.push_back(ggml_graph_slice(
++                slice_ctx_.get(), graph_, static_cast<int>(begin), static_cast<int>(std::min(nodes, begin + chunk))));
++        }
++        engine::debug::trace_log_scalar("breeze_tts.fused_depth.launch_slices", static_cast<int64_t>(slices_.size()));
+     }
+ 
+     static constexpr size_t kGraphNodes = 65536;
+@@ -1146,6 +1253,8 @@
+     std::unique_ptr<ggml_context, GgmlContextDeleter> graph_ctx_;
+     ggml_gallocr_t gallocr_ = nullptr;
+     ggml_cgraph * graph_ = nullptr;
++    std::unique_ptr<ggml_context, GgmlContextDeleter> slice_ctx_;
++    std::vector<ggml_cgraph *> slices_;
+     ggml_tensor * hidden_in_ = nullptr;
+     ggml_tensor * first_token_in_ = nullptr;
+     ggml_tensor * noise_in_ = nullptr;
+@@ -1154,6 +1263,9 @@
+     std::vector<ggml_tensor *> open_masks_in_;
+     std::vector<ggml_tensor *> tokens_out_;
+     std::vector<float> noise_staging_;
++    std::future<std::vector<float>> prefetch_;
++    uint64_t prefetch_seed_ = 0;
++    uint64_t prefetch_offset_ = 0;
+     Key key_;
+ };
+ 
+@@ -1343,6 +1455,19 @@
+         }
+     }
+ 
++    // The next frame's depth noise starts at the offset after its first-codebook
++    // draw (a fixed advance for the logits row), so it can be computed now.
++    void prefetch_depth_noise(uint64_t seed, uint64_t offset_blocks, size_t first_logits) {
++        if (fused_depth == nullptr || !sampling_policy.cuda_fast_path) {
++            return;
++        }
++        fused_depth->prefetch_noise(
++            seed,
++            offset_blocks + sampling::torch_cuda_tensor_iterator_offset_blocks(
++                static_cast<uint64_t>(first_logits), sampling_policy),
++            sampling_policy);
++    }
++
+     void decode_backbone(
+         const std::vector<float> & embedding,
+         bool use_cfg,
+@@ -1698,6 +1823,7 @@
+             return 2;
+         }
+         if (!state.pending_embedding.empty()) {
++            prefetch_depth_noise(request.seed, state.offset_blocks, state.cond.logits.size());
+             decode_backbone(state.pending_embedding, state.use_cfg, state.cond, state.uncond,
+                             state.backbone_cond_decode_ms, state.backbone_uncond_decode_ms);
+             state.pending_embedding.clear();
+@@ -1960,6 +2086,7 @@
+                     config.hidden_size,
+                     config.vocab_size,
+                     frame);
++                prefetch_depth_noise(request.seed, offset_blocks, cond.logits.size());
+                 decode_backbone(embedded, use_cfg, cond, uncond, backbone_cond_decode_ms, backbone_uncond_decode_ms);
+             }
+         });

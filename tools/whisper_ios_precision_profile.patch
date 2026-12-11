@@ -1,0 +1,199 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 279f309..816ac11 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -30,6 +30,7 @@
+ #include <climits>
+ #include <cstdarg>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <fstream>
+ #include <functional>
+@@ -2066,6 +2067,37 @@ static bool whisper_cross_external(const whisper_state & wstate) {
+     return use_vitisai_cross;
+ }
+
++static bool whisper_use_f32_encoder(const whisper_context & ctx) {
++    const char * setting = std::getenv("MM_WHISPER_ENCODER_F32");
++    return ctx.params.use_gpu && setting && setting[0] == '1' && setting[1] == '\0';
++}
++
++static ggml_tensor * whisper_encoder_conv_1d(
++        ggml_context * ctx, ggml_tensor * weights, ggml_tensor * activation, int stride, bool use_f32) {
++    if (!use_f32) {
++        return ggml_conv_1d_ph(ctx, weights, activation, stride, 1);
++    }
++    if (weights->type != GGML_TYPE_F32) {
++        weights = ggml_cast(ctx, weights, GGML_TYPE_F32);
++    }
++    auto * cols = ggml_im2col(ctx, weights, activation, stride, 0, weights->ne[0] / 2,
++                              0, 1, 0, false, GGML_TYPE_F32);
++    auto * cols_2d = ggml_reshape_2d(ctx, cols, cols->ne[0], cols->ne[1] * cols->ne[2]);
++    auto * kernels = ggml_reshape_2d(ctx, weights, weights->ne[0] * weights->ne[1], weights->ne[2]);
++    auto * product = ggml_mul_mat(ctx, cols_2d, kernels);
++    ggml_prec_set_acc(product, GGML_PREC_F32);
++    return ggml_cont(ctx, ggml_permute(ctx, ggml_reshape_3d(ctx, product, cols->ne[1], cols->ne[2],
++                                                          weights->ne[2]), 0, 2, 1, 3));
++}
++
++static struct ggml_tensor * whisper_model_gelu(struct ggml_context * ctx, struct ggml_tensor * input) {
++    const char * exact = std::getenv("MM_WHISPER_GELU_ERF");
++    if (exact && std::strcmp(exact, "1") == 0) {
++        return ggml_gelu_erf(ctx, input);
++    }
++    return ggml_gelu(ctx, input);
++}
++
+ static struct ggml_cgraph * whisper_build_graph_conv(
+         whisper_context & wctx,
+           whisper_state & wstate) {
+@@ -2096,15 +2128,15 @@ static struct ggml_cgraph * whisper_build_graph_conv(
+     if (!whisper_encode_external(wstate)) {
+         // convolution + gelu
+         {
+-            cur = ggml_conv_1d_ph(ctx0, model.e_conv_1_w, mel, 1, 1);
++            cur = whisper_encoder_conv_1d(ctx0, model.e_conv_1_w, mel, 1, whisper_use_f32_encoder(wctx));
+             cur = ggml_add(ctx0, cur, model.e_conv_1_b);
+
+-            cur = ggml_gelu(ctx0, cur);
++            cur = whisper_model_gelu(ctx0, cur);
+
+-            cur = ggml_conv_1d_ph(ctx0, model.e_conv_2_w, cur, 2, 1);
++            cur = whisper_encoder_conv_1d(ctx0, model.e_conv_2_w, cur, 2, whisper_use_f32_encoder(wctx));
+             cur = ggml_add(ctx0, cur, model.e_conv_2_b);
+
+-            cur = ggml_gelu(ctx0, cur);
++            cur = whisper_model_gelu(ctx0, cur);
+         }
+
+         ggml_set_name(cur, "embd_conv");
+@@ -2240,7 +2272,13 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+                         ggml_reshape_3d(ctx0, Qcur, n_state_head, n_head, n_ctx),
+                         0, 2, 1, 3);
+
+-            if (wctx.params.flash_attn) {
++            if (wctx.params.flash_attn && whisper_use_f32_encoder(wctx)) {
++                auto * K = ggml_permute(ctx0, ggml_reshape_3d(ctx0, Kcur, n_state_head, n_head, n_ctx), 0, 2, 1, 3);
++                auto * V = ggml_permute(ctx0, ggml_reshape_3d(ctx0, Vcur, n_state_head, n_head, n_ctx), 0, 2, 1, 3);
++                cur = ggml_flash_attn_ext(ctx0, Q, K, V, nullptr, KQscale, 0.0f, 0.0f);
++                ggml_prec_set_acc(cur, GGML_PREC_F32);
++                cur = ggml_reshape_2d(ctx0, cur, n_state, n_ctx);
++            } else if (wctx.params.flash_attn) {
+                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcur, ggml_view_1d(ctx0, kv_pad.k, n_ctx*n_state, 0)));
+                 ggml_build_forward_expand(gf, ggml_cpy(ctx0, Vcur, ggml_view_1d(ctx0, kv_pad.v, n_ctx*n_state, 0)));
+
+@@ -2329,7 +2367,7 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+             cur = ggml_add(ctx0, cur, layer.mlp_0_b);
+
+             // GELU activation
+-            cur = ggml_gelu(ctx0, cur);
++            cur = whisper_model_gelu(ctx0, cur);
+
+             // projection
+             cur = ggml_mul_mat(ctx0,
+@@ -2375,6 +2413,11 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+ }
+
+ // pre-compute cross-attention memory
++static bool whisper_cross_flash_enabled(const whisper_context & wctx) {
++    const char * disable = std::getenv("MM_WHISPER_NONFLASH_CROSS");
++    return wctx.params.flash_attn && !(disable && std::strcmp(disable, "1") == 0);
++}
++
+ static struct ggml_cgraph * whisper_build_graph_cross(
+         whisper_context & wctx,
+           whisper_state & wstate) {
+@@ -2425,7 +2468,7 @@ static struct ggml_cgraph * whisper_build_graph_cross(
+         struct ggml_tensor * k;
+         struct ggml_tensor * v;
+
+-        if (wctx.params.flash_attn) {
++        if (whisper_cross_flash_enabled(wctx)) {
+             k = ggml_view_1d(ctx0, wstate.kv_cross.k, n_state*n_ctx,
+                     (ggml_element_size(wstate.kv_cross.k)*n_state)*(il*n_ctx_pad));
+
+@@ -2531,7 +2574,7 @@ static bool whisper_encode_internal(
+                         wstate.ctx_vitisai, mel, wstate.embd_enc,
+                         wstate.kv_cross.k, wstate.kv_cross.v,
+                         hp.n_text_layer, n_ctx, hp.n_text_state,
+-                        hp.n_text_head, wctx.params.flash_attn)) {
++                        hp.n_text_head, whisper_cross_flash_enabled(wctx))) {
+                         return false;
+                     }
+                 } else if (!whisper_vitisai_encode(wstate.ctx_vitisai, mel, wstate.embd_enc)) {
+@@ -2818,7 +2861,7 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
+                         ggml_reshape_3d(ctx0, Qcur, n_state_head, n_head, n_tokens),
+                         0, 2, 1, 3);
+
+-            if (wctx.params.flash_attn) {
++            if (whisper_cross_flash_enabled(wctx)) {
+                 struct ggml_tensor * Kcross =
+                     ggml_view_3d(ctx0, wstate.kv_cross.k,
+                             n_state_head, n_audio_ctx, n_head,
+@@ -2924,7 +2967,7 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
+                     layer.mlp_0_b);
+
+             // GELU activation
+-            cur = ggml_gelu(ctx0, cur);
++            cur = whisper_model_gelu(ctx0, cur);
+
+             // projection
+             cur = ggml_mul_mat(ctx0,
+@@ -3251,6 +3294,10 @@ static void log_mel_spectrogram_worker_thread(int ith, const float * hann, const
+     int n_fft = filters.n_fft;
+     int i = ith;
+
++    const char * mel_mode = std::getenv("MM_WHISPER_MEL_MODE");
++    const bool stock_mel = mel_mode && std::strcmp(mel_mode, "stock") == 0;
++    const bool fp32_mel = mel_mode && std::strcmp(mel_mode, "fp32") == 0;
++
+     // make sure n_fft == 1 + (WHISPER_N_FFT / 2), bin_0 to bin_nyquist
+     assert(n_fft == 1 + (frame_size / 2));
+
+@@ -3274,11 +3321,33 @@ static void log_mel_spectrogram_worker_thread(int ith, const float * hann, const
+         // Calculate modulus^2 of complex numbers
+         // Use pow(fft_out[2 * j + 0], 2) + pow(fft_out[2 * j + 1], 2) causes inference quality problem? Interesting.
+         for (int j = 0; j < n_fft; j++) {
+-            fft_out[j] = (fft_out[2 * j + 0] * fft_out[2 * j + 0] + fft_out[2 * j + 1] * fft_out[2 * j + 1]);
++            const float power = fft_out[2 * j + 0] * fft_out[2 * j + 0] + fft_out[2 * j + 1] * fft_out[2 * j + 1];
++            if (stock_mel) {
++                const float magnitude = std::sqrt(power);
++                fft_out[j] = magnitude * magnitude;
++            } else {
++                fft_out[j] = power;
++            }
+         }
+
+         // mel spectrogram
+         for (int j = 0; j < mel.n_mel; j++) {
++            if (stock_mel) {
++                double sum = 0.0;
++                for (int k = 0; k < n_fft; ++k) {
++                    sum += static_cast<double>(fft_out[k]) * static_cast<double>(filters.data[j * n_fft + k]);
++                }
++                mel.data[j * mel.n_len + i] = std::log10(std::max(static_cast<float>(sum), 1e-10f));
++                continue;
++            }
++            if (fp32_mel) {
++                float sum = 0.0f;
++                for (int k = 0; k < n_fft; ++k) {
++                    sum += fft_out[k] * filters.data[j * n_fft + k];
++                }
++                mel.data[j * mel.n_len + i] = std::log10(std::max(sum, 1e-10f));
++                continue;
++            }
+             double sum = 0.0;
+             // unroll loop (suggested by GH user @lunixbochs)
+             int k = 0;
+@@ -3911,6 +3980,10 @@ struct whisper_context * whisper_init_with_params_no_state(struct whisper_model_
+
+     whisper_context * ctx = new whisper_context;
+     ctx->params = params;
++    const char * kv_f32 = std::getenv("MM_WHISPER_KV_F32");
++    if (kv_f32 && std::strcmp(kv_f32, "1") == 0) {
++        ctx->itype = GGML_TYPE_F32;
++    }
+
+     // A C++ exception escaping this extern "C" function aborts non-C++ callers
+     // (Rust via whisper-rs, Go via cgo, ...). whisper_model_load can throw

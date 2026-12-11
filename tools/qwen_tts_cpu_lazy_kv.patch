@@ -1,0 +1,106 @@
+diff --git a/src/kv-cache.h b/src/kv-cache.h
+index d724076..2d88c25 100644
+--- a/src/kv-cache.h
++++ b/src/kv-cache.h
+@@ -21,10 +21,17 @@
+ #include "qt-error.h"
+ 
+ #include <cstddef>
++#include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ #include <vector>
+ 
++#if defined(__linux__)
++#    include <sys/mman.h>
++#    include <unistd.h>
++#endif
++
+ struct KVCache {
+     int n_layers;
+     int n_kv_heads;
+@@ -55,6 +62,30 @@ static struct ggml_tensor * kv_cache_v(const KVCache * kv, int set, int layer) {
+     return kv->v[(size_t) set * (size_t) kv->n_layers + (size_t) layer];
+ }
+ 
++// Zero a freshly allocated cache buffer. Host memory on Linux is private
++// anonymous memory, where MADV_DONTNEED hands back kernel zero pages on
++// the next touch: the cache reads as zero without memset making all of
++// it resident, so RSS grows only with the positions a request reaches
++// (the full 4096 position window is 896 MiB in F32). The partial pages
++// at both ends may be shared with other heap objects and are memset.
++static void kv_cache_zero(ggml_backend_buffer_t buffer) {
++#if defined(__linux__)
++    if (ggml_backend_buffer_is_host(buffer)) {
++        uint8_t *       base  = (uint8_t *) ggml_backend_buffer_get_base(buffer);
++        const size_t    size  = ggml_backend_buffer_get_size(buffer);
++        const uintptr_t page  = (uintptr_t) sysconf(_SC_PAGESIZE);
++        uint8_t *       first = (uint8_t *) (((uintptr_t) base + page - 1) & ~(page - 1));
++        uint8_t *       last  = (uint8_t *) (((uintptr_t) base + size) & ~(page - 1));
++        if (last > first && madvise(first, (size_t) (last - first), MADV_DONTNEED) == 0) {
++            std::memset(base, 0, (size_t) (first - base));
++            std::memset(last, 0, (size_t) (base + size - last));
++            return;
++        }
++    }
++#endif
++    ggml_backend_buffer_clear(buffer, 0);
++}
++
+ // Allocate a fresh KV cache backed by a dedicated buffer on `backend`.
+ // Tensors are zero initialised: the padded attention window reads past
+ // cur_len and the masked tail must see finite values. Flash attention
+@@ -123,7 +154,7 @@ static bool kv_cache_init(KVCache *      kv,
+     }
+ 
+     // Zero-init the buffer so any out of bounds read returns a known value.
+-    ggml_backend_buffer_clear(kv->buffer, 0);
++    kv_cache_zero(kv->buffer);
+ 
+     size_t bytes_per_layer =
+         (size_t) head_dim * (size_t) max_seq_len * (size_t) n_kv_heads * (size_t) n_sets * sizeof(float);
+@@ -150,6 +181,30 @@ static void kv_cache_copy_set(KVCache * kv, int src, int dst) {
+     kv->cur_len[(size_t) dst] = kv->cur_len[(size_t) src];
+ }
+ 
++// Linear (non ring) caches: copy set src into dst like kv_cache_copy_set,
++// but only the cur_len positions written so far when the buffer is host
++// memory. A whole set copy writes every page of the destination (896 MiB
++// in F32 for 4096 positions) after a few hundred positions were used, and
++// that undoes the lazy zeroing above. The destination positions past
++// cur_len keep finite stale values, which the causal mask zeroes.
++static void kv_cache_copy_set_used(KVCache * kv, int src, int dst) {
++    if (!ggml_backend_buffer_is_host(kv->buffer)) {
++        kv_cache_copy_set(kv, src, dst);
++        return;
++    }
++    for (int l = 0; l < kv->n_layers; l++) {
++        for (int which = 0; which < 2; which++) {
++            const ggml_tensor * s = which ? kv_cache_v(kv, src, l) : kv_cache_k(kv, src, l);
++            const ggml_tensor * d = which ? kv_cache_v(kv, dst, l) : kv_cache_k(kv, dst, l);
++            const size_t        n = (size_t) kv->cur_len[(size_t) src] * s->nb[1];
++            for (int64_t h = 0; h < s->ne[2]; h++) {
++                std::memcpy((char *) d->data + h * d->nb[2], (const char *) s->data + h * s->nb[2], n);
++            }
++        }
++    }
++    kv->cur_len[(size_t) dst] = kv->cur_len[(size_t) src];
++}
++
+ static void kv_cache_free(KVCache * kv) {
+     if (kv->buffer) {
+         ggml_backend_buffer_free(kv->buffer);
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index c6fa13a..b2e2208 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -1425,7 +1425,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+         }
+         const int last = (int) e->slots.size() - 1;
+         if (i != last) {
+-            kv_cache_copy_set(&pt->talker_kv, last, i);
++            kv_cache_copy_set_used(&pt->talker_kv, last, i);
+             e->slots[(size_t) i] = std::move(e->slots[(size_t) last]);
+         }
+         e->slots.pop_back();

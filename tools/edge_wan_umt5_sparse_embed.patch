@@ -1,0 +1,118 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index 1fb1053..5bb789f 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -8,6 +8,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <fstream>
++#include <functional>
+ #include <limits>
+ #include <optional>
+ #include <sstream>
+@@ -1500,6 +1501,9 @@ struct T5CLIPEmbedder : public Conditioner {
+     bool use_mask    = false;
+     int mask_pad     = 0;
+     bool is_umt5     = false;
++    // Wan stage_weights: fills the token-embedding rows a chunk uses right before it is encoded, so the table
++    // (umT5: 256,384 rows) is never read whole. Unset = the table was loaded with the other weights.
++    std::function<void(const std::vector<int>&)> embed_rows_hook;
+ 
+     T5CLIPEmbedder(ggml_backend_t backend,
+                    bool offload_params_to_cpu,
+@@ -1675,6 +1679,9 @@ struct T5CLIPEmbedder : public Conditioner {
+                 t5_attn_mask_chunk = sd::Tensor<float>({static_cast<int64_t>(chunk_mask.size())}, chunk_mask);
+             }
+ 
++            if (embed_rows_hook) {
++                embed_rows_hook(chunk_tokens);
++            }
+             auto chunk_hidden_states = t5->compute(n_threads,
+                                                    input_ids,
+                                                    t5_attn_mask_chunk);
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 7350bdb..d3b1ab6 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -3,11 +3,13 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <ctime>
+ #include <exception>
+ #include <limits>
++#include <set>
+ #include <utility>
+ #include "parallel/process_group.hpp"
+ #include "backend/ggml/ggml_extend.hpp"
+@@ -110,6 +112,46 @@ static bool load_weights(Component& component, ModelLoader& loader, int n_thread
+     return loader.load_tensors(tensors, {""}, n_threads, false);
+ }
+ 
++// ED_UMT5_SPARSE_EMBED=1 (host-memory text encoder): load umT5 without its token-embedding table and read only the
++// rows a prompt uses from the model file. The table's pages are allocated but never written, so they never become
++// resident: the umT5 phase peak drops by the table size (Q6_K: 821 MiB) for a ~30-token prompt.
++static bool load_te_weights(T5CLIPEmbedder& te, ModelLoader& loader, int n_threads) {
++    te.embed_rows_hook = nullptr;
++    te.alloc_params_buffer();
++    if (te.get_params_buffer_size() == 0) {
++        return false;
++    }
++    std::map<std::string, ggml_tensor*> tensors;
++    te.get_param_tensors(tensors);
++    const char* sparse = std::getenv("ED_UMT5_SPARSE_EMBED");
++    auto it = tensors.find("text_encoders.t5xxl.transformer.shared.weight");
++    const auto& storage = loader.get_tensor_storage_map();
++    auto st = it != tensors.end() ? storage.find(it->first) : storage.end();
++    if (sparse != nullptr && std::strcmp(sparse, "0") != 0 && st != storage.end() && it->second->buffer != nullptr &&
++        ggml_backend_buffer_is_host(it->second->buffer) && st->second.type == it->second->type &&
++        st->second.index_in_zip < 0 && static_cast<size_t>(st->second.nbytes()) == ggml_nbytes(it->second)) {
++        ggml_tensor* table = it->second;
++        const std::string path = loader.file_paths().at(st->second.file_index);
++        const uint64_t offset = st->second.offset;
++        const size_t row = ggml_row_size(table->type, table->ne[0]);
++        tensors.erase(it);
++        te.embed_rows_hook = [table, path, offset, row](const std::vector<int>& ids) {
++            FILE* f = std::fopen(path.c_str(), "rb");
++            GGML_ASSERT(f != nullptr);
++            for (int id : std::set<int>(ids.begin(), ids.end())) {
++                GGML_ASSERT(id >= 0 && id < table->ne[1]);
++                char* dst = static_cast<char*>(table->data) + static_cast<size_t>(id) * row;
++                GGML_ASSERT(fseeko(f, static_cast<off_t>(offset + static_cast<uint64_t>(id) * row), SEEK_SET) == 0);
++                GGML_ASSERT(std::fread(dst, 1, row, f) == row);
++            }
++            std::fclose(f);
++        };
++        LOG_INFO("wan umT5: token embedding rows read on demand (%.1f MiB table not loaded)",
++                 ggml_nbytes(table) / (1024.0 * 1024.0));
++    }
++    return loader.load_tensors(tensors, {""}, n_threads, false);
++}
++
+ // The VAE registers its tensors under an explicit prefix, so it gets its own pair.
+ static void drop_vae_weights(VAE& vae) {
+     std::map<std::string, ggml_tensor*> tensors;
+@@ -1681,7 +1723,9 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+ 
+     WanVideoConditionPack conditions;
+     emit_phase_marker("encode", "begin");
+-    if (stage_weights_ && !load_weights(*conditioner_, *loader_, runtime_->n_threads())) {
++    auto* t5_te = dynamic_cast<T5CLIPEmbedder*>(conditioner_.get());
++    if (stage_weights_ && !(t5_te != nullptr ? load_te_weights(*t5_te, *loader_, runtime_->n_threads())
++                                             : load_weights(*conditioner_, *loader_, runtime_->n_threads()))) {
+         drop_weights(*conditioner_);
+         set_error(error, "failed to load the Wan text encoder weights");
+         return ED_STATUS_MODEL_LOAD_FAILED;
+@@ -1693,6 +1737,9 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+                                                      error);
+     if (stage_weights_) {
+         drop_weights(*conditioner_);
++        if (t5_te != nullptr) {
++            t5_te->embed_rows_hook = nullptr;
++        }
+     }
+     if (!conditioned) {
+         return ED_STATUS_GENERATION_FAILED;

@@ -1,0 +1,14 @@
+--- a/src/models/kokoro_tts/assets.cpp
++++ b/src/models/kokoro_tts/assets.cpp
+@@ -73,6 +73,11 @@
+ }
+ 
+ engine::assets::TensorStorageType vector_storage_type(engine::assets::TensorStorageType storage_type) {
++    // Biases and norm vectors stay F32 for F16 weights too: Metal binary ops (add/mul) require F32 operands.
++    if (storage_type == engine::assets::TensorStorageType::F16 ||
++        storage_type == engine::assets::TensorStorageType::BF16) {
++        return engine::assets::TensorStorageType::F32;
++    }
+     if (storage_type == engine::assets::TensorStorageType::Q4_0 ||
+         storage_type == engine::assets::TensorStorageType::Q4_1 ||
+         storage_type == engine::assets::TensorStorageType::Q5_0 ||

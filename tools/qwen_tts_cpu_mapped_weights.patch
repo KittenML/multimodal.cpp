@@ -1,0 +1,140 @@
+diff --git a/src/gguf-weights.h b/src/gguf-weights.h
+index 8f791c1..1bb9469 100644
+--- a/src/gguf-weights.h
++++ b/src/gguf-weights.h
+@@ -199,7 +199,7 @@ static struct ggml_tensor * gf_load_tensor(WeightCtx *         wctx,
+     const void * data   = gf.mapping + gf.data_offset + offset;
+     size_t       nbytes = ggml_nbytes(src);
+ 
+-    wctx->pending.push_back({ tensor, data, nbytes, 0 });
++    wctx->pending.push_back({ tensor, data, nbytes, 0, gf.mapping, gf.file_size });
+     return tensor;
+ }
+ 
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index 7e76ad3..fb6a905 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -15,6 +15,8 @@
+ #include "qt-error.h"
+ 
+ #include <cstddef>
++#include <cstdint>
++#include <cstdlib>
+ #include <cstdio>
+ #include <memory>
+ #include <vector>
+@@ -22,12 +24,16 @@
+ struct WeightCtx {
+     struct ggml_context * ctx;
+     ggml_backend_buffer_t buffer;
++    // Model owners keep GGUF mappings alive until this context is freed.
++    ggml_backend_buffer_t mapped_buffer = nullptr;
+ 
+     struct PendingCopy {
+         struct ggml_tensor * tensor;
+         const void *         src;
+         size_t               nbytes;
+         size_t               offset;  // byte offset into dst tensor (0 for regular loads)
++        uint8_t *            file_base = nullptr;
++        size_t               file_size = 0;
+     };
+ 
+     std::vector<PendingCopy> pending;
+@@ -51,17 +57,75 @@ static void wctx_init(WeightCtx * wctx, int n_tensors) {
+     wctx->pending.reserve(n_tensors);
+ }
+ 
++static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
++    const auto * option = std::getenv("MM_QWEN_TTS_MAPPED_WEIGHTS");
++    if (!option || option[0] != '1' || option[1] != '\0' ||
++        ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++        return 0;
++    }
++    const WeightCtx::PendingCopy * first = nullptr;
++    size_t largest = 0;
++    for (const auto & copy : wctx->pending) {
++        if (!copy.file_base || copy.offset != 0 || copy.nbytes != ggml_nbytes(copy.tensor)) {
++            continue;
++        }
++        if (!first) {
++            first = &copy;
++        }
++        if (copy.file_base == first->file_base && copy.nbytes > largest) {
++            largest = copy.nbytes;
++        }
++    }
++    if (!first) {
++        return 0;
++    }
++    auto buffer = ggml_backend_dev_buffer_from_host_ptr(device, first->file_base, first->file_size, largest);
++    if (!buffer) {
++        return 0;
++    }
++    const auto alignment = ggml_backend_buffer_get_alignment(buffer);
++    ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    size_t mapped = 0;
++    for (const auto & copy : wctx->pending) {
++        if (copy.file_base != first->file_base || copy.offset != 0 ||
++            copy.nbytes != ggml_nbytes(copy.tensor) ||
++            reinterpret_cast<uintptr_t>(copy.src) % alignment != 0) {
++            continue;
++        }
++        if (ggml_backend_tensor_alloc(buffer, copy.tensor, const_cast<void *>(copy.src)) == GGML_STATUS_SUCCESS) {
++            ++mapped;
++        }
++    }
++    if (mapped) {
++        wctx->mapped_buffer = buffer;
++        qt_log(QT_LOG_INFO, "[WeightCtx] Bound %zu tensors to the read-only checkpoint mapping", mapped);
++    } else {
++        ggml_backend_buffer_free(buffer);
++    }
++    return mapped;
++}
++
+ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+-    wctx->buffer = ggml_backend_alloc_ctx_tensors(wctx->ctx, backend);
+-    if (!wctx->buffer) {
+-        qt_log(QT_LOG_ERROR, "[WeightCtx] FATAL: failed to allocate backend buffer");
+-        return false;
++    const size_t mapped = wctx_bind_mapped(wctx, ggml_backend_get_device(backend));
++    if (mapped != wctx->pending.size() || !mapped) {
++        wctx->buffer = ggml_backend_alloc_ctx_tensors(wctx->ctx, backend);
++        if (!wctx->buffer) {
++            if (wctx->mapped_buffer) {
++                ggml_backend_buffer_free(wctx->mapped_buffer);
++                wctx->mapped_buffer = nullptr;
++            }
++            qt_log(QT_LOG_ERROR, "[WeightCtx] FATAL: failed to allocate backend buffer");
++            return false;
++        }
++        ggml_backend_buffer_set_usage(wctx->buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    } else {
++        wctx->buffer = wctx->mapped_buffer;
+     }
+-    // Mark as weight buffer so ggml_backend_sched assigns ops to the correct
+-    // backend based on weight location (avoids fallback through expansion).
+-    ggml_backend_buffer_set_usage(wctx->buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+     size_t total = 0;
+     for (auto & pc : wctx->pending) {
++        if (wctx->mapped_buffer && pc.tensor->buffer == wctx->mapped_buffer) {
++            continue;
++        }
+         ggml_backend_tensor_set(pc.tensor, pc.src, pc.offset, pc.nbytes);
+         total += pc.nbytes;
+     }
+@@ -73,6 +137,13 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+ }
+ 
+ static void wctx_free(WeightCtx * wctx) {
++    if (wctx->mapped_buffer) {
++        if (wctx->buffer == wctx->mapped_buffer) {
++            wctx->buffer = nullptr;
++        }
++        ggml_backend_buffer_free(wctx->mapped_buffer);
++        wctx->mapped_buffer = nullptr;
++    }
+     if (wctx->buffer) {
+         ggml_backend_buffer_free(wctx->buffer);
+     }

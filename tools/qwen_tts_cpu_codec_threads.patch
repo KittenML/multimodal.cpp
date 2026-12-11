@@ -1,0 +1,60 @@
+diff --git a/src/backend.h b/src/backend.h
+index 03b5384..9fa457b 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -77,6 +77,43 @@ static ggml_backend_t cpu_backend_new(int n_threads) {
+     return cpu;
+ }
+ 
++// Codec decode thread count (MM_QWEN_TTS_CODEC_THREADS; default the talker's, half of it on Apple silicon). On Apple
++// the codec convs run on the Accelerate matrix unit from one thread, and a large pool only spins at the node barriers
++// beside it (M4, talker 8 threads: codec 2/3/4/6/8 threads 482/403/385/411-510/426-463 ms). Scoped: the talker count
++// comes back when the decode returns.
++struct CodecThreadsScope {
++    ggml_backend_t cpu = NULL;
++    int            restore = 0;
++    explicit CodecThreadsScope(ggml_backend_t cpu_backend) {
++        const char * env = getenv("MM_QWEN_TTS_CODEC_THREADS");
++        int          n   = env ? atoi(env) : 0;
++#if defined(__APPLE__) && defined(__aarch64__)
++        if (!env) {
++            n = backend_cpu_n_threads() / 2;
++        }
++#endif
++        if (n <= 0 || !cpu_backend || n == backend_cpu_n_threads()) {
++            return;
++        }
++        set(cpu_backend, n);
++        cpu     = cpu_backend;
++        restore = backend_cpu_n_threads();
++    }
++    ~CodecThreadsScope() {
++        if (cpu) {
++            set(cpu, restore);
++        }
++    }
++    static void set(ggml_backend_t b, int n) {
++        ggml_backend_dev_t dev = ggml_backend_get_device(b);
++        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : NULL;
++        auto fn = reg ? (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads") : NULL;
++        if (fn) {
++            fn(b, n);
++        }
++    }
++};
++
+ // Collapse exact consecutive duplicate ggml log lines and report the total
+ // count when the run ends (tames the CUDA graph capture "reused" flood).
+ static void qt_ggml_log(enum ggml_log_level level, const char * text, void * user_data) {
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 107beb9..4c03d2f 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -1031,6 +1031,7 @@ static void tts_slot_complete(TtsEngine * e, TtsSlot & s) {
+                 }
+             }
+             Timer              t_codec;
++            CodecThreadsScope  codec_threads(pt->codec.bp.cpu_backend);
+             std::vector<float> audio =
+                 codec_chunked_decode(&pt->codec, codes_kt.data(), num_codebooks, T_dec, chunk_frames, left_ctx_frames, seed);
+             s.perf.codec_ms += t_codec.ms();

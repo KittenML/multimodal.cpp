@@ -1,0 +1,331 @@
+diff --git a/src/community_models/chatterbox_turbo/components/t3_turbo_runtime.h b/src/community_models/chatterbox_turbo/components/t3_turbo_runtime.h
+index cd9d278..96e4637 100644
+--- a/src/community_models/chatterbox_turbo/components/t3_turbo_runtime.h
++++ b/src/community_models/chatterbox_turbo/components/t3_turbo_runtime.h
+@@ -27,6 +27,12 @@ constexpr int32_t kTurboStartSpeechToken = 6561;
+ constexpr int32_t kTurboStopSpeechToken = 6562;
+ constexpr int32_t kTurboMaxSpeechToken = 6560;  // tokens >= kTurboStartSpeechToken are control tokens
+ 
++// CPU and Metal flash attention read K/V through strides and skip all -inf mask blocks, so the decode step can attend
++// straight from the cache and a larger cache costs no compute.
++inline bool turbo_strided_kv(const engine::core::BackendConfig & config) {
++    return config.type == core::BackendType::Cpu || config.type == core::BackendType::Metal;
++}
++
+ std::vector<float> gather_rows(
+     const std::vector<float> & table,
+     int64_t rows,
+@@ -442,7 +448,7 @@ public:
+           hidden_size_(weights.hidden_size),
+           num_heads_(weights.num_heads),
+           head_dim_(weights.hidden_size / weights.num_heads),
+-          cpu_(backend_config_.type == core::BackendType::Cpu) {
++          strided_kv_(turbo_strided_kv(backend_config_)) {
+         if (cache_steps_ <= 0) {
+             throw std::runtime_error("T3TurboDecodeBackendRunner requires positive cache_steps");
+         }
+@@ -487,7 +493,7 @@ public:
+                     value_cache_tensors_[layer_index],
+                     cache_slot_,
+                     attention_mask_,
+-                    cpu_);
++                    strided_kv_);
+                 hidden = out.hidden;
+                 current_keys_.push_back(out.key);
+                 current_values_.push_back(out.value);
+@@ -542,7 +548,9 @@ public:
+     }
+ 
+     bool matches(int64_t cache_steps, const engine::core::BackendConfig & backend_config) const {
+-        return cache_steps_ == cache_steps && same_backend(backend_config_, backend_config);
++        // A larger cache serves a shorter request: rows past the valid steps are masked with -inf.
++        return (strided_kv_ ? cache_steps_ >= cache_steps : cache_steps_ == cache_steps) &&
++            same_backend(backend_config_, backend_config);
+     }
+ 
+     void import_state(const T3TurboCacheState & state) {
+@@ -594,7 +602,7 @@ public:
+         attention_mask_scratch_.assign(static_cast<size_t>(cache_steps_), 0.0f);
+         for (int64_t step = masked_prefix_begin; step < cache_steps_; ++step) {
+             // -inf lets CPU flash attention skip unused cache rows; exp(-10000 - max) is already exactly 0.
+-            attention_mask_scratch_[static_cast<size_t>(step)] = cpu_ ? -INFINITY : -10000.0f;
++            attention_mask_scratch_[static_cast<size_t>(step)] = strided_kv_ ? -INFINITY : -10000.0f;
+         }
+         core::write_tensor_f32(input_hidden_, input_hidden);
+         core::write_tensor_i32(cache_slot_, std::vector<int32_t>{static_cast<int32_t>(cache_state_.steps)});
+@@ -628,7 +636,7 @@ private:
+     int64_t hidden_size_ = 0;
+     int64_t num_heads_ = 0;
+     int64_t head_dim_ = 0;
+-    bool cpu_ = false;
++    bool strided_kv_ = false;
+     core::TensorValue input_hidden_;
+     core::TensorValue cache_slot_;
+     core::TensorValue attention_mask_;
+diff --git a/src/community_models/chatterbox_turbo/s3gen_turbo.cpp b/src/community_models/chatterbox_turbo/s3gen_turbo.cpp
+index c4f7bc2..b48de2c 100644
+--- a/src/community_models/chatterbox_turbo/s3gen_turbo.cpp
++++ b/src/community_models/chatterbox_turbo/s3gen_turbo.cpp
+@@ -1,9 +1,14 @@
+ #include "engine/community_models/chatterbox_turbo/s3gen_turbo.h"
+ 
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
+ #include <stdexcept>
+ 
+ namespace engine::community_models::chatterbox_turbo {
+ 
++void turbo_prof_memory(const char * where);  // tts.cpp
++
+ std::shared_ptr<ChatterboxTurboS3Gen> ChatterboxTurboS3Gen::load(
+     std::shared_ptr<const engine::assets::TensorSource> s3gen_source,
+     const engine::core::ExecutionContext & execution_context,
+@@ -25,6 +30,9 @@ engine::codecs::s3gen::S3GenInferenceOutputs ChatterboxTurboS3Gen::synthesize(
+     uint64_t vocoder_seed) const {
+     // n_cfm_timesteps=2 matches tts_turbo.py's ChatterboxTurboTTS.generate default; cfg_rate and
+     // cosine_schedule are unused on the meanflow path.
++    const bool prof = std::getenv("MM_TURBO_PROF") != nullptr;
++    engine::codecs::s3gen::S3GenTimingBreakdown timing;
++    const auto started = std::chrono::steady_clock::now();
+     const auto mel = runtime_->token_to_mel(
+         ref_dict,
+         speech_tokens,
+@@ -34,9 +42,18 @@ engine::codecs::s3gen::S3GenInferenceOutputs ChatterboxTurboS3Gen::synthesize(
+         /*cosine_schedule=*/false,
+         /*full_noise=*/{},
+         flow_seed,
+-        /*timing=*/nullptr);
++        prof ? &timing : nullptr);
+ 
++    const auto mel_done = std::chrono::steady_clock::now();
++    if (prof) turbo_prof_memory("after-mel");
+     const auto voc = runtime_->decode_waveform(mel.mel, mel.frames, vocoder_seed);
++    if (prof) {
++        using ms = std::chrono::duration<double, std::milli>;
++        std::fprintf(stderr, "turbo-prof s3gen tokens=%zu mel_frames=%lld mel_ms=%.1f embed_ms=%.1f encoder_ms=%.1f mu_ms=%.1f cfm_ms=%.1f voc_ms=%.1f\n",
++            speech_tokens.size(), static_cast<long long>(mel.frames), ms(mel_done - started).count(), timing.token2mel_embed_ms,
++            timing.token2mel_encoder_ms, timing.token2mel_mu_ms, timing.token2mel_cfm_ms, ms(std::chrono::steady_clock::now() - mel_done).count());
++        std::fflush(stderr);
++    }
+ 
+     engine::codecs::s3gen::S3GenInferenceOutputs outputs;
+     outputs.waveform = voc.waveform;
+diff --git a/src/community_models/chatterbox_turbo/t3_turbo_component.cpp b/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
+index c25f880..ca00a63 100644
+--- a/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
++++ b/src/community_models/chatterbox_turbo/t3_turbo_component.cpp
+@@ -132,6 +132,43 @@ void add_wpe_in_place(
+     }
+ }
+ 
++// Dequantises only the requested rows; per row this is the same conversion tensor_data_to_f32 applies, so the
++// values are bit-identical to gather_rows(tensor_data_to_f32(table), ids) without materialising the F32 table.
++std::vector<float> tensor_rows_f32(const engine::assets::TensorData & table, const std::vector<int32_t> & ids) {
++    const int64_t cols = table.shape.last_dim();
++    const int64_t rows = table.shape.prefix_elements();
++    const size_t row_bytes = ggml_row_size(table.type, cols);
++    const ggml_type_traits * traits = ggml_get_type_traits(table.type);
++    std::vector<float> out(ids.size() * static_cast<size_t>(cols));
++    for (size_t i = 0; i < ids.size(); ++i) {
++        if (ids[i] < 0 || ids[i] >= rows) {
++            throw std::runtime_error("chatterbox_turbo embedding index out of range");
++        }
++        const std::byte * src = table.bytes.data() + static_cast<size_t>(ids[i]) * row_bytes;
++        float * dst = out.data() + i * static_cast<size_t>(cols);
++        if (table.type == GGML_TYPE_F32) {
++            std::memcpy(dst, src, static_cast<size_t>(cols) * sizeof(float));
++        } else if (table.type == GGML_TYPE_F16) {
++            ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t *>(src), dst, cols);
++        } else if (table.type == GGML_TYPE_BF16) {
++            ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t *>(src), dst, cols);
++        } else if (traits != nullptr && traits->to_float != nullptr) {
++            traits->to_float(src, dst, cols);
++        } else {
++            throw std::runtime_error("chatterbox_turbo embedding type is not readable as F32");
++        }
++    }
++    return out;
++}
++
++std::vector<int32_t> position_ids(int64_t start, int64_t count) {
++    std::vector<int32_t> ids(static_cast<size_t>(count));
++    for (int64_t i = 0; i < count; ++i) {
++        ids[static_cast<size_t>(i)] = static_cast<int32_t>(start + i);
++    }
++    return ids;
++}
++
+ }  // namespace
+ 
+ T3TurboGenerateOutputs T3TurboInferenceComponent::generate_speech_tokens(const T3TurboGenerateRequest & request) const {
+@@ -140,11 +177,6 @@ T3TurboGenerateOutputs T3TurboInferenceComponent::generate_speech_tokens(const T
+     const int64_t speech_vocab = weights_->speech_vocab;
+     TurboMt19937 rng(request.seed == 0 ? 0x2A2A2A2AU : request.seed);
+ 
+-    const auto wpe_weight = engine::assets::tensor_data_to_f32("wpe.weight", weights_->wpe_weight);
+-    const auto text_embedding_weight =
+-        engine::assets::tensor_data_to_f32("text_emb.weight", weights_->text_embedding_weight);
+-    const auto speech_embedding_weight =
+-        engine::assets::tensor_data_to_f32("speech_emb.weight", weights_->speech_embedding_weight);
+ 
+     std::vector<int32_t> generated_ids = request.initial_speech_tokens;
+     if (generated_ids.empty()) {
+@@ -166,7 +198,7 @@ T3TurboGenerateOutputs T3TurboInferenceComponent::generate_speech_tokens(const T
+             auto cond_embeddings =
+                 build_cond_embeddings(*weights_, request.speaker_embedding, request.cond_prompt_speech_tokens);
+             const int64_t cond_length = static_cast<int64_t>(cond_embeddings.size()) / hidden_size;
+-            add_wpe_in_place(cond_embeddings, wpe_weight, hidden_size, 0);
++            add_wpe_in_place(cond_embeddings, tensor_rows_f32(weights_->wpe_weight, position_ids(0, cond_length)), hidden_size, 0);
+ 
+             auto runner = state_->get_runner(cond_length, backend_config, *weights_);
+             T3TurboCacheState initial_cache;
+@@ -202,14 +234,15 @@ T3TurboGenerateOutputs T3TurboInferenceComponent::generate_speech_tokens(const T
+ 
+     std::vector<float> dynamic_embeddings(static_cast<size_t>(dynamic_length * hidden_size), 0.0f);
+     if (text_length > 0) {
+-        const auto text_emb = gather_rows(text_embedding_weight, weights_->text_vocab, hidden_size, request.text_tokens);
++        const auto text_emb = tensor_rows_f32(weights_->text_embedding_weight, request.text_tokens);
+         std::copy(text_emb.begin(), text_emb.end(), dynamic_embeddings.begin());
+     }
+     {
+-        const auto speech_emb = gather_rows(speech_embedding_weight, weights_->speech_vocab, hidden_size, generated_ids);
++        const auto speech_emb = tensor_rows_f32(weights_->speech_embedding_weight, generated_ids);
+         std::copy(speech_emb.begin(), speech_emb.end(), dynamic_embeddings.begin() + static_cast<ptrdiff_t>(text_length * hidden_size));
+     }
+-    add_wpe_in_place(dynamic_embeddings, wpe_weight, hidden_size, prefix_cache.cond_length);
++    add_wpe_in_place(
++        dynamic_embeddings, tensor_rows_f32(weights_->wpe_weight, position_ids(prefix_cache.cond_length, dynamic_length)), hidden_size, 0);
+ 
+     auto step_started = std::chrono::steady_clock::now();
+     T3TurboPrefillOutput prefill_output;
+@@ -228,7 +261,9 @@ T3TurboGenerateOutputs T3TurboInferenceComponent::generate_speech_tokens(const T
+     const int64_t prefill_cache_steps = prefix_cache.cond_length + dynamic_length;
+     {
+         std::lock_guard<std::mutex> lock(state_->mutex);
+-        auto runner = state_->get_runner(prefill_cache_steps + request.max_new_tokens, backend_config, *weights_);
++        // Round the KV capacity up so requests of similar length reuse one decode runner (unused rows are masked).
++        const int64_t capacity = prefill_cache_steps + request.max_new_tokens;
++        auto runner = state_->get_runner(turbo_strided_kv(backend_config) ? (capacity + 255) / 256 * 256 : capacity, backend_config, *weights_);
+         runner->import_state(prefill_output.cache);
+     }
+ 
+@@ -256,12 +291,10 @@ T3TurboGenerateOutputs T3TurboInferenceComponent::generate_speech_tokens(const T
+             break;
+         }
+ 
+-        std::vector<float> next_embed(speech_embedding_weight.begin() + static_cast<ptrdiff_t>(next_token * hidden_size),
+-            speech_embedding_weight.begin() + static_cast<ptrdiff_t>((next_token + 1) * hidden_size));
+-        const float * pos_row = wpe_weight.data() +
+-            static_cast<ptrdiff_t>((prefill_cache_steps + step) * hidden_size);
++        std::vector<float> next_embed = tensor_rows_f32(weights_->speech_embedding_weight, {next_token});
++        const auto pos_row = tensor_rows_f32(weights_->wpe_weight, {static_cast<int32_t>(prefill_cache_steps + step)});
+         for (int64_t i = 0; i < hidden_size; ++i) {
+-            next_embed[static_cast<size_t>(i)] += pos_row[i];
++            next_embed[static_cast<size_t>(i)] += pos_row[static_cast<size_t>(i)];
+         }
+ 
+         step_started = std::chrono::steady_clock::now();
+diff --git a/src/community_models/chatterbox_turbo/t3_turbo_weights.cpp b/src/community_models/chatterbox_turbo/t3_turbo_weights.cpp
+index 07a3aa9..87a3339 100644
+--- a/src/community_models/chatterbox_turbo/t3_turbo_weights.cpp
++++ b/src/community_models/chatterbox_turbo/t3_turbo_weights.cpp
+@@ -103,13 +103,7 @@ std::shared_ptr<const T3TurboInferenceWeights> load_t3_turbo_inference_weights(
+     weights->ln_f_bias = source.require_f32("output_norm.bias", {hidden});
+     weights->ln_f_bias_tensor = weights->store->load_f32_tensor(source, "output_norm.bias", {hidden});
+ 
+-    weights->text_head_weight = load_graph_weight(
+-        *weights->store,
+-        source,
+-        "text_head.weight",
+-        graph_weight_storage_type,
+-        source.require_metadata("text_head.weight").shape,
+-        load_reference_f32_graph_weights);
++    // Turbo only samples speech tokens, so the text head (50276 x 1024) is never part of a graph: not loaded.
+     weights->speech_head_weight = load_graph_weight(
+         *weights->store,
+         source,
+diff --git a/src/community_models/chatterbox_turbo/tts.cpp b/src/community_models/chatterbox_turbo/tts.cpp
+index 194dbe0..f0eb7d5 100644
+--- a/src/community_models/chatterbox_turbo/tts.cpp
++++ b/src/community_models/chatterbox_turbo/tts.cpp
+@@ -2,11 +2,34 @@
+ 
+ #include "engine/community_models/chatterbox_turbo/text_tokenizer_turbo.h"
+ 
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <stdexcept>
+ 
++#if defined(__APPLE__)
++#include <mach/mach.h>
++#endif
++
+ namespace engine::community_models::chatterbox_turbo {
+ 
++// MM_TURBO_PROF: phys_footprint now / process peak in MiB (what iOS jetsam counts).
++void turbo_prof_memory(const char * where) {
++    if (std::getenv("MM_TURBO_PROF") == nullptr) return;
++#if defined(__APPLE__)
++    task_vm_info_data_t info;
++    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
++    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS) {
++        std::fprintf(stderr, "turbo-prof mem %s fp_mib=%.1f peak_mib=%.1f\n", where, info.phys_footprint / 1048576.0,
++            info.ledger_phys_footprint_peak / 1048576.0);
++        std::fflush(stderr);
++    }
++#else
++    (void)where;
++#endif
++}
++
+ namespace {
+ 
+ // Chatterbox Turbo's speech-token control ids (tts_turbo.py / s3gen/const.py). Not exposed via
+@@ -41,10 +64,15 @@ ChatterboxTurboTTSComponent::ChatterboxTurboTTSComponent(
+         assets_->resources.require_file("tokenizer_merges"),
+         assets_->resources.require_file("tokenizer_special_tokens"));
+ 
+-    auto t3_weights = load_t3_turbo_inference_weights(*assets_->t3_turbo_weights, execution_context);
++    turbo_prof_memory("before-weights");
++    // No host F32 copies of the graph weights: nothing reads T3TurboGraphWeight::values, and they cost ~1.4 GB.
++    auto t3_weights = load_t3_turbo_inference_weights(
++        *assets_->t3_turbo_weights, execution_context, engine::assets::TensorStorageType::Native, false);
+     t3_ = std::make_unique<T3TurboInferenceComponent>(t3_weights, execution_context);
++    turbo_prof_memory("t3-weights");
+ 
+     s3gen_ = ChatterboxTurboS3Gen::load(assets_->s3gen_weights, execution_context);
++    turbo_prof_memory("s3gen-weights");
+ 
+     const auto & conds = *assets_->builtin_conditionals_turbo;
+     builtin_speaker_embedding_ = conds.require_f32("t3.speaker_emb", {t3_weights->speaker_embed_size});
+@@ -78,7 +106,16 @@ engine::codecs::s3gen::S3GenInferenceOutputs ChatterboxTurboTTSComponent::genera
+     request.repetition_penalty = config.repetition_penalty;
+     request.seed = config.seed;
+ 
++    const auto t3_started = std::chrono::steady_clock::now();
+     const auto t3_outputs = t3_->generate_speech_tokens(request);
++    const double t3_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t3_started).count();
++    if (std::getenv("MM_TURBO_PROF") != nullptr) {
++        std::fprintf(stderr, "turbo-prof t3 text_tokens=%zu speech_tokens=%lld t3_ms=%.1f prefix_ms=%.1f prefill_ms=%.1f decode_ms=%.1f\n",
++            request.text_tokens.size(), static_cast<long long>(t3_outputs.token_count), t3_ms, t3_outputs.prefix_cache_build_ms,
++            t3_outputs.prefill_runner_ms, t3_outputs.decode_runner_ms);
++        std::fflush(stderr);
++    }
++    turbo_prof_memory("after-t3");
+ 
+     std::vector<int32_t> speech_tokens;
+     speech_tokens.reserve(t3_outputs.predicted_tokens.size() + 3);
+@@ -91,7 +128,9 @@ engine::codecs::s3gen::S3GenInferenceOutputs ChatterboxTurboTTSComponent::genera
+     speech_tokens.push_back(kS3GenSilenceToken);
+     speech_tokens.push_back(kS3GenSilenceToken);
+ 
+-    return s3gen_->synthesize(builtin_ref_dict_, speech_tokens, config.seed, config.seed);
++    auto out = s3gen_->synthesize(builtin_ref_dict_, speech_tokens, config.seed, config.seed);
++    turbo_prof_memory("after-s3gen");
++    return out;
+ }
+ 
+ }  // namespace engine::community_models::chatterbox_turbo

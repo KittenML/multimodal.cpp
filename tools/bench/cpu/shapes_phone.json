@@ -1,0 +1,22 @@
+{
+ "_doc": "Phone (arm64) S0 shapes: the x86 shapes.json operators with the three largest Kokoro generator convs shortened in time (t) so one call stays under ~0.3 s on an A78 core; channels, kernel and dilation unchanged. Same ids with a _ph suffix where t changed.",
+ "conv1d": [
+  {"id": "kokoro_gen1_k3d1_ph", "args": "ci=256 co=256 k=3 d=1 t=2800", "src": "Kokoro generator stage 1 resblock conv, t halved"},
+  {"id": "kokoro_gen1_k11d5_ph", "args": "ci=256 co=256 k=11 d=5 t=2800", "src": "Kokoro generator stage 1 k11 d5, t halved"},
+  {"id": "kokoro_gen2_k7d3_ph", "args": "ci=128 co=128 k=7 d=3 t=8400", "src": "Kokoro generator stage 2 k7 d3, t quartered"},
+  {"id": "kokoro_gen2_k11d5_ph", "args": "ci=128 co=128 k=11 d=5 t=8400", "src": "Kokoro generator stage 2 k11 d5, t quartered"},
+  {"id": "kokoro_dec_k3", "args": "ci=1024 co=1024 k=3 d=1 t=560", "src": "Kokoro decoder conv at 1024 ch"},
+  {"id": "sano_bank24_k7d12", "args": "ci=24 co=24 k=7 d=12 t=66150", "src": "Sano res2 bank 24 ch k7 d12"},
+  {"id": "sano_bank24_k3d1", "args": "ci=24 co=24 k=3 d=1 t=66150", "src": "Sano res2 bank 24 ch k3 d1"},
+  {"id": "sano_bank48_k5d3", "args": "ci=48 co=48 k=5 d=3 t=16538", "src": "Sano 48-ch bank k5 d3"},
+  {"id": "sano_pre_k7", "args": "ci=192 co=192 k=7 d=1 t=260", "src": "Sano conv_pre 192x192 k7"}
+ ],
+ "gemm": [
+  {"id": "bert_ffn_up", "args": "m=115 n=2048 k=768", "src": "Kokoro PL-BERT FFN up"},
+  {"id": "bert_ffn_down", "args": "m=115 n=768 k=2048", "src": "Kokoro PL-BERT FFN down"},
+  {"id": "bert_qkv", "args": "m=115 n=2304 k=768", "src": "Kokoro PL-BERT fused QKV"},
+  {"id": "lstm_inproj", "args": "m=280 n=2048 k=640", "src": "Kokoro bi-LSTM input projection"},
+  {"id": "conformer_ffn_up", "args": "m=148 n=4096 k=1024", "src": "IndicConformer FFN up (the indic-phone GEMM)"},
+  {"id": "conformer_ffn_down", "args": "m=148 n=1024 k=4096", "src": "IndicConformer FFN down"}
+ ]
+}

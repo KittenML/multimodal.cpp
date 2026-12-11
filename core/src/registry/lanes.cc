@@ -1,0 +1,201 @@
+// lanes.json: parse, resolve, serialise; the built-in table; the plugin registry.
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+#include "json_lite.h"
+#include "vc/registry.h"
+
+namespace vc {
+class ModelRegistry;
+}
+void mm_register_builtin_models(vc::ModelRegistry& registry);  // generated: builtin_models.cc
+
+namespace vc {
+
+namespace {
+
+constexpr const char* kSchema = "multimodal.lanes.v1";
+
+Status entry_from_json(const json::Value& v, size_t index, LaneEntry* e, std::vector<std::string>* warnings) {
+  const std::string where = "entries[" + std::to_string(index) + "]";
+  if (!v.is_object()) return Status::Error(MM_ERR_INVALID_ARGUMENT, where + " is not an object");
+  static const char* kKnown[] = {"model", "lane", "mode", "backend", "tier", "precision", "evidence", "status",
+                                 "reason", "options", "notes"};
+  for (const auto& kv : v.obj) {
+    bool known = false;
+    for (const char* k : kKnown) known = known || kv.first == k;
+    if (!known && warnings) warnings->push_back(where + ": unknown key '" + kv.first + "' ignored");
+  }
+  for (const char* req : {"model", "lane", "backend", "tier", "status"}) {
+    const json::Value* f = v.get(req);
+    if (!f || !f->is_string() || f->str.empty())
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, where + ": missing string '" + req + "'");
+  }
+  e->model = v.string_or("model", "");
+  e->lane = v.string_or("lane", "");
+  e->mode = v.string_or("mode", "default");
+  e->backend = v.string_or("backend", "");
+  e->tier = v.string_or("tier", "");
+  e->precision = v.string_or("precision", "");
+  e->evidence = v.string_or("evidence", "");
+  e->status = v.string_or("status", "");
+  e->reason = v.string_or("reason", "");
+  if (e->tier != "X" && e->tier != "P")
+    return Status::Error(MM_ERR_INVALID_ARGUMENT, where + ": tier must be \"X\" or \"P\"");
+  if (e->status != "active" && e->status != "skipped" && e->status != "disabled" && e->status != "planned")
+    return Status::Error(MM_ERR_INVALID_ARGUMENT, where + ": status must be active|skipped|disabled|planned");
+  if ((e->status == "skipped" || e->status == "disabled") && e->reason.empty())
+    return Status::Error(MM_ERR_INVALID_ARGUMENT, where + ": a skipped or disabled entry needs a reason");
+  if (const json::Value* o = v.get("options")) {
+    if (!o->is_object()) return Status::Error(MM_ERR_INVALID_ARGUMENT, where + ": options must be an object");
+    e->options_json = json::dump(*o);
+  }
+  return Status::Ok();
+}
+
+}  // namespace
+
+Status LanesTable::parse(std::string_view text, LanesTable* out, std::vector<std::string>* warnings) {
+  json::Value root;
+  std::string err;
+  if (!json::parse(text, &root, &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, "lanes.json: " + err);
+  if (!root.is_object()) return Status::Error(MM_ERR_INVALID_ARGUMENT, "lanes.json: top level must be an object");
+  if (root.string_or("schema", "") != kSchema)
+    return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("lanes.json: schema must be \"") + kSchema + "\"");
+  const json::Value* entries = root.get("entries");
+  if (!entries || !entries->is_array()) return Status::Error(MM_ERR_INVALID_ARGUMENT, "lanes.json: missing entries[]");
+  LanesTable t;
+  for (size_t k = 0; k < entries->arr.size(); ++k) {
+    LaneEntry e;
+    Status s = entry_from_json(entries->arr[k], k, &e, warnings);
+    if (!s.ok()) return s;
+    for (const auto& prev : t.entries_)
+      if (prev.model == e.model && prev.lane == e.lane && prev.mode == e.mode)
+        return Status::Error(MM_ERR_INVALID_ARGUMENT, "lanes.json: duplicate entry for (" + e.model + ", " + e.lane +
+                                                          ", " + e.mode + ")");
+    t.entries_.push_back(std::move(e));
+  }
+  *out = std::move(t);
+  return Status::Ok();
+}
+
+Status LanesTable::load_file(const std::string& path, LanesTable* out, std::vector<std::string>* warnings) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return Status::Error(MM_ERR_INVALID_ARGUMENT, "cannot read lanes.json: " + path);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return parse(ss.str(), out, warnings);
+}
+
+const LaneEntry* LanesTable::resolve(std::string_view model, std::string_view lane, std::string_view mode) const {
+  if (mode.empty()) mode = "default";
+  const std::string_view lanes[] = {lane, "*"};
+  const std::string_view modes[] = {mode, "default"};
+  for (const auto l : lanes)
+    for (const auto m : modes)
+      for (const auto& e : entries_)
+        if (e.model == model && e.lane == l && e.mode == m) return e.status == "active" ? &e : nullptr;
+  return nullptr;
+}
+
+std::string LanesTable::to_json(const LaneEntry& e) {
+  std::string o = "{";
+  auto field = [&](const char* k, const std::string& v, bool comma = true) {
+    o += json::quote(k);
+    o += ':';
+    o += json::quote(v);
+    if (comma) o += ',';
+  };
+  field("model", e.model);
+  field("lane", e.lane);
+  field("mode", e.mode);
+  field("backend", e.backend);
+  field("tier", e.tier);
+  field("precision", e.precision);
+  field("evidence", e.evidence);
+  field("status", e.status);
+  field("reason", e.reason);
+  o += "\"options\":" + (e.options_json.empty() ? std::string("{}") : e.options_json);
+  o += '}';
+  return o;
+}
+
+// The table compiled into the library. Tests check that its backend entries agree with config/lanes.json.
+const LanesTable& LanesTable::builtin() {
+  static const LanesTable table = [] {
+    LanesTable t;
+    auto add = [&](const char* model, const char* lane, const char* backend, const char* tier, const char* precision,
+                   const char* evidence) {
+      LaneEntry e;
+      e.model = model;
+      e.lane = lane;
+      e.mode = "default";
+      e.backend = backend;
+      e.tier = tier;
+      e.precision = precision;
+      e.evidence = evidence;
+      e.status = "active";
+      t.entries_.push_back(std::move(e));
+    };
+    add("stub-tts", "*", "cpu-stub", "X", "fp32", "");
+    add("stub-asr", "*", "cpu-stub", "X", "fp32", "");
+    // IndicConformer uses the native ARM64 backend on Android and Apple silicon.
+    add("indic-conformer", "android-arm64", "vcn-arm64", "X", "fp32", "");
+#if defined(__APPLE__) && defined(__aarch64__)
+    add("indic-conformer", "cpu-arm64", "vcn-arm64", "X", "fp32", "");
+#endif
+#if defined(MM_HAVE_MODEL_KOKORO) || defined(__ANDROID__)
+    // Android apps can use Kokoro on the CPU without supplying a lanes.json file.
+    // The plugin's own defaults apply (fp32 direct conv); load options choose the Winograd row.
+    add("kokoro", "android-arm64", "vcn-arm64", "X", "fp32", "");
+#endif
+    return t;
+  }();
+  return table;
+}
+
+ModelRegistry::ModelRegistry() = default;
+
+ModelRegistry& ModelRegistry::instance() {
+  static ModelRegistry* r = [] {
+    auto* reg = new ModelRegistry();  // never destroyed: plugins have static lifetime
+    mm_register_builtin_models(*reg);
+    return reg;
+  }();
+  return *r;
+}
+
+void ModelRegistry::add(ModelPlugin* plugin) {
+  if (!plugin) return;
+  for (auto* p : plugins_)
+    if (std::string_view(p->name()) == plugin->name()) return;
+  plugins_.push_back(plugin);
+}
+
+ModelPlugin* ModelRegistry::find(std::string_view name) const {
+  for (auto* p : plugins_)
+    if (std::string_view(p->name()) == name) return p;
+  return nullptr;
+}
+
+std::string detect_lane(int32_t device_kind, int32_t device) {
+  (void)device;
+  if (const char* env = std::getenv("MM_LANE"); env && *env) return env;
+  switch (device_kind) {
+    case MM_DEVICE_CUDA: return "nvidia";
+    case MM_DEVICE_HIP: return "amd";
+    case MM_DEVICE_METAL: return "metal";
+    case MM_DEVICE_VULKAN: return "vulkan";
+    default: break;
+  }
+#if defined(__ANDROID__)
+  return "android-arm64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  return "cpu-arm64";
+#else
+  return "cpu-x86_64";
+#endif
+}
+
+}  // namespace vc

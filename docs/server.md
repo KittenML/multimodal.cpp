@@ -1,0 +1,120 @@
+# HTTP API
+
+After [installing Multimodal.cpp](install.md), pull a model and start the server.
+
+```sh
+multimodal pull kokoro
+multimodal serve
+```
+
+This run uses a cached Kokoro model.
+
+```text
+kokoro:f32 already up to date
+serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
+```
+
+The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
+
+On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin. JSON routes require `Content-Type: application/json`.
+
+A model loads on its first request. `--keep-alive` controls how long a model stays loaded after its last request. The default is `5m`. Use `--keep-alive 0` to unload it as soon as it goes idle. `--max-memory` defaults to `24GB` and counts each model's estimate (or `1GB` if missing) plus `0.5GB` per runner. When space is needed, the least recently used idle model unloads first. If a runner runs out of memory during startup, or exits during startup with idle runners present, the server unloads all idle runners and retries once.
+
+Requests wait in FIFO order for their model and precision until served or disconnected, with HTTP 429 and `Retry-After: 1` when 512 requests are already waiting server-wide.
+
+## Health and models
+
+```sh
+curl -fsS http://127.0.0.1:8000/health
+```
+
+```json
+{"status":"ok"}
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/models
+curl -fsS http://127.0.0.1:8000/v1/models/kokoro
+```
+
+`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+
+## POST /v1/generate
+
+This endpoint takes a `model` and accepts `task`, `prompt`, `inputs` by role, and `params` by name. Supply inputs such as images or audio as base64 strings or public URLs. Check `/v1/models/{id}` for accepted tasks, input roles, and parameters. The response matches the model-specific route below.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","task":"tts","prompt":"Hello","params":{"response_format":"wav"}}' \
+  -o hello.wav
+```
+
+## POST /v1/audio/speech
+
+Send JSON with `model` and `input`. Optional fields include `voice`, `language`, `speed`, `seed`, `stream`, and a model-specific `control` object. Supported models also accept sampler fields such as `temperature`, `top_p`, `top_k`, `max_tokens` and `cfg_scale`. For cloning on supported models, send `reference_audio_b64` and, when required, `reference_text` at the top level.
+
+`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. The speech body limit is 9 MiB. The overall request body limit is 25 MiB.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"wav"}' \
+  -o hello.wav
+```
+
+## POST /v1/audio/transcriptions
+
+Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio.
+
+## POST /v1/audio/translations
+
+Send the same multipart fields to translate speech into English with a model that supports translation.
+
+## Image and video
+
+All three routes take a JSON `prompt` and `model`. Optional fields include `size` as `WIDTHxHEIGHT` or `width` and `height`, `steps`, `seed`, `guidance_scale` and `negative_prompt`. You can request one buffered result with `n:1` and `response_format:"b64_json"`. See the model guides for size and feature limits.
+
+### POST /v1/images/generations
+
+Returns a PNG in `image_b64`. Some models accept `boxes` or `prompt_upsampling`.
+
+### POST /v1/images/edits
+
+Send `image` as a base64 PNG or an ordered array of base64 PNGs. Some models accept `output_resolution`.
+
+### POST /v1/clips and /v1/videos
+
+`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. The server infers `task` from the references. For generated audio where supported, set `audio` to true. See [LTX-2.5](models/ltx.md) for audio and guides and [Wan2.2](models/wan.md) for `flow_shift`.
+
+## Streaming
+
+With a model that supports live output, the server forwards chunks as the model produces them. For speech, set `stream:true` and `response_format:"pcm"` for chunked audio. Add `stream_format:"sse"` for server-sent events containing audio deltas and a done event. For uploaded transcription, set the multipart field `stream=true` for server-sent events.
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","response_format":"pcm","stream":true,"stream_format":"sse"}'
+```
+
+For speech models that support NDJSON, send `Accept: application/x-ndjson` and include the native `sample_rate`, `channels:1`, `encoding:"pcm_s16le"`, `stream:true`, an integer `seed` and a `settings` object. The response contains `metadata`, base64 PCM in `audio` events and a `final` object. Use regular JSON for cloning.
+
+### WebSocket speech and live transcription
+
+Use a WebSocket client and wait for `session.created` before sending input.
+
+- `GET /v1/audio/speech/stream`. Send `{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}` for a complete input. With a compatible model, send `session.config` with the model and voice, then `input_text.append` with each `text` fragment. Send `input_text.commit` to commit buffered text and `input_text.done` to end input. The server sends binary audio and a `speech.done` event.
+- `GET /v1/audio/transcriptions/stream`. Select a model and build that support live audio input. For native Qwen3-ASR on ROCm, send `{"type":"session.config","session":{"model":"qwen3-asr"}}`. The session also accepts `language`, `prompt` and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta` and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
+
+## Errors
+
+HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. Invalid requests return 400, unknown model IDs return 404, and models that need to be pulled or cannot load return 503.
+
+```sh
+curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8000/v1/models/unknown
+```
+
+```text
+{"error":{"code":"model_not_found","hint":"see: multimodal list","message":"no model named 'unknown'"}}
+HTTP 404
+```

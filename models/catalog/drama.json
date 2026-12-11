@@ -1,0 +1,53 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "drama",
+  "aliases": ["drama3-small"],
+  "name": "Drama3 Small",
+  "kind": "speech",
+  "runner": "ggml-tts",
+  "server_model": "drama",
+  "license": "Fish Audio Community License",
+  "license_url": "https://huggingface.co/fishaudio/drama-3",
+  "gated": false,
+  "tasks": ["tts", "clone"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true},
+    "ref_audio": {"types": ["wav"], "tasks": ["clone"], "server": "reference_audio_b64", "required": true},
+    "ref_text": {"types": ["txt"], "tasks": ["clone"], "server": "reference_text"}
+  },
+  "params": {
+    "reference_text": {"type": "string", "server": "reference_text"},
+    "voice": {"type": "enum", "values": ["default"], "default": "default", "flag": "--voice", "server": "voice"}
+  },
+  "outputs": {
+    "sample_rate": 44100,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "iq3_xxs": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Drama3-Small-GGUF/drama3-small-iq3_xxs.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "drama",
+        "backend": "multimodal",
+        "pack": "$file:Drama3-Small-GGUF/drama3-small-iq3_xxs.gguf",
+        "revision": "4a3078e885344bb9b24d511cec389d2726854d15",
+        "dtype": "iq3_xxs",
+        "quant": "iq3_xxs",
+        "default_voice": "default"
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "clone": "partial",
+    "stream": "partial",
+    "expression_tags": "partial",
+    "languages": "partial"
+  }
+}

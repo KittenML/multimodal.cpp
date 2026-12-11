@@ -1,0 +1,432 @@
+#include "flux_image_3_pipeline.h"
+
+#include "flux_image_3_text.h"
+#include "flux_image_3_vae.h"
+#include "minimax_h3_weights.h"
+#include "qwen_image_21.h"
+
+#include <ggml-alloc.h>
+#include <ggml-backend.h>
+#include <ggml-cpu.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <cstdio>
+#include <chrono>
+#include <cstring>
+#include <random>
+#include <memory>
+#include <mutex>
+#include <list>
+#include <stdexcept>
+#include <string>
+
+namespace vc::media {
+namespace {
+
+constexpr size_t kLatentChannels = 32;
+constexpr size_t kPackedChannels = 4 * kLatentChannels;
+constexpr size_t kTextChannels = 20480;
+constexpr float kSpatialRopeScale = 0.5f;
+using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
+using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
+
+Context context(size_t bytes) {
+  Context result(ggml_init({bytes, nullptr, true}), &ggml_free);
+  if (!result) throw std::runtime_error("FLUX Image graph context allocation failed");
+  return result;
+}
+
+void set(ggml_tensor* tensor, const void* data) { ggml_backend_tensor_set(tensor, data, 0, ggml_nbytes(tensor)); }
+
+// Per-graph GEMM route on ROCm. rocBLAS reads ROCBLAS_USE_HIPBLASLT once per handle, inside rocblas_create_handle,
+// and GGML's HIP backend creates one hipBLAS (rocBLAS) handle per backend context on that context's first GEMM.
+// FLUX opens the text encoder and the image graphs (denoiser, txt_in projection, VAE) on separate backend contexts,
+// so setting the variable only while image graphs run gives the image context a hipBLASLt handle and leaves the text
+// context (whose handle is created during text encoding, outside this scope) on rocBLAS.
+// Opt-in: MM_FLUX_DENOISER_HIPBLASLT=1. Leave ROCBLAS_USE_HIPBLASLT unset in the process environment.
+class ImageGemmRoute {
+ public:
+  ImageGemmRoute() : active_(enabled()) {
+#ifndef _WIN32  // ROCm on Linux only; POSIX setenv
+    if (!active_) return;
+    if (const char* old = std::getenv(kName)) previous_ = old, had_previous_ = true;
+    setenv(kName, "1", 1);
+#endif
+  }
+  ~ImageGemmRoute() {
+#ifndef _WIN32
+    if (!active_) return;
+    if (had_previous_) setenv(kName, previous_.c_str(), 1);
+    else unsetenv(kName);
+#endif
+  }
+  ImageGemmRoute(const ImageGemmRoute&) = delete;
+  ImageGemmRoute& operator=(const ImageGemmRoute&) = delete;
+
+ private:
+  static constexpr const char* kName = "ROCBLAS_USE_HIPBLASLT";
+  static bool enabled() {
+    static const bool on = [] { const char* v = std::getenv("MM_FLUX_DENOISER_HIPBLASLT"); return v && v[0] == '1'; }();
+    return on;
+  }
+  bool active_;
+  bool had_previous_ = false;
+  std::string previous_;
+};
+
+class Graph {
+ public:
+  Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend,
+        ggml_backend* blas = nullptr, ggml_cgraph* graph = nullptr)
+      : backend_(backend), graph_(graph ? graph : ggml_new_graph_custom(operations, 16384, false)),
+        inputs_(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free),
+        workspace_(nullptr, &ggml_gallocr_free),
+        scheduler_(nullptr, &ggml_backend_sched_free) {
+    ggml_set_output(output);
+    ggml_build_forward_expand(graph_, output);
+    for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
+      auto* node = ggml_graph_node(graph_, i);
+      // FP32 unless a pass already chose BF16 for this matmul (flux_image_3_bfloat16_matmuls)
+      if (node->op == GGML_OP_MUL_MAT && ggml_prec_get_acc(node) != GGML_PREC_BF16) ggml_prec_set_acc(node, GGML_PREC_F32);
+    }
+    if (!inputs_) throw std::runtime_error("FLUX Image graph input allocation failed");
+    if (blas) {
+      ggml_backend_t backends[] = {blas, backend};
+      scheduler_.reset(ggml_backend_sched_new(backends, nullptr, 2, 8192, false, true));
+      if (!scheduler_) throw std::runtime_error("FLUX Image BLAS scheduler initialization failed");
+      for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
+        auto* node = ggml_graph_node(graph_, i);
+        if (node->op == GGML_OP_MUL_MAT && ggml_backend_supports_op(blas, node)) {
+          ggml_backend_sched_set_tensor_backend(scheduler_.get(), node, blas);
+        }
+      }
+      if (!ggml_backend_sched_alloc_graph(scheduler_.get(), graph_))
+        throw std::runtime_error("FLUX Image BLAS workspace allocation failed");
+      return;
+    }
+    workspace_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
+    if (!workspace_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
+      throw std::runtime_error("FLUX Image graph buffer allocation failed");
+  }
+
+  void compute() const {
+    const ImageGemmRoute route;  // the image backend's GEMM handle is created inside its first compute()
+    const auto status = scheduler_ ? ggml_backend_sched_graph_compute(scheduler_.get(), graph_)
+                                   : ggml_backend_graph_compute(backend_, graph_);
+    if (status != GGML_STATUS_SUCCESS)
+      throw std::runtime_error("FLUX Image graph execution failed");
+  }
+
+ private:
+  ggml_backend* backend_;
+  ggml_cgraph* graph_;
+  Buffer inputs_;
+  std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
+  std::unique_ptr<ggml_backend_sched, decltype(&ggml_backend_sched_free)> scheduler_;
+};
+
+std::vector<float> read(ggml_tensor* tensor, size_t count) {
+  std::vector<float> result(count);
+  ggml_backend_tensor_get(tensor, result.data(), 0, result.size() * sizeof(float));
+  return result;
+}
+
+float schedule(int step, int steps) {
+  constexpr float shift = 16.0f;
+  const float time = float(steps - step) / steps;
+  return shift * time / (1.0f + (shift - 1.0f) * time);
+}
+
+std::array<float, kPackedChannels> channel_stats(const MiniMaxH3Weights& weights, const std::string& name) {
+  const auto& source = weights.at(name);
+  std::array<float, kPackedChannels> values{};
+  if (source.type == GGML_TYPE_F32 && source.bytes == sizeof(values)) {
+    std::memcpy(values.data(), source.data, sizeof(values));
+  } else if (source.type == GGML_TYPE_BF16 && source.bytes == kPackedChannels * sizeof(ggml_bf16_t)) {
+    std::array<ggml_bf16_t, kPackedChannels> encoded;
+    std::memcpy(encoded.data(), source.data, sizeof(encoded));
+    ggml_bf16_to_fp32_row(encoded.data(), values.data(), values.size());
+  } else {
+    throw std::runtime_error("unexpected FLUX Image VAE normalization weights");
+  }
+  return values;
+}
+
+}  // namespace
+
+struct FluxImage3Pipeline::Model {
+  Model(const std::filesystem::path& diffusion, const std::filesystem::path& text_path,
+        const std::filesystem::path& vae_path, ggml_backend* device, ggml_backend* text_device,
+        FluxImage3WeightStorage storage, bool float_text, bool stream_text, bool direct_vae_decode,
+        ggml_backend* denoiser_blas, FluxImage3Tuning tuning)
+      : backend(device), text(text_path, text_device, float_text,
+                              stream_text ? (tuning.map_cpu_text ? text_device : device) : nullptr,
+                              tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8,
+                              tuning.prompt_upsampler),
+        denoiser(diffusion, device, storage, tuning.cpu_repack), vae(vae_path, device, direct_vae_decode), blas(denoiser_blas),
+        float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
+        float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
+        fused_attention(tuning.fused_attention),
+        prompt_cache_bytes(tuning.prompt_cache_bytes) {
+    const MiniMaxH3Weights stats(vae_path);
+    mean = channel_stats(stats, "bn.running_mean");
+    deviation = channel_stats(stats, "bn.running_var");
+    for (auto& scale : deviation) scale = std::sqrt(scale + 1e-4f);
+    if (!denoiser.denoiser().reference_time_in) throw std::invalid_argument("FLUX Image requires the distilled Klein checkpoint");
+  }
+
+  std::vector<float> reference(const FluxImage3Reference& image) const {
+    const size_t pixels = size_t(image.width) * image.height;
+    auto data = context(1 << 20);
+    auto operations = context(16 << 20);
+    auto* source = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, image.width, image.height, 3);
+    auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
+    auto* posterior = vae.encode(operations.get(), source, graph);
+    Graph execution(operations.get(), data.get(), posterior, backend, nullptr, graph);
+    std::vector<float> input(pixels * 3);
+    for (size_t i = 0; i < pixels; ++i)
+      for (size_t c = 0; c < 3; ++c) input[c * pixels + i] = image.rgb[3 * i + c] / 127.5f - 1.0f;
+    set(source, input.data());
+    execution.compute();
+    const auto latent = read(posterior, pixels / 64 * kLatentChannels);
+    return layout(latent, image.width / 16, image.height / 16, true);
+  }
+
+  std::vector<float> layout(std::span<const float> source, size_t width, size_t height, bool pack) const {
+    std::vector<float> output(source.size());
+    const auto stride = 2 * width;
+    for (size_t y = 0; y < height; ++y) {
+      for (size_t x = 0; x < width; ++x) {
+        for (size_t c = 0; c < kPackedChannels; ++c) {
+          const size_t packed = (y * width + x) * kPackedChannels + c;
+          const size_t planar = (c / 4 * 2 * height + 2 * y + c / 2 % 2) * stride + 2 * x + c % 2;
+          if (pack) output[packed] = (source[planar] - mean[c]) / deviation[c];
+          else output[planar] = source[packed] * deviation[c] + mean[c];
+        }
+      }
+    }
+    return output;
+  }
+
+  std::vector<float> sample(std::span<const float> text_tokens, std::span<const float> noise,
+                            std::span<const float> reference_tokens, int width, int height, int steps,
+                            std::array<std::vector<int32_t>, 4>& position,
+                            const std::function<void()>& check_cancel) const {
+    auto data = context(1 << 20);
+    auto operations = context(24 << 20);
+    auto streams = denoiser.streams();
+    const std::array<int64_t, 3> counts{int64_t(width) * height, int64_t(reference_tokens.size() / kPackedChannels),
+                                      int64_t(text_tokens.size() / kTextChannels)};
+    // txt_in does not depend on the step: project the text once per request instead of in every step's graph
+    // (FP32 weights in this short graph, so no FP32 copy of txt_in stays allocated during denoising)
+    const int64_t model_width = streams[2].projection->ne[1];
+    std::vector<float> text_hidden;
+    if (counts[2] > 0) {
+      auto text_data = context(1 << 20);
+      auto text_operations = context(8 << 20);  // metadata only: room for the rewrite passes' 16384-node graphs
+      auto* tokens = ggml_new_tensor_2d(text_data.get(), GGML_TYPE_F32, kTextChannels, counts[2]);
+      auto* hidden = ggml_mul_mat(text_operations.get(), streams[2].projection, tokens);
+      // same matmul route as the denoiser graph this projection came from
+      if (activation_planes > 1) flux_image_3_activation_planes(text_operations.get(), hidden, activation_planes, backend);
+      if (float32_compute) {
+        if (ggml_backend_is_cpu(backend)) flux_image_3_cpu_q8_matmuls(text_operations.get(), hidden);
+        flux_image_3_float32_weights(text_operations.get(), hidden, blas);
+      } else if (float16_activations) {
+        flux_image_3_float32_weights(text_operations.get(), hidden);
+      }
+      Graph projection(text_operations.get(), text_data.get(), hidden, backend, blas);
+      set(tokens, text_tokens.data());
+      projection.compute();
+      text_hidden = read(hidden, size_t(counts[2] * model_width));
+    }
+    streams[2].projection = nullptr;
+    const std::array<int64_t, 3> channels{kPackedChannels, kPackedChannels, model_width};
+    const std::array<std::span<const float>, 3> input_values{noise, reference_tokens, text_hidden};
+    std::array<ggml_tensor*, 4> positions{};
+    for (auto*& value : positions) value = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, counts[0] + counts[1] + counts[2]);
+    int64_t offset = 0;
+    for (size_t i = 0; i < streams.size(); ++i) {
+      if (counts[i] == 0) continue;
+      streams[i].tokens = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, channels[i], counts[i]);
+      streams[i].timesteps = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
+      for (size_t axis = 0; axis < 4; ++axis)
+        streams[i].positions[axis] = ggml_view_1d(data.get(), positions[axis], counts[i], offset * sizeof(int32_t));
+      offset += counts[i];
+    }
+    auto* next_time = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
+    auto* delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
+    auto* velocity = flux_image_3_denoiser(operations.get(), streams, positions, next_time, denoiser.denoiser(), false, kSpatialRopeScale,
+                                           fused_attention);
+    auto* next = ggml_add(operations.get(), streams[0].tokens, ggml_mul(operations.get(), velocity, delta));
+    if (activation_planes > 1) flux_image_3_activation_planes(operations.get(), next, activation_planes, backend);
+    if (float32_compute) {
+      if (ggml_backend_is_cpu(backend)) flux_image_3_cpu_q8_matmuls(operations.get(), next);
+      flux_image_3_float32_weights(operations.get(), next, blas);
+    }
+    if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
+    if (bfloat16_matmuls && !float32_compute) flux_image_3_bfloat16_matmuls(operations.get(), next);
+    Graph execution(operations.get(), data.get(), next, backend, blas);
+    const auto zero = qwen_image_21_timestep(0.0f);
+    for (size_t i = 0; i < streams.size(); ++i) {
+      if (!streams[i].tokens) continue;
+      set(streams[i].tokens, input_values[i].data());
+      if (i) set(streams[i].timesteps, zero.data());
+    }
+    for (size_t axis = 0; axis < 4; ++axis) set(positions[axis], position[axis].data());
+    for (int step = 0; step < steps; ++step) {
+      check_cancel();
+      const auto current = schedule(step, steps);
+      const auto following = schedule(step + 1, steps);
+      const auto current_embedding = qwen_image_21_timestep(current);
+      const auto next_embedding = qwen_image_21_timestep(following);
+      const float size = following - current;
+      set(streams[0].timesteps, current_embedding.data());
+      set(next_time, next_embedding.data());
+      set(delta, &size);
+      execution.compute();
+      if (step + 1 < steps) ggml_backend_tensor_copy(next, streams[0].tokens);
+    }
+    return read(next, noise.size());
+  }
+
+  std::vector<uint8_t> decode(std::span<const float> tokens, int width, int height) const {
+    auto data = context(1 << 20);
+    auto operations = context(16 << 20);
+    auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 2 * width, 2 * height, kLatentChannels);
+    auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
+    auto* image = vae.decode(operations.get(), input, graph);
+    Graph execution(operations.get(), data.get(), image, backend, nullptr, graph);
+    const auto unpacked = layout(tokens, width, height, false);
+    set(input, unpacked.data());
+    execution.compute();
+    size_t pixels = size_t(width) * height * 256;
+    auto planar = read(image, pixels * 3);
+    std::vector<uint8_t> rgb(pixels * 3);
+    for (size_t i = 0; i < pixels; ++i)
+      for (size_t c = 0; c < 3; ++c) rgb[3 * i + c] = uint8_t((std::clamp(planar[c * pixels + i], -1.0f, 1.0f) + 1.0f) * 127.5f);
+    return rgb;
+  }
+
+  ggml_backend* backend;
+  FluxImage3Text text;
+  FluxImage3Checkpoint denoiser;
+  FluxImage3Vae vae;
+  // Same prompt -> same encoding, so a hit returns the identical tensor the encoder would compute.
+  std::shared_ptr<const FluxImage3Prompt> encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
+    const auto size = [](const FluxImage3Prompt& value) {
+      return value.hidden_states.size() * sizeof(float) + value.token_ids.size() * sizeof(int32_t);
+    };
+    {
+      std::lock_guard lock(cache_mutex);
+      for (auto entry = cache.begin(); entry != cache.end(); ++entry) {
+        if (entry->first != prompt) continue;
+        cache.splice(cache.begin(), cache, entry);
+        return cache.front().second;
+      }
+    }
+    auto encoded = std::make_shared<const FluxImage3Prompt>(text.encode(prompt, check_cancel));
+    if (size(*encoded) > prompt_cache_bytes) return encoded;
+    std::lock_guard lock(cache_mutex);
+    cache.emplace_front(std::string(prompt), encoded);
+    size_t total = 0;
+    for (auto entry = cache.begin(); entry != cache.end();) {
+      total += size(*entry->second);
+      entry = total > prompt_cache_bytes ? cache.erase(entry) : std::next(entry);
+    }
+    return encoded;
+  }
+
+  ggml_backend* blas;
+  bool float32_compute;
+  int activation_planes;
+  bool float16_activations;
+  bool bfloat16_matmuls;
+  bool fused_attention;
+  size_t prompt_cache_bytes;
+  mutable std::mutex cache_mutex;
+  mutable std::list<std::pair<std::string, std::shared_ptr<const FluxImage3Prompt>>> cache;
+  std::array<float, kPackedChannels> mean;
+  std::array<float, kPackedChannels> deviation;
+};
+
+FluxImage3Pipeline::FluxImage3Pipeline(const std::filesystem::path& diffusion, const std::filesystem::path& text,
+                                       const std::filesystem::path& vae, ggml_backend* image_backend, ggml_backend* text_backend,
+                                       FluxImage3WeightStorage storage, bool float_text, bool stream_text,
+                                       bool direct_vae_decode, ggml_backend* denoiser_blas, FluxImage3Tuning tuning)
+    : model_(std::make_unique<Model>(diffusion, text, vae, image_backend, text_backend, storage, float_text,
+                                     stream_text, direct_vae_decode, denoiser_blas, tuning)) {}
+
+FluxImage3Pipeline::~FluxImage3Pipeline() = default;
+
+std::string FluxImage3Pipeline::upsample(std::string_view system, std::string_view user, int max_new_tokens,
+                                         float presence_penalty, const std::function<void()>& check_cancel) const {
+  return model_->text.upsample(system, user, max_new_tokens, presence_penalty, check_cancel);
+}
+
+FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
+                                              std::span<const FluxImage3Reference> references,
+                                              const std::function<void()>& check_cancel, std::span<const float> fixed_noise) const {
+  const auto valid_size = [](int value) { return value >= 64 && value <= 1024 && value % 16 == 0; };
+  if (!valid_size(width) || !valid_size(height) || steps < 1 || steps > 100 || references.size() > 10)
+    throw std::invalid_argument("invalid distilled FLUX Image request dimensions, steps or reference count");
+  width /= 16;
+  height /= 16;
+  const size_t noise_count = size_t(width) * height * kPackedChannels;
+  std::vector<float> generated_noise;
+  if (fixed_noise.empty()) {
+    std::mt19937_64 random(seed);
+    std::normal_distribution<float> normal;
+    generated_noise.resize(noise_count);
+    for (auto& value : generated_noise) value = ggml_bf16_to_fp32(ggml_fp32_to_bf16(normal(random)));
+    fixed_noise = generated_noise;
+  } else if (fixed_noise.size() != noise_count) {
+    throw std::invalid_argument("wrong FLUX Image noise dimensions");
+  }
+  check_cancel();
+  std::array<std::vector<int32_t>, 4> positions;
+  const auto push = [&](int t, int y, int x, int index) {
+    positions[0].push_back(t);
+    positions[1].push_back(y);
+    positions[2].push_back(x);
+    positions[3].push_back(index);
+  };
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x) push(0, y, x, 0);
+  std::vector<float> conditioning;
+  for (size_t i = 0; i < references.size(); ++i) {
+    const auto& image = references[i];
+    if (!valid_size(image.width) || !valid_size(image.height) || image.rgb.size() != size_t(image.width) * image.height * 3)
+      throw std::invalid_argument("invalid FLUX Image reference dimensions");
+    check_cancel();
+    auto tokens = model_->reference(image);
+    conditioning.insert(conditioning.end(), tokens.begin(), tokens.end());
+    for (int y = 0; y < image.height / 16; ++y)
+      for (int x = 0; x < image.width / 16; ++x) push(0, y, x, -int(i + 1));
+  }
+  check_cancel();
+  // MM_FLUX_PHASES=1 prints per-request phase times to stderr (profiling only).
+  static const bool phases = std::getenv("MM_FLUX_PHASES") != nullptr;
+  using clock = std::chrono::steady_clock;
+  auto mark = clock::now();
+  const auto lap = [&](const char* phase) {
+    if (!phases) return;
+    const auto now = clock::now();
+    std::fprintf(stderr, "flux phase %s %.1f ms\n", phase, std::chrono::duration<double, std::milli>(now - mark).count());
+    mark = now;
+  };
+  lap("references");
+  const auto prompt_tokens = model_->encode(prompt, check_cancel);
+  lap("text");
+  for (size_t i = 0; i < prompt_tokens->token_ids.size(); ++i) push(0, 0, 0, int(i));
+  auto tokens = model_->sample(prompt_tokens->hidden_states, fixed_noise, conditioning, width, height, steps, positions, check_cancel);
+  lap("denoise");
+  check_cancel();
+  auto rgb = model_->decode(tokens, width, height);
+  lap("vae");
+  return {std::move(tokens), std::move(rgb)};
+}
+
+}  // namespace vc::media

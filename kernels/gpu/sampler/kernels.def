@@ -1,0 +1,4 @@
+// kernels/gpu/sampler/kernels.def: the sampler kernels for cuda, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Owner: the sampler family agent (one writer per family). Example (not compiled):
+//   MM_KERNEL(sampler, example_f32, cuda, mm_sampler_example_f32_launch, "f32", BatchInvariant)

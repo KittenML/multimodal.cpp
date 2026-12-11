@@ -1,0 +1,199 @@
+diff --git a/src/kv-cache.h b/src/kv-cache.h
+index d724076..0c726db 100644
+--- a/src/kv-cache.h
++++ b/src/kv-cache.h
+@@ -23,6 +23,7 @@
+ #include <cstddef>
+ #include <cstdio>
+ #include <cstdlib>
++#include <utility>
+ #include <vector>
+ 
+ struct KVCache {
+@@ -31,6 +32,10 @@ struct KVCache {
+     int head_dim;
+     int max_seq_len;
+     int n_sets;
++    int max_cap;     // kv_cache_fit grows max_seq_len up to this many positions
++    int generation;  // bumped by every regrow: graphs holding views of an older buffer rebuild
++
++    ggml_backend_t backend;
+ 
+     // Write head per set.
+     std::vector<int> cur_len;
+@@ -73,6 +78,9 @@ static bool kv_cache_init(KVCache *      kv,
+     kv->head_dim    = head_dim;
+     kv->max_seq_len = max_seq_len;
+     kv->n_sets      = n_sets;
++    kv->max_cap     = max_seq_len;
++    kv->generation  = 0;
++    kv->backend     = backend;
+     kv->cur_len.assign((size_t) n_sets, 0);
+     kv->k4.assign((size_t) n_layers, NULL);
+     kv->v4.assign((size_t) n_layers, NULL);
+@@ -165,3 +173,67 @@ static void kv_cache_free(KVCache * kv) {
+     kv->v.clear();
+     kv->cur_len.clear();
+ }
++
++// Grow-on-demand: make room for `len` positions per set by doubling up to
++// max_cap, keeping every row already written. The rows move device to
++// device in one graph of copies (old and new buffers coexist only for
++// that graph), so a regrow costs well under a millisecond. Capacities
++// stay multiples of 256 when the initial size is, so the padded attention
++// windows match a cache sized max_cap up front. Returns false when the
++// larger buffer cannot be allocated (the cache is left as it was); a
++// request past max_cap is left to the caller's overflow check.
++static bool kv_cache_fit(KVCache * kv, int len) {
++    if (len <= kv->max_seq_len || kv->max_seq_len >= kv->max_cap) {
++        return true;
++    }
++    int new_len = 2 * kv->max_seq_len;
++    while (new_len < len) {
++        new_len *= 2;
++    }
++    new_len = new_len < kv->max_cap ? new_len : kv->max_cap;
++
++    KVCache grown;
++    if (!kv_cache_init(&grown, kv->n_layers, kv->n_kv_heads, kv->head_dim, new_len, kv->n_sets, kv->k4[0]->type,
++                       kv->backend)) {
++        return false;
++    }
++    // Each copy adds two nodes (the view and the copy) and two leaves (the
++    // old and the new tensor); 4 slots per copy keeps both lists in bounds.
++    const size_t            n_copies = (size_t) (2 * kv->n_layers);
++    struct ggml_init_params gp       = {
++        ggml_tensor_overhead() * 2 * n_copies + ggml_graph_overhead_custom(4 * n_copies, false),
++        NULL,
++        true,
++    };
++    struct ggml_context * ctx = ggml_init(gp);
++    bool                  ok  = ctx != NULL;
++    if (ok) {
++        struct ggml_cgraph * gf = ggml_new_graph_custom(ctx, 4 * n_copies, false);
++        for (int l = 0; l < kv->n_layers && ok; l++) {
++            struct ggml_tensor * src[2] = { kv->k4[(size_t) l], kv->v4[(size_t) l] };
++            struct ggml_tensor * dst[2] = { grown.k4[(size_t) l], grown.v4[(size_t) l] };
++            for (int i = 0; i < 2 && ok; i++) {
++                // rows [0, old len) of the larger tensor, then the copy into them
++                struct ggml_tensor * rows = ggml_view_4d(ctx, dst[i], kv->head_dim, kv->max_seq_len, kv->n_kv_heads,
++                                                         kv->n_sets, dst[i]->nb[1], dst[i]->nb[2], dst[i]->nb[3], 0);
++                struct ggml_tensor * cpy  = ggml_cpy(ctx, src[i], rows);
++                ok = ggml_backend_view_init(rows) == GGML_STATUS_SUCCESS &&
++                     ggml_backend_view_init(cpy) == GGML_STATUS_SUCCESS;
++                ggml_build_forward_expand(gf, cpy);
++            }
++        }
++        ok = ok && ggml_backend_graph_compute(kv->backend, gf) == GGML_STATUS_SUCCESS;
++        ggml_free(ctx);
++    }
++    if (!ok) {
++        qt_log(QT_LOG_ERROR, "[KVCache] regrow copy failed");
++        kv_cache_free(&grown);
++        return false;
++    }
++    grown.cur_len    = kv->cur_len;
++    grown.max_cap    = kv->max_cap;
++    grown.generation = kv->generation + 1;
++    kv_cache_free(kv);
++    *kv = std::move(grown);
++    return true;
++}
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index c6fa13a..fd3e1e0 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -255,8 +255,17 @@ bool pipeline_tts_load(PipelineTTS * pt,
+     // to 4096 positions (the longest ICL prompt observed is ~250 +
+     // max_new_tokens ~ 1500, so 4096 has 60% headroom). Predictor holds
+     // one frame of 16 sub-steps per slot.
++    // The talker cache starts at kv_init positions and doubles on demand
++    // up to 4096 (kv_cache_fit), so short requests never pay for the full
++    // window: 4096 positions x 28 layers are 448 MiB in F16. Multiples of
++    // 256 keep the attention windows identical to the up-front cache.
++    // MM_QWEN_TTS_KV_INIT=4096 restores the up-front allocation (A/B).
++    const int    kv_max  = 4096;
++    const char * kv_env  = std::getenv("MM_QWEN_TTS_KV_INIT");
++    int          kv_init = kv_env && *kv_env ? std::atoi(kv_env) : 256;
++    kv_init              = kv_init < 256 ? 256 : (kv_init > kv_max ? kv_max : (kv_init + 255) / 256 * 256);
+     if (!kv_cache_init(&pt->talker_kv, pt->talker.num_hidden_layers, pt->talker.num_key_value_heads,
+-                       pt->talker.head_dim, 4096, pt->max_batch, kv_type, pt->backend)) {
++                       pt->talker.head_dim, kv_init, pt->max_batch, kv_type, pt->backend)) {
+         ggml_backend_sched_free(pt->sched);
+         pt->sched = NULL;
+         pipeline_codec_free(&pt->codec);
+@@ -265,6 +274,7 @@ bool pipeline_tts_load(PipelineTTS * pt,
+         gf_close(&pt->gguf_talker);
+         return false;
+     }
++    pt->talker_kv.max_cap = kv_max;
+     if (!kv_cache_init(&pt->code_predictor_kv, pt->code_predictor.num_hidden_layers,
+                        pt->code_predictor.num_key_value_heads, pt->code_predictor.head_dim, pt->num_code_groups,
+                        pt->max_batch, kv_type, pt->backend)) {
+@@ -319,7 +329,7 @@ bool pipeline_tts_load(PipelineTTS * pt,
+     // fixed and the positions, kv rows, and mask baked in. Wider
+     // predictor sets and the batched talker decode graphs build lazily
+     // on first use.
+-    pt->talker_decode_graphs.resize(((size_t) pt->talker_kv.max_seq_len + 255) / 256);
++    pt->talker_decode_graphs.resize(((size_t) pt->talker_kv.max_cap + 255) / 256);
+     bool graphs_ok = graph_arena_init(&pt->talker_arena, talker_graph_max_nodes(pt->talker.num_hidden_layers)) &&
+                      pipeline_tts_cp_graphs_ensure(pt, 1, SAMPLER_TAIL_FIXED);
+     if (!graphs_ok) {
+diff --git a/src/talker-decode-graph.h b/src/talker-decode-graph.h
+index bbcce4d..a0a35e6 100644
+--- a/src/talker-decode-graph.h
++++ b/src/talker-decode-graph.h
+@@ -27,6 +27,7 @@ struct TalkerDecodeGraph {
+     std::vector<int64_t>     rows_data;          // [N] host staging
+     int                      n_kv_pad = 0;       // window class width, 0 marks an empty slot
+     int                      N        = 0;       // batch width this build covers
++    int                      kv_gen   = 0;       // KVCache::generation the views were taken from
+ };
+ 
+ static void talker_decode_graph_free(TalkerDecodeGraph * tg) {
+diff --git a/src/talker-forward.h b/src/talker-forward.h
+index 5ec3ea5..6cfd7df 100644
+--- a/src/talker-forward.h
++++ b/src/talker-forward.h
+@@ -475,6 +475,10 @@ static bool talker_forward_prefill(const TalkerWeights * tw,
+                                    const char *          dump_dir,
+                                    TalkerForwardOutput * out) {
+     kv_cache_reset(kv, kv_set);
++    if (!kv_cache_fit(kv, T)) {
++        qt_log(QT_LOG_ERROR, "[TalkerForward] FATAL: KV cache growth to %d positions failed", T);
++        return false;
++    }
+     if (T > kv->max_seq_len) {
+         qt_log(QT_LOG_ERROR, "[TalkerForward] FATAL: prefill T=%d exceeds cache max_seq_len=%d", T, kv->max_seq_len);
+         return false;
+@@ -733,6 +737,14 @@ static bool talker_forward_decode(const TalkerWeights *            tw,
+                                   bool                             read_hidden_host,
+                                   TalkerForwardOutput *            out) {
+     int max_len = 0;
++    for (int i = 0; i < N; i++) {
++        max_len = kv->cur_len[(size_t) i] + 1 > max_len ? kv->cur_len[(size_t) i] + 1 : max_len;
++    }
++    if (!kv_cache_fit(kv, max_len)) {
++        qt_log(QT_LOG_ERROR, "[TalkerForward] FATAL: KV cache growth to %d positions failed", max_len);
++        return false;
++    }
++    max_len = 0;
+     for (int i = 0; i < N; i++) {
+         const int len = kv->cur_len[(size_t) i] + 1;
+         if (len > kv->max_seq_len) {
+@@ -748,13 +760,14 @@ static bool talker_forward_decode(const TalkerWeights *            tw,
+     const int n_kv_pad   = kv_pad_raw < kv->max_seq_len ? kv_pad_raw : kv->max_seq_len;
+ 
+     TalkerDecodeGraph * tg = &graphs[(size_t) ((n_kv_pad + 255) / 256 - 1)];
+-    if (tg->ctx && tg->N != N) {
++    if (tg->ctx && (tg->N != N || tg->kv_gen != kv->generation)) {
+         talker_decode_graph_free(tg);
+     }
+     if (!tg->ctx && !talker_decode_graph_build(tw, kv, backend, hidden_bridge, acoustic_embd, n_acoustic, n_kv_pad, N,
+                                                use_flash_attn, clamp_fp16, tg)) {
+         return false;
+     }
++    tg->kv_gen = kv->generation;
+ 
+     ggml_backend_tensor_set(tg->ids_in, frame_ids, 0, (size_t) (1 + n_acoustic) * (size_t) N * sizeof(int32_t));
+     ggml_backend_tensor_set(tg->overlay, overlays, 0, (size_t) tw->hidden_size * (size_t) N * sizeof(float));

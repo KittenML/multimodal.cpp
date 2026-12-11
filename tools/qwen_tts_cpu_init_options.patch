@@ -1,0 +1,213 @@
+diff --git a/src/backend.h b/src/backend.h
+index 2f4fb72..ba870d2 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -27,14 +27,17 @@ struct BackendPair {
+ // Physical core count heuristic (logical / 2 for HT/SMT).
+ // Used for GGML CPU thread count: GEMM shares SIMD units across hyperthreads,
+ // so one thread per physical core is optimal.
+-static int backend_cpu_n_threads(void) {
+-    // MM_QWEN_TTS_CPU_THREADS overrides the heuristic (Multimodal.cpp per-lane thread control).
++static int backend_cpu_n_threads(int requested = 0) {
++    // MM_QWEN_TTS_CPU_THREADS, then requested (qt_init_params.cpu_threads), override the heuristic.
+     if (const char * env = std::getenv("MM_QWEN_TTS_CPU_THREADS")) {
+         const int forced = std::atoi(env);
+         if (forced > 0) {
+             return forced;
+         }
+     }
++    if (requested > 0) {
++        return requested;
++    }
+     int n = (int) std::thread::hardware_concurrency() / 2;
+     return n > 0 ? n : 1;
+ }
+@@ -150,7 +153,7 @@ static bool backend_check_device(const char * name) {
+ // Each call returns a fresh backend pair with its own memory pool.
+ // Returns a BackendPair with .backend == NULL when initialisation fails;
+ // the caller must check this before passing it to any pipeline_*_load.
+-static BackendPair backend_init(const char * label, const char * device) {
++static BackendPair backend_init(const char * label, const char * device, int cpu_threads = 0) {
+     backend_load();
+ 
+     BackendPair bp = {};
+@@ -164,7 +167,7 @@ static BackendPair backend_init(const char * label, const char * device) {
+         return BackendPair{};
+     }
+     bool best_is_cpu = (strcmp(ggml_backend_name(bp.backend), "CPU") == 0);
+-    int  n_threads   = backend_cpu_n_threads();
++    int  n_threads   = backend_cpu_n_threads(cpu_threads);
+     if (best_is_cpu) {
+         ggml_backend_free(bp.backend);
+         bp.backend     = cpu_backend_new(n_threads);
+diff --git a/src/code-predictor-weights.h b/src/code-predictor-weights.h
+index 2945c6f..acbd572 100644
+--- a/src/code-predictor-weights.h
++++ b/src/code-predictor-weights.h
+@@ -82,8 +82,9 @@ struct CodePredictorWeights {
+ // read fewer bytes. q8_0 gives the same bytes as quantize.cpp Q8_0 (F32
+ // widening, then ggml_quantize_chunk). The mapped source pages are released
+ // afterwards so peak RSS keeps only the quantized copy.
+-static void code_predictor_requant(WeightCtx * wctx) {
+-    const char * opt = std::getenv("MM_QWEN_TTS_CP_QUANT");
++static void code_predictor_requant(WeightCtx * wctx, const char * quant) {
++    const char * env = std::getenv("MM_QWEN_TTS_CP_QUANT");
++    const char * opt = env ? env : quant;
+     if (!opt || !*opt) {
+         return;
+     }
+@@ -154,7 +155,8 @@ static void code_predictor_requant(WeightCtx * wctx) {
+            (double) bytes_in / 1048576.0, (double) bytes_out / 1048576.0);
+ }
+ 
+-static bool code_predictor_weights_load(CodePredictorWeights * cw, const GGUFModel & gf, ggml_backend_t backend) {
++static bool code_predictor_weights_load(CodePredictorWeights * cw, const GGUFModel & gf, ggml_backend_t backend,
++                                        const char * quant) {
+     cw->hidden_size         = (int) gf_get_u32(gf, "qwen3-tts.code_pred.embedding_length");
+     cw->intermediate_size   = (int) gf_get_u32(gf, "qwen3-tts.code_pred.feed_forward_length");
+     cw->num_hidden_layers   = (int) gf_get_u32(gf, "qwen3-tts.code_pred.block_count");
+@@ -233,7 +235,7 @@ static bool code_predictor_weights_load(CodePredictorWeights * cw, const GGUFMod
+         layer.mlp.down_proj_w = gf_load_tensor(&wctx, gf, name);
+     }
+ 
+-    code_predictor_requant(&wctx);
++    code_predictor_requant(&wctx, quant);
+     if (!wctx_alloc(&wctx, backend)) {
+         qt_log(QT_LOG_ERROR, "[CodePredictor] FATAL: backend allocation failed");
+         return false;
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 070b66e..502f0d0 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -144,7 +144,9 @@ bool pipeline_tts_load(PipelineTTS * pt,
+                        bool          use_fa,
+                        bool          clamp_fp16,
+                        int           max_batch,
+-                       float         codec_chunk_sec) {
++                       float         codec_chunk_sec,
++                       const char *  cp_quant,
++                       int           codec_threads) {
+     pt->bp                  = bp;
+     pt->backend             = bp.backend;
+     pt->sched               = NULL;
+@@ -193,7 +195,7 @@ bool pipeline_tts_load(PipelineTTS * pt,
+         return false;
+     }
+ 
+-    if (!code_predictor_weights_load(&pt->code_predictor, pt->gguf_talker, pt->backend)) {
++    if (!code_predictor_weights_load(&pt->code_predictor, pt->gguf_talker, pt->backend, cp_quant)) {
+         talker_weights_free(&pt->talker);
+         gf_close(&pt->gguf_talker);
+         return false;
+@@ -208,9 +210,9 @@ bool pipeline_tts_load(PipelineTTS * pt,
+ 
+     BackendPair    codec_bp      = bp;
+     ggml_backend_t codec_own     = NULL;
+-    const char *   codec_threads = std::getenv("MM_QWEN_TTS_CODEC_THREADS");
+-    if (!bp.has_gpu && pt->max_batch == 1 && codec_threads && std::atoi(codec_threads) > 0 &&
+-        (codec_own = cpu_backend_new(std::atoi(codec_threads)))) {
++    const char *   codec_env     = std::getenv("MM_QWEN_TTS_CODEC_THREADS");
++    const int      n_codec       = codec_env ? std::atoi(codec_env) : codec_threads;
++    if (!bp.has_gpu && pt->max_batch == 1 && n_codec > 0 && (codec_own = cpu_backend_new(n_codec))) {
+         codec_bp = { codec_own, codec_own, false };
+     }
+     pt->codec_async = codec_own != NULL;
+diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
+index fb75118..0430d74 100644
+--- a/src/pipeline-tts.h
++++ b/src/pipeline-tts.h
+@@ -130,7 +130,7 @@ struct PipelineTTS {
+     int max_batch;
+ 
+     // Async buffered codec decode: CPU only, max_batch 1, enabled by
+-    // MM_QWEN_TTS_CODEC_THREADS. The codec runs on its own CPU backend and
++    // qt_init_params.codec_threads or MM_QWEN_TTS_CODEC_THREADS. The codec runs on its own CPU backend and
+     // decodes each finished 8 frame chunk through the stream lane while the
+     // talker and predictor generate the next ones.
+     bool codec_async;
+@@ -204,7 +204,9 @@ bool pipeline_tts_load(PipelineTTS * pt,
+                        bool          use_fa,
+                        bool          clamp_fp16,
+                        int           max_batch,
+-                       float         codec_chunk_sec);
++                       float         codec_chunk_sec,
++                       const char *  cp_quant,
++                       int           codec_threads);
+ 
+ void pipeline_tts_free(PipelineTTS * pt);
+ 
+diff --git a/src/qwen.cpp b/src/qwen.cpp
+index 0974624..6e480e1 100644
+--- a/src/qwen.cpp
++++ b/src/qwen.cpp
+@@ -238,6 +238,9 @@ void qt_init_default_params(struct qt_init_params * p) {
+ 
+     p->codec_chunk_sec = QT_CODEC_CHUNK_SEC_DEFAULT;
+     p->device          = nullptr;
++    p->cp_quant        = nullptr;
++    p->codec_threads   = 0;
++    p->cpu_threads     = 0;
+ }
+ 
+ void qt_tts_default_params(struct qt_tts_params * p) {
+@@ -461,13 +464,15 @@ struct qt_context * qt_init(const struct qt_init_params * params) {
+     try {
+         // The device field exists from ABI 6, an older struct takes the
+         // best available device.
+-        q->bp = backend_init("Talker", params->abi_version >= 6 ? params->device : nullptr);
++        q->bp = backend_init("Talker", params->abi_version >= 6 ? params->device : nullptr,
++                             params->abi_version >= 7 ? params->cpu_threads : 0);
+         if (!q->bp.backend) {
+             qt_throw("qt_init: backend_init failed (no GGML backend available)");
+         }
+ 
+         if (!pipeline_tts_load(&q->pt, params->talker_path, params->codec_path, q->bp, params->use_fa,
+-                               params->clamp_fp16, max_batch, chunk_sec)) {
++                               params->clamp_fp16, max_batch, chunk_sec, params->abi_version >= 7 ? params->cp_quant : nullptr,
++                               params->abi_version >= 7 ? params->codec_threads : 0)) {
+             qt_throw("qt_init: pipeline_tts_load failed for '%s' / '%s'", params->talker_path, params->codec_path);
+         }
+ 
+diff --git a/src/qwen.h b/src/qwen.h
+index 8dce26d..fc26563 100644
+--- a/src/qwen.h
++++ b/src/qwen.h
+@@ -59,7 +59,7 @@ extern "C" {
+ // git short hash + commit date string returned by qt_version(); for
+ // binding compat checks, QT_ABI_VERSION is the only number that
+ // matters.
+-#define QT_ABI_VERSION 6
++#define QT_ABI_VERSION 7
+ 
+ // Oldest struct layout this build addresses. A v4 or older
+ // qt_tts_params places its trailing fields at offsets this build does
+@@ -161,11 +161,28 @@ struct qt_init_params {
+     // GGML device the handle runs on, by name (CUDA0, Vulkan0, MTL0,
+     // CPU...). NULL selects the best available device. Since ABI 6.
+     const char * device;
++
++    // Since ABI 7. Quantize the code predictor's BF16 / F16 matrices at
++    // load to this ggml type ("q8_0", "q6_K", ...). NULL keeps the types
++    // in the file. MM_QWEN_TTS_CP_QUANT overrides it.
++    const char * cp_quant;
++
++    // Since ABI 7. CPU with max_batch 1 only: decode buffered audio in
++    // 8 frame chunks on a private pool of this many threads while the
++    // talker keeps generating. 0 decodes once after generation.
++    // MM_QWEN_TTS_CODEC_THREADS overrides it.
++    int codec_threads;
++
++    // Since ABI 7. CPU threads of the talker and predictor (and of the
++    // codec when codec_threads is 0). 0 takes one per physical core.
++    // MM_QWEN_TTS_CPU_THREADS overrides it.
++    int cpu_threads;
+ };
+ 
+ // Initialise to the standard defaults: both paths NULL (caller must set
+ // them before calling qt_init), use_fa true, clamp_fp16 false,
+-// max_batch 1, codec_chunk_sec 24.0, device NULL.
++// max_batch 1, codec_chunk_sec 24.0, device NULL, cp_quant NULL,
++// codec_threads 0, cpu_threads 0.
+ QT_API void qt_init_default_params(struct qt_init_params * p);
+ 
+ // Allocate every module described by params. Returns NULL on any

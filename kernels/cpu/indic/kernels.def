@@ -1,0 +1,6 @@
+// kernels/cpu/indic/kernels.def: IndicConformer-specific CPU kernels. The host entry points
+// are C++ functions with arguments (gemm12.h: indic_phone::k12::pack_b / gemm), called only by models/indic/phone, so
+// none is registered in the void() launcher table (vc/kernel_registry.h). Kernels:
+//   gemm12  fp32 GEMM, 8x12 NEON tile (AArch64) / scalar std::fma reference elsewhere; A packed once per call,
+//           dynamic (N chunk x M block) tasks. Determinism: BitExactVsRef (bit-identical to vc::cpu::gemm_ref:
+//           one fp32 FMA chain per output over k from +0.0f, then bias, residual, activation).

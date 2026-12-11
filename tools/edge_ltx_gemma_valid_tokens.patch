@@ -1,0 +1,81 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index b5a145f..e1e028a 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -1961,7 +1961,32 @@ struct LTXAVEmbedder : public Conditioner {
+         llm->release_params_after_phase();
+     }
+ 
++    bool force_full_pad_ = false;
++
+     sd::Tensor<float> encode_prompt(int n_threads, const std::string& prompt) {
++        // ED_LTX_GEMMA_COMPARE=1: encode with and without the pad rows and log the difference (validation only).
++        if (const char* compare = std::getenv("ED_LTX_GEMMA_COMPARE"); gemma4 && !force_full_pad_ && compare && std::string(compare) == "1") {
++            force_full_pad_ = true;
++            sd::Tensor<float> full = encode_prompt(n_threads, prompt);
++            force_full_pad_ = false;
++            sd::Tensor<float> fast = encode_prompt_once(n_threads, prompt);
++            double max_abs = 0.0, diff2 = 0.0, ref2 = 0.0;
++            if (full.numel() == fast.numel()) {
++                for (int64_t i = 0; i < full.numel(); ++i) {
++                    const double d = static_cast<double>(fast.data()[i]) - full.data()[i];
++                    max_abs = std::max(max_abs, std::fabs(d));
++                    diff2 += d * d;
++                    ref2 += static_cast<double>(full.data()[i]) * full.data()[i];
++                }
++            }
++            LOG_INFO("ltx gemma valid-only vs full-pad: numel %lld/%lld max_abs %.3e rel_l2 %.3e",
++                     (long long) fast.numel(), (long long) full.numel(), max_abs, std::sqrt(diff2 / std::max(ref2, 1e-30)));
++            return fast;
++        }
++        return encode_prompt_once(n_threads, prompt);
++    }
++
++    sd::Tensor<float> encode_prompt_once(int n_threads, const std::string& prompt) {
+         std::vector<int> tokens = tokenizer->encode(prompt, nullptr);
+         std::vector<float> weights(tokens.size(), 1.f);
+         std::vector<float> mask;
+@@ -1974,6 +1999,22 @@ struct LTXAVEmbedder : public Conditioner {
+                 LOG_INFO("ltx gemma4 token ids:%s", receipt.str().c_str());
+             }
+             tokenizer->pad_tokens(tokens, &weights, &mask, kMinLength, kMinLength);
++            // ED_LTX_GEMMA_VALID_ONLY=1: real tokens never attend to the left pad rows (causal + pad mask) and those rows are
++            // dropped below, so run Gemma on the real tokens only, keeping their padded position ids via position_offset.
++            const char* valid_only = std::getenv("ED_LTX_GEMMA_VALID_ONLY");
++            size_t pad = 0;
++            while (pad < mask.size() && mask[pad] == 0.f) {
++                ++pad;
++            }
++            const bool contiguous = std::all_of(mask.begin() + pad, mask.end(), [](float v) { return v != 0.f; });
++            if (!force_full_pad_ && valid_only && std::string(valid_only) == "1" && contiguous && pad < mask.size()) {
++                tokens.erase(tokens.begin(), tokens.begin() + pad);
++                weights.erase(weights.begin(), weights.begin() + pad);
++                mask.erase(mask.begin(), mask.begin() + pad);
++                llm->position_offset = static_cast<int>(pad);
++            } else {
++                llm->position_offset = 0;
++            }
+         } else {
+             tokenizer->pad_tokens(tokens, &weights, &mask, kMinLength);
+         }
+diff --git a/src/dit_models/components/text_encoders/llm.hpp b/src/dit_models/components/text_encoders/llm.hpp
+index 9fc7682..6b03989 100644
+--- a/src/dit_models/components/text_encoders/llm.hpp
++++ b/src/dit_models/components/text_encoders/llm.hpp
+@@ -1854,6 +1854,7 @@ namespace LLM {
+         LLM model;
+ 
+         std::vector<int> input_pos_vec;
++        int position_offset = 0;  // first position id when a left-padded prompt is encoded without its pad rows
+         std::vector<float> attention_mask_vec;
+         std::vector<float> sliding_attention_mask_vec;
+         std::vector<float> window_mask_vec;
+@@ -2166,7 +2167,7 @@ namespace LLM {
+                 uses_gemma_attention(params.arch)) {
+                 input_pos_vec.resize(n_tokens);
+                 for (int i = 0; i < n_tokens; ++i) {
+-                    input_pos_vec[i] = i;
++                    input_pos_vec[i] = i + position_offset;
+                 }
+             } else {
+                 const bool have_mrope_positions = build_qwen25_vl_mrope_positions(n_tokens, image_embed_infos);

@@ -1,0 +1,91 @@
+# Kokoro
+
+## Run it
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull kokoro
+multimodal serve
+```
+
+### Preset voices
+
+Select a voice with `--voice`.
+
+```sh
+multimodal run kokoro Hello --voice af_heart -o hello.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"wav"}' \
+  -o hello.wav
+```
+
+### Voice blending
+
+Join voice names with `+` to blend them.
+
+```sh
+multimodal run kokoro Hello --voice 'af_heart+af_bella' -o blend.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","voice":"af_heart+af_bella","response_format":"wav"}' \
+  -o blend.wav
+```
+
+### Speed
+
+Set a speed from 0.5 to 2. Use 0.9 to slow the voice slightly.
+
+```sh
+multimodal run kokoro 'A little slower.' --set speed=0.9 -o speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"A little slower.","speed":0.9,"response_format":"wav"}' \
+  -o speech.wav
+```
+
+### Streaming
+
+Stream raw 24 kHz PCM as Kokoro generates it.
+
+```sh
+multimodal run kokoro 'Hello there. How are you today?' --stream -o speech.pcm
+```
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello there. How are you today?","stream":true,"response_format":"pcm"}' \
+  -o speech.pcm
+```
+
+### Languages
+
+Choose a voice for the language you want. Spanish works on Linux CPU with the `ef_dora` voice.
+
+```sh
+multimodal run kokoro 'Buenos días.' --language es --voice ef_dora -o spanish.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Buenos días.","language":"es","voice":"ef_dora","response_format":"wav"}' \
+  -o spanish.wav
+```
+
+## Precisions and memory
+
+`f32` is the default. CPU, CUDA and ROCm also offer `bf16`, `f16`, `q4_k` and `f32-multilingual`. The default uses about 1.7 GB of host memory on CPU, 1.7 GB of device memory on CUDA and ROCm, or 0.95 GB of process memory on Metal.
+
+For Japanese, use the multilingual pack with MeCab. See the [Android](../hardware/android.md) and [iPhone](../hardware/iphone.md) guides and [build from source](../build.md#model-builds).

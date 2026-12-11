@@ -1,0 +1,53 @@
+diff --git a/src/framework/io/binary.cpp b/src/framework/io/binary.cpp
+index 6154133..4c8b199 100644
+--- a/src/framework/io/binary.cpp
++++ b/src/framework/io/binary.cpp
+@@ -1,3 +1,12 @@
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <new>
++#include <stdexcept>
++#include <string>
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
+ #include "engine/framework/io/binary.h"
+ 
+ #include <algorithm>
+@@ -149,10 +158,19 @@ BinaryBlob read_binary_blob(const std::filesystem::path & path, bool require_map
+                 return BinaryBlob();
+             }
+             void * mapped = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
++            const int map_error = errno;
+             close(fd);
+             if (mapped != MAP_FAILED) {
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++                // iPhone apps have little address space: name every large mapping so a later failure can be traced.
++                if (size >= (256u << 20)) {
++                    std::fprintf(stderr, "read_binary_blob: mapped %zu bytes of %s\n", size, path.string().c_str());
++                }
++#endif
+                 return BinaryBlob(static_cast<const std::byte *>(mapped), size);
+             }
++            std::fprintf(stderr, "read_binary_blob: mmap of %zu bytes of %s failed (%s); reading it into memory\n",
++                         size, path.string().c_str(), std::strerror(map_error));
+         } else {
+             close(fd);
+         }
+@@ -216,7 +234,14 @@ BinaryBlob read_binary_blob(const std::filesystem::path & path, bool require_map
+     input.seekg(0, std::ios::end);
+     const auto size = static_cast<size_t>(input.tellg());
+     input.seekg(0, std::ios::beg);
+-    std::vector<std::byte> bytes(size);
++    std::vector<std::byte> bytes;
++    try {
++        bytes.resize(size);
++    } catch (const std::bad_alloc &) {
++        // Name the file and size: a bare std::bad_alloc hides which mapping ran out of address space.
++        throw std::runtime_error("not enough memory or address space to map or read " + path.string() + " (" +
++                                 std::to_string(size) + " bytes)");
++    }
+     if (size > 0) {
+ #ifdef __EMSCRIPTEN__
+         // Browser file readers cannot materialize a >2 GiB ArrayBuffer in one

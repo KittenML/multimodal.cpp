@@ -1,0 +1,13 @@
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -401,7 +401,9 @@
+ void WanPipeline::configure_runtime_flags() {
+     const size_t max_graph_vram = runtime_->max_graph_vram_bytes();
+     const bool text_flash = runtime_->flash_attention();
+-    const bool diffusion_flash = runtime_->flash_attention();
++    // The CPU flash-attention DiT path can produce nonfinite latents on TI2V-5B.
++    const bool diffusion_flash = runtime_->flash_attention() &&
++                                 !(version_ == VERSION_WAN2_2_TI2V && ggml_backend_is_cpu(runtime_->backend()));
+ 
+     conditioner_->set_max_graph_vram_bytes(max_graph_vram);
+     conditioner_->set_flash_attention_enabled(text_flash);

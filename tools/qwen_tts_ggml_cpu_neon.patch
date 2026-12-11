@@ -1,0 +1,200 @@
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index ddfa797..697cf6e 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -428,6 +428,33 @@ static void ggml_compute_forward_dup_bytes(
+                             }
+                         }
+                     }
++#endif
++#if defined(__ARM_NEON) && defined(__aarch64__)
++                    // aarch64: 4x4 register transposes (opt-qwen3-tts-6 NEON tile); MM_GGML_DUP_GENERIC=1 forces the scalar loop.
++                    static const bool neon_on = getenv("MM_GGML_DUP_GENERIC") == nullptr;
++                    for (; neon_on && i01 + 4 <= ir1; i01 += 4) {
++                        int64_t i00 = 0;
++                        for (; i00 + 4 <= ne00; i00 += 4) {
++                            const float32x4_t r0 = vld1q_f32((const float *) (sp + (i00 + 0)*nb00) + i01);
++                            const float32x4_t r1 = vld1q_f32((const float *) (sp + (i00 + 1)*nb00) + i01);
++                            const float32x4_t r2 = vld1q_f32((const float *) (sp + (i00 + 2)*nb00) + i01);
++                            const float32x4_t r3 = vld1q_f32((const float *) (sp + (i00 + 3)*nb00) + i01);
++                            const float64x2_t t0 = vreinterpretq_f64_f32(vtrn1q_f32(r0, r1));
++                            const float64x2_t t1 = vreinterpretq_f64_f32(vtrn2q_f32(r0, r1));
++                            const float64x2_t t2 = vreinterpretq_f64_f32(vtrn1q_f32(r2, r3));
++                            const float64x2_t t3 = vreinterpretq_f64_f32(vtrn2q_f32(r2, r3));
++                            vst1q_f32(dp + (i01 + 0)*ne00 + i00, vreinterpretq_f32_f64(vtrn1q_f64(t0, t2)));
++                            vst1q_f32(dp + (i01 + 1)*ne00 + i00, vreinterpretq_f32_f64(vtrn1q_f64(t1, t3)));
++                            vst1q_f32(dp + (i01 + 2)*ne00 + i00, vreinterpretq_f32_f64(vtrn2q_f64(t0, t2)));
++                            vst1q_f32(dp + (i01 + 3)*ne00 + i00, vreinterpretq_f32_f64(vtrn2q_f64(t1, t3)));
++                        }
++                        for (; i00 < ne00; i00++) {
++                            const float * row = (const float *) (sp + i00*nb00);
++                            for (int k = 0; k < 4; k++) {
++                                dp[(i01 + k)*ne00 + i00] = row[i01 + k];
++                            }
++                        }
++                    }
+ #endif
+                     for (; i01 < ir1; i01++) {
+                         for (int64_t i00 = 0; i00 < ne00; i00++) {
+@@ -7482,6 +7509,148 @@ static bool ggml_compute_forward_conv_2d_tfirst(const ggml_compute_params * para
+ #endif
+ 
+ 
++#if defined(__ARM_NEON) && defined(__aarch64__)
++// NEON fast path for the 1-row "conv1d" use of CONV_2D on a time-first layout: kernel [K, 1, IC, OC] (F32 or F16),
++// src [T_in, 1, IC, N] F32, stride 1, no padding (callers pad explicitly), dilation d. As a GEMM,
++//   y[oc][t] = sum over (ic, k) of W[oc][ic][k] * x[ic][t + k*d],
++// whose B rows (ic, k) are contiguous shifted views of the input rows, so the generic path's scalar im2col, its F16
++// rounding of the activations and its strided output permute all disappear. Register tile: 8 output channels x 12
++// time steps = 24 float32x4 accumulators; per (ic, k) step 3 input loads + 2 weight loads feed 24 FMAs. Weights are
++// packed per 8-row panel as F32, [j][8] interleaved. Summation runs in (ic, k) order per output, in F32.
++static inline void conv1d_tf_neon_8x12(const float * GGML_RESTRICT ap, const float * GGML_RESTRICT x, int64_t ldx,
++                                       int64_t IC, int K, int d, float * GGML_RESTRICT y, int64_t ldy) {
++#define CV_Z(r) float32x4_t c##r##0 = vdupq_n_f32(0.0f), c##r##1 = vdupq_n_f32(0.0f), c##r##2 = vdupq_n_f32(0.0f);
++    CV_Z(0) CV_Z(1) CV_Z(2) CV_Z(3) CV_Z(4) CV_Z(5) CV_Z(6) CV_Z(7)
++#undef CV_Z
++    for (int64_t ic = 0; ic < IC; ic++) {
++        const float * xr = x + ic * ldx;
++        for (int k = 0; k < K; k++) {
++            const float *     xk = xr + k * d;
++            const float32x4_t b0 = vld1q_f32(xk);
++            const float32x4_t b1 = vld1q_f32(xk + 4);
++            const float32x4_t b2 = vld1q_f32(xk + 8);
++            const float32x4_t a0 = vld1q_f32(ap);
++            const float32x4_t a1 = vld1q_f32(ap + 4);
++            ap += 8;
++#define CV_F(r, av, l) c##r##0 = vfmaq_laneq_f32(c##r##0, b0, av, l); c##r##1 = vfmaq_laneq_f32(c##r##1, b1, av, l); \
++                       c##r##2 = vfmaq_laneq_f32(c##r##2, b2, av, l);
++            CV_F(0, a0, 0) CV_F(1, a0, 1) CV_F(2, a0, 2) CV_F(3, a0, 3)
++            CV_F(4, a1, 0) CV_F(5, a1, 1) CV_F(6, a1, 2) CV_F(7, a1, 3)
++#undef CV_F
++        }
++    }
++#define CV_S(r) vst1q_f32(y + r * ldy, c##r##0); vst1q_f32(y + r * ldy + 4, c##r##1); vst1q_f32(y + r * ldy + 8, c##r##2);
++    CV_S(0) CV_S(1) CV_S(2) CV_S(3) CV_S(4) CV_S(5) CV_S(6) CV_S(7)
++#undef CV_S
++}
++
++// Returns false (generic path) when the shape or the work buffer does not fit the fast path.
++static bool ggml_compute_forward_conv_2d_tfirst_neon(const ggml_compute_params * params, const ggml_tensor * kernel,
++                                                     const ggml_tensor * src, ggml_tensor * dst) {
++    const int32_t stride_x = dst->op_params[0], stride_y = dst->op_params[1];
++    const int32_t pad_x = dst->op_params[2], pad_y = dst->op_params[3];
++    const int32_t dil_x = dst->op_params[4];
++    if (kernel->ne[1] != 1 || src->ne[1] != 1 || dst->ne[1] != 1 || stride_x != 1 || stride_y != 1 || pad_x != 0 ||
++        pad_y != 0 || dil_x < 1 || src->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 ||
++        !ggml_is_contiguous(src) || !ggml_is_contiguous(dst) || !ggml_is_contiguous(kernel) ||
++        (kernel->type != GGML_TYPE_F32 && kernel->type != GGML_TYPE_F16)) {
++        return false;
++    }
++    const int64_t K = kernel->ne[0], IC = kernel->ne[2], OC = kernel->ne[3];
++    const int64_t T_in = src->ne[0], T_out = dst->ne[0], N = src->ne[3];
++    const int64_t ICK = IC * K;
++    if (src->ne[2] != IC || dst->ne[2] != OC || dst->ne[3] != N || T_out != T_in - (K - 1) * dil_x || T_out < 1) {
++        return false;
++    }
++    constexpr int64_t MR = 8, NR = 12;
++    // Packed weight rows per unit: as many 8-row panels as fit 256 KiB, at least one panel.
++    int64_t oc_rows = ((256 * 1024) / (ICK * (int64_t) sizeof(float))) / MR * MR;
++    oc_rows         = std::max<int64_t>(MR, std::min<int64_t>(oc_rows, (OC + MR - 1) / MR * MR));
++    const int64_t W = NR + (K - 1) * dil_x;  // input window of one tile
++    const size_t pack_bytes = (size_t) (oc_rows * ICK) * sizeof(float);
++    const size_t per_thread = pack_bytes + (size_t) (IC * W + MR * NR) * sizeof(float) + 128;
++    const int    nth = params->nth, ith = params->ith;
++    if (per_thread * (size_t) nth > params->wsize) {
++        return false;
++    }
++    // Time blocks: at least 96 columns, enough units for ~8 per thread.
++    const int64_t n_ocg   = (OC + oc_rows - 1) / oc_rows;
++    const int64_t want_tb = std::max<int64_t>(1, (8 * nth + n_ocg - 1) / n_ocg);
++    int64_t       TB      = (T_out + want_tb - 1) / want_tb;
++    TB                    = std::max<int64_t>(8 * NR, (TB + NR - 1) / NR * NR);
++    const int64_t n_tb    = (T_out + TB - 1) / TB;
++    const int64_t n_units = N * n_ocg * n_tb;
++
++    char *  base  = (char *) (((uintptr_t) params->wdata + (size_t) ith * per_thread + 63) & ~(uintptr_t) 63);
++    float * apack = (float *) base;
++    float * xwin  = (float *) (base + pack_bytes);  // [IC][W] zero-padded window for the time tail
++    float * ytmp  = xwin + IC * W;                  // [MR][NR] partial tile
++    int64_t packed_g = -1;
++
++    for (int64_t u = ith; u < n_units; u += nth) {
++        const int64_t n   = u / (n_ocg * n_tb);
++        const int64_t g   = (u / n_tb) % n_ocg;
++        const int64_t tb  = u % n_tb;
++        const int64_t oc0 = g * oc_rows, oc1 = std::min(OC, oc0 + oc_rows);
++        if (g != packed_g) {  // pack W[oc0:oc1] as 8-row panels, [j][r] interleaved, missing rows zero
++            for (int64_t p0 = oc0; p0 < oc1; p0 += MR) {
++                const int mr = (int) std::min<int64_t>(MR, oc1 - p0);
++                float *   ap = apack + (p0 - oc0) * ICK;
++                for (int r = 0; r < MR; r++) {
++                    if (r >= mr) {
++                        for (int64_t j = 0; j < ICK; j++) {
++                            ap[j * MR + r] = 0.0f;
++                        }
++                    } else if (kernel->type == GGML_TYPE_F32) {
++                        const float * w = (const float *) kernel->data + (p0 + r) * ICK;
++                        for (int64_t j = 0; j < ICK; j++) {
++                            ap[j * MR + r] = w[j];
++                        }
++                    } else {
++                        const ggml_fp16_t * w = (const ggml_fp16_t *) kernel->data + (p0 + r) * ICK;
++                        for (int64_t j = 0; j < ICK; j++) {
++                            ap[j * MR + r] = GGML_CPU_FP16_TO_FP32(w[j]);
++                        }
++                    }
++                }
++            }
++            packed_g = g;
++        }
++        const float * x  = (const float *) ((const char *) src->data + n * src->nb[3]);
++        float *       yb = (float *) ((char *) dst->data + n * dst->nb[3]);
++        const int64_t t_begin = tb * TB, t_end = std::min(T_out, t_begin + TB);
++        for (int64_t t0 = t_begin; t0 < t_end; t0 += NR) {
++            const int64_t cols = std::min<int64_t>(NR, t_end - t0);
++            const float * xs   = x + t0;
++            int64_t       ldx  = T_in;
++            if (cols < NR) {  // copy the window so the full-width loads never read past the input
++                const int64_t avail = std::min<int64_t>(W, T_in - t0);
++                for (int64_t ic = 0; ic < IC; ic++) {
++                    memcpy(xwin + ic * W, x + ic * T_in + t0, (size_t) avail * sizeof(float));
++                    memset(xwin + ic * W + avail, 0, (size_t) (W - avail) * sizeof(float));
++                }
++                xs  = xwin;
++                ldx = W;
++            }
++            for (int64_t p0 = oc0; p0 < oc1; p0 += MR) {
++                const int64_t mr = std::min<int64_t>(MR, oc1 - p0);
++                const float * ap = apack + (p0 - oc0) * ICK;
++                float *       y  = yb + p0 * T_out + t0;
++                if (mr == MR && cols == NR) {
++                    conv1d_tf_neon_8x12(ap, xs, ldx, IC, (int) K, dil_x, y, T_out);
++                } else {
++                    conv1d_tf_neon_8x12(ap, xs, ldx, IC, (int) K, dil_x, ytmp, NR);
++                    for (int64_t r = 0; r < mr; r++) {
++                        memcpy(y + r * T_out, ytmp + r * NR, (size_t) cols * sizeof(float));
++                    }
++                }
++            }
++        }
++    }
++    return true;
++}
++#endif
++
+ static void ggml_compute_forward_conv_2d_impl(const ggml_compute_params * params,
+                                               const ggml_tensor *         kernel,  // [KW, KH, IC, OC]
+                                               const ggml_tensor *         src,     // [W, H, C, N]
+@@ -7612,6 +7781,12 @@ void ggml_compute_forward_conv_2d(
+     if (!generic && ggml_compute_forward_conv_2d_tfirst(params, src0, src1, dst)) {
+         return;
+     }
++#endif
++#if defined(__ARM_NEON) && defined(__aarch64__)
++    static const bool generic = getenv("MM_GGML_CONV_GENERIC") != nullptr;  // A/B switch: force the generic path
++    if (!generic && ggml_compute_forward_conv_2d_tfirst_neon(params, src0, src1, dst)) {
++        return;
++    }
+ #endif
+     ggml_compute_forward_conv_2d_impl(params, src0, src1, dst, src0->type);
+ }

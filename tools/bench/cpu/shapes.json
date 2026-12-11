@@ -1,0 +1,94 @@
+{
+ "_doc": "FP32 operator shapes from Kokoro, Sano and IndicConformer. conv1d uses 'same' padding d*(k-1)/2, batch 1, NCT.",
+ "conv1d": [
+  {
+   "id": "kokoro_gen1_k3d1",
+   "args": "ci=256 co=256 k=3 d=1 t=5600",
+   "src": "Kokoro generator stage 1 resblock conv (256 ch x 5,600 steps, k3 d1)"
+  },
+  {
+   "id": "kokoro_gen1_k11d5",
+   "args": "ci=256 co=256 k=11 d=5 t=5600",
+   "src": "Kokoro generator stage 1 resblock conv (k11 d5)"
+  },
+  {
+   "id": "kokoro_gen2_k7d3",
+   "args": "ci=128 co=128 k=7 d=3 t=33600",
+   "src": "Kokoro generator stage 2 resblock conv (128 ch x 33,600 steps, k7 d3)"
+  },
+  {
+   "id": "kokoro_gen2_k11d5",
+   "args": "ci=128 co=128 k=11 d=5 t=33600",
+   "src": "Kokoro generator stage 2 resblock conv (k11 d5)"
+  },
+  {
+   "id": "kokoro_dec_k3",
+   "args": "ci=1024 co=1024 k=3 d=1 t=560",
+   "src": "Kokoro decoder AdainResBlk1d conv at 1024 ch (280->560 frames)"
+  },
+  {
+   "id": "sano_bank24_k7d12",
+   "args": "ci=24 co=24 k=7 d=12 t=66150",
+   "src": "Sano res2 bank at audio rate, 24 ch, k7 branch conv2 dilation 12 (dossier-sano)"
+  },
+  {
+   "id": "sano_bank24_k3d1",
+   "args": "ci=24 co=24 k=3 d=1 t=66150",
+   "src": "Sano res2 bank, 24 ch, k3 d1"
+  },
+  {
+   "id": "sano_bank48_k5d3",
+   "args": "ci=48 co=48 k=5 d=3 t=16538",
+   "src": "Sano 48-ch bank (x64 rate), k5 d3"
+  },
+  {
+   "id": "sano_pre_k7",
+   "args": "ci=192 co=192 k=7 d=1 t=260",
+   "src": "Sano conv_pre 192x192 k7 at frame rate (SANO-07)"
+  }
+ ],
+ "gemm": [
+  {
+   "id": "bert_ffn_up",
+   "args": "m=115 n=2048 k=768",
+   "src": "Kokoro PL-BERT (ALBERT 768/2048) FFN up, ~115 tokens"
+  },
+  {
+   "id": "bert_ffn_down",
+   "args": "m=115 n=768 k=2048",
+   "src": "Kokoro PL-BERT FFN down"
+  },
+  {
+   "id": "bert_qkv",
+   "args": "m=115 n=2304 k=768",
+   "src": "Kokoro PL-BERT fused QKV"
+  },
+  {
+   "id": "lstm_inproj",
+   "args": "m=280 n=2048 k=640",
+   "src": "Kokoro bi-LSTM hoisted input projection (H=256 x 4 gates x 2 dirs, input 640, ~280 frames)"
+  },
+  {
+   "id": "conformer_ffn_up",
+   "args": "m=148 n=4096 k=1024",
+   "src": "IndicConformer-600M FastConformer macaron FFN 1024->4096 on ~148 encoder frames (mean 11.8 s clip after 8x subsampling; dossier-indic); FFN MatMuls are 52% of the ORT CPU encoder profile"
+  },
+  {
+   "id": "conformer_ffn_down",
+   "args": "m=148 n=1024 k=4096",
+   "src": "IndicConformer-600M FFN 4096->1024"
+  }
+ ],
+ "bilstm": [
+  {
+   "id": "kokoro_shared_bilstm",
+   "args": "t=280 in=640 h=256",
+   "src": "Kokoro predictor shared bi-LSTM at frame rate (~280 frames, input 512+128 style, H=256; plan-kokoro KOKORO-23 'H=256, inputs 640/512')"
+  },
+  {
+   "id": "kokoro_dur_bilstm",
+   "args": "t=115 in=640 h=256",
+   "src": "Kokoro DurationEncoder / duration bi-LSTM over ~115 tokens (H=256, input 640)"
+  }
+ ]
+}

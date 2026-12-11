@@ -1,0 +1,108 @@
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace mm {
+
+using json = nlohmann::json;
+
+struct Param {
+  std::string name, type, flag, server;
+  json def;
+  std::optional<double> min, max;
+  std::vector<std::string> values;
+  std::optional<double> step;
+  std::string status;
+};
+
+struct MemoryPeak {
+  double gb;
+  std::string source, scope;
+};
+
+struct Precision {
+  std::string tag;
+  std::string runner;  // the model's runner unless this precision names its own
+  bool stream = false;  // streamed output; the model's outputs.stream unless this precision overrides it
+  std::vector<std::string> backends, default_on, files;
+  double memory_gb = 0;
+  json server_config;
+  std::string source, convert_command;
+  json runner_env;
+  std::vector<std::string> sha256_sidecars;
+  std::string memory_gb_source;
+  std::map<std::string, MemoryPeak, std::less<>> memory_by_backend;
+  std::optional<std::pair<int, int>> cuda_min_compute_capability;
+  std::vector<std::string> rocm_gfx;
+  // CPU builds that ship this precision's runner support (cpu_platform() names); empty means every platform.
+  std::vector<std::string> cpu_platforms;
+  bool cpu_elsewhere = false;  // listed for CPU, but not on this platform
+  // GPU backends that ship only on these platforms (cpu_platform() names). Elsewhere they leave backends.
+  std::map<std::string, std::vector<std::string>, std::less<>> backend_platforms;
+};
+
+struct Model {
+  std::string id, name, kind, runner, server_model, route, license, source;
+  std::vector<std::string> aliases, tasks;
+  json inputs, outputs, features;
+  std::map<std::string, Param> params;
+  std::map<std::string, Precision> precisions;
+  std::string license_url, convert_command;
+  bool gated = false;
+  json manifest;
+};
+
+struct Catalog {
+  static Catalog load(const std::filesystem::path& dir);
+  const Model* find(std::string_view id_or_alias) const;
+  std::vector<const Model*> all() const;
+
+ private:
+  std::map<std::string, Model, std::less<>> models_;
+  std::map<std::string, std::string, std::less<>> aliases_;
+};
+
+std::string default_precision(const Model&, std::string_view backend);
+// Resolve "$cpu_platform" patches and "$cpu_limit" for another machine (the iPhone: "ios-arm64", 6 cores).
+void set_target_platform(std::string_view cpu_platform, unsigned cpus);
+// Catalog budgets and device probes use GiB. Text and SI suffixes use decimal GB.
+inline constexpr double gib_in_gb = 1.073741824;
+double memory_gb(const Precision&, std::string_view backend);
+std::string format_memory_gb(double gib);
+json runner_config(const Model&, const Precision&, std::string_view backend,
+                   const std::filesystem::path& files_dir);
+// Models with `source: convert` are converted on a computer (tools/get_model.py prints the folder it writes); copying
+// that folder's contents to converted_dir lets the CLI run them there, including on phones, which have no Python.
+bool needs_conversion(const Model&, const Precision&);
+std::filesystem::path converted_dir(const std::filesystem::path& home, const Model&, const Precision&);
+// Folders a converted pack uses outside itself ("$file:../..." in the config for `backend`, e.g. a frontend runtime
+// the converter prepares beside the pack), relative to the pack: they are copied too, to the same place beside dir.
+std::vector<std::filesystem::path> conversion_extras(const Precision&, std::string_view backend);
+bool converted(const Precision&, std::string_view backend, const std::filesystem::path& dir);
+// Installed for listing: converted for at least one of the precision's backends.
+bool converted_any(const Precision&, const std::filesystem::path& dir);
+std::string conversion_hint(const Model&, const Precision&, std::string_view backend, const std::filesystem::path& dir);
+// Point a runner config at GPU `index`: the multimodal engine entry and any "CUDA<n>"/"ROCm<n>" model device option.
+void select_gpu(json& config, std::string_view backend, int index);
+std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
+                                                      const std::filesystem::path& files_dir);
+std::string validate_request(const Model&, const json& params, const json& inputs,
+                             std::string_view task);
+
+// Pulled entries may be model IDs or model:precision pairs.
+std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {},
+                        bool show_all = false);
+std::string render_show(const Model&);
+// Tests only: parse catalogs as the package for another platform would (cpu_platforms names such as
+// "android-arm64"). An empty name restores this build's platform.
+void override_cpu_platform(std::string platform);
+
+} // namespace mm

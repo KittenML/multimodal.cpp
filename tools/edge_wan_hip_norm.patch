@@ -1,0 +1,71 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a31800d..7a6dd0b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -224,6 +224,26 @@ if(ED_ENABLE_CUDA_NORM AND ED_GGML_CUDA)
+     )
+ endif()
+ 
++# ROCm: build the edge norm kernels for ggml-hip too (the Wan VAE channel RMS norm custom op). Without them the
++# VAE runs every RMS norm as permute + copy + rms_norm + mul + permute + copy on generic copy kernels.
++if(ED_ENABLE_CUDA_NORM AND ED_GGML_HIP)
++    set(_ed_hip_norm_dir ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/hip_norm_shim)
++    set(_ed_hip_norm_kernels ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_cuda_norm.cu)
++    # The compat header is force-included so the kernels build whichever CUDA header shim ggml-hip finds first.
++    set_source_files_properties(${_ed_hip_norm_kernels} TARGET_DIRECTORY ggml-hip PROPERTIES LANGUAGE HIP
++        COMPILE_OPTIONS "-include;${_ed_hip_norm_dir}/ed_hip_norm_compat.h")
++    target_sources(ggml-hip PRIVATE ${_ed_hip_norm_kernels})
++    target_compile_definitions(ggml-hip PRIVATE ED_ENABLE_CUDA_NORM)
++    target_include_directories(ggml-hip
++        PRIVATE
++            ${_ed_hip_norm_dir}
++            ${CMAKE_CURRENT_SOURCE_DIR}/src
++            ${CMAKE_CURRENT_SOURCE_DIR}/src/core
++            ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda
++            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/src/ggml-cuda
++    )
++endif()
++
+ if(ED_ENABLE_CUDA_ROPE AND ED_GGML_CUDA)
+     find_package(CUDAToolkit REQUIRED)
+     target_sources(ggml-cuda
+diff --git a/src/core/backend/ggml/cuda/hip_norm_shim/cuda_bf16.h b/src/core/backend/ggml/cuda/hip_norm_shim/cuda_bf16.h
+new file mode 100644
+index 0000000..207e65e
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/hip_norm_shim/cuda_bf16.h
+@@ -0,0 +1,2 @@
++#pragma once
++#include "ed_hip_norm_compat.h"
+diff --git a/src/core/backend/ggml/cuda/hip_norm_shim/cuda_fp16.h b/src/core/backend/ggml/cuda/hip_norm_shim/cuda_fp16.h
+new file mode 100644
+index 0000000..207e65e
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/hip_norm_shim/cuda_fp16.h
+@@ -0,0 +1,2 @@
++#pragma once
++#include "ed_hip_norm_compat.h"
+diff --git a/src/core/backend/ggml/cuda/hip_norm_shim/cuda_runtime.h b/src/core/backend/ggml/cuda/hip_norm_shim/cuda_runtime.h
+new file mode 100644
+index 0000000..207e65e
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/hip_norm_shim/cuda_runtime.h
+@@ -0,0 +1,2 @@
++#pragma once
++#include "ed_hip_norm_compat.h"
+diff --git a/src/core/backend/ggml/cuda/hip_norm_shim/ed_hip_norm_compat.h b/src/core/backend/ggml/cuda/hip_norm_shim/ed_hip_norm_compat.h
+new file mode 100644
+index 0000000..2e4bc6f
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/hip_norm_shim/ed_hip_norm_compat.h
+@@ -0,0 +1,10 @@
++#pragma once
++// ROCm build of the edge norm kernels (ed_cuda_norm.cu): CUDA names the HIP vendor shim does not map.
++#include "vendors/hip.h"
++#ifndef __shfl_down_sync
++#define __shfl_down_sync(mask, var, laneMask, width) __shfl_down(var, laneMask, width)
++#endif
++#ifndef __float2bfloat16_rn
++#define __float2bfloat16_rn __float2bfloat16  // HIP rounds to nearest even
++#endif
++typedef __hip_bfloat16 __nv_bfloat16;

@@ -1,0 +1,524 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 93d8701..4b947ba 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -270,7 +270,7 @@ speech_family(haru
+ # libspeech for bindings and other programs. On Windows the two would both write speech.lib, the static one as
+ # the library and the shared one as its import library, hence speech-static. The table of families in
+ # src/api/speech.cpp holds the line of each family the build takes, which SPEECH_FAMILY_<FAMILY> marks.
+-set(SPEECH_SOURCES src/api/speech.cpp src/api/info.cpp src/api/request.cpp src/api/detection.cpp src/api/diarization.cpp src/api/enhancement.cpp src/api/dialogue.cpp src/api/voice.cpp)
++set(SPEECH_SOURCES src/api/speech.cpp src/api/info.cpp src/api/request.cpp src/api/recognition.cpp src/api/detection.cpp src/api/diarization.cpp src/api/enhancement.cpp src/api/dialogue.cpp src/api/voice.cpp)
+ set(SPEECH_FAMILY_LIBRARIES "")
+ set(SPEECH_FAMILY_DEFINITIONS "")
+ foreach(family ${SPEECH_FAMILIES})
+diff --git a/include/speech.h b/include/speech.h
+index e08d814..39d2226 100644
+--- a/include/speech.h
++++ b/include/speech.h
+@@ -1459,6 +1459,23 @@ SPEECH_API const char * speech_stop_name(speech_stop stop);
+ /** What a request did, owned by the request. */
+ typedef struct speech_result speech_result;
+ 
++/** Incremental recognition for TDT checkpoints using overlapping 10 s left, 2 s chunk and 2 s right windows. */
++#define SPEECH_HAS_BUFFERED_TDT 1
++typedef struct speech_recognition_stream speech_recognition_stream;
++
++/**
++ * Starts with the request's options, without audio on the request. The stream must be freed before its model.
++ * The same stream is used by one thread at a time. Each push computes while the model does nothing else.
++ */
++SPEECH_API speech_status speech_recognition_start(const speech_request * request, int sample_rate,
++                                                  speech_recognition_stream ** stream);
++SPEECH_API void speech_recognition_free(speech_recognition_stream * stream);
++SPEECH_API speech_status speech_recognition_push(speech_recognition_stream * stream, const float * samples, size_t n_samples);
++SPEECH_API speech_status speech_recognition_end(speech_recognition_stream * stream);
++
++/** Snapshot of the accumulated transcript, owned by the stream until its next push, end, or free. */
++SPEECH_API speech_status speech_recognition_result(speech_recognition_stream * stream, const speech_result ** result);
++
+ /**
+  * The result of a request that returned SPEECH_OK or SPEECH_CANCELLED, or NULL before the request has run and after
+  * it failed. It lives until speech_request_free().
+diff --git a/src/api/recognition.cpp b/src/api/recognition.cpp
+new file mode 100644
+index 0000000..37b34f5
+--- /dev/null
++++ b/src/api/recognition.cpp
+@@ -0,0 +1,127 @@
++#include <cmath>
++#include <memory>
++#include <mutex>
++#include <optional>
++#include <utility>
++#include <vector>
++
++#include "api.h"
++#include "resample.h"
++
++struct speech_recognition_stream {
++    speech_recognition_stream(speech_model * model, ResampleStream resampler, std::unique_ptr<RecognitionStream> stream)
++        : model(model), resampler(std::move(resampler)), stream(std::move(stream)) {}
++
++    speech_model * model;
++    ResampleStream resampler;
++    std::unique_ptr<RecognitionStream> stream;
++    std::vector<float> resampled;
++    std::optional<speech_result> snapshot;
++    bool ended = false;
++    bool failed = false;
++};
++
++namespace {
++
++template <typename Feed>
++void update(speech_recognition_stream & stream, Feed feed) {
++    if (stream.ended || stream.failed) {
++        throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the recognition stream is closed");
++    }
++    stream.snapshot.reset();
++    stream.resampled.clear();
++    std::lock_guard<std::mutex> lock(stream.model->busy);
++    try {
++        feed();
++    } catch (...) {
++        stream.failed = true;
++        throw;
++    }
++}
++
++}  // namespace
++
++extern "C" {
++
++speech_status speech_recognition_start(const speech_request * request, int sample_rate, speech_recognition_stream ** stream) {
++    if (stream) *stream = nullptr;
++    return guarded([&] {
++        require(request, "request");
++        require(stream, "stream");
++        const FileInfo & file = *request->model->file;
++        if (file.family->task != SPEECH_TASK_RECOGNITION) {
++            throw ApiError(SPEECH_ERROR_UNSUPPORTED, file.identity.name + " is not a recognition checkpoint");
++        }
++        if (!request->audio.empty()) {
++            throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "supply audio to speech_recognition_push()", "audio");
++        }
++        const RequestValues values = run_values(*request);
++        std::optional<ResampleStream> resampler;
++        try {
++            resampler.emplace(sample_rate, file.sample_rate);
++        } catch (const std::invalid_argument & e) {
++            throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, e.what(), "audio");
++        }
++        std::lock_guard<std::mutex> lock(request->model->busy);
++        auto recognizer = request->model->engine->start_recognition(values);
++        if (!recognizer) {
++            throw ApiError(SPEECH_ERROR_UNSUPPORTED, file.identity.name + " does not support incremental recognition");
++        }
++        *stream = new speech_recognition_stream(request->model, std::move(*resampler), std::move(recognizer));
++        return SPEECH_OK;
++    });
++}
++
++void speech_recognition_free(speech_recognition_stream * stream) {
++    delete stream;
++}
++
++speech_status speech_recognition_push(speech_recognition_stream * stream, const float * samples, size_t n_samples) {
++    return guarded([&] {
++        require(stream, "stream");
++        if (n_samples > 0) require(samples, "samples", "audio");
++        for (size_t i = 0; i < n_samples; ++i) {
++            if (!std::isfinite(samples[i])) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "nonfinite audio sample", "audio");
++        }
++        update(*stream, [&] {
++            stream->resampler.push(samples, n_samples, stream->resampled);
++            stream->stream->push(stream->resampled.data(), stream->resampled.size());
++        });
++        return SPEECH_OK;
++    });
++}
++
++speech_status speech_recognition_end(speech_recognition_stream * stream) {
++    return guarded([&] {
++        require(stream, "stream");
++        update(*stream, [&] {
++            stream->resampler.end(stream->resampled);
++            stream->stream->push(stream->resampled.data(), stream->resampled.size());
++            stream->stream->end();
++        });
++        stream->ended = true;
++        return SPEECH_OK;
++    });
++}
++
++speech_status speech_recognition_result(speech_recognition_stream * stream, const speech_result ** result) {
++    if (result) *result = nullptr;
++    return guarded([&] {
++        require(stream, "stream");
++        require(result, "result");
++        if (stream->failed) throw ApiError(SPEECH_ERROR_INVALID_ARGUMENT, "the recognition stream failed");
++        if (!stream->snapshot) {
++            std::lock_guard<std::mutex> lock(stream->model->busy);
++            auto recognized = stream->stream->result();
++            auto & snapshot = stream->snapshot.emplace();
++            snapshot.task = SPEECH_TASK_RECOGNITION;
++            snapshot.text = std::move(recognized.text);
++            snapshot.tokens = std::move(recognized.tokens);
++            snapshot.segments = std::move(recognized.segments);
++        }
++        *result = &*stream->snapshot;
++        return SPEECH_OK;
++    });
++}
++
++}  // extern "C"
+diff --git a/src/engines/engine.h b/src/engines/engine.h
+index 3838e5d..57f2005 100644
+--- a/src/engines/engine.h
++++ b/src/engines/engine.h
+@@ -189,6 +189,15 @@ struct Recognized {
+     std::vector<std::string> languages;
+ };
+ 
++/** An incremental recognition of mono audio at the model's sample rate. */
++class RecognitionStream {
++public:
++    virtual ~RecognitionStream() = default;
++    virtual void push(const float * samples, size_t n) = 0;
++    virtual void end() = 0;
++    virtual Recognized result() const = 0;
++};
++
+ /**
+  * A detection of mono audio at the model's rate that arrives a piece at a time, with a request's options: the regions
+  * given so far, in seconds from the start and in order, each with an empty text, which never change once given, and,
+@@ -313,6 +322,9 @@ public:
+      */
+     virtual Recognized transcribe(const std::vector<float> & samples, const RequestValues & values, Run & run);
+ 
++    /** Starts an incremental recognition, or returns null if the checkpoint offers none. */
++    virtual std::unique_ptr<RecognitionStream> start_recognition(const RequestValues &) { return {}; }
++
+     /**
+      * The regions of mono samples at the model's sample rate where someone speaks, in seconds from the start and in
+      * order, each with an empty text, telling `run` how far it has come, after checking what the family's rules ask of
+diff --git a/src/engines/fastconformer-engine.cpp b/src/engines/fastconformer-engine.cpp
+index 6f2c8a2..042aa04 100644
+--- a/src/engines/fastconformer-engine.cpp
++++ b/src/engines/fastconformer-engine.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include <cmath>
+ #include <optional>
+ #include <string>
+@@ -6,9 +7,98 @@
+ #include "engine.h"
+ #include "error.h"
+ #include "fastconformer/recognizer.h"
++#include "fastconformer/tdt.h"
+ 
+ namespace {
+ 
++Recognized as_result(const fastconformer::Recognizer & recognizer, const fastconformer::Decoding & decoding, bool timestamps) {
++    const auto & detokenizer = recognizer.detokenizer();
++    Recognized out;
++    out.text = detokenizer.text(decoding.ids);
++    if (timestamps) {
++        const auto texts = detokenizer.token_texts(decoding.ids);
++        const auto spans = fastconformer::token_spans(decoding, detokenizer);
++        for (size_t i = 0; i < texts.size(); i++) {
++            out.tokens.push_back({recognizer.seconds(spans[i].start), recognizer.seconds(spans[i].end), texts[i]});
++        }
++        for (const auto & s : recognizer.segments(decoding)) {
++            out.segments.push_back({recognizer.seconds(s.span.start), recognizer.seconds(s.span.end), s.text});
++        }
++    }
++    return out;
++}
++
++class TdtRecognitionStream final : public RecognitionStream {
++public:
++    TdtRecognitionStream(fastconformer::Recognizer & recognizer, fastconformer::DecodeOn on, bool timestamps)
++        : recognizer_(recognizer), on_(on), timestamps_(timestamps),
++          frame_samples_(recognizer.frontend().hop_length() * recognizer.encoder().subsampling_factor()),
++          chunk_(samples_for(2)), left_(samples_for(10)), right_(samples_for(2)) {}
++
++    void push(const float * samples, size_t n) override {
++        while (n > 0) {
++            const size_t accepted = std::min(n, cursor_ + chunk_ + right_ - audio_.size());
++            audio_.insert(audio_.end(), samples, samples + accepted);
++            samples += accepted;
++            n -= accepted;
++            if (audio_.size() == cursor_ + chunk_ + right_) decode(false);
++        }
++    }
++
++    void end() override {
++        if (cursor_ < audio_.size()) decode(true);
++        audio_.clear();
++        ended_ = true;
++    }
++
++    Recognized result() const override {
++        if (ended_) return as_result(recognizer_, decoded_, timestamps_);
++        Recognized out;
++        out.text = recognizer_.detokenizer().stable_text(decoded_.ids);
++        return out;
++    }
++
++private:
++    size_t samples_for(int seconds) const {
++        return (size_t) (seconds * recognizer_.sample_rate()) / frame_samples_ * frame_samples_;
++    }
++
++    void decode(bool final) {
++        const auto & frontend = recognizer_.frontend();
++        const int64_t feature_frames = frontend.frames(audio_.size());
++        if (feature_frames <= 0) return;
++        const auto features = frontend.features(audio_);
++        const auto projected = recognizer_.encode(features, feature_frames);
++        const size_t hidden = recognizer_.joint().hidden();
++        const size_t begin = cursor_ / frame_samples_ * hidden;
++        const size_t end = final ? projected.size() : begin + chunk_ / frame_samples_ * hidden;
++        if (begin > end || end > projected.size()) throw std::logic_error("TDT encoder returned too few frames");
++        const std::vector<float> central(projected.begin() + begin, projected.begin() + end);
++        const auto more = recognizer_.decode_chunk(central, next_chunk_frame_, state_, on_);
++        decoded_.ids.insert(decoded_.ids.end(), more.ids.begin(), more.ids.end());
++        decoded_.frames.insert(decoded_.frames.end(), more.frames.begin(), more.frames.end());
++        decoded_.durations.insert(decoded_.durations.end(), more.durations.begin(), more.durations.end());
++        if (final) return;
++        next_chunk_frame_ += (int64_t) (chunk_ / frame_samples_);
++        cursor_ += chunk_;
++        if (cursor_ > left_) {
++            audio_.erase(audio_.begin(), audio_.begin() + (cursor_ - left_));
++            cursor_ = left_;
++        }
++    }
++
++    fastconformer::Recognizer & recognizer_;
++    fastconformer::DecodeOn on_;
++    bool timestamps_;
++    bool ended_ = false;
++    const size_t frame_samples_, chunk_, left_, right_;
++    size_t cursor_ = 0;
++    int64_t next_chunk_frame_ = 0;
++    std::vector<float> audio_;
++    fastconformer::TdtContinuation state_;
++    fastconformer::Decoding decoded_;
++};
++
+ class FastConformerEngine : public Engine {
+ public:
+     FastConformerEngine(const std::string & path, ggml_backend_t backend, int threads) : recognizer_(path, backend, threads) {}
+@@ -31,23 +121,18 @@ public:
+         if (vocabulary) return with_keywords(*vocabulary, values, samples, projected, name, on, progress, run);
+         const fastconformer::Decoding decoding = recognizer_.decoding(projected, name, on, progress);
+         if (run.stopped()) return {};
+-        const fastconformer::Detokenizer & detokenizer = recognizer_.detokenizer();
+-        Recognized out;
+-        out.text = detokenizer.text(decoding.ids);
+-        if (values.boolean(SPEECH_OPT_TIMESTAMPS)) {
+-            const std::vector<std::string> texts = detokenizer.token_texts(decoding.ids);
+-            const std::vector<fastconformer::Span> spans = fastconformer::token_spans(decoding, detokenizer);
+-            for (size_t i = 0; i < texts.size(); i++) {
+-                out.tokens.push_back({recognizer_.seconds(spans[i].start), recognizer_.seconds(spans[i].end), texts[i]});
+-            }
+-            for (const fastconformer::Segment & s : recognizer_.segments(decoding)) {
+-                out.segments.push_back({recognizer_.seconds(s.span.start), recognizer_.seconds(s.span.end), s.text});
+-            }
+-        }
++        Recognized out = as_result(recognizer_, decoding, values.boolean(SPEECH_OPT_TIMESTAMPS));
+         run.progress(1);
+         return out;
+     }
+ 
++    std::unique_ptr<RecognitionStream> start_recognition(const RequestValues & values) override {
++        if (recognizer_.model().str("fastconformer.decoder.kind") != "tdt") return {};
++        if (vocabulary_of(values)) throw Error(Fault::InvalidArgument, "incremental recognition does not accept keywords", "keywords");
++        const auto on = values.boolean(SPEECH_OPT_DECODE_ON_CPU) ? fastconformer::DecodeOn::Cpu : fastconformer::DecodeOn::Device;
++        return std::make_unique<TdtRecognitionStream>(recognizer_, on, values.boolean(SPEECH_OPT_TIMESTAMPS));
++    }
++
+     void warm_up() override {
+         // The first recognition builds Metal's pipelines and compiles Vulkan's shaders, which take seconds, for the
+         // encoder and for a decoding on the device, which a request can ask for. Where requests decode on the CPU by
+diff --git a/src/families/fastconformer/detokenizer.cpp b/src/families/fastconformer/detokenizer.cpp
+index 1c65818..ccb5ce8 100644
+--- a/src/families/fastconformer/detokenizer.cpp
++++ b/src/families/fastconformer/detokenizer.cpp
+@@ -117,6 +117,23 @@ std::string Detokenizer::text(const std::vector<int32_t> & ids) const {
+     return text;
+ }
+ 
++std::string Detokenizer::stable_text(const std::vector<int32_t> & ids) const {
++    std::string partial = text(ids);
++    // A later punctuation mark may remove a space. Trailing replacement characters can become a single
++    // valid character when the next byte pieces arrive. Retain both until a subsequent character or EOF.
++    size_t end = partial.size();
++    while (end > 0) {
++        size_t start = end - 1;
++        while (start > 0 && ((unsigned char) partial[start] & 0xc0) == 0x80) --start;
++        const std::string tail = partial.substr(start, end - start);
++        const auto decoded = decode_utf8(tail);
++        if (tail != kReplacement && (!decoded || !whitespace(decoded->front()))) break;
++        end = start;
++    }
++    partial.resize(end);
++    return partial;
++}
++
+ std::string Detokenizer::decoded_alone(int32_t id) const {
+     return surfaces({id}).front();
+ }
+diff --git a/src/families/fastconformer/detokenizer.h b/src/families/fastconformer/detokenizer.h
+index 41e305a..ce0e9df 100644
+--- a/src/families/fastconformer/detokenizer.h
++++ b/src/families/fastconformer/detokenizer.h
+@@ -23,6 +23,9 @@ public:
+ 
+     std::string text(const std::vector<int32_t> & ids) const;
+ 
++    /** Text safe to publish while more tokens can still arrive. */
++    std::string stable_text(const std::vector<int32_t> & ids) const;
++
+     /**
+      * The text of each token as it stands in text(ids), which they make when joined: a whitespace the decoding
+      * removes before a punctuation mark is taken from the token that holds it.
+diff --git a/src/families/fastconformer/recognizer.cpp b/src/families/fastconformer/recognizer.cpp
+index 7ff1416..2d14c5f 100644
+--- a/src/families/fastconformer/recognizer.cpp
++++ b/src/families/fastconformer/recognizer.cpp
+@@ -5,6 +5,7 @@
+ #include "backend.h"
+ #include "error.h"
+ #include "layout.h"
++#include "tdt.h"
+ 
+ namespace fastconformer {
+ 
+@@ -86,6 +87,15 @@ Decoding Recognizer::decoding(const std::vector<float> & projected, const std::s
+     return copy.transducer.decoder(name).decode(projected, copy.backend.get(), progress, boost);
+ }
+ 
++Decoding Recognizer::decode_chunk(const std::vector<float> & projected, int64_t first_frame,
++                                  TdtContinuation & state, DecodeOn on) {
++    OnCpu * copy = on == DecodeOn::Cpu && !on_cpu_ ? &cpu() : nullptr;
++    const Transducer & source = copy ? copy->transducer : device_;
++    const auto & decoder = dynamic_cast<const TdtDecoder &>(source.decoder(decodings().front()));
++    const int64_t frames = (int64_t) (projected.size() / source.joint.hidden());
++    return decoder.continue_stream(projected, first_frame, frames, copy ? copy->backend.get() : backend_, state);
++}
++
+ std::vector<Segment> Recognizer::segments(const Decoding & decoding) const {
+     return fastconformer::segments(detokenizer_.token_texts(decoding.ids), detokenizer_.word_starts(decoding.ids),
+                                    token_spans(decoding, detokenizer_), separators_, breaks_);
+diff --git a/src/families/fastconformer/recognizer.h b/src/families/fastconformer/recognizer.h
+index 169e707..6400fb1 100644
+--- a/src/families/fastconformer/recognizer.h
++++ b/src/families/fastconformer/recognizer.h
+@@ -17,6 +17,8 @@
+ 
+ namespace fastconformer {
+ 
++struct TdtContinuation;
++
+ /** What recognize() found: the decoding's tokens and their text. */
+ struct Transcript {
+     Decoding decoding;
+@@ -70,6 +72,9 @@ public:
+     /** The token ids of encode()'s output, by the default decoding. */
+     std::vector<int32_t> decode(const std::vector<float> & projected) { return decoding(projected).ids; }
+ 
++    Decoding decode_chunk(const std::vector<float> & projected, int64_t first_frame,
++                          TdtContinuation & state, DecodeOn on);
++
+     /**
+      * The time in seconds of encoder frame `frame` as process_timestamp_outputs() computes it: the frame times the
+      * window stride times the subsampling factor, in double precision and in that order. The window stride is the
+diff --git a/src/families/fastconformer/tdt.cpp b/src/families/fastconformer/tdt.cpp
+index 6b05e3d..a2b6eb6 100644
+--- a/src/families/fastconformer/tdt.cpp
++++ b/src/families/fastconformer/tdt.cpp
+@@ -114,4 +114,52 @@ Decoding TdtDecoder::run(const std::vector<float> & projected, ggml_backend_t ba
+     return d;
+ }
+ 
++Decoding TdtDecoder::continue_stream(const std::vector<float> & projected, int64_t frame_start, int64_t frames,
++                                    ggml_backend_t backend, TdtContinuation & state) const {
++    const int hidden = joint_.hidden();
++    if (frames < 0 || (size_t) frames * hidden != projected.size()) throw std::logic_error("invalid TDT chunk shape");
++    if (state.next_frame < frame_start) throw std::logic_error("TDT stream has a gap before the next encoder frame");
++    if (state.prediction_state.empty()) {
++        state.prediction_state = prediction_.initial_state();
++        state.label = blank_;
++    }
++    DecoderStep step(prediction_, joint_, backend, 1);
++    const Allocator joint_allocator = new_allocator(backend);
++    Decoding decoded;
++    std::vector<float> logits;
++    for (int64_t & t = state.next_frame; t < frame_start + frames;) {
++        const auto first = projected.begin() + (t - frame_start) * hidden;
++        const std::vector<float> frame(first, first + hidden);
++        if (state.prediction.empty()) {
++            step.compute(state.label, state.prediction_state, frame);
++            state.prediction_state = step.state();
++            state.prediction = step.prediction();
++            step.logits(logits);
++        } else {
++            Graph graph(64);
++            auto * output = joint_.build(graph.ctx(), graph.input(frame, hidden), graph.input(state.prediction, hidden));
++            graph.output(output);
++            graph.compute(backend, joint_allocator.get());
++            Graph::read(output, logits);
++        }
++        ++decoded.graphs;
++        const int32_t label = first_argmax(logits.data(), blank_ + 1);
++        const int32_t duration = durations_[(size_t) first_argmax(logits.data() + blank_ + 1, (int) durations_.size())];
++        if (label == blank_) {
++            t += duration == 0 ? 1 : duration;
++            continue;
++        }
++        decoded.ids.push_back(label);
++        decoded.frames.push_back(t);
++        decoded.durations.push_back(duration);
++        state.label = label;
++        state.prediction.clear();  // apply the emitted label exactly once, even across a window boundary
++        state.tokens_on_frame = t == state.last_token_frame ? state.tokens_on_frame + 1 : 1;
++        state.last_token_frame = t;
++        t += duration;
++        if (duration == 0 && state.tokens_on_frame >= max_symbols_) ++t;
++    }
++    return decoded;
++}
++
+ }  // namespace fastconformer
+diff --git a/src/families/fastconformer/tdt.h b/src/families/fastconformer/tdt.h
+index 83c4436..4981124 100644
+--- a/src/families/fastconformer/tdt.h
++++ b/src/families/fastconformer/tdt.h
+@@ -7,6 +7,15 @@
+ 
+ namespace fastconformer {
+ 
++struct TdtContinuation {
++    PredictionState prediction_state;
++    std::vector<float> prediction;
++    int32_t label = 0;
++    int64_t next_frame = 0;
++    int64_t last_token_frame = -1;
++    uint32_t tokens_on_frame = 0;
++};
++
+ /**
+  * NeMo's greedy TDT decoding as transcribe() runs it, GreedyBatchedTDTLabelLoopingComputer.torch_impl()
+  * (nemo/collections/asr/parts/submodules/transducer_decoding/tdt_label_looping.py) for one utterance.
+@@ -27,6 +36,9 @@ public:
+     Decoding decode(const std::vector<float> & projected, ggml_backend_t backend, const DecodingProgress & progress,
+                     const Boost & boost) const override;
+ 
++    Decoding continue_stream(const std::vector<float> & projected, int64_t frame_start, int64_t frames,
++                             ggml_backend_t backend, TdtContinuation & state) const;
++
+     int blank() const override { return blank_; }
+ 
+ private:

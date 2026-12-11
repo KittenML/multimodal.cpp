@@ -1,0 +1,18 @@
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index fb6a905..be98590 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -59,6 +59,13 @@ static void wctx_init(WeightCtx * wctx, int n_tensors) {
+ 
+ static size_t wctx_bind_mapped(WeightCtx * wctx, ggml_backend_dev_t device) {
+     const auto * option = std::getenv("MM_QWEN_TTS_MAPPED_WEIGHTS");
++#if defined(__ANDROID__)
++    // Android maps by default: clean file pages the OS can reclaim, and rows never read (most of the
++    // 151936-row text table) never become resident. MM_QWEN_TTS_MAPPED_WEIGHTS=0 restores the copy.
++    if (!option) {
++        option = "1";
++    }
++#endif
+     if (!option || option[0] != '1' || option[1] != '\0' ||
+         ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+         return 0;

@@ -1,0 +1,37 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 75fd353..871e591 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -246,6 +246,23 @@ if(ED_ENABLE_CUDA_MODULATION AND ED_GGML_HIP)
+     )
+ endif()
+ 
++# ROCm: the async weight-offload copy stream/events (ed_async_offload.cu) build for ggml-hip through the HIP shim, so
++# the mapped-weights pinned-ring uploader and the ED_ASYNC_OFFLOAD prefetch ladder are compiled in on ROCm as on CUDA.
++if(ED_GGML_HIP)
++    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_async_offload.cu
++        TARGET_DIRECTORY ggml-hip PROPERTIES LANGUAGE HIP)
++    target_sources(ggml-hip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_async_offload.cu)
++    target_compile_definitions(ggml-hip PRIVATE ED_ENABLE_ASYNC_OFFLOAD)
++    target_include_directories(ggml-hip
++        PRIVATE
++            ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/hip_shim
++            ${CMAKE_CURRENT_SOURCE_DIR}/src
++            ${CMAKE_CURRENT_SOURCE_DIR}/src/core
++            ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda
++            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/src/ggml-cuda
++    )
++endif()
++
+ if(ED_ENABLE_CUDA_NORM AND ED_GGML_CUDA)
+     find_package(CUDAToolkit REQUIRED)
+     target_sources(ggml-cuda
+@@ -443,7 +460,7 @@ if(ED_ENABLE_CUDA_MODULATION AND (ED_GGML_CUDA OR ED_GGML_HIP))
+     target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDA_MODULATION)
+ endif()
+ 
+-if(ED_GGML_CUDA)
++if(ED_GGML_CUDA OR ED_GGML_HIP)
+     target_compile_definitions(edgedit PRIVATE ED_ENABLE_ASYNC_OFFLOAD)
+     target_include_directories(edgedit PRIVATE
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda)

@@ -1,0 +1,295 @@
+"""Exercise pull, resume, auth failures, checksums, and shared rm on loopback."""
+
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+
+
+def main(executable):
+    root = Path(__file__).resolve().parents[2]
+    release = json.loads((root / "tools/gguf-release.json").read_text(encoding="utf-8"))
+    repo, revision = release["repository"], release["revision"]
+    # A small pinned file with known content: the weights layout marker at the repository root.
+    asset = "layout-version.txt"
+    payload = b"Multimodal.cpp weights layout 2: one folder per model.\n"
+    assert hashlib.sha256(payload).hexdigest() == release["sha256"][asset]
+
+    seen = []
+    mode = "resume"
+    broken = {"count": 0}
+
+    class Mirror(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            authorization = self.headers.get("Authorization")
+            byte_range = self.headers.get("Range")
+            seen.append((self.path, authorization, byte_range))
+            content_range = None
+            error_code = None
+            body = b""
+            resolve = f"/{repo}/resolve/{revision}/{asset}"
+            if mode.startswith(("drop", "stall")) and self.path.startswith("/cdn/"):
+                # The "CDN": the first transfer (every transfer for "drop always") breaks part-way, the rest resume.
+                if byte_range == "bytes=19-" and mode != "drop always":
+                    self.send_response(206)
+                    self.send_header("Content-Length", str(len(payload) - 19))
+                    self.send_header("Content-Range", f"bytes 19-{len(payload) - 1}/{len(payload)}")
+                    self.end_headers()
+                    self.wfile.write(payload[19:])
+                    return
+                broken["count"] += 1
+                start = int(byte_range[6:-1]) if byte_range else 0
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(payload) - start))
+                if start:
+                    self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                self.end_headers()
+                self.wfile.write(payload[start:max(start + 1, 19)])
+                self.wfile.flush()
+                if mode == "stall once":
+                    time.sleep(25)
+                return
+            if mode.startswith(("drop", "stall")) and self.path == resolve:
+                # Hugging Face answers the resolve URL with a signed, expiring redirect to its CDN.
+                self.send_response(302)
+                self.send_header("Location", f"/cdn/{asset}?signature={len(seen)}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path != resolve or mode == "missing":
+                status = 404
+            elif mode == "gate header":
+                status, error_code = 403, "GatedRepo"
+            elif mode == "gate body":
+                status, body = 403, b'{"error":"Access to this gated model requires approval."}'
+            elif mode == "server error":
+                status = 502
+            elif authorization is None and mode != "public":
+                status = 401
+            elif authorization == "Bearer revoked-loopback-token":
+                status = 401
+            elif authorization not in (None, "Bearer loopback-test-token"):
+                status, body = 403, b"Permission denied for wrong-loopback-token"
+            elif mode == "bad checksum":
+                status, body = 200, b"bad"
+            elif mode == "resume" and byte_range == "bytes=19-":
+                status, body = 206, payload[19:]
+                content_range = f"bytes 19-{len(payload) - 1}/{len(payload)}"
+            else:
+                status, body = 200, payload
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            if error_code:
+                self.send_header("X-Error-Code", error_code)
+            if content_range:
+                self.send_header("Content-Range", content_range)
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+    temp_root = os.environ.get("MULTIMODAL_HOME")
+    if temp_root and not Path(temp_root).is_dir():
+        temp_root = None
+    with TemporaryDirectory(prefix="multimodal-download-", dir=temp_root) as tmp:
+        home = Path(tmp) / "cache"
+        catalog = Path(tmp) / "catalog"
+        catalog.mkdir()
+        manifest = json.loads(
+            (root / "tests/cli_frontend/catalog/qwen3-tts-custom.json").read_text(encoding="utf-8")
+        )
+        manifest["aliases"] = []
+        manifest["precisions"]["q8_0"]["files"] = [asset]
+        for name in ("fixture-one", "fixture-two"):
+            manifest["id"] = name
+            (catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
+        gated_model = json.loads(
+            (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
+        )
+        gated_model["precisions"]["q8_0"]["files"] = [asset]
+        (catalog / "whisper.json").write_text(json.dumps(gated_model), encoding="utf-8")
+
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        env.pop("HF_TOKEN_PATH", None)
+        hf_home = Path(tmp) / "huggingface"
+        hf_home.mkdir()
+        env["HF_HOME"] = str(hf_home)
+
+        def cli(*args, token="", code=0, timeout=28):
+            result = subprocess.run(
+                [executable, *args],
+                env={**env, "HF_TOKEN": token},
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            assert result.returncode == code, (args, result.returncode, result.stderr)
+            return result
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Mirror) as server:
+            env.update(
+                MULTIMODAL_HOME=str(home),
+                MULTIMODAL_CATALOG_DIR=str(catalog),
+                MULTIMODAL_RUNNER_DIR=str(Path(tmp) / "missing-runners"),
+                HF_ENDPOINT=f"http://127.0.0.1:{server.server_port}",
+            )
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                dest = home / "models" / repo / revision / asset
+                partial = dest.with_name(dest.name + ".part")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                partial.write_bytes(payload[:19])
+                unavailable = f"error: fixture-one files are unavailable (HTTP 401); set HF_TOKEN if {repo} is private.\n"
+                assert cli("pull", "fixture-one", code=3).stderr == unavailable
+                assert cli("run", "fixture-one", "Hello", code=3).stderr == unavailable
+                assert cli("pull", "whisper", code=3).stderr == (
+                    f"error: whisper files are unavailable (HTTP 401); set HF_TOKEN if {repo} is private.\n"
+                )
+                mode = "missing"
+                assert cli("pull", "fixture-one", code=3).stderr == unavailable.replace("401", "404")
+                mode = "resume"
+                assert cli("pull", "fixture-one", token="wrong-loopback-token", code=3).stderr == (
+                    "error: access to fixture-one files was denied (HTTP 403)\n"
+                    f"hint: check access to {repo} and the permissions of HF_TOKEN\n"
+                )
+
+                assert cli("pull", "fixture-one", token="revoked-loopback-token", code=3).stderr == (
+                    "error: Hugging Face rejected HF_TOKEN (HTTP 401)\n"
+                    "hint: check the token at https://huggingface.co/settings/tokens and set HF_TOKEN to it\n"
+                )
+                calls = len(seen)
+                assert cli("pull", "fixture-one", token='"loopback-test-token"', code=3).stderr == (
+                    "error: HF_TOKEN contains quotes\n"
+                    "hint: set HF_TOKEN to the token alone, without the quotes from the .env line\n"
+                )
+                assert len(seen) == calls, "a quoted token reached the network"
+
+                mode = "gate header"
+                calls = len(seen)
+                error = cli("pull", "whisper", code=3).stderr
+                assert error == (
+                    "error: this model is gated on Hugging Face\n"
+                    f"hint: accept the licence at {gated_model['license_url']}, then set HF_TOKEN\n"
+                )
+                assert len(seen) == calls + 1 and seen[-1][1] is None
+                mode = "gate body"
+                assert cli("pull", "fixture-one", code=3).stderr == (
+                    "error: this model is gated on Hugging Face\n"
+                    f"hint: accept the licence at https://huggingface.co/{repo}, then set HF_TOKEN\n"
+                )
+                assert partial.read_bytes() == payload[:19]
+                mode = "resume"
+                token = "loopback-test-token"
+                token_file = hf_home / "token"
+                token_file.write_bytes(b"loopback-test-token\r\n")
+                result = json.loads(cli("pull", "fixture-one", "--json").stdout)
+                token_file.write_text("wrong-loopback-token\n", encoding="utf-8")
+                assert not result["cache_hit"] and dest.read_bytes() == payload and not partial.exists()
+                assert seen[-1][2] == "bytes=19-"
+                calls = len(seen)
+                for name in ("fixture-one", "fixture-two"):
+                    result = json.loads(cli("pull", name, "--json").stdout)
+                    assert result["cache_hit"]
+                assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", code=4).stderr
+                assert len(seen) == calls
+
+                # An edit that changes mtime must be repaired before even trying to start a runner.
+                stat = dest.stat()
+                dest.write_bytes(b"X" + payload[1:])
+                os.utime(dest, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+                assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", token=token, code=4).stderr
+                assert dest.read_bytes() == payload and len(seen) == calls + 1
+                token_file.unlink()
+
+                cli("rm", "fixture-one")
+                assert dest.read_bytes() == payload
+                cli("rm", "fixture-two")
+                assert not dest.exists()
+
+                mode = "bad checksum"
+                failure = cli("pull", "fixture-one", token=token, code=3)
+                assert failure.stderr.startswith(f"error: SHA-256 verification failed for '{asset}'\n")
+                assert not dest.exists() and not partial.exists()
+
+                mode = "ignore range"
+                partial.write_bytes(b"corrupt prefix")
+                result = cli("pull", "fixture-one", token=token)
+                assert re.fullmatch(rf"fixture-one:q8_0 pulled  {len(payload)} B  \d+\.\d s\n", result.stdout)
+                assert cli("pull", "fixture-one", token=token).stdout == "fixture-one:q8_0 already up to date\n"
+                assert dest.read_bytes() == payload and not partial.exists()
+
+                mode = "public"
+                dest.write_bytes(b"damaged cache entry")
+                result = json.loads(cli("pull", "fixture-one", "--json").stdout)
+                assert not result["cache_hit"] and dest.read_bytes() == payload
+                dest.unlink()
+                mode = "server error"
+                assert "HTTP 502" in cli("pull", "fixture-one", code=3).stderr
+
+                # A transfer that breaks part-way is retried within the same pull: each retry asks the resolve URL
+                # again (a fresh signed redirect) and resumes from the partial file with Range.
+                resolve = f"/{repo}/resolve/{revision}/{asset}"
+                for mode in ("drop once", "stall once"):
+                    broken["count"] = 0
+                    calls = len(seen)
+                    start = time.monotonic()
+                    result = json.loads(cli("pull", "fixture-one", "--json", timeout=40).stdout)
+                    assert not result["cache_hit"] and dest.read_bytes() == payload and not partial.exists(), mode
+                    requests = seen[calls:]
+                    assert [path for path, _, _ in requests if path == resolve] == [resolve, resolve], (mode, requests)
+                    assert requests[-1][0].startswith("/cdn/") and requests[-1][2] == "bytes=19-", (mode, requests)
+                    assert broken["count"] == 1 and time.monotonic() - start >= 1, mode
+                    dest.unlink()
+                # After ten retries (waits of 1, 2, 4, 8 and 16 s, then 30 s five times: 181 s) the failure is
+                # reported as before. A connection that is refused gets the same retries; it runs alongside, in its own
+                # cache, so the test waits out the backoff once.
+                retry_window = 181
+                with socket.socket() as unlistening:
+                    unlistening.bind(("127.0.0.1", 0))
+                    refused_start = time.monotonic()
+                    refused = subprocess.Popen(
+                        [executable, "pull", "fixture-one"],
+                        env={**env, "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / "refused-cache"),
+                             "HF_ENDPOINT": f"http://127.0.0.1:{unlistening.getsockname()[1]}"},
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    try:
+                        mode = "drop always"
+                        broken["count"] = 0
+                        start = time.monotonic()
+                        failure = cli("pull", "fixture-one", code=3, timeout=retry_window + 60)
+                        assert any(text in failure.stderr for text in (
+                            "network read failed (connection closed or stalled)",  # built-in HTTPS client
+                            "network connection ended before the download completed",  # curl
+                            "server ended the download early",
+                        )), failure.stderr
+                        assert broken["count"] == 11 and time.monotonic() - start >= retry_window, broken
+                        partial.unlink(missing_ok=True)
+                        _, error = refused.communicate(timeout=60)
+                    finally:
+                        refused.kill()
+                        refused.wait()
+                    assert refused.returncode == 3, (refused.returncode, error)
+                    assert "network error" in error or "could not connect" in error, error
+                    assert time.monotonic() - refused_start >= retry_window, "a refused connection is retried with backoff"
+            finally:
+                server.shutdown()
+                thread.join()
+    print("pull: private or missing repo, gated 403, Range resume, in-pull retry of broken or stalled transfers, verified cache hits, shared rm, checksum failure, and anonymous repair passed")
+
+
+if __name__ == "__main__":
+    main(str(Path(sys.argv[1]).resolve()))

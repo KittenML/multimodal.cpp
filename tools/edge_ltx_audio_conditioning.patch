@@ -1,0 +1,451 @@
+diff --git a/src/dit_models/components/autoencoders/ltx_audio_vae.hpp b/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
+index fa5f745..a0851c3 100644
+--- a/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
++++ b/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
+@@ -2,6 +2,7 @@
+ #define __SD_MODEL_VAE_LTX_AUDIO_VAE_HPP__
+ 
+ #include <cmath>
++#include <complex>
+ #include <limits>
+ #include <numeric>
+ #include <string>
+@@ -30,6 +31,7 @@ namespace LTXV {
+         std::vector<int> base_resblock_kernel_sizes                = {3, 7, 11};
+         std::vector<std::vector<int>> base_resblock_dilation_sizes = {{1, 3, 5}, {1, 3, 5}, {1, 3, 5}};
+         bool has_bwe                                               = false;
++        bool has_encoder                                           = false;
+         int bwe_input_sample_rate                                  = 16000;
+         int bwe_output_sample_rate                                 = 48000;
+         int bwe_hop_length                                         = 80;
+@@ -71,6 +73,7 @@ namespace LTXV {
+                 }
+                 return &iter->second;
+             };
++            config.has_encoder = require("audio_vae.encoder.conv_in.conv.weight") != nullptr;
+ 
+             const TensorStorage* decoder_conv_in   = require("audio_vae.decoder.conv_in.conv.weight");
+             const TensorStorage* decoder_conv_out  = require("audio_vae.decoder.conv_out.conv.weight");
+@@ -909,6 +912,196 @@ namespace LTXV {
+         }
+     };
+ 
++    // Audio-to-video conditioning: the publisher's stereo log-mel frontend and audio VAE encoder.
++    // Encoder convolutions stay FP32: the FP16 variant failed the publisher latent parity gate.
++    struct EncoderConv2d : public Conv2d {
++        EncoderConv2d(int64_t in_channels, int64_t out_channels, int kernel, int stride)
++            : Conv2d(in_channels, out_channels, {kernel, kernel}, {stride, stride}) {}
++
++        void init_params(ggml_context* ctx, const String2TensorStorage&, const std::string) override {
++            params["weight"] = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, kernel_size.second, kernel_size.first,
++                                                  in_channels, out_channels);
++            params["bias"]   = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, out_channels);
++        }
++    };
++
++    struct EncoderCausalConv : public HeightCausalConv2D {
++        EncoderCausalConv(int64_t in_channels, int64_t out_channels, int kernel)
++            : HeightCausalConv2D(in_channels, out_channels, {kernel, kernel}) {
++            blocks["conv"] = std::make_shared<EncoderConv2d>(in_channels, out_channels, kernel, 1);
++        }
++    };
++
++    struct EncoderResnetBlock : public AudioResnetBlock2D {
++        EncoderResnetBlock(int64_t in_channels, int64_t out_channels)
++            : AudioResnetBlock2D(in_channels, out_channels) {
++            blocks["norm1"] = std::make_shared<PixelNorm2D>(1e-8f);
++            blocks["norm2"] = std::make_shared<PixelNorm2D>(1e-8f);
++            blocks["conv1"] = std::make_shared<EncoderCausalConv>(in_channels, out_channels, 3);
++            blocks["conv2"] = std::make_shared<EncoderCausalConv>(out_channels, out_channels, 3);
++            if (in_channels != out_channels) {
++                blocks["nin_shortcut"] = std::make_shared<EncoderCausalConv>(in_channels, out_channels, 1);
++            }
++        }
++    };
++
++    struct EncoderDownsample : public GGMLBlock {
++        explicit EncoderDownsample(int64_t channels) {
++            blocks["conv"] = std::make_shared<EncoderConv2d>(channels, channels, 3, 2);
++        }
++
++        ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x) {
++            x = ggml_ext_pad_ext(ctx->ggml_ctx, x, 0, 1, 2, 0, 0, 0, 0, 0);
++            return std::static_pointer_cast<Conv2d>(blocks.at("conv"))->forward(ctx, x);
++        }
++    };
++
++    // LTX-2.5's stereo encoder: two residual blocks per level, height-causal convolutions,
++    // two downsamplers and no attention. Returns the un-normalized mean latents.
++    struct AudioEncoder : public GGMLBlock {
++        AudioEncoder() {
++            blocks["conv_in"] = std::make_shared<EncoderCausalConv>(2, 128, 3);
++            int64_t channels  = 128;
++            for (int level = 0; level < 3; ++level) {
++                const int64_t out_channels = 128 << level;
++                const std::string prefix   = "down." + std::to_string(level);
++                for (int index = 0; index < 2; ++index) {
++                    blocks[prefix + ".block." + std::to_string(index)] =
++                        std::make_shared<EncoderResnetBlock>(channels, out_channels);
++                    channels = out_channels;
++                }
++                if (level != 2) {
++                    blocks[prefix + ".downsample"] = std::make_shared<EncoderDownsample>(out_channels);
++                }
++            }
++            blocks["mid.block_1"] = std::make_shared<EncoderResnetBlock>(512, 512);
++            blocks["mid.block_2"] = std::make_shared<EncoderResnetBlock>(512, 512);
++            blocks["norm_out"]    = std::make_shared<PixelNorm2D>(1e-8f);
++            blocks["conv_out"]    = std::make_shared<EncoderCausalConv>(512, 16, 3);
++        }
++
++        ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* mel) {
++            auto x = std::static_pointer_cast<HeightCausalConv2D>(blocks.at("conv_in"))->forward(ctx, mel);
++            for (int level = 0; level < 3; ++level) {
++                const std::string prefix = "down." + std::to_string(level);
++                for (int index = 0; index < 2; ++index) {
++                    x = std::static_pointer_cast<EncoderResnetBlock>(
++                            blocks.at(prefix + ".block." + std::to_string(index)))->forward(ctx, x);
++                }
++                if (level != 2) {
++                    x = std::static_pointer_cast<EncoderDownsample>(blocks.at(prefix + ".downsample"))->forward(ctx, x);
++                }
++            }
++            x = std::static_pointer_cast<EncoderResnetBlock>(blocks.at("mid.block_1"))->forward(ctx, x);
++            x = std::static_pointer_cast<EncoderResnetBlock>(blocks.at("mid.block_2"))->forward(ctx, x);
++            x = std::static_pointer_cast<PixelNorm2D>(blocks.at("norm_out"))->forward(ctx, x);
++            return std::static_pointer_cast<HeightCausalConv2D>(blocks.at("conv_out"))
++                ->forward(ctx, ggml_silu(ctx->ggml_ctx, x));
++        }
++    };
++
++    // torchaudio.functional.resample (sinc_interp_hann, width 6, rolloff 0.99) for one channel.
++    inline std::vector<float> resample_like_torchaudio(const float* input, size_t count, size_t stride,
++                                                       int sample_rate, int target_rate) {
++        std::vector<float> source(count);
++        for (size_t index = 0; index < count; ++index) {
++            source[index] = input[index * stride];
++        }
++        if (sample_rate == target_rate) {
++            return source;
++        }
++        constexpr double kPi          = 3.14159265358979323846;
++        constexpr double filter_width = 6.0;
++        const double step             = static_cast<double>(sample_rate) / target_rate;
++        const double base             = 0.99 * std::min(1.0, 1.0 / step);
++        const double radius           = filter_width / base;
++        std::vector<float> output(static_cast<size_t>(std::ceil(count / step)));
++        for (size_t index = 0; index < output.size(); ++index) {
++            const double center = index * step;
++            const auto first    = std::max<int64_t>(0, static_cast<int64_t>(std::ceil(center - radius)));
++            const auto last     = std::min<int64_t>(static_cast<int64_t>(count) - 1,
++                                                    static_cast<int64_t>(std::floor(center + radius)));
++            double sample = 0.0;
++            for (int64_t at = first; at <= last; ++at) {
++                const double t      = (at - center) * base;
++                const double window = std::cos(kPi * t / (2.0 * filter_width));
++                const double angle  = kPi * t;
++                sample += source[at] * (angle == 0 ? 1.0 : std::sin(angle) / angle) * window * window * base;
++            }
++            output[index] = static_cast<float>(sample);
++        }
++        return output;
++    }
++
++    // Publisher AudioProcessor.waveform_to_mel at 16 kHz: reflect-padded 1024-point Hann STFT,
++    // hop 160, magnitude, 64 Slaney mel bins, log(clamp(1e-5)). Output {64, frames, 2, 1}.
++    inline sd::Tensor<float> stereo_log_mel_16k(const std::vector<float>& left, const std::vector<float>& right) {
++        constexpr int n_fft = 1024, hop = 160, bins = 64, rate = 16000;
++        constexpr double kPi = 3.14159265358979323846;
++        const int64_t samples = static_cast<int64_t>(std::min(left.size(), right.size()));
++        if (samples <= n_fft / 2) {
++            return {};
++        }
++        std::vector<double> edges(bins + 2);
++        const double linear_step = 200.0 / 3.0, start_mel = 1000.0 / linear_step, log_step = std::log(6.4) / 27.0;
++        const double highest_mel = start_mel + std::log(8.0) / log_step;
++        for (size_t index = 0; index < edges.size(); ++index) {
++            const double mel = highest_mel * index / (edges.size() - 1);
++            edges[index] = mel < start_mel ? mel * linear_step : 1000.0 * std::exp(log_step * (mel - start_mel));
++        }
++        std::vector<double> filters(static_cast<size_t>(bins) * (n_fft / 2 + 1));
++        for (int mel = 0; mel < bins; ++mel) {
++            const double l = edges[mel], m = edges[mel + 1], r = edges[mel + 2];
++            for (int k = 0; k <= n_fft / 2; ++k) {
++                const double hz = static_cast<double>(rate) * k / n_fft;
++                filters[mel * (n_fft / 2 + 1) + k] = 2.0 * std::max(0.0, std::min((hz - l) / (m - l), (r - hz) / (r - m))) / (r - l);
++            }
++        }
++        std::vector<double> hann(n_fft);
++        for (int index = 0; index < n_fft; ++index) {
++            hann[index] = 0.5 - 0.5 * std::cos(2.0 * kPi * index / n_fft);
++        }
++        const int64_t frames = 1 + samples / hop;
++        sd::Tensor<float> mel_out({bins, frames, 2, 1});
++        std::vector<std::complex<double>> spectrum(n_fft);
++        for (int channel = 0; channel < 2; ++channel) {
++            const auto& pcm = channel == 0 ? left : right;
++            for (int64_t frame = 0; frame < frames; ++frame) {
++                for (int index = 0; index < n_fft; ++index) {
++                    int64_t at = frame * hop + index - n_fft / 2;
++                    at         = at < 0 ? -at : at >= samples ? 2 * samples - 2 - at : at;
++                    spectrum[index] = pcm[at] * hann[index];
++                }
++                for (int index = 1, reverse = 0; index < n_fft; ++index) {
++                    int bit = n_fft / 2;
++                    for (; reverse & bit; bit >>= 1) reverse ^= bit;
++                    reverse ^= bit;
++                    if (index < reverse) std::swap(spectrum[index], spectrum[reverse]);
++                }
++                for (int span = 2; span <= n_fft; span *= 2) {
++                    const auto rotation = std::polar(1.0, -2 * kPi / span);
++                    for (int start = 0; start < n_fft; start += span) {
++                        std::complex<double> phase = 1.0;
++                        for (int offset = 0; offset < span / 2; ++offset) {
++                            const auto a = spectrum[start + offset], b = spectrum[start + offset + span / 2] * phase;
++                            spectrum[start + offset]            = a + b;
++                            spectrum[start + offset + span / 2] = a - b;
++                            phase *= rotation;
++                        }
++                    }
++                }
++                for (int mel = 0; mel < bins; ++mel) {
++                    double value = 0;
++                    for (int k = 0; k <= n_fft / 2; ++k) {
++                        value += std::abs(spectrum[k]) * filters[mel * (n_fft / 2 + 1) + k];
++                    }
++                    mel_out.index(mel, frame, channel, 0) = static_cast<float>(std::log(std::max(value, 1e-5)));
++                }
++            }
++        }
++        return mel_out;
++    }
++
+     struct LTXAudioVAE : public GGMLBlock {
+         LTXAudioVAEConfig config;
+ 
+@@ -919,6 +1112,24 @@ namespace LTXV {
+             if (config.has_bwe) {
+                 blocks["vocoder.bwe_generator"] = std::make_shared<Vocoder>(config, true, false);
+             }
++            if (config.has_encoder) {
++                blocks["audio_vae.encoder"] = std::make_shared<AudioEncoder>();
++            }
++        }
++
++        // Mel {64, frames, 2} -> normalized latent {16 freq, frames, 8 channels}, matching the publisher's
++        // AudioEncoder + AudioPatchifier + PerChannelStatistics.normalize.
++        ggml_tensor* encode(GGMLRunnerContext* ctx, ggml_tensor* mel) {
++            auto features = std::dynamic_pointer_cast<AudioEncoder>(blocks["audio_vae.encoder"])->forward(ctx, mel);
++            auto means    = ggml_ext_slice(ctx->ggml_ctx, features, 2, 0, config.latent_channels);
++            means         = ggml_cont(ctx->ggml_ctx, ggml_permute(ctx->ggml_ctx, means, 0, 2, 1, 3));
++            const int64_t frames = means->ne[2];
++            const int64_t width  = static_cast<int64_t>(config.latent_channels) * config.latent_frequency_bins;
++            auto flat = ggml_reshape_2d(ctx->ggml_ctx, means, width, frames);
++            flat      = ggml_sub(ctx->ggml_ctx, flat, params["audio_vae.per_channel_statistics.mean-of-means"]);
++            flat      = ggml_div(ctx->ggml_ctx, flat, params["audio_vae.per_channel_statistics.std-of-means"]);
++            auto latent = ggml_reshape_3d(ctx->ggml_ctx, flat, config.latent_frequency_bins, config.latent_channels, frames);
++            return ggml_cont(ctx->ggml_ctx, ggml_permute(ctx->ggml_ctx, latent, 0, 2, 1, 3));
+         }
+ 
+         void init_params(ggml_context* ctx,
+@@ -1050,6 +1261,30 @@ namespace LTXV {
+             return config.output_sample_rate();
+         }
+ 
++        // waveform {samples, 2} at 16 kHz -> normalized audio latent {16, frames, 8, 1}; empty on failure.
++        sd::Tensor<float> encode(int n_threads, const sd::Tensor<float>& waveform) override {
++            if (!config.has_encoder || waveform.dim() < 2 || waveform.shape()[1] != 2) {
++                return {};
++            }
++            const int64_t samples = waveform.shape()[0];
++            std::vector<float> left(waveform.data(), waveform.data() + samples);
++            std::vector<float> right(waveform.data() + samples, waveform.data() + 2 * samples);
++            const sd::Tensor<float> mel = stereo_log_mel_16k(left, right);
++            if (mel.empty()) {
++                return {};
++            }
++            int64_t t0     = ggml_time_ms();
++            auto get_graph = [&]() -> ggml_cgraph* {
++                ggml_cgraph* gf = new_graph_custom(8192);
++                auto runner_ctx = GGMLRunner::get_context();
++                ggml_build_forward_expand(gf, model.encode(&runner_ctx, make_input(mel)));
++                return gf;
++            };
++            auto result = restore_trailing_singleton_dims(GGMLRunner::compute<float>(get_graph, n_threads, false, false), 4);
++            LOG_INFO("ltx audio vae encode completed, taking %.2fs", (ggml_time_ms() - t0) / 1000.0f);
++            return result;
++        }
++
+     };
+ 
+ }  // namespace LTXV
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index dfdf8d3..582a301 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstdlib>
+ #include <ctime>
+ #include <limits>
+@@ -141,7 +142,8 @@ size_t estimate_ltx_materialized_component_bytes(ggml_backend_t backend,
+ 
+ sd::Tensor<float> pack_audio_video_mask(const sd::Tensor<float>& video_mask,
+                                         const sd::Tensor<float>& video,
+-                                        const sd::Tensor<float>& audio) {
++                                        const sd::Tensor<float>& audio,
++                                        float audio_mask = 1.f) {
+     if (video_mask.empty() || audio.empty()) {
+         return video_mask;
+     }
+@@ -154,7 +156,7 @@ sd::Tensor<float> pack_audio_video_mask(const sd::Tensor<float>& video_mask,
+     std::vector<int64_t> audio_mask_shape = video.shape();
+     audio_mask_shape[3] = extra_channels;
+     return sd::ops::concat(expanded_video_mask,
+-                           sd::Tensor<float>::ones(audio_mask_shape),
++                           sd::full<float>(audio_mask_shape, audio_mask),
+                            3);
+ }
+ 
+@@ -572,7 +574,9 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+     if (!has_video_vae_encoder_) {
+         registry.ignore_prefix("first_stage_model.encoder.");
+     }
+-    registry.ignore_prefix("audio_vae.encoder.");
++    if (!audio_vae_ || !audio_vae_->config.has_encoder) {
++        registry.ignore_prefix("audio_vae.encoder.");
++    }
+     registry.ignore_prefix("text_encoders.llm.lm_head.");
+     registry.ignore_prefix("model.diffusion_model.__");
+     LOG_INFO("LTX-2.3 pipeline registered %zu tensors (audio=%s)",
+@@ -746,11 +750,69 @@ bool LTX2Pipeline::prepare_latents(const ed_video_generation_params_t& params,
+                                                       kAudioChannels,
+                                                       1})
+                                   : sd::Tensor<float>();
+-    latents->denoise_mask = pack_audio_video_mask(video_mask, video, audio);
++    if (frozen_audio_) {
++        // Audio-to-video: the publisher's A2Vid pipeline keeps the encoded source audio as clean,
++        // frozen conditioning (noise 0, sigma 0) and denoises only the video.
++        audio = encode_reference_audio(params.ref_audios[0], fps, params.frames, error);
++        if (audio.empty()) {
++            return false;
++        }
++        latents->audio_length = static_cast<int>(audio.shape()[1]);
++        if (video_mask.empty()) {
++            video_mask = sd::Tensor<float>::ones({video.shape()[0], video.shape()[1], video.shape()[2], 1, 1});
++        }
++    }
++    latents->denoise_mask = pack_audio_video_mask(video_mask, video, audio, frozen_audio_ ? 0.f : 1.f);
+     latents->init = pack_audio_video(video, audio);
+     return !latents->init.empty();
+ }
+ 
++sd::Tensor<float> LTX2Pipeline::encode_reference_audio(const ed_audio_t& source,
++                                                       int fps,
++                                                       int frames,
++                                                       std::string* error) {
++    if (!audio_vae_ || source.data == nullptr || source.sample_rate < 4000 || source.sample_rate > 192000 ||
++        source.channels < 1 || source.channels > 2 || source.sample_count == 0) {
++        set_error(error, "LTX-2.3 audio conditioning needs 1-2 channel PCM at 4-192 kHz and the audio VAE");
++        return {};
++    }
++    // Publisher A2Vid clips the source to num_frames / frame_rate before encoding.
++    const double duration = static_cast<double>(frames) / fps;
++    const uint64_t samples = std::min<uint64_t>(source.sample_count,
++                                                static_cast<uint64_t>(std::llround(duration * source.sample_rate)));
++    std::vector<float> left = LTXV::resample_like_torchaudio(source.data, samples, source.channels,
++                                                             static_cast<int>(source.sample_rate), 16000);
++    std::vector<float> right = source.channels == 1
++                                   ? left
++                                   : LTXV::resample_like_torchaudio(source.data + 1, samples, source.channels,
++                                                                    static_cast<int>(source.sample_rate), 16000);
++    sd::Tensor<float> waveform({static_cast<int64_t>(left.size()), 2});
++    std::copy(left.begin(), left.end(), waveform.data());
++    std::copy(right.begin(), right.end(), waveform.data() + left.size());
++    sd::Tensor<float> latent = audio_vae_->encode(runtime_->n_threads(), waveform);
++    if (latent.empty() || latent.dim() < 3 || latent.shape()[0] != kAudioFrequencyBins ||
++        latent.shape()[2] != kAudioChannels) {
++        set_error(error, "LTX-2.3 audio encoder failed; the reference must cover the clip and the pack needs audio_vae.encoder weights");
++        return {};
++    }
++    // AudioLatentShape.from_duration: round(duration * 16000 / 160 / 4) latent frames.
++    const int64_t wanted = std::max<int64_t>(1, std::llround(duration * 25.0));
++    if (latent.shape()[1] > wanted) {
++        latent = sd::ops::slice(latent, 1, 0, wanted);
++    }
++    if (const char* dump = std::getenv("ED_LTX_AUDIO_LATENT_DUMP")) {  // verification hook for publisher latent parity
++        if (FILE* file = std::fopen(dump, "wb")) {
++            const uint32_t latent_frames = static_cast<uint32_t>(latent.shape()[1]);
++            std::fwrite(&latent_frames, sizeof(latent_frames), 1, file);
++            std::fwrite(latent.data(), sizeof(float), static_cast<size_t>(latent.numel()), file);
++            std::fclose(file);
++        }
++    }
++    LOG_INFO("LTX-2.3 audio conditioning: %llu source samples at %u Hz -> %lld latent frames",
++             static_cast<unsigned long long>(samples), source.sample_rate, static_cast<long long>(latent.shape()[1]));
++    return latent;
++}
++
+ ed_status_t LTX2Pipeline::generate_image(const ed_image_generation_params_t*,
+                                          ed_image_batch_t* out,
+                                          std::string* error) {
+@@ -891,7 +953,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                                                                 base_timestep);
+         sd::Tensor<float> audio_timestep = denoise_mask.empty()
+                                                ? sd::Tensor<float>()
+-                                               : sd::Tensor<float>::from_vector({base_timestep});
++                                               : sd::Tensor<float>::from_vector({frozen_audio_ ? 0.f : base_timestep});
+         sd::Tensor<float> model_input = denoise_mask.empty()
+                                             ? x
+                                             : x * denoise_mask + init_latent * (1.f - denoise_mask);
+@@ -1110,7 +1172,7 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+     out->frames = frames;
+     out->frame_count = frame_count;
+ 
+-    if (audio_vae_ && audio_length > 0) {
++    if (audio_vae_ && audio_length > 0 && !frozen_audio_) {  // A2V returns the caller's source audio
+         sd::Tensor<float> audio_latent = unpack_audio(packed_latent, audio_length);
+         sd::Tensor<float> waveform = audio_vae_->decode(runtime_->n_threads(), audio_latent);
+         if (!waveform.empty()) {
+@@ -1175,10 +1237,16 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+         return ED_STATUS_INVALID_ARGUMENT;
+     }
+     if (params->control_frame_count > 0 || params->ref_image_count > 0 ||
+-        params->ref_video_count > 0 || params->ref_audio_count > 0) {
+-        set_error(error, "LTX-2.3 control and reference inputs are not supported");
++        params->ref_video_count > 0 || params->ref_audio_count > 1) {
++        set_error(error, "LTX-2.3 control, reference image/video and multiple reference audio inputs are not supported");
++        return ED_STATUS_UNSUPPORTED;
++    }
++    if (params->ref_audio_count == 1 &&
++        (params->ref_audios == nullptr || !audio_vae_ || !audio_vae_->config.has_encoder)) {
++        set_error(error, "LTX-2.3 audio conditioning requires the audio VAE encoder weights");
+         return ED_STATUS_UNSUPPORTED;
+     }
++    frozen_audio_ = params->ref_audio_count == 1;
+     const ed_sampler_t sampler = params->sample.sampler == ED_SAMPLER_AUTO
+                                      ? default_sample_method()
+                                      : params->sample.sampler;
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index 0009625..fcaa3bc 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -64,6 +64,7 @@ private:
+ 
+     bool ready_ = false;
+     bool has_audio_vae_ = false;
++    bool frozen_audio_ = false;  // set per request: the reference audio is frozen A2V conditioning
+     bool has_video_vae_encoder_ = false;
+     bool diffusion_offload_ = false;
+     bool text_offload_ = false;
+@@ -96,6 +97,7 @@ private:
+     bool prepare_conditions(const ed_video_generation_params_t& params,
+                             Conditions* conditions,
+                             std::string* error);
++    sd::Tensor<float> encode_reference_audio(const ed_audio_t& source, int fps, int frames, std::string* error);
+     bool prepare_latents(const ed_video_generation_params_t& params,
+                          int conditioning_width,
+                          int conditioning_height,

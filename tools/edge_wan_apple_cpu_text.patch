@@ -1,0 +1,53 @@
+diff --git a/src/core/runtime/model_runtime.cpp b/src/core/runtime/model_runtime.cpp
+index ecd1813..e5e5427 100644
+--- a/src/core/runtime/model_runtime.cpp
++++ b/src/core/runtime/model_runtime.cpp
+@@ -271,6 +271,20 @@ bool ModelRuntime::init_rng(const ed_context_params_t& params, std::string* erro
+     return true;
+ }
+ 
++bool ModelRuntime::use_cpu_text_backend(std::string* error) {
++    if (backends_.clip_backend != nullptr && ggml_backend_is_cpu(backends_.clip_backend)) {
++        return true;
++    }
++    auto cpu = ggml_backend_cpu_init();
++    if (cpu == nullptr) {
++        return fail(error, "failed to initialize CPU backend for the Wan text encoder");
++    }
++    backends_.clip_backend = cpu;
++    backends_.clip_owns_backend = true;
++    LOG_INFO("Wan text encoder backend: CPU");
++    return true;
++}
++
+ bool ModelRuntime::init_backends(const ed_context_params_t& params, std::string* error) {
+     const std::string requested_backend = requested_backend_name();
+     const int gpu_device_ordinal = runtime_gpu_device_ordinal(parallel_enabled() ? parallel_context_->local_rank() : 0);
+diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
+index bd0a7dc..5b93c97 100644
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -232,6 +232,7 @@ public:
+ 
+     ggml_backend_t backend() const { return backends_.backend; }
+     ggml_backend_t clip_backend() const { return backends_.clip_backend; }
++    bool use_cpu_text_backend(std::string* error);
+     ggml_backend_t vae_backend() const { return backends_.vae_backend; }
+     ggml_backend_t control_net_backend() const { return backends_.control_net_backend; }
+ 
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index a82f319..570ebd9 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -368,6 +368,11 @@ bool WanPipeline::prepare(const ed_context_params_t& params,
+     if (!ed_version_is_wan(version_)) {
+         return set_error(error, "WanPipeline got non-Wan model version");
+     }
++
++    const char* cpu_text = std::getenv("ED_WAN_CPU_TEXT");
++    if (cpu_text != nullptr && std::strcmp(cpu_text, "1") == 0 && !runtime.use_cpu_text_backend(error)) {
++        return false;
++    }
+     // ED_WAN_STAGE_WEIGHTS=1 turns it on for servers built before the stage_weights option.
+     const char* stage_env = std::getenv("ED_WAN_STAGE_WEIGHTS");
+     stage_weights_ = params.stage_weights || (stage_env != nullptr && std::strcmp(stage_env, "0") != 0);

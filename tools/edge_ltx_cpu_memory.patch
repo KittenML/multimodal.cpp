@@ -1,0 +1,388 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 11dddce..031cdd1 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -32,6 +32,7 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #include "ggml-alloc.h"
++#include "utils/mapped_weights.hpp"
+ #include "ggml-backend.h"
+ #include "ggml.h"
+ #include "backend/ggml/ed_ggml_attention_ext.hpp"
+@@ -7230,6 +7231,17 @@ public:
+         return true;
+     }
+ 
++    // ED_CPU_MAPPED_WEIGHTS: release this runner's resident weight pages (no-op for copied weights).
++    size_t drop_mapped_params_pages() {
++        std::vector<std::pair<const char*, const char*>> ranges;
++        for (ggml_tensor* t = ggml_get_first_tensor(params_ctx); t != nullptr; t = ggml_get_next_tensor(params_ctx, t)) {
++            if (t->data != nullptr) {
++                ranges.emplace_back(static_cast<const char*>(t->data), static_cast<const char*>(t->data) + ggml_nbytes(t));
++            }
++        }
++        return ed_mapped::drop(std::move(ranges));
++    }
++
+     void free_params_buffer() {
+         if (params_buffer != nullptr) {
+             ggml_backend_buffer_free(params_buffer);
+diff --git a/src/core/runtime/model_loader.cpp b/src/core/runtime/model_loader.cpp
+index 3e9cc36..09e8620 100644
+--- a/src/core/runtime/model_loader.cpp
++++ b/src/core/runtime/model_loader.cpp
+@@ -19,6 +19,7 @@
+ #include "utils/model_io/safetensors_io.h"
+ #include "utils/name_conversion.h"
+ #include "utils/util.h"
++#include "utils/mapped_weights.hpp"
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -1872,6 +1873,7 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+             continue;
+         }
+ 
++        const char* mapped_base = ed_mapped::enabled() ? ed_mapped::map_file(file_paths_[file_index]) : nullptr;
+         std::unique_ptr<MmapWrapper> mmapped;
+         if (enable_mmap) {
+             mmapped = MmapWrapper::create(file_paths_[file_index]);
+@@ -1953,6 +1955,16 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+                         bytes_processed.fetch_add(nbytes_to_read);
+                         continue;
+                     }
++                    if (mapped_base != nullptr && ed_mapped::full_tensor() && dst_tensor->buffer != nullptr &&
++                        ggml_backend_buffer_is_host(dst_tensor->buffer) && tensor_storage.type == dst_tensor->type &&
++                        !tensor_storage.is_f8_e4m3 && !tensor_storage.is_f8_e5m2 && !tensor_storage.is_f64 &&
++                        !tensor_storage.is_i64 && !tensor_storage.swap_swiglu_halves && !tensor_storage.swap_scale_shift &&
++                        nbytes_to_read == ggml_nbytes(dst_tensor) && ggml_is_contiguous(dst_tensor)) {
++                        // Zero-copy: the params buffer slot stays untouched (never resident); compute reads the mapping.
++                        dst_tensor->data = const_cast<char*>(mapped_base + tensor_storage.offset);
++                        bytes_processed.fetch_add(nbytes_to_read);
++                        continue;
++                    }
+                     char* read_buf = nullptr;
+                     char* target_buf = nullptr;
+                     char* convert_buf = nullptr;
+@@ -2109,6 +2121,7 @@ bool ModelLoader::load_tensors(std::map<std::string, ggml_tensor*>& tensors,
+     auto on_new_tensor_cb = [&](const TensorStorage& tensor_storage, ggml_tensor** dst_tensor) -> bool {
+         const std::string& name = tensor_storage.name;
+         std::lock_guard<std::mutex> lock(load_mutex);
++        ed_mapped::full_tensor() = false;
+ 
+         auto it = tensors.find(name);
+         if (it != tensors.end()) {
+@@ -2128,6 +2141,7 @@ bool ModelLoader::load_tensors(std::map<std::string, ggml_tensor*>& tensors,
+             } else {
+                 tensor_names_in_file.insert(name);
+                 *dst_tensor = real;
++                ed_mapped::full_tensor() = true;
+                 return true;
+             }
+         }
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index 9fb849f..b385a19 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -1986,6 +1986,13 @@ struct LTXAVEmbedder : public Conditioner {
+         llm->release_params_after_phase();
+     }
+ 
++    size_t drop_mapped_params_pages() { return projector->drop_mapped_params_pages() + llm->drop_mapped_params_pages(); }
++
++    static bool gemma_unpadded() {
++        const char* v = std::getenv("ED_LTX_GEMMA_UNPADDED");
++        return v == nullptr || std::string(v) != "0";
++    }
++
+     sd::Tensor<float> encode_prompt(int n_threads, const std::string& prompt) {
+         std::vector<int> tokens = tokenizer->encode(prompt, nullptr);
+         std::vector<float> weights(tokens.size(), 1.f);
+@@ -1998,7 +2005,16 @@ struct LTXAVEmbedder : public Conditioner {
+                 }
+                 LOG_INFO("ltx gemma4 token ids:%s", receipt.str().c_str());
+             }
+-            tokenizer->pad_tokens(tokens, &weights, &mask, kMinLength, kMinLength);
++            // Left-pad to a multiple of 64 tokens instead of 1024 (ED_LTX_GEMMA_UNPADDED=0 restores 1024). Pad keys are masked and
++            // pad rows are sliced off below; keeping index mod 64 and the RoPE positions (offset below) makes the
++            // kept rows the same arithmetic as the 1024-padded run.
++            size_t pad_to = kMinLength;
++            if (gemma_unpadded()) {
++                std::vector<int> probe = tokens;
++                tokenizer->pad_tokens(probe, nullptr, nullptr, 0, kMinLength);
++                pad_to = std::min<size_t>(kMinLength, (probe.size() + 63) / 64 * 64);
++            }
++            tokenizer->pad_tokens(tokens, &weights, &mask, pad_to, kMinLength);
+         } else {
+             tokenizer->pad_tokens(tokens, &weights, &mask, kMinLength);
+         }
+@@ -2023,11 +2039,13 @@ struct LTXAVEmbedder : public Conditioner {
+             out_layers.insert(layer);
+         }
+         out_layers.insert(49);
++        llm->gemma_position_offset = gemma4 && gemma_unpadded() ? std::max<int64_t>(0, kMinLength - input_ids.numel()) : 0;
+         auto hidden = llm->compute(n_threads,
+                                    input_ids,
+                                    attention_mask,
+                                    {},
+                                    out_layers);
++        llm->gemma_position_offset = 0;
+         GGML_ASSERT(!hidden.empty());
+         hidden = apply_token_weights(std::move(hidden), weights);
+         if (!mask.empty()) {
+diff --git a/src/dit_models/components/text_encoders/llm.hpp b/src/dit_models/components/text_encoders/llm.hpp
+index 9fc7682..1ef2e10 100644
+--- a/src/dit_models/components/text_encoders/llm.hpp
++++ b/src/dit_models/components/text_encoders/llm.hpp
+@@ -1855,6 +1855,7 @@ namespace LLM {
+ 
+         std::vector<int> input_pos_vec;
+         std::vector<float> attention_mask_vec;
++        int64_t gemma_position_offset = 0;  // unpadded LTX prompts keep the RoPE positions of the left-padded run
+         std::vector<float> sliding_attention_mask_vec;
+         std::vector<float> window_mask_vec;
+         std::vector<int> window_index_vec;
+@@ -2165,8 +2166,9 @@ namespace LLM {
+                 params.arch == LLMArch::QWEN3 ||
+                 uses_gemma_attention(params.arch)) {
+                 input_pos_vec.resize(n_tokens);
++                const int64_t offset = uses_gemma_attention(params.arch) ? gemma_position_offset : 0;
+                 for (int i = 0; i < n_tokens; ++i) {
+-                    input_pos_vec[i] = i;
++                    input_pos_vec[i] = static_cast<int>(i + offset);
+                 }
+             } else {
+                 const bool have_mrope_positions = build_qwen25_vl_mrope_positions(n_tokens, image_embed_infos);
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+index 52ebdde..be5c185 100644
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -678,6 +678,7 @@ struct LTXAVModel : public DiffusionModel {
+         : prefix(model_prefix), ltx(backend, offload_params_to_cpu, tensor_storage_map, model_prefix) {}
+ 
+     std::string get_desc() override { return ltx.get_desc(); }
++    size_t drop_mapped_params_pages() { return ltx.drop_mapped_params_pages(); }
+     void alloc_params_buffer() override { ltx.alloc_params_buffer(); }
+     void free_params_buffer() override { ltx.free_params_buffer(); }
+     void free_compute_buffer() override { ltx.free_compute_buffer(); }
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index dfdf8d3..76cec4e 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -768,6 +768,11 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+     if (conditions == nullptr || conditioner_ == nullptr) {
+         return set_error(error, "LTX-2.3 conditioner is not initialized");
+     }
++    const char* cache_env = std::getenv("ED_LTX_NEG_CACHE");
++    const bool cache_on = cache_env == nullptr || std::strcmp(cache_env, "0") != 0;
++    const int64_t text_t0 = ggml_time_ms();
++    // Mapped weights: release the DiT pages before the text encoder touches its own, so the two never peak together.
++    const size_t dit_dropped = diffusion_ != nullptr ? diffusion_->drop_mapped_params_pages() : 0;
+     PhaseParamsGuard<LTXAVEmbedder> phase_guard(conditioner_.get());
+     if (text_offload_) {
+         const size_t params_bytes = conditioner_->get_params_buffer_size();
+@@ -796,11 +801,39 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+     const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
+     if (cfg != 1.f) {
+         prompt.text = params.negative_prompt != nullptr ? params.negative_prompt : "";
+-        conditions->uncond = conditioner_->get_learned_condition(runtime_->n_threads(), prompt);
+-        if (conditions->uncond.empty()) {
+-            return set_error(error, "LTX-2.3 negative prompt encoding failed");
++        if (cache_on && neg_cache_valid_ && neg_cache_key_ == prompt.text) {
++            conditions->uncond = neg_cache_;
++            LOG_INFO("LTX-2.3 negative prompt conditioning reused (negative_text_encode cache)");
++        } else {
++            conditions->uncond = conditioner_->get_learned_condition(runtime_->n_threads(), prompt);
++            if (conditions->uncond.empty()) {
++                return set_error(error, "LTX-2.3 negative prompt encoding failed");
++            }
++            if (cache_on) {
++                neg_cache_key_ = prompt.text;
++                neg_cache_ = conditions->uncond;
++                neg_cache_valid_ = true;
++            }
++        }
++    }
++    if (const char* dump = std::getenv("ED_LTX_DUMP_COND"); dump != nullptr && *dump != '\0') {
++        for (const auto& [tag, tensor] : {std::pair<const char*, const sd::Tensor<float>*>{"cond", &conditions->cond.c_crossattn},
++                                          {"uncond", &conditions->uncond.c_crossattn}}) {
++            if (tensor->empty()) continue;
++            const std::string base = std::string(dump) + "/" + tag;
++            if (FILE* f = std::fopen((base + ".f32").c_str(), "wb")) {
++                std::fwrite(tensor->values().data(), sizeof(float), tensor->values().size(), f);
++                std::fclose(f);
++            }
++            if (FILE* f = std::fopen((base + ".shape").c_str(), "w")) {
++                for (auto d : tensor->shape()) std::fprintf(f, "%lld ", static_cast<long long>(d));
++                std::fclose(f);
++            }
+         }
+     }
++    const size_t text_dropped = conditioner_->drop_mapped_params_pages();
++    LOG_INFO("LTX-2.3 text encode %.2f s (mapped pages released: DiT %.2f GB before, text %.2f GB after)",
++             (ggml_time_ms() - text_t0) / 1000.0, dit_dropped / 1e9, text_dropped / 1e9);
+     return true;
+ }
+ 
+@@ -1240,6 +1273,7 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+     if (!prepare_conditions(*params, &conditions, error)) {
+         return ED_STATUS_GENERATION_FAILED;
+     }
++    const int64_t sample_t0 = ggml_time_ms();
+     sd::Tensor<float> final_latent = sample(*params,
+                                             conditions,
+                                             latents.init,
+@@ -1321,12 +1355,22 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+     }
+     LOG_INFO("LTX-2.3 rank=%d executing video/audio VAE decode and output writing",
+              runtime_->parallel_context() != nullptr ? runtime_->parallel_context()->rank() : 0);
+-    return decode(final_latent,
+-                  latents.audio_length,
+-                  params->frames,
+-                  target_latent_frames,
+-                  out,
+-                  error);
++    const size_t dit_after = diffusion_ != nullptr ? diffusion_->drop_mapped_params_pages() : 0;
++    LOG_INFO("LTX-2.3 sampling + latent prep %.2f s (mapped DiT pages released %.2f GB)",
++             (ggml_time_ms() - sample_t0) / 1000.0, dit_after / 1e9);
++    const int64_t decode_t0 = ggml_time_ms();
++    const ed_status_t status = decode(final_latent,
++                                      latents.audio_length,
++                                      params->frames,
++                                      target_latent_frames,
++                                      out,
++                                      error);
++    // Mapped weights: the VAEs are idle until the next request; their pages come back from the page cache.
++    const size_t vae_dropped = (video_vae_ != nullptr ? video_vae_->drop_mapped_params_pages() : 0) +
++                               (audio_vae_ != nullptr ? audio_vae_->drop_mapped_params_pages() : 0);
++    LOG_INFO("LTX-2.3 decode %.2f s (mapped VAE pages released %.2f GB)", (ggml_time_ms() - decode_t0) / 1000.0,
++             vae_dropped / 1e9);
++    return status;
+ }
+ 
+ }  // namespace edgedit
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index 0009625..c9f3726 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -77,6 +77,11 @@ private:
+     std::shared_ptr<LTXVUpsampler::LatentUpsamplerRunner> latent_upscaler_;
+     std::shared_ptr<FluxFlowDenoiser> denoiser_;
+     std::shared_ptr<RNG> rng_;
++    // Negative-prompt conditioning cache (ED_LTX_NEG_CACHE=0 disables): the fixed negative prompt encodes to the same
++    // conditioning every request. The positive prompt is always encoded (timed clips may only reuse the negative).
++    std::string neg_cache_key_;
++    SDCondition neg_cache_;
++    bool neg_cache_valid_ = false;
+ 
+     static bool set_error(std::string* error, const std::string& message);
+     static int64_t resolve_seed(int64_t seed);
+diff --git a/src/utils/mapped_weights.hpp b/src/utils/mapped_weights.hpp
+new file mode 100644
+index 0000000..ed61eba
+--- /dev/null
++++ b/src/utils/mapped_weights.hpp
+@@ -0,0 +1,102 @@
++#pragma once
++// CPU zero-copy GGUF weights (ED_CPU_MAPPED_WEIGHTS=1): weight tensors point into a read-only shared mapping of
++// the model file instead of a malloc'd copy, so a phase can hand its pages back with MADV_DONTNEED (they stay in
++// the page cache; the next touch is a minor fault). Only file-mapped ranges are ever dropped.
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <mutex>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace ed_mapped {
++
++struct Region {
++    const char* base;
++    size_t size;
++};
++
++inline std::mutex& registry_mutex() {
++    static std::mutex m;
++    return m;
++}
++
++inline std::map<std::string, Region>& registry() {
++    static std::map<std::string, Region> files;
++    return files;
++}
++
++inline bool enabled() {
++    const char* v = std::getenv("ED_CPU_MAPPED_WEIGHTS");
++    return v != nullptr && *v != '\0' && std::strcmp(v, "0") != 0;
++}
++
++// Set by the loader callback when the destination is the whole parameter tensor (not a split-chunk view).
++inline bool& full_tensor() {
++    thread_local bool full = false;
++    return full;
++}
++
++// Maps the file once for the life of the process; nullptr means "read into the buffer as before".
++inline const char* map_file(const std::string& path) {
++    std::lock_guard<std::mutex> lock(registry_mutex());
++    auto it = registry().find(path);
++    if (it != registry().end()) {
++        return it->second.base;
++    }
++    const int fd = open(path.c_str(), O_RDONLY);
++    if (fd < 0) {
++        return nullptr;
++    }
++    struct stat st {};
++    void* p = fstat(fd, &st) == 0 && st.st_size > 0
++                  ? mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_SHARED, fd, 0)
++                  : MAP_FAILED;
++    close(fd);
++    if (p == MAP_FAILED) {
++        return nullptr;
++    }
++    registry()[path] = {static_cast<const char*>(p), static_cast<size_t>(st.st_size)};
++    return static_cast<const char*>(p);
++}
++
++// Drops the resident pages of the ranges that lie inside a mapped model file. Returns the bytes advised.
++inline size_t drop(std::vector<std::pair<const char*, const char*>> ranges) {
++    const uintptr_t page = static_cast<uintptr_t>(sysconf(_SC_PAGESIZE));
++    std::vector<std::pair<uintptr_t, uintptr_t>> spans;
++    {
++        std::lock_guard<std::mutex> lock(registry_mutex());
++        for (const auto& [begin, end] : ranges) {
++            for (const auto& [path, region] : registry()) {
++                const uintptr_t lo = reinterpret_cast<uintptr_t>(region.base);
++                const uintptr_t hi = lo + ((region.size + page - 1) & ~(page - 1));
++                const uintptr_t b = reinterpret_cast<uintptr_t>(begin), e = reinterpret_cast<uintptr_t>(end);
++                if (b >= lo && e <= lo + region.size && b < e) {
++                    spans.emplace_back(std::max(lo, b & ~(page - 1)), std::min(hi, (e + page - 1) & ~(page - 1)));
++                    break;
++                }
++            }
++        }
++    }
++    std::sort(spans.begin(), spans.end());
++    size_t advised = 0;
++    for (size_t i = 0; i < spans.size();) {
++        uintptr_t b = spans[i].first, e = spans[i].second;
++        for (++i; i < spans.size() && spans[i].first <= e; ++i) {
++            e = std::max(e, spans[i].second);
++        }
++        if (madvise(reinterpret_cast<void*>(b), e - b, MADV_DONTNEED) == 0) {
++            advised += e - b;
++        }
++    }
++    return advised;
++}
++
++}  // namespace ed_mapped

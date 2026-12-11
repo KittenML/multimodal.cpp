@@ -1,0 +1,7 @@
+// kernels/gpu/rnn/kernels.def: the rnn kernels for cuda, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Owner: the rnn family agent (one writer per family). Example (not compiled):
+//   MM_KERNEL(rnn, example_f32, cuda, mm_rnn_example_f32_launch, "f32", BatchInvariant)
+// Implementations are linked from libvck.
+MM_KERNEL(rnn, vck_lstm_persistent_f32, cuda, vck_lstm_persistent, "f32", BatchInvariant)
+MM_KERNEL(rnn, vck_lstm_unrolled_f32, cuda, vck_lstm_unrolled, "f32", BatchInvariant)

@@ -1,0 +1,27 @@
+{
+  "models": [
+    {
+      "name": "wan2.2-ti2v-5b",
+      "backend": "edge-wan",
+      "max_inflight": 1,
+      "identity": {
+        "model_revision": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e",
+        "dtype": "mixed",
+        "quant": "q8_0"
+      },
+      "assets": {
+        "diffusion": "assets/wan2.2_ti2v_5B_f16.gguf",
+        "text_encoder": "assets/umt5-xxl-encoder-Q8_0.gguf",
+        "vae": "assets/wan2.2_vae_f16.gguf"
+      },
+      "defaults": {
+        "negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"
+      },
+      "options": {
+        "threads": 4,
+        "max_vram_gb": 21,
+        "vae_tile_size": 2.0
+      }
+    }
+  ]
+}

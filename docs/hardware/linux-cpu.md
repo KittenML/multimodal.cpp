@@ -1,0 +1,59 @@
+# Linux CPU
+
+## What you need
+
+- Linux on x86-64 with AVX2, or on ARM64 (NEON). Packages are built on Ubuntu 24.04.
+- `curl`.
+
+No driver is needed. For an x86-64 CPU without AVX2, see [Build from source](../build.md#cpu).
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh
+export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
+```
+
+On a machine with an NVIDIA or AMD GPU, the installer picks the GPU build. To install the CPU build there, run this instead.
+
+```sh
+sh install.sh --backend cpu
+```
+
+See [Install](../install.md) for the install location and how to uninstall.
+
+## Run
+
+```sh
+multimodal run kokoro "Hello" -o hello.wav
+```
+
+The first run downloads Kokoro. Set threads with `--threads N`. See the [CLI reference](../cli.md) and the [HTTP API](../server.md).
+
+## Models
+
+On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), the NeMo Hindi IndicConformer (`indic-conformer-nemo-hi`), Kyutai TTS, Parakeet, Qwen3-ASR and VieNeu V3 Turbo.
+
+| Kind | Models |
+|---|---|
+| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
+| Transcription | IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
+| Video | LTX-2.5, Wan2.2 TI2V-5B |
+
+† Requires [source setup](../build.md#model-builds). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
+
+## Benchmarks
+
+Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row.
+
+| Model | Hardware | Multimodal.cpp | Baselines |
+|---|---|---|---|
+| Kokoro | Ryzen 5 3600 · Linux CPU (6 cores) | **2,423.2 ms** | audio.cpp 6,580.7 ms · Official PyTorch (torch.compile) 5,521.8 ms |
+| Chatterbox Turbo | Ryzen 5 3600 · Linux CPU (6 cores) | **4,263.0 ms** | audio.cpp 8,236.5 ms · Official PyTorch (torch.compile) 8,157.1 ms |
+| Whisper large-v3-turbo | Ryzen 5 3600 · Linux CPU | **4,258 ms** | faster-whisper 7,809 ms · OpenAI PyTorch 7,097 ms |
+| Parakeet TDT 0.6B v3 | Ryzen 5 3600 · Linux CPU | **1,170.8 ms** | audio.cpp 1,636.4 ms · NVIDIA NeMo 1,637.4 ms |
+| IndicConformer 600M | Ryzen 5 3600 · Linux CPU | **670.0 ms** | IndicConformer.cpp 1,732.6 ms · Official NeMo 1,019.3 ms |
+| Qwen Image 2.1 | Xeon E5-2698 v4 · Linux CPU (19 cores) | 20,612.7 ms | Official PyTorch **6,950.1 ms** |
+
+Rows labelled `Linux CPU` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.

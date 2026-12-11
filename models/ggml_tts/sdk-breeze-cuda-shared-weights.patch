@@ -1,0 +1,173 @@
+--- a/include/engine/models/breeze_tts/assets.h
++++ b/include/engine/models/breeze_tts/assets.h
+@@ -2,6 +2,7 @@
+ 
+ #include "engine/framework/assets/resource_bundle.h"
+ #include "engine/framework/assets/tensor_source.h"
++#include "engine/framework/core/shared_weight_cache.h"
+ 
+ #include <cstdint>
+ #include <filesystem>
+@@ -69,6 +70,7 @@
+     engine::assets::ResourceBundle resources;
+     BreezeTTSConfig config;
+     std::shared_ptr<const engine::assets::TensorSource> weights;
++    core::SharedWeightCache shared_cuda_weights;
+ };
+ 
+ std::shared_ptr<const BreezeTTSAssets> load_breeze_tts_assets(const std::filesystem::path & model_path);
+--- a/src/models/breeze_tts/generator.cpp
++++ b/src/models/breeze_tts/generator.cpp
+@@ -26,6 +26,7 @@
+ #include <random>
+ #include <stdexcept>
+ #include <string>
++#include <string_view>
+ #include <type_traits>
+ #include <utility>
+ #include <vector>
+@@ -1307,7 +1308,20 @@
+         depth_runtime_config = depth_config(
+             config, execution.backend_type(), graph_arena_bytes, allow_depth_flash, bf16_reference,
+             perf_backend && perf.skip_cache_round);
+-        weights = load_weights(*this->assets, execution, weight_context_bytes, storage_type, backbone_runtime_config);
++        const auto load = [&] {
++            return load_weights(*this->assets, execution, weight_context_bytes, storage_type, backbone_runtime_config);
++        };
++        const auto * share = std::getenv("MM_BREEZE_SHARE_CUDA_WEIGHTS");
++        if (cuda && share && std::string_view(share) == "1") {
++            // The uploaded projection weights are immutable. Each worker owns its own graph and KV cache.
++            const auto device = reinterpret_cast<std::uintptr_t>(ggml_backend_get_device(execution.backend()));
++            const std::string key = "breeze_generator:" + std::to_string(device) + ":" +
++                std::to_string(static_cast<int>(storage_type)) + ":" + std::to_string(weight_context_bytes) +
++                ":" + std::to_string(backbone_runtime_config.decoder.logits_size);
++            weights = this->assets->shared_cuda_weights.get_or_load_shared<BreezeWeights>(key, load);
++        } else {
++            weights = load();
++        }
+         backbone_cond = std::make_unique<modules::CausalDecoderRuntime>(execution, backbone_runtime_config, weights->backbone);
+         backbone_uncond = std::make_unique<modules::CausalDecoderRuntime>(execution, backbone_runtime_config, weights->backbone);
+         direct_prefill = perf_backend && perf.direct_prefill;
+--- /dev/null
++++ b/include/engine/models/breeze_tts/cuda_weight_cache.h
+@@ -0,0 +1,32 @@
++#pragma once
++
++#include "engine/framework/core/backend.h"
++#include "engine/models/breeze_tts/assets.h"
++
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++#include <string_view>
++
++namespace engine::models::breeze_tts {
++
++// Workers on the same device can share uploaded read-only weights. Each
++// worker still owns its own execution stream, workspaces and graph cache.
++template <typename Weights, typename Loader>
++std::shared_ptr<const Weights> load_immutable_cuda_weights(
++    const BreezeTTSAssets & assets,
++    core::ExecutionContext & execution,
++    const char * component,
++    const std::string & layout,
++    Loader load) {
++    const char * setting = std::getenv("MM_BREEZE_SHARE_CUDA_WEIGHTS");
++    if (execution.backend_type() != core::BackendType::Cuda ||
++        setting == nullptr || std::string_view(setting) != "1") {
++        return load();
++    }
++    const auto device = reinterpret_cast<std::uintptr_t>(ggml_backend_get_device(execution.backend()));
++    const auto key = std::string(component) + ":" + std::to_string(device) + ":" + layout;
++    return assets.shared_cuda_weights.get_or_load_shared<Weights>(key, load);
++}
++
++}  // namespace engine::models::breeze_tts
+--- a/src/models/breeze_tts/text_encoder.cpp
++++ b/src/models/breeze_tts/text_encoder.cpp
+@@ -1,4 +1,6 @@
+ #include "engine/models/breeze_tts/text_encoder.h"
++
++#include "engine/models/breeze_tts/cuda_weight_cache.h"
+
+ #include "engine/framework/core/backend.h"
+ #include "engine/framework/core/backend_weight_store.h"
+@@ -234,7 +236,11 @@
+         : assets(std::move(assets)),
+           execution(execution),
+           graph_arena_bytes(graph_arena_bytes),
+-          weights(load_text_weights(*this->assets, execution, weight_context_bytes, storage_type)) {}
++          weights(load_immutable_cuda_weights<BreezeT5Gemma2TextWeights>(
++              *this->assets, execution, "breeze_text_encoder",
++              std::to_string(static_cast<int>(storage_type)), [&] {
++                  return load_text_weights(*this->assets, execution, weight_context_bytes, storage_type);
++              })) {}
+
+     BreezeProjectedText encode(const std::vector<int32_t> & input_ids) {
+         const auto start = Clock::now();
+--- a/src/models/breeze_tts/speech_encoder.cpp
++++ b/src/models/breeze_tts/speech_encoder.cpp
+@@ -1,4 +1,6 @@
+ #include "engine/models/breeze_tts/speech_encoder.h"
++
++#include "engine/models/breeze_tts/cuda_weight_cache.h"
+
+ #include "engine/framework/assets/tensor_source.h"
+ #include "engine/framework/audio/conversion.h"
+@@ -717,12 +719,17 @@
+     if (assets_ == nullptr) {
+         throw std::runtime_error("Breeze speech encoder requires assets");
+     }
+-    weights_ = load_weights(
+-        *assets_,
+-        execution_context_->backend(),
+-        execution_context_->backend_type(),
+-        linear_weight_storage_type,
+-        conv_weight_storage_type);
++    weights_ = load_immutable_cuda_weights<BreezeSpeechEncoderWeights>(
++        *assets_, *execution_context_, "breeze_speech_encoder",
++        std::to_string(static_cast<int>(linear_weight_storage_type)) + ":" +
++            std::to_string(static_cast<int>(conv_weight_storage_type)), [&] {
++            return load_weights(
++                *assets_,
++                execution_context_->backend(),
++                execution_context_->backend_type(),
++                linear_weight_storage_type,
++                conv_weight_storage_type);
++        });
+     // Mimi encoder self-attention head dim (kHeadDim in mimi_self_attention).
+     allow_flash_attention_ = core::resolve_flash_attention(execution_context_->backend(), 64, attention_preference);
+     engine::debug::trace_log_scalar("breeze_tts.attention.allow_encoder_flash", allow_flash_attention_);
+--- a/src/models/breeze_tts/speech_decoder.cpp
++++ b/src/models/breeze_tts/speech_decoder.cpp
+@@ -1,4 +1,6 @@
+ #include "engine/models/breeze_tts/speech_decoder.h"
++
++#include "engine/models/breeze_tts/cuda_weight_cache.h"
+
+ #include "engine/framework/assets/tensor_source.h"
+ #include "engine/framework/core/backend.h"
+@@ -1061,12 +1063,17 @@
+     if (assets_ == nullptr) {
+         throw std::runtime_error("BreezeTTS speech decoder requires assets");
+     }
+-    weights_ = load_weights(
+-        *assets_,
+-        execution_context_->backend(),
+-        execution_context_->backend_type(),
+-        linear_weight_storage_type,
+-        conv_weight_storage_type);
++    weights_ = load_immutable_cuda_weights<BreezeSpeechDecoderWeights>(
++        *assets_, *execution_context_, "breeze_speech_decoder",
++        std::to_string(static_cast<int>(linear_weight_storage_type)) + ":" +
++            std::to_string(static_cast<int>(conv_weight_storage_type)), [&] {
++            return load_weights(
++                *assets_,
++                execution_context_->backend(),
++                execution_context_->backend_type(),
++                linear_weight_storage_type,
++                conv_weight_storage_type);
++        });
+     allow_flash_attention_ = core::resolve_flash_attention(
+         execution_context_->backend(), weights_->config.head_dim, attention_preference);
+     engine::debug::trace_log_scalar("breeze_tts.attention.allow_decoder_flash", allow_flash_attention_);

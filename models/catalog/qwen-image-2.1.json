@@ -1,0 +1,305 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "qwen-image-2.1",
+  "aliases": ["qwen-image-21"],
+  "name": "Qwen Image 2.1",
+  "kind": "image",
+  "runner": "image",
+  "server_model": "qwen-image-2.1",
+  "license": "Qwen Research License",
+  "license_url": "https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE",
+  "gated": false,
+  "tasks": ["t2i", "i2i"],
+  "inputs": {
+    "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
+    "image": {"types": ["png"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 10}
+  },
+  "params": {
+    "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 1024},
+    "height": {"type": "int", "server": "height", "default": 512, "min": 32, "max": 1024},
+    "steps": {"type": "int", "server": "steps", "default": 12, "min": 1, "max": 100, "flag": "--steps"},
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 417,
+      "min": 0,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 0, "max": 100},
+    "negative_prompt": {"type": "string", "server": "negative_prompt"},
+    "output_resolution": {"type": "int", "server": "output_resolution", "default": 1024, "min": 32, "max": 1024}
+  },
+  "outputs": {"formats": ["png"], "default": "png", "stream": false},
+  "route": "/v1/images/generations",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [
+        "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
+        "Qwen-Image-2.1-GGUF/f32/transformer.gguf",
+        "Qwen-Image-2.1-GGUF/shared/vae.gguf",
+        "Qwen-Image-2.1-GGUF/shared/processor/tokenizer.json",
+        "Qwen-Image-2.1-GGUF/shared/vae/config.json"
+      ],
+      "memory_gb": 32.2,
+      "server_config": {
+        "name": "qwen-image-2.1",
+        "backend": "qwen-image-21",
+        "max_inflight": 1,
+        "identity": {"model_revision": "d26bb61231c349cf6b7896fa83353113880e1ba3", "dtype": "fp32", "quant": "none"},
+        "assets": {
+          "root": "$dir:Qwen-Image-2.1-GGUF/f32/transformer.gguf",
+          "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
+        },
+        "options": {"threads": 4},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "stream_text_weights": true,
+              "discard_text_pages": true,
+              "cache_edit_prefix": true,
+              "transpose_attention_values": true,
+              "direct_vae_convolution": true
+            }
+          },
+          "cuda": {
+            "options": {"stream_edit_text": true, "accelerator_vision": true, "device": "CUDA0"}
+          },
+          "rocm": {
+            "options": {
+              "stream_edit_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "discard_text_pages": true
+            }
+          }
+        }
+      },
+      "memory_gb_source": "estimate",
+      "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm"],
+      "files": [
+        "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
+        "Qwen-Image-2.1-GGUF/bf16/transformer.gguf",
+        "Qwen-Image-2.1-GGUF/shared/vae.gguf",
+        "Qwen-Image-2.1-GGUF/shared/processor/tokenizer.json",
+        "Qwen-Image-2.1-GGUF/shared/vae/config.json"
+      ],
+      "memory_gb": 18,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "rocm": {
+          "memory_gb": 17.62001953125,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "qwen-image-2.1",
+        "backend": "qwen-image-21",
+        "max_inflight": 1,
+        "identity": {"model_revision": "d26bb61231c349cf6b7896fa83353113880e1ba3", "dtype": "bf16", "quant": "none"},
+        "assets": {
+          "root": "$dir:Qwen-Image-2.1-GGUF/bf16/transformer.gguf",
+          "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
+        },
+        "options": {"threads": 4},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "stream_text_weights": true,
+              "discard_text_pages": true,
+              "cache_edit_prefix": true,
+              "transpose_attention_values": true,
+              "direct_vae_convolution": true
+            }
+          },
+          "cuda": {
+            "options": {"stream_edit_text": true, "accelerator_vision": true, "device": "CUDA0"}
+          },
+          "rocm": {
+            "options": {
+              "stream_edit_text": false,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "discard_text_pages": true,
+              "stream_text_weights": true
+            }
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": [],
+      "files": [
+        "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
+        "Qwen-Image-2.1-GGUF/f16/transformer.gguf",
+        "Qwen-Image-2.1-GGUF/shared/vae.gguf",
+        "Qwen-Image-2.1-GGUF/shared/processor/tokenizer.json",
+        "Qwen-Image-2.1-GGUF/shared/vae/config.json"
+      ],
+      "memory_gb": 18.0,
+      "server_config": {
+        "name": "qwen-image-2.1",
+        "backend": "qwen-image-21",
+        "max_inflight": 1,
+        "identity": {"model_revision": "d26bb61231c349cf6b7896fa83353113880e1ba3", "dtype": "fp16", "quant": "none"},
+        "assets": {
+          "root": "$dir:Qwen-Image-2.1-GGUF/f16/transformer.gguf",
+          "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
+        },
+        "options": {"threads": 4},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "stream_text_weights": true,
+              "discard_text_pages": true,
+              "cache_edit_prefix": true,
+              "transpose_attention_values": true,
+              "direct_vae_convolution": true
+            }
+          },
+          "cuda": {
+            "options": {"stream_edit_text": true, "accelerator_vision": true, "device": "CUDA0"}
+          },
+          "rocm": {
+            "options": {
+              "stream_edit_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "discard_text_pages": true
+            }
+          }
+        }
+      },
+      "memory_gb_source": "estimate",
+      "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
+    },
+    "q8_0": {
+      "backends": ["cpu", "metal"],
+      "default_on": ["metal"],
+      "files": [
+        "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
+        "Qwen-Image-2.1-GGUF/q8_0/transformer.gguf",
+        "Qwen-Image-2.1-GGUF/shared/vae.gguf",
+        "Qwen-Image-2.1-GGUF/shared/processor/tokenizer.json",
+        "Qwen-Image-2.1-GGUF/shared/vae/config.json"
+      ],
+      "memory_gb": 11.4,
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 2.4648,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "process footprint (lifetime peak); mapped transformer pages are file-backed and not counted"
+        }
+      },
+      "server_config": {
+        "name": "qwen-image-2.1",
+        "backend": "qwen-image-21",
+        "max_inflight": 1,
+        "identity": {"model_revision": "d26bb61231c349cf6b7896fa83353113880e1ba3", "dtype": "q8_0", "quant": "q8_0"},
+        "assets": {
+          "root": "$dir:Qwen-Image-2.1-GGUF/q8_0/transformer.gguf",
+          "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
+        },
+        "options": {"threads": 4},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "stream_text_weights": true,
+              "discard_text_pages": true,
+              "cache_edit_prefix": true,
+              "transpose_attention_values": true,
+              "direct_vae_convolution": true
+            }
+          },
+          "metal": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "MTL0",
+              "threads": 6,
+              "offload": "auto",
+              "stream_text_weights": true,
+              "stream_edit_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": false
+            }
+          }
+        }
+      },
+      "memory_gb_source": "estimate",
+      "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
+    },
+    "q4_k": {
+      "backends": ["cpu", "metal"],
+      "default_on": [],
+      "files": [
+        "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
+        "Qwen-Image-2.1-GGUF/q4_k/transformer.gguf",
+        "Qwen-Image-2.1-GGUF/shared/vae.gguf",
+        "Qwen-Image-2.1-GGUF/shared/processor/tokenizer.json",
+        "Qwen-Image-2.1-GGUF/shared/vae/config.json"
+      ],
+      "memory_gb": 7.8,
+      "memory_by_backend": {
+        "metal": {
+          "memory_gb": 2.3184,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "process footprint (lifetime peak); mapped transformer pages are file-backed and not counted"
+        }
+      },
+      "server_config": {
+        "name": "qwen-image-2.1",
+        "backend": "qwen-image-21",
+        "max_inflight": 1,
+        "identity": {"model_revision": "d26bb61231c349cf6b7896fa83353113880e1ba3", "dtype": "q4_k", "quant": "q4_k"},
+        "assets": {
+          "root": "$dir:Qwen-Image-2.1-GGUF/q4_k/transformer.gguf",
+          "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
+        },
+        "options": {"threads": 4},
+        "$backend": {
+          "cpu": {
+            "options": {
+              "device": "CPU",
+              "stream_text_weights": true,
+              "discard_text_pages": true,
+              "cache_edit_prefix": true,
+              "transpose_attention_values": true,
+              "direct_vae_convolution": true
+            }
+          },
+          "metal": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "MTL0",
+              "threads": 6,
+              "offload": "auto",
+              "stream_text_weights": true,
+              "stream_edit_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": false
+            }
+          }
+        }
+      },
+      "memory_gb_source": "estimate",
+      "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
+    }
+  },
+  "features": {
+    "text_to_image": "now",
+    "image_edit": "partial",
+    "transparency": "partial",
+    "region_guided_edit": "partial"
+  }
+}

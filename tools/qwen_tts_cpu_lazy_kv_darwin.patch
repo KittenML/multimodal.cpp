@@ -1,0 +1,36 @@
+diff --git a/src/kv-cache.h b/src/kv-cache.h
+index 7428349..ac1ecb4 100644
+--- a/src/kv-cache.h
++++ b/src/kv-cache.h
+@@ -27,7 +27,7 @@
+ #include <cstring>
+ #include <vector>
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__APPLE__)
+ #    include <sys/mman.h>
+ #    include <unistd.h>
+ #endif
+@@ -82,6 +82,22 @@ static void kv_cache_zero(ggml_backend_buffer_t buffer) {
+             return;
+         }
+     }
++#elif defined(__APPLE__)
++    // macOS MADV_DONTNEED does not zero pages; fresh anonymous pages mapped over the interior do (zero fill on
++    // demand), so only the positions a request reaches become resident. Same partial-page memsets at both ends.
++    if (ggml_backend_buffer_is_host(buffer)) {
++        uint8_t *       base  = (uint8_t *) ggml_backend_buffer_get_base(buffer);
++        const size_t    size  = ggml_backend_buffer_get_size(buffer);
++        const uintptr_t page  = (uintptr_t) getpagesize();
++        uint8_t *       first = (uint8_t *) (((uintptr_t) base + page - 1) & ~(page - 1));
++        uint8_t *       last  = (uint8_t *) (((uintptr_t) base + size) & ~(page - 1));
++        if (last > first && mmap(first, (size_t) (last - first), PROT_READ | PROT_WRITE,
++                                 MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == (void *) first) {
++            std::memset(base, 0, (size_t) (first - base));
++            std::memset(last, 0, (size_t) (base + size - last));
++            return;
++        }
++    }
+ #endif
+     ggml_backend_buffer_clear(buffer, 0);
+ }

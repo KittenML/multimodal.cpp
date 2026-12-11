@@ -1,0 +1,72 @@
+#pragma once
+
+#include <ggml.h>
+#include <ggml-backend.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+namespace vc::media {
+
+struct MiniMaxH3Weight {
+  ggml_type type;
+  int dimensions;
+  std::array<int64_t, GGML_MAX_DIMS> shape;
+  const uint8_t* data;
+  size_t bytes;
+};
+
+// One tensor of a GGUF file: GGML type, GGML-order extents and the absolute file offset of its bytes.
+struct GgufRecord {
+  ggml_type type;
+  int dimensions;
+  std::array<int64_t, GGML_MAX_DIMS> shape;
+  uint64_t offset;
+  size_t bytes;
+};
+
+// Reads a GGUF file's tensor table and checks every tensor lies inside the file.
+std::map<std::string, GgufRecord, std::less<>> read_gguf_records(const std::filesystem::path& path);
+
+// Opens the publisher's existing sharded or unsharded safetensors, or a converted GGUF file (path ending in
+// .gguf), without a second weight copy.
+class MiniMaxH3Weights {
+ public:
+  explicit MiniMaxH3Weights(const std::filesystem::path& index_or_shard, bool release_pages = false,
+                           ggml_backend_buffer_type_t pinned_host = nullptr);
+  ~MiniMaxH3Weights();
+  MiniMaxH3Weights(const MiniMaxH3Weights&) = delete;
+  MiniMaxH3Weights& operator=(const MiniMaxH3Weights&) = delete;
+
+  const MiniMaxH3Weight& at(std::string_view name) const;
+  ggml_tensor* tensor(ggml_context* context, const std::string& name, ggml_type type) const;
+  void upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages = false) const;
+  // Releases the tensor's mapped pages (MADV_DONTNEED); a later read faults them back from the page cache.
+  void discard(const MiniMaxH3Weight& source) const;
+  bool release_after_upload() const noexcept { return release_pages_; }
+  void release(const MiniMaxH3Weight& source) const { discard(source); }
+  // Anonymous copy of a tensor made on first use by the calling thread, so the kernel places it on that thread's NUMA
+  // node; page-cache pages of the mapped file can sit on the other socket. Not thread-safe: one request at a time.
+  const uint8_t* local(const MiniMaxH3Weight& source) const;
+
+ private:
+  struct Free {
+    void operator()(uint8_t* data) const;
+  };
+  class Mapping;
+  std::unique_ptr<Mapping> mapping_;
+  bool release_pages_;
+  bool mapped_;
+  mutable std::unordered_map<const uint8_t*, std::unique_ptr<uint8_t, Free>> local_;
+};
+
+}  // namespace vc::media

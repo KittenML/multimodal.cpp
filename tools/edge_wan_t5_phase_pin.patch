@@ -1,0 +1,253 @@
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -2681,6 +2681,7 @@
+     ggml_backend_buffer_t runtime_params_buffer = nullptr;
+     bool params_on_runtime_backend              = false;
+     bool phase_params_pinned_                   = false;
++    bool partial_phase_pinned_                  = false;  // ED_WAN_TE_PHASE_PIN: phase-pinned partial weights
+ 
+     ggml_context* cache_ctx            = nullptr;
+     ggml_backend_buffer_t cache_buffer = nullptr;
+@@ -6300,6 +6301,7 @@
+         const bool offload_active = max_graph_vram_bytes > 0 &&
+                                     params_backend != runtime_backend &&
+                                     !params_on_runtime_backend &&
++                                    !partial_phase_pinned_ &&
+                                     !ggml_backend_is_cpu(runtime_backend);
+         if (!offload_active) {
+             return false;
+@@ -6324,6 +6326,7 @@
+         return (max_graph_vram_bytes > 0 &&
+                 params_backend != runtime_backend &&
+                 !params_on_runtime_backend &&
++                !partial_phase_pinned_ &&
+                 !ggml_backend_is_cpu(runtime_backend)) ||
+                (process_group_ != nullptr && process_group_->enabled());
+     }
+@@ -6526,7 +6529,7 @@
+         // params_already_resident: the segment loop (double-buffer prefetch) has
+         // already swapped this segment's weights onto the GPU, so skip the internal
+         // offload/restore entirely. Default false keeps every other caller identical.
+-        const bool weights_already_resident = params_already_resident || params_on_runtime_backend;
++        const bool weights_already_resident = params_already_resident || params_on_runtime_backend || partial_phase_pinned_;
+         const bool use_partial_param_offload = !runtime_param_tensors.empty() && !weights_already_resident;
+         int64_t t_offload_begin              = ggml_time_ms();
+         if (weights_already_resident) {
+@@ -7038,7 +7041,53 @@
+         return false;
+     }
+ 
++    // Params a runner keeps in host memory even while its phase is pinned (they are
++    // consumed on the host, e.g. the T5 token-embedding table with ED_T5_HOST_EMBED=1).
++    virtual void collect_host_only_params(std::unordered_set<ggml_tensor*>& out) { (void)out; }
++
++    // Stage every weight except the host-only ones to the runtime backend once and
++    // keep them there across computes until release_params_after_phase().
++    // *pinned reports whether this call created the pin (callers release only then).
++    bool stage_params_for_phase_except_host_only(bool* pinned) {
++        *pinned = false;
++        if (params_backend == runtime_backend || ggml_backend_is_cpu(runtime_backend) ||
++            phase_params_pinned_ || partial_phase_pinned_ || params_on_runtime_backend) {
++            return true;
++        }
++        std::unordered_set<ggml_tensor*> host_only;
++        collect_host_only_params(host_only);
++        std::vector<ggml_tensor*> tensors;
++        size_t staged_bytes = 0, host_bytes = 0;
++        for (ggml_tensor* t = ggml_get_first_tensor(params_ctx); t != nullptr; t = ggml_get_next_tensor(params_ctx, t)) {
++            if (host_only.count(t) != 0) {
++                host_bytes += ggml_nbytes(t);
++                continue;
++            }
++            tensors.push_back(t);
++            staged_bytes += ggml_nbytes(t);
++        }
++        if (tensors.empty()) {
++            return true;
++        }
++        const int64_t t0 = ggml_time_ms();
++        if (!offload_partial_params(tensors)) {
++            return false;
++        }
++        partial_phase_pinned_ = true;
++        *pinned               = true;
++        LOG_INFO("%s phase-pinned %.2f MB of weights on the runtime backend (%.2f MB kept on host), taking %.2fs",
++                 get_desc().c_str(), staged_bytes / (1024.0 * 1024.0), host_bytes / (1024.0 * 1024.0),
++                 (ggml_time_ms() - t0) / 1000.0);
++        return true;
++    }
++
+     void release_params_after_phase() {
++        if (partial_phase_pinned_) {
++            partial_phase_pinned_ = false;
++            invalidate_persistent_graph();
++            restore_partial_params();
++            return;
++        }
+         if (!phase_params_pinned_) {
+             return;
+         }
+@@ -7278,6 +7327,9 @@
+         // The reuse graph's tensors point into the buffer just freed; invalidate so
+         // the next compute_reuse() rebuilds instead of re-executing dangling nodes.
+         invalidate_persistent_graph();
++        if (partial_phase_pinned_) {
++            return;  // weights stay staged until release_params_after_phase()
++        }
+         restore_partial_params();
+         if (!phase_params_pinned_) {
+             restore_all_params();
+--- a/src/dit_models/components/text_encoders/t5.hpp
++++ b/src/dit_models/components/text_encoders/t5.hpp
+@@ -3,6 +3,7 @@
+ 
+ #include <cfloat>
+ #include <limits>
++#include <cstring>
+ #include <map>
+ #include <memory>
+ #include <regex>
+@@ -311,13 +312,14 @@
+                          ggml_tensor* input_ids,
+                          ggml_tensor* past_bias                = nullptr,
+                          ggml_tensor* attention_mask           = nullptr,
+-                         ggml_tensor* relative_position_bucket = nullptr) {
+-        // input_ids: [N, n_token]
++                         ggml_tensor* relative_position_bucket = nullptr,
++                         ggml_tensor* inputs_embeds            = nullptr) {
++        // input_ids: [N, n_token]; inputs_embeds (optional): [N, n_token, model_dim], gathered on the host
+ 
+         auto shared  = std::dynamic_pointer_cast<Embedding>(blocks["shared"]);
+         auto encoder = std::dynamic_pointer_cast<T5Stack>(blocks["encoder"]);
+ 
+-        auto x = shared->forward(ctx, input_ids);
++        auto x = inputs_embeds != nullptr ? inputs_embeds : shared->forward(ctx, input_ids);
+         sd::ggml_graph_cut::mark_graph_cut(x, "t5.prelude", "x");
+         x = encoder->forward(ctx, x, past_bias, attention_mask, relative_position_bucket, "t5");
+         return x;
+@@ -354,18 +356,81 @@
+     ggml_tensor* forward(GGMLRunnerContext* ctx,
+                          ggml_tensor* input_ids,
+                          ggml_tensor* relative_position_bucket,
+-                         ggml_tensor* attention_mask = nullptr) {
+-        size_t N       = input_ids->ne[1];
+-        size_t n_token = input_ids->ne[0];
+-
+-        auto hidden_states = model.forward(ctx, input_ids, nullptr, attention_mask, relative_position_bucket);  // [N, n_token, model_dim]
++                         ggml_tensor* attention_mask = nullptr,
++                         ggml_tensor* inputs_embeds  = nullptr) {
++        auto hidden_states = model.forward(ctx, input_ids, nullptr, attention_mask, relative_position_bucket, inputs_embeds);  // [N, n_token, model_dim]
+         return hidden_states;
+     }
+ 
++    // ED_T5_HOST_EMBED=1: when the token-embedding table lives in host memory (T5 offloaded
++    // to CPU, compute on a GPU), gather the rows on the host instead of staging the whole
++    // table (umT5: 256384 x 4096 F32 = 4006 MiB) over PCIe for a get_rows of ~512 rows.
++    std::vector<float> host_embeds_vec;
++    ggml_tensor* shared_weight() {
++        std::map<std::string, ggml_tensor*> tensors;
++        model.get_param_tensors(tensors, "");
++        for (auto& kv : tensors) {
++            const std::string& name = kv.first;
++            if (name.size() >= 13 && name.compare(name.size() - 13, 13, "shared.weight") == 0) {
++                return kv.second;
++            }
++        }
++        return nullptr;
++    }
++    static bool host_embed_requested() {
++        static const bool on = [] {
++            const char* e = std::getenv("ED_T5_HOST_EMBED");
++            return e != nullptr && e[0] == '1';
++        }();
++        return on;
++    }
++    ggml_tensor* host_embed_weight() {
++        if (!host_embed_requested() || ggml_backend_is_cpu(runtime_backend)) {
++            return nullptr;
++        }
++        ggml_tensor* w = shared_weight();
++        if (w == nullptr || w->buffer == nullptr || !ggml_backend_buffer_is_host(w->buffer)) {
++            return nullptr;
++        }
++        if (w->type != GGML_TYPE_F32 && ggml_get_type_traits(w->type)->to_float == nullptr) {
++            return nullptr;
++        }
++        return w;
++    }
++    void collect_host_only_params(std::unordered_set<ggml_tensor*>& out) override {
++        if (ggml_tensor* w = host_embed_weight()) {
++            out.insert(w);
++        }
++    }
++
+     ggml_cgraph* build_graph(const sd::Tensor<int32_t>& input_ids_tensor,
+                              const sd::Tensor<float>& attention_mask_tensor = {}) {
+         ggml_cgraph* gf             = ggml_new_graph(compute_ctx);
+-        ggml_tensor* input_ids      = make_input(input_ids_tensor);
++        ggml_tensor* inputs_embeds  = nullptr;
++        ggml_tensor* input_ids      = nullptr;
++        if (ggml_tensor* w = host_embed_weight()) {
++            // shape-only tensor (not in the graph, no data binding) to read ne[]
++            input_ids             = sd::make_ggml_tensor(compute_ctx, input_ids_tensor, false);
++            const int64_t dim     = w->ne[0];
++            const int64_t n_ids   = input_ids_tensor.numel();
++            const int32_t* ids    = input_ids_tensor.data();
++            const auto* traits    = ggml_get_type_traits(w->type);
++            host_embeds_vec.resize(static_cast<size_t>(dim * n_ids));
++            for (int64_t i = 0; i < n_ids; ++i) {
++                GGML_ASSERT(ids[i] >= 0 && ids[i] < w->ne[1]);
++                const char* row = static_cast<const char*>(w->data) + static_cast<size_t>(ids[i]) * w->nb[1];
++                float* dst      = host_embeds_vec.data() + i * dim;
++                if (w->type == GGML_TYPE_F32) {
++                    std::memcpy(dst, row, static_cast<size_t>(dim) * sizeof(float));
++                } else {
++                    traits->to_float(row, dst, dim);
++                }
++            }
++            inputs_embeds = ggml_new_tensor_3d(compute_ctx, GGML_TYPE_F32, dim, input_ids->ne[0], input_ids->ne[1]);
++            set_backend_tensor_data(inputs_embeds, host_embeds_vec.data());
++        } else {
++            input_ids = make_input(input_ids_tensor);
++        }
+         ggml_tensor* attention_mask = attention_mask_tensor.empty() ? nullptr : make_input(attention_mask_tensor);
+ 
+         relative_position_bucket_vec = compute_relative_position_bucket(static_cast<int>(input_ids->ne[0]), static_cast<int>(input_ids->ne[0]));
+@@ -384,7 +449,7 @@
+         set_backend_tensor_data(relative_position_bucket, relative_position_bucket_vec.data());
+ 
+         auto runner_ctx            = get_context();
+-        ggml_tensor* hidden_states = forward(&runner_ctx, input_ids, relative_position_bucket, attention_mask);
++        ggml_tensor* hidden_states = forward(&runner_ctx, input_ids, relative_position_bucket, attention_mask, inputs_embeds);
+ 
+         ggml_build_forward_expand(gf, hidden_states);
+ 
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -995,6 +995,26 @@
+     condition_params.adm_in_channels = static_cast<int>(diffusion_->get_adm_in_channels());
+ 
+     const int64_t start_ms = ggml_time_ms();
++    // ED_WAN_TE_PHASE_PIN=1: stage the offloaded text encoder once for both the prompt and
++    // the negative prompt (instead of re-uploading every weight per encode), then release.
++    struct TextPhasePin {
++        GGMLRunner* runner = nullptr;
++        ~TextPhasePin() {
++            if (runner != nullptr) {
++                runner->release_params_after_phase();
++            }
++        }
++    } text_pin;
++    {
++        const char* pin_env = std::getenv("ED_WAN_TE_PHASE_PIN");
++        if (pin_env != nullptr && pin_env[0] == '1' && wants_uncond(params)) {
++            GGMLRunner* runner = conditioner_->weights_runner();
++            bool pinned        = false;
++            if (runner != nullptr && runner->stage_params_for_phase_except_host_only(&pinned) && pinned) {
++                text_pin.runner = runner;
++            }
++        }
++    }
+     conditions->cond = conditioner_->get_learned_condition(runtime_->n_threads(), condition_params);
+     conditions->cond.c_concat = concat_latent;
+     conditions->cond.c_vector = clip_vision_output;

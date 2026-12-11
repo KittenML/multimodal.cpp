@@ -1,0 +1,64 @@
+--- a/ggml/src/ggml-cpu/quants.c
++++ b/ggml/src/ggml-cpu/quants.c
+@@ -534,12 +534,61 @@
+     *s = sumf;
+ }
+ 
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include <arm_neon.h>
++#include <asm/hwcap.h>
++#include <sys/auxv.h>
++
++static bool ggml_tq2_1_use_sdot;
++
++__attribute__((constructor))
++static void ggml_tq2_1_init_sdot(void) {
++    ggml_tq2_1_use_sdot = (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0;
++}
++
++__attribute__((target("dotprod"), noinline))
++static void ggml_vec_dot_tq2_1_q8_K_sdot(int n, float * GGML_RESTRICT s,
++                                      const block_tq2_1 * GGML_RESTRICT x,
++                                      const block_q8_K * GGML_RESTRICT y) {
++    float sum = 0.0f;
++    for (int i = 0; i < n/QK_K; ++i) {
++        for (int g = 0; g < 2; ++g) {
++            const uint8x16_t mask = vdupq_n_u8(3);
++            const int8x16_t bias = vdupq_n_s8(1);
++            const uint8_t * weights = x[i].qs + g * 32;
++            const int8_t * activations = y[i].qs + g * 128;
++            uint8x16_t low = vld1q_u8(weights);
++            uint8x16_t high = vld1q_u8(weights + 16);
++            int32x4_t dot_low = vdupq_n_s32(0);
++            int32x4_t dot_high = vdupq_n_s32(0);
++            for (int plane = 0; plane < 4; ++plane) {
++                const int8x16_t low_codes = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(low, mask)), bias);
++                const int8x16_t high_codes = vsubq_s8(vreinterpretq_s8_u8(vandq_u8(high, mask)), bias);
++                dot_low = vdotq_s32(dot_low, low_codes, vld1q_s8(activations + plane * 32));
++                dot_high = vdotq_s32(dot_high, high_codes, vld1q_s8(activations + plane * 32 + 16));
++                low = vshrq_n_u8(low, 2);
++                high = vshrq_n_u8(high, 2);
++            }
++            const int32_t dot = vaddvq_s32(vaddq_s32(dot_low, dot_high));
++            sum += dot * (y[i].d * GGML_CPU_FP16_TO_FP32(x[i].d[g]));
++        }
++    }
++    *s = sum;
++}
++#endif
++
+ void ggml_vec_dot_tq2_1_q8_K_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+     assert(nrc == 1);
+     assert(n % QK_K == 0);
+     UNUSED(nrc); UNUSED(bs); UNUSED(bx); UNUSED(by);
+     const block_tq2_1 * GGML_RESTRICT x = vx;
+     const block_q8_K * GGML_RESTRICT y = vy;
++#if defined(__ANDROID__) && defined(__aarch64__)
++    if (ggml_tq2_1_use_sdot) {
++        ggml_vec_dot_tq2_1_q8_K_sdot(n, s, x, y);
++        return;
++    }
++#endif
+     float sum = 0.0f;
+     for (int i = 0; i < n/QK_K; ++i) {
+         for (int g = 0; g < 2; ++g) {

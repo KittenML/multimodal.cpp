@@ -1,0 +1,44 @@
+# Licences
+
+Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GPL=ON`.
+
+| Model | Weights | Access |
+|---|---|---|
+| Kokoro | [Apache-2.0](https://huggingface.co/hexgrad/Kokoro-82M/tree/f3ff3571791e39611d31c381e3a41a3af07b4987) | Open download |
+| Sano | [GPL-3.0](https://huggingface.co/ampixa/sanoTTS/tree/4a8194aa1dd958033ee449b3ad30c37e536b216e) | Open download |
+| VieNeu V3 Turbo | [Apache-2.0](https://huggingface.co/pnnbao-ump/VieNeu-TTS-v3-Turbo/tree/61b85e3d937fbbacb387714180e8182823512523) | Open download |
+| Chatterbox Turbo | [MIT](https://huggingface.co/ResembleAI/chatterbox-turbo/tree/749d1c1a46eb10492095d68fbcf55691ccf137cd) | Open download |
+| Kyutai TTS | [CC BY 4.0](https://huggingface.co/kyutai/tts-1.6b-en_fr/tree/f65439609986c392cb12df63938abcc550c3fb15) | Open download. The ready CPU pack's `0a67` voice is CC0 1.0. |
+| Mithi V1 Flash | [Apache-2.0](https://huggingface.co/Oomni/mithi-v1-flash/tree/01716823f690fe90d986d2deeb2d52e589fbf157) | Open download |
+| Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
+| IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Default ONNX pack is gated and requires Hugging Face approval and login. [Public NeMo Hindi CPU pack](models/indicconformer.md) is openly available. |
+| KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download |
+| KittenASR | [Publisher checkpoints](https://huggingface.co/KittenML/models) | No listed weight licence. |
+| Qwen3-TTS and Qwen3-ASR | [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS) and [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR) | Open downloads |
+| Parakeet TDT 0.6B v3 | [NVIDIA model terms](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | Open download |
+| OmniVoice | [CC BY-NC](https://huggingface.co/k2-fsa/OmniVoice) | Non-commercial. Review the tokenizer's separate terms. |
+| BreezeTTS 2 | [BreezeBlue model terms](https://huggingface.co/BreezeBlue/Breeze-TTS-2) | Open download |
+| Drama3 | [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3) | Check the release terms for the selected pack |
+| MiniMax-H3-Image | [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) | Publisher download subject to territorial restrictions |
+| Qwen Image 2.1 | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE) | Non-commercial research and evaluation under the published terms |
+| FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md) | Gated. Requires Hugging Face approval and login. |
+| Wan2.2 TI2V-5B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) | Open download |
+| LTX-2.5 | [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5) | Gated. Requires Hugging Face approval and login. |
+
+## Bundled runtimes
+
+The KittenTTS and KittenASR engines are KittenML code (Apache-2.0) in `models/kitten_tts` and `models/kitten_asr`. Their third-party notices are in the [Lite](../models/kitten_tts/lite/NOTICE), [kt2n](../models/kitten_tts/kt2n/NOTICE) and [KittenASR](../models/kitten_asr/kasr/NOTICE) engine folders. KittenASR builds llama.cpp and ggml (MIT) from a pinned upstream commit with KittenML's patch.
+
+Desktop archives bundle LGPL FFmpeg and the [BSD-2-Clause OpenH264 codec](https://github.com/cisco/openh264/blob/v2.7.0/LICENSE). Licence notices and source references are in `share/licenses`. Kokoro and Mithi load eSpeak NG in separate helper programs, and the bundled Sano runner uses it too. Those helpers and Sano are distributed under GPL-3.0-or-later; their source is in this repository. The rest of Multimodal.cpp, including the CLI, the server and the other runners, is Apache-2.0.
+
+| Component | Licence |
+|---|---|
+| eSpeak NG and data | GPL-3.0-or-later. [Licence and source](https://github.com/espeak-ng/espeak-ng/tree/1.52.0) |
+| FFmpeg | LGPL build. [FFmpeg licence](https://ffmpeg.org/legal.html) |
+| LAME | LGPL-2.0-or-later. [Licence and source](https://lame.sourceforge.io) |
+| Opus | BSD-3-Clause. [Licence and source](https://opus-codec.org/license/) |
+| go-ios 1.3.2 (`libexec/multimodal/tools`, for `--device iphone`) | MIT. [Licence and source](https://github.com/danielpaulus/go-ios/tree/v1.3.2) |
+| plumesign 2.7.3, downloaded on the first `--device iphone` install, not bundled | MIT, with MPL-2.0 and Apache-2.0 parts. [Licence and source](https://github.com/claration/impactor/tree/v2.7.3) |
+| iPhone runner app (`share/multimodal/ios`) | Apache-2.0. Its Kokoro framework links eSpeak NG, so that framework is GPL-3.0-or-later. |
+| NVIDIA CUDA runtime, cuBLAS, cuBLASLt and cuFFT | NVIDIA CUDA Toolkit redistribution terms. [Linux](https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html) · [Windows](https://docs.nvidia.com/cuda/archive/13.0.0/eula/index.html) |
+| AMD ROCm runtime, hipBLAS, rocBLAS and kernel files | The component licences ship with the ROCm download. [HIP runtime](https://github.com/ROCm/clr/blob/develop/LICENSE.md) · [hipBLAS](https://github.com/ROCm/hipBLAS/blob/develop/LICENSE.md) · [rocBLAS](https://github.com/ROCm/rocBLAS/blob/develop/LICENSE.md) |

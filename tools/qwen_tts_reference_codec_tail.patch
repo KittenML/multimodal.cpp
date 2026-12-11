@@ -1,0 +1,170 @@
+diff --git a/src/causal-trans-conv.h b/src/causal-trans-conv.h
+index 6f47234..a4003d1 100644
+--- a/src/causal-trans-conv.h
++++ b/src/causal-trans-conv.h
+@@ -209,7 +209,7 @@ static struct ggml_tensor * qwen_causal_conv1d(struct ggml_context * ctx,
+             y                          = ggml_concat(ctx, lp, y, 0);
+         }
+         if (extra_pad > 0) {
+-            size_t               last_off = (size_t) (T - 1) * x->nb[1];
++            size_t               last_off = (size_t) (T - 1) * x->nb[0];
+             struct ggml_tensor * last     = ggml_view_2d(ctx, x, 1, IC, x->nb[1], last_off);
+             struct ggml_tensor * tmpl     = ggml_new_tensor_2d(ctx, x->type, extra_pad, IC);
+             struct ggml_tensor * rp       = ggml_repeat(ctx, last, tmpl);
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index ca3f3a3..0857ce4 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -742,13 +742,10 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+         qt_log(QT_LOG_ERROR, "[Pipeline] codec encoder load failed");
+         return {};
+     }
+-    if (n_samples <= 0 || (n_samples % TOKENIZER_HOP_LENGTH) != 0) {
+-        qt_log(QT_LOG_ERROR, "[Pipeline] n_samples must be a positive multiple of %d (got %d)", TOKENIZER_HOP_LENGTH,
+-               n_samples);
++    if (n_samples <= 0) {
++        qt_log(QT_LOG_ERROR, "[Pipeline] n_samples must be positive (got %d)", n_samples);
+         return {};
+     }
+-    int T = n_samples / TOKENIZER_HOP_LENGTH;
+-
+     // Lazy-load CPU mirror of the RVQ encode codebooks on first call.
+     if (!pc->qenc_host_ready) {
+         quant_encode_host_load(&pc->qenc_sem_host, pc->qenc.semantic, pc->qenc.codebook_size, pc->qenc.codebook_dim,
+@@ -774,16 +771,6 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+     ggml_set_name(audio_in, "audio_in");
+     ggml_set_input(audio_in);
+ 
+-    // Encoder transformer mask is built on the post-SEANet T = n_samples / 960.
+-    int                  T_emb     = n_samples / 960;
+-    struct ggml_tensor * positions = ggml_new_tensor_1d(gctx, GGML_TYPE_I32, T_emb);
+-    ggml_set_name(positions, "enc_positions");
+-    ggml_set_input(positions);
+-
+-    struct ggml_tensor * mask = ggml_new_tensor_2d(gctx, GGML_TYPE_F32, T_emb, T_emb);
+-    ggml_set_name(mask, "enc_mask");
+-    ggml_set_input(mask);
+-
+     // Forward chain.
+     struct ggml_tensor * sn_init_t    = NULL;
+     struct ggml_tensor * sn_resnet0_t = NULL;
+@@ -793,10 +780,23 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+     struct ggml_tensor * h_seanet =
+         seanet_encoder_forward(gctx, &pc->seanet, audio_in, &sn_init_t, &sn_resnet0_t, &sn_stage0_t, &sn_stage1_t,
+                                &sn_stage3_t);                                                       // [T_emb, 512]
++
++    // A partial input frame is padded by each strided convolution, as in Mimi.
++    // Use its actual output length for the positions and attention mask.
++    const int T_emb = (int) h_seanet->ne[0];
++    struct ggml_tensor * positions = ggml_new_tensor_1d(gctx, GGML_TYPE_I32, T_emb);
++    ggml_set_name(positions, "enc_positions");
++    ggml_set_input(positions);
++
++    struct ggml_tensor * mask = ggml_new_tensor_2d(gctx, GGML_TYPE_F32, T_emb, T_emb);
++    ggml_set_name(mask, "enc_mask");
++    ggml_set_input(mask);
++
+     struct ggml_tensor * h    = ggml_cont(gctx, ggml_transpose(gctx, h_seanet));                    // [512, T_emb]
+     struct ggml_tensor * h_et = enc_trans_forward(gctx, &pc->enc_transformer, h, positions, mask);  // [512, T_emb]
+     h                         = ggml_cont(gctx, ggml_transpose(gctx, h_et));                        // [T_emb, 512]
+     h                         = enc_down_forward(gctx, &pc->enc_downsample, h);                     // [T, 512]
++    const int T = (int) h->ne[0];
+ 
+     // The CPU RVQ encode loop expects the hidden buffer as [T, hidden]
+     // row-major (hidden fast in memory). The downsample output ne=(T, 512)
+diff --git a/src/pipeline-codec.h b/src/pipeline-codec.h
+index a6cea8c..6a76a35 100644
+--- a/src/pipeline-codec.h
++++ b/src/pipeline-codec.h
+@@ -221,15 +221,14 @@ bool pipeline_codec_stream_snapshot(PipelineCodec * pc, uint64_t key, int set);
+ void pipeline_codec_snap_free(CodecStateSnap * s);
+ 
+ // Encode a 24 kHz mono waveform into RVQ codes.
+-//   audio    : [n_samples] f32 mono 24 kHz. Must be a multiple of
+-//              TOKENIZER_HOP_LENGTH (1920); the caller is expected
+-//              to pad with zeros if needed.
++//   audio    : [n_samples] f32 mono 24 kHz, including any partial final frame.
++//              The encoder pads its convolutions as in publisher Mimi.
+ //   dump_dir: optional path. When non NULL, dumps the SEANet, encoder
+ //              transformer and post-downsample (pre-FSQ latents) buffers
+ //              into seanet-out.bin, enc-transformer-out.bin and
+ //              codec-pre-fsq.bin under that directory. Quiet otherwise.
+ // Returns codes flat as [K, T] row-major, K = TOKENIZER_NUM_CODEBOOKS,
+-// T = n_samples / 1920. Empty on failure.
++// T = ceil(n_samples / 1920). Empty on failure.
+ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+                                            const float *   audio,
+                                            int             n_samples,
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index f711e6a..f88ef90 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -846,16 +846,14 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+             e->slots.pop_back();
+             return tts_admit_fail(job, QT_STATUS_INVALID_PARAMS);
+         }
+-        // The codec hop is 1920 samples at 24 kHz so n_samples must be
+-        // a multiple of 1920. Truncate to the nearest hop boundary.
+         if (params->ref_n_samples < TOKENIZER_HOP_LENGTH) {
+             qt_set_error("tts_engine_admit: ref_wav too short for ICL (%d samples)", params->ref_n_samples);
+             qt_log(QT_LOG_ERROR, "[Pipeline] ref_wav too short for ICL (%d samples)", params->ref_n_samples);
+             e->slots.pop_back();
+             return tts_admit_fail(job, QT_STATUS_INVALID_PARAMS);
+         }
+-        int aligned_T     = (params->ref_n_samples / TOKENIZER_HOP_LENGTH) * TOKENIZER_HOP_LENGTH;
+-        s.ref_codes_store = pipeline_codec_encode(&pt->codec, params->ref_audio_24k, aligned_T, params->dump_dir);
++        s.ref_codes_store = pipeline_codec_encode(&pt->codec, params->ref_audio_24k, params->ref_n_samples,
++                                                  params->dump_dir);
+         if (s.ref_codes_store.empty()) {
+             qt_set_error("tts_engine_admit: pipeline_codec_encode returned empty codes");
+             qt_log(QT_LOG_ERROR, "[Pipeline] pipeline_codec_encode returned empty codes");
+@@ -865,7 +863,7 @@ bool tts_engine_admit(TtsEngine * e, TtsJob * job) {
+         s.ref_codes_ptr = s.ref_codes_store.data();
+         s.ref_codes_T   = (int) s.ref_codes_store.size() / pt->num_code_groups;
+         qt_log(QT_LOG_INFO, "[Pipeline] ICL ref_codes: %d frames at 12.5 Hz (%d audio samples)", s.ref_codes_T,
+-               aligned_T);
++               params->ref_n_samples);
+     }
+ 
+     // NULL lang selects automatic language: the prompt carries no
+diff --git a/src/qwen.cpp b/src/qwen.cpp
+index 0974624..e591fd5 100644
+--- a/src/qwen.cpp
++++ b/src/qwen.cpp
+@@ -309,9 +309,8 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
+             return QT_STATUS_GENERATE_FAILED;
+         }
+ 
+-        const int            aligned_n = (job->n_samples / TOKENIZER_HOP_LENGTH) * TOKENIZER_HOP_LENGTH;
+-        const int            ref_T     = aligned_n / TOKENIZER_HOP_LENGTH;
+-        std::vector<int32_t> codes     = pipeline_codec_encode(&q->pt.codec, job->audio, aligned_n);
++        const int ref_T = job->n_samples / TOKENIZER_HOP_LENGTH + (job->n_samples % TOKENIZER_HOP_LENGTH != 0);
++        std::vector<int32_t> codes = pipeline_codec_encode(&q->pt.codec, job->audio, job->n_samples);
+         if (codes.empty()) {
+             qt_set_error("qt_extract_voice_ref: pipeline_codec_encode returned empty codes");
+             return QT_STATUS_GENERATE_FAILED;
+@@ -349,8 +348,8 @@ static qt_status qt_extract_voice_ref_run(qt_context * q, RefJob * job) {
+         job->out->ref_T         = ref_T;
+         job->out->num_codebooks = num_codebooks;
+ 
+-        qt_log(QT_LOG_INFO, "[Qwen] Extracted voice ref: spk_dim=%d K=%d T=%d (%d/%d samples)", job->out->ref_spk_dim,
+-               job->out->num_codebooks, job->out->ref_T, aligned_n, job->n_samples);
++        qt_log(QT_LOG_INFO, "[Qwen] Extracted voice ref: spk_dim=%d K=%d T=%d (%d samples)", job->out->ref_spk_dim,
++               job->out->num_codebooks, job->out->ref_T, job->n_samples);
+         return QT_STATUS_OK;
+     } catch (const std::bad_alloc &) {
+         qt_set_error("qt_extract_voice_ref: out of memory");
+diff --git a/src/qwen.h b/src/qwen.h
+index 8dce26d..d2658cc 100644
+--- a/src/qwen.h
++++ b/src/qwen.h
+@@ -199,8 +199,7 @@ struct qt_voice_ref {
+ // .wav/audio buffer: mono float32 PCM at 24 kHz. Requires a loaded Base
+ // model with speaker encoder weights. The speaker embedding consumes the
+ // full input buffer, matching --ref-wav clone mode A. RVQ encoding
+-// truncates to the codec hop boundary, matching qwen-codec --talker
+-// ref.wav / --ref-rvq.
++// preserves a partial final codec frame, matching publisher voice cloning.
+ // For reference-WAV-plus-transcription ICL mode, pass the returned
+ // ref_spk_emb and ref_codes back to qt_synthesize together with the
+ // transcript in qt_tts_params.ref_text.

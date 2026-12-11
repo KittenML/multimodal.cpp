@@ -1,0 +1,16 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -2053,7 +2053,11 @@
+             first_output_token = left_pad;
+         }
+         auto hidden = llm->compute(n_threads, input_ids, attention_mask, {}, out_layers, {}, "", {}, first_output_token);
+-        GGML_ASSERT(!hidden.empty());
++        if (hidden.empty()) {
++            // An allocation failure can leave the runner alive for a later request.
++            llm->free_compute_buffer();
++            return {};
++        }
+         // All-ones weights make apply_token_weights an exact identity (x * 1, then x * (m / m) = x * 1);
+         // skipping it avoids three CPU passes over the 49-layer x 1024-token hidden-state stack.
+         if (weighted) {

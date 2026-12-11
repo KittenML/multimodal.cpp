@@ -1,0 +1,765 @@
+#include "cli_options.h"
+#include "iphone.h"
+#include "runner.h"
+
+#if defined(__ANDROID__)
+#include <sys/auxv.h>
+#endif
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <locale>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <string_view>
+#include <utility>
+
+#ifdef __linux__
+#include <dlfcn.h>
+#if defined(MM_HAVE_HIP_HEADERS)
+#define __HIP_PLATFORM_AMD__ 1
+#include <hip/hip_runtime_api.h>
+#endif
+#endif
+
+#if defined(MM_REQUIRE_AVX2) && defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+namespace mm {
+
+namespace fs = std::filesystem;
+
+CliError::CliError(int code, std::string message, std::string hint)
+    : std::runtime_error(std::move(message)), code(code), hint(std::move(hint)) {}
+
+std::filesystem::path utf8_path(std::string_view value) {
+  return fs::path(std::u8string(value.begin(), value.end()));
+}
+
+void check_cpu() {
+#ifdef MM_REQUIRE_AVX2
+#ifdef _MSC_VER
+  int registers[4] = {};
+  __cpuid(registers, 0);
+  bool supported = registers[0] >= 7;
+  if (supported) {
+    __cpuid(registers, 1);
+    constexpr int avx_state = (1 << 27) | (1 << 28);
+    supported = (registers[2] & avx_state) == avx_state && (_xgetbv(0) & 6) == 6;
+    __cpuidex(registers, 7, 0);
+    supported = supported && (registers[1] & (1 << 5));
+  }
+#else
+  const bool supported = __builtin_cpu_supports("avx2");
+#endif
+  if (!supported) throw CliError(1, "this CPU has no AVX2", "use a machine with an AVX2-capable CPU");
+#endif
+#if defined(__ANDROID__) && defined(__aarch64__)
+  // The Android runners' ggml libraries are built for armv8.2-a+dotprod+fp16 (packaging/runners.json), which the
+  // arm64-v8a ABI does not guarantee: refuse up front rather than let a runner die with SIGILL.
+  constexpr unsigned long fphp = 1UL << 9, asimdhp = 1UL << 10, asimddp = 1UL << 20;  // AT_HWCAP bits
+  const auto hwcap = getauxval(AT_HWCAP);
+  if ((hwcap & (fphp | asimdhp | asimddp)) != (fphp | asimdhp | asimddp)) {
+    throw CliError(1, "this CPU lacks the ARMv8.2 dot-product and FP16 instructions the Android package needs",
+                   "use a phone with an ARMv8.2-A or newer CPU (Cortex-A55, A75 or later)");
+  }
+#endif
+}
+
+namespace {
+
+[[noreturn]] void usage(std::string message, std::string hint = "see: multimodal --help") {
+  throw CliError(1, std::move(message), std::move(hint));
+}
+
+int number(std::string_view value, const std::string& flag, int low, int high) {
+  int n = 0;
+  auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), n);
+  if (error != std::errc{} || end != value.data() + value.size() || n < low || n > high) {
+    usage(flag + " must be an integer from " + std::to_string(low) + " to " + std::to_string(high));
+  }
+  return n;
+}
+
+template <typename Range, typename Value>
+bool contains(const Range& range, const Value& value) {
+  return std::find(range.begin(), range.end(), value) != range.end();
+}
+
+std::string joined(const std::vector<std::string>& values, std::string_view separator = ", ") {
+  std::string result;
+  for (const auto& value : values) {
+    if (!result.empty()) result += separator;
+    result += value;
+  }
+  return result;
+}
+
+Assignment assignment(std::string value, const std::string& flag) {
+  const auto equals = value.find('=');
+  if (equals == 0 || equals == std::string::npos || (flag == "--in" && equals + 1 == value.size())) {
+    usage(flag + " expects " + (flag == "--in" ? "role=file" : "key=value"));
+  }
+  return {value.substr(0, equals), value.substr(equals + 1), flag};
+}
+
+std::string device_name(std::string_view backend) {
+  if (backend == "cuda") return "CUDA";
+  if (backend == "rocm") return "ROCm";
+  if (backend == "metal") return "Metal";
+  return "CPU";
+}
+
+std::string command_output(std::string command) {
+#ifdef _WIN32
+  command += " 2>NUL";
+  auto* pipe = _popen(command.c_str(), "r");
+#else
+  command += " 2>/dev/null";
+  auto* pipe = popen(command.c_str(), "r");
+#endif
+  if (!pipe) return {};
+  std::string output;
+  char line[512];
+  while (std::fgets(line, sizeof(line), pipe)) output += line;
+#ifdef _WIN32
+  if (_pclose(pipe) != 0) return {};
+#else
+  if (pclose(pipe) != 0) return {};
+#endif
+  return output;
+}
+
+std::string cuda_value(std::string_view field, int index) {
+  std::istringstream rows(command_output("nvidia-smi --query-gpu=" + std::string(field) + " --format=csv,noheader,nounits"));
+  std::string row;
+  while (std::getline(rows, row)) {
+    if (index-- == 0) return row;
+  }
+  return {};
+}
+
+std::optional<double> cuda_memory(int index) {
+  double mib = 0;
+  const auto value = cuda_value("memory.free", index);
+  if (std::sscanf(value.c_str(), "%lf", &mib) == 1 && std::isfinite(mib) && mib >= 0) return mib / 1024;
+  return {};
+}
+
+std::optional<std::pair<int, int>> cuda_capability(int index) {
+  int major = 0, minor = 0;
+  const auto value = cuda_value("compute_cap", index);
+  if (std::sscanf(value.c_str(), "%d.%d", &major, &minor) == 2 && major > 0 && minor >= 0) {
+    return std::pair{major, minor};
+  }
+  return {};
+}
+
+#ifdef __linux__
+// The HIP runtime registers exit-time handlers and threads inside libamdhip64, so once a query has started it the
+// library must stay loaded until the process exits; unloading it made every ROCm run crash at exit (SIGSEGV).
+void* open_hip() {
+  static void* const library = []() -> void* {
+    const auto bundled = frontend_prefix() / MM_INSTALL_LIBEXEC_DIR / "multimodal" / "runtime";
+    for (const fs::path& dir : {bundled, fs::path(), fs::path("/opt/rocm/lib"), fs::path("/opt/rocm/lib64")}) {
+      for (const char* name : {"libamdhip64.so", "libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so.5"}) {
+        if (auto* handle = dlopen((dir / name).c_str(), RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE)) return handle;
+      }
+    }
+    return nullptr;
+  }();
+  return library;
+}
+#endif
+
+std::string rocm_gfx(int index) {
+#ifdef __linux__
+#if defined(MM_HAVE_HIP_HEADERS)
+#define MM_SYMBOL_NAME_(symbol) #symbol
+#define MM_SYMBOL_NAME(symbol) MM_SYMBOL_NAME_(symbol)
+  if (const auto hip = open_hip()) {
+    auto properties = reinterpret_cast<decltype(&hipGetDeviceProperties)>(
+        dlsym(hip, MM_SYMBOL_NAME(hipGetDeviceProperties)));
+    hipDeviceProp_t device{};
+    if (properties && properties(&device, index) == hipSuccess) {
+      const std::string_view name(device.gcnArchName);
+      if (name.starts_with("gfx")) return std::string(name.substr(0, name.find(':')));
+    }
+  }
+#undef MM_SYMBOL_NAME
+#undef MM_SYMBOL_NAME_
+#endif
+  auto info = command_output("rocminfo");
+  if (info.empty()) info = command_output("/opt/rocm/bin/rocminfo");
+  std::istringstream rows(info);
+  std::string row;
+  while (std::getline(rows, row)) {
+    std::istringstream fields(row);
+    std::string label, value;
+    if (fields >> label >> value && label == "Name:" && value.starts_with("gfx") && index-- == 0) {
+      value.resize(std::min(value.size(), value.find(':')));
+      return value;
+    }
+  }
+#else
+  (void)index;
+#endif
+  return {};
+}
+
+std::optional<double> rocm_memory(int index) {
+#ifdef __linux__
+  // WSL does not expose AMD VRAM via DRM sysfs. HIP uses the runner's device ordinals.
+  if (const auto hip = open_hip()) {
+    const auto set_device = reinterpret_cast<int (*)(int)>(dlsym(hip, "hipSetDevice"));
+    const auto mem_info = reinterpret_cast<int (*)(size_t*, size_t*)>(dlsym(hip, "hipMemGetInfo"));
+    size_t free = 0, total = 0;
+    if (set_device && mem_info && set_device(index) == 0 && mem_info(&free, &total) == 0 && total && free <= total) {
+      return static_cast<double>(free) / (uint64_t{1} << 30);
+    }
+  }
+  std::error_code error;
+  std::vector<fs::path> cards;
+  for (const auto& entry : fs::directory_iterator("/sys/class/drm", error)) {
+    const auto name = entry.path().filename().string();
+    if (name.starts_with("card") && name.find('-', 4) == std::string::npos) cards.push_back(entry.path());
+  }
+  std::sort(cards.begin(), cards.end());
+  for (const auto& card : cards) {
+    const auto device = card / "device";
+    std::string vendor;
+    uint64_t total = 0, used = 0;
+    if (std::ifstream(device / "vendor") >> vendor && vendor == "0x1002" &&
+        std::ifstream(device / "mem_info_vram_total") >> total &&
+        std::ifstream(device / "mem_info_vram_used") >> used && total >= used && index-- == 0) {
+      return static_cast<double>(total - used) / (uint64_t{1} << 30);
+    }
+  }
+#else
+  (void)index;
+#endif
+  return {};
+}
+
+json param_value(const Param& param, const Assignment& option) {
+  if (param.type == "str" || param.type == "string" || param.type == "enum") return option.value;
+  if (param.type == "bool" || param.type == "boolean") {
+    if (option.value == "true" || option.value == "1") return true;
+    if (option.value == "false" || option.value == "0") return false;
+  } else {
+    auto value = json::parse(option.value, nullptr, false);
+    if (!value.is_discarded()) return value;
+  }
+  return option.value;
+}
+
+std::string first_input_role(const Model& model) {
+  for (const auto& [role, spec] : model.inputs.items()) {
+    if (spec.is_object() && spec.value("main", false)) return role;
+  }
+  return {};
+}
+
+std::string input_roles_hint(const Model& model) {
+  std::vector<std::string> roles;
+  for (const auto& [role, spec] : model.inputs.items()) roles.push_back(role);
+  if (roles.empty()) return "see: multimodal show " + model.id;
+  return "valid input roles: " + joined(roles);
+}
+
+}  // namespace
+
+CliOptions parse_cli(int argc, char** argv) {
+  CliOptions options;
+  if (argc < 2) usage("missing command");
+  options.command = argv[1];
+  if (options.command == "--help" || options.command == "-h") {
+    options.help = true;
+    return options;
+  }
+  const bool run = options.command == "run";
+  const bool serve = options.command == "serve";
+  const bool list = options.command == "list";
+  const bool model_command = run || options.command == "pull" || options.command == "rm" ||
+                             options.command == "show";
+  if (!model_command && !serve && !list) usage("unknown command '" + options.command + "'");
+  bool has_positional = false;
+  bool literal = false;
+  for (int i = 2; i < argc; ++i) {
+    std::string arg = argv[i];
+    const auto next = [&] {
+      if (i + 1 == argc || std::string_view(argv[i + 1]).starts_with("--")) usage("missing value for " + arg);
+      return std::string(argv[++i]);
+    };
+    if (!literal && arg == "--") literal = true;
+    else if (!literal && (arg == "--help" || arg == "-h")) options.help = true;
+    else if (!literal && arg == "--json") options.json = true;
+    else if (!literal && (arg == "-q" || arg == "--quiet")) options.quiet = true;
+    else if (!literal && (arg == "-v" || arg == "--verbose")) options.verbose = true;
+    else if (!literal && list && arg == "--all") options.all = true;
+    else if (!literal && (serve || list || (model_command && options.command != "show")) && arg == "--device") {
+      options.device = next();
+      if (list && !iphone::requested(options.device)) usage("list accepts only --device iphone[:UDID]");
+    }
+    else if (!literal && (run || serve) && arg == "--offload") options.offload = next();
+    else if (!literal && run && (arg == "-o" || arg == "--output")) options.output = next();
+    else if (!literal && run && arg == "--task") options.task = next();
+    else if (!literal && run && arg == "--stream") options.stream = true;
+    else if (!literal && (run || serve) && arg == "--threads") {
+      options.threads = number(next(), arg, 1, std::numeric_limits<int>::max());
+    } else if (!literal && run && arg == "--in") options.inputs.push_back(assignment(next(), arg));
+    else if (!literal && run && arg == "--set") options.params.push_back(assignment(next(), arg));
+    else if (!literal && run && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
+                                 arg == "--voice" || arg == "--language" || arg == "--instructions" || arg == "--speed")) {
+      options.params.push_back({arg.substr(2), next(), arg});
+    } else if (!literal && serve && arg == "--host") options.host = next();
+    else if (!literal && serve && arg == "--port") options.port = number(next(), arg, 1, 65535);
+    else if (!literal && serve && arg == "--keep-alive") options.keep_alive = next();
+    else if (!literal && serve && arg == "--max-memory") options.max_memory = next();
+    else if (!literal && serve && arg == "--models") options.models = next();
+    else if (!literal && arg.starts_with('-')) usage("unknown option '" + arg + "' for " + options.command);
+    else if (model_command && options.model.empty()) options.model = arg;
+    else if (run && !has_positional) {
+      options.positional = std::move(arg);
+      has_positional = true;
+    } else usage("unexpected argument '" + arg + "'");
+  }
+  if (model_command && options.model.empty() && !options.help) usage("missing model for " + options.command);
+  if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
+  if (options.quiet) options.verbose = false;
+  return options;
+}
+
+Device select_device(const std::string& requested, const Model* model, std::string_view tag) {
+  const std::string build = MM_BUILD_BACKEND;
+  Device result;
+  if (iphone::requested(requested)) {
+    // The phone's GPU (Metal) when the model has a Metal precision, otherwise its CPU. Catalog CPU options resolve
+    // for the phone (6 cores), not for this computer.
+    result.phone = requested;
+    result.backend = !model || !default_precision(*model, "metal").empty() ? "metal" : "cpu";
+    if (model && !tag.empty()) {
+      const auto found = model->precisions.find(std::string(tag));
+      if (found != model->precisions.end() && !contains(found->second.backends, "metal") &&
+          contains(found->second.backends, "cpu")) {
+        result.backend = "cpu";
+      }
+    }
+    result.label = std::string("iPhone ") + device_name(result.backend);
+    result.name = "iphone";
+    // Once per process: serve selects the device on every request thread, and the first call (at startup, before
+    // any request thread) is the only write to the process-wide target.
+    static std::once_flag phone_target;
+    std::call_once(phone_target, [] { set_target_platform(iphone::cpu_platform, iphone::cpu_cores); });
+    return result;
+  }
+  result.backend = requested;
+  if (requested.empty()) {
+    result.backend = !model || !default_precision(*model, build).empty() ? build : "cpu";
+  } else if (const auto colon = requested.find(':'); colon != std::string::npos) {
+    result.backend = requested.substr(0, colon);
+    if (result.backend == "cuda" || result.backend == "rocm") {
+      try {
+        result.index = number(std::string_view(requested).substr(colon + 1), "--device index", 0,
+                              std::numeric_limits<int>::max());
+      } catch (const CliError& error) {
+        throw CliError(2, error.what(), error.hint);
+      }
+    } else {
+      result.backend = requested;
+    }
+  }
+  if (result.backend != "cpu" && result.backend != "cuda" && result.backend != "rocm" && result.backend != "metal") {
+    throw CliError(2, "invalid device '" + requested + "'", "use --device cpu, cuda:N, rocm:N, metal or iphone");
+  }
+  if (result.backend != "cpu" && result.backend != build) {
+    throw CliError(2, device_name(result.backend) + " is not available in this package (" +
+                       device_name(build) + " build)",
+                   "install the " + result.backend + " package or use --device cpu");
+  }
+  result.label = device_name(result.backend);
+  result.name = result.backend;
+  if (result.backend == "cuda" || result.backend == "rocm") {
+    result.name += ":" + std::to_string(result.index);
+  }
+  return result;
+}
+
+std::string inputs_hint(const Model& model) {
+  return input_roles_hint(model) + ". See: multimodal show " + model.id + " for accepted file types";
+}
+
+json offload_value(const std::string& value) {
+  if (value.empty()) return nullptr;
+  if (value == "auto" || value == "none") return value;
+  const auto units = value.find_first_not_of("0123456789.");
+  if (units == std::string::npos) usage("invalid offload size '" + value + "'", "use --offload auto, none or a size such as 8GB");
+  std::string unit = value.substr(units);
+  for (auto& ch : unit) if (ch >= 'a' && ch <= 'z') ch += 'A' - 'a';
+  std::istringstream amount(value.substr(0, units));
+  amount.imbue(std::locale::classic());
+  double quantity = 0;
+  amount >> quantity;
+  constexpr double bytes_per_mib = 1024 * 1024;
+  const double multiplier = unit == "GB" ? 1e9 / bytes_per_mib
+                          : unit == "MB" ? 1e6 / bytes_per_mib
+                          : unit == "KB" ? 1e3 / bytes_per_mib
+                          : unit == "G" || unit == "GIB" ? 1024
+                          : unit == "M" || unit == "MIB" ? 1
+                          : unit == "K" || unit == "KIB" ? 1.0 / 1024 : 0;
+  const double mib = std::floor(quantity * multiplier);
+  if (!amount || !amount.eof() || mib < 1 || mib >= static_cast<double>(INT64_MAX)) {
+    usage("invalid offload size '" + value + "'", "use --offload auto, none or a size such as 8GB");
+  }
+  return {{"device_budget_mib", static_cast<int64_t>(mib)}};
+}
+
+namespace {
+
+// The GPU behind a device index does not change while the process runs, so probe it once (serve asks per request).
+struct Architecture {
+  std::optional<std::pair<int, int>> capability;
+  std::string gfx;
+};
+
+Architecture device_architecture(const Device& device) {
+  static std::mutex mutex;
+  static std::map<std::pair<std::string, int>, Architecture> seen;
+  const std::lock_guard lock(mutex);
+  const auto key = std::pair{device.backend, device.index};
+  if (const auto it = seen.find(key); it != seen.end()) return it->second;
+  Architecture found;
+  if (device.backend == "cuda") found.capability = cuda_capability(device.index);
+  if (device.backend == "rocm") found.gfx = rocm_gfx(device.index);
+  return seen.emplace(key, std::move(found)).first->second;
+}
+
+// Whether a precision's GPU architecture requirement holds; unknown when the probe found nothing.
+std::optional<bool> architecture_fits(const Precision& precision, const Device& device) {
+  if (device.backend == "cuda" && precision.cuda_min_compute_capability) {
+    const auto capability = device_architecture(device).capability;
+    if (!capability) return {};
+    return *capability >= *precision.cuda_min_compute_capability;
+  }
+  if (device.backend == "rocm" && !precision.rocm_gfx.empty()) {
+    const auto gfx = device_architecture(device).gfx;
+    if (gfx.empty()) return {};
+    return contains(precision.rocm_gfx, gfx);
+  }
+  return true;
+}
+
+}  // namespace
+
+const Precision& select_precision(const Model& model, std::string_view tag, const Device& device,
+                                  std::string_view display_id) {
+  const auto preferred = default_precision(model, device.backend);
+  const auto chosen = tag.empty() ? preferred : std::string(tag);
+  const auto found = model.precisions.find(chosen);
+  if (found != model.precisions.end() && contains(found->second.backends, device.backend)) {
+    // A platform-limited default (such as kt2n for KittenTTS 2) gives way to the general default on a GPU that is
+    // known not to meet its architecture requirement; an explicit precision is never replaced.
+    if (tag.empty() && found->second.backend_platforms.contains(device.backend) &&
+        architecture_fits(found->second, device) == false) {
+      for (const auto& [name, precision] : model.precisions) {
+        if (name != chosen && contains(precision.default_on, device.backend) &&
+            architecture_fits(precision, device) != false)
+          return precision;
+      }
+    }
+    return found->second;
+  }
+  std::vector<std::string> available;
+  if (!preferred.empty()) available.push_back(preferred + " (default)");
+  for (const auto& [name, precision] : model.precisions) {
+    if (name != preferred && contains(precision.backends, device.backend)) available.push_back(name);
+  }
+  auto label = std::string(display_id.empty() ? model.id : display_id);
+  if (!tag.empty()) label += ":" + std::string(tag);
+  const Precision* elsewhere = found != model.precisions.end() ? &found->second : nullptr;
+  if (tag.empty() && !elsewhere) {
+    for (const auto& [name, precision] : model.precisions)
+      if (precision.cpu_elsewhere) elsewhere = &precision;
+  }
+  if (elsewhere && device.backend == "cpu" && elsewhere->cpu_elsewhere) {
+    throw CliError(2, label + " runs on CPU only on " + joined(elsewhere->cpu_platforms),
+                   available.empty() ? "see: multimodal show " + model.id : "available here: " + joined(available));
+  }
+  const Precision* gated = found != model.precisions.end() ? &found->second : nullptr;
+  if (tag.empty() && !gated) {
+    for (const auto& [name, precision] : model.precisions)
+      if (precision.backend_platforms.contains(device.backend)) gated = &precision;
+  }
+  if (gated && !contains(gated->backends, device.backend)) {
+    if (const auto limit = gated->backend_platforms.find(device.backend); limit != gated->backend_platforms.end()) {
+      throw CliError(2, label + " runs on " + device.label + " only on " + joined(limit->second),
+                     available.empty() ? "use --device cpu" : "available here: " + joined(available));
+    }
+  }
+  throw CliError(2, label + " is not available on " + device.label,
+                 available.empty() ? "see: multimodal show " + model.id : "available here: " + joined(available));
+}
+
+void check_phone_precision(const Model& model, const Precision& precision, const Device& device,
+                           std::string_view display_id) {
+  if (device.phone.empty()) return;
+  // Converted models run from a folder this computer converted them into; the phone receives release files only.
+  if (needs_conversion(model, precision)) {
+    throw CliError(2, std::string(display_id) + ":" + precision.tag + " does not run on the iPhone",
+                   "it is converted from its original weights on a computer and runs there: see multimodal show " +
+                       model.id);
+  }
+  if (contains(precision.backends, "metal")) return;
+  // The iPhone app embeds the runner that each model's Metal precisions use. A model's CPU-only precisions can need a
+  // different plugin (Kokoro's bf16/f16/q4_k use the native kokoro plugin; the app has kokoro-ggml), so they are
+  // refused before any weights move. Models without a Metal precision run on the phone's CPU.
+  std::vector<std::string> metal;
+  for (const auto& [tag, candidate] : model.precisions)
+    if (contains(candidate.backends, "metal")) metal.push_back(std::string(display_id) + ":" + tag);
+  if (metal.empty()) return;
+  throw CliError(2, std::string(display_id) + ":" + precision.tag + " does not run on the iPhone",
+                 "on the iPhone " + std::string(display_id) + " runs on the GPU: use " + joined(metal, " or "));
+}
+
+void check_architecture(const Model& model, const Precision& precision, const Device& device,
+                        std::string_view display_id) {
+  check_phone_precision(model, precision, device, display_id);
+  const bool cuda = device.backend == "cuda" && precision.cuda_min_compute_capability.has_value();
+  const bool rocm = device.backend == "rocm" && !precision.rocm_gfx.empty();
+  if (!cuda && !rocm) return;
+
+  const auto architecture = device_architecture(device);
+  const auto capability = architecture.capability;
+  const auto gfx = architecture.gfx;
+  const auto compatible = [&](const Precision& candidate) {
+    return contains(candidate.backends, device.backend) && architecture_fits(candidate, device) == true;
+  };
+  if (compatible(precision)) return;
+
+  const std::string id(display_id);
+  std::vector<std::string> alternatives;
+  for (const auto& [tag, candidate] : model.precisions) {
+    if (compatible(candidate)) alternatives.push_back(id + ":" + tag + " --device " + device.name);
+  }
+  if (const auto cpu = default_precision(model, "cpu"); !cpu.empty()) {
+    alternatives.push_back(id + ":" + cpu + " --device cpu");
+  }
+  const auto format_capability = [](const std::pair<int, int>& cc) {
+    return std::to_string(cc.first) + "." + std::to_string(cc.second);
+  };
+  const auto required = cuda ? "CUDA compute capability " + format_capability(*precision.cuda_min_compute_capability) + "+"
+                             : "ROCm GPU architecture " + joined(precision.rocm_gfx, " or ");
+  const auto detected = capability ? format_capability(*capability) : gfx;
+  const auto detail = detected.empty() ? "; could not determine the architecture of " + device.name
+                                       : "; " + device.name + " has " + detected;
+  const auto hint = alternatives.empty() ? "use a " + device.label + " device that meets this requirement"
+                                         : "try " + joined(alternatives, " or ");
+  throw CliError(2, id + ":" + precision.tag + " requires " + required + detail, hint);
+}
+
+std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Model& model, const Precision& precision,
+                                              const fs::path& files_dir, std::string_view display_id) {
+  std::string text = error.what();
+  std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (error.load_failure != RunnerError::LoadFailure::out_of_memory && text.find("out of memory") == std::string::npos &&
+      text.find("bad_alloc") == std::string::npos && text.find("address space") == std::string::npos)
+    return std::nullopt;
+  // The app's limit, as the runner app reported it in its status (copied into the runner log).
+  double limit_gib = 0;
+  if (std::ifstream log(error.log_path); log) {
+    std::string line;
+    while (std::getline(log, line)) {
+      const auto at = line.find("\"memory_limit_mib\":");
+      if (at != std::string::npos) limit_gib = std::atof(line.c_str() + at + 19) / 1024.0;
+    }
+  }
+  const auto weights_gib = [&](const Precision& candidate) {
+    std::uintmax_t bytes = 0;
+    for (const auto& file : candidate.files) {
+      std::error_code ignored;
+      const auto size = fs::file_size(files_dir / file, ignored);
+      if (!ignored) bytes += size;
+    }
+    return static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+  };
+  const double weights = weights_gib(precision);
+  const double need = std::max(weights, precision.memory_gb);
+  const std::string id(display_id);
+  const bool stopped_at_limit = text.find("stopped the runner app at its memory limit") != std::string::npos;
+  std::string message = id + ":" + precision.tag;
+  if (need > 0 && limit_gib > 0 && need > limit_gib) {
+    message += " needs about " + format_memory_gb(need) + " but this iPhone allows the app " + format_memory_gb(limit_gib);
+  } else if (stopped_at_limit) {
+    message += " ran out of memory: iOS stopped the runner app at its " +
+               (limit_gib > 0 ? format_memory_gb(limit_gib) + " " : std::string()) + "limit";
+  } else {
+    // The model fits the app's limit, so a failed allocation is not an ordinary out-of-memory: keep the runner's own
+    // error so the cause stays visible.
+    std::string detail = "unexpected allocation failure";
+    if (weights > 0) detail += "; the weights are " + format_memory_gb(weights);
+    if (limit_gib > 0) detail += (weights > 0 ? " and" : ";") + std::string(" this iPhone allows the app ") + format_memory_gb(limit_gib);
+    return RunnerError(std::string(error.what()) + " (" + detail + ")", error.log_path,
+                       "this is a bug in the model's iPhone runner, not a model too large for the phone; send the runner "
+                       "log named below", RunnerError::LoadFailure::out_of_memory);
+  }
+  // Smaller precisions that run on the phone (Metal or CPU), smallest known footprint first.
+  std::vector<std::pair<double, std::string>> smaller;
+  for (const auto& [tag, candidate] : model.precisions) {
+    if (tag == precision.tag || candidate.source == "convert") continue;
+    if (!contains(candidate.backends, "metal") && !contains(candidate.backends, "cpu")) continue;
+    const double size = std::max(weights_gib(candidate), candidate.memory_gb);
+    if (size > 0 && size < need && (limit_gib <= 0 || size < limit_gib)) smaller.emplace_back(size, id + ":" + tag);
+  }
+  std::sort(smaller.begin(), smaller.end());
+  std::vector<std::string> names;
+  for (const auto& [size, name] : smaller) names.push_back(name);
+  std::string hint = names.empty()
+      ? "try a smaller precision if " + id + " has one (see: multimodal show " + id + "), or run it on a computer"
+      : "try a smaller precision: " + joined(names, " or ");
+  return RunnerError(message, error.log_path, std::move(hint), RunnerError::LoadFailure::out_of_memory);
+}
+
+void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
+                     std::string_view display_id) {
+  const auto required = memory_gb(precision, device.backend);
+  if ((!offload.empty() && offload != "none") || required <= 0) return;
+  const auto free = device.backend == "cuda" ? cuda_memory(device.index)
+                  : device.backend == "rocm" ? rocm_memory(device.index) : std::nullopt;
+  if (!free || *free >= required) return;
+  const std::string id(display_id);
+  const auto preferred = default_precision(model, device.backend);
+  std::vector<std::string> alternatives;
+  for (const auto& [tag, candidate] : model.precisions) {
+    const auto estimate = memory_gb(candidate, device.backend);
+    if (estimate > 0 && estimate <= *free && contains(candidate.backends, device.backend)) {
+      if (tag == preferred) alternatives.insert(alternatives.begin(), id + ":" + tag + " (default)");
+      else alternatives.push_back(id + ":" + tag);
+    }
+  }
+  if (model.kind == "video" || alternatives.empty()) alternatives.push_back("--offload auto");
+  std::cerr << "warning: " << id << ':' << precision.tag << " needs about " << format_memory_gb(required)
+            << " and this GPU has " << format_memory_gb(*free) << " free (try "
+            << joined(alternatives, " or ") << ")\n";
+}
+
+std::string model_hint(const Catalog& catalog, std::string_view query) {
+  std::vector<std::string> matches;
+  if (query == "qwen3-tts" && catalog.find("qwen3-tts-custom")) {
+    matches = {"qwen3-tts-custom", "qwen3-tts-base"};
+  } else {
+    for (const auto* model : catalog.all()) {
+      if (model->id.starts_with(query)) matches.push_back(model->id);
+      if (matches.size() == 2) break;
+    }
+  }
+  return matches.empty() ? "see: multimodal list" : "did you mean " + joined(matches, " or ") + "? See: multimodal list";
+}
+
+std::string params_hint(const Model& model) {
+  std::vector<std::string> keys;
+  for (const auto& [name, param] : model.params) keys.push_back(name);
+  return keys.empty() ? "see: multimodal show " + model.id : "valid --set keys: " + joined(keys);
+}
+
+json parse_params(const Model& model, const std::vector<Assignment>& options) {
+  json result = json::object();
+  auto assign = [&](const std::string& key, const Assignment& option) {
+    const auto param = model.params.find(key);
+    if (param == model.params.end()) {
+      const auto label = option.flag == "--set" ? "--set key '" + key + "'" : option.flag;
+      usage(label + " is not supported by " + model.id, params_hint(model));
+    }
+    if (result.contains(key)) usage("option '" + key + "' was specified more than once", params_hint(model));
+    result[key] = param_value(param->second, option);
+  };
+  for (const auto& option : options) {
+    if (option.flag == "--set") {
+      std::string key = option.name;
+      if (!model.params.contains(key)) {
+        if (key == "ref_text" && model.params.contains("reference_text")) key = "reference_text";
+        else if (key == "x_vector_only" && model.params.contains("x_vector_only_mode")) key = "x_vector_only_mode";
+        else if (key == "guidance" && model.params.contains("guidance_scale")) key = "guidance_scale";
+        else if (key == "negative" && model.params.contains("negative_prompt")) key = "negative_prompt";
+      }
+      assign(key, option);
+      continue;
+    }
+    const auto direct = std::find_if(model.params.begin(), model.params.end(), [&](const auto& key_param) {
+      return key_param.second.flag == option.flag;
+    });
+    if (direct != model.params.end()) assign(direct->first, option);
+    else if (option.flag == "--size" && !model.params.contains("size") &&
+             model.params.contains("width") && model.params.contains("height")) {
+      const auto separator = option.value.find('x');
+      if (separator == std::string::npos) usage("--size expects WxH");
+      assign("width", {"width", option.value.substr(0, separator), option.flag});
+      assign("height", {"height", option.value.substr(separator + 1), option.flag});
+    } else assign(option.name, option);
+  }
+  if (result.contains("size") && (result.contains("width") || result.contains("height"))) {
+    usage("--size cannot be combined with width or height", params_hint(model));
+  }
+  return result;
+}
+
+std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs) {
+  auto add = [&](const std::string& role, const std::string& value) {
+    if (!model.inputs.contains(role)) usage("input role '" + role + "' is not supported by " + model.id, input_roles_hint(model));
+    std::error_code error;
+    if (!fs::is_regular_file(utf8_path(value), error)) usage("cannot read input file '" + value + "'", "provide an existing file for " + role);
+    if (!inputs.contains(role)) {
+      inputs[role] = value;
+      return;
+    }
+    const auto& definition = model.inputs.at(role);
+    if (definition.value("max_items", 0) <= 1 && !definition.value("multiple", false)) {
+      usage("input role '" + role + "' was specified more than once", input_roles_hint(model));
+    }
+    auto& files = inputs[role];
+    if (!files.is_array()) files = json::array({files});
+    files.push_back(value);
+  };
+  for (const auto& input : options.inputs) {
+    const auto role = input.name == "audio" && !model.inputs.contains("audio") &&
+                      model.inputs.contains("audio_reference") ? "audio_reference" : input.name;
+    add(role, input.value);
+  }
+  if (options.positional.empty()) return {};
+  const auto role = first_input_role(model);
+  std::error_code error;
+  if (fs::is_regular_file(utf8_path(options.positional), error)) {
+    if (role.empty()) usage(model.id + " has no main input file role", input_roles_hint(model));
+    add(role, options.positional);
+    return {};
+  }
+  if (model.kind == "transcription") {
+    usage("cannot read input file '" + options.positional + "'", "provide an existing audio file");
+  }
+  if (!role.empty() && inputs.contains(role)) usage("input role '" + role + "' already has a file", input_roles_hint(model));
+  return options.positional;
+}
+
+std::string resolve_task(const Model& model, const CliOptions& options, const json& inputs) {
+  if (!options.task.empty()) return options.task;
+  if (inputs.contains("ref_audio") && contains(model.tasks, "clone")) return "clone";
+  if (model.tasks.empty()) return {};
+  std::string preferred = model.kind == "speech" ? "tts" : "transcribe";
+  if (model.kind == "image") preferred = inputs.contains("image") ? "i2i" : "t2i";
+  if (model.kind == "video") {
+    if (inputs.contains("audio_reference") || inputs.contains("audio")) preferred = "a2v";
+    else if (inputs.contains("end_image")) preferred = inputs.contains("image") ? "flf2v" : "e2v";
+    else preferred = inputs.contains("image") ? "i2v" : "t2v";
+  }
+  return contains(model.tasks, preferred) ? preferred : model.tasks.front();
+}
+
+}  // namespace mm

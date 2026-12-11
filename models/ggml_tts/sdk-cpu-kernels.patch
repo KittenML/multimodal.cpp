@@ -1,0 +1,240 @@
+diff --git a/external/ggml/src/ggml-cpu/ggml-cpu.c b/external/ggml/src/ggml-cpu/ggml-cpu.c
+index d98e584..599a0a9 100644
+--- a/external/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/external/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -2394,6 +2394,10 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+                 n_tasks = n_threads;
+             } break;
+         case GGML_OP_REPEAT:
++            {
++                // f32 repeat splits rows across threads; other types still copy on thread 0 only.
++                n_tasks = node->type == GGML_TYPE_F32 ? n_threads : 1;
++            } break;
+         case GGML_OP_REPEAT_BACK:
+         case GGML_OP_LEAKY_RELU:
+             {
+diff --git a/external/ggml/src/ggml-cpu/ops.cpp b/external/ggml/src/ggml-cpu/ops.cpp
+index 274b25f..976b16a 100644
+--- a/external/ggml/src/ggml-cpu/ops.cpp
++++ b/external/ggml/src/ggml-cpu/ops.cpp
+@@ -1713,40 +1713,24 @@ static void ggml_compute_forward_repeat_f32(
+ 
+     const ggml_tensor * src0 = dst->src[0];
+ 
+-    if (params->ith != 0) {
+-        return;
+-    }
+-
+     GGML_ASSERT(ggml_can_repeat(src0, dst));
+ 
+     GGML_TENSOR_UNARY_OP_LOCALS
+ 
+     // guaranteed to be an integer due to the check in ggml_can_repeat
+     const int nr0 = (int)(ne0/ne00);
+-    const int nr1 = (int)(ne1/ne01);
+-    const int nr2 = (int)(ne2/ne02);
+-    const int nr3 = (int)(ne3/ne03);
+ 
+     // TODO: support for transposed / permuted tensors
+     GGML_ASSERT(nb0  == sizeof(float));
+     GGML_ASSERT(nb00 == sizeof(float));
+ 
+-    // TODO: maybe this is not optimal?
+-    for                         (int i3 = 0; i3 < nr3;  i3++) {
+-        for                     (int k3 = 0; k3 < ne03; k3++) {
+-            for                 (int i2 = 0; i2 < nr2;  i2++) {
+-                for             (int k2 = 0; k2 < ne02; k2++) {
+-                    for         (int i1 = 0; i1 < nr1;  i1++) {
+-                        for     (int k1 = 0; k1 < ne01; k1++) {
+-                            for (int i0 = 0; i0 < nr0;  i0++) {
+-                                ggml_vec_cpy_f32(ne00,
+-                                        (float *) ((char *)  dst->data + (i3*ne03 + k3)*nb3  + (i2*ne02 + k2)*nb2  + (i1*ne01 + k1)*nb1  + (i0*ne00)*nb0),
+-                                        (float *) ((char *) src0->data + (          k3)*nb03 + (          k2)*nb02 + (          k1)*nb01));
+-                            }
+-                        }
+-                    }
+-                }
+-            }
++    // Threads split the destination rows; row (j1, j2, j3) copies source row (j1 % ne01, j2 % ne02, j3 % ne03).
++    const int64_t dst_rows = ne1*ne2*ne3;
++    for (int64_t r = params->ith; r < dst_rows; r += params->nth) {
++        const int64_t j1 = r % ne1, j2 = (r/ne1) % ne2, j3 = r/(ne1*ne2);
++        const float * src_row = (const float *) ((const char *) src0->data + (j3 % ne03)*nb03 + (j2 % ne02)*nb02 + (j1 % ne01)*nb01);
++        for (int i0 = 0; i0 < nr0; i0++) {
++            ggml_vec_cpy_f32(ne00, (float *) ((char *) dst->data + j3*nb3 + j2*nb2 + j1*nb1 + (i0*ne00)*nb0), src_row);
+         }
+     }
+ }
+@@ -6145,39 +6129,29 @@ static void ggml_compute_forward_conv_transpose_1d_f16_f32(
+     GGML_ASSERT(nb00 == sizeof(ggml_fp16_t));
+     GGML_ASSERT(nb10 == sizeof(float));
+ 
+-    if (ith == 0) {
+-        memset(params->wdata, 0, params->wsize);
+-
+-        // permute kernel data (src0) from (K x Cout x Cin) to (Cin x K x Cout)
+-        {
+-            ggml_fp16_t * const wdata = (ggml_fp16_t *) params->wdata + 0;
++    // Every thread prepares a slice (bit-identical to the single-threaded prep; no wsize memset).
++    {
++        ggml_fp16_t * const wdata = (ggml_fp16_t *) params->wdata + 0;
+ 
++        for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
++            ggml_fp16_t * dst_data = wdata + i01*ne00*ne02;
+             for (int64_t i02 = 0; i02 < ne02; i02++) {
+-                for (int64_t i01 = 0; i01 < ne01; i01++) {
+-                    const ggml_fp16_t * const src = (ggml_fp16_t *)((char *) src0->data + i02*nb02 + i01*nb01);
+-                    ggml_fp16_t * dst_data = wdata + i01*ne00*ne02;
+-                    for (int64_t i00 = 0; i00 < ne00; i00++) {
+-                        dst_data[i00*ne02 + i02] = src[i00];
+-                    }
++                const ggml_fp16_t * const src = (ggml_fp16_t *)((char *) src0->data + i02*nb02 + i01*nb01);
++                for (int64_t i00 = 0; i00 < ne00; i00++) {
++                    dst_data[i00*ne02 + i02] = src[i00];
+                 }
+             }
+         }
++    }
++    {
++        ggml_fp16_t * const wdata = (ggml_fp16_t *) params->wdata + nk;
++        ggml_fp16_t * dst_data = wdata;
+ 
+-        // permute source data (src1) from (L x Cin) to (Cin x L)
+-        {
+-            ggml_fp16_t * const wdata = (ggml_fp16_t *) params->wdata + nk;
+-            ggml_fp16_t * dst_data = wdata;
+-
++        for (int64_t i10 = ith; i10 < ne10; i10 += nth) {
+             for (int64_t i11 = 0; i11 < ne11; i11++) {
+-                const float * const src = (float *)((char *) src1->data + i11*nb11);
+-                for (int64_t i10 = 0; i10 < ne10; i10++) {
+-                    dst_data[i10*ne11 + i11] = GGML_CPU_FP32_TO_FP16(src[i10]);
+-                }
++                dst_data[i10*ne11 + i11] = GGML_CPU_FP32_TO_FP16(((const float *)((const char *) src1->data + i11*nb11))[i10]);
+             }
+         }
+-
+-        // need to zero dst since we are accumulating into it
+-        memset(dst->data, 0, ggml_nbytes(dst));
+     }
+     ggml_barrier(params->threadpool);
+ 
+@@ -6198,6 +6172,7 @@ static void ggml_compute_forward_conv_transpose_1d_f16_f32(
+ 
+     for (int i1 = ir0; i1 < ir1; i1++) {
+         float * dst_data = (float *)((char *) dst->data + i1*nb1);
++        memset(dst_data, 0, ne0*sizeof(float)); // this thread owns row i1: zero it before accumulating
+         ggml_fp16_t * wdata_kernel = wdata + i1*ne02*ne00;
+         for (int i10 = 0; i10 < ne10; i10++) {
+             const int i1n = i10*ne11;
+@@ -6233,39 +6208,30 @@ static void ggml_compute_forward_conv_transpose_1d_f32(
+     GGML_ASSERT(nb00 == sizeof(float));
+     GGML_ASSERT(nb10 == sizeof(float));
+ 
+-    if (ith == 0) {
+-        memset(params->wdata, 0, params->wsize);
+-
+-        // prepare kernel data (src0) from (K x Cout x Cin) to (Cin x K x Cout)
+-        {
+-            float * const wdata = (float *) params->wdata + 0;
++    // Every thread prepares a slice (the permuted kernel and the transposed source are fully overwritten,
++    // so no wsize memset); results are bit-identical to the single-threaded prep.
++    {
++        float * const wdata = (float *) params->wdata + 0;
+ 
++        for (int64_t i01 = ith; i01 < ne01; i01 += nth) {
++            float * dst_data = wdata + i01*ne00*ne02;
+             for (int64_t i02 = 0; i02 < ne02; i02++) {
+-                for (int64_t i01 = 0; i01 < ne01; i01++) {
+-                    const float * const src = (float *)((char *) src0->data + i02*nb02 + i01*nb01);
+-                    float * dst_data = wdata + i01*ne00*ne02;
+-                    for (int64_t i00 = 0; i00 < ne00; i00++) {
+-                        dst_data[i00*ne02 + i02] = src[i00];
+-                    }
++                const float * const src = (float *)((char *) src0->data + i02*nb02 + i01*nb01);
++                for (int64_t i00 = 0; i00 < ne00; i00++) {
++                    dst_data[i00*ne02 + i02] = src[i00];
+                 }
+             }
+         }
++    }
++    {
++        float * const wdata = (float *) params->wdata + nk;
++        float * dst_data = wdata;
+ 
+-        // prepare source data (src1)
+-        {
+-            float * const wdata = (float *) params->wdata + nk;
+-            float * dst_data = wdata;
+-
++        for (int64_t i10 = ith; i10 < ne10; i10 += nth) {
+             for (int64_t i11 = 0; i11 < ne11; i11++) {
+-                const float * const src = (float *)((char *) src1->data + i11*nb11);
+-                for (int64_t i10 = 0; i10 < ne10; i10++) {
+-                    dst_data[i10*ne11 + i11] = src[i10];
+-                }
++                dst_data[i10*ne11 + i11] = ((const float *)((const char *) src1->data + i11*nb11))[i10];
+             }
+         }
+-
+-        // need to zero dst since we are accumulating into it
+-        memset(dst->data, 0, ggml_nbytes(dst));
+     }
+     ggml_barrier(params->threadpool);
+ 
+@@ -6286,6 +6252,7 @@ static void ggml_compute_forward_conv_transpose_1d_f32(
+ 
+     for (int i1 = ir0; i1 < ir1; i1++) {
+         float * dst_data = (float *)((char *) dst->data + i1*nb1);
++        memset(dst_data, 0, ne0*sizeof(float)); // this thread owns row i1: zero it before accumulating
+         float * wdata_kernel = wdata + i1*ne02*ne00;
+         for (int i10 = 0; i10 < ne10; i10++) {
+             const int i1n = i10*ne11;
+@@ -6369,10 +6336,19 @@ static void ggml_compute_forward_im2col_f32(
+     {
+         float * const wdata = (float *) dst->data;
+ 
+-        for (int64_t in = 0; in < N; in++) {
+-            for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
+-                for (int64_t iow = 0; iow < OW; iow++) {
+-                    for (int64_t iic = ith; iic < IC; iic += nth) {
++        // Each thread writes whole contiguous output rows (one row = IC*KH*KW floats); interleaving
++        // threads over iic inside a row made every thread write the same cache lines.
++        const int64_t rows = N*OH*OW;
++        const int64_t rows_per_thread = (rows + nth - 1)/nth;
++        const int64_t row0 = rows_per_thread*ith;
++        const int64_t row1 = MIN(row0 + rows_per_thread, rows);
++        for (int64_t row = row0; row < row1; row++) {
++            const int64_t in = row/(OH*OW);
++            const int64_t ioh = (row/OW) % OH;
++            const int64_t iow = row % OW;
++            {
++                {
++                    for (int64_t iic = 0; iic < IC; iic++) {
+ 
+                         // micro kernel
+                         float * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
+@@ -6447,10 +6423,19 @@ static void ggml_compute_forward_im2col_f16(
+     {
+         ggml_fp16_t * const wdata = (ggml_fp16_t *) dst->data;
+ 
+-        for (int64_t in = 0; in < N; in++) {
+-            for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
+-                for (int64_t iow = 0; iow < OW; iow++) {
+-                    for (int64_t iic = ith; iic < IC; iic += nth) {
++        // Each thread writes whole contiguous output rows (one row = IC*KH*KW floats); interleaving
++        // threads over iic inside a row made every thread write the same cache lines.
++        const int64_t rows = N*OH*OW;
++        const int64_t rows_per_thread = (rows + nth - 1)/nth;
++        const int64_t row0 = rows_per_thread*ith;
++        const int64_t row1 = MIN(row0 + rows_per_thread, rows);
++        for (int64_t row = row0; row < row1; row++) {
++            const int64_t in = row/(OH*OW);
++            const int64_t ioh = (row/OW) % OH;
++            const int64_t iow = row % OW;
++            {
++                {
++                    for (int64_t iic = 0; iic < IC; iic++) {
+ 
+                         // micro kernel
+                         ggml_fp16_t * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]

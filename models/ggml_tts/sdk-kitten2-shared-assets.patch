@@ -1,0 +1,44 @@
+diff --git a/src/community_models/kitten_tts2/session.cpp b/src/community_models/kitten_tts2/session.cpp
+index 87cdb69..38acf01 100644
+--- a/src/community_models/kitten_tts2/session.cpp
++++ b/src/community_models/kitten_tts2/session.cpp
+@@ -24,6 +24,9 @@
+ #include <cmath>
+ #include <cstring>
+ #include <limits>
++#include <map>
++#include <memory>
++#include <mutex>
+ #include <random>
+ #include <regex>
+ #include <stdexcept>
+@@ -68,7 +71,7 @@ struct Assets {
+     std::shared_ptr<const assets::TensorSource> lm;
+     std::shared_ptr<tokenizers::LlamaBpeTokenizer> tokenizer;
+ };
+-std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
++std::shared_ptr<const Assets> load_assets_uncached(const std::filesystem::path & path) {
+     auto out = std::make_shared<Assets>();
+     out->resources = model_spec::load_resource_bundle(path, model_spec::default_spec_path(family_name));
+     out->config = out->resources.parse_json("config");
+@@ -93,6 +96,20 @@ std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
+     return out;
+ }
+ 
++// The loader asks for the assets in load() and again in inspect(), and the language model is one multi-GB file
++// mapping. On iPhone a second mapping of it fails (the app's address space is limited) and read_binary_blob then
++// falls back to reading the whole file into one heap vector, which throws std::bad_alloc. Share the live assets.
++std::shared_ptr<const Assets> load_assets(const std::filesystem::path & path) {
++    static std::mutex mutex;
++    static std::map<std::filesystem::path, std::weak_ptr<const Assets>> cache;
++    std::lock_guard<std::mutex> lock(mutex);
++    auto & slot = cache[path];
++    if (auto live = slot.lock()) return live;
++    auto fresh = load_assets_uncached(path);
++    slot = fresh;
++    return fresh;
++}
++
+ core::TensorValue load_projection(core::BackendWeightStore & store, const assets::TensorSource & source,
+     const std::string & name, assets::TensorStorageType type, int64_t rows, int64_t columns) {
+     if (type != assets::TensorStorageType::Q4_0)

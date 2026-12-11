@@ -1,0 +1,64 @@
+# Qwen3-ASR 0.6B
+
+## Run it
+
+Save a recording as `speech.wav` or download this sample.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+```
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull qwen3-asr
+multimodal serve
+```
+
+### Transcription
+
+Give Qwen3-ASR a recording up to 60 seconds long.
+
+```sh
+multimodal run qwen3-asr speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=qwen3-asr -F file=@speech.wav \
+  -F response_format=text
+```
+
+### Languages
+
+On Linux CPU, pass a language hint to the GGUF checkpoint.
+
+```sh
+multimodal run qwen3-asr speech.wav --language en
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=qwen3-asr -F file=@speech.wav \
+  -F language=en -F response_format=text
+```
+
+### Prompting
+
+Supply literal context, such as a name mentioned in the recording.
+
+```sh
+multimodal run qwen3-asr speech.wav --set prompt=Kennedy
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=qwen3-asr -F file=@speech.wav \
+  -F prompt=Kennedy -F response_format=text
+```
+
+## Precisions and memory
+
+Available tags are `q8_0` (default), `f32`, `f16` and `q4_k`. BF16 requires a compatible Linux x86-64 build. F32 uses an estimated 3.7 GB of system memory on CPU or 4.3–4.5 GB of device memory on CUDA and ROCm.
+
+[Build from source](../build.md)

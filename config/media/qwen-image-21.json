@@ -1,0 +1,16 @@
+{
+  "models": [
+    {
+      "name": "qwen-image-2.1",
+      "backend": "qwen-image-21",
+      "max_inflight": 1,
+      "identity": {
+        "model_revision": "d26bb61231c349cf6b7896fa83353113880e1ba3",
+        "dtype": "fp32",
+        "quant": "none"
+      },
+      "assets": {"root": "assets/qwen-image-2.1"},
+      "options": {"threads": 4}
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 522654c..55f9b13 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -29,7 +29,10 @@ namespace LTXV {
+                                                           ggml_tensor* x,
+                                                           ggml_tensor* mod) {
+         if (mod != nullptr && x != nullptr && mod->ne[1] == 1 && mod->ne[2] == x->ne[1] && x->ne[2] == 1) {
+-            return ggml_permute(ctx, mod, 0, 2, 1, 3);
++            // A contiguous [dim, 1, n] tensor has the [dim, n, 1] layout already: a reshape keeps plain row
++            // strides, so the modulation ops broadcast it without a ggml_cont copy.
++            return ggml_is_contiguous(mod) ? ggml_reshape_3d(ctx, mod, mod->ne[0], mod->ne[2], 1)
++                                           : ggml_permute(ctx, mod, 0, 2, 1, 3);
+         }
+         return mod;
+     }
+@@ -719,8 +722,7 @@ namespace LTXV {
+                 gates               = ggml_reshape_4d(ctx->ggml_ctx, gates, 1, heads, gate_logits->ne[1], gate_logits->ne[2]);
+ 
+                 auto out4 = ggml_reshape_4d(ctx->ggml_ctx, out, dim_head, heads, out->ne[1], out->ne[2]);
+-                gates     = ggml_repeat(ctx->ggml_ctx, gates, out4);
+-                out4      = ggml_mul(ctx->ggml_ctx, out4, gates);
++                out4      = ggml_mul(ctx->ggml_ctx, out4, gates);  // gates [1, heads, n] broadcast over dim_head
+                 out       = ggml_reshape_3d(ctx->ggml_ctx, out4, heads * dim_head, out4->ne[2], out4->ne[3]);
+             }
+ 
+@@ -1172,14 +1174,30 @@ namespace LTXV {
+             if (count < 0) {
+                 count = coeff - start;
+             }
+-            auto t      = ggml_reshape_3d(ctx->ggml_ctx, timestep, dim, coeff, timestep->ne[1]);
+-            auto s      = ggml_reshape_3d(ctx->ggml_ctx, table, dim, coeff, 1);
+-            auto e      = ggml_new_tensor_3d(ctx->ggml_ctx, timestep->type, dim, coeff, timestep->ne[1]);
+-            t           = ggml_repeat(ctx->ggml_ctx, t, e);
+-            s           = ggml_repeat(ctx->ggml_ctx, s, e);
+-            auto out    = ggml_add(ctx->ggml_ctx, s, t);
+-            auto chunks = ggml_ext_chunk(ctx->ggml_ctx, out, static_cast<int>(coeff), 1);
+-            return std::vector<ggml_tensor*>(chunks.begin() + start, chunks.begin() + start + count);
++            // Build only the requested coefficients, each as one broadcast add of a strided view
++            // (timestep row c + table row c). The old path repeated both operands to [dim, coeff, n]
++            // and added all coefficients for every call: with per-token timesteps (I2V, n = video
++            // tokens) that is ~0.6 GB of copies per block. Same values: one float add per element.
++            if (table->type != timestep->type || !ggml_is_contiguous(timestep) || timestep->ne[0] != dim * coeff) {
++                auto t      = ggml_reshape_3d(ctx->ggml_ctx, timestep, dim, coeff, timestep->ne[1]);
++                auto s      = ggml_reshape_3d(ctx->ggml_ctx, table, dim, coeff, 1);
++                auto e      = ggml_new_tensor_3d(ctx->ggml_ctx, timestep->type, dim, coeff, timestep->ne[1]);
++                t           = ggml_repeat(ctx->ggml_ctx, t, e);
++                s           = ggml_repeat(ctx->ggml_ctx, s, e);
++                auto out    = ggml_add(ctx->ggml_ctx, s, t);
++                auto chunks = ggml_ext_chunk(ctx->ggml_ctx, out, static_cast<int>(coeff), 1);
++                return std::vector<ggml_tensor*>(chunks.begin() + start, chunks.begin() + start + count);
++            }
++            const int64_t n = timestep->ne[1];
++            const size_t es = ggml_element_size(timestep);
++            std::vector<ggml_tensor*> values;
++            values.reserve(static_cast<size_t>(count));
++            for (int64_t c = start; c < start + count; ++c) {
++                auto t_c = ggml_view_2d(ctx->ggml_ctx, timestep, dim, n, timestep->nb[1], static_cast<size_t>(c * dim) * es);
++                auto s_c = ggml_view_2d(ctx->ggml_ctx, table, dim, 1, table->nb[1], static_cast<size_t>(c) * table->nb[1]);
++                values.push_back(ggml_reshape_3d(ctx->ggml_ctx, ggml_add(ctx->ggml_ctx, t_c, s_c), dim, 1, n));
++            }
++            return values;
+         }
+ 
+         ggml_tensor* apply_text_cross_attention(GGMLRunnerContext* ctx,
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 1c6557e..c104ce8 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -896,7 +896,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     sd::Tensor<float> processed_cond;
+     sd::Tensor<float> processed_uncond;
+     const char* prepare_context = std::getenv("ED_LTX_PREPARE_CONTEXT");
+-    if (prepare_context != nullptr && std::string_view(prepare_context) == "1" && audio_length > 0) {
++    // CPU build: the connectors depend only on the prompt, so run them once per request instead of in all
++    // 2 x steps forwards (~20% of each CPU forward). ED_LTX_PREPARE_CONTEXT=0 restores the per-forward path.
++    if ((prepare_context == nullptr || std::string_view(prepare_context) != "0") && audio_length > 0) {
+         const int64_t started = ggml_time_ms();
+         PhaseParamsGuard<LTXAVModel> connector_guard(diffusion_.get());
+         const char* stage_connector = std::getenv("ED_LTX_RESIDENT_CONNECTORS_ONLY");

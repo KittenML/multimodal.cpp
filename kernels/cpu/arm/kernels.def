@@ -1,0 +1,4 @@
+// kernels/cpu/arm/kernels.def: the arm kernels for cpu, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Owner: the arm family agent (one writer per family). Example (not compiled):
+//   MM_KERNEL(arm, example_f32, cpu, mm_arm_example_f32_launch, "f32", BatchInvariant)

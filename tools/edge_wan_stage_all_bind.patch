@@ -1,0 +1,15 @@
+diff --git a/src/core/runtime/edge_dit_engine.cpp b/src/core/runtime/edge_dit_engine.cpp
+index 873c2ef..e523109 100644
+--- a/src/core/runtime/edge_dit_engine.cpp
++++ b/src/core/runtime/edge_dit_engine.cpp
+@@ -247,7 +247,9 @@ bool EdgeDitEngine::init(const ed_ctx_params_t* params) {
+         return false;
+     }
+ 
+-    if (!model_loader_->bind_weights(registry.tensors(),
++    // stage_weights can stage every component (Wan: text encoder, DiT and VAE), leaving nothing to bind up front.
++    if (!registry.tensors().empty() &&
++        !model_loader_->bind_weights(registry.tensors(),
+                                      registry.ignore_tensors(),
+                                      runtime_->n_threads(),
+                                      runtime_->use_mmap(),

@@ -1,0 +1,41 @@
+--- a/src/dit_models/components/common/modulation.cpp
++++ b/src/dit_models/components/common/modulation.cpp
+@@ -5,6 +5,19 @@
+ #endif
+ 
+ namespace dit {
++namespace {
++
++ggml_tensor* scale_plus_one(ggml_context* ctx, ggml_tensor* scale) {
++    // GGML scale needs row strides even for a view with singleton dimensions.
++    if (scale->nb[0] != ggml_type_size(scale->type) ||
++        scale->nb[2] != scale->nb[1] * scale->ne[1] ||
++        scale->nb[3] != scale->nb[2] * scale->ne[2]) {
++        scale = ggml_cont(ctx, scale);
++    }
++    return ggml_scale_bias(ctx, scale, 1.0f, 1.0f);
++}
++
++}  // namespace
+ 
+ ggml_tensor* modulate(ggml_context* ctx,
+                       ggml_tensor* x,
+@@ -27,8 +40,7 @@
+     // ops (mul + add) plus a second add into one full-size mul + one add. On
+     // Vulkan (no fused-modulation custom op) this drops one big elementwise pass
+     // per modulate; on CPU/CUDA it is one fewer op and numerically identical.
+-    ggml_tensor* scale_plus_one = ggml_scale_bias(ctx, scale, 1.0f, 1.0f);
+-    x = ggml_mul(ctx, x, scale_plus_one);
++    x = ggml_mul(ctx, x, scale_plus_one(ctx, scale));
+     x = ggml_add(ctx, x, shift);
+     return x;
+ }
+@@ -42,7 +54,7 @@
+     }
+     // x + x*scale == x*(1+scale): one full-size mul instead of mul + add
+     // (the 1+scale scale_bias runs on the small broadcast tensor).
+-    x = ggml_mul(ctx, x, ggml_scale_bias(ctx, scale, 1.0f, 1.0f));
++    x = ggml_mul(ctx, x, scale_plus_one(ctx, scale));
+     return x;
+ }
+ 

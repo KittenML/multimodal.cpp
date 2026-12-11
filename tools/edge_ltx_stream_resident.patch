@@ -1,0 +1,894 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index d3679fe..3b08ccf 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -2734,10 +2734,21 @@ protected:
+         bool   applied = false;            // swap into live params done
+         bool   active  = false;            // slot currently holds a prefetched segment
+     };
+-    AsyncOffloadSlot async_slots_[2];
++    static constexpr int kAsyncMaxSlots = 8;
++    AsyncOffloadSlot async_slots_[kAsyncMaxSlots];
++    int async_nslots_ = 2;                 // ring size: ED_ASYNC_OFFLOAD_SLOTS (2..8)
++    size_t async_next_prefetch_ = 0;       // next segment whose copy has not been issued
+     void* async_copy_stream_ = nullptr;    // ed_copy_stream_t (opaque cudaStream*)
+     std::unordered_map<ggml_tensor*, void*> async_cpu_src_;  // orig param -> stable CPU data ptr
+ 
++    // Streamed-phase residency (stage_resident_params): a subset of params stays on the device for a
++    // whole phase while segmented compute streams the rest. Kept apart from partial_offload_pairs.
++    ggml_context* resident_ctx_ = nullptr;
++    ggml_backend_buffer_t resident_buffer_ = nullptr;
++    std::vector<std::pair<ggml_tensor*, ggml_tensor*>> resident_pairs_;  // {param, holder of its host binding}
++    std::unordered_set<const ggml_tensor*> resident_set_;
++    size_t resident_plan_signature_ = 0;  // resident set the cached budgeted plans were merged with
++
+     static int async_offload_level() {
+         static const int lvl = [] {
+             const char* e = std::getenv("ED_ASYNC_OFFLOAD");
+@@ -2758,6 +2769,19 @@ protected:
+     std::map<std::string, ggml_tensor*> cache_tensor_map;  // name -> tensor
+     std::unordered_map<std::string, ggml_tensor*> cache_tensor_index_;
+     std::vector<RuntimeConstCacheEntry> runtime_const_cache_;
++    // Streamed residency: graph inputs uploaded once per graph-cut forward (keyed by input tensor), see
++    // compute_with_graph_cuts. Cleared when the forward ends, so host buffers reused later are never trusted.
++    bool forward_input_cache_on_ = false;
++    std::unordered_map<const ggml_tensor*, RuntimeConstCacheEntry> forward_input_cache_;
++    // Inputs the model marks stable (same bytes while their generation is unchanged, e.g. LTX RoPE tables): with the
++    // forward input cache on, their device copy outlives the forward, keyed by tensor name, until the generation
++    // changes or the resident set is released. Bindings live as long as backend_tensor_data_map.
++    std::unordered_map<const ggml_tensor*, uint64_t> stable_input_generation_;
++    struct StableInputCacheEntry {
++        uint64_t generation = 0;
++        RuntimeConstCacheEntry entry;
++    };
++    std::unordered_map<std::string, StableInputCacheEntry> stable_input_cache_;
+     const std::string final_result_name = "ggml_runner_final_result_tensor";
+ 
+     bool flash_attn_enabled    = false;
+@@ -5177,6 +5201,7 @@ protected:
+         }
+         sd::ggml_graph_cut::clear_graph_cut_marks();
+         backend_tensor_data_map.clear();
++        stable_input_generation_.clear();
+         invalidate_persistent_graph();
+     }
+ 
+@@ -5845,6 +5870,39 @@ protected:
+             }
+ 
+             const size_t nbytes = ggml_nbytes(tensor);
++            if (forward_input_cache_on_ && tensor->view_src == nullptr) {
++                // Every segment of this forward reads the same input bytes: upload once, then bind. A blocking
++                // pageable copy per segment would also queue behind the weight prefetch on the copy engine.
++                auto stable = stable_input_generation_.find(tensor);
++                RuntimeConstCacheEntry* entry_ptr = &forward_input_cache_[tensor];
++                if (stable != stable_input_generation_.end()) {
++                    forward_input_cache_.erase(tensor);
++                    StableInputCacheEntry& kept = stable_input_cache_[tensor->name];
++                    if (kept.generation != stable->second) {
++                        kept.entry.reset();
++                        kept.generation = stable->second;
++                    }
++                    entry_ptr = &kept.entry;
++                }
++                RuntimeConstCacheEntry& entry = *entry_ptr;
++                if (entry.tensor == nullptr || entry.host_data != data || entry.nbytes != nbytes) {
++                    entry.reset();
++                    entry.ctx = new_cache_context(1);
++                    entry.tensor = ggml_dup_tensor(entry.ctx, tensor);
++                    entry.buffer = ggml_backend_alloc_ctx_tensors(entry.ctx, runtime_backend);
++                    GGML_ASSERT(entry.buffer != nullptr);
++                    ggml_backend_tensor_set(entry.tensor, data, 0, nbytes);
++                    entry.host_data = data;
++                    entry.nbytes = nbytes;
++                    if (profile_out != nullptr) {
++                        ++profile_out->copied_tensors;
++                        profile_out->copied_bytes += nbytes;
++                    }
++                }
++                bind_tensor_to_runtime_const_cache(tensor, entry);
++                refreshed_runtime_const_binding = true;
++                continue;
++            }
+             if (should_cache_runtime_const_tensor(tensor, data)) {
+                 const int64_t t_runtime_const_begin = profile_out != nullptr ? ggml_time_us() : 0;
+                 RuntimeConstCacheEntry* entry = find_runtime_const_cache_entry(tensor, data);
+@@ -5891,6 +5949,7 @@ protected:
+ 
+         if (clear_after_copy) {
+             backend_tensor_data_map.clear();
++            stable_input_generation_.clear();
+         }
+ 
+         if (refreshed_runtime_const_binding) {
+@@ -6339,6 +6398,10 @@ protected:
+         GGML_ASSERT(gf != nullptr);
+ 
+         const size_t cache_capacity = graph_cut_plan_cache_capacity_;
++        sd::ggml_graph_cut::set_resident_params(resident_set_.empty() ? nullptr : &resident_set_);
++        struct ResidentPlanReset {
++            ~ResidentPlanReset() { sd::ggml_graph_cut::set_resident_params(nullptr); }
++        } resident_plan_reset;
+         if (cache_capacity <= 1) {
+             *plan_out = sd::ggml_graph_cut::resolve_plan(runtime_backend,
+                                                          gf,
+@@ -6556,8 +6619,9 @@ protected:
+         // touches views whose view_src is already materialized, so compute
+         // intermediates are untouched. Skipped when params were pre-swapped by the
+         // async double-buffer caller or when no offload is configured.
+-        if (!params_already_resident &&
+-            params_backend != runtime_backend) {
++        // Also after an async or resident swap: views built over a weight before its swap would
++        // otherwise keep reading the pinned host copy.
++        if (params_backend != runtime_backend) {
+             refresh_graph_view_bindings(gf);
+         }
+ 
+@@ -6727,6 +6791,16 @@ protected:
+ 
+         free_compute_buffer();
+         reset_graph_cut_run_cache();
++        struct ForwardInputCacheScope {
++            GGMLRunner* runner;
++            ~ForwardInputCacheScope() {
++                runner->forward_input_cache_on_ = false;
++                runner->forward_input_cache_.clear();
++            }
++        } forward_input_scope{this};
++        const char* input_cache_env = std::getenv("ED_LTX_STREAM_INPUT_CACHE");  // "0" disables (A/B only)
++        forward_input_cache_on_ = !resident_set_.empty() &&
++                                  !(input_cache_env != nullptr && std::string_view(input_cache_env) == "0");
+ 
+         std::optional<sd::Tensor<T>> output = sd::Tensor<T>();
+ 
+@@ -6739,17 +6813,22 @@ protected:
+                                        !params_on_runtime_backend &&
+                                        plan.segments.size() > 1;
+         std::vector<std::vector<ggml_tensor*>> async_seg_params;
++        // async_streamed_before[i] = segments before i that stream weights; ring slots are assigned only to
++        // those, so segments whose weights are all resident do not use up the prefetch lookahead.
++        std::vector<size_t> async_streamed_before;
+         if (async_prefetch_on) {
+             // Precompute every segment's param list + a STABLE cpu-source map
+             // (a tensor's own ->data is clobbered by swap, so snapshot it now).
+             async_seg_params.resize(plan.segments.size());
+             async_cpu_src_.clear();
++            async_streamed_before.assign(plan.segments.size() + 1, 0);
+             for (size_t i = 0; i < plan.segments.size(); ++i) {
+-                async_seg_params[i] =
+-                    sd::ggml_graph_cut::runtime_param_tensors(gf, plan.segments[i], get_desc().c_str());
++                async_seg_params[i] = without_resident(
++                    sd::ggml_graph_cut::runtime_param_tensors(gf, plan.segments[i], get_desc().c_str()));
+                 for (ggml_tensor* t : async_seg_params[i]) {
+                     if (t != nullptr) async_cpu_src_.emplace(t, t->data);
+                 }
++                async_streamed_before[i + 1] = async_streamed_before[i] + (async_seg_params[i].empty() ? 0 : 1);
+             }
+             if (async_lvl >= 2 && async_copy_stream_ == nullptr) {
+                 ggml_backend_dev_t dev = ggml_backend_get_device(runtime_backend);
+@@ -6761,8 +6840,11 @@ protected:
+                 LOG_INFO("%s [async] prefetch ENABLED lvl=%d segments=%zu copy_stream=%p",
+                          get_desc().c_str(), async_lvl, plan.segments.size(), async_copy_stream_);
+             }
+-            // Prefetch segment 0 before the loop.
+-            async_prefetch_slot(async_slots_[0], async_seg_params[0], 0);
++            {
++                const char* ns = std::getenv("ED_ASYNC_OFFLOAD_SLOTS");
++                async_nslots_  = std::min(kAsyncMaxSlots, std::max(2, (ns != nullptr && ns[0] != '\0') ? std::atoi(ns) : 2));
++                async_next_prefetch_ = 0;
++            }
+         }
+ #endif
+ 
+@@ -6920,7 +7002,9 @@ protected:
+                 segment_profile.build_ms = t_build_end - t_build_begin;
+             }
+             int64_t t_runtime_param_begin = ggml_time_ms();
+-            auto runtime_param_tensors = sd::ggml_graph_cut::runtime_param_tensors(gf, segment, get_desc().c_str());
++            auto runtime_param_tensors = without_resident(sd::ggml_graph_cut::runtime_param_tensors(gf, segment, get_desc().c_str()));
++            // Every weight of this segment is resident: nothing to stage (an empty list would mean "offload all").
++            const bool segment_fully_resident = !resident_set_.empty() && runtime_param_tensors.empty();
+             int64_t t_runtime_param_end = ggml_time_ms();
+             if (collect_profile) {
+                 segment_profile.runtime_param_ms = t_runtime_param_end - t_runtime_param_begin;
+@@ -6929,20 +7013,33 @@ protected:
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+             bool async_this_segment = false;
+             if (async_prefetch_on) {
+-                AsyncOffloadSlot& cur = async_slots_[seg_idx & 1];
+-                // (a) ensure this segment's weights are resident (wait event + swap)
+-                async_apply_slot(cur);
+-                // (b) launch next segment's prefetch NOW (overlaps this segment's compute)
+-                if (seg_idx + 1 < plan.segments.size()) {
+-                    async_prefetch_slot(async_slots_[(seg_idx + 1) & 1],
+-                                        async_seg_params[seg_idx + 1], seg_idx + 1);
++                // Ring of async_nslots_ buffers. Every earlier segment's slot was restored right
++                // after its (synchronous) compute, so each slot up to seg_idx + n - 1 is free.
++                // Queue copies that far ahead so the copy stream never waits for the CPU, which
++                // builds and launches the next graph while the DMA engine is still busy.
++                const size_t ring = static_cast<size_t>(async_nslots_);
++                const size_t done = async_streamed_before[seg_idx];  // streamed segments already restored
++                while (async_next_prefetch_ < plan.segments.size()) {
++                    const size_t next = async_next_prefetch_;
++                    if (!async_seg_params[next].empty()) {
++                        const size_t ord = async_streamed_before[next];
++                        if (ord >= done + ring) break;
++                        async_prefetch_slot(async_slots_[ord % ring], async_seg_params[next], next);
++                    }
++                    ++async_next_prefetch_;
++                }
++                // Wait on this segment's copy event (compute stream side only) and swap its params in.
++                if (!async_seg_params[seg_idx].empty()) {
++                    async_apply_slot(async_slots_[done % ring]);
+                 }
+                 async_this_segment = true;
+             }
+ #endif
++            // In streamed residency the compute buffer is kept across segments: freeing it per segment
++            // is a cudaFree, which drains the copy stream and serialises the weight prefetch.
+             auto segment_output             = execute_graph<T>(segment_graph,
+                                        n_threads,
+-                                       true,
++                                       resident_set_.empty(),
+                                        runtime_param_tensors,
+                                        true,
+                                        !is_last_segment || no_return,
+@@ -6951,21 +7048,30 @@ protected:
+                                        segment_pre_compute_cb,
+                                        collect_profile ? &execute_profile : nullptr,
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+-                                       /*params_already_resident=*/async_this_segment);
++                                       /*params_already_resident=*/async_this_segment || segment_fully_resident);
+ #else
+-                                       /*params_already_resident=*/false);
++                                       /*params_already_resident=*/segment_fully_resident);
+ #endif
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+-            if (async_prefetch_on && seg_idx >= 1) {
+-                // (d) deferred restore of the previous segment's slot (compute of this
+-                // segment is already enqueued; safe to swap-back + free seg_idx-1)
+-                async_restore_slot(async_slots_[(seg_idx - 1) & 1]);
+-            }
+ #endif
+             const int64_t t_segment_graph_free_begin = collect_profile ? ggml_time_us() : 0;
+             ggml_free(segment_graph_ctx);
+             const int64_t t_segment_graph_free_end = collect_profile ? ggml_time_us() : 0;
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++            if (async_prefetch_on) {
++                // compute is synchronous: this segment's params can go back to host now,
++                // freeing its slot for the copy queued ring-1 streamed segments ahead.
++                if (!async_seg_params[seg_idx].empty()) {
++                    async_restore_slot(async_slots_[async_streamed_before[seg_idx] % static_cast<size_t>(async_nslots_)]);
++                }
++            }
++#endif
+             if (!segment_output.has_value()) {
++#if defined(ED_ENABLE_ASYNC_OFFLOAD)
++                if (async_prefetch_on) {
++                    for (auto& s : async_slots_) async_restore_slot(s);
++                }
++#endif
+                 free_cache_ctx_and_buffer();
+                 free_compute_buffer();
+                 free_compute_ctx();
+@@ -6995,9 +7101,7 @@ protected:
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+         if (async_prefetch_on) {
+             // Restore the last segment's slot (its compute is done) + drain both slots.
+-            const size_t last = plan.segments.size() - 1;
+-            async_restore_slot(async_slots_[last & 1]);
+-            async_restore_slot(async_slots_[(last + 1) & 1]);  // no-op if inactive
++            for (auto& s : async_slots_) async_restore_slot(s);  // no-op for inactive slots
+             // Free the persistent per-slot buffers + events now that the run is done.
+             for (auto& s : async_slots_) {
+                 if (s.buffer != nullptr) { ggml_backend_buffer_free(s.buffer); s.buffer = nullptr; }
+@@ -7015,6 +7119,7 @@ protected:
+             log_graph_cut_profile(segment_profiles, plan_ms, plan_ms + ggml_time_ms() - t_profile_begin);
+         }
+         backend_tensor_data_map.clear();
++        stable_input_generation_.clear();
+         reset_graph_cut_run_cache();
+         free_compute_buffer();
+         free_compute_ctx();
+@@ -7129,6 +7234,7 @@ public:
+     virtual ~GGMLRunner() {
+         unmap_params();
+         release_params_after_phase();
++        release_resident_params();
+         free_runtime_const_cache();
+         free_params_buffer();
+         free_compute_buffer();
+@@ -7280,6 +7386,13 @@ public:
+         backend_tensor_data_map[tensor] = data;
+     }
+ 
++    // As set_backend_tensor_data, plus a promise: the bytes at data (and the tensor name) are the same for every
++    // forward that passes the same generation.
++    void set_backend_tensor_data_stable(ggml_tensor* tensor, const void* data, uint64_t generation) {
++        set_backend_tensor_data(tensor, data);
++        stable_input_generation_[tensor] = generation;
++    }
++
+     template <typename T>
+     ggml_tensor* make_input(const sd::Tensor<T>& tensor) {
+         ggml_tensor* input = sd::make_ggml_tensor(compute_ctx, tensor, false);
+@@ -7647,6 +7760,95 @@ public:
+     void set_max_graph_vram_bytes(size_t max_vram_bytes) {
+         max_graph_vram_bytes = max_vram_bytes;
+     }
++    size_t get_max_graph_vram_bytes() const {
++        return max_graph_vram_bytes;
++    }
++
++    // Keep `tensors` on the device until release_resident_params(); segmented compute streams every
++    // other weight. Returns false (nothing pinned) when offload is off or the device buffer does not fit.
++    bool stage_resident_params(const std::vector<ggml_tensor*>& tensors) {
++        release_resident_params();
++        if (params_backend == runtime_backend || params_on_runtime_backend || phase_params_pinned_ || tensors.empty()) {
++            return false;
++        }
++        ggml_init_params ip;
++        ip.mem_size   = tensors.size() * ggml_tensor_overhead();
++        ip.mem_buffer = nullptr;
++        ip.no_alloc   = true;
++        resident_ctx_ = ggml_init(ip);
++        GGML_ASSERT(resident_ctx_ != nullptr);
++        size_t signature = 0;
++        for (ggml_tensor* tensor : tensors) {
++            if (tensor == nullptr || !resident_set_.insert(tensor).second) {
++                continue;
++            }
++            GGML_ASSERT(tensor->view_src == nullptr);
++            ggml_tensor* holder = ggml_dup_tensor(resident_ctx_, tensor);
++            ggml_set_name(holder, tensor->name);
++            resident_pairs_.push_back({tensor, holder});
++            signature = signature * 1000003u + reinterpret_cast<size_t>(tensor);
++        }
++        resident_buffer_ = ggml_backend_alloc_ctx_tensors(resident_ctx_, runtime_backend);
++        if (resident_buffer_ == nullptr) {
++            LOG_WARN("%s resident params do not fit the device (%zu tensors); streaming every weight",
++                     get_desc().c_str(), resident_pairs_.size());
++            resident_pairs_.clear();
++            resident_set_.clear();
++            ggml_free(resident_ctx_);
++            resident_ctx_ = nullptr;
++            return false;
++        }
++        ggml_backend_buffer_set_usage(resident_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++        const int64_t t0 = ggml_time_ms();
++        for (auto& [tensor, holder] : resident_pairs_) {
++            ggml_backend_tensor_set_async(runtime_backend, holder, tensor->data, 0, ggml_nbytes(tensor));
++            std::swap(tensor->buffer, holder->buffer);
++            std::swap(tensor->data, holder->data);
++            std::swap(tensor->extra, holder->extra);
++        }
++        ggml_backend_synchronize(runtime_backend);
++        if (signature != resident_plan_signature_) {
++            // Cached budgeted plans counted a different resident set as streamed bytes.
++            graph_cut_plan_cache_.budgeted_graph_cut_plan.available = false;
++            for (auto& cache : multi_shape_graph_cut_plan_caches_) {
++                cache.budgeted_graph_cut_plan.available = false;
++            }
++            resident_plan_signature_ = signature;
++        }
++        LOG_INFO("%s resident params %.2f MB (%zu tensors) staged in %.2fs; other weights stream per segment",
++                 get_desc().c_str(),
++                 ggml_backend_buffer_get_size(resident_buffer_) / (1024.0 * 1024.0),
++                 resident_pairs_.size(),
++                 (ggml_time_ms() - t0) / 1000.0);
++        return true;
++    }
++
++    void release_resident_params() {
++        stable_input_cache_.clear();
++        if (resident_ctx_ == nullptr) {
++            return;
++        }
++        for (auto& [tensor, holder] : resident_pairs_) {
++            tensor->buffer = holder->buffer;
++            tensor->data   = holder->data;
++            tensor->extra  = holder->extra;
++        }
++        ggml_backend_buffer_free(resident_buffer_);
++        resident_buffer_ = nullptr;
++        resident_pairs_.clear();
++        resident_set_.clear();
++        ggml_free(resident_ctx_);
++        resident_ctx_ = nullptr;
++    }
++
++    std::vector<ggml_tensor*> without_resident(std::vector<ggml_tensor*> tensors) const {
++        if (!resident_set_.empty()) {
++            tensors.erase(std::remove_if(tensors.begin(), tensors.end(),
++                                         [this](ggml_tensor* t) { return resident_set_.count(t) != 0; }),
++                          tensors.end());
++        }
++        return tensors;
++    }
+     void set_process_group(std::shared_ptr<edgedit::parallel::ProcessGroup> process_group) {
+         process_group_ = std::move(process_group);
+     }
+diff --git a/src/core/backend/ggml/ggml_graph_cut.cpp b/src/core/backend/ggml/ggml_graph_cut.cpp
+index a77c7dc..eefc202 100644
+--- a/src/core/backend/ggml/ggml_graph_cut.cpp
++++ b/src/core/backend/ggml/ggml_graph_cut.cpp
+@@ -46,6 +46,8 @@ namespace sd::ggml_graph_cut {
+         return -1;
+     }
+ 
++    static thread_local const std::unordered_set<const ggml_tensor*>* g_resident_params = nullptr;
++
+     static bool is_params_tensor(const std::unordered_set<const ggml_tensor*>& params_tensor_set,
+                                  const ggml_tensor* tensor) {
+         if (tensor == nullptr) {
+@@ -265,7 +267,9 @@ namespace sd::ggml_graph_cut {
+                     segment.input_previous_cut_bytes += tensor_bytes;
+                     break;
+                 case Segment::INPUT_PARAM:
+-                    segment.input_param_bytes += tensor_bytes;
++                    if (g_resident_params == nullptr || g_resident_params->count(current_input) == 0) {
++                        segment.input_param_bytes += tensor_bytes;
++                    }
+                     break;
+                 case Segment::INPUT_EXTERNAL:
+                 default:
+@@ -1098,6 +1102,10 @@ namespace sd::ggml_graph_cut {
+         return merged_plan;
+     }
+ 
++    void set_resident_params(const std::unordered_set<const ggml_tensor*>* resident) {
++        g_resident_params = resident;
++    }
++
+     Plan resolve_plan(ggml_backend_t backend,
+                       ggml_cgraph* gf,
+                       PlanCache* cache,
+diff --git a/src/core/backend/ggml/ggml_graph_cut.h b/src/core/backend/ggml/ggml_graph_cut.h
+index 75310f8..fa49d2e 100644
+--- a/src/core/backend/ggml/ggml_graph_cut.h
++++ b/src/core/backend/ggml/ggml_graph_cut.h
+@@ -193,6 +193,10 @@ namespace sd::ggml_graph_cut {
+                                const std::unordered_set<const ggml_tensor*>& params_tensor_set,
+                                const char* log_desc);
+ 
++    // Params already resident on the device for the current phase (streamed-phase residency).
++    // Planning counts them as zero segment param bytes; nullptr disables. Set only around resolve_plan.
++    void set_resident_params(const std::unordered_set<const ggml_tensor*>* resident);
++
+     Plan resolve_plan(ggml_backend_t backend,
+                       ggml_cgraph* gf,
+                       PlanCache* cache,
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+index 6029f33..e8b4e99 100644
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -696,6 +696,12 @@ struct LTXAVModel : public DiffusionModel {
+         return ltx.collect_denoise_weights(cond, uncond, tensors);
+     }
+     void release_params_after_phase() { ltx.release_params_after_phase(); }
++    size_t select_resident_weights(const std::vector<ggml_tensor*>& denoise, size_t budget, std::vector<ggml_tensor*>& resident) {
++        return ltx.select_resident_weights(denoise, budget, resident);
++    }
++    bool stage_resident_params(const std::vector<ggml_tensor*>& tensors) { return ltx.stage_resident_params(tensors); }
++    void release_resident_params() { ltx.release_resident_params(); }
++    size_t get_max_graph_vram_bytes() const { return ltx.get_max_graph_vram_bytes(); }
+     void set_process_group(std::shared_ptr<edgedit::parallel::ProcessGroup> group) override { ltx.set_process_group(std::move(group)); }
+     int64_t get_adm_in_channels() override { return 0; }
+     void set_flash_attention_enabled(bool enabled) override { ltx.set_flash_attention_enabled(enabled); }
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index e908b42..2a04ba9 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -4,6 +4,8 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdlib>
++#include <cstring>
++#include <string_view>
+ #include <memory>
+ #include <string>
+ #include <tuple>
+@@ -1345,6 +1347,9 @@ namespace LTXV {
+ 
+     struct LTXAVModelBlock : public GGMLBlock {
+         LTXAVConfig config;
++        // Per-token video timesteps compacted to their distinct values (see LTXAVRunner::build_graph): I32 [tokens]
++        // index into those values, or nullptr when the timesteps are used as given.
++        ggml_tensor* timestep_index = nullptr;
+ 
+         ggml_tensor* add_first_frame_embedding(GGMLRunnerContext* ctx, ggml_tensor* video,
+                                                 int64_t frame_tokens) {
+@@ -1687,9 +1692,16 @@ namespace LTXV {
+                     ->forward(ctx, ggml_ext_scale(ctx->ggml_ctx, av_ca_audio_timestep, av_ca_factor))
+                     .first;
+ 
++            if (timestep_index != nullptr) {
++                // Timestep MLPs ran on the distinct per-token timesteps only; expand them back to one row per token.
++                v_timestep_mod                   = ggml_get_rows(ctx->ggml_ctx, v_timestep_mod, timestep_index);
++                v_embedded_time                  = ggml_get_rows(ctx->ggml_ctx, v_embedded_time, timestep_index);
++                av_ca_video_scale_shift_timestep = ggml_get_rows(ctx->ggml_ctx, av_ca_video_scale_shift_timestep, timestep_index);
++                av_ca_a2v_gate_noise_timestep    = ggml_get_rows(ctx->ggml_ctx, av_ca_a2v_gate_noise_timestep, timestep_index);
++            }
++
+             sd::ggml_graph_cut::mark_graph_cut(vx, "ltxav.prelude", "vx");
+             sd::ggml_graph_cut::mark_graph_cut(ax, "ltxav.prelude", "ax");
+-
+             for (int i = 0; i < config.num_layers; i++) {
+                 auto block = std::dynamic_pointer_cast<BasicAVTransformerBlock>(blocks["transformer_blocks." + std::to_string(i)]);
+                 auto out   = block->forward(ctx,
+@@ -1746,6 +1758,68 @@ namespace LTXV {
+         std::vector<float> audio_connector_pe_vec;
+         sd::Tensor<float> vx_input_cache;
+         sd::Tensor<float> ax_input_cache;
++        sd::Tensor<float> timestep_unique_cache;
++        sd::Tensor<int32_t> timestep_index_cache;
++        std::vector<float> video_pe_key;
++        std::vector<float> audio_pe_key;
++        std::vector<float> video_cross_pe_key;
++        std::vector<float> audio_cross_pe_key;
++
++        // RoPE tables depend only on the latent shape, the positions and the frame rate, which every denoising step of
++        // a request shares; the CPU rebuild (~10^7 sin/cos) sat between GPU forwards. Rebuild a table only when its key
++        // changes; the values are the same either way.
++        // Generation of each table's current bytes, so the streamed path keeps its device copy across forwards.
++        uint64_t video_pe_gen = 0, audio_pe_gen = 0, video_cross_pe_gen = 0, audio_cross_pe_gen = 0, rope_gen = 0;
++        template <typename Build>
++        void cached_rope(std::vector<float>& table, std::vector<float>& key, uint64_t& gen, std::vector<float> now, Build build) {
++            if (table.empty() || key != now) {
++                table = build();
++                key   = std::move(now);
++                gen   = ++rope_gen;
++            }
++        }
++
++        // Per-token timesteps (I2V: conditioned tokens at 0, the rest at sigma) hold a handful of distinct values,
++        // so the timestep MLPs need only run on those and be gathered back per token. Default on with streamed
++        // residency (graph-cut segments re-run these MLPs, as FP32 GEMMs over every token); ED_LTX_COMPACT_TIMESTEPS
++        // overrides (1 on, 0 off). Fills the two caches above and returns true when it compacted.
++        bool compact_timesteps(const sd::Tensor<float>& timesteps) {
++            static const bool enabled = [] {
++                const char* value = std::getenv("ED_LTX_COMPACT_TIMESTEPS");
++                if (value != nullptr && value[0] != '\0') {
++                    return std::string_view(value) == "1";
++                }
++                const char* stream = std::getenv("ED_LTX_STREAM_RESIDENT");
++                return stream != nullptr && std::string_view(stream) == "1";
++            }();
++            const int64_t n = timesteps.numel();
++            if (!enabled || n <= 1 || n > INT32_MAX) {
++                return false;
++            }
++            constexpr size_t kMaxDistinct = 16;
++            std::vector<float> distinct;
++            std::vector<int32_t> index(static_cast<size_t>(n));
++            const float* values = timesteps.data();
++            for (int64_t i = 0; i < n; ++i) {
++                size_t j = 0;
++                // Bitwise compare: rows are interchangeable only if the MLP input is bit-identical.
++                while (j < distinct.size() && std::memcmp(&distinct[j], &values[i], sizeof(float)) != 0) {
++                    ++j;
++                }
++                if (j == distinct.size()) {
++                    if (distinct.size() == kMaxDistinct) {
++                        return false;
++                    }
++                    distinct.push_back(values[i]);
++                }
++                index[static_cast<size_t>(i)] = static_cast<int32_t>(j);
++            }
++            timestep_unique_cache = sd::Tensor<float>({static_cast<int64_t>(distinct.size())});
++            std::copy(distinct.begin(), distinct.end(), timestep_unique_cache.data());
++            timestep_index_cache = sd::Tensor<int32_t>({n});
++            std::copy(index.begin(), index.end(), timestep_index_cache.data());
++            return true;
++        }
+ 
+         LTXAVRunner(ggml_backend_t backend,
+                     bool offload_params_to_cpu,
+@@ -1825,6 +1899,62 @@ namespace LTXV {
+             return bytes;
+         }
+ 
++        // Streamed-phase residency (ED_LTX_STREAM_RESIDENT): keep every non-block weight of `denoise` plus
++        // K of the N transformer blocks on the device, K as large as `budget` allows, spread evenly so each
++        // streamed block's copy overlaps the compute of resident neighbours. Returns the resident bytes.
++        size_t select_resident_weights(const std::vector<ggml_tensor*>& denoise,
++                                       size_t budget,
++                                       std::vector<ggml_tensor*>& resident) {
++            std::map<std::string, ggml_tensor*> named;
++            get_param_tensors(named);
++            const auto block_prefix = prefix + ".transformer_blocks.";
++            std::unordered_map<const ggml_tensor*, int> block_of;
++            for (const auto& [name, tensor] : named) {
++                if (name.compare(0, block_prefix.size(), block_prefix) == 0) {
++                    block_of[tensor] = std::atoi(name.c_str() + block_prefix.size());
++                }
++            }
++            const auto buffer_type = ggml_backend_get_default_buffer_type(runtime_backend);
++            const auto alignment = ggml_backend_buft_get_alignment(buffer_type);
++            const auto bytes_of = [&](ggml_tensor* tensor) {
++                return GGML_PAD(ggml_backend_buft_get_alloc_size(buffer_type, tensor), alignment);
++            };
++            size_t fixed_bytes = 0;
++            size_t largest_block = 0;
++            std::map<int, size_t> block_bytes;
++            for (ggml_tensor* tensor : denoise) {
++                const auto it = block_of.find(tensor);
++                if (it == block_of.end()) {
++                    fixed_bytes += bytes_of(tensor);
++                } else {
++                    largest_block = std::max(largest_block, block_bytes[it->second] += bytes_of(tensor));
++                }
++            }
++            const size_t n_blocks = block_bytes.size();
++            const size_t keep = budget > fixed_bytes && largest_block > 0
++                                    ? std::min(n_blocks, (budget - fixed_bytes) / largest_block)
++                                    : 0;
++            std::unordered_set<int> kept_blocks;
++            size_t index = 0;
++            for (const auto& entry : block_bytes) {
++                if ((index + 1) * keep / n_blocks > index * keep / n_blocks) {
++                    kept_blocks.insert(entry.first);
++                }
++                ++index;
++            }
++            size_t bytes = 0;
++            for (ggml_tensor* tensor : denoise) {
++                const auto it = block_of.find(tensor);
++                if (it == block_of.end() || kept_blocks.count(it->second) != 0) {
++                    resident.push_back(tensor);
++                    bytes += bytes_of(tensor);
++                }
++            }
++            LOG_INFO("LTX streamed residency keeps %zu of %zu transformer blocks resident (%.2f GB, budget %.2f GB)",
++                     kept_blocks.size(), n_blocks, bytes / (1024.0 * 1024.0 * 1024.0), budget / (1024.0 * 1024.0 * 1024.0));
++            return bytes;
++        }
++
+         std::pair<sd::Tensor<float>, sd::Tensor<float>> split_av_latents(const sd::Tensor<float>& x_tensor,
+                                                                          int audio_length) const {
+             if (x_tensor.empty()) {
+@@ -1977,7 +2107,14 @@ namespace LTXV {
+ 
+             ggml_tensor* vx         = make_input(vx_input_cache);
+             ggml_tensor* ax         = make_optional_input(ax_input_cache);
+-            ggml_tensor* timesteps  = make_input(timesteps_tensor);
++            ggml_tensor* timesteps      = nullptr;
++            ggml_tensor* timestep_index = nullptr;
++            if (!audio_timesteps_tensor.empty() && compact_timesteps(timesteps_tensor)) {
++                timesteps      = make_input(timestep_unique_cache);
++                timestep_index = make_input(timestep_index_cache);
++            } else {
++                timesteps = make_input(timesteps_tensor);
++            }
+             ggml_tensor* a_timestep = make_optional_input(audio_timesteps_tensor);
+             ggml_tensor* context    = make_optional_input(context_tensor);
+ 
+@@ -1986,85 +2123,99 @@ namespace LTXV {
+             float video_frame_rate    = frame_rate > 0.f ? frame_rate : 24.f;
+             int64_t video_token_count = vx->ne[0] * vx->ne[1] * vx->ne[2];
+             bool has_video_positions  = !video_positions_tensor.empty();
++            // Key: the positions themselves when given, else the latent shape and frame rate.
++            std::vector<float> video_key = {static_cast<float>(has_video_positions), static_cast<float>(vx->ne[0]),
++                                            static_cast<float>(vx->ne[1]), static_cast<float>(vx->ne[2]), video_frame_rate};
+             if (has_video_positions) {
+                 GGML_ASSERT(video_positions_tensor.shape()[2] == video_token_count);
+-                video_pe_vec = build_video_rope_matrix_from_positions(video_positions_tensor,
+-                                                                      static_cast<int>(config.hidden_size),
+-                                                                      static_cast<int>(config.num_attention_heads),
+-                                                                      config.positional_embedding_theta,
+-                                                                      config.positional_embedding_max_pos,
+-                                                                      config.use_middle_indices_grid);
+-            } else {
+-                video_pe_vec = build_video_rope_matrix(vx->ne[0],
+-                                                       vx->ne[1],
+-                                                       vx->ne[2],
+-                                                       static_cast<int>(config.hidden_size),
+-                                                       static_cast<int>(config.num_attention_heads),
+-                                                       video_frame_rate,
+-                                                       config.positional_embedding_theta,
+-                                                       config.positional_embedding_max_pos,
+-                                                       config.vae_scale_factors,
+-                                                       config.causal_temporal_positioning,
+-                                                       config.use_middle_indices_grid);
++                video_key.insert(video_key.end(), video_positions_tensor.data(),
++                                 video_positions_tensor.data() + video_positions_tensor.numel());
+             }
++            cached_rope(video_pe_vec, video_pe_key, video_pe_gen, video_key, [&] {
++                if (has_video_positions) {
++                    return build_video_rope_matrix_from_positions(video_positions_tensor,
++                                                                  static_cast<int>(config.hidden_size),
++                                                                  static_cast<int>(config.num_attention_heads),
++                                                                  config.positional_embedding_theta,
++                                                                  config.positional_embedding_max_pos,
++                                                                  config.use_middle_indices_grid);
++                }
++                return build_video_rope_matrix(vx->ne[0],
++                                               vx->ne[1],
++                                               vx->ne[2],
++                                               static_cast<int>(config.hidden_size),
++                                               static_cast<int>(config.num_attention_heads),
++                                               video_frame_rate,
++                                               config.positional_embedding_theta,
++                                               config.positional_embedding_max_pos,
++                                               config.vae_scale_factors,
++                                               config.causal_temporal_positioning,
++                                               config.use_middle_indices_grid);
++            });
+             auto video_pe = ggml_new_tensor_4d(compute_ctx, GGML_TYPE_F32, 2, 2, config.attention_head_dim / 2, video_token_count * config.num_attention_heads);
+             ggml_set_name(video_pe, "ltxav_video_pe");
+-            set_backend_tensor_data(video_pe, video_pe_vec.data());
++            set_backend_tensor_data_stable(video_pe, video_pe_vec.data(), video_pe_gen);
+ 
+             ggml_tensor* audio_pe       = nullptr;
+             ggml_tensor* video_cross_pe = nullptr;
+             ggml_tensor* audio_cross_pe = nullptr;
+             if (ax != nullptr && ggml_nelements(ax) > 0 && ax->ne[1] > 0) {
+-                audio_pe_vec = build_audio_rope_matrix(ax->ne[1],
+-                                                       static_cast<int>(config.audio_hidden_size),
+-                                                       static_cast<int>(config.audio_num_attention_heads),
+-                                                       config.positional_embedding_theta,
+-                                                       config.audio_positional_embedding_max_pos[0],
+-                                                       config.use_middle_indices_grid);
++                cached_rope(audio_pe_vec, audio_pe_key, audio_pe_gen, {static_cast<float>(ax->ne[1])}, [&] {
++                    return build_audio_rope_matrix(ax->ne[1],
++                                                   static_cast<int>(config.audio_hidden_size),
++                                                   static_cast<int>(config.audio_num_attention_heads),
++                                                   config.positional_embedding_theta,
++                                                   config.audio_positional_embedding_max_pos[0],
++                                                   config.use_middle_indices_grid);
++                });
+                 audio_pe     = ggml_new_tensor_4d(compute_ctx, GGML_TYPE_F32, 2, 2, config.audio_attention_head_dim / 2, ax->ne[1] * config.audio_num_attention_heads);
+                 ggml_set_name(audio_pe, "ltxav_audio_pe");
+-                set_backend_tensor_data(audio_pe, audio_pe_vec.data());
++                set_backend_tensor_data_stable(audio_pe, audio_pe_vec.data(), audio_pe_gen);
+ 
+                 int temporal_max_pos = std::max(config.positional_embedding_max_pos[0], config.audio_positional_embedding_max_pos[0]);
+-                if (has_video_positions) {
+-                    video_cross_pe_vec = build_video_temporal_rope_matrix_from_positions(video_positions_tensor,
+-                                                                                         static_cast<int>(config.audio_cross_attention_dim),
+-                                                                                         static_cast<int>(config.audio_num_attention_heads),
+-                                                                                         config.positional_embedding_theta,
+-                                                                                         temporal_max_pos,
+-                                                                                         true);
+-                } else {
+-                    video_cross_pe_vec = build_video_temporal_rope_matrix(vx->ne[0],
+-                                                                          vx->ne[1],
+-                                                                          vx->ne[2],
+-                                                                          static_cast<int>(config.audio_cross_attention_dim),
+-                                                                          static_cast<int>(config.audio_num_attention_heads),
+-                                                                          video_frame_rate,
+-                                                                          config.positional_embedding_theta,
+-                                                                          temporal_max_pos,
+-                                                                          std::get<0>(config.vae_scale_factors),
+-                                                                          config.causal_temporal_positioning,
+-                                                                          true);
+-                }
++                cached_rope(video_cross_pe_vec, video_cross_pe_key, video_cross_pe_gen, video_key, [&] {
++                    if (has_video_positions) {
++                        return build_video_temporal_rope_matrix_from_positions(video_positions_tensor,
++                                                                               static_cast<int>(config.audio_cross_attention_dim),
++                                                                               static_cast<int>(config.audio_num_attention_heads),
++                                                                               config.positional_embedding_theta,
++                                                                               temporal_max_pos,
++                                                                               true);
++                    }
++                    return build_video_temporal_rope_matrix(vx->ne[0],
++                                                            vx->ne[1],
++                                                            vx->ne[2],
++                                                            static_cast<int>(config.audio_cross_attention_dim),
++                                                            static_cast<int>(config.audio_num_attention_heads),
++                                                            video_frame_rate,
++                                                            config.positional_embedding_theta,
++                                                            temporal_max_pos,
++                                                            std::get<0>(config.vae_scale_factors),
++                                                            config.causal_temporal_positioning,
++                                                            true);
++                });
+                 video_cross_pe = ggml_new_tensor_4d(compute_ctx, GGML_TYPE_F32, 2, 2, config.audio_attention_head_dim / 2, video_token_count * config.audio_num_attention_heads);
+                 ggml_set_name(video_cross_pe, "ltxav_video_cross_pe");
+-                set_backend_tensor_data(video_cross_pe, video_cross_pe_vec.data());
+-
+-                audio_cross_pe_vec = build_audio_rope_matrix(ax->ne[1],
+-                                                             static_cast<int>(config.audio_cross_attention_dim),
+-                                                             static_cast<int>(config.audio_num_attention_heads),
+-                                                             config.positional_embedding_theta,
+-                                                             temporal_max_pos,
+-                                                             true);
++                set_backend_tensor_data_stable(video_cross_pe, video_cross_pe_vec.data(), video_cross_pe_gen);
++
++                cached_rope(audio_cross_pe_vec, audio_cross_pe_key, audio_cross_pe_gen, {static_cast<float>(ax->ne[1])}, [&] {
++                    return build_audio_rope_matrix(ax->ne[1],
++                                                   static_cast<int>(config.audio_cross_attention_dim),
++                                                   static_cast<int>(config.audio_num_attention_heads),
++                                                   config.positional_embedding_theta,
++                                                   temporal_max_pos,
++                                                   true);
++                });
+                 audio_cross_pe     = ggml_new_tensor_4d(compute_ctx, GGML_TYPE_F32, 2, 2, config.audio_attention_head_dim / 2, ax->ne[1] * config.audio_num_attention_heads);
+                 ggml_set_name(audio_cross_pe, "ltxav_audio_cross_pe");
+-                set_backend_tensor_data(audio_cross_pe, audio_cross_pe_vec.data());
++                set_backend_tensor_data_stable(audio_cross_pe, audio_cross_pe_vec.data(), audio_cross_pe_gen);
+             }
+ 
+             const bool run_audio_context = ax != nullptr && ggml_nelements(ax) > 0 && ax->ne[1] > 0;
+             auto [video_connector_pe, audio_connector_pe] = connector_rope(context, run_audio_context);
+ 
+             auto runner_ctx = get_context();
++            model.timestep_index = timestep_index;
+             auto out_pair   = model.forward(&runner_ctx,
+                                             vx,
+                                             ax,
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index b695c79..81443eb 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -94,6 +94,38 @@ private:
+     bool active_ = false;
+ };
+ 
++// Streamed-phase residency for one sampling phase: pins part of the DiT on the device and narrows the
++// graph-cut merge budget so the remaining weights stream through the async prefetch ring in small segments.
++template <typename Model>
++class ResidentStreamGuard {
++public:
++    explicit ResidentStreamGuard(Model* model) : model_(model) {}
++    ~ResidentStreamGuard() {
++        if (active_) {
++            model_->release_resident_params();
++            model_->set_max_graph_vram_bytes(saved_budget_);
++        }
++    }
++    bool stage(const std::vector<ggml_tensor*>& tensors, size_t merge_budget) {
++        saved_budget_ = model_->get_max_graph_vram_bytes();
++        active_ = model_->stage_resident_params(tensors);
++        if (active_) {
++            model_->set_max_graph_vram_bytes(merge_budget);
++        }
++        return active_;
++    }
++
++private:
++    Model* model_ = nullptr;
++    size_t saved_budget_ = 0;
++    bool active_ = false;
++};
++
++size_t env_size(const char* name, size_t fallback) {
++    const char* value = std::getenv(name);
++    return value != nullptr && value[0] != '\0' ? static_cast<size_t>(std::atoll(value)) : fallback;
++}
++
+ size_t estimate_ltx_materialized_component_bytes(ggml_backend_t backend,
+                                                  const ModelLoader& loader,
+                                                  const std::vector<std::string>& prefixes) {
+@@ -981,6 +1013,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         }
+     }
+     PhaseParamsGuard<LTXAVModel> phase_guard(diffusion_.get());
++    ResidentStreamGuard<LTXAVModel> stream_guard(diffusion_.get());
+     if (diffusion_offload_) {
+         const auto context_tokens_for = [](const sd::Tensor<float>& context) {
+             const auto& shape = context.shape();
+@@ -1028,6 +1061,21 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                      headroom / (1024.0 * 1024.0 * 1024.0),
+                      budget / (1024.0 * 1024.0 * 1024.0),
+                      measured_compute / (1024.0 * 1024.0 * 1024.0));
++            const char* stream_resident = std::getenv("ED_LTX_STREAM_RESIDENT");
++            if (stream_resident != nullptr && std::string_view(stream_resident) == "1" && !denoise_weights.empty()) {
++                // Device = resident blocks + ring of streamed segments + compute headroom.
++                const size_t segment_bytes = env_size("ED_LTX_STREAM_SEGMENT_MB", 900) << 20;
++                const size_t slots = std::max<size_t>(2, env_size("ED_ASYNC_OFFLOAD_SLOTS", 2));
++                const size_t reserve = headroom + slots * segment_bytes + (env_size("ED_LTX_STREAM_SLACK_MB", 256) << 20);
++                std::vector<ggml_tensor*> resident;
++                if (budget > reserve) {
++                    diffusion_->select_resident_weights(denoise_weights, budget - reserve, resident);
++                }
++                if (!resident.empty() && stream_guard.stage(resident, measured_compute + segment_bytes)) {
++                    LOG_INFO("LTX-2.3 %s phase streams the remaining diffusion weights in %.0f MB segments (%zu slots)",
++                             phase != nullptr ? phase : "base", segment_bytes / (1024.0 * 1024.0), slots);
++                }
++            }
+         }
+     }
+     sd::Tensor<float> x = denoiser_->noise_scaling(sigmas.front(), noise, init_latent);

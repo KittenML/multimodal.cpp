@@ -1,0 +1,66 @@
+--- a/include/audiocpp.h
++++ b/include/audiocpp.h
+@@ -523,6 +523,16 @@
+                                                     double * out_preferred_chunk_seconds);
+
+-/* request may be NULL. Resets any stream already in flight. */
++/* Runs a synchronous text-to-audio stream and delivers each audio chunk.
++ * Samples are borrowed during the callback. Return nonzero to stop synthesis.
++ * The session and request belong to the calling thread for the duration. */
++typedef int (*audiocpp_audio_chunk_fn)(void * context, const float * pcm,
++                                      size_t frames, int sample_rate, int channels, int is_final);
++AUDIOCPP_API audiocpp_status audiocpp_stream_run_audio(audiocpp_session * session,
++                                                       const audiocpp_request * request,
++                                                       audiocpp_audio_chunk_fn callback,
++                                                       void * context);
++
++/* request may be NULL. Resets any stream already in flight. */
+ AUDIOCPP_API audiocpp_status audiocpp_stream_start(audiocpp_session * session,
+                                                    const audiocpp_request * request);
+
+--- a/src/capi/audiocpp.cpp
++++ b/src/capi/audiocpp.cpp
+@@ -1327,6 +1327,43 @@
+     });
+ }
+
++audiocpp_status audiocpp_stream_run_audio(audiocpp_session * session,
++                                          const audiocpp_request * request,
++                                          audiocpp_audio_chunk_fn callback,
++                                          void * context) {
++    if (session == nullptr || request == nullptr || callback == nullptr) {
++        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session, request, and callback are required");
++    }
++    { const audiocpp_status s = require_streaming(session); if (s != AUDIOCPP_OK) return s; }
++    return guard([&] {
++        auto & stream = session->streaming();
++        if (stream.streaming_policy().input != rt::StreamingInputKind::None) {
++            return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "stream requires audio input");
++        }
++        RequestSeedScope seed(*session, request);
++        session->session->prepare(rt::build_preparation_request(request->request));
++        stream.set_stream_event_sink([&](const rt::StreamEvent & event) {
++            if (!event.audio_output || event.audio_output->samples.empty()) return;
++            const auto & audio = *event.audio_output;
++            if (audio.channels <= 0 ||
++                callback(context, audio.samples.data(), audio.samples.size() / audio.channels,
++                         audio.sample_rate, audio.channels, event.is_final ? 1 : 0)) {
++                throw std::runtime_error("audio callback stopped");
++            }
++        });
++        try {
++            stream.start_stream(request->request);
++            stream.finish_stream();
++        } catch (...) {
++            stream.set_stream_event_sink({});
++            stream.reset();
++            throw;
++        }
++        stream.set_stream_event_sink({});
++        return AUDIOCPP_OK;
++    });
++}
++
+ audiocpp_status audiocpp_stream_start(audiocpp_session * session, const audiocpp_request * request) {
+     if (session == nullptr) {
+         return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");

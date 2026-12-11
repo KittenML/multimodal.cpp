@@ -1,0 +1,38 @@
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1756,6 +1756,17 @@
+                 cut(av_ca_audio_scale_shift_timestep, "ava");
+                 cut(av_ca_v2a_gate_noise_timestep, "avv2a");
+             }
++            if (cut_prelude_outputs) {
++                // Per-frame gates (I2V) return a reshape view of the gated residual. A cut on a view keeps
++                // its source chain, so every later block segment recomputed all earlier blocks and streamed
++                // their weights again (device memory +1.1 GiB per segment). Cut a contiguous copy instead.
++                if (vx->view_src != nullptr || !ggml_is_contiguous(vx)) {
++                    vx = ggml_cont(ctx->ggml_ctx, vx);
++                }
++                if (ax != nullptr && (ax->view_src != nullptr || !ggml_is_contiguous(ax))) {
++                    ax = ggml_cont(ctx->ggml_ctx, ax);
++                }
++            }
+             sd::ggml_graph_cut::mark_graph_cut(vx, "ltxav.prelude", "vx" + cut_suffix);
+             sd::ggml_graph_cut::mark_graph_cut(ax, "ltxav.prelude", "ax" + cut_suffix);
+ 
+@@ -1781,6 +1792,17 @@
+                                             a_prompt_timestep_mod);
+                 vx         = out.first;
+                 ax         = out.second;
++                if (cut_prelude_outputs) {
++                    // Per-frame gates (I2V) return a reshape view of the gated residual. A cut on a view keeps
++                    // its source chain, so every later block segment recomputed all earlier blocks and streamed
++                    // their weights again (device memory +1.1 GiB per segment). Cut a contiguous copy instead.
++                    if (vx->view_src != nullptr || !ggml_is_contiguous(vx)) {
++                        vx = ggml_cont(ctx->ggml_ctx, vx);
++                    }
++                    if (ax != nullptr && (ax->view_src != nullptr || !ggml_is_contiguous(ax))) {
++                        ax = ggml_cont(ctx->ggml_ctx, ax);
++                    }
++                }
+                 sd::ggml_graph_cut::mark_graph_cut(vx, "ltxav.transformer_blocks." + std::to_string(i), "vx" + cut_suffix);
+                 sd::ggml_graph_cut::mark_graph_cut(ax, "ltxav.transformer_blocks." + std::to_string(i), "ax" + cut_suffix);
+             }

@@ -1,0 +1,192 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "breeze",
+  "aliases": ["breeze-tts-2"],
+  "name": "BreezeTTS 2",
+  "kind": "speech",
+  "runner": "ggml-tts",
+  "server_model": "breeze",
+  "license": "BreezeBlue Research and Non-Commercial License",
+  "license_url": "https://huggingface.co/BreezeBlue/Breeze-TTS-2",
+  "gated": false,
+  "tasks": ["tts", "clone"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true},
+    "ref_audio": {"types": ["wav"], "tasks": ["clone"], "server": "reference_audio_b64", "required": true},
+    "ref_text": {"types": ["txt"], "tasks": ["clone"], "server": "reference_text"}
+  },
+  "params": {
+    "reference_text": {"type": "string", "server": "reference_text"},
+    "instructions": {"type": "string", "flag": "--instructions", "server": "control.instruct"},
+    "temperature": {"type": "float", "min": 0, "max": 5, "server": "temperature"},
+    "top_p": {"type": "float", "min": 0, "max": 1, "server": "top_p"},
+    "top_k": {"type": "int", "min": 0, "max": 2147483647, "server": "top_k"},
+    "max_tokens": {"type": "int", "min": 1, "max": 100000, "server": "max_tokens"},
+    "cfg_scale": {"type": "float", "server": "cfg_scale"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "f32": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-f32.gguf"],
+      "memory_gb": 12.1,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 11.193359375,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "breeze",
+        "backend": "multimodal",
+        "pack": "$file:Breeze-TTS-2-GGUF/breeze-tts-2-f32.gguf",
+        "revision": "6ce7ba8b319aa35d385a9481d69fc03de14ac72f",
+        "dtype": "fp32",
+        "quant": "none",
+        "plugin": "breeze",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8"}
+          }
+        }
+      }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-bf16.gguf"],
+      "memory_gb": 6.7,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 6.20703125,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 6.412109375,
+          "memory_gb_source": "measured"
+        },
+        "rocm": {
+          "memory_gb": 6.75,
+          "memory_gb_source": "estimate"
+        }
+      },
+      "server_config": {
+        "name": "breeze",
+        "backend": "multimodal",
+        "pack": "$file:Breeze-TTS-2-GGUF/breeze-tts-2-bf16.gguf",
+        "revision": "6ce7ba8b319aa35d385a9481d69fc03de14ac72f",
+        "dtype": "bf16",
+        "quant": "none",
+        "plugin": "breeze",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8"}
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-f16.gguf"],
+      "memory_gb": 6.8,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 6.5009765625,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "breeze",
+        "backend": "multimodal",
+        "pack": "$file:Breeze-TTS-2-GGUF/breeze-tts-2-f16.gguf",
+        "revision": "6ce7ba8b319aa35d385a9481d69fc03de14ac72f",
+        "dtype": "fp16",
+        "quant": "none",
+        "plugin": "breeze",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8"}
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-q8_0.gguf"],
+      "memory_gb": 7.3,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 4.1748046875,
+          "memory_gb_source": "measured"
+        },
+        "metal": {
+          "memory_gb": 4.1298828125,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "breeze",
+        "backend": "multimodal",
+        "pack": "$file:Breeze-TTS-2-GGUF/breeze-tts-2-q8_0.gguf",
+        "revision": "6ce7ba8b319aa35d385a9481d69fc03de14ac72f",
+        "dtype": "q8_0",
+        "quant": "q8_0",
+        "plugin": "breeze",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8"}
+          }
+        }
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "files": ["Breeze-TTS-2-GGUF/breeze-tts-2-q4_k.gguf"],
+      "memory_gb": 3.9,
+      "memory_gb_source": "estimate",
+      "memory_by_backend": {
+        "cpu": {
+          "memory_gb": 3.587890625,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "breeze",
+        "backend": "multimodal",
+        "pack": "$file:Breeze-TTS-2-GGUF/breeze-tts-2-q4_k.gguf",
+        "revision": "6ce7ba8b319aa35d385a9481d69fc03de14ac72f",
+        "dtype": "q4_k",
+        "quant": "q4_k",
+        "plugin": "breeze",
+        "$cpu_platform": {
+          "linux": {
+            "options": {"threads": "$cpu_limit:8"}
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "clone": "now",
+    "voice_design": "now",
+    "instructions": "now",
+    "stream": "partial",
+    "languages": "partial",
+    "vocal_events": "partial"
+  }
+}

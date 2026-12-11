@@ -1,0 +1,252 @@
+diff --git a/src/ggml-cpu/ops.cpp b/src/ggml-cpu/ops.cpp
+index e0b473c..0875da4 100644
+--- a/src/ggml-cpu/ops.cpp
++++ b/src/ggml-cpu/ops.cpp
+@@ -6318,26 +6318,28 @@ static void ggml_compute_forward_im2col_f32(
+     {
+         float * const wdata = (float *) dst->data;
+ 
+-        for (int64_t in = 0; in < N; in++) {
+-            for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
+-                for (int64_t iow = 0; iow < OW; iow++) {
+-                    for (int64_t iic = ith; iic < IC; iic += nth) {
+-
+-                        // micro kernel
+-                        float * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
+-                        const float * const src_data = (float *)((char *) src1->data + in*ofs0 + iic*ofs1); // [IH, IW]
+-
+-                        for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
+-                            for (int64_t ikw = 0; ikw < KW; ikw++) {
+-                                const int64_t iiw = iow*s0 + ikw*d0 - p0;
+-                                const int64_t iih = ioh*s1 + ikh*d1 - p1;
+-
+-                                if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
+-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
+-                                } else {
+-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = (src_data[iih*IW + iiw]);
+-                                }
+-                            }
++        // Each thread writes a contiguous block of whole destination rows (no shared cache lines between threads).
++        const int64_t rows = N*OH*OW;
++        const int64_t dr   = (rows + nth - 1)/nth;
++        const int64_t r1   = MIN(dr*ith + dr, rows);
++        for (int64_t row = dr*ith; row < r1; row++) {
++            const int64_t in = row/(OH*OW);
++            const int64_t ioh = row/OW % OH;
++            const int64_t iow = row % OW;
++            for (int64_t iic = 0; iic < IC; iic++) {
++                // micro kernel
++                float * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
++                const float * const src_data = (float *)((char *) src1->data + in*ofs0 + iic*ofs1); // [IH, IW]
++
++                for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
++                    for (int64_t ikw = 0; ikw < KW; ikw++) {
++                        const int64_t iiw = iow*s0 + ikw*d0 - p0;
++                        const int64_t iih = ioh*s1 + ikh*d1 - p1;
++
++                        if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
++                            dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
++                        } else {
++                            dst_data[iic*(KH*KW) + ikh*KW + ikw] = (src_data[iih*IW + iiw]);
+                         }
+                     }
+                 }
+@@ -6358,7 +6360,8 @@ static void ggml_compute_forward_im2col_f16(
+     const ggml_tensor * src0 = dst->src[0];
+     const ggml_tensor * src1 = dst->src[1];
+ 
+-    GGML_ASSERT(src0->type == GGML_TYPE_F16);
++    // The kernel describes the column shape. The matrix multiply reads its weights.
++    GGML_ASSERT(src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_F32);
+     GGML_ASSERT(src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_F32);
+     GGML_ASSERT( dst->type == GGML_TYPE_F16);
+ 
+@@ -6389,41 +6392,43 @@ static void ggml_compute_forward_im2col_f16(
+     int ofs0 = is_2D ? nb13 : nb12;
+     int ofs1 = is_2D ? nb12 : nb11;
+ 
+-    GGML_ASSERT(nb00 == sizeof(ggml_fp16_t));
++    GGML_ASSERT(nb00 == ggml_type_size(src0->type));
+     GGML_ASSERT(nb10 == ggml_type_size(src1->type));
+ 
+     // im2col: [N, IC, IH, IW] => [N, OH, OW, IC*KH*KW]
+     {
+         ggml_fp16_t * const wdata = (ggml_fp16_t *) dst->data;
+ 
+-        for (int64_t in = 0; in < N; in++) {
+-            for (int64_t ioh = 0; ioh < OH; ioh++) { // 1
+-                for (int64_t iow = 0; iow < OW; iow++) {
+-                    for (int64_t iic = ith; iic < IC; iic += nth) {
+-
+-                        // micro kernel
+-                        ggml_fp16_t * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
+-                        const float * const src_data_f32 = src1->type == GGML_TYPE_F32
+-                            ? (const float *)((const char *) src1->data + in*ofs0 + iic*ofs1)
+-                            : nullptr; // [IH, IW]
+-                        const ggml_fp16_t * const src_data_f16 = src1->type == GGML_TYPE_F16
+-                            ? (const ggml_fp16_t *)((const char *) src1->data + in*ofs0 + iic*ofs1)
+-                            : nullptr; // [IH, IW]
+-
+-                        for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
+-                            for (int64_t ikw = 0; ikw < KW; ikw++) {
+-                                const int64_t iiw = iow*s0 + ikw*d0 - p0;
+-                                const int64_t iih = ioh*s1 + ikh*d1 - p1;
+-
+-                                if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
+-                                    dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
+-                                } else {
+-                                    if (src_data_f32 != nullptr) {
+-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(src_data_f32[iih*IW + iiw]);
+-                                    } else {
+-                                        dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_data_f16[iih*IW + iiw];
+-                                    }
+-                                }
++        // Each thread writes a contiguous block of whole destination rows (no shared cache lines between threads).
++        const int64_t rows = N*OH*OW;
++        const int64_t dr   = (rows + nth - 1)/nth;
++        const int64_t r1   = MIN(dr*ith + dr, rows);
++        for (int64_t row = dr*ith; row < r1; row++) {
++            const int64_t in = row/(OH*OW);
++            const int64_t ioh = row/OW % OH;
++            const int64_t iow = row % OW;
++            for (int64_t iic = 0; iic < IC; iic++) {
++                // micro kernel
++                ggml_fp16_t * dst_data = wdata + (in*OH*OW + ioh*OW + iow)*(IC*KH*KW); // [IC, KH, KW]
++                const float * const src_data_f32 = src1->type == GGML_TYPE_F32
++                    ? (const float *)((const char *) src1->data + in*ofs0 + iic*ofs1)
++                    : nullptr; // [IH, IW]
++                const ggml_fp16_t * const src_data_f16 = src1->type == GGML_TYPE_F16
++                    ? (const ggml_fp16_t *)((const char *) src1->data + in*ofs0 + iic*ofs1)
++                    : nullptr; // [IH, IW]
++
++                for (int64_t ikh = 0; ikh < KH; ikh++) {  // 1
++                    for (int64_t ikw = 0; ikw < KW; ikw++) {
++                        const int64_t iiw = iow*s0 + ikw*d0 - p0;
++                        const int64_t iih = ioh*s1 + ikh*d1 - p1;
++
++                        if (iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
++                            dst_data[iic*(KH*KW) + ikh*KW + ikw] = 0;
++                        } else {
++                            if (src_data_f32 != nullptr) {
++                                dst_data[iic*(KH*KW) + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(src_data_f32[iih*IW + iiw]);
++                            } else {
++                                dst_data[iic*(KH*KW) + ikh*KW + ikw] = src_data_f16[iih*IW + iiw];
+                             }
+                         }
+                     }
+@@ -6605,31 +6610,32 @@ static void ggml_compute_forward_im2col_3d_f16(
+     {
+         ggml_fp16_t * const wdata = (ggml_fp16_t *) dst->data;
+ 
+-        for (int64_t in = 0; in < N; in++) {
+-            for (int64_t iod = 0; iod < OD; iod++) {
+-                for (int64_t ioh = 0; ioh < OH; ioh++) {
+-                    for (int64_t iow = 0; iow < OW; iow++) {
+-                        for (int64_t iic = ith; iic < IC; iic += nth) {
+-
+-                            // micro kernel
+-                            ggml_fp16_t * dst_data = wdata + (in*OD*OH_OW + iod*OH_OW + ioh*OW + iow)*IC_KD_KH_KW; // [IC, KD, KH, KW]
+-                            const float * const src_data = (const float *) ((const char *)src1->data + (in*IC + iic)*nb13); // [ID, IH, IW]
+-
+-                            for (int64_t ikd = 0; ikd < KD; ikd++) {
+-                                for (int64_t ikh = 0; ikh < KH; ikh++) {
+-                                    for (int64_t ikw = 0; ikw < KW; ikw++) {
+-                                        const int64_t iiw = iow*s0 + ikw*d0 - p0;
+-                                        const int64_t iih = ioh*s1 + ikh*d1 - p1;
+-                                        const int64_t iid = iod*s2 + ikd*d2 - p2;
+-
+-                                        if (iid < 0 || iid >= ID || iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
+-                                            dst_data[iic*KD_KH_KW + ikd * KH_KW + ikh*KW + ikw] = 0;
+-                                        } else {
+-                                            const float * const s = (const float *) ((const char *)src_data + iid*nb12 + iih*nb11 + iiw*nb10); // [ID, IH, IW]
+-                                            dst_data[iic*KD_KH_KW + ikd * KH_KW + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(*s);
+-                                        }
+-                                    }
+-                                }
++        // Each thread writes a contiguous block of whole destination rows (no shared cache lines between threads).
++        const int64_t rows = N*OD*OH_OW;
++        const int64_t dr   = (rows + nth - 1)/nth;
++        const int64_t r1   = MIN(dr*ith + dr, rows);
++        for (int64_t row = dr*ith; row < r1; row++) {
++            const int64_t in = row/(OD*OH_OW);
++            const int64_t iod = row/OH_OW % OD;
++            const int64_t ioh = row/OW % OH;
++            const int64_t iow = row % OW;
++            for (int64_t iic = 0; iic < IC; iic++) {
++                // micro kernel
++                ggml_fp16_t * dst_data = wdata + (in*OD*OH_OW + iod*OH_OW + ioh*OW + iow)*IC_KD_KH_KW; // [IC, KD, KH, KW]
++                const float * const src_data = (const float *) ((const char *)src1->data + (in*IC + iic)*nb13); // [ID, IH, IW]
++
++                for (int64_t ikd = 0; ikd < KD; ikd++) {
++                    for (int64_t ikh = 0; ikh < KH; ikh++) {
++                        for (int64_t ikw = 0; ikw < KW; ikw++) {
++                            const int64_t iiw = iow*s0 + ikw*d0 - p0;
++                            const int64_t iih = ioh*s1 + ikh*d1 - p1;
++                            const int64_t iid = iod*s2 + ikd*d2 - p2;
++
++                            if (iid < 0 || iid >= ID || iih < 0 || iih >= IH || iiw < 0 || iiw >= IW) {
++                                dst_data[iic*KD_KH_KW + ikd * KH_KW + ikh*KW + ikw] = 0;
++                            } else {
++                                const float * const s = (const float *) ((const char *)src_data + iid*nb12 + iih*nb11 + iiw*nb10); // [ID, IH, IW]
++                                dst_data[iic*KD_KH_KW + ikd * KH_KW + ikh*KW + ikw] = GGML_CPU_FP32_TO_FP16(*s);
+                             }
+                         }
+                     }
+@@ -6696,31 +6702,32 @@ static void ggml_compute_forward_im2col_3d_f32(
+     {
+         float * const wdata = (float *) dst->data;
+ 
+-        for (int64_t in = 0; in < N; in++) {
+-            for (int64_t iod = 0; iod < OD; iod++) {
+-                for (int64_t ioh = 0; ioh < OH; ioh++) {
+-                    for (int64_t iow = 0; iow < OW; iow++) {
+-                        for (int64_t iic = ith; iic < IC; iic += nth) {
+-
+-                            // micro kernel
+-                            float * dst_data = wdata + (in*OD*OH_OW + iod*OH_OW + ioh*OW + iow)*IC_KD_KH_KW; // [IC, KD, KH, KW]
+-                            const float * const src_data = (const float *) ((const char *)src1->data + (in*IC + iic)*nb13); // [ID, IH, IW]
+-
+-                            for (int64_t ikd = 0; ikd < KD; ikd++) {
+-                                for (int64_t ikh = 0; ikh < KH; ikh++) {
+-                                    for (int64_t ikw = 0; ikw < KW; ikw++) {
+-                                        const int64_t iiw = iow*s0 + ikw*d0 - p0;
+-                                        const int64_t iih = ioh*s1 + ikh*d1 - p1;
+-                                        const int64_t iid = iod*s2 + ikd*d2 - p2;
+-
+-                                        if (iid < 0 || iid >= ID || iih < 0 || iih >= IH || iiw < 0 || iiw >= IW || iid < 0 || iid >= ID) {
+-                                            dst_data[iic*KD_KH_KW + ikd * KH_KW + ikh*KW + ikw] = 0;
+-                                        } else {
+-                                            const float * const s = (const float *) ((const char *)src_data + iid*nb12 + iih*nb11 + iiw*nb10); // [ID, IH, IW]
+-                                            dst_data[iic*KD_KH_KW + ikd * KH_KW + ikh*KW + ikw] = *s;
+-                                        }
+-                                    }
+-                                }
++        // Each thread writes a contiguous block of whole destination rows (no shared cache lines between threads).
++        const int64_t rows = N*OD*OH_OW;
++        const int64_t dr   = (rows + nth - 1)/nth;
++        const int64_t r1   = MIN(dr*ith + dr, rows);
++        for (int64_t row = dr*ith; row < r1; row++) {
++            const int64_t in = row/(OD*OH_OW);
++            const int64_t iod = row/OH_OW % OD;
++            const int64_t ioh = row/OW % OH;
++            const int64_t iow = row % OW;
++            for (int64_t iic = 0; iic < IC; iic++) {
++                // micro kernel
++                float * dst_data = wdata + (in*OD*OH_OW + iod*OH_OW + ioh*OW + iow)*IC_KD_KH_KW; // [IC, KD, KH, KW]
++                const float * const src_data = (const float *) ((const char *)src1->data + (in*IC + iic)*nb13); // [ID, IH, IW]
++
++                for (int64_t ikd = 0; ikd < KD; ikd++) {
++                    for (int64_t ikh = 0; ikh < KH; ikh++) {
++                        for (int64_t ikw = 0; ikw < KW; ikw++) {
++                            const int64_t iiw = iow*s0 + ikw*d0 - p0;
++                            const int64_t iih = ioh*s1 + ikh*d1 - p1;
++                            const int64_t iid = iod*s2 + ikd*d2 - p2;
++
++                            if (iid < 0 || iid >= ID || iih < 0 || iih >= IH || iiw < 0 || iiw >= IW || iid < 0 || iid >= ID) {
++                                dst_data[iic*KD_KH_KW + ikd * KH_KW + ikh*KW + ikw] = 0;
++                            } else {
++                                const float * const s = (const float *) ((const char *)src_data + iid*nb12 + iih*nb11 + iiw*nb10); // [ID, IH, IW]
++                                dst_data[iic*KD_KH_KW + ikd * KH_KW + ikh*KW + ikw] = *s;
+                             }
+                         }
+                     }

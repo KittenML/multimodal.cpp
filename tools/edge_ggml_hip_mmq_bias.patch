@@ -1,0 +1,258 @@
+diff --git a/src/ggml-cuda/mmq.cuh b/src/ggml-cuda/mmq.cuh
+--- a/src/ggml-cuda/mmq.cuh
++++ b/src/ggml-cuda/mmq.cuh
+@@ -19,7 +19,7 @@
+ typedef void (*load_tiles_mmq_t)(const char * __restrict__ x, int * x_tile, const int kbx0, const int i_max, const int stride);
+ typedef void (*vec_dot_mmq_t)(const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00);
+ typedef void (*mmq_write_back_t)(const float * __restrict__ sum, const int32_t * __restrict__ get_rows_to_sorted,
+-    float * __restrict__ dst, const int stride, const int i_max, const int j_max);
++    float * __restrict__ dst, const int stride, const int i_max, const int j_max, const float * __restrict__ bias);
+ 
+ enum mmq_q8_1_ds_layout {
+     MMQ_Q8_1_DS_LAYOUT_D4,
+@@ -3188,7 +3188,7 @@
+ template<int mmq_x, int mmq_y, bool need_check>
+ static __device__ __forceinline__ void mmq_write_back_dp4a(
+         const float * __restrict__ sum, const int32_t * __restrict__ ids_dst, float * __restrict__ dst,
+-        const int stride, const int i_max, const int j_max) {
++        const int stride, const int i_max, const int j_max, const float * __restrict__ bias) {
+     constexpr int nwarps = mmq_get_nwarps_device();
+     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+ 
+@@ -3208,7 +3208,11 @@
+                 continue;
+             }
+ 
+-            dst[ids_dst[j]*stride + i] = sum[(j0/nwarps) * (mmq_y/warp_size) + i0/warp_size];
++            float val = sum[(j0/nwarps) * (mmq_y/warp_size) + i0/warp_size];
++            if (bias != nullptr) {
++                val += bias[i]; // ED: fused MUL_MAT + ADD, same float add as the separate op
++            }
++            dst[ids_dst[j]*stride + i] = val;
+         }
+     }
+ }
+@@ -3216,7 +3220,7 @@
+ template<ggml_type type, int mmq_x, int mmq_y, bool need_check>
+ static __device__ __forceinline__ void mmq_write_back_mma(
+         const float * __restrict__ sum, const int * __restrict__ ids_dst, float * __restrict__ dst,
+-        const int stride, const int i_max, const int j_max) {
++        const int stride, const int i_max, const int j_max, const float * __restrict__ bias) {
+ 
+     constexpr int granularity = mmq_get_granularity_device(mmq_x);
+     constexpr int nwarps = mmq_get_nwarps_device();
+@@ -3256,7 +3260,11 @@
+                     continue;
+                 }
+ 
+-                dst[ids_dst[j]*stride + i] = sum[(j0/tile_C::J + n)*tile_C::ne + l];
++                float val = sum[(j0/tile_C::J + n)*tile_C::ne + l];
++                if (bias != nullptr) {
++                    val += bias[i]; // ED: fused MUL_MAT + ADD, same float add as the separate op
++                }
++                dst[ids_dst[j]*stride + i] = val;
+             }
+         }
+     }
+@@ -3450,7 +3458,8 @@
+         const char * __restrict__ x, const int offset_x, const int * __restrict__ y,
+         const int * __restrict__ ids_dst, float * __restrict__ dst, float * __restrict__ tmp_fixup,
+         const int stride_row_x, const int ncols_y, const int stride_col_dst,
+-        const int tile_x_max_i, const int tile_y_max_j, const int kb0_start, const int kb0_stop) {
++        const int tile_x_max_i, const int tile_y_max_j, const int kb0_start, const int kb0_stop,
++        const float * __restrict__ bias) {
+ 
+     constexpr int              warp_size  = ggml_cuda_get_physical_warp_size();
+     constexpr int              nwarps     = mmq_get_nwarps_device();
+@@ -3520,9 +3529,9 @@
+     }
+ 
+     if (fixup) {
+-        write_back(sum, ids_dst, tmp_fixup + blockIdx.x*(mmq_x*mmq_y), mmq_y, mmq_y, mmq_x);
++        write_back(sum, ids_dst, tmp_fixup + blockIdx.x*(mmq_x*mmq_y), mmq_y, mmq_y, mmq_x, nullptr);
+     } else {
+-        write_back(sum, ids_dst, dst, stride_col_dst, tile_x_max_i, tile_y_max_j);
++        write_back(sum, ids_dst, dst, stride_col_dst, tile_x_max_i, tile_y_max_j, bias);
+     }
+ }
+ 
+@@ -3544,6 +3553,7 @@
+ static __global__ void mul_mat_q(
+         const char * __restrict__ x, const int * __restrict__ y, const int32_t * __restrict__ ids_dst,
+         const int32_t * __restrict__ expert_bounds, float * __restrict__ dst, float * __restrict__ tmp_fixup,
++        const float * __restrict__ bias,
+         const uint3 blocks_per_ne00, const int nrows_x, const int ncols_dst, const int stride_row_x, const int ncols_y, const int stride_col_dst,
+         const uint3 channel_ratio, const uint3 nchannels_y, const int stride_channel_x, const int stride_channel_y, const int stride_channel_dst,
+         const uint3 sample_ratio, const uint3 nsamples_y, const int stride_sample_x, const int stride_sample_y, const int stride_sample_dst,
+@@ -3632,7 +3642,7 @@
+         constexpr bool fixup = false;
+         mul_mat_q_process_tile<type, mmq_x, need_check, fixup>
+             (x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
+-             tile_x_max_i, tile_y_max_j, 0, blocks_per_ne00.z);
++             tile_x_max_i, tile_y_max_j, 0, blocks_per_ne00.z, bias != nullptr ? bias + it*mmq_y : nullptr);
+         return;
+     }
+ #endif // (defined(GGML_USE_HIP) && !defined(CDNA4) && !defined(CDNA3)) || __CUDA_ARCH__ < GGML_CUDA_CC_VOLTA
+@@ -3712,7 +3722,7 @@
+         constexpr bool fixup = false; // All but (potentially) the last iterations write their data to dst rather than the fixup buffer.
+         mul_mat_q_process_tile<type, mmq_x, need_check, fixup>
+             (x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
+-             tile_x_max_i, tile_y_max_j, kb0_start, kb0_stop);
++             tile_x_max_i, tile_y_max_j, kb0_start, kb0_stop, nullptr);
+ 
+         kbc += blocks_per_ne00.z;
+         kbc -= fastmodulo(kbc, blocks_per_ne00);
+@@ -3781,7 +3791,7 @@
+     constexpr bool fixup = true; // Last index writes its data to fixup buffer to avoid data races with other blocks.
+     mul_mat_q_process_tile<type, mmq_x, need_check, fixup>
+         (x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
+-         tile_x_max_i, tile_y_max_j, kb0_start, kb0_stop);
++         tile_x_max_i, tile_y_max_j, kb0_start, kb0_stop, nullptr);
+ }
+ 
+ template <ggml_type type, int mmq_x, bool need_check>
+@@ -3929,6 +3939,7 @@
+     int64_t nchannels_x; int64_t nchannels_y; int64_t stride_channel_x; int64_t stride_channel_y; int64_t stride_channel_dst;
+     int64_t nsamples_x; int64_t nsamples_y; int64_t stride_sample_x; int64_t stride_sample_y; int64_t stride_sample_dst;
+     bool use_stream_k; int64_t ncols_max;
++    const float * bias = nullptr; // ED: per-row bias added in the write-back (tiling path only, no stream-k)
+ };
+ 
+ static bool ed_cuda_mmq_env_flag_enabled(const char * name) {
+@@ -3988,7 +3999,7 @@
+         if (args.nrows_x % mmq_y == 0) {
+             constexpr bool need_check = false;
+             mul_mat_q<type, mmq_x, need_check><<<block_nums_xy_tiling, block_dims, nbytes_shared, stream>>>
+-                (args.x, args.y, args.ids_dst, args.expert_bounds, args.dst, nullptr,
++                (args.x, args.y, args.ids_dst, args.expert_bounds, args.dst, nullptr, args.bias,
+                  blocks_per_ne00_fd, args.nrows_x, args.ncols_dst, args.stride_row_x, args.ncols_y, args.nrows_dst,
+                  channel_ratio_fd, nchannels_y_fd, args.stride_channel_x, args.stride_channel_y, args.stride_channel_dst,
+                  sample_ratio_fd, nsamples_y_fd, args.stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
+@@ -3996,7 +4007,7 @@
+         } else {
+             constexpr bool need_check = true;
+             mul_mat_q<type, mmq_x, need_check><<<block_nums_xy_tiling, block_dims, nbytes_shared, stream>>>
+-                (args.x, args.y, args.ids_dst, args.expert_bounds, args.dst, nullptr,
++                (args.x, args.y, args.ids_dst, args.expert_bounds, args.dst, nullptr, args.bias,
+                  blocks_per_ne00_fd, args.nrows_x, args.ncols_dst, args.stride_row_x, args.ncols_y, args.nrows_dst,
+                  channel_ratio_fd, nchannels_y_fd, args.stride_channel_x, args.stride_channel_y, args.stride_channel_dst,
+                  sample_ratio_fd, nsamples_y_fd, args.stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
+@@ -4040,7 +4051,7 @@
+     if (args.nrows_x % mmq_y == 0) {
+         constexpr bool need_check = false;
+         mul_mat_q<type, mmq_x, need_check><<<block_nums_stream_k, block_dims, nbytes_shared, stream>>>
+-            (args.x, args.y, args.ids_dst, args.expert_bounds, args.dst, tmp_fixup.ptr,
++            (args.x, args.y, args.ids_dst, args.expert_bounds, args.dst, tmp_fixup.ptr, nullptr,
+              blocks_per_ne00_fd, args.nrows_x, args.ncols_dst, args.stride_row_x, args.ncols_y, args.nrows_dst,
+              channel_ratio_fd, nchannels_y_fd, args.stride_channel_x, args.stride_channel_y, args.stride_channel_dst,
+              sample_ratio_fd, nsamples_y_fd, args.stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
+@@ -4058,7 +4069,7 @@
+     } else {
+         constexpr bool need_check = true;
+         mul_mat_q<type, mmq_x, need_check><<<block_nums_stream_k, block_dims, nbytes_shared, stream>>>
+-            (args.x, args.y, args.ids_dst, args.expert_bounds, args.dst, tmp_fixup.ptr,
++            (args.x, args.y, args.ids_dst, args.expert_bounds, args.dst, tmp_fixup.ptr, nullptr,
+              blocks_per_ne00_fd, args.nrows_x, args.ncols_dst, args.stride_row_x, args.ncols_y, args.nrows_dst,
+              channel_ratio_fd, nchannels_y_fd, args.stride_channel_x, args.stride_channel_y, args.stride_channel_dst,
+              sample_ratio_fd, nsamples_y_fd, args.stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
+@@ -4202,7 +4213,8 @@
+ // -------------------------------------------------------------------------------------------------------------------------
+ 
+ void ggml_cuda_mul_mat_q(
+-        ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst);
++        ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
++        const float * bias = nullptr);
+ 
+ void ggml_cuda_op_mul_mat_q(
+     ggml_backend_cuda_context & ctx,
+diff --git a/src/ggml-cuda/mmq.cu b/src/ggml-cuda/mmq.cu
+--- a/src/ggml-cuda/mmq.cu
++++ b/src/ggml-cuda/mmq.cu
+@@ -249,7 +249,8 @@
+ }
+ 
+ void ggml_cuda_mul_mat_q(
+-        ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
++        ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
++        const float * bias) {
+     GGML_ASSERT(        src1->type == GGML_TYPE_F32);
+     GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
+     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
+@@ -294,6 +295,7 @@
+ 
+     const bool use_stream_k = (GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA)
+                             || GGML_CUDA_CC_IS_CDNA(cc);
++    GGML_ASSERT(bias == nullptr || (!use_stream_k && !ids)); // the fused bias is only written by the tiling path
+ 
+     // TODO: tighter pool buffer size vs q8 path
+     const bool use_native_fp4 = blackwell_mma_available(cc) && (src0->type == GGML_TYPE_MXFP4 || src0->type == GGML_TYPE_NVFP4);
+@@ -332,7 +334,7 @@
+             ne00, ne01, ne1, s01, ne11, s1,
+             ne02, ne12, s02, s12, s2,
+             ne03, ne13, s03, s13, s3,
+-            use_stream_k, ne1};
++            use_stream_k, ne1, bias};
+         cudaEvent_t profile_start = ggml_cuda_mmq_phase_profile_start(stream);
+         ggml_cuda_mul_mat_q_switch_type(ctx, args, stream);
+         ggml_cuda_mmq_phase_profile_stop(profile_start, stream, "mmq_kernel", src0, src1, dst, ne01, ne1, ne10);
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -7475,6 +7475,43 @@
+ }
+ 
+ // try and fuse nodes and return the number of nodes to skip
++// ED: fold a per-row bias ADD into the MMQ write-back (tiling path, no stream-k). The separate ADD re-read and re-wrote the
++// whole [rows, tokens] F32 output; for LTX-2.5 at 2352 video tokens that was ~50 ms of each DiT forward on an RX 7900 XTX.
++// ED_MMQ_BIAS_FUSION=0 (or GGML_CUDA_DISABLE_FUSION=1) keeps the separate ADD.
++static bool ggml_cuda_should_fuse_mul_mat_bias_mmq(const ggml_backend_cuda_context * ctx, const ggml_tensor * mm_node,
++                                                   const ggml_tensor * bias_node) {
++    static const bool disabled = [] {
++        const char * v = getenv("ED_MMQ_BIAS_FUSION");
++        return v != nullptr && v[0] == '0';
++    }();
++    if (disabled || mm_node->op != GGML_OP_MUL_MAT || bias_node->op != GGML_OP_ADD || bias_node->src[0] != mm_node) {
++        return false;
++    }
++    const ggml_tensor * src0 = mm_node->src[0];
++    const ggml_tensor * src1 = mm_node->src[1];
++    const ggml_tensor * bias = bias_node->src[1];
++    if (!ggml_is_quantized(src0->type) || src1->type != GGML_TYPE_F32 || mm_node->type != GGML_TYPE_F32 ||
++        bias_node->type != GGML_TYPE_F32 || bias->type != GGML_TYPE_F32) {
++        return false;
++    }
++    if (!ggml_are_same_shape(mm_node, bias_node) || !ggml_is_contiguous(bias) || bias->ne[0] != mm_node->ne[0] ||
++        ggml_nelements(bias) != mm_node->ne[0] || !ggml_is_contiguous(bias_node)) {
++        return false;
++    }
++    if (mm_node->ne[2] != 1 || mm_node->ne[3] != 1 || src1->ne[1] <= MMVQ_MAX_BATCH_SIZE) {
++        return false;
++    }
++    if (ggml_backend_buft_is_cuda_split(src0->buffer->buft) ||
++        (ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE && src0->view_src)) {
++        return false;
++    }
++    const int cc = ggml_cuda_info().devices[ctx->device].cc;
++    if ((GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) >= GGML_CUDA_CC_VOLTA) || GGML_CUDA_CC_IS_CDNA(cc)) {
++        return false; // stream-k MMQ: partial tiles are summed by the fixup kernel
++    }
++    return ggml_cuda_should_use_mmq(src0->type, cc, src1->ne[1], /*n_experts=*/0, mm_node->ne[0], src0->ne[0], mm_node->name);
++}
++
+ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+ 
+     static bool disable_fusion = getenv("GGML_CUDA_DISABLE_FUSION") != nullptr && std::atoi(getenv("GGML_CUDA_DISABLE_FUSION"));
+@@ -7864,6 +7901,13 @@
+             fused_mul_mat_vec = true;
+             fused_node_count  = 2;
+             break;
++        }
++
++        if (bias_op == GGML_OP_ADD && ggml_cuda_should_fuse_mul_mat_bias_mmq(cuda_ctx, mm_node, bias_node)) {
++            ggml_cuda_mul_mat_q(*cuda_ctx, src0, src1, nullptr, bias_node, (const float *) bias_tensor->data);
++            fused_mul_mat_vec = true;
++            fused_node_count  = 2;
++            break;
+         }
+ 
+         if (bias_op == GGML_OP_ADD && ggml_cuda_should_fuse_mul_mat_bias_cublas(mm_node, bias_node)) {

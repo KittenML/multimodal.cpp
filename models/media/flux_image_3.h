@@ -1,0 +1,92 @@
+#pragma once
+
+#include <array>
+#include <span>
+
+struct ggml_backend;
+struct ggml_context;
+struct ggml_tensor;
+struct ggml_cgraph;
+
+namespace vc::media {
+
+struct FluxImage3BlockWeights {
+  ggml_tensor* query;
+  ggml_tensor* key;
+  ggml_tensor* value;
+  ggml_tensor* query_norm;
+  ggml_tensor* key_norm;
+  ggml_tensor* attention_out;
+  ggml_tensor* mlp_in;
+  ggml_tensor* mlp_out;
+};
+
+// One packed block with tensor rows in token order. Positions hold four
+// adjacent-pair RoPE axes. The optional mask keeps different samples separate.
+ggml_tensor* flux_image_3_block(ggml_context* context,
+                              ggml_tensor* hidden,
+                              ggml_tensor* shift,
+                              ggml_tensor* scale,
+                              ggml_tensor* gate,
+                              const std::array<ggml_tensor*, 4>& positions,
+                              ggml_tensor* mask,
+                              const FluxImage3BlockWeights& weights,
+                              bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
+                              bool fused_attention = false);
+
+struct FluxImage3Stream {
+  ggml_tensor* tokens;
+  ggml_tensor* timesteps;
+  std::array<ggml_tensor*, 4> positions;
+  ggml_tensor* projection;  // null: tokens are already projected to the model width
+  ggml_tensor* early_modulation;
+  ggml_tensor* joint_modulation;
+  std::span<const FluxImage3BlockWeights> early_blocks;
+};
+
+struct FluxImage3DenoiserWeights {
+  ggml_tensor* time_in;
+  ggml_tensor* time_out;
+  ggml_tensor* reference_time_in;
+  ggml_tensor* reference_time_out;
+  ggml_tensor* final_modulation;
+  ggml_tensor* final_projection;
+  std::span<const FluxImage3BlockWeights> joint_blocks;
+};
+
+// Denoise one sample. Streams are target latents, ordered reference latents,
+// and text context. The reference stream can be absent for text-to-image.
+// Makes every MUL_MAT under output whose weight leaf is not F32 compute in FP32, so compact (Q8_0 or BF16) storage
+// computes like F32 storage. Call before building the real graph. Without blas each matmul reads an in-graph F32 copy;
+// pass the real graph as ordered and each cast lands right before its matmul, so one F32 weight copy is alive at a time.
+// A matmul the blas backend accepts keeps its packed weight: with OpenBLAS linked (MM_FLUX_CBLAS) it becomes a panel
+// op (cache-sized FP32 panels, per-thread SGEMM); otherwise ggml-blas expands it into one reused FP32 buffer.
+void flux_image_3_float32_weights(ggml_context* context, ggml_tensor* output, ggml_backend* blas = nullptr,
+                                  ggml_cgraph* ordered = nullptr);
+// CPU only: rewrites every MUL_MAT under output whose weight leaf is Q8_0 into an AVX2 kernel that reads the
+// GGUF blocks in place and computes in FP32 (exact dequantization, FP32 FMA sums), instead of an in-graph F32
+// copy of the weight. Returns false (graph unchanged) without AVX2/FMA/F16C. Call before flux_image_3_float32_weights.
+bool flux_image_3_cpu_q8_matmuls(ggml_context* context, ggml_tensor* output);
+
+// Rewrites every MUL_MAT under output with a Q8_0 weight leaf and an F32 input so the input is split into
+// `planes` (2 or 3) stacked pieces whose products are summed: with 8-bit activation kernels (MMQ) the result
+// keeps about 8 * planes bits of each input block instead of 8. When `backend` runs such a matmul in one kernel
+// (src1 precision F32 or F16 accepted for Q8_0), only the precision is set. Call before building the real graph.
+void flux_image_3_activation_planes(ggml_context* context, ggml_tensor* output, int planes, ggml_backend* backend = nullptr);
+// Marks every MUL_MAT under output whose weight leaf is quantized: src1 may be rounded to F16 but not quantized,
+// and sums accumulate in F32 (GGML_PREC_F16 / GGML_PREC_F32). Needs a GGML that honours it (tools/flux_q8f16_ggml.patch).
+void flux_image_3_float16_activations(ggml_context* context, ggml_tensor* output);
+// Marks every MUL_MAT under output whose weight leaf is BF16 with GGML_PREC_BF16, so a GPU backend runs it as a
+// BF16 tensor-core GEMM (inputs rounded to BF16, as the publisher's BF16 pipeline does) instead of widening the
+// weight to FP32 SGEMM. On NVIDIA, GGML accumulates and writes these in FP32. The pipeline keeps FP32 for the rest.
+void flux_image_3_bfloat16_matmuls(ggml_context* context, ggml_tensor* output);
+
+ggml_tensor* flux_image_3_denoiser(ggml_context* context,
+                                 const std::array<FluxImage3Stream, 3>& streams,
+                                 const std::array<ggml_tensor*, 4>& joint_positions,
+                                 ggml_tensor* reference_time,
+                                 const FluxImage3DenoiserWeights& weights,
+                                 bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
+                                 bool fused_attention = false);
+
+}  // namespace vc::media

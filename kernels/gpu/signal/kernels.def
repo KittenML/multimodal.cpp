@@ -1,0 +1,4 @@
+// kernels/gpu/signal/kernels.def: the signal kernels for cuda, one line each (vc/kernel_registry.h):
+//   MM_KERNEL(family, name, hw, launcher, dtypes, determinism)
+// Owner: the signal family agent (one writer per family). Example (not compiled):
+//   MM_KERNEL(signal, example_f32, cuda, mm_signal_example_f32_launch, "f32", BatchInvariant)

@@ -1,0 +1,62 @@
+diff --git a/src/common/model-file.cpp b/src/common/model-file.cpp
+index 635429f..249ac60 100644
+--- a/src/common/model-file.cpp
++++ b/src/common/model-file.cpp
+@@ -535,6 +535,13 @@ ModelIdentity read_identity(const ModelFile & file) {
+     }
+
+     const uint32_t value = file.u32("general.file_type");
++    if (value == 32) {
++        const std::string architecture = file.str("general.architecture");
++        if (architecture != "qwen3-asr" &&
++                (architecture != "fastconformer" || file.str("fastconformer.decoder.kind") != "tdt")) {
++            throw file_error("BF16 weights are unavailable for " + architecture + "; " + file.remedy());
++        }
++    }
+     const WeightType * named = nullptr;
+     std::string known;
+     for (const WeightType & t : weight_types()) {
+diff --git a/src/common/storage.cpp b/src/common/storage.cpp
+index 27e4fbb..371cb04 100644
+--- a/src/common/storage.cpp
++++ b/src/common/storage.cpp
+@@ -34,6 +34,7 @@ const std::vector<WeightType> & weight_types() {
+         {0, GGML_TYPE_F32, kFirstLayoutRelease}, {1, GGML_TYPE_F16, kFirstLayoutRelease}, {7, GGML_TYPE_Q8_0, kFirstLayoutRelease},
+         {18, GGML_TYPE_Q6_K, "0.8.0"},           {16, GGML_TYPE_Q5_K, "0.8.0"},           {14, GGML_TYPE_Q4_K, "0.8.0"},
+         {25, GGML_TYPE_IQ4_NL, "0.9.1"},
++        {32, GGML_TYPE_BF16, kFirstLayoutRelease},
+     };
+     return types;
+ }
+@@ -55,6 +56,7 @@ Storage quantized_storage(std::vector<Since> since) {
+     static const std::vector<Storage::Choice> every = {
+         {GGML_TYPE_F32, {GGML_TYPE_F32}},
+         {GGML_TYPE_F16, {GGML_TYPE_F16}},
++        {GGML_TYPE_BF16, {GGML_TYPE_BF16}},
+         {GGML_TYPE_Q8_0, {GGML_TYPE_Q8_0, GGML_TYPE_F16}},
+         {GGML_TYPE_Q6_K, {GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, GGML_TYPE_F16}},
+         {GGML_TYPE_Q5_K, {GGML_TYPE_Q5_K, GGML_TYPE_Q8_0, GGML_TYPE_F16}},
+diff --git a/src/families/fastconformer/layout.cpp b/src/families/fastconformer/layout.cpp
+index 69078b5..5a266ad 100644
+--- a/src/families/fastconformer/layout.cpp
++++ b/src/families/fastconformer/layout.cpp
+@@ -20,6 +20,7 @@ namespace {
+  */
+ const Storage kMatrix = quantized_storage({{GGML_TYPE_F32, kFirstLayoutRelease},
+                                            {GGML_TYPE_F16, kFirstLayoutRelease},
++                                           {GGML_TYPE_BF16, kFirstLayoutRelease},
+                                            {GGML_TYPE_Q8_0, "0.8.0"},
+                                            {GGML_TYPE_Q6_K, "0.8.0"},
+                                            {GGML_TYPE_Q5_K, "0.8.0"},
+diff --git a/src/families/qwen3-asr/layout.cpp b/src/families/qwen3-asr/layout.cpp
+index c803686..c634149 100644
+--- a/src/families/qwen3-asr/layout.cpp
++++ b/src/families/qwen3-asr/layout.cpp
+@@ -25,6 +25,7 @@ namespace {
+  */
+ const Storage kMatrix = quantized_storage({{GGML_TYPE_F32, kFirstLayoutRelease},
+                                            {GGML_TYPE_F16, kFirstLayoutRelease},
++                                           {GGML_TYPE_BF16, kFirstLayoutRelease},
+                                            {GGML_TYPE_Q8_0, kFirstLayoutRelease},
+                                            {GGML_TYPE_Q6_K, "0.8.0"},
+                                            {GGML_TYPE_Q5_K, "0.8.0"},

@@ -1,0 +1,30 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -2875,10 +2875,12 @@ static struct ggml_cgraph * whisper_build_graph_decoder(
+                 model.d_ln_b);
+     }
+
+-    // compute logits only for the last token
+-    // comment this line to compute logits for all n_tokens
+-    // might be useful in the future
+-    //cur = ggml_view_2d(ctx0, cur, cur->ne[0], 1, cur->nb[1], (cur->ne[1] - 1)*cur->nb[1]);
++    // Prompt prefill normally consumes only the last token's logits.
++    // Preserve the full projection when any earlier row is requested.
++    if (n_tokens > 1 && batch.logits[n_tokens - 1] &&
++        std::none_of(batch.logits, batch.logits + n_tokens - 1, [](int8_t flag) { return flag != 0; })) {
++        cur = ggml_view_2d(ctx0, cur, cur->ne[0], 1, cur->nb[1], (n_tokens - 1) * cur->nb[1]);
++    }
+
+     struct ggml_tensor * logits = ggml_mul_mat(ctx0, model.d_te, cur);
+
+@@ -3015,7 +3017,8 @@ static bool whisper_decode_internal(
+         if (batch.logits[i] == 0) {
+             continue;
+         }
+-        ggml_backend_tensor_get(logits, logits_out.data() + (n_vocab*i), sizeof(float)*(n_vocab*i), sizeof(float)*n_vocab);
++        const int src_row = logits->ne[1] == 1 ? 0 : i;
++        ggml_backend_tensor_get(logits, logits_out.data() + (n_vocab*i), sizeof(float)*(n_vocab*src_row), sizeof(float)*n_vocab);
+     }
+
+     if (batch.n_tokens > 1) {

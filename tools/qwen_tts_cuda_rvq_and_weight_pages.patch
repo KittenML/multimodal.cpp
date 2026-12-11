@@ -1,0 +1,180 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2b31aae..2c1c707 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -107,6 +107,15 @@ macro(link_ggml_backends target)
+                               -Wno-unused-parameter -Wno-unused-function -Wno-sign-conversion)
+     endif()
+     target_link_libraries(${target} PRIVATE ggml Threads::Threads)
++    if(MM_QWEN_RVQ_BLAS)
++        find_path(MM_QWEN_CBLAS_INCLUDE_DIR NAMES cblas.h)
++        find_library(MM_QWEN_OPENBLAS_LIBRARY NAMES openblas)
++        if(MM_QWEN_CBLAS_INCLUDE_DIR AND MM_QWEN_OPENBLAS_LIBRARY)
++            target_include_directories(${target} PRIVATE ${MM_QWEN_CBLAS_INCLUDE_DIR})
++            target_compile_definitions(${target} PRIVATE MM_QWEN_RVQ_BLAS)
++            target_link_libraries(${target} PRIVATE ${MM_QWEN_OPENBLAS_LIBRARY})
++        endif()
++    endif()
+     if(TARGET ggml-base)
+         target_link_libraries(${target} PRIVATE ggml-base)
+     endif()
+diff --git a/src/gguf-weights.h b/src/gguf-weights.h
+index 8f791c1..e51b3cc 100644
+--- a/src/gguf-weights.h
++++ b/src/gguf-weights.h
+@@ -199,7 +199,7 @@ static struct ggml_tensor * gf_load_tensor(WeightCtx *         wctx,
+     const void * data   = gf.mapping + gf.data_offset + offset;
+     size_t       nbytes = ggml_nbytes(src);
+ 
+-    wctx->pending.push_back({ tensor, data, nbytes, 0 });
++    wctx->pending.push_back({ tensor, data, nbytes, 0, true });
+     return tensor;
+ }
+ 
+@@ -322,9 +322,9 @@ static struct ggml_tensor * gf_load_qkv_fused(WeightCtx *         wctx,
+         return gf.mapping + gf.data_offset + gguf_get_tensor_offset(gf.gguf, idx);
+     };
+ 
+-    wctx->pending.push_back({ fused, get_data(q_name), q_bytes, 0 });
+-    wctx->pending.push_back({ fused, get_data(k_name), k_bytes, q_bytes });
+-    wctx->pending.push_back({ fused, get_data(v_name), v_bytes, q_bytes + k_bytes });
++    wctx->pending.push_back({ fused, get_data(q_name), q_bytes, 0, true });
++    wctx->pending.push_back({ fused, get_data(k_name), k_bytes, q_bytes, true });
++    wctx->pending.push_back({ fused, get_data(v_name), v_bytes, q_bytes + k_bytes, true });
+     return fused;
+ }
+ 
+diff --git a/src/quantizer-encode.h b/src/quantizer-encode.h
+index 562f8d6..002a0bb 100644
+--- a/src/quantizer-encode.h
++++ b/src/quantizer-encode.h
+@@ -33,6 +33,11 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <string>
++#include <string_view>
++
++#ifdef MM_QWEN_RVQ_BLAS
++#include <cblas.h>
++#endif
+ 
+ #define QUANT_ENC_NUM_SEMANTIC 1
+ #define QUANT_ENC_NUM_ACOUSTIC 15
+@@ -196,9 +201,23 @@ static void quant_encode_side_loop(const QwenQuantizerEncodeHost * h,
+     int E = h->codebook_size;
+ 
+     std::vector<int32_t> layer_codes((size_t) T);
++#ifdef MM_QWEN_RVQ_BLAS
++    const char * blas_mode = std::getenv("MM_QWEN_RVQ_BLAS");
++    const bool use_blas = blas_mode && std::string_view(blas_mode) == "1";
++    std::vector<float> scores;
++    if (use_blas) {
++        scores.resize((size_t) T * (size_t) E);
++    }
++#endif
+     for (int l = 0; l < h->num_layers; l++) {
+         const float * codebook = h->codebooks[l].data();
+         const float * cb_sqsum = h->sqsum[l].data();
++#ifdef MM_QWEN_RVQ_BLAS
++        if (use_blas) {
++            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T, E, D,
++                        -2.0f, res.data(), D, codebook, D, 0.0f, scores.data(), E);
++        }
++#endif
+ 
+         // For each frame t: idx = argmin_e (||c_e||^2 - 2 <res_t, c_e>)
+         for (int t = 0; t < T; t++) {
+@@ -206,12 +225,20 @@ static void quant_encode_side_loop(const QwenQuantizerEncodeHost * h,
+             int           best_e  = 0;
+             float         best_sc = INFINITY;
+             for (int e = 0; e < E; e++) {
+-                const float * c   = codebook + (size_t) e * (size_t) D;
+-                float         dot = 0.0f;
+-                for (int d = 0; d < D; d++) {
+-                    dot += r[d] * c[d];
++                float sc;
++#ifdef MM_QWEN_RVQ_BLAS
++                if (use_blas) {
++                    sc = cb_sqsum[e] + scores[(size_t) t * (size_t) E + (size_t) e];
++                } else
++#endif
++                {
++                    const float * c = codebook + (size_t) e * (size_t) D;
++                    float dot = 0.0f;
++                    for (int d = 0; d < D; d++) {
++                        dot += r[d] * c[d];
++                    }
++                    sc = cb_sqsum[e] - 2.0f * dot;
+                 }
+-                float sc = cb_sqsum[e] - 2.0f * dot;
+                 if (sc < best_sc) {
+                     best_sc = sc;
+                     best_e  = e;
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index 7e76ad3..78a0c45 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -15,6 +15,13 @@
+ #include "qt-error.h"
+ 
+ #include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#ifdef __linux__
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
+ #include <cstdio>
+ #include <memory>
+ #include <vector>
+@@ -28,6 +35,7 @@ struct WeightCtx {
+         const void *         src;
+         size_t               nbytes;
+         size_t               offset;  // byte offset into dst tensor (0 for regular loads)
++        bool                 mapped_file = false;
+     };
+ 
+     std::vector<PendingCopy> pending;
+@@ -61,12 +69,41 @@ static bool wctx_alloc(WeightCtx * wctx, ggml_backend_t backend) {
+     // backend based on weight location (avoids fallback through expansion).
+     ggml_backend_buffer_set_usage(wctx->buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+     size_t total = 0;
++#ifdef __linux__
++    const char * drop = std::getenv("MM_QWEN_TTS_DROP_COPIED_WEIGHT_PAGES");
++    const long page_size = sysconf(_SC_PAGESIZE);
++    const auto device = ggml_backend_get_device(backend);
++    // On by default for GPU weights: once uploaded, their mapped file pages only
++    // inflate RSS. MM_QWEN_TTS_DROP_COPIED_WEIGHT_PAGES=0 keeps them (A/B).
++    const bool release = !(drop && std::strcmp(drop, "0") == 0) && page_size > 0 && device &&
++                         ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU;
++    size_t discarded = 0;
++#endif
+     for (auto & pc : wctx->pending) {
+         ggml_backend_tensor_set(pc.tensor, pc.src, pc.offset, pc.nbytes);
++#ifdef __linux__
++        // Keep host-side codec embedding lookups resident. Interior pages
++        // of other GPU weights are clean and can fault back if needed.
++        if (release && pc.mapped_file && pc.nbytes >= 1024 * 1024 &&
++            !std::strstr(ggml_get_name(pc.tensor), "codec_embd")) {
++            const auto page = static_cast<uintptr_t>(page_size);
++            const auto from = reinterpret_cast<uintptr_t>(pc.src);
++            const auto first = (from + page - 1) / page * page;
++            const auto last = (from + pc.nbytes) / page * page;
++            if (last > first && madvise(reinterpret_cast<void *>(first), last - first, MADV_DONTNEED) == 0) {
++                discarded += last - first;
++            }
++        }
++#endif
+         total += pc.nbytes;
+     }
+     qt_log(QT_LOG_INFO, "[WeightCtx] Loaded %zu tensors, %.1f MB into backend", wctx->pending.size(),
+            (float) total / (1024 * 1024));
++#ifdef __linux__
++    if (discarded) {
++        qt_log(QT_LOG_INFO, "[WeightCtx] Released %.1f MiB of copied file pages", static_cast<double>(discarded) / (1024.0 * 1024.0));
++    }
++#endif
+     wctx->pending.clear();
+     wctx->staging.clear();
+     return true;

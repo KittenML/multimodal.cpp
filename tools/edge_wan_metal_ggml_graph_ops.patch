@@ -1,0 +1,262 @@
+--- a/src/ggml-metal/ggml-metal-impl.h
++++ b/src/ggml-metal/ggml-metal-impl.h
+@@ -1007,6 +1007,10 @@
+     uint64_t nb1;
+     uint64_t nb2;
+     uint64_t nb3;
++    int32_t  left0;
++    int32_t  left1;
++    int32_t  left2;
++    int32_t  left3;
+ } ggml_metal_kargs_pad;
+ 
+ typedef struct {
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4034,7 +4034,11 @@
+         /*.nb0  =*/ nb0,
+         /*.nb1  =*/ nb1,
+         /*.nb2  =*/ nb2,
+-        /*.nb3  =*/ nb3
++        /*.nb3  =*/ nb3,
++        ggml_get_op_params_i32(op, 0),
++        ggml_get_op_params_i32(op, 2),
++        ggml_get_op_params_i32(op, 4),
++        ggml_get_op_params_i32(op, 6)
+     };
+ 
+     auto pipeline = ggml_metal_library_get_pipeline_pad(lib, op);
+--- a/src/ggml-metal/ggml-metal-device.m
++++ b/src/ggml-metal/ggml-metal-device.m
+@@ -1135,8 +1135,7 @@
+                 return false;
+             }
+ 
+-            return (ggml_get_op_params_i32(op, 0) == 0) && (ggml_get_op_params_i32(op, 2) == 0) &&
+-                   (ggml_get_op_params_i32(op, 4) == 0) && (ggml_get_op_params_i32(op, 6) == 0);
++            return op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+         case GGML_OP_PAD_REFLECT_1D:
+         case GGML_OP_TIMESTEP_EMBEDDING:
+         case GGML_OP_LEAKY_RELU:
+--- a/src/ggml-metal/ggml-metal.metal
++++ b/src/ggml-metal/ggml-metal.metal
+@@ -5354,27 +5354,22 @@
+     const int64_t i2 = tgpig.y;
+     const int64_t i1 = tgpig.x;
+ 
+-    const int64_t i03 = i3;
+-    const int64_t i02 = i2;
+-    const int64_t i01 = i1;
+-
+-    device const float * src0_ptr = (device const float *) (src0 + i03*args.nb03 + i02*args.nb02 + i01*args.nb01);
+-    device       float * dst_ptr  = (device       float *) (dst  +  i3*args.nb3  +  i2*args.nb2  +  i1*args.nb1);
+-
+-    if (i1 < args.ne01 && i2 < args.ne02 && i3 < args.ne03) {
+-        for (int i0 = tpitg.x; i0 < args.ne0; i0 += ntg.x) {
+-            if (i0 < args.ne00) {
+-                dst_ptr[i0] = src0_ptr[i0];
+-            } else {
+-                dst_ptr[i0] = 0.0f;
+-            }
+-        }
+-
+-        return;
+-    }
++    const int64_t i03 = i3 - args.left3;
++    const int64_t i02 = i2 - args.left2;
++    const int64_t i01 = i1 - args.left1;
++    const bool valid_row = i03 >= 0 && i03 < args.ne03 &&
++                           i02 >= 0 && i02 < args.ne02 &&
++                           i01 >= 0 && i01 < args.ne01;
++    device float * dst_ptr = (device float *) (dst + i3*args.nb3 + i2*args.nb2 + i1*args.nb1);
+ 
+     for (int i0 = tpitg.x; i0 < args.ne0; i0 += ntg.x) {
+-        dst_ptr[i0] = 0.0f;
++        const int64_t i00 = i0 - args.left0;
++        if (valid_row && i00 >= 0 && i00 < args.ne00) {
++            const auto offset = i03*args.nb03 + i02*args.nb02 + i01*args.nb01 + i00*args.nb00;
++            dst_ptr[i0] = *(device const float *) (src0 + offset);
++        } else {
++            dst_ptr[i0] = 0.0f;
++        }
+     }
+ }
+ 
+--- a/src/ggml-metal/ggml-metal-impl.h
++++ b/src/ggml-metal/ggml-metal-impl.h
+@@ -665,6 +665,19 @@
+ } ggml_metal_kargs_im2col;
+ 
+ typedef struct {
++    uint64_t src_stride[4];
++    uint64_t total;
++    int32_t input[3];
++    int32_t output[3];
++    int32_t filter_size[3];
++    int32_t stride[3];
++    int32_t padding[3];
++    int32_t dilation[3];
++    int32_t channels;
++    int32_t row;
++} ggml_metal_kargs_im2col_3d;
++
++typedef struct {
+     int32_t  IW;
+     int32_t  IH;
+     int32_t  ID;
+--- a/src/ggml-metal/ggml-metal-ops.h
++++ b/src/ggml-metal/ggml-metal-ops.h
+@@ -74,6 +74,7 @@
+ int ggml_metal_op_norm              (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_rope              (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_im2col            (ggml_metal_op_t ctx, int idx);
++int ggml_metal_op_im2col_3d         (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_conv_2d           (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_conv_3d           (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_conv_transpose_1d (ggml_metal_op_t ctx, int idx);
+--- a/src/ggml-metal/ggml-metal-device.h
++++ b/src/ggml-metal/ggml-metal-device.h
+@@ -147,6 +147,7 @@
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_norm              (ggml_metal_library_t lib, const struct ggml_tensor * op, int32_t n_fuse);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rope              (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col            (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col_3d         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_1d (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_2d (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d           (ggml_metal_library_t lib, const struct ggml_tensor * op);
+--- a/src/ggml-metal/ggml-metal-device.cpp
++++ b/src/ggml-metal/ggml-metal-device.cpp
+@@ -1729,6 +1729,15 @@
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col_3d(ggml_metal_library_t lib, const ggml_tensor * op) {
++    const char * name = op->type == GGML_TYPE_F16 ? "kernel_im2col_3d_f16" : "kernel_im2col_3d_f32";
++    auto result = ggml_metal_library_get_pipeline(lib, name);
++    if (!result.pipeline) {
++        result = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++    return result;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_im2col(ggml_metal_library_t lib, const ggml_tensor * op) {
+     assert(op->op == GGML_OP_IM2COL);
+ 
+--- a/src/ggml-metal/ggml-metal-device.m
++++ b/src/ggml-metal/ggml-metal-device.m
+@@ -1117,6 +1117,8 @@
+             return true;
+         case GGML_OP_IM2COL:
+             return ggml_is_contiguous(op->src[1]) && op->src[1]->type == GGML_TYPE_F32 && (op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32);
++        case GGML_OP_IM2COL_3D:
++            return op->src[1]->type == GGML_TYPE_F32 && (op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32);
+         case GGML_OP_CONV_2D:
+             return ggml_is_contiguous(op->src[0]) &&
+                    op->src[1]->type == GGML_TYPE_F32 &&
+--- a/src/ggml-metal/ggml-metal-ops.cpp
++++ b/src/ggml-metal/ggml-metal-ops.cpp
+@@ -381,6 +381,10 @@
+         case GGML_OP_IM2COL:
+             {
+                 n_fuse = ggml_metal_op_im2col(ctx, idx);
++            } break;
++        case GGML_OP_IM2COL_3D:
++            {
++                n_fuse = ggml_metal_op_im2col_3d(ctx, idx);
+             } break;
+         case GGML_OP_CONV_2D:
+             {
+@@ -3640,6 +3644,37 @@
+     return 1;
+ }
+ 
++int ggml_metal_op_im2col_3d(ggml_metal_op_t ctx, int idx) {
++    const ggml_tensor * op = ctx->node(idx);
++    const ggml_tensor * input = op->src[1];
++    const ggml_tensor * weights = op->src[0];
++    ggml_metal_kargs_im2col_3d args = {};
++    args.total = ggml_nelements(op);
++    args.channels = ggml_get_op_params_i32(op, 9);
++    args.row = op->ne[0];
++    const int64_t batch = input->ne[3] / args.channels;
++    for (int d = 0; d < 3; ++d) {
++        args.src_stride[d] = input->nb[d];
++        args.input[d] = input->ne[d];
++        args.output[d] = op->ne[d + 1];
++        args.filter_size[d] = weights->ne[d];
++        args.stride[d] = ggml_get_op_params_i32(op, d);
++        args.padding[d] = ggml_get_op_params_i32(op, d + 3);
++        args.dilation[d] = ggml_get_op_params_i32(op, d + 6);
++    }
++    args.src_stride[3] = input->nb[3];
++    args.output[2] /= batch;
++
++    auto pipeline = ggml_metal_library_get_pipeline_im2col_3d(ctx->lib, op);
++    const uint64_t threads = std::min<uint64_t>(256, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
++    ggml_metal_encoder_set_pipeline(ctx->enc, pipeline);
++    ggml_metal_encoder_set_bytes(ctx->enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(input), 1);
++    ggml_metal_encoder_set_buffer(ctx->enc, ggml_metal_get_buffer_id(op), 2);
++    ggml_metal_encoder_dispatch_threadgroups(ctx->enc, (args.total + threads - 1) / threads, 1, 1, threads, 1, 1);
++    return 1;
++}
++
+ int ggml_metal_op_conv_2d(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+--- a/src/ggml-metal/ggml-metal.metal
++++ b/src/ggml-metal/ggml-metal.metal
+@@ -4695,6 +4695,53 @@
+ 
+ template [[host_name("kernel_im2col_f32")]] kernel im2col_t kernel_im2col<float>;
+ template [[host_name("kernel_im2col_f16")]] kernel im2col_t kernel_im2col<half>;
++
++template<typename T>
++static inline void im2col_3d(
++        constant ggml_metal_kargs_im2col_3d & args,
++        device const char * input,
++        device T * output,
++        uint index) {
++    if (index >= args.total) {
++        return;
++    }
++
++    uint position = index / args.row;
++    uint filter = index % args.row;
++    uint64_t offset = 0;
++    for (int d = 0; d < 3; ++d) {
++        const int cell = position % args.output[d];
++        const int tap = filter % args.filter_size[d];
++        position /= args.output[d];
++        filter /= args.filter_size[d];
++
++        const int coordinate = cell * args.stride[d] + tap * args.dilation[d] - args.padding[d];
++        if (coordinate < 0 || coordinate >= args.input[d]) {
++            output[index] = T(0);
++            return;
++        }
++        offset += uint64_t(coordinate) * args.src_stride[d];
++    }
++    offset += (uint64_t(position) * args.channels + filter) * args.src_stride[3];
++    output[index] = T(*(device const float *) (input + offset));
++}
++
++kernel void kernel_im2col_3d_f32(
++        constant ggml_metal_kargs_im2col_3d & args,
++        device const char * input,
++        device float * output,
++        uint index [[thread_position_in_grid]]) {
++    im2col_3d(args, input, output, index);
++}
++
++kernel void kernel_im2col_3d_f16(
++        constant ggml_metal_kargs_im2col_3d & args,
++        device const char * input,
++        device half * output,
++        uint index [[thread_position_in_grid]]) {
++    im2col_3d(args, input, output, index);
++}
++
+ 
+ // TODO: obsolete -- remove
+ //typedef void (im2col_ext_t)(

@@ -1,0 +1,18 @@
+--- a/src/capi/audiocpp.cpp
++++ b/src/capi/audiocpp.cpp
+@@ -560,6 +560,15 @@
+             }
+         }
+         handle->load_request.options = option_map(options);
++        // Breeze's option inspection reads the pack metadata. On iOS,
++        // capture it before resident model buffers use the memory budget.
++        if (handle->load_request.family_hint == "breeze_tts") {
++            try {
++                (void) handle->inspect();
++            } catch (const std::exception &) {
++                // Preserve load behavior and retry if the caller asks for options.
++            }
++        }
+         handle->model = std::shared_ptr<rt::ILoadedVoiceModel>(
+             handle->registry->load(handle->load_request).release());
+         *out_model = handle.release();

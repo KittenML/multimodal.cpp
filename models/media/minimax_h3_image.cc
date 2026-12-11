@@ -1,0 +1,270 @@
+#include "minimax_h3_image.h"
+
+#include <ggml.h>
+
+#include <cmath>
+#include <stdexcept>
+
+namespace vc::media {
+namespace {
+
+constexpr int kHeads = 56;
+constexpr int kHeadWidth = 128;
+constexpr int kRotaryWidth = 96;
+constexpr int kGatedInner = 14336;
+constexpr int kModalities = 3;
+constexpr float kNormEpsilon = 1e-5f;
+constexpr size_t kPatchWidth = 2;
+constexpr size_t kPatchSize = 24 * kPatchWidth * kPatchWidth;
+constexpr std::array<double, 7> kSigmas{1.0, 0.9675236940383911, 0.8875485062599182, 0.75,
+                                       0.5327739119529724, 0.23200887441635132, 0.0};
+
+ggml_tensor* as_float(ggml_context* ctx, ggml_tensor* tensor) {
+  return tensor->type == GGML_TYPE_F32 ? tensor : ggml_cast(ctx, tensor, GGML_TYPE_F32);
+}
+
+ggml_tensor* as_activation(ggml_context* ctx, ggml_tensor* tensor, bool bf16) {
+  // GGML arithmetic produces float32 activations. Represent the publisher's BF16 step boundaries explicitly.
+  return bf16 ? as_float(ctx, ggml_cast(ctx, tensor, GGML_TYPE_BF16)) : tensor;
+}
+
+ggml_tensor* normalized(ggml_context* ctx, ggml_tensor* input, ggml_tensor* weight, bool bf16) {
+  auto* rms = as_activation(ctx, ggml_rms_norm(ctx, input, kNormEpsilon), bf16);
+  return as_activation(ctx, ggml_mul(ctx, rms, as_float(ctx, weight)), bf16);
+}
+
+ggml_tensor* project(ggml_context* ctx, ggml_tensor* weight, ggml_tensor* input) {
+  auto* output = ggml_mul_mat(ctx, weight, input);
+#ifdef MM_MINIMAX_H3_CUDA_FP16_ACCUMULATION
+  // FP16 denoising projections can overflow in CUDA's default FP16 compute path.
+  if (weight->type == GGML_TYPE_F16 && !ggml_prec_set_acc(output, GGML_PREC_F32))
+    throw std::runtime_error("could not set FP32 accumulation for a MiniMax-H3 FP16 projection");
+#endif
+  return output;
+}
+
+ggml_tensor* affine(ggml_context* ctx, ggml_tensor* input, const MiniMaxH3ImageLinearWeights& weights) {
+  const bool bf16 = weights.weight->type == GGML_TYPE_BF16;
+  auto* projected = project(ctx, weights.weight, as_activation(ctx, input, bf16));
+  return as_activation(ctx, ggml_add(ctx, projected, as_float(ctx, weights.bias)), bf16);
+}
+
+class Block {
+ public:
+  Block(ggml_context* context, const MiniMaxH3ImageBlockWeights& weights, bool resident = false)
+      : ctx_(context), weights_(weights), bf16_(weights.query->type == GGML_TYPE_BF16), resident_(resident && bf16_) {}
+
+  ggml_tensor* run(ggml_tensor* hidden, ggml_tensor* timesteps, ggml_tensor* modulation_rows,
+                   ggml_tensor* cosine, ggml_tensor* sine) const {
+    const auto channels = hidden->ne[0];
+    // The shared timestep embedding stays in FP32 through SiLU. Only its projection inputs are rounded.
+    auto* activated = round(ggml_silu(ctx_, timesteps));
+    auto* projected = project(ctx_, weights_.modulation, activated);
+    auto* modulation = round(ggml_add(ctx_, projected, as_float(ctx_, weights_.modulation_bias)));
+    modulation = ggml_reshape_2d(ctx_, modulation, 6 * channels, kModalities * timesteps->ne[1]);
+    const auto select = [&](int part) {
+      auto* rows = ggml_view_2d(ctx_, modulation, channels, modulation->ne[1], modulation->nb[1],
+                                part * channels * modulation->nb[0]);
+      auto* selected = ggml_get_rows(ctx_, rows, modulation_rows);
+      return resident_ ? round(selected) : selected;
+    };
+    if (resident_) hidden = round(hidden);
+    auto* attention_input = adaptive_norm(hidden, weights_.attention_norm, select(0), select(1));
+    auto* attended = attention(attention_input, round(cosine), round(sine));
+    auto* residual = add(hidden, multiply(select(2), attended));
+    auto* ff_input = adaptive_norm(residual, weights_.feed_forward_norm, select(3), select(4));
+    return as_float(ctx_, add(residual, multiply(select(5), feed_forward(ff_input))));
+  }
+
+  ggml_tensor* refine(ggml_tensor* hidden) const {
+    auto* attended = attention(norm(hidden, weights_.attention_norm), nullptr, nullptr);
+    auto* residual = add(hidden, attended);
+    return add(residual, feed_forward(norm(residual, weights_.feed_forward_norm)));
+  }
+
+ private:
+  ggml_tensor* round(ggml_tensor* tensor) const {
+    if (resident_) return tensor->type == GGML_TYPE_BF16 ? tensor : ggml_cast(ctx_, tensor, GGML_TYPE_BF16);
+    return as_activation(ctx_, tensor, bf16_);
+  }
+
+  ggml_tensor* add(ggml_tensor* a, ggml_tensor* b) const { return round(ggml_add(ctx_, a, b)); }
+  ggml_tensor* multiply(ggml_tensor* a, ggml_tensor* b) const { return round(ggml_mul(ctx_, a, b)); }
+
+  ggml_tensor* norm(ggml_tensor* input, ggml_tensor* weight) const {
+    if (resident_) return ggml_mul(ctx_, ggml_rms_norm(ctx_, input, kNormEpsilon), weight);
+    return normalized(ctx_, input, weight, bf16_);
+  }
+
+  ggml_tensor* adaptive_norm(ggml_tensor* hidden, ggml_tensor* weight, ggml_tensor* shift,
+                             ggml_tensor* scale) const {
+    auto* scaled = multiply(norm(hidden, weight), round(ggml_scale_bias(ctx_, as_float(ctx_, scale), 1.0f, 1.0f)));
+    return add(scaled, shift);
+  }
+
+  ggml_tensor* rotate(ggml_tensor* input, ggml_tensor* cosine, ggml_tensor* sine) const {
+    const auto view = [&](int width, int offset) {
+      return ggml_view_3d(ctx_, input, width, input->ne[1], input->ne[2], input->nb[1], input->nb[2],
+                          offset * input->nb[0]);
+    };
+    auto* first = view(kRotaryWidth / 2, 0);
+    auto* second = view(kRotaryWidth / 2, kRotaryWidth / 2);
+    auto* leading = view(kRotaryWidth, 0);
+    auto* negative = ggml_neg(ctx_, as_float(ctx_, second));
+    if (resident_) negative = round(negative);
+    auto* swung = ggml_concat(ctx_, negative, first, 0);
+    auto* rotated = add(multiply(leading, cosine), multiply(swung, sine));
+    return ggml_concat(ctx_, rotated, view(kHeadWidth - kRotaryWidth, kRotaryWidth), 0);
+  }
+
+  ggml_tensor* attention(ggml_tensor* input, ggml_tensor* cosine, ggml_tensor* sine) const {
+    const auto tokens = input->ne[1];
+    const auto heads = [&](ggml_tensor* projection) {
+      auto* projected = round(project(ctx_, projection, input));
+      return ggml_reshape_3d(ctx_, projected, kHeadWidth, kHeads, tokens);
+    };
+    const auto query_or_key = [&](ggml_tensor* projection, ggml_tensor* normalization) {
+      auto* rotated = norm(heads(projection), normalization);
+      if (cosine) rotated = rotate(rotated, cosine, sine);
+      return ggml_cont(ctx_, ggml_permute(ctx_, rotated, 0, 2, 1, 3));
+    };
+    auto* query = query_or_key(weights_.query, weights_.query_norm);
+    auto* key = query_or_key(weights_.key, weights_.key_norm);
+    auto* value = ggml_cont(ctx_, ggml_permute(ctx_, heads(weights_.value), 1, 2, 0, 3));
+    auto* scores = ggml_mul_mat(ctx_, as_float(ctx_, key), as_float(ctx_, query));
+    auto* probability = ggml_soft_max_ext(ctx_, scores, nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f);
+    auto* attended = round(ggml_mul_mat(ctx_, as_float(ctx_, value), probability));
+    auto* merged = ggml_cont(ctx_, ggml_permute(ctx_, attended, 0, 2, 1, 3));
+    return round(project(ctx_, weights_.attention_output,
+                         ggml_reshape_2d(ctx_, merged, kHeadWidth * kHeads, tokens)));
+  }
+
+  ggml_tensor* feed_forward(ggml_tensor* input) const {
+    auto* expanded = round(project(ctx_, weights_.feed_forward_input, input));
+    auto* up = ggml_view_2d(ctx_, expanded, kGatedInner, expanded->ne[1], expanded->nb[1], 0);
+    auto* gate = ggml_view_2d(ctx_, expanded, kGatedInner, expanded->ne[1], expanded->nb[1],
+                             kGatedInner * expanded->nb[0]);
+    auto* gated = multiply(up, round(ggml_silu(ctx_, as_float(ctx_, gate))));
+    return round(project(ctx_, weights_.feed_forward_output, gated));
+  }
+
+  ggml_context* ctx_;
+  const MiniMaxH3ImageBlockWeights& weights_;
+  bool bf16_;
+  bool resident_;
+};
+
+}  // namespace
+
+ggml_tensor* minimax_h3_image_block(ggml_context* context,
+                                  ggml_tensor* hidden,
+                                  ggml_tensor* timesteps,
+                                  ggml_tensor* modulation_rows,
+                                  ggml_tensor* cosine,
+                                  ggml_tensor* sine,
+                                  const MiniMaxH3ImageBlockWeights& weights,
+                                  bool bf16_activations) {
+  return Block(context, weights, bf16_activations).run(hidden, timesteps, modulation_rows, cosine, sine);
+}
+
+MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
+                                             ggml_tensor* image_patches,
+                                             ggml_tensor* text_embeddings,
+                                             ggml_tensor* timesteps,
+                                             const MiniMaxH3ImageInputWeights& weights) {
+  const bool bf16 = weights.text.weight->type == GGML_TYPE_BF16;
+  auto* text = affine(context, text_embeddings, weights.text);
+  for (const auto& refiner : weights.text_refiners) text = Block(context, refiner).refine(text);
+  text = normalized(context, text, weights.text_norm, bf16);
+  auto* patches = as_activation(context, affine(context, image_patches, weights.patch), bf16);
+  auto* time_features = ggml_timestep_embedding(context, timesteps, 256, 10000);
+  auto* time_hidden = ggml_silu(context, affine(context, time_features, weights.time_in));
+  return {ggml_concat(context, text, patches, 1), affine(context, time_hidden, weights.time_out)};
+}
+
+ggml_tensor* minimax_h3_image_velocity(ggml_context* context,
+                                     ggml_tensor* packed_hidden,
+                                     ggml_tensor* time_embedding,
+                                     ggml_tensor* time_rows,
+                                     size_t text_rows,
+                                     const MiniMaxH3ImageOutputWeights& weights) {
+  const bool bf16 = weights.norm->type == GGML_TYPE_BF16;
+  const auto channels = packed_hidden->ne[0];
+  const auto tokens = packed_hidden->ne[1] - text_rows;
+  auto* hidden = ggml_view_2d(context, packed_hidden, channels, tokens, packed_hidden->nb[1],
+                             text_rows * packed_hidden->nb[1]);
+  auto* index = ggml_view_1d(context, time_rows, tokens, text_rows * time_rows->nb[0]);
+  auto* params = affine(context, ggml_silu(context, time_embedding), weights.modulation);
+  const auto select = [&](int part) {
+    auto* rows = ggml_view_2d(context, params, channels, params->ne[1], params->nb[1],
+                              part * channels * params->nb[0]);
+    return ggml_get_rows(context, rows, index);
+  };
+  auto* scale = as_activation(context, ggml_scale_bias(context, select(1), 1.0f, 1.0f), bf16);
+  auto* scaled = as_activation(context, ggml_mul(context, normalized(context, hidden, weights.norm, bf16), scale), bf16);
+  auto* state = as_activation(context, ggml_add(context, scaled, select(0)), bf16);
+  return affine(context, state, weights.head);
+}
+
+MiniMaxH3ImageLayout minimax_h3_image_layout(std::span<const int32_t> text_modalities,
+                                          std::span<const MiniMaxH3ImageGrid> reference_grids,
+                                          MiniMaxH3ImageGrid generated_grid) {
+  MiniMaxH3ImageLayout layout;
+  layout.text_rows = text_modalities.size();
+  for (int32_t modality : text_modalities) {
+    if (modality != 0 && modality != 1) throw std::invalid_argument("invalid MiniMax-H3 image modality");
+    layout.positions.push_back({double(layout.positions.size()), 0, 0});
+    layout.modalities.push_back(modality);
+  }
+  double frame = double(layout.text_rows);
+  const auto append_grid = [&](MiniMaxH3ImageGrid grid) {
+    if (grid.height == 0 || grid.width == 0 || grid.height % kPatchWidth || grid.width % kPatchWidth)
+      throw std::invalid_argument("MiniMax-H3 image latent grid must have positive even sides");
+    const double root_area = std::sqrt(double(grid.height) * double(grid.width));
+    const auto axis = [root_area](size_t dimension) {
+      const double ratio = double(dimension) / root_area;
+      const double left = (1.0 - ratio) / 2.0;
+      const double right = left + ratio;
+      return std::array<double, 2>{left, (right - left) / double(dimension / kPatchWidth)};
+    };
+    const auto [y0, dy] = axis(grid.height);
+    const auto [x0, dx] = axis(grid.width);
+    for (size_t y = 0; y < grid.height / kPatchWidth; ++y) {
+      for (size_t x = 0; x < grid.width / kPatchWidth; ++x) {
+        layout.positions.push_back({frame, (y0 + double(y) * dy) * 32.0, (x0 + double(x) * dx) * 32.0});
+        layout.modalities.push_back(0);
+      }
+    }
+    frame += 1.0;
+  };
+  for (auto grid : reference_grids) append_grid(grid);
+  layout.reference_rows = layout.positions.size() - layout.text_rows;
+  append_grid(generated_grid);
+  return layout;
+}
+
+MiniMaxH3ImageStep minimax_h3_image_step(const MiniMaxH3ImageLayout& layout, size_t step) {
+  if (step >= kSigmas.size() - 1) throw std::invalid_argument("MiniMax-H3 image has six sampling steps");
+  const auto sigma = [](size_t index) { return 1.0f - float(1.0 - kSigmas[index]); };
+  MiniMaxH3ImageStep result;
+  result.velocity_scale = sigma(step) - sigma(step + 1);
+  result.timesteps.push_back(1.0f - sigma(step));
+  if (layout.reference_rows) result.timesteps.push_back(0.999f);
+  result.modulation_rows.reserve(layout.modalities.size());
+  for (size_t row = 0; row < layout.modalities.size(); ++row) {
+    const bool reference = row >= layout.text_rows && row - layout.text_rows < layout.reference_rows;
+    result.modulation_rows.push_back((reference ? kModalities : 0) + layout.modalities[row]);
+  }
+  return result;
+}
+
+void minimax_h3_image_update(std::span<float> image_rows, std::span<const float> velocity,
+                            size_t reference_rows, float velocity_scale) {
+  if (image_rows.size() != velocity.size() || image_rows.size() % kPatchSize ||
+      reference_rows > image_rows.size() / kPatchSize)
+    throw std::invalid_argument("incompatible MiniMax-H3 image rows");
+  for (size_t index = reference_rows * kPatchSize; index < image_rows.size(); ++index)
+    image_rows[index] += velocity_scale * velocity[index];
+}
+
+}  // namespace vc::media

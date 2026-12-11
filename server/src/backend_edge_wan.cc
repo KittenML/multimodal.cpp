@@ -1,0 +1,510 @@
+#include "buffered_media_queue.h"
+#include "offload_option.h"
+#include "util.h"
+
+#include <edge-dit.h>
+#include <png.h>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/error.h>
+#include <libswscale/swscale.h>
+}
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <cmath>
+#include <stdexcept>
+
+namespace vc {
+namespace {
+
+constexpr size_t max_encoded_bytes = 128u << 20;
+
+void set_environment_default(const char* name, const char* value) {
+#if defined(_WIN32)
+  size_t needed = 0;
+  if (getenv_s(&needed, nullptr, 0, name) == 0 && needed == 0) _putenv_s(name, value);
+#else
+  setenv(name, value, 0);
+#endif
+}
+
+// Caller audio for LTX audio-to-video, interleaved float PCM.
+struct ReferenceAudio {
+  std::vector<float> pcm;
+  int rate = 0, channels = 0;
+};
+
+struct ReferenceImage {
+  uint32_t width = 0, height = 0;
+  std::vector<uint8_t> rgb;
+};
+
+bool decode_png(std::string_view input, ReferenceImage& out) {
+  png_image image{};
+  image.version = PNG_IMAGE_VERSION;
+  auto cleanup = std::unique_ptr<png_image, decltype(&png_image_free)>(&image, &png_image_free);
+  if (!png_image_begin_read_from_memory(&image, input.data(), input.size()) ||
+      !image.width || !image.height || image.width > 4096 || image.height > 4096) return false;
+  image.format = PNG_FORMAT_RGB;
+  out.rgb.resize(PNG_IMAGE_SIZE(image));
+  if (!png_image_finish_read(&image, nullptr, out.rgb.data(), 0, nullptr)) return false;
+  out.width = image.width;
+  out.height = image.height;
+  return true;
+}
+
+void check_av(int status, const char* operation) {
+  if (status >= 0) return;
+  char error[AV_ERROR_MAX_STRING_SIZE]{};
+  av_strerror(status, error, sizeof(error));
+  throw std::runtime_error(std::string(operation) + ": " + error);
+}
+
+struct Mp4Output {
+  AVFormatContext* format = nullptr;
+
+  ~Mp4Output() {
+    if (!format) return;
+    if (format->pb) {
+      uint8_t* data = nullptr;
+      avio_close_dyn_buf(format->pb, &data);
+      av_free(data);
+    }
+    avformat_free_context(format);
+  }
+};
+
+using AvCodec = std::unique_ptr<AVCodecContext, void (*)(AVCodecContext*)>;
+using AvFrame = std::unique_ptr<AVFrame, void (*)(AVFrame*)>;
+using AvPacket = std::unique_ptr<AVPacket, void (*)(AVPacket*)>;
+
+void mux_packets(AVFormatContext* format, AVStream* stream, AVCodecContext* codec, AVPacket* packet) {
+  for (;;) {
+    const int status = avcodec_receive_packet(codec, packet);
+    if (status == AVERROR(EAGAIN) || status == AVERROR_EOF) return;
+    check_av(status, "encode media packet");
+    packet->stream_index = stream->index;
+    av_packet_rescale_ts(packet, codec->time_base, stream->time_base);
+    check_av(av_interleaved_write_frame(format, packet), "mux media packet");
+    if (avio_tell(format->pb) > static_cast<int64_t>(max_encoded_bytes))
+      throw std::runtime_error("encoded clip exceeds the output limit");
+  }
+}
+
+}  // namespace
+
+std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio) {
+  Mp4Output output;
+  check_av(avformat_alloc_output_context2(&output.format, nullptr, "mp4", nullptr), "create MP4 container");
+  auto* format = output.format;
+  check_av(avio_open_dyn_buf(&format->pb), "open MP4 buffer");
+  format->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+  auto codec_guard = AvCodec(nullptr, [](auto* p) { avcodec_free_context(&p); });
+  std::string open_errors;
+  for (std::string_view name : {"libx264", "libopenh264", "mpeg4"}) {
+    const auto* encoder = avcodec_find_encoder_by_name(name.data());
+    if (!encoder) continue;
+    codec_guard.reset(avcodec_alloc_context3(encoder));
+    if (!codec_guard) throw std::bad_alloc();
+    auto* candidate = codec_guard.get();
+    candidate->width = width;
+    candidate->height = height;
+    candidate->pix_fmt = AV_PIX_FMT_YUV420P;
+    candidate->time_base = {1, fps};
+    candidate->framerate = {fps, 1};
+    candidate->thread_count = 4;
+    if (format->oformat->flags & AVFMT_GLOBALHEADER) candidate->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    AVDictionary* options = nullptr;
+    if (name == "libx264") av_dict_set(&options, "crf", "18", 0);
+    else candidate->bit_rate = 2'000'000;
+    const int status = avcodec_open2(candidate, encoder, &options);
+    av_dict_free(&options);
+    if (status >= 0) {
+      log_json({{"event", "video_encoder"}, {"format", "mp4"}, {"encoder", encoder->name}});
+      break;
+    }
+    char error[AV_ERROR_MAX_STRING_SIZE]{};
+    av_strerror(status, error, sizeof(error));
+    if (!open_errors.empty()) open_errors += "; ";
+    open_errors += std::string(name) + ": " + error;
+    codec_guard.reset();
+  }
+  auto* codec = codec_guard.get();
+  if (!codec) {
+    if (open_errors.empty())
+      throw std::runtime_error("FFmpeg has no MP4 video encoder (libx264, libopenh264, or mpeg4). "
+                               "Use a release archive with bundled FFmpeg.");
+    throw std::runtime_error("FFmpeg could not open an MP4 video encoder: " + open_errors);
+  }
+
+  auto* stream = avformat_new_stream(format, nullptr);
+  if (!stream) throw std::bad_alloc();
+  stream->time_base = codec->time_base;
+  stream->avg_frame_rate = codec->framerate;
+  check_av(avcodec_parameters_from_context(stream->codecpar, codec), "configure MP4 video stream");
+  auto audio_codec = AvCodec(nullptr, [](auto* p) { avcodec_free_context(&p); });
+  AVStream* audio_stream = nullptr;
+  if (include_audio) {
+    if (!video.audio || video.audio_sample_count <= 0 || video.audio_channels != 2 ||
+        video.audio_sample_rate != 48000)
+      throw std::runtime_error("Edge-dit LTX must return 48 kHz stereo audio");
+    const auto* aac = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    if (!aac) throw std::runtime_error("FFmpeg AAC encoder is unavailable");
+    audio_codec.reset(avcodec_alloc_context3(aac));
+    if (!audio_codec) throw std::bad_alloc();
+    audio_codec->sample_rate = video.audio_sample_rate;
+    audio_codec->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    audio_codec->time_base = {1, video.audio_sample_rate};
+    audio_codec->bit_rate = 192000;
+    av_channel_layout_default(&audio_codec->ch_layout, video.audio_channels);
+    if (format->oformat->flags & AVFMT_GLOBALHEADER) audio_codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    check_av(avcodec_open2(audio_codec.get(), aac, nullptr), "open AAC encoder");
+    audio_stream = avformat_new_stream(format, nullptr);
+    if (!audio_stream) throw std::bad_alloc();
+    audio_stream->time_base = audio_codec->time_base;
+    check_av(avcodec_parameters_from_context(audio_stream->codecpar, audio_codec.get()),
+             "configure MP4 audio stream");
+  }
+  check_av(avformat_write_header(format, nullptr), "write MP4 header");
+
+  auto frame = AvFrame(av_frame_alloc(), [](auto* p) { av_frame_free(&p); });
+  auto packet = AvPacket(av_packet_alloc(), [](auto* p) { av_packet_free(&p); });
+  auto scaler = std::unique_ptr<SwsContext, decltype(&sws_freeContext)>(
+      sws_getContext(width, height, AV_PIX_FMT_RGB24, width, height, codec->pix_fmt,
+                     SWS_BICUBIC, nullptr, nullptr, nullptr), &sws_freeContext);
+  if (!frame || !packet || !scaler) throw std::bad_alloc();
+  frame->format = codec->pix_fmt;
+  frame->width = width;
+  frame->height = height;
+  check_av(av_frame_get_buffer(frame.get(), 32), "allocate video frame");
+
+  for (int i = 0; i < video.frame_count; ++i) {
+    const auto& rgb = video.frames[i];
+    if (!rgb.data || rgb.width != static_cast<uint32_t>(width) ||
+        rgb.height != static_cast<uint32_t>(height) || rgb.channels != 3)
+      throw std::runtime_error("Edge-dit returned invalid video frame data");
+    check_av(av_frame_make_writable(frame.get()), "prepare video frame");
+    const uint8_t* pixels[] = {rgb.data, nullptr, nullptr, nullptr};
+    const int stride[] = {width * 3, 0, 0, 0};
+    const int rows = sws_scale(scaler.get(), pixels, stride, 0, height, frame->data, frame->linesize);
+    if (rows != height) throw std::runtime_error("failed to convert RGB video frame");
+    frame->pts = i;
+    check_av(avcodec_send_frame(codec, frame.get()), "submit video frame");
+    mux_packets(format, stream, codec, packet.get());
+  }
+  check_av(avcodec_send_frame(codec, nullptr), "flush MP4 video encoder");
+  mux_packets(format, stream, codec, packet.get());
+  if (audio_stream) {
+    auto audio_frame = AvFrame(av_frame_alloc(), [](auto* p) { av_frame_free(&p); });
+    if (!audio_frame) throw std::bad_alloc();
+    const int frame_samples = audio_codec->frame_size;
+    if (frame_samples <= 0) throw std::runtime_error("AAC encoder did not report a frame size");
+    audio_frame->format = audio_codec->sample_fmt;
+    audio_frame->sample_rate = audio_codec->sample_rate;
+    audio_frame->nb_samples = frame_samples;
+    check_av(av_channel_layout_copy(&audio_frame->ch_layout, &audio_codec->ch_layout), "set audio layout");
+    check_av(av_frame_get_buffer(audio_frame.get(), 0), "allocate audio frame");
+    for (int offset = 0; offset < video.audio_sample_count; offset += frame_samples) {
+      check_av(av_frame_make_writable(audio_frame.get()), "prepare audio frame");
+      audio_frame->nb_samples = std::min(frame_samples, video.audio_sample_count - offset);
+      audio_frame->pts = offset;
+      for (int channel = 0; channel < video.audio_channels; ++channel) {
+        auto* channel_data = reinterpret_cast<float*>(audio_frame->data[channel]);
+        for (int sample = 0; sample < audio_frame->nb_samples; ++sample)
+          channel_data[sample] = video.audio[(offset + sample) * video.audio_channels + channel];
+      }
+      check_av(avcodec_send_frame(audio_codec.get(), audio_frame.get()), "submit audio frame");
+      mux_packets(format, audio_stream, audio_codec.get(), packet.get());
+    }
+    check_av(avcodec_send_frame(audio_codec.get(), nullptr), "flush AAC encoder");
+    mux_packets(format, audio_stream, audio_codec.get(), packet.get());
+  }
+  check_av(av_write_trailer(format), "finalize MP4");
+
+  uint8_t* bytes = nullptr;
+  const int size = avio_close_dyn_buf(format->pb, &bytes);
+  format->pb = nullptr;
+  auto data = std::unique_ptr<uint8_t, decltype(&av_free)>(bytes, &av_free);
+  if (!data || size <= 0 || static_cast<size_t>(size) > max_encoded_bytes)
+    throw std::runtime_error("Edge-dit MP4 output was empty or exceeded the output limit");
+  return base64(std::string_view(reinterpret_cast<const char*>(bytes), size));
+}
+
+namespace {
+
+class EdgeVideoBackend final : public Backend {
+ public:
+  EdgeVideoBackend(const std::string& name, const json& cfg)
+      : name_(name), ltx_(cfg.value("backend", "") == "edge-ltx"), identity_(cfg.at("identity")), assets_(cfg.at("assets")), context_(nullptr, &ed_free_context),
+        worker_([this] { ed_context_request_cancel(context_.get()); }) {
+    if (!identity_.is_object()) throw std::invalid_argument("Edge-dit model identity must be an object");
+    defaults_ = {{"width", 512}, {"height", 320}, {"num_frames", 9}, {"fps", 24}, {"steps", 6},
+                 {"seed", 84037}, {"guidance_scale", ltx_ ? 3.0 : 6.0}, {"audio", ltx_}, {"negative_prompt", ""}};
+    // Publisher Wan exposes the flow shift (sample_shift). Edge-dit's Wan pipeline is Euler-only, so no solver choice.
+    if (!ltx_) defaults_.update({{"flow_shift", 3.0}});
+    defaults_.update(cfg.value("defaults", json::object()));
+    const auto options = cfg.value("options", json::object());
+    max_pixels_ = options.value("max_output_pixels", int64_t{160'000'000});
+    if (max_pixels_ <= 0) throw std::invalid_argument("Edge-dit max_output_pixels must be positive");
+    if (const auto error = check_settings(defaults_)) throw std::invalid_argument(error.message);
+
+    // CPU LTX memory route (edge_ltx_cpu_memory.patch): weights stay in a shared read-only mapping of the GGUF
+    // files and each phase releases its pages. An ED_CPU_MAPPED_WEIGHTS already in the environment wins.
+    if (ltx_ && options.value("mapped_weights", false)) set_environment_default("ED_CPU_MAPPED_WEIGHTS", "1");
+    ed_context_params_t params{};
+    ed_context_params_init(&params);
+    params.diffusion_model_path = assets_.at("diffusion").get_ref<const std::string&>().c_str();
+    params.vae_path = assets_.at("vae").get_ref<const std::string&>().c_str();
+    const auto* encoder = assets_.at("text_encoder").get_ref<const std::string&>().c_str();
+    if (ltx_) {
+      params.llm_path = encoder;
+      params.embeddings_connectors_path = params.diffusion_model_path;
+      params.audio_vae_path = assets_.at("audio_vae").get_ref<const std::string&>().c_str();
+    } else {
+      params.t5xxl_path = encoder;
+    }
+    params.n_threads = options.value("threads", 4);
+    params.weight_type = ED_DTYPE_AUTO;
+    params.auto_allocate = true;
+    params.max_vram_gb = options.value("max_vram_gb", 21.0f);
+    params.dit_offload = options.value("dit_offload", false);
+    params.text_encoder_offload = options.value("text_encoder_offload", ltx_);
+    params.vae_offload = options.value("vae_offload", false);
+    // Wan: hold the text encoder, DiT and VAE on the device only for their phase (lowest memory, ~2 s of reloads per request).
+    if (!ltx_) params.stage_weights = options.value("stage_weights", false);
+    // Wan + stage_weights: use weights in place from a mapping of the GGUF files when their type needs no conversion
+    // (no copy; clean file pages stay out of the process footprint, which is what phones count).
+#if defined(_WIN32)
+    if (!ltx_ && options.value("mmap_weights", false))
+      throw std::invalid_argument("Wan mmap_weights is unavailable on Windows");
+#else
+    if (!ltx_) params.mmap_weights = options.value("mmap_weights", false);
+#endif
+    params.vae_tiling.enabled = options.value("vae_tiling", true);
+    params.vae_tiling.force_disable = !params.vae_tiling.enabled;
+    params.vae_tiling.rel_size_x = params.vae_tiling.rel_size_y = options.value("vae_tile_size", 2.0f);
+    // Low host memory: offloaded weights stream from the model files (page cache), not pinned copies.
+    if (options.value("mapped_weights", false)) set_environment_default("ED_MAPPED_WEIGHTS", "1");
+    // Low GPU memory: stream the DiT in segments of this many MB through a 3-slot ring (cond + uncond per pass).
+    if (const int segment_mb = options.value("dit_segment_mb", 0); segment_mb > 0) {
+      set_environment_default("ED_LTX_DIT_SEGMENT_MB", std::to_string(segment_mb).c_str());
+      set_environment_default("ED_ASYNC_OFFLOAD", "3");
+      set_environment_default("ED_ASYNC_OFFLOAD_SLOTS", "3");
+      set_environment_default("ED_LTX_CFG_PAIR", "1");
+    }
+    // Shared "offload" option (offload_option.h): edge-dit's budgeted placement keeps what fits resident and stages
+    // the rest per graph segment; max_vram_gb 0 = the device's live free memory.
+    if (const auto offload = parse_offload(options); offload.mode == Offload::Mode::none) {
+      params.auto_allocate = false;
+      params.max_vram_gb = 0;
+      params.dit_offload = params.text_encoder_offload = params.vae_offload = false;
+    } else if (offload.streams()) {
+      params.auto_allocate = true;
+      params.max_vram_gb = float(offload.budget_mib) / 1024.0f;
+      params.dit_offload = params.text_encoder_offload = params.vae_offload = false;
+      params.stage_weights = false;
+      // LTX DiT larger than the budget: keep as many blocks resident as fit, stream the rest through the async
+      // prefetch ring (edge_ltx_stream_resident.patch; ignored by SDK builds without it).
+      if (ltx_) {
+        set_environment_default("ED_LTX_STREAM_RESIDENT", "1");
+        set_environment_default("ED_ASYNC_OFFLOAD", "3");
+      }
+    }
+    context_.reset(ed_create_context(&params));
+    if (!context_)
+      throw std::runtime_error(ltx_ ? "could not load Edge-dit LTX model components"
+                                    : "could not load Edge-dit Wan model components");
+    const auto* version = ed_context_version_name(context_.get());
+    const std::string_view expected = ltx_ ? "ltxav" : "wan2.2-ti2v";
+    if (!version || std::string_view(version) != expected || !ed_context_supports_video(context_.get()))
+      throw std::invalid_argument("the Edge-dit model pack does not match the configured backend");
+    worker_.start();
+  }
+
+  ~EdgeVideoBackend() override { shutdown(); }
+  std::string kind() const override { return "video"; }
+  json info() const override {
+    auto properties = json{{"backend", ltx_ ? "edge-ltx" : "edge-wan"},
+                           {"task", "video"}, {"reference_image", true}};
+    if (ltx_) {
+      properties["generated_audio"] = true;
+      properties["end_reference_image"] = true;
+      properties["audio_reference"] = true;
+    }
+    return properties;
+  }
+  json stats() override { return json::object(); }
+
+  Error start_media(MediaParams&& args, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    auto settings = defaults_;
+    for (const auto& [key, value] : args.settings.items()) {
+      if (key == "model_revision" || key == "dtype" || key == "quant") {
+        if (!identity_.contains(key) || identity_.at(key) != value)
+          return invalid_setting(key, "requested model identity differs from the loaded pack");
+      } else if (settings.contains(key) || key == "noise_seed") {
+        settings[key] = value;
+      } else {
+        return invalid_setting(key, ltx_ ? "LTX does not accept this setting" : "Wan does not accept this setting");
+      }
+    }
+    if (settings.contains("noise_seed")) {
+      if (args.settings.contains("seed") && settings.at("seed") != settings.at("noise_seed"))
+        return invalid_setting("noise_seed", "noise_seed disagrees with seed");
+      settings["seed"] = settings.at("noise_seed");
+    }
+    if (const auto error = check_settings(settings)) return error;
+    ReferenceImage reference, end_reference;
+    if (!args.reference.empty() && !decode_png(args.reference, reference))
+      return invalid_setting("image", "provide a readable PNG reference image up to 4096 pixels on each side");
+    if (!args.end_reference.empty()) {
+      if (!ltx_) return invalid_setting("end_image", "this Wan checkpoint supports a first reference image");
+      if (!args.reference.empty() && settings.at("num_frames") == 1)
+        return invalid_setting("num_frames", "first and last reference images require more than one frame");
+      if (!decode_png(args.end_reference, end_reference))
+        return invalid_setting("end_image", "provide a readable PNG reference image up to 4096 pixels on each side");
+    }
+    ReferenceAudio audio;
+    if (!args.audio_reference.empty()) {
+      if (!ltx_) return invalid_setting("audio_reference", "this Wan checkpoint generates video only");
+      std::string reason;
+      if (!vc::decode_wav(args.audio_reference, &audio.pcm, &audio.rate, &reason, &audio.channels) || !reason.empty() ||
+          audio.channels < 1 || audio.channels > 2 || audio.rate < 4000 || audio.rate > 192000)
+        return invalid_setting("audio_reference", "provide a mono or stereo PCM or float WAV at 4 to 192 kHz");
+      const auto skip = static_cast<size_t>(std::llround(args.audio_start_time * audio.rate)) * audio.channels;
+      audio.pcm.erase(audio.pcm.begin(), audio.pcm.begin() + std::min(skip, audio.pcm.size()));
+      const double needed = settings.at("num_frames").get<double>() / settings.at("fps").get<double>();
+      if (audio.pcm.size() / audio.channels < static_cast<size_t>(std::ceil(needed * audio.rate)))
+        return invalid_setting("audio_reference", "the audio after audio_start_time must cover the whole clip");
+    }
+    return worker_.submit(args.deadline_ns, std::move(sink),
+                          [this, prompt = std::move(args.prompt), settings = std::move(settings),
+                           reference = std::move(reference), end_reference = std::move(end_reference),
+                           audio = std::move(audio)]() mutable {
+                            return run(prompt, settings, reference, end_reference, audio);
+                          }, handle);
+  }
+
+  void cancel(uint64_t id, int reason) override { worker_.cancel(id, reason); }
+  void shutdown() override { worker_.stop(); }
+
+ private:
+  Error invalid_setting(std::string name, std::string message) const {
+    return Error::make(MM_ERR_INVALID_REQUEST, 400, ltx_ ? "invalid_ltx_request" : "invalid_wan_request",
+                       std::move(message), std::move(name));
+  }
+
+  Error check_settings(const json& settings) const {
+    const int64_t width = settings.at("width").get<int64_t>(), height = settings.at("height").get<int64_t>();
+    const int64_t frames = settings.at("num_frames").get<int64_t>();
+    const auto fps = settings.at("fps").get<double>();
+    if (width < 32 || height < 32 || width > 4096 || height > 4096 || width % 32 || height % 32)
+      return invalid_setting("width", ltx_ ? "LTX dimensions must be multiples of 32 between 32 and 4096"
+                                           : "Wan dimensions must be multiples of 32 between 32 and 4096");
+    if (frames < 1 || frames > 625 || (frames - 1) % (ltx_ ? 8 : 4))
+      return invalid_setting("num_frames", ltx_ ? "LTX takes one frame plus a multiple of eight"
+                                                : "Wan takes one frame plus a multiple of four");
+    if (width * height * frames > max_pixels_) return invalid_setting("num_frames", "clip exceeds this model's pixel limit");
+    if (fps < 1 || fps > 120 || fps != std::floor(fps))
+      return invalid_setting("fps", ltx_ ? "LTX uses an integer frame rate from 1 to 120"
+                                         : "Wan uses an integer frame rate from 1 to 120");
+    if (!ltx_ && settings.at("audio").get<bool>()) return invalid_setting("audio", "this Wan checkpoint generates video only");
+    if (ltx_) return {};
+    const auto shift = settings.at("flow_shift").get<double>();
+    if (!(shift > 0 && shift <= 20)) return invalid_setting("flow_shift", "Wan flow_shift must be above 0 and at most 20");
+    return {};
+  }
+
+  json run(const std::string& prompt, const json& settings, ReferenceImage& reference, ReferenceImage& end_reference,
+           const ReferenceAudio& audio) {
+    ed_video_generation_params_t params{};
+    ed_video_generation_params_init(&params);
+    params.prompt = prompt.c_str();
+    params.negative_prompt = settings.at("negative_prompt").get_ref<const std::string&>().c_str();
+    params.width = settings.at("width").get<int>();
+    params.height = settings.at("height").get<int>();
+    params.frames = settings.at("num_frames").get<int>();
+    params.fps = settings.at("fps").get<int>();
+    params.seed = settings.at("seed").get<int64_t>();
+    params.sample.steps = settings.at("steps").get<int>();
+    params.sample.cfg_scale = settings.at("guidance_scale").get<float>();
+    params.sample.sampler = ED_SAMPLER_EULER;
+    params.sample.scheduler = ltx_ ? ED_SCHEDULER_LTX2 : ED_SCHEDULER_DISCRETE;
+    params.sample.cache_mode = ED_CACHE_DISABLED;
+    if (!ltx_) params.sample.flow_shift = settings.at("flow_shift").get<float>();
+    ed_image_t image{reference.width, reference.height, 3, reference.rgb.data()};
+    ed_image_t end_image{end_reference.width, end_reference.height, 3, end_reference.rgb.data()};
+    if (!reference.rgb.empty()) params.init_image = &image;
+    if (!end_reference.rgb.empty()) params.end_image = &end_image;
+    const ed_audio_t source{static_cast<uint32_t>(audio.rate), static_cast<uint32_t>(audio.channels),
+                            audio.channels ? audio.pcm.size() / audio.channels : 0, audio.pcm.data()};
+    if (!audio.pcm.empty()) {
+      params.ref_audios = &source;
+      params.ref_audio_count = 1;
+    }
+    ed_video_t video{};
+    const auto cleanup = std::unique_ptr<ed_video_t, decltype(&ed_free_video)>(&video, &ed_free_video);
+    if (ed_generate_video(context_.get(), &params, &video) != ED_STATUS_OK) {
+      const auto* message = ed_get_last_error(context_.get());
+      throw std::runtime_error(message ? message : "Edge-dit video generation failed");
+    }
+    if (!video.frames || video.frame_count != params.frames || (!ltx_ && video.audio_sample_count))
+      throw std::runtime_error("Edge-dit returned unexpected video length or audio");
+    if (!audio.pcm.empty()) attach_source_audio(video, audio, double(params.frames) / params.fps);
+    auto effective = identity_;
+    effective.update(settings);
+    effective["model"] = name_;
+    effective["frames"] = video.frame_count;
+    effective["steps_run"] = params.sample.steps;
+    return {{"video_b64", encode_edge_mp4(video, params.width, params.height, params.fps, settings.at("audio").get<bool>())},
+            {"format", "mp4"},
+            {"effective", std::move(effective)}, {"cache", json::array()}};
+  }
+
+  // The publisher's A2Vid pipeline returns the caller's waveform, not a vocoded one. The MP4 track is
+  // 48 kHz stereo, so other rates are resampled and mono is duplicated.
+  static void attach_source_audio(ed_video_t& video, const ReferenceAudio& audio, double seconds) {
+    std::free(video.audio);
+    video.audio = nullptr;
+    const size_t frames = audio.pcm.size() / audio.channels;
+    std::array<std::vector<float>, 2> channel;
+    for (int c = 0; c < 2; ++c) {
+      channel[c].resize(frames);
+      for (size_t f = 0; f < frames; ++f) channel[c][f] = audio.pcm[f * audio.channels + std::min(c, audio.channels - 1)];
+      channel[c] = vc::resample(channel[c], audio.rate, 48000);
+    }
+    const auto samples = std::min(channel[0].size(), static_cast<size_t>(std::llround(seconds * 48000)));
+    auto* pcm = static_cast<float*>(std::malloc(samples * 2 * sizeof(float)));
+    if (!pcm) throw std::bad_alloc();
+    for (size_t s = 0; s < samples; ++s)
+      for (int c = 0; c < 2; ++c) pcm[s * 2 + c] = std::clamp(channel[c][s], -1.f, 1.f);
+    video.audio = pcm;
+    video.audio_sample_count = static_cast<int>(samples);
+    video.audio_channels = 2;
+    video.audio_sample_rate = 48000;
+  }
+
+  std::string name_;
+  bool ltx_;
+  json identity_, assets_, defaults_;
+  int64_t max_pixels_ = 0;
+  std::unique_ptr<ed_context_t, decltype(&ed_free_context)> context_;
+  BufferedMediaQueue worker_;
+};
+
+}  // namespace
+
+std::unique_ptr<Backend> make_edge_wan_backend(const std::string& name, const json& cfg, std::string* error) {
+  try {
+    return std::make_unique<EdgeVideoBackend>(name, cfg);
+  } catch (const std::exception& problem) {
+    *error = problem.what();
+    return nullptr;
+  }
+}
+
+}  // namespace vc

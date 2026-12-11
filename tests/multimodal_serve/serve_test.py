@@ -1,0 +1,576 @@
+import base64
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextlib import ExitStack, closing, contextmanager
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import parse_qs, urlsplit
+
+
+SPEECH = "/v1/audio/speech"
+ASR = "/v1/audio/transcriptions"
+CLIPS = "/v1/clips"
+VOICE = "qwen3-tts-custom"
+RUNNERS = {VOICE: "fake-tts", "whisper": "fake-asr", "ltx": "fake-video"}
+WEIGHTS = {
+    VOICE: "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q8_0.gguf",
+    "whisper": "Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q8_0.gguf",
+    "ltx": "LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
+}
+FIXTURES = (
+    (VOICE, ["test-voice"], "speech", SPEECH, ["tts", "clone"], "text"),
+    ("whisper", [], "transcription", ASR, ["transcribe", "translate"], "audio"),
+    ("ltx", [], "video", CLIPS, ["t2v"], "prompt"),
+)
+
+
+def write_manifests(catalog):
+    catalog.mkdir()
+    for model, aliases, kind, route, tasks, main in FIXTURES:
+        params = {}
+        inputs = {main: {"types": ["wav" if main == "audio" else "txt"], "main": True}}
+        if kind == "speech":
+            params["voice"] = {"type": "enum", "values": ["lee"], "server": "voice"}
+            inputs["ref_audio"] = {"types": ["wav"], "tasks": ["clone"]}
+        manifest = {
+            "schema": "multimodal.model.v1",
+            "id": model,
+            "aliases": aliases,
+            "name": model,
+            "kind": kind,
+            "runner": RUNNERS[model],
+            "server_model": RUNNERS[model],
+            "license": "MIT",
+            "license_url": "https://opensource.org/license/mit",
+            "gated": False,
+            "tasks": tasks,
+            "inputs": inputs,
+            "params": params,
+            "outputs": {"formats": ["wav" if kind == "speech" else "json"], "stream": True},
+            "route": route,
+            "precisions": {
+                "q8_0": {
+                    "backends": ["cpu"],
+                    "default_on": ["cpu"],
+                    "files": [WEIGHTS[model]],
+                    "memory_gb": 3 if kind == "video" else 1,
+                    "memory_by_backend": {"cpu": {"memory_gb": 1e9 / 2**30, "memory_gb_source": "estimate"}},
+                    "server_config": {"kind": kind},
+                },
+            },
+            "features": {"stream": "now"},
+        }
+        if model == "whisper":
+            for field in ("memory_gb", "memory_by_backend"):
+                del manifest["precisions"]["q8_0"][field]
+        (catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+class Router:
+    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None):
+        self.state = state
+        self.catalog = state / "catalog"
+        self.home = state / "home"
+        self.files = self.home / "models" / release["repository"] / release["revision"]
+        self.files.mkdir(parents=True)
+        write_manifests(self.catalog)
+        if queue_limit is not None:
+            path = self.catalog / f"{VOICE}.json"
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "default_on": []}
+            path.write_text(json.dumps(manifest))
+        for model in RUNNERS:
+            if model not in missing:
+                self.pull_fixture(model)
+        runners = state / "runners"
+        for family in RUNNERS.values():
+            target = runners / family / ("multimodal-server" + runner.suffix)
+            target.parent.mkdir(parents=True)
+            shutil.copy2(runner, target)
+        env = dict(
+            os.environ,
+            MULTIMODAL_HOME=str(self.home),
+            MULTIMODAL_CATALOG_DIR=str(self.catalog),
+            MULTIMODAL_RUNNER_DIR=str(runners),
+            MM_SERVE_TEST_STATE=str(self.state),
+            MM_SERVE_TEST_CRASH=crash,
+            MM_SERVE_TEST_PRESSURE=pressure,
+        )
+        if queue_limit is not None:
+            env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            self.port = listener.getsockname()[1]
+        self.log = self.state / "serve.log"
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        with self.log.open("wb") as log:
+            self.process = subprocess.Popen(
+                [str(cli), "serve", "--host", "127.0.0.1", "--port", str(self.port), *args],
+                stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=creationflags,
+            )
+
+    def __enter__(self):
+        try:
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline and self.process.poll() is None:
+                if self.healthy(self.port):
+                    return self
+                time.sleep(0.02)
+            raise AssertionError("router did not become ready")
+        except BaseException:
+            self.__exit__(*sys.exc_info())
+            raise
+
+    def __exit__(self, error_type, *_):
+        try:
+            if self.process.poll() is None:
+                try:
+                    self.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+                    self.process.wait(timeout=4)
+                except (OSError, subprocess.TimeoutExpired):
+                    self.process.kill()
+                    self.process.wait(timeout=4)
+        finally:
+            (self.state / "stop").touch()
+            ports = [port for model in RUNNERS for port in self.starts(model)]
+            deadline = time.monotonic() + 1
+            while any(self.healthy(port) for port in ports) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            if error_type:
+                for path in (self.log, *sorted((self.home / "logs").glob("*.log"))):
+                    print(f"\n{path.name}\n{path.read_text(encoding='utf-8', errors='replace')}", file=sys.stderr)
+
+    def pull_fixture(self, model):
+        path = self.files / WEIGHTS[model]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fake GGUF")
+
+    def starts(self, model):
+        path = self.state / f"start-{RUNNERS[model]}"
+        return list(map(int, path.read_text().splitlines())) if path.exists() else []
+
+    @staticmethod
+    def healthy(port):
+        try:
+            with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=0.3)) as conn:
+                conn.request("GET", "/health")
+                return conn.getresponse().status == 200
+        except OSError:
+            return False
+
+    def request(self, path, body=None, content_type="application/json"):
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)) as conn:
+            if body is None:
+                conn.request("GET", path)
+            else:
+                conn.request("POST", path, body if isinstance(body, bytes) else json.dumps(body),
+                             {"Content-Type": content_type})
+            response = conn.getresponse()
+            raw = response.read()
+            try:
+                return response.status, json.loads(raw)
+            except (ValueError, UnicodeError) as error:
+                raise AssertionError(f"{path} returned HTTP {response.status}, expected JSON, got {raw[:200]!r}") from error
+
+    def stream(self, content, model=VOICE):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
+        body = {"model": model, "input": content, "stream": True,
+                "stream_format": "sse" if content == "sse" else "audio", "response_format": "pcm"}
+        conn.request("POST", SPEECH, json.dumps(body),
+                     {"Content-Type": "application/json"})
+        return conn
+
+
+def expect_ok(result):
+    status, payload = result
+    assert status == 200, (status, payload)
+    return payload
+
+
+def expect_error(result, expected_status):
+    status, payload = result
+    assert status == expected_status, (status, payload)
+    error = payload["error"]
+    assert all(error.get(key) for key in ("message", "hint", "code")), payload
+    return error
+
+
+def speech(router, prompt="say hello"):
+    return expect_ok(router.request(SPEECH, {"model": VOICE, "input": prompt}))
+
+
+def routing(router):
+    listing = expect_ok(router.request("/v1/models"))["data"]
+    assert {model["id"]: model["pulled"] for model in listing} == {
+        VOICE: True, "whisper": True, "ltx": False,
+    }, listing
+    manifest = json.loads((router.catalog / f"{VOICE}.json").read_text())
+    assert expect_ok(router.request("/v1/models/test-voice")) == manifest
+    unknown = expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
+    assert "unknown" in unknown["message"], unknown
+    expect_error(router.request("/v1/models/unknown"), 404)
+    expect_error(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}), 503)
+    assert all(not router.starts(model) for model in RUNNERS), "metadata or invalid request started a runner"
+    expect_error(router.request("/v1/generate", {
+        "model": VOICE, "prompt": "say hello", "params": {"voice": "bad-voice"},
+    }), 400)
+    expect_error(router.request("/v1/generate", {
+        "model": VOICE, "inputs": {"text": "http://127.0.0.1/health"},
+    }), 400)
+    with socket.create_connection(("127.0.0.1", router.port), timeout=2) as conn:
+        conn.sendall(b"POST /v1/generate HTTP/1.1\r\nHost: localhost\r\nContent-Length: 90000000\r\n\r\n")
+        response = http.client.HTTPResponse(conn)
+        response.begin()
+        assert response.status == 413 and response.getheader("Connection") == "close"
+        assert json.loads(response.read())["error"]["code"] == "request_too_large"
+    assert not router.starts(VOICE), "invalid generate request started a runner"
+
+    first = speech(router)
+    assert first["request"]["model"] == RUNNERS[VOICE], first
+    generated = expect_ok(router.request("/v1/generate", {
+        "model": "test-voice", "task": "clone", "prompt": "say hello",
+        "inputs": {"ref_audio": "UklGRg=="}, "params": {"voice": "lee"},
+    }))
+    assert generated["route"] == SPEECH, generated
+    assert generated["request"]["model"] == RUNNERS[VOICE], generated
+    assert generated["request"]["input"] == "say hello", generated
+    assert generated["request"]["reference_audio_b64"] == "UklGRg==", generated
+    assert generated["request"]["voice"] == "lee", generated
+    assert generated["port"] == first["port"] and router.starts(VOICE) == [first["port"]], generated
+    upstream_error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "reject"}), 422)
+    assert upstream_error["message"] == "fake runner rejected input", upstream_error
+
+    translated = expect_ok(router.request("/v1/generate", {
+        "model": "whisper", "task": "translate", "inputs": {"audio": "UklGRg=="},
+    }))
+    assert translated["route"] == "/v1/audio/translations" and translated["multipart"], translated
+    assert 'name="file"' in translated["contents"] and "RIFF" in translated["contents"], translated
+    assert RUNNERS["whisper"] in translated["contents"], translated
+
+    multipart = (
+        b'--serve-test\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper\r\n'
+        b'--serve-test\r\nContent-Disposition: form-data; name="file"; filename="sample.wav"\r\n'
+        b'Content-Type: audio/wav\r\n\r\nRIFF\x00sample\r\n--serve-test--\r\n'
+    )
+    transcribed = expect_ok(router.request(ASR, multipart, "multipart/form-data; boundary=serve-test"))
+    assert transcribed["route"] == ASR and transcribed["multipart"], transcribed
+    assert RUNNERS["whisper"] in transcribed["contents"] and "RIFF\x00sample" in transcribed["contents"], transcribed
+    router.pull_fixture("ltx")
+    video = expect_ok(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}))
+    assert video["route"] == CLIPS and video["request"]["model"] == RUNNERS["ltx"], video
+    generic_video = expect_ok(router.request("/v1/generate", {"model": "ltx", "task": "t2v", "prompt": "flowers"}))
+    assert generic_video["route"] == CLIPS and generic_video["request"]["prompt"] == "flowers", generic_video
+    assert generic_video["request"]["model"] == RUNNERS["ltx"] and generic_video["request"]["task"] == "t2v", generic_video
+    print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
+
+
+def idle(router):
+    first = speech(router)
+    deadline = time.monotonic() + 6
+    while router.healthy(first["port"]) and time.monotonic() < deadline:
+        time.sleep(0.04)
+    assert not router.healthy(first["port"]), "runner still listening after the idle deadline"
+    second = speech(router)
+    assert router.starts(VOICE) == [first["port"], second["port"]], router.starts(VOICE)
+    print("Idle runner stopped and the next request started a replacement")
+
+
+def lru(router):
+    first = speech(router)
+    transcribe = {"model": "whisper", "inputs": {"audio": "UklGRg=="}}
+    second = expect_ok(router.request("/v1/generate", transcribe))
+    assert speech(router)["port"] == first["port"], "first runner was not reused"
+    third = expect_ok(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}))
+    assert router.healthy(first["port"]), "recently used runner was evicted"
+    assert not router.healthy(second["port"]), "least recently used runner was not evicted"
+    assert router.healthy(third["port"]), "new runner did not stay ready"
+    restarted = expect_ok(router.request("/v1/generate", transcribe))
+    assert router.starts("whisper") == [second["port"], restarted["port"]], router.starts("whisper")
+    print("3 GB budget held two runners and evicted the least recently used runner")
+
+
+def budget(router):
+    first = speech(router)
+    second = expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
+    assert not router.healthy(first["port"]), "missing estimate or runner context was omitted from the budget"
+    assert router.healthy(second["port"]), second
+    print("2.5 GB budget charged the missing estimate and both runner contexts")
+
+
+def oversize(router):
+    first = speech(router)
+    second = expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
+    assert not router.healthy(first["port"]), "a model above the budget should run alone"
+    assert router.healthy(second["port"]), second
+    print("models above a 0.5 GB budget load alone instead of failing with memory_limit")
+
+
+def streaming(router):
+    speech(router)
+    for content, mime, first, last in (
+        ("sse", "text/event-stream", b"data: first\n\n", b"data: last\n\n"),
+        ("pcm", "audio/pcm", b"first", b"last"),
+    ):
+        release = router.state / "release"
+        if release.exists():
+            release.unlink()
+        start = time.monotonic()
+        with closing(router.stream(content)) as conn:
+            response = conn.getresponse()
+            assert response.status == 200, (response.status, response.read())
+            assert response.getheader("Content-Type").startswith(mime), response.getheaders()
+            assert response.getheader("X-Fake-Runner") == "streaming", response.getheaders()
+            byte = response.read(1)
+            elapsed = time.monotonic() - start
+            assert byte == first[:1] and elapsed < 3, f"{mime} first byte took {elapsed:.3f} s"
+            print(f"{mime} first byte in {elapsed:.3f} s before the second chunk was released")
+            release.touch()
+            assert byte + response.read() == first + last, f"{mime} payload changed"
+
+
+def queue(router):
+    first = speech(router)
+    with closing(router.stream("pcm")) as conn, ThreadPoolExecutor(max_workers=1) as executor:
+        response = conn.getresponse()
+        assert response.status == 200 and response.read(5) == b"first", response.status
+        waiting = executor.submit(speech, router, "queued")
+        try:
+            other = expect_ok(router.request(CLIPS, {"model": "ltx", "prompt": "independent"}))
+            assert other["runner"] == RUNNERS["ltx"], other
+            try:
+                waiting.result(timeout=0.2)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("second request to the same runner bypassed its queue")
+        finally:
+            (router.state / "release").touch()
+        assert response.read() == b"last"
+        assert waiting.result(timeout=4)["port"] == first["port"]
+    print("Same-runner request waited for the stream while an independent runner replied")
+
+
+def overload(router):
+    limit = 24
+    with ExitStack() as connections:
+        def send(prompt, model=VOICE):
+            conn = connections.enter_context(closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=3)))
+            conn.request("POST", SPEECH, json.dumps({"model": model, "input": prompt}),
+                         {"Content-Type": "application/json"})
+            return conn
+
+        def expect_overloaded():
+            start = time.monotonic()
+            conn = send("overflow", f"{VOICE}:second")
+            response = conn.getresponse()
+            assert response.status == 429 and response.getheader("Retry-After") == "1"
+            assert json.loads(response.read())["error"]["code"] == "server_overloaded"
+            assert time.monotonic() - start < 0.5
+
+        stream = connections.enter_context(closing(router.stream("pcm"))).getresponse()
+        assert stream.status == 200 and stream.read(5) == b"first"
+        second = connections.enter_context(closing(router.stream("pcm", f"{VOICE}:second"))).getresponse()
+        assert second.status == 200 and second.read(5) == b"first"
+        waiting = {}
+        for i in range(limit):
+            prompt = f"queued-{i}"
+            waiting[prompt] = send(prompt)
+            time.sleep(0.025)
+        expect_overloaded()
+        for path in ("/health", "/v1/models"):
+            start = time.monotonic()
+            expect_ok(router.request(path))
+            assert time.monotonic() - start < 0.5
+        for i in range(20):
+            disconnected = waiting.pop(f"queued-{i + 1}")
+            disconnected.sock.shutdown(socket.SHUT_RDWR)
+            disconnected.close()
+        deadline = time.monotonic() + 1
+        while router.log.read_text().count("status=499") < 20 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert router.log.read_text().count("status=499") == 20, "the router kept disconnected waiters"
+        for i in range(20):
+            prompt = f"replacement-{i}"
+            waiting[prompt] = send(prompt)
+            time.sleep(0.025)
+        expect_overloaded()
+        (router.state / "release").touch()
+        assert stream.read() == b"last"
+        assert second.read() == b"last"
+        for prompt, conn in waiting.items():
+            response = conn.getresponse()
+            assert response.status == 200, (prompt, response.status, response.read())
+            assert json.loads(response.read())["request"]["input"] == prompt
+        forwarded = (router.state / f"request-{RUNNERS[VOICE]}").read_text().splitlines()
+        assert forwarded == [f"{SPEECH}\t{prompt}" for prompt in waiting], forwarded
+    speech(router, "after overload")
+
+
+def trust(router):
+    body = json.dumps({"model": VOICE, "input": "hello"})
+    cases = [
+        (SPEECH, body, {"Origin": "http://example.invalid", "Content-Type": "text/plain"}, 403),
+        (SPEECH, body, {"Content-Type": "text/plain"}, 415),
+        (SPEECH, body, {"Content-Type": "application/jsonp"}, 415),
+        ("/health", None, {"Host": "example.invalid"}, 403),
+        ("/health", None, {"Origin": "http://localhost:80@example.invalid"}, 403),
+        ("/health", None, {"Origin": "http://localhost:80/"}, 403),
+        ("/health", None, {"Origin": "null"}, 403),
+        ("/health", None, {"Origin": "https://[::1]:9000", "Host": "LOCALHOST"}, 200),
+        ("/health", None, {"Origin": "http://127.0.0.2:9000"}, 200),
+        ("/health", None, {"Origin": "http://[0:0:0:0:0:0:0:1]"}, 200),
+        (f"{SPEECH}/stream?model={VOICE}", None, {"Origin": "http://example.invalid",
+          "Upgrade": "websocket", "Connection": "Upgrade",
+          "Sec-WebSocket-Key": "c2VydmUtdGVzdC1rZXkhIQ==", "Sec-WebSocket-Version": "13"}, 403),
+    ]
+    for path, data, headers, expected in cases:
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=2)) as conn:
+            conn.request("GET" if data is None else "POST", path, data, headers)
+            response = conn.getresponse()
+            assert response.status == expected, (path, headers, response.status, response.read())
+    assert not router.starts(VOICE), "a rejected request loaded a runner"
+    expect_ok(router.request(SPEECH, json.loads(body), "Application/JSON; charset=utf-8"))
+    result = subprocess.run([str(router.process.args[0]), "serve", "--port", str(router.port)],
+                            capture_output=True, text=True, timeout=3)
+    assert result.returncode == 1 and "could not listen" in result.stderr, result
+
+
+def crash(router):
+    err = expect_error(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}), 503)
+    assert "exit 42" in err["message"], err
+    assert len(router.starts("ltx")) == 1 and router.healthy(router.port), err
+    assert speech(router)["runner"] == RUNNERS[VOICE]
+    print("Runner exited 42 during load. Router returned 503 with hint and stayed healthy")
+
+
+def recover_load(router):
+    first = speech(router)
+    second = expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
+    assert router.healthy(first["port"]) and router.healthy(second["port"])
+    started = time.monotonic()
+    third = expect_ok(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}))
+    elapsed = time.monotonic() - started
+    attempts = router.starts("ltx")
+    assert len(attempts) == 2 and attempts[-1] == third["port"], attempts
+    assert not router.healthy(first["port"]) and not router.healthy(second["port"])
+    assert router.healthy(third["port"]), third
+    print(f"Cold load retried once and returned HTTP 200 in {elapsed:.3f} s after both idle runners stopped")
+
+
+def ws_frame(stream):
+    head = stream.read(2)
+    assert len(head) == 2, f"short WebSocket frame header {head!r}"
+    assert head[0] & 0x80 and not head[1] & 0x80, f"unexpected test frame header {head!r}"
+    size = head[1]
+    if size >= 126:
+        count = 2 if size == 126 else 8
+        encoded = stream.read(count)
+        assert len(encoded) == count, f"short WebSocket frame length {encoded!r}"
+        size = int.from_bytes(encoded, "big")
+        assert (126 if count == 2 else 65536) <= size < 2**63, f"invalid WebSocket frame length {size}"
+    payload = stream.read(size)
+    assert len(payload) == size, f"short WebSocket payload ({len(payload)} of {size} bytes)"
+    return head[0] & 0x0F, payload
+
+
+def ws_send(conn, opcode, payload):
+    mask = b"test"
+    masked = bytes(byte ^ mask[i % len(mask)] for i, byte in enumerate(payload))
+    conn.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) + mask + masked)
+
+
+@contextmanager
+def ws_connect(router, target):
+    key = base64.b64encode(b"serve-test-key!!").decode()
+    accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+    with socket.create_connection(("127.0.0.1", router.port), timeout=4) as conn:
+        conn.sendall((
+            f"GET {target} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{router.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        ).encode())
+        with conn.makefile("rb") as stream:
+            status = stream.readline()
+            assert status.startswith(b"HTTP/1.1 101 "), status
+            headers = {}
+            for line in iter(stream.readline, b"\r\n"):
+                assert line, "WebSocket upgrade response ended before headers"
+                name, value = line.split(b":", maxsplit=1)
+                headers[name.lower()] = value.strip()
+            assert headers.get(b"sec-websocket-accept") == accept, headers
+            yield conn, stream
+            ws_send(conn, 8, struct.pack("!H", 1000))
+            assert ws_frame(stream)[0] == 8
+
+
+def websocket_deferred(router):
+    for marker, encoding, size in ((126, "!H", 126), (127, "!Q", 65536)):
+        payload = b"x" * size
+        assert ws_frame(io.BytesIO(bytes([0x81, marker]) + struct.pack(encoding, size) + payload)) == (1, payload)
+    for target, model, message in (
+        (f"{SPEECH}/stream", VOICE, {"type": "speech.create", "input": "test", "model": "test-voice"}),
+        (f"{ASR}/stream", "whisper", {"type": "session.config", "session": {"model": "whisper"}}),
+    ):
+        with ws_connect(router, target) as (conn, stream):
+            opcode, payload = ws_frame(stream)
+            assert opcode == 1 and json.loads(payload)["type"] == "session.created", (opcode, payload)
+            assert not router.starts(model), "WebSocket handshake started an unselected runner"
+            ws_send(conn, 1, json.dumps(message).encode())
+            message.get("session", message)["model"] = RUNNERS[model]
+            opcode, payload = ws_frame(stream)
+            assert opcode == 1 and json.loads(payload) == message, (opcode, payload)
+    print("WebSocket requests selected models from a speech request and a nested ASR session")
+
+
+def websocket(router):
+    with ws_connect(router, f"{SPEECH}/stream?model=test-voice") as (conn, stream):
+        opcode, payload = ws_frame(stream)
+        created = json.loads(payload)
+        assert opcode == 1 and created["type"] == "session.created", (opcode, created)
+        assert created["runner"] == RUNNERS[VOICE], created
+        assert parse_qs(urlsplit(created["target"]).query)["model"] == [RUNNERS[VOICE]], created
+        for opcode, payload in ((1, b"hello"), (2, b"\x00\x01\x02")):
+            ws_send(conn, opcode, payload)
+            assert ws_frame(stream) == (opcode, payload), (opcode, payload)
+    print("WebSocket upgrade, model selection by query, and text/binary relay passed")
+
+
+def main():
+    case, cli, runner, release_file = sys.argv[1:]
+    checks = {
+        "routing": (routing, [], {"missing": {"ltx"}}),
+        "idle": (idle, ["--keep-alive", "1s"], {}),
+        "lru": (lru, ["--max-memory", "3GB"], {}),
+        "budget": (budget, ["--max-memory", "2.5GB"], {}),
+        "oversize": (oversize, ["--max-memory", "0.5GB"], {}),
+        "streaming": (streaming, [], {}),
+        "queue": (queue, [], {}),
+        "overload": (overload, [], {"queue_limit": 24}),
+        "trust": (trust, [], {}),
+        "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
+        "oom_retry": (recover_load, [], {"pressure": "oom"}),
+        "exit_retry": (recover_load, [], {"pressure": "exit"}),
+        "websocket": (websocket, [], {}),
+        "websocket_deferred": (websocket_deferred, [], {}),
+    }
+    check, args, options = checks[case]
+    release = json.loads(Path(release_file).read_text())
+    # Keep the nested cache fixture paths within the Windows path limit.
+    with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:
+        with Router(Path(cli), Path(runner), release, Path(temp), args, **options) as router:
+            check(router)
+
+
+if __name__ == "__main__":
+    main()
