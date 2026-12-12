@@ -171,14 +171,17 @@ def build_cli(args, recipes, build_dir, stage, env):
     print("  multimodal     installed", flush=True)
 
 
-def check_cli(stage, env, log):
+def check_cli(stage, env, log, version):
     cli = stage / "bin" / ("multimodal.exe" if os.name == "nt" else "multimodal")
     if cli.is_file():
+        result = subprocess.run([cli, "--version"], env=env, check=True, capture_output=True, text=True, timeout=10)
+        if result.stdout != f"multimodal {version}\n" or result.stderr:
+            raise ValueError(f"expected multimodal {version}, got stdout {result.stdout!r}, stderr {result.stderr!r}")
         run([cli, "list"], env, log)
         print("  multimodal     passed installed list", flush=True)
 
 
-def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime):
+def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime, version):
     ffmpeg_bin = stage / "bin" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     run([ffmpeg_bin, "-L"], clean_env, log)
     if not re.search(r"GNU\s+Lesser\s+General\s+Public\s+License", log.read_text(errors="replace")):
@@ -187,7 +190,7 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
     if not re.search(r"^\s*V\S+\s+libopenh264\s", log.read_text(errors="replace"), re.MULTILINE):
         raise ValueError("the packaged FFmpeg is missing the OpenH264 encoder\nhint: rebuild FFmpeg with libopenh264 enabled")
     if os.name != "nt":
-        check_cli(stage, clean_env, build_dir / "frontend.log")
+        check_cli(stage, clean_env, build_dir / "frontend.log", version)
     for name, _, backend in runners:
         server = stage / "libexec" / "multimodal" / name / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")
         runner_env = dict(clean_env)
@@ -431,7 +434,7 @@ def package(args):
         if os.name == "nt" and args.runners is None:
             clean_env["PATH"] = str(Path(env["SYSTEMROOT"]) / "System32")
             build_cli(args, profiles[key], build_dir, stage, env)
-            check_cli(stage, clean_env, build_dir / "frontend.log")
+            check_cli(stage, clean_env, build_dir / "frontend.log", args.version)
             before_runners = stage_paths(stage)
         failures = []
         if args.assemble:
@@ -483,7 +486,7 @@ def package(args):
             gpu_runners = [name for name, _, backend in runners if backend == "cuda"]
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
         if not android:  # phone binaries cannot run here; FFmpeg's LGPL configuration was checked when it was built
-            check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime)
+            check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime, args.version)
             # --device iphone: go-ios and the runner app (tools/iphone_tools.py)
             stage_iphone(stage, args.platform, cache_home / "packaging" / "iphone")
         shutil.copy2(ROOT / "LICENSE", stage)
