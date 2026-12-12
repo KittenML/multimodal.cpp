@@ -549,10 +549,10 @@ index 5dd0e5f..a28c87f 100644
 +#include <unistd.h>
 +#endif
  #include "llama-kv-cache.h"
- 
+
  #include "llama-impl.h"
 @@ -432,6 +436,24 @@ void llama_kv_cache::clear(bool data) {
- 
+
      if (data) {
          for (auto & [_, buf] : ctxs_bufs) {
 +#if defined(__linux__) && !defined(__ANDROID__)
@@ -586,7 +586,7 @@ index 548ade1..ef1fb32 100644
 +#include <unistd.h>
 +#endif
  #include "llama-model-loader.h"
- 
+
  #include "ggml-alloc.h"
 @@ -1830,6 +1834,18 @@ bool llama_model_loader::load_all_data(
                  mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
