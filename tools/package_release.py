@@ -162,7 +162,8 @@ def build_cli(args, recipes, build_dir, stage, env):
             if flag.startswith(("-DCMAKE_TOOLCHAIN_FILE=", "-DCMAKE_OSX_ARCHITECTURES=", "-DMM_CPU_ISA="))
         ]
     run(["cmake", "--preset", preset, "-B", build, "-DMM_MODELS=stub", "-DMM_BUILD_TESTS=OFF",
-         "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_CLI=ON", f"-DMM_MULTIMODAL_DEFAULT_BACKEND={args.backend}", *flags], env, log)
+         "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_CLI=ON", f"-DMM_CLI_VERSION={args.version}",
+         f"-DMM_MULTIMODAL_DEFAULT_BACKEND={args.backend}", *flags], env, log)
     run(["cmake", "--build", build, "--config", "Release", "--parallel",
          env["CMAKE_BUILD_PARALLEL_LEVEL"], "--target", "multimodal"], env, log)
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,

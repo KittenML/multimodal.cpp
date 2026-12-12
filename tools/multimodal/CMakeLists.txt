@@ -56,7 +56,12 @@ endif()
 set(MM_MULTIMODAL_DEFAULT_BACKEND "${mm_build_backend}" CACHE STRING "Default multimodal package backend")
 
 file(RELATIVE_PATH mm_prefix_from_bin "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_PREFIX}")
+set(MM_CLI_VERSION "${PROJECT_VERSION}" CACHE STRING "Version reported by multimodal --version")
+if(NOT MM_CLI_VERSION MATCHES "^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+  message(FATAL_ERROR "Invalid multimodal CLI version")
+endif()
 target_compile_definitions(multimodal PRIVATE
+  MM_CLI_VERSION="${MM_CLI_VERSION}"
   MM_BUILD_BACKEND="${MM_MULTIMODAL_DEFAULT_BACKEND}"
   MM_INSTALL_PREFIX_RELATIVE_DIR="${mm_prefix_from_bin}"
   MM_INSTALL_LIBEXEC_DIR="${CMAKE_INSTALL_LIBEXECDIR}"
@@ -64,6 +69,9 @@ target_compile_definitions(multimodal PRIVATE
   MM_CATALOG_SOURCE_PATH="${PROJECT_SOURCE_DIR}/models/catalog")
 
 if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME multimodal_version COMMAND multimodal --version)
+  string(REGEX REPLACE "([.+])" "[\\1]" mm_version_pattern "${MM_CLI_VERSION}")
+  set_tests_properties(multimodal_version PROPERTIES LABELS cpu PASS_REGULAR_EXPRESSION "^multimodal ${mm_version_pattern}[\r\n]+$")
   add_test(NAME multimodal_help COMMAND multimodal --help)
   set_tests_properties(multimodal_help PROPERTIES LABELS cpu PASS_REGULAR_EXPRESSION "Usage: multimodal")
   find_package(Python3 QUIET COMPONENTS Interpreter)

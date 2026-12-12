@@ -32,6 +32,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -47,6 +48,7 @@ bool interrupted() { return stop_requested != 0; }
 
 constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
+    "  --version                              Show the installed version\n"
     "  pull  <model[:precision]>               Download model weights\n"
     "  run   <model[:precision]> [prompt|file] Run inference\n"
     "  serve                                  Start the model router\n"
@@ -596,6 +598,10 @@ int start_serve(const CliOptions& options, const Catalog& catalog) {
 
 int main(int argc, char** argv) {
   using namespace mm;
+  if (argc == 2 && std::string_view(argv[1]) == "--version") {
+    std::cout << "multimodal " << MM_CLI_VERSION << '\n';
+    return 0;
+  }
   try {
     const auto options = parse_cli(argc, argv);
     if (options.help) {
