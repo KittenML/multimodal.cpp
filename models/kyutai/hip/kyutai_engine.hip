@@ -36,6 +36,7 @@
 #include "kjson.h"
 #include "kyutai_kernels.cuh"
 #include "kyutai_text.h"
+#include "../pack_names.h"
 
 using namespace kyh;
 
@@ -293,7 +294,7 @@ struct kyh_engine {
   // ========================================================================================== load
   void load(const std::string& dir, const char* voice_sel) {
     const kjson::Value meta = kjson::parse(read_text(dir + "/pack.json"));
-    if (meta.at("schema").as_str() != "voicecpp.kyutai.pack.v1") throw std::runtime_error("pack: schema");
+    if (!mm_kyutai::pack_schema_ok(meta.at("schema").as_str())) throw std::runtime_error("pack: schema");
     revision = meta.at("revision").as_str();
     delay_steps = (int)meta.at("delay_steps").as_int();
     final_padding = (int)meta.at("final_padding").as_int();

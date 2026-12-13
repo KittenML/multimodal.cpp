@@ -11,6 +11,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "../../pack_names.h"
+
 namespace mm_kyutai {
 
 using json = nlohmann::json;
@@ -84,7 +86,7 @@ Engine::~Engine() { shutdown(); }
 void Engine::load_pack() {
   const std::string pd = cfg_.pack_dir;
   json pack = json::parse(read_file(pd + "/kyutai_pack.json"));
-  if (pack.value("schema", "") != "voicecpp.kyutai.pack.v1") throw std::runtime_error("unknown pack schema");
+  if (!mm_kyutai::pack_schema_ok(pack.value("schema", ""))) throw std::runtime_error("unknown pack schema");
   const auto& files = pack["files"];
   auto asset = [&](const std::string& rel) { return cfg_.assets_dir + "/" + rel; };
   lm_st_ = std::make_unique<SafeTensors>(asset(files["lm"]));

@@ -1,0 +1,52 @@
+{
+ "note": "Writers emit 'new'; readers accept 'new' first, then 'old'. 'old' stays until the owner removes it (E08). The GGML reader models/ggml_tts/perth.cc is unchanged and loads neither Perth name. Ship the readers before publishing any artifact that uses 'new'. Releases built before the readers accepted 'new' cannot use a renamed artifact: roll back by restoring the sha256-verified 'old' artifact together with the previous binary, never only one of them. The contents of published_unverified files were not inspected.",
+ "weights_revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
+ "identifiers": [
+  {
+   "old": "voicecpp.perth",
+   "new": "multimodal.perth",
+   "kind": "GGUF metadata key",
+   "writers": [
+    "models/ggml_tts/tools/turbo_gguf_perth.py"
+   ],
+   "readers": [
+    "models/turbo/gguf_read.h",
+    "models/ggml_tts/tools/turbo_gguf_perth.py"
+   ],
+   "published_unverified": {
+    "Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf": "876d0ce28218131a40a64e08f1d6eb870a6537d6dfd97ec221c32795a3731555",
+    "Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf": "485f6527a177a80c5c775dad3f483788faa0e1741cd59e2e04c22b1a72b075cd",
+    "Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf": "7e2701036c89c3315fcc0f56ab7575aaea2f70c0a88a88add8e82e0f920e8118",
+    "Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf": "75643c96b78251792d6dd6c9356730b5a070a6e3433a8ad5930a0f5b8712aa7a",
+    "Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf": "1f3ba51a80101977c0825631cf86d7894a46a7228e2a257adf2a7fa990e9ce85"
+   }
+  },
+  {
+   "old": "voicecpp.kyutai.pack.v1",
+   "new": "multimodal.kyutai.pack.v1",
+   "kind": "pack schema (CPU kyutai_pack.json, HIP pack.json)",
+   "writers": [
+    "models/kyutai/cpu/tools/export_pack.py",
+    "models/kyutai/hip/tools/export_pack.py"
+   ],
+   "readers": [
+    "models/kyutai/pack_names.h"
+   ],
+   "published_unverified": {
+    "Kyutai-TTS-1.6B/kyutai_pack.json": "4eb66840bf63f5c3042f46231226be43cbdac22004b71162df3e97abe3863b0c"
+   }
+  },
+  {
+   "old": "voicecpp-kyutai-pack/1",
+   "new": "multimodal-kyutai-pack/1",
+   "kind": "pack format (CUDA config.json)",
+   "writers": [
+    "models/kyutai/tools/make_pack.py"
+   ],
+   "readers": [
+    "models/kyutai/pack_names.h"
+   ],
+   "published_unverified": {}
+  }
+ ]
+}

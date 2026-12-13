@@ -87,7 +87,7 @@ def main():
     tid = tts.machine.token_ids
     sched = list(lm.depformer_weights_per_step_schedule)
     pack = {
-        'schema': 'voicecpp.kyutai.pack.v1',
+        'schema': 'multimodal.kyutai.pack.v1',
         'model': pin['model'], 'model_revision': pin['model_revision'], 'code_revision': pin['code_revision'],
         'files': {'lm': 'model/' + pin['model_file'], 'mimi': 'model/' + pin['mimi_file'],
                   'tokenizer': 'model/' + pin['tokenizer_file'], 'aux': 'kyutai_aux.safetensors'},

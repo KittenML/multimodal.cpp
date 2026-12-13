@@ -27,6 +27,7 @@
 #include "pack.h"
 #include "text.h"
 #include "vc/ar/sched.h"
+#include "../pack_names.h"
 
 namespace kyutai {
 namespace {
@@ -335,7 +336,7 @@ class EngineImpl final : public Engine {
 
 // =================================================================================================== setup
 void EngineImpl::load_config(const mj::Value& c) {
-  if (c.str_or("format", "") != "voicecpp-kyutai-pack/1") throw std::runtime_error("pack: unknown format");
+  if (!mm_kyutai::pack_format_ok(c.str_or("format", ""))) throw std::runtime_error("pack: unknown format");
   c_.dim = c["dim"].i32();
   c_.L = c["layers"].i32();
   c_.H = c["heads"].i32();

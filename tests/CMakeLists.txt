@@ -17,6 +17,7 @@ mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static L
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_perth_names_test SOURCES core/perth_names_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static LABELS cpu)
 # The C ABI header compiles as C11 and links against the shared library.
 add_executable(mm_header_c_test core/multimodal_h_test.c)
 target_link_libraries(mm_header_c_test PRIVATE multimodal_core)
@@ -32,6 +33,8 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME mm_xmacro_lint COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/lint_xmacro.py" "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_xmacro_lint PROPERTIES LABELS cpu)
+  add_test(NAME mm_identifier_names COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tests/test_identifier_names.py")
+  set_tests_properties(mm_identifier_names PROPERTIES LABELS cpu)
   add_test(NAME mm_asr_thread_default COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/test_usable_cpus.py")
   set_tests_properties(mm_asr_thread_default PROPERTIES LABELS cpu)
   add_test(NAME mm_catalog_manifest_test COMMAND Python3::Interpreter

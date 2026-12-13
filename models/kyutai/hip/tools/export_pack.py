@@ -249,7 +249,7 @@ def main():
     assets, out = Path(a.assets), Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     tts, cfg, model_dir = load_tts(assets, a.device)
-    meta = {"schema": "voicecpp.kyutai.pack.v1", "model": "kyutai/tts-1.6b-en_fr", "revision": REV,
+    meta = {"schema": "multimodal.kyutai.pack.v1", "model": "kyutai/tts-1.6b-en_fr", "revision": REV,
             "settings": SETTINGS, "delay_steps": tts.delay_steps, "final_padding": tts.final_padding,
             "machine": {"card": tts.machine.token_ids.card, "new_word": 0, "pad": 3, "main": 1, "other": 2,
                         "second_stream_ahead": tts.machine.second_stream_ahead,

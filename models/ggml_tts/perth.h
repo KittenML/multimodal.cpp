@@ -2,8 +2,8 @@
 // portable C++. Same algorithm as models/turbo/cpu/src/perth.cc (24 -> 32 kHz resample, STFT, 7-layer conv encoder on
 // the low subband gated by the energy mask, iSTFT, 32 -> 24 kHz), but with plain loops instead of the AVX2 kernels so
 // it runs on every backend. Weights come from the model GGUF itself: perth.c<i>_w [Co][K][Ci], perth.c<i>_b [Co],
-// perth.c<i>_g int32 [K, Ci, Co, stride, pad, dil] and the JSON string key voicecpp.perth (written by
-// models/ggml_tts/tools/turbo_gguf_perth.py).
+// perth.c<i>_g int32 [K, Ci, Co, stride, pad, dil] (writer: models/ggml_tts/tools/turbo_gguf_perth.py). This reader
+// looks up voicecpp.perth but keeps only multimodal.* keys, so it never loads and never watermarks.
 #pragma once
 
 #include <string>

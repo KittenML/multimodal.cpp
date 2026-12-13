@@ -72,6 +72,10 @@ def check_manifests(manifests, checksums, runners_path):
                 if file not in precision["files"]:
                     raise ValueError(f"{model}:{tag}: checksum sidecar refers to an unlisted file {file}")
 
+    for name in checksums:
+        if "voicecpp" in name.lower():
+            raise ValueError(f"{name}: voicecpp filenames are not allowed in tools/gguf-release.json")
+
     print(f"Checked {len(manifests)} manifests for unique model IDs and aliases and pinned SHA-256 entries.")
     if runners is not None:
         print(f"Checked runner names against {runners_path.name}.")

@@ -26,7 +26,7 @@ struct Tensor {
 
 struct File {
   std::map<std::string, Tensor> tensors;     // by logical name (audiocpp.tensor_names)
-  std::string perth_meta;                     // voicecpp.perth JSON ("" without the Perth tensors)
+  std::string perth_meta;                     // multimodal.perth JSON ("" without the Perth tensors)
   std::map<std::string, std::string> files;  // audiocpp.embedded_files by name
   bool has(const std::string& n) const { return tensors.count(n) != 0; }
   const Tensor& at(const std::string& n) const {
@@ -140,12 +140,15 @@ inline File parse(const uint8_t* base, size_t len) {
   uint64_t alignment = 32;
   std::map<std::string, detail::Array> arrays;
   File f;
+  bool has_perth = false;  // multimodal.perth seen, even if empty
   for (uint64_t i = 0; i < n_kv; ++i) {
     const std::string key(c.str());
     const uint32_t type = c.get<uint32_t>();
     if (type == 8) {
       const auto v = c.str();
-      if (key == "voicecpp.perth") f.perth_meta.assign(v);
+      // the legacy voicecpp.perth never overrides the new name
+      if (key == "multimodal.perth" || (key == "voicecpp.perth" && !has_perth)) f.perth_meta.assign(v);
+      has_perth |= key == "multimodal.perth";
     } else if (type == 9) {
       detail::Array a;
       a.type = c.get<uint32_t>();

@@ -234,7 +234,7 @@ def main():
     shutil.copy(assets / "model" / tok_name, out / "tokenizer.model")
     tid = tts.machine.token_ids
     cfg = {
-        "format": "voicecpp-kyutai-pack/1",
+        "format": "multimodal-kyutai-pack/1",
         "model": "kyutai/tts-1.6b-en_fr", "revision": "f65439609986c392cb12df63938abcc550c3fb15",
         "dim": lm.dim, "layers": L, "heads": lm.transformer.layers[0].self_attn.num_heads,
         "ffn_hidden": lm.transformer.layers[0].gating.linear_out.weight.shape[1],
