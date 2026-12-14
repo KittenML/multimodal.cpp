@@ -1,0 +1,298 @@
+{
+  "pins": [
+    {
+      "role": "edgeRevision",
+      "source": "https://github.com/THU-MIG/edge-dit.cpp.git",
+      "revision": "fb064ff05cab769707c11741e11fb69226635b39",
+      "consumers": [
+        "tools/build_edge_wan_sdk.ps1"
+      ]
+    },
+    {
+      "role": "edge_revision",
+      "source": "https://github.com/THU-MIG/edge-dit.cpp.git",
+      "revision": "fb064ff05cab769707c11741e11fb69226635b39",
+      "consumers": [
+        "tools/build_edge_wan_sdk.sh"
+      ]
+    },
+    {
+      "role": "ggml",
+      "source": "https://github.com/ggml-org/ggml.git",
+      "revision": "2e0321200c448d94b3528ff69e432125967a8430",
+      "target": true,
+      "consumers": [
+        "android-arm64/indic",
+        "ios/ggml",
+        "linux-arm64-cpu/indic",
+        "linux-x64-cpu/indic",
+        "linux-x64-cuda/indic",
+        "linux-x64-rocm/indic",
+        "macos-arm64-cpu/indic",
+        "macos-arm64-metal/indic"
+      ]
+    },
+    {
+      "role": "ggml",
+      "source": "https://github.com/ggml-org/ggml.git",
+      "revision": "4b326040f9303c302abf1ab9703261be2286b167",
+      "consumers": [
+        "android-arm64/image",
+        "ios/media-ggml",
+        "linux-arm64-cpu/image",
+        "linux-x64-cpu/image",
+        "linux-x64-cuda/image",
+        "linux-x64-rocm/image",
+        "macos-arm64-cpu/image",
+        "macos-arm64-metal/image",
+        "windows-x64-cpu/image",
+        "windows-x64-cuda/image"
+      ]
+    },
+    {
+      "role": "ggmlRevision",
+      "source": "https://github.com/THU-MIG/edge-dit.cpp.git",
+      "revision": "f270346d688c7bec7c56bae2ae73343aba6817ad",
+      "consumers": [
+        "tools/build_edge_wan_sdk.ps1"
+      ]
+    },
+    {
+      "role": "ggml_revision",
+      "source": "https://github.com/ServeurpersoCom/qwentts.cpp.git",
+      "revision": "ef4555b7aede4467a5de803b103615e0a5f30dd8",
+      "consumers": [
+        "tools/build_qwen_tts_sdk.sh"
+      ]
+    },
+    {
+      "role": "ggml_revision",
+      "source": "https://github.com/THU-MIG/edge-dit.cpp.git",
+      "revision": "f270346d688c7bec7c56bae2ae73343aba6817ad",
+      "consumers": [
+        "tools/build_edge_wan_sdk.sh"
+      ]
+    },
+    {
+      "role": "ggml_revision",
+      "source": "https://github.com/ggml-org/ggml.git",
+      "revision": "4b326040f9303c302abf1ab9703261be2286b167",
+      "consumers": [
+        "tools/build_flux_cuda_sdk.sh"
+      ]
+    },
+    {
+      "role": "ggml_revision",
+      "source": "https://github.com/nyosegawa/speech.cpp.git",
+      "revision": "2e0321200c448d94b3528ff69e432125967a8430",
+      "consumers": [
+        "tools/build_parakeet_cuda_sdk.sh",
+        "tools/build_speech_bf16_cpu_sdk.sh"
+      ]
+    },
+    {
+      "role": "image-sdk",
+      "source": "https://github.com/ggml-org/ggml.git",
+      "revision": "4b326040f9303c302abf1ab9703261be2286b167",
+      "consumers": [
+        "windows-x64-cpu/indic"
+      ]
+    },
+    {
+      "role": "llama_pin",
+      "source": "https://github.com/ggml-org/llama.cpp.git",
+      "revision": "9048bad8d6e3a0f9f1726e238e451181c7e02613",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "tools/build_kitten_asr_sdk.sh"
+      ]
+    },
+    {
+      "role": "parent",
+      "source": "https://github.com/0xShug0/audio.cpp.git",
+      "revision": "b913f2e4cfc731eb97712af5545d80f3dbd68cad",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "ios/audio",
+        "windows-x64-cpu/ggml-tts",
+        "windows-x64-cuda/ggml-tts"
+      ]
+    },
+    {
+      "role": "parent",
+      "source": "https://github.com/ServeurpersoCom/qwentts.cpp.git",
+      "revision": "2edb35f87b709a070b2d5379f77e5c52a1daa585",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "ios/qwentts"
+      ]
+    },
+    {
+      "role": "parent",
+      "source": "https://github.com/ggml-org/llama.cpp.git",
+      "revision": "9048bad8d6e3a0f9f1726e238e451181c7e02613",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "windows-x64-cpu/kitten-asr",
+        "windows-x64-cuda/kitten-asr"
+      ]
+    },
+    {
+      "role": "parent",
+      "source": "https://github.com/ggml-org/whisper.cpp.git",
+      "revision": "d2c6f05a46dacf663e357bcf0ed40f542a72825d",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "android-arm64/whisper",
+        "ios/whisper",
+        "linux-arm64-cpu/whisper",
+        "linux-x64-cpu/whisper",
+        "linux-x64-cuda/whisper",
+        "linux-x64-rocm/whisper",
+        "macos-arm64-cpu/whisper",
+        "macos-arm64-metal/whisper",
+        "windows-x64-cpu/whisper",
+        "windows-x64-cuda/whisper"
+      ]
+    },
+    {
+      "role": "parent",
+      "source": "https://github.com/nyosegawa/speech.cpp.git",
+      "revision": "d4b53e6091d28e0f127e718aec06eaa433f407dd",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "android-arm64/gguf-asr",
+        "ios/speech",
+        "linux-x64-rocm/gguf-asr",
+        "macos-arm64-cpu/gguf-asr",
+        "windows-x64-cpu/gguf-asr",
+        "windows-x64-cuda/gguf-asr"
+      ]
+    },
+    {
+      "role": "revision",
+      "source": "https://github.com/0xShug0/audio.cpp.git",
+      "revision": "b913f2e4cfc731eb97712af5545d80f3dbd68cad",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "tools/build_ggml_tts_sdk.sh"
+      ]
+    },
+    {
+      "role": "revision",
+      "source": "https://github.com/NVIDIA/NeMo-Speech.cpp.git",
+      "revision": "e790e463b2913cff9f989a3df224c587f14b4c5c",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "tools/build_nemo_asr_rocm_sdk.sh"
+      ]
+    },
+    {
+      "role": "revision",
+      "source": "https://github.com/ServeurpersoCom/qwentts.cpp.git",
+      "revision": "2edb35f87b709a070b2d5379f77e5c52a1daa585",
+      "consumers": [
+        "tools/build_qwen_tts_sdk.sh"
+      ]
+    },
+    {
+      "role": "revision",
+      "source": "https://github.com/birdup000/chatterboxcpp.git",
+      "revision": "1a9a4fc00a6caa8c8bb9bee533225f40661e4220",
+      "bundled_ggml": "unverified",
+      "consumers": [
+        "tools/build_turbo_clone_sdk.sh"
+      ]
+    },
+    {
+      "role": "sdk",
+      "source": "tools/build_edge_wan_sdk.sh",
+      "revision": null,
+      "consumers": [
+        "android-arm64/video",
+        "ios/edge",
+        "ios/out/sdk",
+        "linux-arm64-cpu/video",
+        "linux-x64-cpu/video",
+        "linux-x64-cuda/video",
+        "linux-x64-rocm/video",
+        "macos-arm64-cpu/video",
+        "macos-arm64-metal/video"
+      ]
+    },
+    {
+      "role": "sdk",
+      "source": "tools/build_ggml_tts_sdk.sh",
+      "revision": null,
+      "consumers": [
+        "android-arm64/ggml-tts",
+        "android-arm64/turbo",
+        "linux-arm64-cpu/ggml-tts",
+        "linux-arm64-cpu/turbo",
+        "linux-x64-cpu/ggml-tts",
+        "linux-x64-cuda/ggml-tts",
+        "linux-x64-cuda/turbo",
+        "linux-x64-rocm/ggml-tts",
+        "linux-x64-rocm/turbo",
+        "macos-arm64-cpu/ggml-tts",
+        "macos-arm64-metal/ggml-tts",
+        "macos-arm64-metal/kokoro",
+        "macos-arm64-metal/turbo"
+      ]
+    },
+    {
+      "role": "sdk",
+      "source": "tools/build_kitten_asr_sdk.sh",
+      "revision": null,
+      "consumers": [
+        "android-arm64/kitten-asr",
+        "ios/sdk",
+        "linux-arm64-cpu/kitten-asr",
+        "linux-x64-cpu/kitten-asr",
+        "linux-x64-cuda/kitten-asr",
+        "linux-x64-rocm/kitten-asr",
+        "macos-arm64-cpu/kitten-asr",
+        "macos-arm64-metal/kitten-asr"
+      ]
+    },
+    {
+      "role": "sdk",
+      "source": "tools/build_parakeet_cuda_sdk.sh",
+      "revision": null,
+      "consumers": [
+        "linux-x64-cuda/gguf-asr"
+      ]
+    },
+    {
+      "role": "sdk",
+      "source": "tools/build_qwen_tts_sdk.sh",
+      "revision": null,
+      "consumers": [
+        "android-arm64/qwen-tts",
+        "linux-arm64-cpu/qwen-tts",
+        "linux-x64-cpu/qwen-tts",
+        "linux-x64-cuda/qwen-tts",
+        "linux-x64-rocm/qwen-tts",
+        "macos-arm64-cpu/qwen-tts",
+        "macos-arm64-metal/qwen-tts"
+      ]
+    },
+    {
+      "role": "sdk",
+      "source": "tools/build_turbo_clone_sdk.sh",
+      "revision": null,
+      "consumers": [
+        "linux-x64-cpu/turbo"
+      ]
+    },
+    {
+      "role": "speech_revision",
+      "source": "https://github.com/nyosegawa/speech.cpp.git",
+      "revision": "d4b53e6091d28e0f127e718aec06eaa433f407dd",
+      "consumers": [
+        "tools/build_parakeet_cuda_sdk.sh",
+        "tools/build_speech_bf16_cpu_sdk.sh"
+      ]
+    }
+  ]
+}
