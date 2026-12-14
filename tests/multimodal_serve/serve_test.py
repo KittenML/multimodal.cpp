@@ -31,7 +31,7 @@ WEIGHTS = {
 FIXTURES = (
     (VOICE, ["test-voice"], "speech", SPEECH, ["tts", "clone"], "text"),
     ("whisper", [], "transcription", ASR, ["transcribe", "translate"], "audio"),
-    ("ltx", [], "video", CLIPS, ["t2v"], "prompt"),
+    ("ltx", [], "video", CLIPS, ["t2v", "i2v", "e2v", "flf2v", "a2v"], "prompt"),
 )
 
 
@@ -43,6 +43,14 @@ def write_manifests(catalog):
         if kind == "speech":
             params["voice"] = {"type": "enum", "values": ["lee"], "server": "voice"}
             inputs["ref_audio"] = {"types": ["wav"], "tasks": ["clone"]}
+        if kind == "video":
+            inputs.update({
+                "image": {"types": ["png"], "tasks": ["i2v", "flf2v", "a2v"], "required_on": ["i2v", "flf2v"]},
+                "end_image": {"types": ["png"], "tasks": ["e2v", "flf2v", "a2v"], "required_on": ["e2v", "flf2v"]},
+                "audio": {"types": ["wav"], "tasks": ["a2v"], "required": True, "server": "audio_reference"},
+            })
+            params["frames"] = {"type": "int", "min": 1, "max": 625, "step": 8, "server": "num_frames"}
+            params["audio"] = {"type": "bool", "server": "audio"}
         manifest = {
             "schema": "multimodal.model.v1",
             "id": model,
@@ -71,6 +79,9 @@ def write_manifests(catalog):
             },
             "features": {"stream": "now"},
         }
+        if kind == "video":
+            manifest["outputs"] = {"formats": ["mp4"], "default": "mp4", "stream": False}
+            manifest["features"]["stream"] = "future"
         if model == "whisper":
             for field in ("memory_gb", "memory_by_backend"):
                 del manifest["precisions"]["q8_0"][field]
@@ -272,6 +283,31 @@ def routing(router):
     generic_video = expect_ok(router.request("/v1/generate", {"model": "ltx", "task": "t2v", "prompt": "flowers"}))
     assert generic_video["route"] == CLIPS and generic_video["request"]["prompt"] == "flowers", generic_video
     assert generic_video["request"]["model"] == RUNNERS["ltx"] and generic_video["request"]["task"] == "t2v", generic_video
+    first_frame = {"image": "iVBORw=="}
+    last_frame = {"end_image": "iVBORw0="}
+    for task, inputs in (
+        ("i2v", first_frame),
+        ("e2v", last_frame),
+        ("flf2v", {**first_frame, **last_frame}),
+        ("a2v", {**first_frame, "audio": "UklGRg=="}),
+    ):
+        result = expect_ok(router.request("/v1/generate", {
+            "model": "ltx", "prompt": "flowers", "inputs": inputs, "params": {"frames": 49, "audio": False},
+        }))
+        expected_inputs = {("audio_reference" if role == "audio" else role): value for role, value in inputs.items()}
+        assert result["route"] == CLIPS, result
+        assert result["request"] == {
+            "model": RUNNERS["ltx"], "task": task, "prompt": "flowers",
+            "num_frames": 49, "audio": False, **expected_inputs,
+        }, result
+    err = expect_error(router.request("/v1/generate", {
+        "model": "ltx", "task": "flf2v", "prompt": "flowers", "inputs": first_frame,
+    }), 400)
+    assert "missing required input 'end_image'" in err["message"], err
+    err = expect_error(router.request("/v1/generate", {
+        "model": "ltx", "prompt": "flowers", "params": {"stream": True},
+    }), 400)
+    assert "does not support streamed output" in err["message"], err
     print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
 
 
