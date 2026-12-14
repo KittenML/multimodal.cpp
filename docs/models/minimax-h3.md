@@ -1,5 +1,7 @@
 # MiniMax-H3-Image
 
+Support is partial. The editing examples use CUDA. Single-image edits and ordered references are unverified on CPU and ROCm. The runner accepts up to two references and has no built-in prompt enhancement.
+
 ## Run it
 
 Build the image runner using the [source setup](../build.md#minimax-h3-image) and follow the instructions from `pull` to place the converted pack.
