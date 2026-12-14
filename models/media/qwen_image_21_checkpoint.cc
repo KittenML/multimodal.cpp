@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -212,6 +213,11 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("Qwen Image 2.1 checkpoint does not fit on the requested backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  const auto* direct_read = std::getenv("MM_QWEN_IMAGE_CPU_DIRECT_READ");
+  // Only the plain CPU buffer stores native tensor bytes without a backend-specific upload step.
+  const bool read_into_cpu_buffer = !stream_blocks && ggml_backend_is_cpu(backend) &&
+      ggml_backend_buffer_get_type(storage_->buffer.get()) == ggml_backend_cpu_buffer_type() &&
+      (!direct_read || std::string_view(direct_read) != "0");
   constexpr size_t kChunk = 8 * 1024 * 1024;
   std::vector<char> encoded(kChunk);
   std::vector<float> expanded;
@@ -230,10 +236,12 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
       std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"streamed transformer blocks "
                            "are held as exact BF16 in pinned host memory and widened to F32 on the device\"}\n");
     }
+    const bool direct = read_into_cpu_buffer && location.tensor->type == location.stored;
     size_t written = 0;
     for (size_t position = 0; position < location.bytes;) {
       const auto count = std::min(chunk, location.bytes - position);
-      if (!file.read(encoded.data(), count))
+      auto* destination = direct ? static_cast<char*>(location.tensor->data) + position : encoded.data();
+      if (!file.read(destination, count))
         throw std::runtime_error("Qwen Image 2.1 checkpoint read failed for " + std::string(location.tensor->name));
       if (narrow) {
         const size_t elements = count / sizeof(uint32_t);
@@ -262,7 +270,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
         }
         ggml_backend_tensor_set(location.tensor, expanded.data(), written, elements * sizeof(float));
         written += elements * sizeof(float);
-      } else {
+      } else if (!direct) {
         ggml_backend_tensor_set(location.tensor, encoded.data(), position, count);
       }
       position += count;
