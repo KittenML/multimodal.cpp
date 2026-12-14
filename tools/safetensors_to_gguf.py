@@ -40,16 +40,21 @@ def main():
     parser.add_argument("--tokenizer", type=Path)
     args = parser.parse_args()
     chosen = [t for t in tensors(args.source) if not args.prefix or t[0].startswith(tuple(args.prefix))]
+    validate_dtypes(chosen)
     kv = [("general.alignment", 4, struct.pack("<I", ALIGN))]
     if args.tokenizer:
         kv.append(("tokenizer.huggingface.json", 8, string(args.tokenizer.read_text(encoding="utf-8"))))
     write_gguf(args.out, chosen, kv)
 
 
-def write_gguf(output, chosen, kv):
+def validate_dtypes(chosen):
     for name, spec, *_ in chosen:
         if spec["dtype"] not in TYPES:
             raise SystemExit(f"{name}: unsupported dtype {spec['dtype']}")
+
+
+def write_gguf(output, chosen, kv):
+    validate_dtypes(chosen)
     info, offset = b"", 0
     for name, spec, *_ in chosen:
         begin, end = spec["data_offsets"]
