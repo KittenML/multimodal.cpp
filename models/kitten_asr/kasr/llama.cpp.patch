@@ -543,34 +543,20 @@ diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
 index 5dd0e5f..a28c87f 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -1,3 +1,7 @@
-+#if defined(__linux__) && !defined(__ANDROID__)
-+#include <sys/mman.h>
-+#include <unistd.h>
-+#endif
+@@ -1,3 +1,4 @@
++#include "kasr-zero.h"
  #include "llama-kv-cache.h"
 
  #include "llama-impl.h"
-@@ -432,6 +436,24 @@ void llama_kv_cache::clear(bool data) {
+@@ -432,6 +433,13 @@ void llama_kv_cache::clear(bool data) {
 
      if (data) {
          for (auto & [_, buf] : ctxs_bufs) {
 +#if defined(__linux__) && !defined(__ANDROID__)
-+            // KASR CPU KV storage is owned anonymous memory. Linux can zero full
-+            // pages on demand, without faulting in the whole unused context.
-+            if (ggml_backend_buffer_get_type(buf.get()) == ggml_backend_cpu_buffer_type()) {
-+                auto * base = static_cast<uint8_t *>(ggml_backend_buffer_get_base(buf.get()));
-+                const size_t size = ggml_backend_buffer_get_size(buf.get());
-+                const long page = sysconf(_SC_PAGESIZE);
-+                if (base && page > 0 && size >= 2 * size_t(page)) {
-+                    const size_t head = (page - uintptr_t(base) % page) % page;
-+                    const size_t span = (size - head) / page * page;
-+                    if (madvise(base + head, span, MADV_DONTNEED) == 0) {
-+                        memset(base, 0, head);
-+                        memset(base + head + span, 0, size - head - span);
-+                        continue;
-+                    }
-+                }
++            // Leave unused context pages unbacked; anything unproven falls through to the full clear.
++            if (ggml_backend_buffer_get_type(buf.get()) == ggml_backend_cpu_buffer_type() &&
++                kasr_zero_by_discard(ggml_backend_buffer_get_base(buf.get()), ggml_backend_buffer_get_size(buf.get()))) {
++                continue;
 +            }
 +#endif
              ggml_backend_buffer_clear(buf.get(), 0);
@@ -580,28 +566,20 @@ diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
 index 548ade1..ef1fb32 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -1,3 +1,7 @@
-+#if defined(__linux__) && !defined(__ANDROID__)
-+#include <sys/mman.h>
-+#include <unistd.h>
-+#endif
+@@ -1,3 +1,4 @@
++#include "kasr-zero.h"
  #include "llama-model-loader.h"
 
  #include "ggml-alloc.h"
-@@ -1830,6 +1834,18 @@ bool llama_model_loader::load_all_data(
+@@ -1830,6 +1831,13 @@ bool llama_model_loader::load_all_data(
                  mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
              } else {
                  ggml_backend_tensor_set(cur, data, 0, n_size);
 +#if defined(__linux__) && !defined(__ANDROID__)
-+                // Repacking has consumed this immutable file range. Drop only
-+                // complete source pages. Keep mappings valid for later readers.
++                // Repacking has consumed this immutable file range; let go of its pages.
 +                if (!lmlocks && !check_tensors && use_mmap && cur->data != data &&
 +                    strcmp(ggml_backend_buffer_name(cur->buffer), "CPU_REPACK") == 0) {
-+                    const long page = sysconf(_SC_PAGESIZE);
-+                    if (page > 0 && n_size >= 2 * size_t(page)) {
-+                        const size_t head = (page - uintptr_t(data) % page) % page;
-+                        madvise(data + head, (n_size - head) / page * page, MADV_DONTNEED);
-+                    }
++                    kasr_drop_consumed(data, n_size);
 +                }
 +#endif
              }

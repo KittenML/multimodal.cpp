@@ -67,6 +67,7 @@ set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_subdirectory("${KASR_LLAMA_DIR}" llama.cpp)
+target_include_directories(llama PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")  # kasr-zero.h, used by the patch
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_library(kasr STATIC src/kasr.cpp)
