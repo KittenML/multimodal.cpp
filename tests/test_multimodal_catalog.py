@@ -200,6 +200,11 @@ def main():
         manifests = {path: read_json(path) for path in sorted((root / "models/catalog").glob("*.json"))}
         if not manifests:
             raise ValueError("models/catalog contains no manifests")
+        license_url = read_json(root / "models/catalog/qwen-image-2.1.json")["license_url"]
+        license_rows = [line for line in (root / "docs/licences.md").read_text(encoding="utf-8").splitlines()
+                        if line.startswith("| Qwen Image 2.1 |")]
+        assert len(license_rows) == 1 and f"]({license_url})" in license_rows[0], (
+            "Qwen Image 2.1 documentation license differs from catalog")
         checksums = read_json(root / "tools/gguf-release.json")["sha256"]
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
