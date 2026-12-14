@@ -13,3 +13,13 @@ set_target_properties(mm_model_kyutai PROPERTIES CXX_VISIBILITY_PRESET hidden VI
   POSITION_INDEPENDENT_CODE ON)
 add_executable(kyutai_cli tools/kyutai_cli.cc)
 target_link_libraries(kyutai_cli PRIVATE mm_kyutai_cpu_engine)
+
+if(MM_BUILD_TESTS AND MM_KYUTAI_AUX_GGUF)
+  add_executable(kyutai_aux_gguf_test tests/aux_gguf_test.cc)
+  target_link_libraries(kyutai_aux_gguf_test PRIVATE mm_kyutai_cpu_engine)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME kyutai_aux_gguf COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/aux_gguf_ctest.py"
+    "${PROJECT_SOURCE_DIR}/tools/safetensors_to_gguf.py" "$<TARGET_FILE:kyutai_aux_gguf_test>"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(kyutai_aux_gguf PROPERTIES LABELS cpu TIMEOUT 120)
+endif()

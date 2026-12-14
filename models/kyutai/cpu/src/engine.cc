@@ -89,7 +89,10 @@ void Engine::load_pack() {
   auto asset = [&](const std::string& rel) { return cfg_.assets_dir + "/" + rel; };
   lm_st_ = std::make_unique<SafeTensors>(asset(files["lm"]));
   mimi_st_ = std::make_unique<SafeTensors>(asset(files["mimi"]));
-  aux_st_ = std::make_unique<SafeTensors>(pd + "/" + files["aux"].get<std::string>());
+  const auto aux = files["aux"].get<std::string>();
+  const auto aux_format = aux.size() >= 5 && aux.compare(aux.size() - 5, 5, ".gguf") == 0
+      ? SafeTensors::Format::KyutaiAuxGguf : SafeTensors::Format::Safetensors;
+  aux_st_ = std::make_unique<SafeTensors>(pd + "/" + aux, aux_format);
   tok_ = std::make_unique<Tokenizer>(asset(files["tokenizer"]));
   const auto& L = pack["lm"];
   const auto& T = pack["tts"];

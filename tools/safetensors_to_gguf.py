@@ -25,11 +25,32 @@ def tensors(source):
         {source.parent / name for name in json.loads(source.read_text())["weight_map"].values()})
     for shard in shards:
         with shard.open("rb") as f:
-            size, = struct.unpack("<Q", f.read(8))
+            length = f.read(8)
+            if len(length) != 8:
+                raise SystemExit(f"{shard}: missing safetensors header length")
+            size, = struct.unpack("<Q", length)
+            if size > min(100 << 20, shard.stat().st_size - 8):
+                raise SystemExit(f"{shard}: invalid safetensors header length")
             header = json.loads(f.read(size))
         for name, spec in header.items():
             if name != "__metadata__":
                 yield name, spec, shard, 8 + size
+
+
+def validate_kyutai_aux(source, chosen):
+    expected = {"lm.initial_tokens": ("I64", [33], 33 * 8)}
+    expected.update({f"mimi.codebook.{i}": ("F32", [2048, 256], 2048 * 256 * 4)
+                     for i in range(32)})
+    if len(chosen) != len(expected) or {t[0] for t in chosen} != expected.keys():
+        raise SystemExit("Kyutai auxiliary source must contain all 33 expected tensors")
+    end = 0
+    for name, spec, _, base in sorted(chosen, key=lambda t: t[1]["data_offsets"]):
+        dtype, shape, size = expected[name]
+        if (spec["dtype"], spec["shape"], spec["data_offsets"]) != (dtype, shape, [end, end + size]):
+            raise SystemExit(f"{name}: invalid Kyutai auxiliary tensor schema or extent")
+        end += size
+    if base + end != source.stat().st_size:
+        raise SystemExit("Kyutai auxiliary source payload size mismatch")
 
 
 def main():
@@ -38,8 +59,14 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("--prefix", action="append", default=[])
     parser.add_argument("--tokenizer", type=Path)
+    parser.add_argument("--kyutai-aux", action="store_true", help="validate the Kyutai TTS 1.6B auxiliary component")
     args = parser.parse_args()
+    if args.kyutai_aux and (args.source.suffix != ".safetensors" or args.out.suffix != ".gguf"
+                            or args.prefix or args.tokenizer):
+        parser.error("--kyutai-aux requires a single .safetensors input and .gguf output")
     chosen = [t for t in tensors(args.source) if not args.prefix or t[0].startswith(tuple(args.prefix))]
+    if args.kyutai_aux:
+        validate_kyutai_aux(args.source, chosen)
     for name, spec, *_ in chosen:
         if spec["dtype"] not in TYPES:
             raise SystemExit(f"{name}: unsupported dtype {spec['dtype']}")

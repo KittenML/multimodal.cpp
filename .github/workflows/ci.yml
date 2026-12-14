@@ -27,6 +27,31 @@ jobs:
       - run: cmake --build build/stub --parallel 2
       - run: ctest --test-dir build/stub --output-on-failure
 
+  # In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
+  kyutai-aux-gguf:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build nlohmann-json3-dev libsentencepiece-dev
+      - name: Build pinned shared ggml
+        run: |
+          ggml_revision=4b326040f9303c302abf1ab9703261be2286b167
+          git init -q build/ggml-src
+          git -C build/ggml-src fetch --depth=1 https://github.com/ggml-org/ggml.git "$ggml_revision"
+          git -C build/ggml-src checkout --detach "$ggml_revision"
+          cmake -S build/ggml-src -B build/ggml -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON -DGGML_NATIVE=OFF \
+            -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+          cmake --build build/ggml --parallel 2
+          cmake --install build/ggml --prefix "$PWD/build/ggml-install"
+      - name: Test experimental Kyutai auxiliary GGUF
+        run: |
+          cmake --preset cpu -B build/kyutai-aux-gguf -DMM_MODELS=kyutai -DMM_GPU=OFF \
+            -DMM_BUILD_CLI=OFF -DMM_BUILD_SERVER=OFF -DMM_KYUTAI_AUX_GGUF=ON \
+            -DCMAKE_PREFIX_PATH="$PWD/build/ggml-install"
+          cmake --build build/kyutai-aux-gguf --target kyutai_aux_gguf_test --parallel 2
+          ctest --test-dir build/kyutai-aux-gguf --output-on-failure --no-tests=error -R '^kyutai_aux_gguf$'
+
   kitten-cpu:
     runs-on: ubuntu-24.04
     steps:

@@ -14,6 +14,11 @@
 
 #include <nlohmann/json.hpp>
 
+#ifdef MM_KYUTAI_AUX_GGUF
+#include <ggml.h>
+#include <gguf.h>
+#endif
+
 namespace mm_kyutai {
 
 namespace {
@@ -39,7 +44,7 @@ const int64_t* TensorView::i64() const {
   return reinterpret_cast<const int64_t*>(data);
 }
 
-SafeTensors::SafeTensors(const std::string& path) : path_(path) {
+SafeTensors::SafeTensors(const std::string& path, Format format) : path_(path) {
 #if defined(_WIN32)
   const auto filename = std::filesystem::u8path(path);
   const vc::win::Handle file(CreateFileW(filename.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
@@ -68,6 +73,10 @@ SafeTensors::SafeTensors(const std::string& path) : path_(path) {
   if (view == MAP_FAILED) throw std::runtime_error("mmap failed: " + path);
   map_.reset(view, [size = size_](void* p) { ::munmap(p, size); });
 #endif
+  if (format == Format::KyutaiAuxGguf) {
+    load_aux_gguf();
+    return;
+  }
   const uint8_t* base = static_cast<const uint8_t*>(map_.get());
   uint64_t hlen = 0;
   std::memcpy(&hlen, base, 8);
@@ -93,6 +102,67 @@ SafeTensors::SafeTensors(const std::string& path) : path_(path) {
       throw std::runtime_error("tensor size mismatch: " + it.key());
     t_[it.key()] = std::move(v);
   }
+}
+
+void SafeTensors::load_aux_gguf() {
+#ifdef MM_KYUTAI_AUX_GGUF
+  constexpr size_t token_bytes = 33 * sizeof(int64_t);
+  constexpr size_t codebook_bytes = 2048 * 256 * sizeof(float);
+  constexpr size_t payload_bytes = 288 + 32 * codebook_bytes;
+  constexpr size_t header_limit = 4096;
+  auto invalid = [&](const std::string& reason) {
+    return std::runtime_error("invalid Kyutai auxiliary GGUF (" + reason + "): " + path_);
+  };
+  if (size_ <= payload_bytes || size_ > payload_bytes + header_limit)
+    throw invalid("file size");
+  const auto* base = static_cast<const uint8_t*>(map_.get());
+  if (std::memcmp(base, "GGUF\x03\0\0\0", 8) != 0) throw invalid("expected GGUF v3");
+
+  // Restrict parsing to the header. Tensor data stays in the existing read-only mapping.
+  ggml_context* tensors = nullptr;
+  const std::unique_ptr<gguf_context, decltype(&gguf_free)> gguf(
+      gguf_init_from_buffer(base, header_limit, {true, &tensors}), gguf_free);
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(tensors, ggml_free);
+  if (!gguf) throw invalid("header, tensor directory or offsets");
+  if (gguf_get_n_kv(gguf.get()) != 1 || gguf_find_key(gguf.get(), "general.alignment") != 0 ||
+      gguf_get_alignment(gguf.get()) != 32 || gguf_get_n_tensors(gguf.get()) != 33)
+    throw invalid("expected 33 tensors and 32-byte alignment");
+  const size_t data_offset = gguf_get_data_offset(gguf.get());
+  if (size_ - data_offset != payload_bytes) throw invalid("payload size");
+
+  // ggml pads dimensions with ones, so check the serialized rank in the validated directory.
+  constexpr size_t alignment_key_length = sizeof("general.alignment") - 1;
+  size_t cursor = 4 + sizeof(uint32_t) + 2 * sizeof(uint64_t)
+                  + sizeof(uint64_t) + alignment_key_length + 2 * sizeof(uint32_t);
+  for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); ++i) {
+    const char* name = gguf_get_tensor_name(gguf.get(), i);
+    cursor += sizeof(uint64_t) + std::strlen(name);
+    const uint8_t rank = std::strcmp(name, "lm.initial_tokens") == 0 ? 1 : 2;
+    const uint8_t encoded_rank[4] = {rank, 0, 0, 0};
+    if (cursor > data_offset || data_offset - cursor < sizeof(encoded_rank) ||
+        std::memcmp(base + cursor, encoded_rank, sizeof(encoded_rank)) != 0)
+      throw invalid(std::string("tensor rank for ") + name);
+    cursor += sizeof(encoded_rank) + rank * sizeof(uint64_t) + sizeof(uint32_t) + sizeof(uint64_t);
+  }
+
+  auto add = [&](const std::string& name, ggml_type type, int64_t width, int64_t rows, size_t bytes,
+                 const char* dtype, std::vector<int64_t> shape) {
+    const auto index = gguf_find_tensor(gguf.get(), name.c_str());
+    const auto* tensor = ggml_get_tensor(ctx.get(), name.c_str());
+    if (index < 0 || !tensor || tensor->type != type || tensor->ne[0] != width ||
+        tensor->ne[1] != rows || tensor->ne[2] != 1 || tensor->ne[3] != 1)
+      throw invalid("tensor schema for " + name);
+    const size_t offset = gguf_get_tensor_offset(gguf.get(), index);
+    if (offset > payload_bytes - bytes) throw invalid("tensor extent for " + name);
+    t_.emplace(name, TensorView{dtype, std::move(shape), base + data_offset + offset, bytes});
+  };
+  add("lm.initial_tokens", GGML_TYPE_I64, 33, 1, token_bytes, "I64", {33});
+  for (int i = 0; i < 32; ++i)
+    add("mimi.codebook." + std::to_string(i), GGML_TYPE_F32, 256, 2048, codebook_bytes, "F32", {2048, 256});
+#else
+  throw std::runtime_error("Kyutai auxiliary GGUF unavailable: rebuild with MM_KYUTAI_AUX_GGUF=ON "
+                           "or point pack files.aux to the original safetensors");
+#endif
 }
 
 const TensorView& SafeTensors::get(const std::string& name) const {

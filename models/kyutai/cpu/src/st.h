@@ -1,4 +1,4 @@
-// Read-only safetensors files, memory-mapped (weights are used in place: zero copy, page cache backed).
+// Read-only, memory-mapped tensor files.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -26,7 +26,8 @@ struct TensorView {
 class SafeTensors {
  public:
   // Throws std::runtime_error on any malformed input (callers convert to vc errors at the plugin boundary).
-  explicit SafeTensors(const std::string& path);
+  enum class Format { Safetensors, KyutaiAuxGguf };
+  explicit SafeTensors(const std::string& path, Format format = Format::Safetensors);
   SafeTensors(const SafeTensors&) = delete;
   SafeTensors& operator=(const SafeTensors&) = delete;
   bool has(const std::string& name) const { return t_.count(name) != 0; }
@@ -36,6 +37,7 @@ class SafeTensors {
   size_t file_bytes() const { return size_; }
 
  private:
+  void load_aux_gguf();
   std::string path_;
   std::shared_ptr<const void> map_;
   size_t size_ = 0;

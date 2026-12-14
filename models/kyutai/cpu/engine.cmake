@@ -10,6 +10,12 @@ add_library(mm_kyutai_cpu_engine STATIC
   "${_vc_kyutai_cpu_dir}/src/st.cc" "${_vc_kyutai_cpu_dir}/src/text.cc" "${_vc_kyutai_cpu_dir}/src/util.cc")
 target_include_directories(mm_kyutai_cpu_engine PUBLIC "${_vc_kyutai_cpu_dir}/src" ${MM_SPM_INCLUDE})
 target_link_libraries(mm_kyutai_cpu_engine PUBLIC nlohmann_json::nlohmann_json Threads::Threads ${MM_SPM_LIB})
+option(MM_KYUTAI_AUX_GGUF "Enable experimental Kyutai auxiliary GGUF loading" OFF)
+if(MM_KYUTAI_AUX_GGUF)
+  find_package(ggml CONFIG REQUIRED)
+  target_link_libraries(mm_kyutai_cpu_engine PRIVATE ggml::ggml)
+  target_compile_definitions(mm_kyutai_cpu_engine PRIVATE MM_KYUTAI_AUX_GGUF)
+endif()
 target_compile_features(mm_kyutai_cpu_engine PUBLIC cxx_std_17)
 # fp-contract off: no compiler-fused multiply-adds outside the explicit FMA kernels (matches the reference's rounding
 # in RoPE, norms and elementwise ops); x86-64 AVX2/FMA build.
