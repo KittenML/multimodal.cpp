@@ -147,7 +147,7 @@ def build_cli(args, recipes, build_dir, stage, env):
     if not (ROOT / "tools/multimodal/main.cc").is_file() or not any((ROOT / "models/catalog").glob("*.json")):
         if args.preview:
             print("  multimodal     preview includes runners only (CLI or catalog source is absent)", flush=True)
-            return
+            return False
         raise ValueError("the multimodal CLI and model catalog are required for a release")
     if args.android:
         preset = "android"
@@ -168,17 +168,26 @@ def build_cli(args, recipes, build_dir, stage, env):
          env["CMAKE_BUILD_PARALLEL_LEVEL"], "--target", "multimodal"], env, log)
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
          "--component", "MultimodalCLI"], env, log)
+    require_cli(stage)  # Android binaries cannot run here, so presence is their only check
     print("  multimodal     installed", flush=True)
+    return True
+
+
+def require_cli(stage):
+    cli = stage / "bin" / ("multimodal.exe" if os.name == "nt" else "multimodal")
+    if not cli.is_file():
+        raise ValueError(f"the package is missing {cli.relative_to(stage).as_posix()}")
+    return cli
 
 
 def check_cli(stage, env, log, version):
-    cli = stage / "bin" / ("multimodal.exe" if os.name == "nt" else "multimodal")
-    if cli.is_file():
-        result = subprocess.run([cli, "--version"], env=env, check=True, capture_output=True, text=True, timeout=10)
-        if result.stdout != f"multimodal {version}\n" or result.stderr:
-            raise ValueError(f"expected multimodal {version}, got stdout {result.stdout!r}, stderr {result.stderr!r}")
-        run([cli, "list"], env, log)
-        print("  multimodal     passed installed list", flush=True)
+    cli = require_cli(stage)
+    result = subprocess.run([cli, "--version"], env=env, capture_output=True, text=True, timeout=10)
+    if result.returncode or result.stdout != f"multimodal {version}\n" or result.stderr:
+        raise ValueError(f"expected multimodal {version}, got exit {result.returncode}, "
+                         f"stdout {result.stdout!r}, stderr {result.stderr!r}")
+    run([cli, "list"], env, log)
+    print("  multimodal     passed installed --version and list", flush=True)
 
 
 def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime, version):
@@ -189,7 +198,7 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
     run([ffmpeg_bin, "-hide_banner", "-encoders"], clean_env, log)
     if not re.search(r"^\s*V\S+\s+libopenh264\s", log.read_text(errors="replace"), re.MULTILINE):
         raise ValueError("the packaged FFmpeg is missing the OpenH264 encoder\nhint: rebuild FFmpeg with libopenh264 enabled")
-    if os.name != "nt":
+    if os.name != "nt" and version is not None:  # None: a preview without CLI sources
         check_cli(stage, clean_env, build_dir / "frontend.log", version)
     for name, _, backend in runners:
         server = stage / "libexec" / "multimodal" / name / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")
@@ -428,13 +437,15 @@ def package(args):
             print("  runtimes       preparing eSpeak NG and LGPL FFmpeg", flush=True)
             ffmpeg = prepare_runtimes(runtime_sources, stage, run, env, log)
         before_runners = stage_paths(stage)
+        cli_built = False
         clean_env = dict(env)
         clean_env.pop("LD_LIBRARY_PATH", None)
         clean_env.pop("DYLD_LIBRARY_PATH", None)
         if os.name == "nt" and args.runners is None:
             clean_env["PATH"] = str(Path(env["SYSTEMROOT"]) / "System32")
-            build_cli(args, profiles[key], build_dir, stage, env)
-            check_cli(stage, clean_env, build_dir / "frontend.log", args.version)
+            cli_built = build_cli(args, profiles[key], build_dir, stage, env)
+            if cli_built:
+                check_cli(stage, clean_env, build_dir / "frontend.log", args.version)
             before_runners = stage_paths(stage)
         failures = []
         if args.assemble:
@@ -473,7 +484,7 @@ def package(args):
             if args.runners is not None:
                 return
         if os.name != "nt":
-            build_cli(args, profiles[key], build_dir, stage, env)
+            cli_built = build_cli(args, profiles[key], build_dir, stage, env)
         print("  runtimes       staging shared libraries and checking installed binaries", flush=True)
         if android:
             # Phone binaries cannot run on the build host: check every NEEDED library resolves inside the package.
@@ -486,7 +497,7 @@ def package(args):
             gpu_runners = [name for name, _, backend in runners if backend == "cuda"]
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
         if not android:  # phone binaries cannot run here; FFmpeg's LGPL configuration was checked when it was built
-            check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime, args.version)
+            check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime, args.version if cli_built else None)
             # --device iphone: go-ios and the runner app (tools/iphone_tools.py)
             stage_iphone(stage, args.platform, cache_home / "packaging" / "iphone")
         shutil.copy2(ROOT / "LICENSE", stage)
@@ -505,6 +516,8 @@ def package(args):
         notes = runtime_notes(args.backend, args.platform, arch.get(args.backend, ""))
         if notes:
             (stage / "RUNTIME.txt").write_text(notes, encoding="utf-8")
+        if cli_built:
+            require_cli(stage)  # bundling must not lose it; Windows and Android have no later check
         basename = f"multimodal-{args.version}-{key}"
         archive_format = "zip" if args.platform == "windows-x64" else "gztar"
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
@@ -538,5 +551,5 @@ if __name__ == "__main__":
                             "DIR/runner-parts-PLATFORM-BACKEND.tar, for --assemble to reuse as CPU fallbacks")
     try:
         package(parser.parse_args())
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:  # includes a hung --version
         sys.exit(f"error: {error}")

@@ -27,6 +27,7 @@ Leave off `:precision` to use the selected device's default for the model. An ex
 | `-q`, `--quiet` | Show only the result, warnings and errors. |
 | `--json` | Print machine-readable JSON on standard output. Use a file for binary output. |
 | `-h`, `--help` | Show command help. |
+| `--version` | Print the installed version. Use it on its own: `multimodal --version`. |
 
 Raw `.pcm` output is mono signed 16-bit little-endian (`s16le`) at the model's native sample rate, shown by `multimodal show`.
 
