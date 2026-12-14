@@ -51,7 +51,7 @@
     },
     {
       "role": "ggmlRevision",
-      "source": "https://github.com/THU-MIG/edge-dit.cpp.git",
+      "source": "https://github.com/THU-MIG/ggml.git",
       "revision": "f270346d688c7bec7c56bae2ae73343aba6817ad",
       "consumers": [
         "tools/build_edge_wan_sdk.ps1"
@@ -59,7 +59,7 @@
     },
     {
       "role": "ggml_revision",
-      "source": "https://github.com/ServeurpersoCom/qwentts.cpp.git",
+      "source": "https://github.com/ServeurpersoCom/ggml.git",
       "revision": "ef4555b7aede4467a5de803b103615e0a5f30dd8",
       "consumers": [
         "tools/build_qwen_tts_sdk.sh"
@@ -67,7 +67,7 @@
     },
     {
       "role": "ggml_revision",
-      "source": "https://github.com/THU-MIG/edge-dit.cpp.git",
+      "source": "https://github.com/THU-MIG/ggml.git",
       "revision": "f270346d688c7bec7c56bae2ae73343aba6817ad",
       "consumers": [
         "tools/build_edge_wan_sdk.sh"
@@ -83,7 +83,7 @@
     },
     {
       "role": "ggml_revision",
-      "source": "https://github.com/nyosegawa/speech.cpp.git",
+      "source": "https://github.com/nyosegawa/ggml.git",
       "revision": "2e0321200c448d94b3528ff69e432125967a8430",
       "consumers": [
         "tools/build_parakeet_cuda_sdk.sh",
