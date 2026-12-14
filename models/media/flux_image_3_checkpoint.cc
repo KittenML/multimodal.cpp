@@ -142,6 +142,8 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->tensors.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("FLUX.3 weights do not fit on the selected backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  const bool plain_cpu_buffer =
+      ggml_backend_buffer_get_type(storage_->buffer.get()) == ggml_backend_cpu_buffer_type();
   std::ifstream input(path, std::ios::binary);
   constexpr size_t kScratch = 4 * 1024 * 1024;
   std::vector<char> bytes(kScratch), whole;
@@ -159,6 +161,12 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
       whole.resize(bytes_total);
       if (!input.read(whole.data(), std::streamsize(bytes_total))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
       ggml_backend_tensor_set(location.tensor, whole.data(), 0, bytes_total);
+      continue;
+    }
+    // The plain CPU buffer's tensor setter only copies bytes.
+    if (plain_cpu_buffer && location.tensor->type == stored_type) {
+      if (!input.read(static_cast<char*>(location.tensor->data), std::streamsize(bytes_total)))
+        throw std::runtime_error("FLUX.3 GGUF tensor read failed");
       continue;
     }
     size_t write_offset = 0;
