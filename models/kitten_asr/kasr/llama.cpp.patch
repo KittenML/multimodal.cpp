@@ -539,3 +539,56 @@ index 8d5b42a..9b26784 100644
  // get audio sample rate in Hz, for example 16000 for Whisper
  // return -1 if audio is not supported
  MTMD_API int mtmd_get_audio_sample_rate(const mtmd_context * ctx);
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -14,6 +14,11 @@
+ #include <future>
+ #include <regex>
+ #include <unordered_set>
++
++#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
+
+ static const size_t kiB = 1024;
+ static const size_t MiB = 1024*kiB;
+@@ -1777,6 +1782,15 @@
+
+     // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
+     // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
++#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
++    const int64_t name_key = gguf_find_key(metadata, "general.name");
++    const bool release_repacked = use_mmap && !lmlocks && !check_tensors && metadata_ptr &&
++        files.size() == 1 && arch_name == "qwen3vl" &&
++        (ftype & ~LLAMA_FTYPE_GUESSED) == LLAMA_FTYPE_MOSTLY_Q4_K_M &&
++        name_key >= 0 && gguf_get_kv_type(metadata, name_key) == GGUF_TYPE_STRING &&
++        strcmp(gguf_get_val_str(metadata, name_key), "kitten-asr-tiny") == 0;
++    const long page_size = release_repacked ? sysconf(_SC_PAGESIZE) : 0;
++#endif
+     ggml_backend_buffer_ptr read_buf;
+     for (struct ggml_tensor * cur : tensors) {
+         const auto * weight = get_weight(ggml_get_name(cur));
+@@ -1830,6 +1844,21 @@
+                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
+             } else {
+                 ggml_backend_tensor_set(cur, data, 0, n_size);
++#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
++                if (page_size > 0 && cur->data != data && !lazy.has(cur) &&
++                    strncmp(ggml_get_name(cur), "blk.", 4) == 0 &&
++                    strcmp(ggml_backend_buffer_name(cur->buffer), "CPU_REPACK") == 0) {
++                    // GGUF enforces disjoint tensor ranges. Keep both boundary pages if shared.
++                    const size_t page = static_cast<size_t>(page_size);
++                    const size_t head = (page - reinterpret_cast<uintptr_t>(data) % page) % page;
++                    if (head < n_size) {
++                        const size_t len = (n_size - head) / page * page;
++                        if (len != 0) {
++                            (void) madvise(data + head, len, MADV_DONTNEED);
++                        }
++                    }
++                }
++#endif
+             }
+         } else {
+             const auto & file = files.at(weight->idx);
