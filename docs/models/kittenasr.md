@@ -104,4 +104,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 `kitten-asr-tiny`, `kitten-asr-small-enhanced` and `kitten-asr-medium-enhanced` default to `bf16`. Each also accepts `int8` (Q8_0 weights) and `int4` (a Q4_K_M decoder with a Q8_0 audio encoder). With Metal, peak process memory in `bf16` for Tiny, Small Enhanced and Medium Enhanced was about 1.4, 2.0 and 4.5 GB. The publisher lists no weight licence. [Licences](../licences.md)
 
+On Linux x86-64 CPU, set `KITTEN_ASR_ADAPTIVE_CTX=1` to try a smaller decoder allocation at startup. It starts at 1,024 positions and grows to 2,048 for longer requests or cached streaming. Growth can add latency to that request. The full allocation stays until the model unloads. Leave the variable unset to allocate the full context at startup.
+
 [Build from source](../build.md)
