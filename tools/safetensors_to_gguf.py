@@ -40,12 +40,16 @@ def main():
     parser.add_argument("--tokenizer", type=Path)
     args = parser.parse_args()
     chosen = [t for t in tensors(args.source) if not args.prefix or t[0].startswith(tuple(args.prefix))]
-    for name, spec, *_ in chosen:
-        if spec["dtype"] not in TYPES:
-            raise SystemExit(f"{name}: unsupported dtype {spec['dtype']}")
     kv = [("general.alignment", 4, struct.pack("<I", ALIGN))]
     if args.tokenizer:
         kv.append(("tokenizer.huggingface.json", 8, string(args.tokenizer.read_text(encoding="utf-8"))))
+    write_gguf(args.out, chosen, kv)
+
+
+def write_gguf(output, chosen, kv):
+    for name, spec, *_ in chosen:
+        if spec["dtype"] not in TYPES:
+            raise SystemExit(f"{name}: unsupported dtype {spec['dtype']}")
     info, offset = b"", 0
     for name, spec, *_ in chosen:
         begin, end = spec["data_offsets"]
@@ -56,7 +60,7 @@ def main():
         offset += -offset % ALIGN
     head = b"GGUF" + struct.pack("<IQQ", 3, len(chosen), len(kv))
     head += b"".join(string(k) + struct.pack("<I", t) + v for k, t, v in kv) + info
-    tmp = args.out.with_suffix(".part")
+    tmp = output.with_suffix(".part")
     with tmp.open("wb") as out:
         out.write(head + b"\0" * (-len(head) % ALIGN))
         for name, spec, shard, base in chosen:
@@ -71,8 +75,8 @@ def main():
                     out.write(block)
                     remaining -= len(block)
             out.write(b"\0" * (-(end - begin) % ALIGN))
-    tmp.rename(args.out)
-    print(f"{args.out}: {len(chosen)} tensors, {offset} data bytes")
+    tmp.rename(output)
+    print(f"{output}: {len(chosen)} tensors, {offset} data bytes")
 
 
 if __name__ == "__main__":
