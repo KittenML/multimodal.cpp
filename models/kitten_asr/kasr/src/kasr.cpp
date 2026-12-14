@@ -611,8 +611,13 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
             c->n_ctx = 0;
             c->lctx = make_context(c, capacity);
             if (!c->lctx) {
+                const std::string error = g_error;
+                c->lctx = make_context(c, 1024);
+                if (c->lctx) {
+                    c->n_ctx = (int32_t) llama_n_ctx(c->lctx);
+                }
                 mtmd_input_chunks_free(chunks);
-                set_error("could not allocate the decoder context: " + g_error);
+                set_error("could not allocate the decoder context: " + error);
                 return 0;
             }
             c->n_ctx = (int32_t) llama_n_ctx(c->lctx);
