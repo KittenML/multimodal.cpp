@@ -84,6 +84,13 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o spanish.wav
 ```
 
+## Publisher feature coverage
+
+Partial. English token timestamps from the publisher pipeline are unavailable
+in the CLI and speech API. The `vcn-arm64` speech API code accepts phonemes
+in `input` with `"control": {"input": "phonemes"}`. Runtime support on Android
+and Linux ARM64 is unverified.
+
 ## Precisions and memory
 
 `f32` is the default. CPU, CUDA and ROCm also offer `bf16`, `f16`, `q4_k` and `f32-multilingual`. The default uses about 1.7 GB of host memory on CPU, 1.7 GB of device memory on CUDA and ROCm, or 0.95 GB of process memory on Metal.
