@@ -12,9 +12,9 @@ From the repository root, with the shared ggml headers and a built ggml-base
 library, set `GGML_INCLUDE`, `GGML_LIB` and `MODEL` to their paths.
 
 ```sh
-printf '%s  %s\n' 0bb8f352d5d3731b387a85451a8db0bd928e3687f643c087bc301dc07fcb94da "$MODEL" | sha256sum -c
+printf '%s  %s\n' 0bb8f352d5d3731b387a85451a8db0bd928e3687f643c087bc301dc07fcb94da "$MODEL" | sha256sum -c &&
 g++ -std=c++17 -I"$GGML_INCLUDE" models/bs_roformer/tools/check_anvuew_fp32.cc \
-  -L"$GGML_LIB" -Wl,-rpath,"$GGML_LIB" -lggml-base -o check_anvuew_fp32
+  -L"$GGML_LIB" -Wl,-rpath,"$GGML_LIB" -lggml-base -o check_anvuew_fp32 &&
 python3 models/bs_roformer/tools/test_check_anvuew_fp32.py ./check_anvuew_fp32 "$MODEL"
 ```
 
