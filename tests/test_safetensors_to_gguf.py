@@ -48,6 +48,45 @@ class TensorNameMapTest(unittest.TestCase):
         self.assertIn(struct.pack("<Q", 5) + b"other", output)
         self.assertEqual(output[-32:-28], self.payload[4:])
 
+    def test_mapping_preserves_unmapped_name_and_tokenizer(self):
+        self.mapping.write_text(json.dumps({self.long_name: "adapter"}), encoding="utf-8")
+        tokenizer = self.root / "tokenizer.json"
+        tokenizer.write_text('{"model": {}}', encoding="utf-8")
+        result = self.convert("--tokenizer", tokenizer, "--tensor-name-map", self.mapping)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.output.read_bytes()
+        for value in (b"adapter", b"other", b"tokenizer.huggingface.json", tokenizer.read_bytes()):
+            self.assertIn(struct.pack("<Q", len(value)) + value, output)
+
+    def test_repeated_map_key_is_rejected(self):
+        self.mapping.write_text('{"other":"one","other":"two"}', encoding="utf-8")
+        result = self.convert("--tensor-name-map", self.mapping)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("duplicate JSON key: other", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_repeated_source_name_across_shards_is_rejected(self):
+        second_shard = self.root / "second.safetensors"
+        second_shard.write_bytes(self.source.read_bytes())
+        index = self.root / "model.safetensors.index.json"
+        index.write_text(json.dumps({"weight_map": {
+            self.long_name: self.source.name, "other": second_shard.name,
+        }}), encoding="utf-8")
+        self.source = index
+        result = self.convert()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("selected source tensor names must be unique", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_truncated_tensor_leaves_existing_output_intact(self):
+        self.source.write_bytes(self.source.read_bytes()[:-1])
+        self.output.write_bytes(b"previous output")
+        result = self.convert("--prefix", "other")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("truncated shard", result.stderr)
+        self.assertEqual(self.output.read_bytes(), b"previous output")
+        self.assertFalse(self.output.with_suffix(".part").exists())
+
     def test_invalid_maps_leave_existing_output_intact(self):
         self.output.write_bytes(b"previous output")
         for mapping, message in [

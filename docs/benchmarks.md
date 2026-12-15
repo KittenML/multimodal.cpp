@@ -160,11 +160,37 @@ Not measured: LTX-2.5 on the Galaxy S25 (phone setup not verified yet), the iPho
 
 ### Music generation and accompaniment
 
-Magenta RealTime 3 Base is under evaluation. Single-user p95 completion, peak
-host and device memory, and real-time users are **not run** on any backend.
-The native probe covers one transformer projection. The comparison targets are
-[Google's Base checkpoint](https://huggingface.co/google/magenta-realtime-3/tree/d432ee581d834114ee99e1b11cca1b1d91f5b61b)
-with [Google's runtime](https://github.com/magenta/magenta-realtime/tree/2adbefaa4d312f8f795deb201d239560e58370eb)
-and [audio.cpp v0.9.8-mr3-acemusic](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.8-mr3-acemusic).
-The [published demos](https://huggingface.co/audio-cpp/Magenta-RealTime-3-GGUF/tree/fb49737d6362de908cd4528406252ca534791cd1/demos)
-are available for reference listening.
+Magenta RealTime 3 Base is experimental. The Linux CPU
+[projection check](../tests/reproduce_mrt3_projection.py) verifies the F32 depth
+input adapter with the original checkpoint bytes. Full accompaniment and audio
+streaming still require the transformer, MusicCoCa and SpectroStream execution
+paths. Installed CLI and server integration are pending.
+
+References are [Google's Base checkpoint](https://huggingface.co/google/magenta-realtime-3/tree/d432ee581d834114ee99e1b11cca1b1d91f5b61b),
+[Google's accompaniment API](https://github.com/magenta/magenta-realtime/blob/2adbefaa4d312f8f795deb201d239560e58370eb/docs/audio_to_audio.md),
+the [Google macOS live example](https://github.com/magenta/magenta-realtime/tree/2adbefaa4d312f8f795deb201d239560e58370eb/examples/hello_a2a),
+and [audio.cpp d6b1e19](https://github.com/0xShug0/audio.cpp/blob/d6b1e19fcf02f825031b11e610f482010e424bb9/docs/models/magenta_realtime_3.md).
+
+| Feature | Google accompaniment API | audio.cpp Base | Multimodal.cpp |
+| --- | --- | --- | --- |
+| File accompaniment, 48 kHz stereo output | Waveform or pre-encoded input | File with mono/stereo input and resampling | Pending |
+| Streaming accompaniment | Chunked waveform or tokens, carried state, live control changes | Incremental PCM, final event, reset | Pending |
+| Full-duplex audio | macOS microphone or file input, MIDI-mapped controls, alignment and playback buffering | Live PCM input and output events via session API | Pending |
+| Style and role | Text, audio or style tokens, mapper, RVQ level limit, role combinations | Text or separate style audio, mapper, RVQ level limit, role combinations | Pending |
+| Sampling and guidance | Temperature, top-k, independent style/audio/role guidance, forced initial silence | Temperature, top-k, seed, independent style/audio/role guidance | Pending |
+| Masked input generation | Masked conditioning | Duration-controlled offline or streaming audio | Pending |
+
+Single-user p95 completion, cold and warm startup, peak host and device memory,
+and real-time users are **not run** for matched end-to-end comparisons.
+
+| Target | Status |
+| --- | --- |
+| Linux CPU | F32 projection passed. Native audio path pending. Publisher MLX waveform and JAX token-conditioning runtimes unavailable. audio.cpp F16 timed out during model load. |
+| Windows CPU | Windows worker unavailable. |
+| NVIDIA CUDA, RTX 4090, RTX 4090 48 GiB and Tesla T4 | CUDA workers unavailable. |
+| AMD ROCm, Radeon RX 7900 XTX and Instinct MI350X | ROCm workers unavailable. |
+| Windows AMD | Windows AMD worker unavailable. |
+| Apple M4 and M6 CPU | Apple Silicon workers unavailable. |
+| Apple M4 and M6 Metal | Apple Silicon workers unavailable. |
+| Android, Galaxy S25 and S25 Ultra | Android devices unavailable. |
+| iPhone 17 Pro and Pro Max | iPhone devices unavailable. |
