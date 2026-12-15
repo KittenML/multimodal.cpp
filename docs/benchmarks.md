@@ -157,3 +157,14 @@ Not measured: MiniMax-H3-Image on the AMD Radeon (the rented machine was reset b
 | LTX-2.5 | Apple M6 Mac, GPU | Multimodal.cpp 1,857.6 s<br>stable-diffusion.cpp **1,146.7 s**<br>PyTorch — can't run | Multimodal.cpp **11,238.9 MiB**<br>stable-diffusion.cpp 12,920.3 MiB<br>PyTorch — can't run | Multimodal.cpp — not run<br>stable-diffusion.cpp — not run<br>PyTorch — can't run | Same 4-bit weights, one request each, each engine with its own memory-saving setup (grey). stable-diffusion.cpp was faster. |
 
 Not measured: LTX-2.5 on the Galaxy S25 (phone setup not verified yet), the iPhone (needs more memory than an app may use) and the Mac CPU (ran out of memory before starting).
+
+### Music generation and accompaniment
+
+Magenta RealTime 3 Base is under evaluation. Single-user p95 completion, peak
+host and device memory, and real-time users are **not run** on any backend.
+The native probe covers one transformer projection. The comparison targets are
+[Google's Base checkpoint](https://huggingface.co/google/magenta-realtime-3/tree/d432ee581d834114ee99e1b11cca1b1d91f5b61b)
+with [Google's runtime](https://github.com/magenta/magenta-realtime/tree/2adbefaa4d312f8f795deb201d239560e58370eb)
+and [audio.cpp v0.9.8-mr3-acemusic](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.8-mr3-acemusic).
+The [published demos](https://huggingface.co/audio-cpp/Magenta-RealTime-3-GGUF/tree/fb49737d6362de908cd4528406252ca534791cd1/demos)
+are available for reference listening.

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Copy BF16/F32 safetensors tensors into one GGUF file, bit for bit (no dependencies).
 
-  safetensors_to_gguf.py OUT.gguf SOURCE [--prefix P ...] [--tokenizer tokenizer.json]
+  safetensors_to_gguf.py OUT.gguf SOURCE [--prefix P ...] [--tokenizer tokenizer.json] [--tensor-name-map names.json]
 
 SOURCE is a .safetensors file or a model.safetensors.index.json. --prefix keeps only tensors whose
 names start with one of the prefixes. --tokenizer stores the file's text as tokenizer.huggingface.json.
+--tensor-name-map renames selected tensors without changing their shapes or payloads.
 """
 import argparse
 import json
@@ -32,14 +33,39 @@ def tensors(source):
                 yield name, spec, shard, 8 + size
 
 
+def gguf_tensor_names(chosen, mapping_path):
+    source_names = [name for name, *_ in chosen]
+    if mapping_path is None:
+        return source_names
+    mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
+    if not isinstance(mapping, dict) or any(not isinstance(value, str) for value in mapping.values()):
+        raise ValueError("tensor name map must be a JSON object of source names to GGUF names")
+    unknown = mapping.keys() - set(source_names)
+    if unknown:
+        raise ValueError(f"tensor name map refers to unselected tensor: {min(unknown)}")
+    output_names = [mapping.get(name, name) for name in source_names]
+    for name in output_names:
+        if not name or "\0" in name or len(name.encode("utf-8")) >= 64:
+            raise ValueError(f"GGUF tensor name must contain 1 to 63 UTF-8 bytes and no NUL: {name!r}")
+    if len(set(output_names)) != len(output_names):
+        raise ValueError("GGUF tensor names must be unique")
+    return output_names
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("source", type=Path)
     parser.add_argument("--prefix", action="append", default=[])
     parser.add_argument("--tokenizer", type=Path)
+    parser.add_argument("--tensor-name-map", type=Path,
+                        help="JSON object mapping selected source tensors to GGUF names")
     args = parser.parse_args()
     chosen = [t for t in tensors(args.source) if not args.prefix or t[0].startswith(tuple(args.prefix))]
+    try:
+        output_names = gguf_tensor_names(chosen, args.tensor_name_map)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     for name, spec, *_ in chosen:
         if spec["dtype"] not in TYPES:
             raise SystemExit(f"{name}: unsupported dtype {spec['dtype']}")
@@ -47,7 +73,8 @@ def main():
     if args.tokenizer:
         kv.append(("tokenizer.huggingface.json", 8, string(args.tokenizer.read_text(encoding="utf-8"))))
     info, offset = b"", 0
-    for name, spec, *_ in chosen:
+    for name, source_tensor in zip(output_names, chosen):
+        _, spec, _, _ = source_tensor
         begin, end = spec["data_offsets"]
         ne = list(reversed(spec["shape"])) or [1]
         info += string(name) + struct.pack("<I", len(ne)) + b"".join(struct.pack("<Q", n) for n in ne)
