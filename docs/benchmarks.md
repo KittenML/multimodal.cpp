@@ -73,6 +73,10 @@ Each row is one model on one device. The best value in each cell is in bold. "Mu
 
 Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few steps used the graphics card's faster, less exact maths mode, so the engines did not compute exactly the same thing. Time to finish (p95) was Multimodal.cpp 887.7 ms, audio.cpp 916.1 ms and PyTorch 8,525.2 ms. In the 16-bit run every engine failed the transcript check (quality failed), at p95 4,029.1 ms, 4,714.4 ms and 66,368.6 ms; PyTorch also kept more of the model in 16-bit than the other two. Chatterbox Turbo runs that failed the transcript check are also timed: top-k 1 on a Tesla T4 took 5.187 s for a short sentence but ran on to 29.20 s of audio with 6/7 word edits, and a hand-tuned Apple M6 CPU build took 12,150.7 ms p95 and ran away on 3 of 8 prompts. BreezeTTS 2 on iPhone: audio.cpp could not get enough memory, and the original has no phone version.
 
+### Audio codecs
+
+Distill-NeuCodec is experimental. The CPU framing and codebook tests pass. End-to-end quality, p95 completion time, peak memory and real-time user capacity are pending for Multimodal.cpp, the [publisher checkpoint](https://huggingface.co/neuphonic/distill-neucodec/tree/6f2b93b3fa2bc74740ba1bd10622e1ee37dbbe46) and the [ONNX encoder peer](https://huggingface.co/KevinAHM/distill-neucodec-onnx/tree/2cd5cf022b7a1e689e561f0492787768cfe8395d). The peer documents encoding only.
+
 ### Transcription (speech to text)
 
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
