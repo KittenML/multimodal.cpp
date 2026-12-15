@@ -202,6 +202,19 @@ def main():
             raise ValueError("models/catalog contains no manifests")
         checksums = read_json(root / "tools/gguf-release.json")["sha256"]
         if args.config is None:
+            qwen = manifests[root / "models/catalog/qwen-image-2.1.json"]
+            license_url = qwen["license_url"]
+            license_base = "https://huggingface.co/Qwen/Qwen-Image-2.1/blob/"
+            if not re.fullmatch(re.escape(license_base) + r"[0-9a-f]{40}/LICENSE", license_url):
+                raise ValueError("Qwen Image 2.1 catalog license must use a pinned publisher revision")
+            for precision in qwen["precisions"].values():
+                revision = precision["server_config"]["identity"]["model_revision"]
+                if license_url != f"{license_base}{revision}/LICENSE":
+                    raise ValueError("Qwen Image 2.1 catalog license differs from the checkpoint revision")
+            license_rows = [line for line in (root / "docs/licences.md").read_text(encoding="utf-8").splitlines()
+                            if line.startswith("| Qwen Image 2.1 |")]
+            if len(license_rows) != 1 or f"]({license_url})" not in license_rows[0]:
+                raise ValueError("Qwen Image 2.1 documentation license differs from catalog")
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
         else:
             check_runner_configs(root, args.config.resolve(), manifests, checksums)
