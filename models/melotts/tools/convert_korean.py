@@ -2,7 +2,7 @@
 """Convert the pinned MyShell Korean acoustic checkpoint to a development GGUF."""
 import argparse
 from collections import OrderedDict
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from math import prod
 from pathlib import Path
 import pickle
@@ -60,7 +60,10 @@ def convert(checkpoint, config, output):
     if sha256(config_bytes).hexdigest() != CONFIG_SHA256:
         raise ValueError("config SHA-256 does not match the pinned Korean config")
     with checkpoint.open("rb") as source:
-        if file_digest(source, "sha256").hexdigest() != CHECKPOINT_SHA256:
+        digest = sha256()
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+        if digest.hexdigest() != CHECKPOINT_SHA256:
             raise ValueError("checkpoint SHA-256 does not match the pinned Korean checkpoint")
         source.seek(0)
         with ZipFile(source) as archive:

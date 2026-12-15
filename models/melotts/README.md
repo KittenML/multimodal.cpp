@@ -5,7 +5,7 @@ runner development. Korean text processing, BERT conditioning, synthesis, and
 public CLI and HTTP routes still need implementation.
 
 Use `checkpoint.pth` and `config.json` from the [pinned MyShell checkpoint](https://huggingface.co/myshell-ai/MeloTTS-Korean/tree/0207e5adfc90129a51b6b03d89be6d84360ed323).
-The converter verifies both input digests before reading tensors.
+The converter requires Python 3.8 or newer and verifies both input digests before reading tensors.
 
 ```sh
 python3 -B models/melotts/tools/convert_korean.py checkpoint.pth config.json melotts-korean-f32.gguf
