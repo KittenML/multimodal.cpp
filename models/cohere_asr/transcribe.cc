@@ -1,0 +1,495 @@
+#include "language.h"
+#include "transcribe.h"
+
+#include "decoder_io.h"
+#include <ggml-alloc.h>
+#include <ggml-cpu.h>
+#include <gguf.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <fstream>
+#include <numbers>
+#include <numeric>
+#include <random>
+#include <stdexcept>
+#include <vector>
+
+namespace mm_cohere_asr {
+namespace {
+
+using Tensor = ggml_tensor;
+using Json = nlohmann::json;
+
+size_t read_at(void* source, void* output, uint64_t offset, size_t length) {
+  auto& file = *static_cast<std::ifstream*>(source);
+  file.seekg(static_cast<std::streamoff>(offset));
+  file.read(static_cast<char*>(output), static_cast<std::streamsize>(length));
+  return static_cast<size_t>(file.gcount());
+}
+
+constexpr int kGraphSize = 16384;
+constexpr int kHop = 160;
+constexpr int kFft = 512;
+constexpr int kBins = 128;
+constexpr int kMaxSamples = 35 * 16000;
+constexpr float kNormEps = 2.44140625e-10f;
+constexpr const char* kDecoder = "transf_decoder._decoder.";
+constexpr const char* kEmbedding = "transf_decoder._decoder.embedding.token_embedding.weight";
+
+struct Graph {
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx{
+      ggml_init({ggml_tensor_overhead() * (kGraphSize + 128) +
+                     ggml_graph_overhead_custom(kGraphSize, false), nullptr, true}), ggml_free};
+  std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> alloc{
+      ggml_gallocr_new(ggml_backend_cpu_buffer_type()), ggml_gallocr_free};
+  ggml_cgraph* graph = ggml_new_graph_custom(ctx.get(), kGraphSize, false);
+
+  void prepare(Tensor* output) {
+    ggml_set_output(output);
+    ggml_build_forward_expand(graph, output);
+    if (!ggml_gallocr_alloc_graph(alloc.get(), graph)) throw std::runtime_error("Cohere graph allocation failed");
+  }
+
+  void compute(ggml_backend_t backend) {
+    if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+      throw std::runtime_error("Cohere graph execution failed");
+    }
+  }
+};
+
+std::array<float, kFft / 2 + 1> power_spectrum(std::array<std::complex<float>, kFft> x) {
+  for (size_t i = 1, j = 0; i < x.size(); ++i) {
+    size_t bit = x.size() / 2;
+    for (; j & bit; bit /= 2) j ^= bit;
+    j ^= bit;
+    if (i < j) std::swap(x[i], x[j]);
+  }
+  for (size_t width = 2; width <= x.size(); width *= 2) {
+    const auto angle = -2 * std::numbers::pi_v<float> / static_cast<float>(width);
+    for (size_t j = 0; j < width / 2; ++j) {
+      const auto phase = std::polar(1.f, angle * static_cast<float>(j));
+      for (size_t i = j; i < x.size(); i += width) {
+        const auto even = x[i];
+        const auto odd = x[i + width / 2] * phase;
+        x[i] = even + odd;
+        x[i + width / 2] = even - odd;
+      }
+    }
+  }
+  std::array<float, kFft / 2 + 1> power{};
+  std::transform(x.begin(), x.begin() + power.size(), power.begin(),
+                 [](auto value) { return std::norm(value); });
+  return power;
+}
+
+std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16_t> mel) {
+  constexpr int window_size = 400;
+  const int frames = static_cast<int>(pcm.size()) / kHop;
+  std::array<float, window_size> hann{};
+  for (int i = 0; i < window_size; ++i) {
+    hann[i] = 0.5f - 0.5f * std::cos(2.f * std::numbers::pi_v<float> * i / (window_size - 1));
+  }
+  // Match the publisher's noise magnitude and length-based seed with the standard library RNG.
+  std::mt19937 rng(static_cast<uint32_t>(pcm.size()));
+  std::normal_distribution<float> gaussian;
+  std::vector<float> samples(pcm.size());
+  float previous = 0;
+  for (size_t i = 0; i < pcm.size(); ++i) {
+    const float sample = pcm[i] + 1e-5f * gaussian(rng);
+    samples[i] = sample - 0.97f * previous;
+    previous = sample;
+  }
+  std::vector<float> filters(mel.size());
+  ggml_bf16_to_fp32_row(mel.data(), filters.data(), static_cast<int64_t>(mel.size()));
+  std::vector<float> features(frames * kBins);
+  for (int frame = 0; frame < frames; ++frame) {
+    std::array<std::complex<float>, kFft> window{};
+    for (int i = 0; i < window_size; ++i) {
+      const int sample = frame * kHop + i - window_size / 2;
+      if (sample >= 0 && sample < static_cast<int>(samples.size())) window[i] = samples[sample] * hann[i];
+    }
+    const auto power = power_spectrum(window);
+    for (int bin = 0; bin < kBins; ++bin) {
+      float sum = std::inner_product(power.begin(), power.end(), filters.begin() + bin * power.size(), 0.f);
+      features[frame * kBins + bin] = std::log(sum + 0x1p-24f);
+    }
+  }
+  for (int bin = 0; bin < kBins; ++bin) {
+    float mean = 0, variance = 0;
+    for (int frame = 0; frame < frames; ++frame) mean += features[frame * kBins + bin];
+    mean /= frames;
+    for (int frame = 0; frame < frames; ++frame) {
+      auto& value = features[frame * kBins + bin];
+      value -= mean;
+      variance += value * value;
+    }
+    const float divisor = std::sqrt(variance / (frames - 1)) + 1e-5f;
+    for (int frame = 0; frame < frames; ++frame) features[frame * kBins + bin] /= divisor;
+  }
+  return features;
+}
+
+}  // namespace
+
+class Transcriber::Model {
+ public:
+  Model(const std::filesystem::path& path, int threads);
+  std::string run(std::span<const float> pcm, std::string_view language,
+                  std::string_view mode, const std::function<bool()>& cancelled);
+
+ private:
+  Tensor* weight(const std::string& name, std::initializer_list<int64_t> shape) const;
+  Tensor* linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias = false);
+  Tensor* norm(ggml_context* g, Tensor* x, const std::string& name);
+  Tensor* mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias);
+  Tensor* attention(ggml_context* g, Tensor* x, Tensor* source, const std::string& name,
+                    int kv_heads, Tensor* positions, Tensor* mask, bool encoder);
+  Tensor* convolution(ggml_context* g, Tensor* x, const std::string& name);
+  Tensor* subsample(ggml_context* g, Tensor* x);
+  std::vector<float> encode(std::span<const float> pcm);
+  int predict(std::span<const float> encoded, const std::vector<int32_t>& ids);
+  std::string decode(const std::vector<int32_t>& ids, size_t start) const;
+
+  std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend_{ggml_backend_cpu_init(), ggml_backend_free};
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer_{
+      nullptr, ggml_backend_buffer_free};
+  Json vocab_;
+  std::vector<std::string> tokens_;
+  std::vector<bool> special_;
+};
+
+Transcriber::Model::Model(const std::filesystem::path& path, int threads) {
+  if (!backend_) throw std::runtime_error("cannot initialize Cohere CPU backend");
+  ggml_backend_cpu_set_n_threads(backend_.get(), std::clamp(threads, 1, 64));
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  const auto length = file.tellg();
+  if (length <= 0) throw std::runtime_error("cannot open Cohere GGUF");
+  ggml_context* tensors = nullptr;
+  const std::unique_ptr<gguf_context, decltype(&gguf_free)> pack(
+      gguf_init_from_callback(read_at, &file, 1 << 20, static_cast<uint64_t>(length), {true, &tensors}),
+      gguf_free);
+  weights_.reset(tensors);
+  if (!pack || !weights_ || gguf_get_version(pack.get()) != 3 || gguf_get_alignment(pack.get()) != 32 ||
+      gguf_get_n_tensors(pack.get()) != 1779) {
+    throw std::runtime_error("expected the full converter v1 Cohere BF16 GGUF");
+  }
+  auto string_value = [&](const char* name) {
+    const auto key = gguf_find_key(pack.get(), name);
+    if (key < 0 || gguf_get_kv_type(pack.get(), key) != GGUF_TYPE_STRING) {
+      throw std::runtime_error(std::string("missing Cohere GGUF metadata ") + name);
+    }
+    return std::string_view(gguf_get_val_str(pack.get(), key));
+  };
+  if (string_value("general.architecture") != "cohere_asr_v2" ||
+      string_value("cohere_asr_v2.converter_version") != "1" ||
+      string_value("cohere_asr_v2.source_sha256") != "fa297096a0ca09110b7d21c89a8987ed5e8bfbd377809221dd45f0da11319e30") {
+    throw std::runtime_error("unsupported Cohere GGUF architecture or checkpoint");
+  }
+  const auto start = gguf_get_data_offset(pack.get());
+  const auto last = gguf_get_n_tensors(pack.get()) - 1;
+  const auto tail = gguf_get_tensor_size(pack.get(), last);
+  if (static_cast<uint64_t>(length) != start + gguf_get_tensor_offset(pack.get(), last) + ((tail + 31) & ~size_t(31))) {
+    throw std::runtime_error("invalid Cohere GGUF payload length");
+  }
+  const auto tokenizer = Json::parse(string_value("tokenizer.huggingface.json"));
+  vocab_ = tokenizer.at("model").at("vocab");
+  if (tokenizer.at("model").at("type") != "BPE" || !vocab_.is_object() || vocab_.size() != 16384) {
+    throw std::runtime_error("incompatible Cohere tokenizer");
+  }
+  tokens_.resize(vocab_.size());
+  special_.resize(vocab_.size());
+  for (auto it = vocab_.begin(); it != vocab_.end(); ++it) {
+    if (!it.value().is_number_integer() || it.value() < 0 || it.value() >= tokens_.size() ||
+        it.key().empty() || !tokens_[it.value().get<size_t>()].empty()) {
+      throw std::runtime_error("invalid Cohere tokenizer ID");
+    }
+    tokens_[it.value().get<size_t>()] = it.key();
+  }
+  for (const auto& entry : tokenizer.at("added_tokens")) {
+    if (entry.at("special") == true) special_.at(entry.at("id").get<size_t>()) = true;
+  }
+  if (vocab_.at("<|endoftext|>") != 3 || vocab_.at("▁") != 13764) {
+    throw std::runtime_error("invalid Cohere generation tokens");
+  }
+  for (int64_t i = 0; i <= last; ++i) {
+    if (gguf_get_tensor_type(pack.get(), i) != GGML_TYPE_BF16) {
+      throw std::runtime_error("Cohere GGUF requires BF16 tensors");
+    }
+  }
+  buffer_.reset(ggml_backend_alloc_ctx_tensors(weights_.get(), backend_.get()));
+  if (!buffer_) throw std::runtime_error("cannot allocate Cohere weights");
+  for (int64_t i = 0; i <= last; ++i) {
+    auto* tensor = ggml_get_tensor(weights_.get(), gguf_get_tensor_name(pack.get(), i));
+    const auto size = ggml_nbytes(tensor);
+    if (read_at(&file, tensor->data, start + gguf_get_tensor_offset(pack.get(), i), size) != size) {
+      throw std::runtime_error(std::string("cannot read Cohere tensor ") + tensor->name);
+    }
+  }
+}
+
+Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_list<int64_t> shape) const {
+  auto* tensor = ggml_get_tensor(weights_.get(), name.c_str());
+  if (!tensor) throw std::runtime_error("missing Cohere tensor " + name);
+  size_t axis = 0;
+  for (const auto dim : shape) {
+    if (tensor->ne[axis++] != dim) throw std::runtime_error("invalid Cohere tensor shape " + name);
+  }
+  for (; axis < GGML_MAX_DIMS; ++axis) {
+    if (tensor->ne[axis] != 1) throw std::runtime_error("invalid Cohere tensor rank " + name);
+  }
+  return tensor;
+}
+
+Tensor* Transcriber::Model::linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
+  auto* y = ggml_mul_mat(g, weight(name + ".weight", {x->ne[0], width}), x);
+  return bias ? ggml_add(g, y, ggml_cast(g, weight(name + ".bias", {width}), GGML_TYPE_F32)) : y;
+}
+
+Tensor* Transcriber::Model::norm(ggml_context* g, Tensor* x, const std::string& name) {
+  return ggml_mul(g, ggml_rms_norm(g, x, kNormEps),
+                  ggml_cast(g, weight(name + ".weight", {x->ne[0]}), GGML_TYPE_F32));
+}
+
+Tensor* Transcriber::Model::mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
+  auto* gate = ggml_silu(g, linear(g, x, name + ".gate_proj", width, bias));
+  auto* up = linear(g, x, name + ".up_proj", width, bias);
+  return linear(g, ggml_mul(g, gate, up), name + ".down_proj", static_cast<int>(x->ne[0]), bias);
+}
+
+Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, Tensor* source, const std::string& name,
+                                     int kv_heads, Tensor* positions, Tensor* mask, bool encoder) {
+  constexpr int heads = 8;
+  const auto width = static_cast<int>(x->ne[0]);
+  const int head = width / heads;
+  if (!source) source = x;
+  auto project = [&](Tensor* input, int count, const char* suffix, const char* norm_suffix) {
+    auto* y = linear(g, input, name + suffix, count * head);
+    y = ggml_reshape_3d(g, y, head, count, input->ne[1]);
+    if (norm_suffix) {
+      y = norm(g, y, name + norm_suffix);
+      if (positions) {
+        y = ggml_rope_ext(g, y, positions, nullptr, head, GGML_ROPE_TYPE_NEOX, 0,
+                         10000.f, 1.f, 0.f, 1.f, 0.f, 0.f);
+      }
+    }
+    return ggml_cont(g, ggml_permute(g, y, 0, 2, 1, 3));
+  };
+  auto* q = project(x, heads, encoder ? ".linear_q" : ".q_proj", ".q_norm");
+  auto* k = project(source, kv_heads, encoder ? ".linear_k" : ".k_proj", ".k_norm");
+  auto* v = project(source, kv_heads, encoder ? ".linear_v" : ".v_proj", nullptr);
+  auto* y = ggml_flash_attn_ext(g, q, k, v, mask, 1.f / std::sqrt(static_cast<float>(head)), 0.f, 0.f);
+  y = ggml_reshape_2d(g, y, width, x->ne[1]);
+  return linear(g, y, name + (encoder ? ".linear_out" : ".o_proj"), width, encoder);
+}
+
+Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
+  constexpr int channels = 256;
+  auto conv = [&](Tensor* input, int index, int kernel, int stride, bool depthwise) {
+    const std::string name = "encoder.pre_encode.conv." + std::to_string(index);
+    auto* w = weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
+    w = ggml_cast(g, w, GGML_TYPE_F16);
+    const int padding = kernel / 2;
+    auto* y = depthwise ? ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1)
+                        : ggml_conv_2d(g, w, input, stride, stride, padding, padding, 1, 1);
+    auto* b = ggml_cast(g, weight(name + ".bias", {channels}), GGML_TYPE_F32);
+    return ggml_add(g, y, ggml_reshape_3d(g, b, 1, 1, channels));
+  };
+  x = ggml_silu(g, conv(x, 0, 3, 2, false));
+  x = ggml_silu(g, conv(conv(x, 2, 3, 2, true), 3, 1, 1, false));
+  x = ggml_silu(g, conv(conv(x, 5, 3, 2, true), 6, 1, 1, false));
+  const auto frames = x->ne[1];
+  x = ggml_cont(g, ggml_permute(g, x, 0, 2, 1, 3));
+  return linear(g, ggml_reshape_2d(g, x, 16 * channels, frames), "encoder.pre_encode.out", 1280, true);
+}
+
+Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::string& name) {
+  constexpr int width = 1280;
+  const auto frames = x->ne[1];
+  auto pointwise = [&](Tensor* input, int index, int out) {
+    const auto prefix = name + ".pointwise_conv" + std::to_string(index);
+    auto* w = weight(prefix + ".weight", {1, input->ne[0], out});
+    auto* y = ggml_mul_mat(g, ggml_reshape_2d(g, w, input->ne[0], out), input);
+    return ggml_add(g, y, ggml_cast(g, weight(prefix + ".bias", {out}), GGML_TYPE_F32));
+  };
+  x = pointwise(x, 1, 2 * width);
+  auto* a = ggml_view_2d(g, x, width, frames, x->nb[1], 0);
+  auto* b = ggml_view_2d(g, x, width, frames, x->nb[1], width * x->nb[0]);
+  x = ggml_mul(g, a, ggml_sigmoid(g, b));
+  x = ggml_cont(g, ggml_transpose(g, x));
+  auto* w = weight(name + ".depthwise_conv.weight", {9, 1, width});
+  w = ggml_cast(g, ggml_reshape_4d(g, w, 9, 1, 1, width), GGML_TYPE_F16);
+  x = ggml_conv_2d_dw(g, w, ggml_reshape_4d(g, x, frames, 1, width, 1), 1, 1, 4, 0, 1, 1);
+  x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
+  auto vector = [&](const char* suffix) {
+    return ggml_cast(g, weight(name + suffix, {width}), GGML_TYPE_F32);
+  };
+  x = ggml_add(g, x, vector(".depthwise_conv.bias"));
+  x = ggml_sub(g, x, vector(".batch_norm.running_mean"));
+  auto* variance = ggml_scale_bias(g, vector(".batch_norm.running_var"), 1.f, 1e-5f);
+  x = ggml_div(g, x, ggml_sqrt(g, variance));
+  x = ggml_add(g, ggml_mul(g, x, vector(".batch_norm.weight")), vector(".batch_norm.bias"));
+  return pointwise(ggml_silu(g, x), 2, width);
+}
+
+std::vector<float> Transcriber::Model::encode(std::span<const float> pcm) {
+  const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
+  const auto features = log_mel(pcm, {static_cast<const ggml_bf16_t*>(filters->data), 257 * 128});
+  Graph build;
+  auto* g = build.ctx.get();
+  auto* audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, static_cast<int64_t>(features.size() / kBins));
+  ggml_set_input(audio);
+  auto* x = subsample(g, audio);
+  const auto frames = x->ne[1];
+  auto* positions = ggml_new_tensor_1d(g, GGML_TYPE_I32, frames);
+  ggml_set_input(positions);
+  for (int layer = 0; layer < 48; ++layer) {
+    const auto name = "encoder.layers." + std::to_string(layer);
+    auto feed_forward = [&](const char* suffix) {
+      const auto block = std::string("feed_forward") + suffix;
+      auto* ff = mlp(g, norm(g, x, name + ".norm_" + block), name + "." + block, 3840, true);
+      x = ggml_add(g, x, ggml_scale(g, ff, 0.5f));
+    };
+    feed_forward("1");
+    auto* y = attention(g, norm(g, x, name + ".norm_self_att"), nullptr, name + ".self_attn",
+                        8, positions, nullptr, true);
+    x = ggml_add(g, x, y);
+    x = ggml_add(g, x, convolution(g, norm(g, x, name + ".norm_conv"), name + ".conv"));
+    feed_forward("2");
+  }
+  x = norm(g, x, "encoder.final_norm");
+  x = linear(g, x, std::string(kDecoder) + "encoder_bridge", 1024);
+  build.prepare(x);
+  std::vector<int32_t> indices(frames);
+  std::iota(indices.begin(), indices.end(), 0);
+  ggml_backend_tensor_set(positions, indices.data(), 0, indices.size() * sizeof(int32_t));
+  ggml_backend_tensor_set(audio, features.data(), 0, features.size() * sizeof(float));
+  build.compute(backend_.get());
+  std::vector<float> encoded(1024 * frames);
+  ggml_backend_tensor_get(x, encoded.data(), 0, encoded.size() * sizeof(float));
+  return encoded;
+}
+
+int Transcriber::Model::predict(std::span<const float> encoded, const std::vector<int32_t>& ids) {
+  Graph build;
+  auto* g = build.ctx.get();
+  const auto count = static_cast<int64_t>(ids.size());
+  auto* input = ggml_new_tensor_1d(g, GGML_TYPE_I32, count);
+  auto* positions = ggml_new_tensor_1d(g, GGML_TYPE_I32, count);
+  auto* mask = ggml_new_tensor_2d(g, GGML_TYPE_F16, count, count);
+  auto* source = ggml_new_tensor_2d(g, GGML_TYPE_F32, 1024, encoded.size() / 1024);
+  for (auto* tensor : {input, positions, mask, source}) ggml_set_input(tensor);
+  auto* embedding = weight(kEmbedding, {1024, 16384});
+  auto* x = ggml_cast(g, embed_tokens(g, embedding, input), GGML_TYPE_F32);
+  for (int layer = 0; layer < 8; ++layer) {
+    const auto name = std::string(kDecoder) + "layers." + std::to_string(layer);
+    auto* y = attention(g, norm(g, x, name + ".self_norm"), nullptr, name + ".self_attention",
+                        4, positions, mask, false);
+    x = ggml_add(g, x, y);
+    y = attention(g, norm(g, x, name + ".cross_norm"), source, name + ".cross_attention",
+                  8, nullptr, nullptr, false);
+    x = ggml_add(g, x, y);
+    x = ggml_add(g, x, mlp(g, norm(g, x, name + ".ffn_norm"), name + ".ffn", 3072, false));
+  }
+  x = norm(g, x, std::string(kDecoder) + "final_norm");
+  x = ggml_view_2d(g, x, 1024, 1, x->nb[1], (count - 1) * x->nb[1]);
+  auto* logits = ggml_cast(g, project_logits(g, embedding, ggml_cast(g, x, GGML_TYPE_BF16)), GGML_TYPE_F32);
+  build.prepare(logits);
+  std::vector<int32_t> indices(count);
+  std::iota(indices.begin(), indices.end(), 0);
+  std::vector<ggml_fp16_t> causal(count * count);
+  for (int64_t q = 0; q < count; ++q) {
+    for (int64_t k = q + 1; k < count; ++k) causal[q * count + k] = ggml_fp32_to_fp16(-INFINITY);
+  }
+  ggml_backend_tensor_set(input, ids.data(), 0, count * sizeof(int32_t));
+  ggml_backend_tensor_set(positions, indices.data(), 0, count * sizeof(int32_t));
+  ggml_backend_tensor_set(mask, causal.data(), 0, causal.size() * sizeof(ggml_fp16_t));
+  ggml_backend_tensor_set(source, encoded.data(), 0, encoded.size_bytes());
+  build.compute(backend_.get());
+  std::vector<float> scores(tokens_.size());
+  ggml_backend_tensor_get(logits, scores.data(), 0, scores.size() * sizeof(float));
+  if (!std::all_of(scores.begin(), scores.end(), [](float score) { return std::isfinite(score); })) {
+    throw std::runtime_error("nonfinite Cohere logits");
+  }
+  return static_cast<int>(std::max_element(scores.begin(), scores.end()) - scores.begin());
+}
+
+std::string Transcriber::Model::decode(const std::vector<int32_t>& ids, size_t start) const {
+  std::string text;
+  for (size_t i = start; i < ids.size(); ++i) {
+    if (special_[ids[i]]) continue;
+    const auto& token = tokens_[ids[i]];
+    if (token.size() == 6 && token.starts_with("<0x") && token.back() == '>') {
+      text += static_cast<char>(std::stoi(token.substr(3, 2), nullptr, 16));
+    } else {
+      text += token;
+    }
+  }
+  constexpr std::string_view space = "▁";
+  for (size_t i = text.find(space); i != std::string::npos; i = text.find(space, i + 1)) {
+    text.replace(i, space.size(), 1, ' ');
+  }
+  if (!text.empty() && text.front() == ' ') text.erase(0, 1);
+  return text;
+}
+
+std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view language,
+                                    std::string_view mode, const std::function<bool()>& cancelled) {
+  if (pcm.size() < 2 * kHop || pcm.size() > kMaxSamples ||
+      !std::all_of(pcm.begin(), pcm.end(), [](float sample) { return std::isfinite(sample); })) {
+    throw std::invalid_argument("Cohere requires finite 16 kHz audio lasting 0.02 to 35 seconds");
+  }
+  const std::string lang = language.empty() || language == "auto" ? "unklang" : std::string(language);
+  const std::string transcript_mode = mode.empty() ? "verbatim" : std::string(mode);
+  std::vector<int32_t> prompt;
+  for (const auto& token : {std::string("▁"), std::string("<|startofcontext|>"),
+                           std::string("<|startoftranscript|>"), std::string("<|pnc|>"),
+                           "<|" + transcript_mode + "|>", "<|" + lang + "|>"}) {
+    prompt.push_back(vocab_.at(token).get<int32_t>());
+  }
+  const size_t start = prompt.size();
+  struct ResetAbort {
+    ggml_backend_t backend;
+    ~ResetAbort() { ggml_backend_cpu_set_abort_callback(backend, nullptr, nullptr); }
+  } abort{backend_.get()};
+  ggml_backend_cpu_set_abort_callback(
+      backend_.get(),
+      [](void* data) {
+        const auto& callback = *static_cast<const std::function<bool()>*>(data);
+        return callback && callback();
+      },
+      const_cast<std::function<bool()>*>(&cancelled));
+  const auto encoded = encode(pcm);
+  while (prompt.size() < 512) {
+    if (cancelled && cancelled()) throw std::runtime_error("Cohere transcription cancelled");
+    const auto token = predict(encoded, prompt);
+    if (token == 3) return decode(prompt, start);
+    prompt.push_back(token);
+  }
+  throw std::runtime_error("Cohere transcription reached its token limit before end of transcript");
+}
+
+Transcriber::Transcriber(const std::filesystem::path& path, int threads)
+    : model_(std::make_unique<Model>(path, threads)) {}
+Transcriber::~Transcriber() = default;
+
+void Transcriber::validate_options(std::string_view lang, std::string_view mode) {
+  if (!valid_language(lang)) {
+    throw std::invalid_argument("unsupported Cohere language, use auto or a supported language code");
+  }
+  if (!mode.empty() && mode != "clean" && mode != "verbatim") {
+    throw std::invalid_argument("unsupported Cohere transcript mode, use clean or verbatim");
+  }
+}
+
+std::string Transcriber::run(std::span<const float> pcm, std::string_view language,
+                             std::string_view mode, const std::function<bool()>& cancelled) {
+  validate_options(language, mode);
+  return model_->run(pcm, language, mode, cancelled);
+}
+
+}  // namespace mm_cohere_asr
