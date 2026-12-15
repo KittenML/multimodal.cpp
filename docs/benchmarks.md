@@ -75,6 +75,19 @@ Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few step
 
 ### Transcription (speech to text)
 
+Cohere Transcribe 2.0 and Nano are experimental. The
+[conversion and CPU embedding checks](models/cohere-transcribe.md) cover the
+pinned publisher checkpoints and document the feature inventory against
+Transformers 5.27.0 and audio.cpp v0.9.8-mr3-acemusic.
+
+| Cohere device | p95 time to finish, peak host/device memory, and real-time users |
+|---|---|
+| Linux desktop CPU | NOT RUN as a matched comparison. Multimodal.cpp currently runs the decoder embedding only. A matched transcription workload requires native decoding and verified settings for both baselines. |
+| Windows desktop CPU | NOT RUN. No Windows worker was available. |
+| NVIDIA CUDA, AMD ROCm, Windows AMD | NOT RUN. No matching accelerator worker was available. |
+| Apple CPU and Metal, Android, iPhone | NOT RUN. No matching Apple or phone worker was available. |
+
+
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
 |---|---|---|---|---|---|
 | Whisper large-v3-turbo | Ryzen 5 3600 CPU | Multimodal.cpp **4,258 ms**<br>faster-whisper 7,809 ms<br>PyTorch 7,097 ms | Multimodal.cpp **1,931 MiB**<br>faster-whisper 3,884 MiB<br>PyTorch 4,905 MiB | Multimodal.cpp **1**<br>faster-whisper 0<br>PyTorch 0 | faster-whisper stands in for audio.cpp, which forces 16-bit memory for this model. Like-for-like 32-bit. Transcripts matched. |
