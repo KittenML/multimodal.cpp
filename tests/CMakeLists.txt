@@ -17,6 +17,13 @@ mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static L
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
+
+if(TARGET mm_model_cohere_asr)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_cohere_decoder_io_test
+    SOURCES cohere_decoder_io_test.cc ../models/cohere_asr/decoder_io.cc
+    LIBS ggml::ggml ggml::ggml-cpu LABELS cpu)
+endif()
 # The C ABI header compiles as C11 and links against the shared library.
 add_executable(mm_header_c_test core/multimodal_h_test.c)
 target_link_libraries(mm_header_c_test PRIVATE multimodal_core)
@@ -30,6 +37,19 @@ set_tests_properties(mm_header_c_test PROPERTIES LABELS cpu)
 # Kernel registration lint (kernels/*/*/kernels.def), the X-macro rule of vc/kernel_registry.h.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+  if(TARGET mm_model_cohere_asr)
+    find_package(nlohmann_json 3.10 REQUIRED)
+    add_executable(mm_cohere_embedding_probe cohere_embedding_probe.cc ../models/cohere_asr/gguf_pack.cc)
+    target_include_directories(mm_cohere_embedding_probe PRIVATE ../models/cohere_asr)
+    target_link_libraries(mm_cohere_embedding_probe PRIVATE ggml::ggml-base nlohmann_json::nlohmann_json)
+    mm_target(mm_cohere_embedding_probe)
+    add_test(NAME mm_cohere_embedding_fixture COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_embedding.py" "$<TARGET_FILE:mm_cohere_embedding_probe>")
+    set_tests_properties(mm_cohere_embedding_fixture PROPERTIES LABELS cpu TIMEOUT 30)
+    add_test(NAME mm_cohere_converter_cli COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_safetensors_to_gguf_cli.py")
+    set_tests_properties(mm_cohere_converter_cli PROPERTIES LABELS cpu TIMEOUT 30)
+  endif()
   add_test(NAME mm_xmacro_lint COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/lint_xmacro.py" "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_xmacro_lint PROPERTIES LABELS cpu)
   add_test(NAME mm_asr_thread_default COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/test_usable_cpus.py")

@@ -13,7 +13,8 @@
 #   wan         Wan2.2 TI2V-5B (Metal, macOS with Xcode)
 #   indic        IndicConformer 600M (GGUF pack)                       (GGML 2e032120)
 #   kitten-asr   KittenASR Tiny, Small Enhanced and Medium Enhanced  (native KittenASR SDK)
-# Runner frameworks use the desktop runner names (packaging/runners.json) and these routes:
+#   cohere_asr  Cohere Transcribe 2.0 (experimental framework, shared ggml CPU and Metal)
+# Runner frameworks use the desktop runner names (packaging/runners.json), plus opt-in cohere_asr:
 #   kokoro, turbo, ggml-tts -> ggml-tts; qwen-tts -> qwen-native; gguf-asr -> speech; whisper; indic; kitten-asr
 # Needs: cmake >= 3.28, ninja, git, an iPhoneOS SDK (IOS_SDK), clang (Linux: LLVM 19 + lld; macOS: Xcode), rcodesign or codesign.
 # The runner frameworks also need header-only Boost >= 1.74 and nlohmann/json in their own prefixes (IOS_BOOST_INCLUDE,
@@ -52,8 +53,7 @@ if [[ $route == framework ]]; then
     kokoro|turbo|ggml-tts) route=ggml-tts ;;
     qwen-tts) route=qwen-native ;;
     gguf-asr) route=speech ;;
-    whisper|indic|kitten-asr|kitten-tts|sano|vieneu|mithi|image) route=$framework ;;
-    video) route=video ;;
+    whisper|indic|kitten-asr|kitten-tts|sano|vieneu|mithi|image|video|cohere_asr) route=$framework ;;
     *) echo "no iPhone route for runner $framework" >&2; exit 2 ;;
   esac
   # The kokoro runner phonemizes in process: eSpeak NG is linked into its framework.
@@ -313,6 +313,20 @@ sano|vieneu|mithi)
       args=(-DMM_MITHI_PHONE=ON -DMM_MITHI_NO_CPU=ON -DMFE_BUILD_GPL_HELPER=OFF -DENABLE_OPENMP=OFF -DENABLE_NATIVE_ARCH=OFF)
       [ -d "$repo/models/mithi/phone/third_party/sources" ] || bash "$repo/models/mithi/phone/third_party/fetch.sh" ;;
   esac ;;
+cohere_asr)
+  [[ -n $framework ]] || { echo "use $0 framework cohere_asr OUT" >&2; exit 2; }
+  if [[ ! -d $IOS_SDK ]]; then
+    echo "iPhoneOS SDK not found at $IOS_SDK; set IOS_SDK to an installed iPhoneOS SDK" >&2
+    exit 2
+  fi
+  clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/ggml" nosub
+  cmake -S "$S/ggml" -B "$out/b-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/ggml"
+  cmake --build "$out/b-ggml" --target install --parallel "$J"
+  models='stub;cohere_asr'; args=("-DCMAKE_PREFIX_PATH=$out/sdk/ggml")
+  # The Cohere CMake target links the static ggml backends through ggml::ggml.
+  libs=() ;;
 image)
   # Qwen Image 2.1, FLUX.3 Image Klein and MiniMax-H3-Image (server-side GGML media backends): ggml 4b32604 with Metal,
   # libpng and ICU (tokenizer) as static iOS libraries.
@@ -370,7 +384,7 @@ video)
   L="$edge/lib" ;;
 *) echo "unknown route $route"; exit 2 ;;
 esac
-if [[ $route != kitten-asr && $route != kitten-tts && $route != sano && $route != vieneu && $route != mithi ]]; then
+if [[ $route != cohere_asr && $route != kitten-asr && $route != kitten-tts && $route != sano && $route != vieneu && $route != mithi ]]; then
   libs+=("$L/libggml.a" "$L/libggml-metal.a" "$L/libggml-blas.a" "$L/libggml-cpu.a" "$L/libggml-base.a")
 fi
 if [[ -n $framework ]]; then
