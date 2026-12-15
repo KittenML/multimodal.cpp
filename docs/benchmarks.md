@@ -75,6 +75,88 @@ Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few step
 
 ### Transcription (speech to text)
 
+[Cohere Transcribe 2.0](models/cohere-transcribe.md) has experimental
+buffered transcription with the full BF16 checkpoint on Linux x86-64 CPU.
+The publisher comparison uses [Transformers 5.27.0](https://github.com/huggingface/transformers/tree/dbe0f7546e32e2dc3fdc19123b303289908d2e90)
+and the peer is [audio.cpp v0.9.8-mr3-acemusic](https://github.com/0xShug0/audio.cpp/tree/d6b1e19fcf02f825031b11e610f482010e424bb9).
+The [transcription fixture check](../tests/test_cohere_transcription.py)
+replays publisher WAVs by digest and compares complete transcripts.
+
+An installed Linux x86-64 CPU CLI run on AMD EPYC-Milan (eight threads,
+shared ggml with LLAMAFILE enabled) matched the 10.02 s English sample
+exactly. Fresh process wall time was 167.52 s and peak host RSS was
+4,290 MiB. The CLI reported 121.66 s loading from local storage and
+45.11 s from request submission to completion. The run shared the worker
+with build and staging jobs.
+
+After a client disconnected during inference, the installed HTTP server
+matched the 10.02 s Spanish sample exactly in 78.13 s client time, with
+the model already loaded. Server startup reported 105.50 s for model
+loading. The server returned HTTP 400 for an invalid language and shut
+down with zero in-flight requests. These are isolated functional samples
+with overlapping worker activity.
+
+A fresh development install on the same CPU passed the documented English
+CLI example in 191.89 s including load, with 4,290 MiB peak host RSS. The
+installed HTTP server restarted in 103.76 s and matched the Spanish fixture
+in 8.75 s client time after a disconnect, with a sampled server peak of
+4,300 MiB host RSS. The peer package was being staged during the CLI run. These are single samples with uncontrolled cache and
+host load.
+
+The original Linux CPU native probe timed out at 240 s after loading
+the GGUF (4,286 MiB peak host RSS). A diagnostic rerun with token logging
+completed the 10.02 s English fixture in 249.07 s including load from the
+staged input volume (4,286 MiB peak host RSS, exact publisher transcript).
+The historical audio.cpp run took 91.83 s including load and used
+4,363 MiB host RSS on the same CPU class, with the longer 29.3 s quickstart
+clip. Its first load timed out at 300 s. These single-run observations
+use different audio and cache conditions.
+
+On the same 10.02 s English fixture, audio.cpp with its [full BF16 pack](https://huggingface.co/audio-cpp/audio.cpp-gguf/tree/d10b30545a7488e023baf7e34833c26a431734d7/Cohere-Transcribe-2-GGUF)
+timed out twice at 420 s during CPU weight loading (exit 124). Peak host
+RSS before termination was 3,625 MiB on the first attempt and 2,427 MiB
+on the retry. Both attempts ended before producing a transcript. The retry
+overlapped a sequential read of the pack.
+
+The shared-backend candidate retained exact English transcription in a
+fresh Linux development install with socket creation blocked. On the same
+EPYC-Milan CPU, with eight threads and ggml 4b326040 (AVX2, LLAMAFILE off),
+one installed CLI process completed the 10.02 s fixture in 348.14 s
+including model load and used 4,290 MiB peak host RSS. An earlier build of
+the port timed out at 600.54 s before producing a transcript, with
+4,289 MiB peak host RSS. The worker and storage were shared across tests.
+
+The installed server loaded the model in 358.25 s with uncontrolled
+cache state. A subsequent Spanish request matched the 10.02 s fixture
+in 66.60 s from the client after a disconnect. The first attempt on the
+shared worker exceeded the client's 360 s timeout. HTTP memory remains
+unmeasured for the retry.
+
+Both references were retried on the same English fixture, with eight CPU
+threads and overlapping worker activity. The PyTorch quickstart used
+PyTorch 2.11.0+cpu and the original checkpoint. The first attempt failed
+during import because the worker UID had no account entry. After setting a
+local login name, the retry reached the end of weight initialization.
+The audio.cpp retry used the pinned full BF16 pack and stopped during
+weight loading.
+
+| Reference | Fresh process elapsed | Peak host RSS | Transcript |
+|---|---:|---:|---|
+| PyTorch quickstart, first attempt | 537.02 s (exit 1) | 256 MiB | Import error |
+| PyTorch quickstart, retry | 900.04 s (exit 124) | 1,448 MiB | Request incomplete |
+| audio.cpp | 600.23 s (exit 124) | 1,705 MiB | Request incomplete |
+
+| Target | Full Cohere comparison |
+|---|---|
+| Desktop Linux CPU, AMD EPYC-Milan, 8 threads | Both references timed out before producing a transcript. Matched p95, real-time capacity, peak memory and measured differences remain open. |
+| Windows CPU | No Windows CPU worker assigned. |
+| NVIDIA CUDA | No CUDA worker assigned. |
+| AMD ROCm | No Linux ROCm worker assigned. |
+| Windows AMD | No Windows AMD worker or runtime verification. |
+| Apple CPU and Metal | No Apple Silicon worker assigned. |
+| Android | No Android worker assigned. |
+| iPhone | No iPhone worker assigned. |
+
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
 |---|---|---|---|---|---|
 | Whisper large-v3-turbo | Ryzen 5 3600 CPU | Multimodal.cpp **4,258 ms**<br>faster-whisper 7,809 ms<br>PyTorch 7,097 ms | Multimodal.cpp **1,931 MiB**<br>faster-whisper 3,884 MiB<br>PyTorch 4,905 MiB | Multimodal.cpp **1**<br>faster-whisper 0<br>PyTorch 0 | faster-whisper stands in for audio.cpp, which forces 16-bit memory for this model. Like-for-like 32-bit. Transcripts matched. |
