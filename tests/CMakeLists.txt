@@ -10,6 +10,7 @@ function(mm_add_test name)
     ENVIRONMENT "MM_SOURCE_DIR=${PROJECT_SOURCE_DIR}")
 endfunction()
 
+mm_add_test(mm_flux_1_dev_schedule_test SOURCES cpu/flux_1_dev_schedule_test.cc LABELS cpu)
 mm_add_test(mm_json_test SOURCES core/json_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_registry_test SOURCES core/registry_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_layout_test SOURCES core/abi_layout_test.cc LIBS mm_core_static LABELS cpu)
