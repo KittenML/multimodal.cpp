@@ -65,3 +65,23 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(mm_catalog_config_test PROPERTIES LABELS cpu)
   endif()
 endif()
+
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+  add_test(NAME mm_safetensors_to_gguf_cli COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_safetensors_to_gguf_cli.py")
+  set_tests_properties(mm_safetensors_to_gguf_cli PROPERTIES LABELS cpu TIMEOUT 30)
+
+  # The experimental probe uses the same ggml SDK as the native media targets.
+  find_package(ggml 1.2 CONFIG QUIET)
+  if(ggml_FOUND)
+    find_package(nlohmann_json 3.10 REQUIRED)
+    set(cohere_source "${PROJECT_SOURCE_DIR}/models/cohere_asr")
+    add_executable(mm_cohere_embedding_probe cohere_embedding_probe.cc "${cohere_source}/gguf_pack.cc")
+    target_include_directories(mm_cohere_embedding_probe PRIVATE "${cohere_source}")
+    target_link_libraries(mm_cohere_embedding_probe PRIVATE ggml::ggml nlohmann_json::nlohmann_json)
+    mm_target(mm_cohere_embedding_probe)
+    add_test(NAME mm_cohere_embedding COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_embedding.py" "$<TARGET_FILE:mm_cohere_embedding_probe>")
+    set_tests_properties(mm_cohere_embedding PROPERTIES LABELS cpu TIMEOUT 30)
+  endif()
+endif()
