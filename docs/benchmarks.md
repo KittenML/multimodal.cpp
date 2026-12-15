@@ -73,6 +73,12 @@ Each row is one model on one device. The best value in each cell is in bold. "Mu
 
 Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few steps used the graphics card's faster, less exact maths mode, so the engines did not compute exactly the same thing. Time to finish (p95) was Multimodal.cpp 887.7 ms, audio.cpp 916.1 ms and PyTorch 8,525.2 ms. In the 16-bit run every engine failed the transcript check (quality failed), at p95 4,029.1 ms, 4,714.4 ms and 66,368.6 ms; PyTorch also kept more of the model in 16-bit than the other two. Chatterbox Turbo runs that failed the transcript check are also timed: top-k 1 on a Tesla T4 took 5.187 s for a short sentence but ran on to 29.20 s of audio with 6/7 word edits, and a hand-tuned Apple M6 CPU build took 12,150.7 ms p95 and ran away on 3 of 8 prompts. BreezeTTS 2 on iPhone: audio.cpp could not get enough memory, and the original has no phone version.
 
+#### Irodori-TTS v5-Small-MF (experimental component)
+
+The MeanFlow sampler has a CPU trajectory test using fixed latents and a deterministic velocity function. Multimodal.cpp synthesis, CLI and HTTP feature checks, p95 completion, peak host and device memory, and both five-minute real-time user windows are pending. No device has verified model support.
+
+The [publisher runtime at 2cb61fb](https://github.com/Aratako/Irodori-TTS/tree/2cb61fbec0594815809cb59ed01487b1c7157060) and [speech.cpp v0.16.0 at 3df264c](https://github.com/nyosegawa/speech.cpp/tree/3df264cca15af28d5e3b43556ceb96f75ab10f51) cover Japanese synthesis with or without reference audio, tags, style instructions, duration and tail controls, seeded sampling, and continuation. Publisher checks also need candidate generation, speaker embeddings, adapters and watermarking. Peer checks need reusable voice files, multiple references and windowed audio delivery. The [pinned GGUF export](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF/tree/6b7f6db8ff613a2c176af66abca74abef3164246) uses mixed F16 model and F32 codec weights, so it requires a matched publisher configuration before a speed comparison.
+
 ### Transcription (speech to text)
 
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
