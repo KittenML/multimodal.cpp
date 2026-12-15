@@ -75,6 +75,10 @@ Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few step
 
 ### Transcription (speech to text)
 
+Cohere Transcribe 2.0 is experimental. The tied BF16 decoder embedding and output projection passed Linux CPU component checks. The converted tensors matched the source bytes for the [full checkpoint](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201). Native transcription is still pending. Matched p95 completion, peak host and device memory, and real-time capacity versus [Transformers 5.27.0](https://github.com/huggingface/transformers/tree/v5.27.0/src/transformers/models/cohere_asr_v2) and [audio.cpp v0.9.8-mr3-acemusic](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.8-mr3-acemusic) are pending. This includes desktop CPU, NVIDIA CUDA, AMD ROCm, Windows AMD, Apple CPU and Metal, Android, and iPhone.
+
+On an 8-thread AMD EPYC-Milan Linux CPU worker, the audio.cpp BF16 CLI took 91.83 s on the publisher’s 29.3-second English sample in a fresh process after a sequential read of the weights. This includes model loading. Peak host RSS was 4,363 MiB. The transcript matched the model card. The first attempt timed out at 300 s during weight loading. These single-run observations leave p95 and capacity unmeasured.
+
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
 |---|---|---|---|---|---|
 | Whisper large-v3-turbo | Ryzen 5 3600 CPU | Multimodal.cpp **4,258 ms**<br>faster-whisper 7,809 ms<br>PyTorch 7,097 ms | Multimodal.cpp **1,931 MiB**<br>faster-whisper 3,884 MiB<br>PyTorch 4,905 MiB | Multimodal.cpp **1**<br>faster-whisper 0<br>PyTorch 0 | faster-whisper stands in for audio.cpp, which forces 16-bit memory for this model. Like-for-like 32-bit. Transcripts matched. |
