@@ -73,6 +73,8 @@ Each row is one model on one device. The best value in each cell is in bold. "Mu
 
 Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few steps used the graphics card's faster, less exact maths mode, so the engines did not compute exactly the same thing. Time to finish (p95) was Multimodal.cpp 887.7 ms, audio.cpp 916.1 ms and PyTorch 8,525.2 ms. In the 16-bit run every engine failed the transcript check (quality failed), at p95 4,029.1 ms, 4,714.4 ms and 66,368.6 ms; PyTorch also kept more of the model in 16-bit than the other two. Chatterbox Turbo runs that failed the transcript check are also timed: top-k 1 on a Tesla T4 took 5.187 s for a short sentence but ran on to 29.20 s of audio with 6/7 word edits, and a hand-tuned Apple M6 CPU build took 12,150.7 ms p95 and ran away on 3 of 8 prompts. BreezeTTS 2 on iPhone: audio.cpp could not get enough memory, and the original has no phone version.
 
+Haitian Creole MMS-TTS is at the conversion stage. Inference p95, peak inference memory and real-time users are **not run** on any backend. The FP32 [Meta checkpoint](https://huggingface.co/facebook/mms-tts-hat/tree/0ea3b8deddbce7014e3b830517c36b538c33df12) has a local GGUF conversion. The [Transformers reference](https://github.com/huggingface/transformers/tree/052e652d6d53c2b26ffde87e039b723949a53493/src/transformers/models/vits) needs a provisioned CPU environment, and the [audio.cpp Piper path](https://github.com/0xShug0/audio.cpp/blob/d6b1e19fcf02f825031b11e610f482010e424bb9/docs/models/piper_tts.md) uses Piper assets. A same-checkpoint peer and a native MMS runner are pending.
+
 ### Transcription (speech to text)
 
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |

@@ -9,6 +9,7 @@ names start with one of the prefixes. --tokenizer stores the file's text as toke
 import argparse
 import json
 import struct
+import tempfile
 from pathlib import Path
 
 ALIGN = 32
@@ -46,6 +47,11 @@ def main():
     kv = [("general.alignment", 4, struct.pack("<I", ALIGN))]
     if args.tokenizer:
         kv.append(("tokenizer.huggingface.json", 8, string(args.tokenizer.read_text(encoding="utf-8"))))
+    offset = write_gguf(args.out, chosen, kv)
+    print(f"{args.out}: {len(chosen)} tensors, {offset} data bytes")
+
+
+def write_gguf(destination, chosen, kv):
     info, offset = b"", 0
     for name, spec, *_ in chosen:
         begin, end = spec["data_offsets"]
@@ -56,23 +62,27 @@ def main():
         offset += -offset % ALIGN
     head = b"GGUF" + struct.pack("<IQQ", 3, len(chosen), len(kv))
     head += b"".join(string(k) + struct.pack("<I", t) + v for k, t, v in kv) + info
-    tmp = args.out.with_suffix(".part")
-    with tmp.open("wb") as out:
-        out.write(head + b"\0" * (-len(head) % ALIGN))
-        for name, spec, shard, base in chosen:
-            begin, end = spec["data_offsets"]
-            with shard.open("rb") as f:
-                f.seek(base + begin)
-                remaining = end - begin
-                while remaining:
-                    block = f.read(min(remaining, 64 << 20))
-                    if not block:
-                        raise SystemExit(f"{name}: truncated shard {shard}")
-                    out.write(block)
-                    remaining -= len(block)
-            out.write(b"\0" * (-(end - begin) % ALIGN))
-    tmp.rename(args.out)
-    print(f"{args.out}: {len(chosen)} tensors, {offset} data bytes")
+    temp = tempfile.NamedTemporaryFile(dir=destination.parent, prefix=destination.name + ".", delete=False)
+    tmp = Path(temp.name)
+    try:
+        with temp as out:
+            out.write(head + b"\0" * (-len(head) % ALIGN))
+            for name, spec, shard, base in chosen:
+                begin, end = spec["data_offsets"]
+                with shard.open("rb") as f:
+                    f.seek(base + begin)
+                    remaining = end - begin
+                    while remaining:
+                        block = f.read(min(remaining, 64 << 20))
+                        if not block:
+                            raise SystemExit(f"{name}: truncated shard {shard}")
+                        out.write(block)
+                        remaining -= len(block)
+                out.write(b"\0" * (-(end - begin) % ALIGN))
+        tmp.replace(destination)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return offset
 
 
 if __name__ == "__main__":
