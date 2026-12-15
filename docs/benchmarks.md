@@ -108,6 +108,8 @@ Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few step
 | IndicConformer 600M | Apple M6 Mac, CPU | Multimodal.cpp **291 ms**<br>IndicConformer.cpp 2,475 ms<br>PyTorch 618 ms | Multimodal.cpp **2,524 MiB**<br>IndicConformer.cpp 2,599 MiB<br>PyTorch 3,876 MiB | Multimodal.cpp **16**<br>IndicConformer.cpp 2<br>PyTorch 8 | IndicConformer.cpp stands in for audio.cpp for this model. Like-for-like. |
 | IndicConformer 600M | Apple M6 Mac, GPU | Multimodal.cpp **63.883 ms**<br>IndicConformer.cpp 138.803 ms<br>NeMo 182.023 ms | Multimodal.cpp **2,429 MiB**<br>IndicConformer.cpp 4,941 MiB<br>NeMo 6,092 MiB | Multimodal.cpp 16 or more<br>IndicConformer.cpp 16 or more<br>NeMo 16 or more | IndicConformer.cpp stands in for audio.cpp for this model. Like-for-like. |
 
+**Parakeet Unified EN 0.6B (experimental conversion).** Inference comparisons are pending on desktop CPU, CUDA, ROCm (including Windows AMD), Apple CPU and Metal, Android, and iPhone. The native runner and compatible NeMo reference and peer runs are outstanding. p95 completion time, peak memory, and real-time users are all unmeasured. See the [checkpoint and feature inventory](../models/parakeet_unified/README.md).
+
 ### Image
 
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
