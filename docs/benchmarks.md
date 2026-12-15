@@ -108,6 +108,12 @@ Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few step
 | IndicConformer 600M | Apple M6 Mac, CPU | Multimodal.cpp **291 ms**<br>IndicConformer.cpp 2,475 ms<br>PyTorch 618 ms | Multimodal.cpp **2,524 MiB**<br>IndicConformer.cpp 2,599 MiB<br>PyTorch 3,876 MiB | Multimodal.cpp **16**<br>IndicConformer.cpp 2<br>PyTorch 8 | IndicConformer.cpp stands in for audio.cpp for this model. Like-for-like. |
 | IndicConformer 600M | Apple M6 Mac, GPU | Multimodal.cpp **63.883 ms**<br>IndicConformer.cpp 138.803 ms<br>NeMo 182.023 ms | Multimodal.cpp **2,429 MiB**<br>IndicConformer.cpp 4,941 MiB<br>NeMo 6,092 MiB | Multimodal.cpp 16 or more<br>IndicConformer.cpp 16 or more<br>NeMo 16 or more | IndicConformer.cpp stands in for audio.cpp for this model. Like-for-like. |
 
+#### Qwen3 ForcedAligner 0.6B (conversion preview)
+
+The BF16 converter targets [Qwen checkpoint c7cbfc2](https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B/tree/c7cbfc2048c462b0d63a45797104fc9db3ad62b7). The intended comparisons are [Qwen ASR 7c6daf7](https://github.com/QwenLM/Qwen3-ASR/tree/7c6daf77a2421100f5fb066495372c00129d39ff) with Transformers 4.57.6 and [audio.cpp d6b1e19](https://github.com/0xShug0/audio.cpp/tree/d6b1e19fcf02f825031b11e610f482010e424bb9). This checkpoint takes speech and an existing transcript and returns timed words or characters.
+
+Matched p95 completion time, peak memory and real-time users are **NOT RUN**. The native alignment runner and CLI/HTTP request path are missing. The CPU comparison also needs a working publisher environment. CUDA, Linux ROCm, Windows AMD, Apple CPU and Metal, Android, and iPhone also need target workers. No inference backend is advertised for this conversion preview.
+
 ### Image
 
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
