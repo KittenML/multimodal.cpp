@@ -1,5 +1,3 @@
-# Multimodal.cpp
-
 <p align="center">
   <img src="docs/multimodal-banner.png" alt="KittenML Multimodal.cpp" width="800">
 </p>
@@ -9,11 +7,29 @@
   <a href="https://discord.com/invite/VJ86W4SURW"><img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
   <a href="https://kittenml.com"><img src="https://img.shields.io/badge/Website-kittenml.com-blue" alt="Website"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-green.svg" alt="Apache 2.0 license"></a>
+  <a href="https://github.com/KittenML/inferencekit"><img src="https://img.shields.io/badge/InferenceKit-635BFF" alt="InferenceKit"></a>
 </p>
 
-Multimodal.cpp runs speech synthesis, transcription, image generation and video generation locally in native C++. Run a model from the command line or serve it over an OpenAI-compatible HTTP API.
+<h3 align="center">Run speech, transcription, image and video models locally in C++.</h3>
 
-Built and benchmarked with [InferenceKit](https://github.com/KittenML/inferencekit).
+<p align="center">One CLI. One OpenAI-compatible server.</p>
+
+<p align="center">
+  <a href="#quickstart"><strong>Quickstart</strong></a> ·
+  <a href="#models">Supported Models</a> ·
+  <a href="#run-on-your-hardware">Hardware</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="docs/server.md">API Reference</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
+
+<p align="center">
+  <sub>Built and benchmarked with <a href="https://github.com/KittenML/inferencekit">InferenceKit</a>.</sub>
+</p>
+
+---
+
+Multimodal.cpp runs speech synthesis, transcription, image generation and video generation locally in native C++. Run a model from the command line or serve it over an OpenAI-compatible HTTP API.
 
 ## Features
 
