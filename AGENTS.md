@@ -18,6 +18,9 @@ Use the preset for the backend you change and run its model feature checks.
 ## Documentation and benchmark rules
 
 Keep public documentation concise. State results with their essential qualifiers. Preserve the meaning of existing claims when shortening them.
+
+Before writing or reviewing a public doc, open the closest pages for the same task or model family. Match their section order, headings, prose, links and example formatting exactly where applicable. Link model weights to the published KittenML GGUF files in the project weights repository. If the pack is pending, link to that repository and state its status. Keep upstream checkpoints, conversion steps and validation details in their respective references.
+
 Update [the benchmark page](docs/benchmarks.md) when adding a benchmarked model or hardware configuration. Keep the README to selected highlights and a link.
 
 ## Write new model code in this repo
