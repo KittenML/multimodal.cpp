@@ -110,6 +110,8 @@ Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few step
 
 ### Image
 
+SD Turbo is conversion-only. Inference quality, p95 completion latency, peak memory and concurrent-user capacity are NOT RUN for all three engines. Multimodal.cpp lacks the SD 2.x U-Net and OpenCLIP runtime. The publisher Diffusers reference lacked staged PyTorch and Diffusers dependencies, and the worker could not fetch the stable-diffusion.cpp source archive. Checkpoint `b261bac6fd2cf515557d5d0707481eafa0485ec2`, Diffusers `0f252be0ed42006c125ef4429156cb13ae6c1d60`, stable-diffusion.cpp `c48ce0100162b7ee95638844b5d21602b5f7f4fc`.
+
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
 |---|---|---|---|---|---|
 | MiniMax-H3-Image | EPYC CPU (64 cores) | Multimodal.cpp **186,026.6 ms**<br>stable-diffusion.cpp 407,741.5 ms (quality check failed)<br>PyTorch 897,179.7 ms | Multimodal.cpp **112,185.0 MiB**<br>stable-diffusion.cpp 111,821.9 MiB (quality check failed)<br>PyTorch 130,439.0 MiB | Multimodal.cpp 1 or more<br>stable-diffusion.cpp 1 or more (quality check failed)<br>PyTorch 1 or more | stable-diffusion.cpp used its default precision and failed the image check. PyTorch rounds part of its attention to 16-bit; we stay 32-bit (grey). |

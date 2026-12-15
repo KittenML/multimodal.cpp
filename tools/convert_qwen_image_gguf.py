@@ -49,11 +49,9 @@ def ggml_extents(shape):
     return extents[:3] + [math.prod(extents[3:])] if len(extents) > 4 else extents
 
 
-def convert(source, destination, component, revision):
-    tensors = sorted(safetensors_tensors(source))
-    header = bytearray(b"GGUF" + struct.pack("<IQQ", 3, len(tensors), 3))
-    for key, value in (("general.architecture", "qwen-image-2.1"), ("qwen_image.component", component),
-                       ("general.source.revision", revision)):
+def convert_tensors(tensors, destination, metadata):
+    header = bytearray(b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(metadata)))
+    for key, value in metadata:
         header += text(key) + struct.pack("<I", 8) + text(value)
     offset = 0
     for name, dtype, shape, _path, _start, count in tensors:
@@ -82,6 +80,14 @@ def convert(source, destination, component, revision):
             out.write(bytes(-count % ALIGNMENT))
     partial.rename(destination)
     return len(tensors)
+
+
+def convert(source, destination, component, revision):
+    return convert_tensors(sorted(safetensors_tensors(source)), destination, (
+        ("general.architecture", "qwen-image-2.1"),
+        ("qwen_image.component", component),
+        ("general.source.revision", revision),
+    ))
 
 
 def convert_pack(assets, revision="unknown"):
