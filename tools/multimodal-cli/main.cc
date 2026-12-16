@@ -9,6 +9,8 @@
 //
 // Requests mirror kitten-tts-native exactly (speed 1.0, default speech mode, the voice prepared before the first
 // request, seed via MM_REQ_SEED), so a kitten2 seeded complete-mode run is byte-comparable with it.
+#include "models/cohere_asr/language.h"
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -208,6 +210,16 @@ int main(int argc, char** argv) try {
       die("--output and --report must refer to different files", 2);
   }
 
+  const auto language = get("--language");
+  if (*model_name == "cohere-transcribe-2.0" && language && !mm_cohere_asr::valid_language(*language))
+    die("invalid --language for Cohere Transcribe 2.0, use auto or a supported language code", 2);
+  if (std::string mode; *model_name == "cohere-transcribe-2.0") {
+    if (const auto control = get("--control")) {
+      if (const auto error = mm_cohere_asr::control_error(control->c_str(), &mode); !error.empty())
+        die("invalid --control: " + error, 2);
+    }
+  }
+
   mm_engine_config cfg{};
   cfg.struct_size = sizeof(cfg);
   cfg.abi_version = MM_ABI_VERSION;
@@ -256,7 +268,6 @@ int main(int argc, char** argv) try {
     return 0;
   }
 
-  const auto language = get("--language");
   const auto control = get("--control");
   std::ofstream report;
   if (report_path) {
