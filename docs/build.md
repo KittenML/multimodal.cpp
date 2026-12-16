@@ -105,7 +105,7 @@ Use the [Android](hardware/android.md) and [iPhone](hardware/iphone.md) guides f
 
 ## Model builds
 
-MiniMax-H3, Mithi and Cohere Transcribe use source setup. The other models are available through `multimodal pull`. The recipes here can also prepare files for a standalone `multimodal-server` build. Install `uv` when a recipe needs a Python environment. Set `HF_TOKEN` for gated publisher files. Launch the server using the generated `server.json` and use the request fields in the [HTTP reference](server.md).
+MiniMax-H3 and Mithi use source setup. The other models are available through `multimodal pull`. The recipes here can also prepare files for a standalone `multimodal-server` build. Install `uv` when a recipe needs a Python environment. Set `HF_TOKEN` for gated publisher files. Launch the server using the generated `server.json` and use the request fields in the [HTTP reference](server.md).
 
 ### Kokoro, Sano, Kyutai and VieNeu
 

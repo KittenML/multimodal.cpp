@@ -117,8 +117,8 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speech | [`qwen3-tts-custom`](docs/models/qwen3-tts.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Speech | [`sano`](docs/models/sano.md) | f32 | CPU, CUDA, ROCm |
 | Speech | [`vieneu-v3-turbo`](docs/models/vieneu.md) | int8, bf16 | CPU, CUDA, ROCm |
-| Transcription | [`cohere-transcribe-2.0`](docs/models/cohere-transcribe.md) † | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Transcription | [`cohere-transcribe-2.0-nano`](docs/models/cohere-transcribe.md) † | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Transcription | [`cohere-transcribe-2.0`](docs/models/cohere-transcribe.md) | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Transcription | [`cohere-transcribe-2.0-nano`](docs/models/cohere-transcribe.md) | bf16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`indic-conformer`](docs/models/indicconformer.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`indic-conformer-nemo-hi`](docs/models/indicconformer.md) | f32 | CPU |
 | Transcription | [`kitten-asr-medium-enhanced`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
