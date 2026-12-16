@@ -150,8 +150,13 @@ const LanesTable& LanesTable::builtin() {
     // The plugin's own defaults apply (fp32 direct conv); load options choose the Winograd row.
     add("kokoro", "android-arm64", "vcn-arm64", "X", "fp32", "");
 #endif
-#if defined(MM_HAVE_MODEL_COHERE_ASR) && defined(__linux__) && defined(__x86_64__)
+#if defined(MM_HAVE_MODEL_COHERE_ASR)
+    // Cohere runs on the shared ggml: its CPU backend on every CPU lane, and Metal and CUDA through ggml's GPU backends.
     add("cohere-transcribe-2.0", "cpu-x86_64", "cohere-asr-ggml-cpu", "X", "bf16", "");
+    add("cohere-transcribe-2.0", "cpu-arm64", "cohere-asr-ggml-cpu", "X", "bf16", "");
+    add("cohere-transcribe-2.0", "android-arm64", "cohere-asr-ggml-cpu", "X", "bf16", "");
+    add("cohere-transcribe-2.0", "metal", "cohere-asr-ggml-metal", "X", "bf16", "");
+    add("cohere-transcribe-2.0", "nvidia", "cohere-asr-ggml-cuda", "X", "bf16", "");
     add("cohere-transcribe-2.0-nano", "cpu-x86_64", "cohere-asr-ggml-cpu", "X", "bf16", "");
 #endif
     return t;
