@@ -124,12 +124,17 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install ninja boost nlohmann-json
+      - id: vcpkg-key
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # vcpkg checks each binary's ABI itself; a new runner image has a new compiler, so it gets its own entry.
+        run: '"key=vcpkg-cohere-windows-x64-2026.10.16-boost-asio-boost-beast-nlohmann-json-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
       - id: vcpkg-restore
         if: runner.os == 'Windows'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .vcpkg-binary
-          key: vcpkg-cohere-windows-x64-2026.10.16-boost-asio-boost-beast-nlohmann-json
+          key: ${{ steps.vcpkg-key.outputs.key }}
       - name: Install Windows build dependencies
         if: runner.os == 'Windows'
         shell: pwsh
@@ -152,7 +157,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .vcpkg-binary
-          key: vcpkg-cohere-windows-x64-2026.10.16-boost-asio-boost-beast-nlohmann-json
+          key: ${{ steps.vcpkg-key.outputs.key }}
       - name: Build the shared ggml SDK
         run: |
           git init -q build/ggml-source
@@ -177,7 +182,7 @@ jobs:
             config=(-C Release)
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
-          ctest --test-dir build/cohere "${config[@]}" -R cohere --output-on-failure
+          ctest --test-dir build/cohere "${config[@]}" -R cohere --no-tests=error --output-on-failure
 
   gpu-compile:
     runs-on: ubuntu-24.04
