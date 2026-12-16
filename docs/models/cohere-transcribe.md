@@ -61,6 +61,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`cohere-transcribe-2.0` runs the `bf16` pack on CPU, CUDA and Metal. The weights are Apache-2.0. [Licences](../licences.md)
+`cohere-transcribe-2.0` runs the `bf16` pack on CPU, CUDA, ROCm and Metal. The weights are Apache-2.0. [Licences](../licences.md)
 
 [Build from source](../build.md)

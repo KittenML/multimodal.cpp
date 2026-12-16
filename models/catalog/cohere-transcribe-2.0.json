@@ -28,10 +28,10 @@
   "route": "/v1/audio/transcriptions",
   "precisions": {
     "bf16": {
-      "backends": ["cpu", "cuda", "metal"],
-      "default_on": ["cpu", "cuda", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf"],
       "memory_gb": 0,
       "server_config": {

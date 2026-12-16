@@ -7,6 +7,7 @@
     {"model": "cohere-transcribe-2.0", "lane": "android-arm64", "mode": "default", "backend": "cohere-asr-ggml-cpu", "tier": "X", "precision": "bf16", "evidence": "", "status": "active"},
     {"model": "cohere-transcribe-2.0", "lane": "metal", "mode": "default", "backend": "cohere-asr-ggml-metal", "tier": "X", "precision": "bf16", "evidence": "", "status": "active"},
     {"model": "cohere-transcribe-2.0", "lane": "nvidia", "mode": "default", "backend": "cohere-asr-ggml-cuda", "tier": "X", "precision": "bf16", "evidence": "", "status": "active"},
+    {"model": "cohere-transcribe-2.0", "lane": "amd", "mode": "default", "backend": "cohere-asr-ggml-rocm", "tier": "X", "precision": "bf16", "evidence": "", "status": "active"},
     {"model": "cohere-transcribe-2.0-nano", "lane": "cpu-x86_64", "mode": "default", "backend": "cohere-asr-ggml-cpu", "tier": "X", "precision": "bf16", "evidence": "", "status": "active"},
     {"model": "kitten-asr-tiny", "lane": "*", "mode": "default", "backend": "kitten-asr-native", "tier": "X", "precision": "publisher checkpoint GGUF", "evidence": "", "status": "active"},
     {"model": "kitten-asr-small-enhanced", "lane": "*", "mode": "default", "backend": "kitten-asr-native", "tier": "X", "precision": "publisher checkpoint GGUF", "evidence": "", "status": "active"},
