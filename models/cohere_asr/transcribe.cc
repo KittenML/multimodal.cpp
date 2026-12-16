@@ -200,12 +200,20 @@ std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16
     }
   };
   const int workers = std::clamp(threads, 1, std::max(1, frames / 64));
-  std::vector<std::thread> pool;
-  for (int worker = 1; worker < workers; ++worker) {
-    pool.emplace_back(transform, frames * worker / workers, frames * (worker + 1) / workers);
+  {
+    std::vector<std::thread> pool;
+    // Joins when the block ends, even if a later thread fails to start, so no joinable thread is destroyed.
+    struct JoinAll {
+      std::vector<std::thread>& threads;
+      ~JoinAll() {
+        for (auto& thread : threads) thread.join();
+      }
+    } join_all{pool};
+    for (int worker = 1; worker < workers; ++worker) {
+      pool.emplace_back(transform, frames * worker / workers, frames * (worker + 1) / workers);
+    }
+    transform(0, frames / workers);
   }
-  transform(0, frames / workers);
-  for (auto& thread : pool) thread.join();
   for (int bin = 0; bin < kBins; ++bin) {
     float mean = 0, variance = 0;
     for (int frame = 0; frame < frames; ++frame) mean += features[frame * kBins + bin];
