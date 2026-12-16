@@ -1089,6 +1089,18 @@ std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vecto
     ggml_backend_t backend;
     ~Drain() { ggml_backend_synchronize(backend); }
   } drain{backend};
+  // A backend records a failed command when it synchronizes and reports it at its next submission. The steps below
+  // do not synchronize, so the end of a transcript waits for the device and submits an empty graph to report one.
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> idle_ctx{
+      ggml_init({ggml_graph_overhead_custom(1, false), nullptr, true}), ggml_free};
+  if (!idle_ctx) throw std::runtime_error("Cohere graph context allocation failed");
+  auto* idle = ggml_new_graph_custom(idle_ctx.get(), 1, false);
+  const auto check_device = [&] {
+    ggml_backend_synchronize(backend);
+    if (ggml_backend_graph_compute_async(backend, idle) != GGML_STATUS_SUCCESS) {
+      throw std::runtime_error("Cohere graph execution failed");
+    }
+  };
   set_inputs(*prefill, prompt, 0, static_cast<int>(prompt.size()));
   prefill->run->start(prefill->build.graph);
   ggml_backend_event_record(done[2].get(), backend);
@@ -1107,9 +1119,15 @@ std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vecto
     }
     ggml_backend_event_synchronize(pending_done);
     const int32_t token = greedy_token(*pending);
-    if (token == kEndOfText) return decode(prompt, start);
+    if (token == kEndOfText) {
+      check_device();
+      return decode(prompt, start);
+    }
     prompt.push_back(token);
-    if (!queued) throw limit();
+    if (!queued) {
+      check_device();
+      throw limit();
+    }
     int32_t chosen = -1;
     ggml_backend_tensor_get(pending->next, &chosen, 0, sizeof(chosen));
     if (chosen != token) {
