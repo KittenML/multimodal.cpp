@@ -159,6 +159,21 @@
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
           ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
         ]
+      },
+      "cohere-asr": {
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
+          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
+          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
+        ]
       }
     },
     "linux-x64-cuda": {
@@ -313,6 +328,21 @@
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
           ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
         ]
+      },
+      "cohere-asr": {
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
+          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
+          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
+        ]
       }
     },
     "linux-x64-rocm": {
@@ -460,6 +490,21 @@
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
           ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
         ]
+      },
+      "cohere-asr": {
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
+        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk};/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
+          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_HIP=ON", "-DCMAKE_HIP_ARCHITECTURES=${arch}", "-DCMAKE_PREFIX_PATH=/opt/rocm", "-DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm", "-DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
+          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
+        ]
       }
     },
     "linux-arm64-cpu": {
@@ -605,6 +650,21 @@
         "sdk": [
           ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "cpu", "", "patched", "chatterbox_turbo"]
         ]
+      },
+      "cohere-asr": {
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_CPU_ISA=NEON"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
+          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON", "-DCMAKE_C_COMPILER=gcc-14", "-DCMAKE_CXX_COMPILER=g++-14"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
+          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
+        ]
       }
     },
     "macos-arm64-metal": {
@@ -719,6 +779,22 @@
           ["cmake", "--install", "${build}-dep"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
           ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
+        ]
+      },
+      "cohere-asr": {
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
+        "iphone": false,
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
+          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
+          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_NATIVE=OFF", "-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
+          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
         ]
       }
     },
@@ -1045,6 +1121,21 @@
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${downloads}/../../image/sdk", "-DMM_INDIC_CPU=OFF", "-DMM_INDIC_PHONE=ON", "-DMM_INDIC_GGML=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk_dirs": ["${downloads}/../../image/sdk"]
+      },
+      "cohere-asr": {
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${sdk}"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/cohere-ggml"],
+          ["git", "-C", "${downloads}/cohere-ggml", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
+          ["git", "-C", "${downloads}/cohere-ggml", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
+          ["cmake", "-S", "${downloads}/cohere-ggml", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DGGML_NATIVE=OFF"],
+          ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep", "--config", "Release"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
+          ["cmake", "-E", "copy", "${downloads}/cohere-ggml/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
+        ]
       }
     },
     "windows-x64-cuda": {
