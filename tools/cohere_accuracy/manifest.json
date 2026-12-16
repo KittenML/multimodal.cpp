@@ -1,0 +1,1458 @@
+{
+ "schema": "wf-cohere.accuracy.v1",
+ "dataset": "google/fleurs",
+ "dataset_revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+ "dataset_files": "parquet-data/<config>/test-00000-of-00001.parquet at the revision above; rows taken in file order (the HF test split order)",
+ "configs": {
+  "ar": "ar_eg",
+  "de": "de_de",
+  "el": "el_gr",
+  "en": "en_us",
+  "es": "es_419",
+  "fr": "fr_fr",
+  "it": "it_it",
+  "ja": "ja_jp",
+  "ko": "ko_kr",
+  "nl": "nl_nl",
+  "pl": "pl_pl",
+  "pt": "pt_br",
+  "vi": "vi_vn",
+  "zh": "cmn_hans_cn"
+ },
+ "audio_format": "16 kHz mono 16-bit PCM WAV (FLEURS source audio is 16 kHz; resampled with scipy resample_poly only if not)",
+ "reference_field": "FLEURS raw_transcription (cased, punctuated); score.py normalises both sides",
+ "long_recordings": "long-en: FLEURS en_us test rows 10.. concatenated with 0.5 s silence until >200 s; long-de: same for de_de. Not a single speaker (FLEURS carries no speaker id in the parquet); utterances are in test-split order.",
+ "scoring": "python3 score.py RESULTS.json (see its docstring)",
+ "files": [
+  {
+   "file": "audio/jfk.wav",
+   "language": "en",
+   "kind": "jfk",
+   "reference": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "duration_s": 11.0,
+   "source": "https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav (public domain speech, John F. Kennedy 1961 inaugural address excerpt)",
+   "revision": "whisper.cpp d2c6f05a46dacf663e357bcf0ed40f542a72825d",
+   "sha256": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e"
+  },
+  {
+   "file": "audio/ar/ar-00.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "تشكلت في المحيط الأطلسي اليوم عاشر عاصفة مُسماة لموسم الأعاصير الأطلسية، العاصفة شبه الاستوائية جيري.",
+   "duration_s": 8.16,
+   "source": "google/fleurs config=ar_eg split=test row=0 id=1993",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "9cf74b20120bc58d2474e875fcd55dcf2abda9bc8715d91fbdd6fbd90582e158"
+  },
+  {
+   "file": "audio/ar/ar-01.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "تغادر الحافلات المحطة الداخلية بين المناطق (عبر النهر) في خلال اليوم على الرغم من أن معظمها وخاصة المتجهة منها إلى الشرق وجاكار/بومثانج تغادر بين 06:30 و 07:30.",
+   "duration_s": 14.16,
+   "source": "google/fleurs config=ar_eg split=test row=1 id=1730",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "91e807fa7a1841c2efdea8d1c797b23141c8382407dbef95a1273d61c5d65a8e"
+  },
+  {
+   "file": "audio/ar/ar-02.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "يتمُّ دعْم التعلُّم التفاعليّ في البرنامج داخليًا ويهدف إلى طرح الأسئلة والتحفيز وشرح الإجراءاتِ التي قد يكون من الصعب على الطالب التعامل معها بمفرده.",
+   "duration_s": 16.02,
+   "source": "google/fleurs config=ar_eg split=test row=2 id=1995",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "8e9c5977fe9ca1631946faea206c0ae664b1a8cafe4527dcac755b176bab1aef"
+  },
+  {
+   "file": "audio/ar/ar-03.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "نصنع بيوتنا وملابسنا من النباتات . معظم الطعام الذي نتناوله من النباتات كذلك. بدون النباتات، لا يمكن للحيوانات البقاء.",
+   "duration_s": 10.7,
+   "source": "google/fleurs config=ar_eg split=test row=3 id=1942",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "c3af3898c0c2b8df075f9fd2669740f67cfcd82209c9aae9e6bccafeabf1a58c"
+  },
+  {
+   "file": "audio/ar/ar-04.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "إن عرض الصوت والضوء الهرمي واحد من أمتع الأشياء الموجودة بالمنطقة للأطفال.",
+   "duration_s": 8.34,
+   "source": "google/fleurs config=ar_eg split=test row=4 id=1740",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "636196209672f4da9e1853cd50c440f508302ed9fb1eb4fd4a03bc576dd8fbb6"
+  },
+  {
+   "file": "audio/ar/ar-05.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "تذكر أنه على الرغم من أن الموسيقى في المنصات الرئيسية قد تكون انتهت، إلا أن هناك أقسام من المهرجان قد تستمر في تشغيل الموسيقى حتى وقت متأخر من الليل.",
+   "duration_s": 14.76,
+   "source": "google/fleurs config=ar_eg split=test row=5 id=1771",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "c86f7be33f3fec8923a2b45d3808dab8282ad35c88a374f14dabbfe4bf9be947"
+  },
+  {
+   "file": "audio/ar/ar-06.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "أدى ضاربا الكرة المتمركزين في الوسط، ساشين تيندولكار وراهول درافيد، جيدًا وأقاما شراكة أكسبت للفريق مائة نقطة.",
+   "duration_s": 12.48,
+   "source": "google/fleurs config=ar_eg split=test row=6 id=1976",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "fdfd605fef2b6ac812608d6fc3da42f80ee3386fa99ac8a8c916eaedd7f678bd"
+  },
+  {
+   "file": "audio/ar/ar-07.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "ومنذ عام 1988، توجّب أن تكون صناديق الاقتراع شفافة بحيث يمكن للناخبين والمراقبين أن يتأكدوا من عدم وجود مغلفات في بداية التصويت، وأنه لا يتم إضافة مغلفات إلا مغلفات الناخبين المسجلين والمصرّح لهم حسب الأصول والمفوضين.",
+   "duration_s": 23.76,
+   "source": "google/fleurs config=ar_eg split=test row=7 id=1795",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "6158423dcdbb33d38d3af4ca646d46e80c46b53a5372ce51d6fcea8e36ef136e"
+  },
+  {
+   "file": "audio/ar/ar-08.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "قبل وصول القوات، لم تواجه هايتي مشاكل متعلقة بالمرض منذ القرن التاسع عشر.",
+   "duration_s": 6.36,
+   "source": "google/fleurs config=ar_eg split=test row=8 id=1947",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "fc8e971ff6a920c581a19c957bdf58520d71c5eb468119be6f520ee0a4363d66"
+  },
+  {
+   "file": "audio/ar/ar-09.wav",
+   "language": "ar",
+   "kind": "short",
+   "reference": "بصفته رياضيّاً شاملاً، يمكن للنّمر التّسلق (وإن لم يكن ذلك بشكلٍ جيد) والسّباحة والقفز لمسافاتٍ طويلةٍ والسّحب بقوّة خمسة أضعاف قوّة الإنسان.",
+   "duration_s": 10.92,
+   "source": "google/fleurs config=ar_eg split=test row=9 id=1680",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5a0e801bcfbd2ba20bbc720f2a3ad41c92ecce7c5208c4085f7e27c56e20430e"
+  },
+  {
+   "file": "audio/de/de-00.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Für die besten Aussichten auf Hongkong sollten Sie die Insel verlassen und zum gegenüberliegenden Ufer von Kowloon fahren.",
+   "duration_s": 17.94,
+   "source": "google/fleurs config=de_de split=test row=0 id=2003",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "7131c007c5c5c7b72c2fae333c9bccf5e2c02a4abb32b740f314e58b1488f149"
+  },
+  {
+   "file": "audio/de/de-01.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Er griff auch alles an, was ins Wasser kam; selbst ein großer Dinosaurier wie der T. Rex war ihm nicht gewachsen.",
+   "duration_s": 11.16,
+   "source": "google/fleurs config=de_de split=test row=1 id=1738",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5ced4640ec223bd9f59601722534acbb2f47087c71167529c513741a86cdae01"
+  },
+  {
+   "file": "audio/de/de-02.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Wenn Sie den Film „Das Vermächtnis der Tempelritter“ gesehen haben, denken Sie vielleicht, dass auf die Rückseite der Unabhängigkeitserklärung eine Schatzkarte gezeichnet wurde.",
+   "duration_s": 12.42,
+   "source": "google/fleurs config=de_de split=test row=2 id=1849",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "d0859482db2b8461ba8726bce55e00f54760b3aae48aba674e67c893804d8d51"
+  },
+  {
+   "file": "audio/de/de-03.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Es leben noch viele Männer und Frauen, die ihre Zeit hier überlebt haben, und viele weitere mit Angehörigen, die dort ermordet wurden oder sich zu Tode arbeiteten, Juden und Nichtjuden gleichermaßen.",
+   "duration_s": 10.68,
+   "source": "google/fleurs config=de_de split=test row=3 id=1683",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "bd345ef2d18cd274fb955cf510cb7f223c9ac6bb52c62fc4280eade47f9a56ee"
+  },
+  {
+   "file": "audio/de/de-04.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Die Höhle befindet sich auf der Spitze eines der Berge nördlich von Mekka und ist vom Rest der Welt völlig isoliert.",
+   "duration_s": 9.9,
+   "source": "google/fleurs config=de_de split=test row=4 id=1739",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "8bd38645c6abbb987e601e98b8c7ead49a81d849972fa26e658fe7345fab019f"
+  },
+  {
+   "file": "audio/de/de-05.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Dieses Sediment war nötig, um Sandbänke und Strände zu bilden, die als Lebensräume für Wildtiere dienten.",
+   "duration_s": 8.4,
+   "source": "google/fleurs config=de_de split=test row=5 id=1796",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "88988cc0b268d4a2fdef8163fcbaec565a3e7eccf2a81bef8b3afb03c2ba0eba"
+  },
+  {
+   "file": "audio/de/de-06.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Blogs können auch dazu beitragen, die Schreibfertigkeiten von Schülern zu verbessern. Zwar haben Schüler am Anfang ihrer Blogerfahrung oft eine schlampige Grammatik und Rechtschreibung, aber das ändert sich normalerweise, wenn es ein Publikum gibt.",
+   "duration_s": 12.96,
+   "source": "google/fleurs config=de_de split=test row=6 id=1990",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "68799b17c059180cbc70ca8e3b67034db9c99439881c5f34f67b3ba681868e61"
+  },
+  {
+   "file": "audio/de/de-07.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Nachdem der Damm 1963 erbaut worden war, kamen die jahreszeitlichen Überflutungen, die Sedimente im Fluss verteilen, zum Stillstand.",
+   "duration_s": 19.68,
+   "source": "google/fleurs config=de_de split=test row=7 id=1721",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "3c20827a16e7c24fecbb22cf6e4518b9a14f1f1f3cad0339d15e3bd9047a5544"
+  },
+  {
+   "file": "audio/de/de-08.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Insbesondere wird behauptet, dass man erkennen kann, ob jemand lügt, indem man minimale Veränderungen des Gesichtsausdrucks richtig deutet.x",
+   "duration_s": 11.04,
+   "source": "google/fleurs config=de_de split=test row=8 id=1884",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "7b72181c650b318e1a0894c49a7cb2a2bcbef46aaa65274b1481e9b74e82b448"
+  },
+  {
+   "file": "audio/de/de-09.wav",
+   "language": "de",
+   "kind": "short",
+   "reference": "Die angemessene Nutzung von Blogs „kann Schülerinnen und Schüler befähigen, analytischer und kritischer zu werden; durch die aktive Reaktion auf Internetmaterialien können die Schülerinnen und Schüler ihre Positionen im Kontext der Texte anderer definieren und ihre eigenen Perspektiven zu bestimmten Themen darlegen“ (Oravec, 2002).",
+   "duration_s": 43.38,
+   "source": "google/fleurs config=de_de split=test row=9 id=1852",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "0b1cf28352386d0918258af21bfc0e4853b0c6a7357637a239fe2a221677325c"
+  },
+  {
+   "file": "audio/long/long-de.wav",
+   "language": "de",
+   "kind": "long",
+   "reference": "Jeder nimmt an der Gesellschaft teil und benutzt Transportsysteme. Fast jeder beklagt sich über die Transportsysteme.x NextGen ist ein System, von dem die FAA behauptet, dass es Flugzeugen erlauben würde, kürzere Strecken zu fliegen und jedes Jahr Millionen Gallonen an Treibstoff zu sparen und die Kohlenstoffemissionen zu reduzieren. Ottawa ist Kanadas bezaubernde, zweisprachige Hauptstadt und zeichnet sich durch eine Reihe von Kunstgalerien und Museen aus, die Kanadas Vergangenheit und Gegenwart präsentieren. In seinem Artikel Die Rede des Präsidenten zeigte Oliver Sacks auf, wie Leute, die wegen eines Hirnschadens keine Sprache mehr verstehen können, trotzdem die Ehrlichkeit von Menschen richtig einschätzen können. Seine langen Kiefer waren mit mehr als 70 messerscharfen Zähnen ausgestattet, zuzüglich eines weiteren Satzes am Gaumen, was bedeutete, dass es kein Entkommen für irgendein Tier gab, das seinen Weg kreuzte. Diese Paare können sich für einen Adoptionsplan für ihr Baby entscheiden. Am 15. August 1940 fielen die Alliierten in Südfrankreich ein; die Invasion wurde „Operation Dragoon“ genannt. Es ist also möglich, dass der Vermerk einfach als Kennzeichnung hinzugefügt wurde. Es gibt Familienstrände, die manchmal überlaufen sind, mit einer schönen Einkaufspromenade entlang der Küste. Das Schwimmen ist hier sicher. Lakkha Singh präsentierte den Chhappan Bhog Bhajan ebenfalls. Der Sänger Raju Khandelwal begleitete ihn. Ein Curry ist ein Gericht, das auf Kräutern und Gewürzen basiert, zusammen mit entweder Fleisch oder Gemüse. Der Scotturb-Bus 403 fährt regelmäßig über Cabo da Roca nach Sintra. \"Ihr thermisches Verhalten ist nicht so gleichmäßig wie das großer Höhlen auf der Erde, die oft eine ziemlich konstante Temperatur haben, aber es stimmt damit überein, dass es sich um tiefe Löcher im Boden handelt\"\", sagte Glen Cushing vom Astrogeologie-Team des United States Geological Survey (USGS) und der Northern Arizona University in Flagstaff, Arizona.\" \"Eine Internetsuche nach \"\"Kurs über feindselige Umgebungen\"\" wird vermutlich die Adresse eine örtlichen Firma anzeigen.\"",
+   "duration_s": 205.48,
+   "source": "google/fleurs config=de_de split=test rows 10..23 (ids 1797..1828) concatenated in order with 0.5 s of silence between utterances",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "d32f86702449a4be3a3097072ea2a4d1de19f4cb2eacb8925ca6652509b2bca5"
+  },
+  {
+   "file": "audio/el/el-00.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Η δέκατη καταιγίδα της εποχής των ατλαντικών τυφώνων που απέκτησε όνομα, η Υποτροπική Καταιγίδα Τζέρι, σχηματίσθηκε σήμερα στον Ατλαντικό Ωκεανό.",
+   "duration_s": 11.04,
+   "source": "google/fleurs config=el_gr split=test row=0 id=1993",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "e2736276d3675797adef2189e20a1534779928f6bf9aebf6b99bc564cd78df35"
+  },
+  {
+   "file": "audio/el/el-01.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Πιο παραδοσιακές εκκλησίες συχνά πραγματοποιούν την ακολουθία της Ανάστασης το βράδυ του Σαββάτου μέσα στο σαββατοκύριακο του Πάσχα, με το εκκλησίασμα να ξεσπά σε εορτασμούς ακριβώς τα μεσάνυχτα υμνώντας την ανάσταση του Χριστού.",
+   "duration_s": 12.78,
+   "source": "google/fleurs config=el_gr split=test row=1 id=1706",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "479aff6fe055173c1644b084631fb2d8af1a73c41d478c6a27c4e18d0852d3b5"
+  },
+  {
+   "file": "audio/el/el-02.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Κάποια άτομα έχουν μη σταθερούς πυρήνες και αυτό τα οδηγεί στη διάσπαση αν τους ασκηθεί μικρή ή ακόμα και καθόλου πίεση.",
+   "duration_s": 7.44,
+   "source": "google/fleurs config=el_gr split=test row=2 id=1766",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "c25aa98a6bbeab94ed480c5354b53b6c09217d50fa0ffa49c2ec37932612dc28"
+  },
+  {
+   "file": "audio/el/el-03.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Παρ' όλα αυτά, λαμβάνετε συμβουλές από τις αρχές, υπακούτε σε όλες τις σημάνσεις και δίνετε μεγάλη προσοχή στις προειδοποιήσεις ασφαλείας.",
+   "duration_s": 8.16,
+   "source": "google/fleurs config=el_gr split=test row=3 id=1959",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "dc9716aec6c09c869980d5630edae2b432b55d568dcaf16f9524a31e03094643"
+  },
+  {
+   "file": "audio/el/el-04.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Διοικούταν από την Κυβέρνηση του Βισύ. Αυτή αποτελούνταν από Γάλλους που είχαν συνάψει ειρήνη με τους Γερμανούς το 1940 και συνεργάζονταν με τους εισβολείς αντί να μάχονται εναντίον τους.",
+   "duration_s": 12.48,
+   "source": "google/fleurs config=el_gr split=test row=4 id=1749",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "53ee05d10a18b6a8ea96c02359c29a56abe9a30c434123f415bca9565d5f9c84"
+  },
+  {
+   "file": "audio/el/el-05.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Στα δημοφιλή αθλήματα συγκαταλέγονται το ποδόσφαιρο, το μπάσκετ, το βόλεϊ, το πόλο, η ξιφασκία, το ράγκμπι, η ποδηλασία, το χόκεϊ σε πάγο, το χόκεϊ με πατίνια και οι αγώνες αυτοκινήτου Φόρμουλα 1.",
+   "duration_s": 11.88,
+   "source": "google/fleurs config=el_gr split=test row=5 id=1832",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "420be5782f600bff17de6030c91b25d6b5be8608bd56f86cb99eb05d8d43fc30"
+  },
+  {
+   "file": "audio/el/el-06.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Ο πρόεδρος των Ηνωμένων πολιτειών Donald Trump σε δήλωση που διατυπώθηκε από την εκπρόσωπο Τύπου αργά την Κυριακή, ανακοίνωσε ότι τα στρατεύματα των ΗΠΑ θα αποχωρήσουν από τη Συρία.",
+   "duration_s": 11.94,
+   "source": "google/fleurs config=el_gr split=test row=6 id=1756",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "7d553a2ce3bd0ccaa8085f8ffec48819115ff1be216161d88fc1016505a130aa"
+  },
+  {
+   "file": "audio/el/el-07.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Οι αρχαίοι πολιτισμοί και φυλές αρχίζουν να τα κρατάνε για εύκολη πρόσβαση στο γάλα, το μαλλί, το κρέας και το δέρμα.",
+   "duration_s": 7.98,
+   "source": "google/fleurs config=el_gr split=test row=7 id=1886",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "b53dbe685b31c1935538de6f8e3a8b3bc02ed39a56fb97811dd376bbb55c7ab1"
+  },
+  {
+   "file": "audio/el/el-08.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Οι κάτοικοι του Παρισιού φημίζονται για τον εγωκεντρισμό, την αγένεια και την αλαζονεία τους.",
+   "duration_s": 7.26,
+   "source": "google/fleurs config=el_gr split=test row=8 id=1910",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "3fc376fc3f9cdc17ac057154bf40e89def7b4d1f7fb29c6e5928631e5cfb61a7"
+  },
+  {
+   "file": "audio/el/el-09.wav",
+   "language": "el",
+   "kind": "short",
+   "reference": "Επίσης, μετά την Επανάσταση τα επαγγέλματα ήταν προσβάσιμα σε όλους τους άνδρες αιτούντες εργασία, δίνοντας τη δυνατότητα στους πιο φιλόδοξους και πετυχημένους να πετύχουν.",
+   "duration_s": 10.8,
+   "source": "google/fleurs config=el_gr split=test row=9 id=1939",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "e8209bc592b42cbe573c9cb93531ac6aad0fb6c43a2f72d28db340c9fcfaaf77"
+  },
+  {
+   "file": "audio/en/en-00.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "However, due to the slow communication channels, styles in the west could lag behind by 25 to 30 year.",
+   "duration_s": 10.56,
+   "source": "google/fleurs config=en_us split=test row=0 id=1904",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "7835bd6ffb54ce38a2a9bcde3905ba424faed94d50a474f21a9cbe9209b869df"
+  },
+  {
+   "file": "audio/en/en-01.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "All nouns, alongside the word Sie for you, always begin with a capital letter, even in the middle of a sentence.",
+   "duration_s": 8.76,
+   "source": "google/fleurs config=en_us split=test row=1 id=1675",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "ffd32e9953ffb14bed7f4e3a2d037ea7ac7de1ba5ad25d4c0f678fd06b24aab0"
+  },
+  {
+   "file": "audio/en/en-02.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendours recorded by Lord Byron.",
+   "duration_s": 11.46,
+   "source": "google/fleurs config=en_us split=test row=2 id=1950",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "b722d537c7eac36e3438f45e609676732ce4526b415d829347485a61030d6922"
+  },
+  {
+   "file": "audio/en/en-03.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "The cabbage juice changes color depending on how acidic or basic (alkaline) the chemical is.",
+   "duration_s": 5.76,
+   "source": "google/fleurs config=en_us split=test row=3 id=1728",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "f4e95852e336403001191b6dbfc9f00c5263cea304c10761608d6d5fce23da3f"
+  },
+  {
+   "file": "audio/en/en-04.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "Many people don't think about them as dinosaurs because they have feathers and can fly.",
+   "duration_s": 4.32,
+   "source": "google/fleurs config=en_us split=test row=4 id=1972",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5a03997a964d1246207b2345564783cadc33d3e62810546bb4b1238c0e8b82f0"
+  },
+  {
+   "file": "audio/en/en-05.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "The hospital has followed protocol for infection control, including separating the patient from others to prevent possible infection of others.",
+   "duration_s": 11.42,
+   "source": "google/fleurs config=en_us split=test row=5 id=1938",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "70a4bb5ae6ed0d055a13dea44313e3b496a16b0a59bcf885caf983a4ce8df925"
+  },
+  {
+   "file": "audio/en/en-06.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "The Northern Marianas emergency management office said that there were no damages reported in the nation.",
+   "duration_s": 10.8,
+   "source": "google/fleurs config=en_us split=test row=6 id=1876",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "4cd81b45d5b010d69057bf7503967a9a51436441b590a9d7e6a0e130b2da72f3"
+  },
+  {
+   "file": "audio/en/en-07.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "Twentieth century research has shown that there are two pools of genetic variation: hidden and expressed.",
+   "duration_s": 6.96,
+   "source": "google/fleurs config=en_us split=test row=7 id=1914",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5dda0ee70df74d9d0cae4593fa62ae2fbcde1d6ab227245d8fa00d0a657f4ca1"
+  },
+  {
+   "file": "audio/en/en-08.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "The aspect ratio of this format (dividing by twelve to obtain the simplest whole-number ratio) is therefore said to be 3:2.",
+   "duration_s": 11.04,
+   "source": "google/fleurs config=en_us split=test row=8 id=1846",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "e80cf5085dded15a00755c3a9308b09696919960e98896a25490c4064cc24203"
+  },
+  {
+   "file": "audio/en/en-09.wav",
+   "language": "en",
+   "kind": "short",
+   "reference": "As light pollution in their heyday was not the kind of problem it is today, they are usually located in cities or at campuses, easier to reach than those built in modern times.",
+   "duration_s": 9.9,
+   "source": "google/fleurs config=en_us split=test row=9 id=1806",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "2a0467cc88c9f7e30a2817a229366eaefc49e1619be8e3f50c3e2117b5a81cd6"
+  },
+  {
+   "file": "audio/long/long-en.wav",
+   "language": "en",
+   "kind": "long",
+   "reference": "Through the night between 150 and 200 copies were made, now known as \"Dunlap broadsides\". For example, each year students from Bennet School in North Carolina design a website about their trip to the State Capital, each year the website gets remodeled, but old versions are kept online to serve as a scrapbook. Lion prides act much like packs of wolves or dogs, animals surprisingly similar to lions (but not other big cats) in behavior, and also very deadly to their prey. The city is also the base to climb the Nyiragongo volcano along with some of the cheapest Mountain Gorilla tracking in Africa. The Internet combines elements of both mass and interpersonal communication. These theories look at what it is about certain people that make them want the things that they do and what things in their environment will make them do or not do certain things. For example, the most common still image photography format in the world is 35mm, which was the dominant film size at the close of the analog film era. The term safari in popular use refers to overland travel to view the stunning African wildlife, particularly on savanna. But there are a lot of things about birds that still look like a dinosaur. Women: It is recommended that any women travellers say that they are married, regardless of actual marital status. In some areas boiling water for a minute is enough, in others several minutes are needed. Anyone who's going to drive at high latitudes or over mountain passes should consider the possibility of snow, ice, or freezing temperatures. As a result, two fish species have become extinct, and two others have become endangered, including the humpback chub. It was ruled by the \"Vichy\" French. These were French people who had made peace with the Germans in 1940 and worked with the invaders instead of fighting them. On 15 August 1940, the Allies invaded southern France, the invasion was called \"Operation Dragoon\". Alloys are basically a mixture of two or more metals. Don't forget that there are many elements on the periodic table. For example, each year students from Bennet School in North Carolina design a website about their trip to the State Capital, each year the website gets remodeled, but old versions are kept online to serve as a scrapbook. His work is of such recognized quality and detail that he is one of the very few \"household names\" among philatelists. Some specialize in collecting his work alone. Danielle Lantagne, a UN expert on the disease, stated the outbreak was likely caused by the peacekeepers. The other nominations include Best Picture, Director, Cinematography, Costume Design, Film-editing, Original Score, Production Design, Sound Editing, Sound Mixing and Original Screenplay.",
+   "duration_s": 208.34,
+   "source": "google/fleurs config=en_us split=test rows 10..29 (ids 1776..1789) concatenated in order with 0.5 s of silence between utterances",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "a9d9fc240190697e399d5efc3ad9602bd9065b3d083bc4265691a779445bc9c9"
+  },
+  {
+   "file": "audio/es/es-00.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Se recomienda enfáticamente a los viajeros que se informen sobre cualquier riesgo de clima extremo en el área que visitan, dado que ello puede afectar sus planes de viaje.",
+   "duration_s": 12.84,
+   "source": "google/fleurs config=es_419 split=test row=0 id=2001",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "518e4998d7fc4cb32bf9cb6c479b4cfe632bc68c6a2db376eeff98b68fea2bd1"
+  },
+  {
+   "file": "audio/es/es-01.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "El uso adecuado de los blogs «puede empoderar a los alumnos para que sean más analíticos y críticos, a través de la respuesta activa a los contenidos de internet, pueden definir sus posturas en el contexto de los escritos de otros, además de establecer sus perspectivas sobre temas específicos» (Oravec, 2002).",
+   "duration_s": 21.36,
+   "source": "google/fleurs config=es_419 split=test row=1 id=1852",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "2c87d0b144fb5cd37b91058c4e7cbb92a2e423216c56f1f4cd7a39189bbd5e63"
+  },
+  {
+   "file": "audio/es/es-02.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Fue tanta la cantidad de gente que se concentró, que no todos pudieron acceder al funeral en la Plaza de San Pedro.",
+   "duration_s": 9.72,
+   "source": "google/fleurs config=es_419 split=test row=2 id=1764",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "24624100418fb70f3947df1912c4b64c6a7ae67a84936c98e3eb9e0162055a6f"
+  },
+  {
+   "file": "audio/es/es-03.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Esto parece tener sentido, ya que en la Tierra no se percibe su movimiento, ¿cierto?",
+   "duration_s": 8.58,
+   "source": "google/fleurs config=es_419 split=test row=3 id=1770",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "54f941743dbd5d484a3f4b2b72a5621d4ebb00c0e2c65d8a896bc05adc95a205"
+  },
+  {
+   "file": "audio/es/es-04.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Carpanedo participó en dos carreras individuales del campeonato aparte de la competencia del miércoles.",
+   "duration_s": 10.62,
+   "source": "google/fleurs config=es_419 split=test row=4 id=1799",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5bfbd4442ae4495351febcb516663c779438444e562d4a959efd6dd6e454c38c"
+  },
+  {
+   "file": "audio/es/es-05.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Hoy en día, las personas escriben mensajes en las pantallas de sus computadoras. No tienen la necesidad de, siquiera, aproximarse a un sacapuntas.",
+   "duration_s": 9.78,
+   "source": "google/fleurs config=es_419 split=test row=5 id=1820",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "0ad471471e9af79e91856bd07ff1e31594ad703356f6eb67251d867958975a2c"
+  },
+  {
+   "file": "audio/es/es-06.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Los luchadores compañeros de Luna también le rindieron homenaje.",
+   "duration_s": 5.64,
+   "source": "google/fleurs config=es_419 split=test row=6 id=1747",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "26b7d441771ca7af5679f154631351081ac224cb7ae257dda34d43799854c54b"
+  },
+  {
+   "file": "audio/es/es-07.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Duvall, que está casado y tiene dos hijos adultos, no causó una buena impresión a Miller, que fue a quien le relató la historia.",
+   "duration_s": 10.26,
+   "source": "google/fleurs config=es_419 split=test row=7 id=1816",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "425b17fb98176ba058dc0345f4a8d54c343c8d51db0daa6b337f8bf9f2d97479"
+  },
+  {
+   "file": "audio/es/es-08.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Entre los fenómenos climáticos regionales y estacionales extremos encontramos los ventarrones, las tormentas de nieve, hielo o polvo.",
+   "duration_s": 10.68,
+   "source": "google/fleurs config=es_419 split=test row=8 id=1783",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "97256089ff27aef9a3ee609ba3bf4e6ba4ca20d060081155b8a4455f298df437"
+  },
+  {
+   "file": "audio/es/es-09.wav",
+   "language": "es",
+   "kind": "short",
+   "reference": "Se puede definir a una civilización como una cultura específica de la que forma parte un extenso grupo de personas que viven y trabajan en conjunto; es decir, una sociedad.",
+   "duration_s": 12.12,
+   "source": "google/fleurs config=es_419 split=test row=9 id=1794",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "920432a55b7e8eb606c8fea177ad4bb61f871e2dd49462e1de231c3d9a8274ef"
+  },
+  {
+   "file": "audio/fr/fr-00.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "L’accident a eu lieu en terrain montagneux, et il semblerait que cela ait été causé par un incendie malveillant.",
+   "duration_s": 10.2,
+   "source": "google/fleurs config=fr_fr split=test row=0 id=1987",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "f3bcc73d77ba26bb9c312383cc1a56a84a2c3a8eaa93ff321783c2353c6f9790"
+  },
+  {
+   "file": "audio/fr/fr-01.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Nous sommes d'accord avec la déclaration de l'USOC (Comité olympique des États-Unis) selon laquelle les intérêts de nos athlètes et de nos clubs, ainsi que de leur sport, pourraient être mieux servis. Cela peut être fait en allant de l'avant et en procédant plutôt à des changements significatifs au sein de notre organisation, qu'à la révocation d'accréditation.",
+   "duration_s": 23.4,
+   "source": "google/fleurs config=fr_fr split=test row=1 id=1690",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "f1d3ef454b67e638388c6406c57ff7ec9768d2ab4c5d8e8356c630024e1543a5"
+  },
+  {
+   "file": "audio/fr/fr-02.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Il a ajouté qu’« on ne devrait cependant pas leur demander d’assumer des obligations qui dépassent leur stade de développement, leur responsabilité et leurs capacités. »",
+   "duration_s": 8.28,
+   "source": "google/fleurs config=fr_fr split=test row=2 id=1857",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "aecaf5d68bee13052e2c9f48702e2c4c66cc3b3a359c181e4f730058d1ca23bb"
+  },
+  {
+   "file": "audio/fr/fr-03.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Le rugissement du tigre ne ressemble pas au rugissement ample du lion, mais plutôt à une phrase dont les mots seraient des cris et des grondements.",
+   "duration_s": 10.2,
+   "source": "google/fleurs config=fr_fr split=test row=3 id=1913",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "1ceae93b04e9e3b1a82869dee422804334a3791f5da0054a9decdf8fe5685d0a"
+  },
+  {
+   "file": "audio/fr/fr-04.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Le même mois, un autre avion de ligne a fait une sortie de piste à Mashhad et a heurté un mur, tuant ainsi dix-sept personnes.",
+   "duration_s": 8.34,
+   "source": "google/fleurs config=fr_fr split=test row=4 id=2004",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "c55390804a7afcfa0820386ef0ee1b2d6ca69e986184bf372f6c8fe8f989f317"
+  },
+  {
+   "file": "audio/fr/fr-05.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Giancarlo Fisichella a perdu le contrôle de sa voiture et a terminé la course peu après le démarrage.",
+   "duration_s": 7.2,
+   "source": "google/fleurs config=fr_fr split=test row=5 id=1853",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "ce72dca571de45950bf3a7c6c47b9b72ea6929dce9a1466d2cdc95fb8003b034"
+  },
+  {
+   "file": "audio/fr/fr-06.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Malgré le net avantage de Del Potro pendant le deuxième set, il a fallu passer par un tie-break une fois que le score a atteint 6-6.",
+   "duration_s": 8.4,
+   "source": "google/fleurs config=fr_fr split=test row=6 id=1929",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "c839af5ff54a040bf1347502c4a20eb3026b2d349328e09824ecbc5df492959d"
+  },
+  {
+   "file": "audio/fr/fr-07.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Malheureusement, il est difficile d'étudier le flux de circulation car le comportement des conducteurs ne peut être prédit avec cent pour cent de certitude.",
+   "duration_s": 11.64,
+   "source": "google/fleurs config=fr_fr split=test row=7 id=1980",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "6fb35c8273a8b454ebbbb0ef3ba6eb89c172a74703f3cacc00a18af7ca8393a5"
+  },
+  {
+   "file": "audio/fr/fr-08.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Les deux composés réagissent l'un avec l'autre pour former des cristaux qui peuvent bloquer la fonction rénale, ont déclaré des chercheurs de l'université.",
+   "duration_s": 7.68,
+   "source": "google/fleurs config=fr_fr split=test row=8 id=1696",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "fdc7e64cb248cbbc92bf0b51616312aebd5ce592a3b078b94b056cd31272d66b"
+  },
+  {
+   "file": "audio/fr/fr-09.wav",
+   "language": "fr",
+   "kind": "short",
+   "reference": "Par exemple, des étudiants de l'école Bennet en Caroline du Nord conçoivent chaque année un site web consacré à leur visite de la capitale de l'État. Chaque année, le site est remis à jour, mais les anciennes versions sont conservées en ligne pour servir d'album.",
+   "duration_s": 14.82,
+   "source": "google/fleurs config=fr_fr split=test row=9 id=1729",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "7100354968db60243837ea832f18d147012061c40d7f6c6a7d1ebbc3258bc173"
+  },
+  {
+   "file": "audio/it/it-00.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "Il blog è uno strumento che si prefigge di incoraggiare la collaborazione e sviluppare l'apprendimento degli studenti ben oltre la giornata scolastica normale.",
+   "duration_s": 11.52,
+   "source": "google/fleurs config=it_it split=test row=0 id=1787",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "ab169704aef5ab764d5942bcd94e4e2da02c7e05ab95d0962811b17b8c4ce499"
+  },
+  {
+   "file": "audio/it/it-01.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "Sotto il ponte lo spazio in verticale libero è di 15 metri. La costruzione è terminata nell'agosto del 2011, ma l'apertura al traffico è avvenuta solo nel marzo 2017.",
+   "duration_s": 16.08,
+   "source": "google/fleurs config=it_it split=test row=1 id=1883",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "ee6d90e5dcfa3fdb6714c897d171c84c6b4c6df37a071590ffd8d08671953638"
+  },
+  {
+   "file": "audio/it/it-02.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "Se avete visto il film \"Il mistero dei Templari\", potreste pensare che sul retro della Dichiarazione d'Indipendenza sia disegnata una mappa del tesoro.",
+   "duration_s": 11.4,
+   "source": "google/fleurs config=it_it split=test row=2 id=1849",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "dea8879157ee6aed70f62e8c74958da99caed7cdb7747fa62737fcff688a29fb"
+  },
+  {
+   "file": "audio/it/it-03.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "Con ioni idrogeno si intendono dei protoni cui sono stati strappati via gli elettroni (dato che gli atomi di idrogeno sono formati da un protone e da un elettrone).",
+   "duration_s": 11.28,
+   "source": "google/fleurs config=it_it split=test row=3 id=1814",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "abac021feca5e4e303177d7e9cf81655bc1a15767a7f538885780a788e84c278"
+  },
+  {
+   "file": "audio/it/it-04.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "L'incidente è avvenuto in alta montagna e si ritiene sia stato causato da fuoco nemico.",
+   "duration_s": 7.08,
+   "source": "google/fleurs config=it_it split=test row=4 id=1987",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "c4e1fa1d6ee4aac45303660dbe571aac6cc291c0d5ab3b380e39ae84e5db4fc7"
+  },
+  {
+   "file": "audio/it/it-05.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "In maniera analoga, agli uomini è richiesto di indossare pantaloni lunghi fin sotto le ginocchia.",
+   "duration_s": 12.0,
+   "source": "google/fleurs config=it_it split=test row=5 id=1974",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "d0b97e1e09fba03b496d55cf2146fc8fadef583f247ff911408d9f460c9ac04e"
+  },
+  {
+   "file": "audio/it/it-06.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "Se avete visto il film \"Il mistero dei Templari\", potreste pensare che sul retro della Dichiarazione d'Indipendenza sia disegnata una mappa del tesoro.",
+   "duration_s": 14.34,
+   "source": "google/fleurs config=it_it split=test row=6 id=1849",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "d204d84016e415070931008692931f7cf642e05e7f127e162cf099d2a087ad2f"
+  },
+  {
+   "file": "audio/it/it-07.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "L'iniziativa contro le oscenità è stata finanziata dal Congresso a partire dall'anno fiscale 2005, con la specifica richiesta all'FBI di assegnare 10 agenti alla pornografia per adulti.",
+   "duration_s": 17.88,
+   "source": "google/fleurs config=it_it split=test row=7 id=1671",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "01de24fac8aa7a9f2c694efb50f411845e04703e38cdaf87bb853a03accdfb11"
+  },
+  {
+   "file": "audio/it/it-08.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "Anche nelle elezioni parlamentari la maggioranza resta in mano al partito di governo, l'Organizzazione del Popolo dell'Africa del Sud-Ovest (SWAPO).",
+   "duration_s": 11.88,
+   "source": "google/fleurs config=it_it split=test row=8 id=1830",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "7cfdce43a49c0c3627a80531cb9356eac5f27985ae94e77727faf7e33254151f"
+  },
+  {
+   "file": "audio/it/it-09.wav",
+   "language": "it",
+   "kind": "short",
+   "reference": "La grotta poggia sulla sommità di una delle montagne a nord della Mecca, completamente distaccata dal resto del mondo.",
+   "duration_s": 12.12,
+   "source": "google/fleurs config=it_it split=test row=9 id=1739",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "e808ac5c58cf70cfb0f8ff2871faccf0e7c1a3345d5561d374d69dc96a570d0f"
+  },
+  {
+   "file": "audio/ja/ja-00.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "インターネットで「敵対的環境コース」について検索すると、おそらく現地企業の住所が出てくるでしょう。",
+   "duration_s": 10.44,
+   "source": "google/fleurs config=ja_jp split=test row=0 id=1828",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "26b6cd491b5d52cf05d89207cb88499cdaba89749aebc29c8f216e834e3d9071"
+  },
+  {
+   "file": "audio/ja/ja-01.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "また、北側に行くなら世界的に有名なマリア像の聖地であるファティマの聖母の聖域（神社）を訪れましょう。",
+   "duration_s": 14.22,
+   "source": "google/fleurs config=ja_jp split=test row=1 id=1834",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "258fe8b9954d74c44bcfeb93317fff647f0a0f9135c472f4af32f6db5b02281e"
+  },
+  {
+   "file": "audio/ja/ja-02.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "バルセロナの公用語はカタルーニャ語とスペイン語です。約半数がカタルーニャ語を好み、大多数がカタルーニャ語を理解し、ほぼ全員がスペイン語を知っています。",
+   "duration_s": 12.84,
+   "source": "google/fleurs config=ja_jp split=test row=2 id=1813",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "bc4947522ebee189fa5f375e24b5f4cb84a66f264a39bfff241c5bfee01b0a34"
+  },
+  {
+   "file": "audio/ja/ja-03.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "その長い顎には70本以上の鋭い歯が並び、口蓋には別の歯列があり、つまりここを通ったら逃げ道はないということになります。",
+   "duration_s": 12.54,
+   "source": "google/fleurs config=ja_jp split=test row=3 id=1869",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "b97654c603f2e4e66984fcca51c064be8054ed3b97a81a8890d71579bfdc8a00"
+  },
+  {
+   "file": "audio/ja/ja-04.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "ロスビー数が小さいほど磁気反転に関して星の活性が低下するわけです。",
+   "duration_s": 12.06,
+   "source": "google/fleurs config=ja_jp split=test row=4 id=1744",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "d57545db2234856ae80dea142adfbcacf23fd7a351183f56431734f93ec3e58d"
+  },
+  {
+   "file": "audio/ja/ja-05.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "群島や湖では、必ずしもヨットは必要ありません。",
+   "duration_s": 6.96,
+   "source": "google/fleurs config=ja_jp split=test row=5 id=1731",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "00b5efdbd751c1f133a964db6086bd8294fc64a4d729165bdc6f267cb9b2c618"
+  },
+  {
+   "file": "audio/ja/ja-06.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "パリジャンは、自己中心的で横柄で失礼な人が多いと言われています。",
+   "duration_s": 8.88,
+   "source": "google/fleurs config=ja_jp split=test row=6 id=1910",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "959077418140484e2bcb2b708480127392272eb179121e7e2ceb1903b6be519e"
+  },
+  {
+   "file": "audio/ja/ja-07.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "メインステージの音楽が終わっても、フェスティバルには夜遅くまで演奏を流し続けるセクションがあるかもしれないことを覚えておいてください。",
+   "duration_s": 12.96,
+   "source": "google/fleurs config=ja_jp split=test row=7 id=1771",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "a744212bc2eb19672f31cb39a4ead66c58854bcb898097c1a573eef103724def"
+  },
+  {
+   "file": "audio/ja/ja-08.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "参列者の数が多すぎて、全員がサンピエトロ広場での葬儀に参加することは不可能でした。",
+   "duration_s": 9.48,
+   "source": "google/fleurs config=ja_jp split=test row=8 id=1764",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5150ec65463847f16459396ed1fd4cdec683c0429cdc6e8d521a659e891636ea"
+  },
+  {
+   "file": "audio/ja/ja-09.wav",
+   "language": "ja",
+   "kind": "short",
+   "reference": "香港の最高の景色を見るには、島から出て九龍のウォーターフロントに向かいましょう。",
+   "duration_s": 9.66,
+   "source": "google/fleurs config=ja_jp split=test row=9 id=2003",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "65618a629d07f06e3ed564f2970789cc122c54b04232362674d9ca2a50daf4bc"
+  },
+  {
+   "file": "audio/ko/ko-00.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "다리 밑 수직 간격은 15미터이며, 공사는 2011년 8월에 마무리되었으며, 해당 다리의 통행금지는 2017년 3월까지이다.",
+   "duration_s": 12.48,
+   "source": "google/fleurs config=ko_kr split=test row=0 id=1883",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "b1f6cf6dde1647ea71e564d0e3efd4bbeb573674dec13f977625fd94ca1b5147"
+  },
+  {
+   "file": "audio/ko/ko-01.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "델 포트로가 2세트에서 먼저 어드밴티지를 얻었지만 6 대 6이 된 후 다시 타이 브레이크가 필요했다.",
+   "duration_s": 10.8,
+   "source": "google/fleurs config=ko_kr split=test row=1 id=1929",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "9091ffb54f07c9977083bbfbbc9407fe42f9db77d3b04bdaa8325b8baf1bdf05"
+  },
+  {
+   "file": "audio/ko/ko-02.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "염소 사육은 대략 일만 년 전에 이란의 자그로스산맥에서 시작한 것으로 보입니다.",
+   "duration_s": 8.94,
+   "source": "google/fleurs config=ko_kr split=test row=2 id=1701",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "f79d1ca3ab8e991a52d0f98a887240abe0679cb765a1ff0d92ff64a98e9a43a5"
+  },
+  {
+   "file": "audio/ko/ko-03.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "겨울에 북발트해를 건널 경우에는 빙판을 통과하면서 꽤 끔찍한 소음이 발생하기 때문에, 객실의 위치를 확인하는 것이 좋다.",
+   "duration_s": 12.54,
+   "source": "google/fleurs config=ko_kr split=test row=3 id=2000",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "3bc7d6928e66ea7891fa8058de1cc9f26e4f5be6c7daeff2bc0746b7f32b6499"
+  },
+  {
+   "file": "audio/ko/ko-04.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "홍콩의 스카이라인을 이루는 빌딩 행렬은 빅토리아 항구의 수면에 선명히 비치는 모습 때문에 반짝이는 막대그래프에 비유된다.",
+   "duration_s": 12.12,
+   "source": "google/fleurs config=ko_kr split=test row=4 id=1801",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "eba2e0160b7b2c6b3d2cd99242c7569ee26ad771f423b8099b40f86fb084bbb0"
+  },
+  {
+   "file": "audio/ko/ko-05.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "합금은 기본적으로 금속 두 개 이상의 혼합물이다. 주기율표 상에 원소가 많이 있다는 것을 잊지 마라.",
+   "duration_s": 9.9,
+   "source": "google/fleurs config=ko_kr split=test row=5 id=1662",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "f42c2be39c77d31f1915728c6e6729cf0f902b09f2b407a08f69cf81a2b7d7d7"
+  },
+  {
+   "file": "audio/ko/ko-06.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "\"1940년 8월 15일, 연합군은 프랑스 남부를 침략했고, 이 침략은 \"\"드래군 작전\"\"이라 불렸다. \"",
+   "duration_s": 13.62,
+   "source": "google/fleurs config=ko_kr split=test row=6 id=1705",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "f85b6ccdf145b2f6420ccd82ef984ee99210750d5d7be790156ee1cafb6b657f"
+  },
+  {
+   "file": "audio/ko/ko-07.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "그래도 관계자의 조언을 듣고 모든 표지판을 지키고, 안전 경고에 세심한 주의를 기울여야 합니다.",
+   "duration_s": 7.02,
+   "source": "google/fleurs config=ko_kr split=test row=7 id=1959",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5edb0bced00d7315a56bdc471948c0884a66c49a183a5045f6750489d0dda590"
+  },
+  {
+   "file": "audio/ko/ko-08.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "지하철의 정규 안내 방송은 카탈로니아어로만 제공되나, 계획에 없던 운행 중단 시에는 자동 시스템을 통해 스페인어, 영어, 프랑스어, 아라비아어, 일본어를 포함한 다양한 언어로 방송됩니다.",
+   "duration_s": 18.9,
+   "source": "google/fleurs config=ko_kr split=test row=8 id=1715",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "33ad471038abac3a7bb6edfe78eab00dee239b93d2ecd1b917f4a1736c8aaaa4"
+  },
+  {
+   "file": "audio/ko/ko-09.wav",
+   "language": "ko",
+   "kind": "short",
+   "reference": "교전이 발발한 직후 영국은 독일에 대한 해상 봉쇄를 시작한다.",
+   "duration_s": 4.8,
+   "source": "google/fleurs config=ko_kr split=test row=9 id=1907",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "0da9f5bf0a27cb0928df0a34cc4868c9545ee06a7baed3517c53241b5ecbaf48"
+  },
+  {
+   "file": "audio/nl/nl-00.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "Volgens Angel (2006) kunnen organisaties beter presteren met een aanpak op basis van het continuümmodel.",
+   "duration_s": 6.48,
+   "source": "google/fleurs config=nl_nl split=test row=0 id=1927",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "ec8db57b89a679fc211e0daf300f6f5d8fa5dec38109071b24de5c26dba9aaa7"
+  },
+  {
+   "file": "audio/nl/nl-01.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "Varkens dragen de ziekte bij zich en dragen het via muggen over op mensen.",
+   "duration_s": 4.38,
+   "source": "google/fleurs config=nl_nl split=test row=1 id=1762",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "54e69704c04b4aae7b506a4074acf5985496229d00aa752df8dc7b8fa8348de2"
+  },
+  {
+   "file": "audio/nl/nl-02.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "Bij een verkeersstroom wordt gekeken naar de bewegingen van individuele bestuurders en voertuigen tussen twee punten en de interacties die plaatsvinden tussen de individuen.",
+   "duration_s": 9.66,
+   "source": "google/fleurs config=nl_nl split=test row=2 id=1823",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "2c8f7937bd19d9e0b8edb4d8f1681a4c58f3fcb574ab40fa596ec3eac9c5b723"
+  },
+  {
+   "file": "audio/nl/nl-03.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "Vanaf boekjaar 2005 financierde het Congres het initiatief tegen obsceniteit en verklaarde dat de FBI tien agenten moet inzetten op volwassenenpornografie.",
+   "duration_s": 10.26,
+   "source": "google/fleurs config=nl_nl split=test row=3 id=1671",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "3c0b8345929fe8378284cfdfd33d594dff9108d290a91a58c253edc67fcb9c7e"
+  },
+  {
+   "file": "audio/nl/nl-04.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "Des te minder stress, des te positiever de aanwezige levenskracht. Ieder mens is in staat tevredenheid en totale rust te bereiken.",
+   "duration_s": 8.16,
+   "source": "google/fleurs config=nl_nl split=test row=4 id=1943",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "84ba7a8bd7ae753399b184f6b06ad43e00df5a3fbb42ef2784c3532d3ac23941"
+  },
+  {
+   "file": "audio/nl/nl-05.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "Er wordt met name gesteld dat niemand een leugen kan herkennen door op enkel op micro-expressies te letten.",
+   "duration_s": 13.02,
+   "source": "google/fleurs config=nl_nl split=test row=5 id=1884",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "50cac43754280ce4c3d3cfeb3b77bf44753dd1ffc851c7b9b06bed4465e6d857"
+  },
+  {
+   "file": "audio/nl/nl-06.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "De officiële munt van de Falklandeilanden is het Falklandeilands pond (FKP). De waarde ligt ongeveer op één Brits pond (GBP).",
+   "duration_s": 12.96,
+   "source": "google/fleurs config=nl_nl split=test row=6 id=1979",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "f62aedf9bf69e1904f28489d4ee6ee46d09a0d4d013cf25825bca9ab59ab1fcf"
+  },
+  {
+   "file": "audio/nl/nl-07.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "Oliver Sacks beschreef in zijn essay The President's Speech hoe het kan dat mensen die spraak niet kunnen begrijpen vanwege hersenbeschadiging, de oprechtheid ervan toch nauwkeurig kunnen inschatten.",
+   "duration_s": 10.08,
+   "source": "google/fleurs config=nl_nl split=test row=7 id=1678",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "b00d306353cae0576e182ded65a79ff6ea7fc350b2abdd31b6df45369a5a61f4"
+  },
+  {
+   "file": "audio/nl/nl-08.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "Het kan ook handig zijn om een Wild Card te kopen. Deze bieden of toegang tot bepaalde delen van parken in Zuid-Afrika of tot alle nationale parken in Zuid-Afrika.",
+   "duration_s": 8.52,
+   "source": "google/fleurs config=nl_nl split=test row=8 id=1668",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "c00d7b1f3e00973bb59df5a02d66ab781dc4194495b82d01d7ec11d7d5d55877"
+  },
+  {
+   "file": "audio/nl/nl-09.wav",
+   "language": "nl",
+   "kind": "short",
+   "reference": "De aankondiging kwam na een telefonisch overleg tussen Trump en de Turkse president Recep Tayyip Erdoğan.",
+   "duration_s": 6.24,
+   "source": "google/fleurs config=nl_nl split=test row=9 id=1779",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "30ac64be9bf8af458a30b129c3271434d95df962b738e35554c8dcad0b6388e9"
+  },
+  {
+   "file": "audio/pl/pl-00.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Podróżni zwiedzający państwa obłożone szczególnie wysokimi podatkami mogą czasem zaoszczędzić sporo pieniędzy, szczególnie na takich towarach jak alkohol i tytoń.",
+   "duration_s": 12.12,
+   "source": "google/fleurs config=pl_pl split=test row=0 id=1829",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "03b96bec1e59c15443e4c1ea60d655a3732fc05871fe1de3e27d0e5350a3799b"
+  },
+  {
+   "file": "audio/pl/pl-01.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Większość mniejszych wysp to narody niezależne lub sprzymierzone z Francją i słynące jako luksusowe nadmorskie miejscowości wypoczynkowe.",
+   "duration_s": 7.68,
+   "source": "google/fleurs config=pl_pl split=test row=1 id=1912",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "e33562344cdf9b478897a9d7b4b49391257cbaa953a8c964a1f467a79ba0b71a"
+  },
+  {
+   "file": "audio/pl/pl-02.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Zgodnie z oświadczeniem biura gubernatora wśród rannych było dziewiętnastu policjantów.",
+   "duration_s": 6.6,
+   "source": "google/fleurs config=pl_pl split=test row=2 id=1860",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "35c12144ca65b5e9483b50b5bb4f9b1e0d304682a58daeb5aaf935c6aa3baacc"
+  },
+  {
+   "file": "audio/pl/pl-03.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Dzieci umieszcza się w pieczy zastępczej z rozmaitych przyczyn, jak zaniedbanie, wykorzystywanie, a nawet wymuszenia.",
+   "duration_s": 7.68,
+   "source": "google/fleurs config=pl_pl split=test row=3 id=1694",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "55e6dadc527247a0db95ccee033047f0c7f6380dc56ae83c4b7f790a1ccb208f"
+  },
+  {
+   "file": "audio/pl/pl-04.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Jak twierdzi japońska agencja nuklearna, w elektrowni wykryto radioaktywny cez oraz jod.",
+   "duration_s": 7.26,
+   "source": "google/fleurs config=pl_pl split=test row=4 id=1692",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "7faa2f2372fb11cd1ed45cf13b0d2ef796a6b3336ccd641435d557928c2ccfb1"
+  },
+  {
+   "file": "audio/pl/pl-05.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Jednym z najbardziej popularnych sposobów obrazujących wagę socjalizacji jest oparcie się na nielicznych nieszczęśliwych przypadkach dzieci, które nie zostały uspołecznione przez dorosłych w okresie dorastania – czy to z powodu zaniedbania, nieszczęścia czy umyślnego wykorzystywania.",
+   "duration_s": 15.96,
+   "source": "google/fleurs config=pl_pl split=test row=5 id=1961",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "95c8bf790c10da0f22ec9f3bc472fd14521725d9e599c2a9b07d8e60810c8a7e"
+  },
+  {
+   "file": "audio/pl/pl-06.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Terytorium Hongkongu bierze swą nazwę od wyspy Hongkong, która stanowi najważniejszą atrakcję dla wielu turystów.",
+   "duration_s": 7.5,
+   "source": "google/fleurs config=pl_pl split=test row=6 id=1742",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "ac8bd2a21d9641d128ffde0694e435e960a1cf0403543374e2881c5665129563"
+  },
+  {
+   "file": "audio/pl/pl-07.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Naukowcy zdołali wyciągnąć wniosek, że ciemna materia wpływa na inną ciemną materię tak, jak standardowa materia.",
+   "duration_s": 7.2,
+   "source": "google/fleurs config=pl_pl split=test row=7 id=1734",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "640d28612ce3a68fa49700f0c921cb39f689b785ebcbe6332a1193aa1d5ffea0"
+  },
+  {
+   "file": "audio/pl/pl-08.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Jeżeli schodzisz na brzeg wyłącznie podczas wycieczek statkiem, nie musisz mieć oddzielnej wizy (sytuacja na 2009 r.).",
+   "duration_s": 9.24,
+   "source": "google/fleurs config=pl_pl split=test row=8 id=1981",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "4c2035a7942937d6aa5bbd35d59adc1cf065316c119578d2ddc0672585dcfdc2"
+  },
+  {
+   "file": "audio/pl/pl-09.wav",
+   "language": "pl",
+   "kind": "short",
+   "reference": "Udostępniając wycieczkę terenową w trybie wirtualnym, można stymulować refleksje na jej temat i podzielić się doświadczeniami z kolejnymi klasami.",
+   "duration_s": 8.28,
+   "source": "google/fleurs config=pl_pl split=test row=9 id=1881",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "81e15f7ddf711c9d7617a55d949a0e02001cc604e91eff5ae6a9df924c054e05"
+  },
+  {
+   "file": "audio/pt/pt-00.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "Segundo informações, ele estava na casa dos 20 anos. Em uma declaração, Bieber disse que, \"embora eu não estivesse presente nem diretamente envolvido neste trágico incidente, meus pensamentos e orações estão com a família da vítima\".",
+   "duration_s": 17.76,
+   "source": "google/fleurs config=pt_br split=test row=0 id=1960",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "9d0d4278dfcc2720f453cbe180138997e89f93e20baa4c1cf0b16c35a321d16f"
+  },
+  {
+   "file": "audio/pt/pt-01.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "Construída pelos egípcios no século 3 A.C., a Grande Pirâmide é uma das muitas grandes estruturas de pirâmide construídas para honrar faraós mortos.",
+   "duration_s": 13.62,
+   "source": "google/fleurs config=pt_br split=test row=1 id=1769",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5e2fa6de350d1440cccc7b2d8124bed3b821eae53e470728f96194f4eed80435"
+  },
+  {
+   "file": "audio/pt/pt-02.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "Giancarlo Fisichella perdeu o controle do carro e acabou a corrida logo após a largada.",
+   "duration_s": 8.4,
+   "source": "google/fleurs config=pt_br split=test row=2 id=1853",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "4561a9806e8c3c010255cc5bc85d34426dfca7eb2459a08fa9cc3c56b825ba46"
+  },
+  {
+   "file": "audio/pt/pt-03.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "O romantismo tinha um grande elemento de determinismo cultural, extraído de escritores como Goethe, Fichte e Schlegel.",
+   "duration_s": 10.68,
+   "source": "google/fleurs config=pt_br split=test row=3 id=1660",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "d515971b61cb9627b17e2a4ae45f858e4641b4226521dc2086e38a92917a857f"
+  },
+  {
+   "file": "audio/pt/pt-04.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "O scaffolding não é um método de aprendizado, mas sim uma ajuda para alunos que estão passando por uma nova experiência de aprendizado, como usar um novo computador ou começar um novo projeto.",
+   "duration_s": 12.72,
+   "source": "google/fleurs config=pt_br split=test row=4 id=1785",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "fd943cceeb4a717f8faee2dae7b7d63dbfa8a33c1dac2f37ec5c73c03bdd93f9"
+  },
+  {
+   "file": "audio/pt/pt-05.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "A parte central da meditação tibetana é o Deity Yoga. Através da visualização de várias divindades, os canais de energia são limpos, os chacras são ativados e a consciência da iluminação é criada.",
+   "duration_s": 19.32,
+   "source": "google/fleurs config=pt_br split=test row=5 id=1863",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "4b2cc09f0a61341317e68d18d05d68976fe2fe5dbfd4f4764c8fb15e940a1068"
+  },
+  {
+   "file": "audio/pt/pt-06.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "Suas longas mandíbulas eram cravejadas com mais de 70 dentes afiados, junto com um conjunto extra no céu da boca, o que mostra que nada que cruzasse seu caminho poderia escapar.",
+   "duration_s": 14.4,
+   "source": "google/fleurs config=pt_br split=test row=6 id=1869",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "a3f3e33cb33622b21f48e1df07607eedb5660c409223140f4ca5055baa6bb7d3"
+  },
+  {
+   "file": "audio/pt/pt-07.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "O acidente ocorreu em grande altitude no terreno montanhoso, e acredita-se que tenha sido causado por fogo inimigo.",
+   "duration_s": 8.82,
+   "source": "google/fleurs config=pt_br split=test row=7 id=1987",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "d63c78ee130471c690833fe28c191be07a7d69b2ff8b300d90e9d4cd422a5b4d"
+  },
+  {
+   "file": "audio/pt/pt-08.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "Ele também estava envolvido na gravação de cédulas para muitos países, e exemplos recentes de seu trabalho incluíram os retratos do primeiro-ministro nas novas notas de 5 e 100 dólares canadenses.",
+   "duration_s": 17.4,
+   "source": "google/fleurs config=pt_br split=test row=8 id=1989",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "9dd25977e5d936faf53c55db3284cb47eb0b7709a197496421d5b71f6ac09828"
+  },
+  {
+   "file": "audio/pt/pt-09.wav",
+   "language": "pt",
+   "kind": "short",
+   "reference": "Consequentemente, duas espécies de peixe entraram em extinção, e duas outras passaram a correr risco, como a espécie Gila cypha.",
+   "duration_s": 14.4,
+   "source": "google/fleurs config=pt_br split=test row=9 id=1752",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "4bad68f695892ed6bbde9c490ded7b3a6532a7fc35bc9a7e676dd1d6a5c24b7e"
+  },
+  {
+   "file": "audio/vi/vi-00.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Văn hóa và bộ lạc cổ xưa đã bắt đầu giữ những con vật này để dễ lấy sữa, tóc, thịt, và da.",
+   "duration_s": 11.34,
+   "source": "google/fleurs config=vi_vn split=test row=0 id=1886",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "9d9c264ca04985173f1649031b0686c023b5d323cc7e00f15ea5b3bc20e15f35"
+  },
+  {
+   "file": "audio/vi/vi-01.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Đối với Springboks, trận này đã giúp đội tuyển kết thúc chuỗi thua 5 trận liền.",
+   "duration_s": 7.26,
+   "source": "google/fleurs config=vi_vn split=test row=1 id=1978",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "129ba462512692ae7b4aff4f75d8451ccb656e2bd094fcdbe95effe9bffd8d4f"
+  },
+  {
+   "file": "audio/vi/vi-02.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Nó cũng tấn công mọi thứ trong nước; ngay cả khủng long khổng lồ như T. rex cũng không phải là đối thủ với nó.",
+   "duration_s": 10.02,
+   "source": "google/fleurs config=vi_vn split=test row=2 id=1738",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "517e76f0c00c006c728d5007acf829bb13b935a068503ca0ff26ddecab37125a"
+  },
+  {
+   "file": "audio/vi/vi-03.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Số người có mặt quá lớn nên việc mọi người tới được nơi tổ chức lễ tang tại Quảng trường Thánh Peter là không thể.",
+   "duration_s": 11.16,
+   "source": "google/fleurs config=vi_vn split=test row=3 id=1764",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "1c6b2fe4f71631478ebc0bcdf109ec7ef451df9a6c725936617bb994e4f90252"
+  },
+  {
+   "file": "audio/vi/vi-04.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Châu Âu là lục địa tương đối nhỏ nhưng có nhiều quốc gia độc lập. Thông thường, việc đi qua nhiều quốc gia đồng nghĩa với việc phải xin thị thực và xét hộ chiếu nhiều lần.",
+   "duration_s": 14.88,
+   "source": "google/fleurs config=vi_vn split=test row=4 id=1689",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "9c3fc3decf80ddcea22f123445906a501b21dfed4cc66b117d99092cd5744c30"
+  },
+  {
+   "file": "audio/vi/vi-05.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Mọi danh từ, kế bên từ Sie dành cho bạn, luôn bắt đầu bằng một chữ viết hoa, ngay cả khi ở giữa câu.",
+   "duration_s": 10.02,
+   "source": "google/fleurs config=vi_vn split=test row=5 id=1675",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "c53a5d0f12047eb53704301be76da3fd7b89c85cabdf099d1dd042567d337d06"
+  },
+  {
+   "file": "audio/vi/vi-06.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Thông báo thông thường trong khu Metro chỉ được phát bằng tiếng Catalunya tuy nhiên với những sự cố bất ngờ thì thông báo sẽ được thực hiên qua hệ thống tự động bằng nhiều thứ tiếng gồm tiếng Tây Ban Nha, tiếng Anh, tiếng Pháp, tiếng Ả rập và tiếng Nhật.",
+   "duration_s": 22.56,
+   "source": "google/fleurs config=vi_vn split=test row=6 id=1715",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "838e799505a54059bd162534ce5fb9b62d0347c8df4469922ea2b4e9a88542a3"
+  },
+  {
+   "file": "audio/vi/vi-07.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Các nguyên tố như canxi và kali được coi là kim loại. Dĩ nhiên, cũng có các kim loại như vàng và bạc.",
+   "duration_s": 8.4,
+   "source": "google/fleurs config=vi_vn split=test row=7 id=2006",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "4b783c54f18871677f3d77e370c57a864f9cf20bfe8c84c851ccae2b1db52c37"
+  },
+  {
+   "file": "audio/vi/vi-08.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Hồ sơ, theo vụ rò rỉ, sẽ nhắc tới xung đột biên giới, điều Palestine muốn dựa trên đường biên giới trước cuộc Chiến tranh Trung Đông 1967.",
+   "duration_s": 13.74,
+   "source": "google/fleurs config=vi_vn split=test row=8 id=1665",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "15da0b4cf2b05c6320f02129889c641a795ed43a937544306dc5d599c74cafe1"
+  },
+  {
+   "file": "audio/vi/vi-09.wav",
+   "language": "vi",
+   "kind": "short",
+   "reference": "Trung Hoa cổ đại có một cách thức độc đáo để trình bày những niên đại khác nhau; mỗi một giai đoạn của Trung Hoa hoặc mỗi một gia tộc từng nắm giữ quyền lực tương ứng với một triều đại khác nhau.",
+   "duration_s": 16.38,
+   "source": "google/fleurs config=vi_vn split=test row=9 id=1819",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "cab8915a608fe4ad08223d80f607b6b904f9be133cadfa43ea9f4b3ef79c932c"
+  },
+  {
+   "file": "audio/zh/zh-00.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "“这并不是告别。这是一个篇章的结束，也是新篇章的开始。”",
+   "duration_s": 10.38,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=0 id=1906",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5214e16584b6498ddbd22f321738c0f62b19117ab1880b21e405fba983986b6a"
+  },
+  {
+   "file": "audio/zh/zh-01.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "钙、钾等元素属于金属，银和金等元素当然也是金属。",
+   "duration_s": 8.28,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=1 id=2006",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "d2ff70aa3a9b965bd2cab664852f2b5eb90d02dca4ed9066686d926152ade514"
+  },
+  {
+   "file": "audio/zh/zh-02.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "桥下垂直净空 15 米。该项目于 2011 年 8 月完工，但直到 2017 年 3 月才开始通车。",
+   "duration_s": 13.86,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=2 id=1883",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "a50269a834d0efd270df29173bbe5f53a1a17184fe3998dabb1a73cbd223fd6a"
+  },
+  {
+   "file": "audio/zh/zh-03.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "\"适当使用博客，\"可以使学生变得更善于分析和进行思辨；通过积极回应网络材料，学生们可以在他人文章的上下文语境中找到自己的立场，并能够针对特定问题提出自己的观点（Oravec, 2002）。\"",
+   "duration_s": 15.42,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=3 id=1852",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "63b40619cf2947db1fd13f0ab63bc502326eb40d73d87b3dbd969df426940536"
+  },
+  {
+   "file": "audio/zh/zh-04.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "科学家们可以得出结论，暗物质对其他暗物质的影响方式与普通物质相同。",
+   "duration_s": 12.9,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=4 id=1734",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "e98bd3a78fa3eb617164375180940917a8c8a87ce90b0dbffbfff156a009bf17"
+  },
+  {
+   "file": "audio/zh/zh-05.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "大多数现代科研望远镜都是巨型设施，位于大气条件优良的偏远地区。",
+   "duration_s": 13.74,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=5 id=1890",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "6f0cc2a1a2a1f24736b9dd7a2e0109a64e4d1a2c88a0257ca1a83a734f700d09"
+  },
+  {
+   "file": "audio/zh/zh-06.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "1963 年大坝建成后，季节性洪水被控制住了，沉积物不再冲散到河流里。",
+   "duration_s": 15.18,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=6 id=1721",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "81969af9e5b4592eb1a92d37b36943c07aa696d1665abac8b142d1579f423028"
+  },
+  {
+   "file": "audio/zh/zh-07.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "它的长下颚上布满了 70 多颗剃刀般锋利的牙齿，上颚上还有一排。这意味着任何与它相遇的东西都无路可逃。",
+   "duration_s": 15.46,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=7 id=1869",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "086e972a47a47ae056531d43e38acee2173307afc8c87c656b31aab12452aff3"
+  },
+  {
+   "file": "audio/zh/zh-08.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "Scotturb 403 路公共汽车定期发车前往辛特拉 (Sintra)，在罗卡角停靠。",
+   "duration_s": 7.62,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=8 id=1805",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "5a61b505a5e00041724676529bb876a149ad10af288804f39c1c70252d900bff"
+  },
+  {
+   "file": "audio/zh/zh-09.wav",
+   "language": "zh",
+   "kind": "short",
+   "reference": "这里几乎都是沙滩，游泳很安全，大部分地方都有新西兰圣诞树的树荫。",
+   "duration_s": 6.84,
+   "source": "google/fleurs config=cmn_hans_cn split=test row=9 id=1965",
+   "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+   "sha256": "e86c5fd3203f2de1bb5140b9606ed11e4596eee00e658d6ed7dc178a562869df"
+  }
+ ]
+}
