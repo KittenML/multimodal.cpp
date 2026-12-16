@@ -278,12 +278,16 @@ class Transcriber::Model {
   Tensor* vector_weight(const std::string& name, int64_t size) const;
   Tensor* half_weight(const std::string& name, std::initializer_list<int64_t> shape);
   Tensor* matmul(ggml_context* g, Tensor* weight, Tensor* x) const;
+  void group_rows(const std::vector<std::string>& names, bool bias);
+  Tensor* group(const std::string& name) const;
   Tensor* linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias = false);
+  std::vector<Tensor*> projections(ggml_context* g, Tensor* x, const std::vector<std::pair<std::string, int>>& parts,
+                                   bool bias = false);
   Tensor* norm(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias);
-  Tensor* attention_projection(ggml_context* g, Tensor* input, int head, int count,
-                               const std::string& name, const std::string& norm_name, Tensor* positions);
-  Tensor* attention(ggml_context* g, Tensor* x, Tensor* source, const std::string& name,
+  Tensor* attention_projection(ggml_context* g, Tensor* projected, int head, const std::string& norm_name,
+                               Tensor* positions);
+  Tensor* attention(ggml_context* g, Tensor* x, const std::string& name,
                     int kv_heads, Tensor* positions, Tensor* mask, bool encoder,
                     const std::array<Tensor*, 2>& cached = {});
   Tensor* self_attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* positions,
@@ -313,6 +317,13 @@ class Transcriber::Model {
   // F16 copies of the BF16 convolution kernels, which im2col reads as F16. The graphs check_tensors builds
   // create them, so they exist before the weights are read.
   std::unordered_map<std::string_view, Tensor*> halves_;
+  // Projections of the same input, the attention query, key and value and the feed-forward gate and up, are stored
+  // as the rows of one matrix, in group_ctx_, so each group runs as one matrix product. The named weights and
+  // their F32 biases are views of these rows. Keyed by the first name of each group.
+  std::unordered_map<std::string_view, Tensor*> groups_;
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> group_ctx_{nullptr, ggml_free};
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> group_buffer_{
+      nullptr, ggml_backend_buffer_free};
   std::unique_ptr<ggml_context, decltype(&ggml_free)> vector_ctx_{nullptr, ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> vector_buffer_{
       nullptr, ggml_backend_buffer_free};
@@ -435,8 +446,30 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   }
   // The CPU backend multiplies BF16 weights with the runner's kernel where the build has one.
   bf16_kernel_ = !accelerator_ && has_bf16_matmul_kernel();
+  const auto groups = static_cast<size_t>(3 * encoder_layers_ + 2 * decoder_layers_);
+  group_ctx_.reset(ggml_init({2 * groups * ggml_tensor_overhead(), nullptr, true}));
+  for (int layer = 0; layer < encoder_layers_; ++layer) {
+    const auto name = "encoder.layers." + std::to_string(layer);
+    for (const char* block : {".feed_forward1", ".feed_forward2"}) {
+      group_rows({name + block + ".gate_proj", name + block + ".up_proj"}, true);
+    }
+    const auto attention = name + ".self_attn.linear_";
+    group_rows({attention + "q", attention + "k", attention + "v"}, false);
+  }
+  for (int layer = 0; layer < decoder_layers_; ++layer) {
+    const auto name = std::string(kDecoder) + "layers." + std::to_string(layer);
+    group_rows({name + ".ffn.gate_proj", name + ".ffn.up_proj"}, false);
+    const auto attention = name + ".self_attention.";
+    group_rows({attention + "q_proj", attention + "k_proj", attention + "v_proj"}, false);
+  }
   check_tensors();
   auto* device = accelerator_ ? accelerator_.get() : backend_.get();
+  // The groups are allocated first: allocating the weights and vectors sets their views into them.
+  if (!groups_.empty()) {
+    group_buffer_.reset(ggml_backend_alloc_ctx_tensors(group_ctx_.get(), device));
+    if (!group_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
+    ggml_backend_buffer_set_usage(group_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  }
   buffer_.reset(ggml_backend_alloc_ctx_tensors(weights_.get(), device));
   vector_buffer_.reset(ggml_backend_alloc_ctx_tensors(vector_ctx_.get(), device));
   if (!buffer_ || !vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
@@ -510,9 +543,74 @@ Tensor* Transcriber::Model::matmul(ggml_context* g, Tensor* weight, Tensor* x) c
   return bf16_kernel_ && weight->type == GGML_TYPE_BF16 ? bf16_matmul(g, weight, x) : ggml_mul_mat(g, weight, x);
 }
 
+// Makes the named weights, and their biases when bias is set, views of the consecutive rows of one new matrix, when
+// they are all matrices of one type and input width. Otherwise each stays on its own.
+void Transcriber::Model::group_rows(const std::vector<std::string>& names, bool bias) {
+  std::vector<Tensor*> weights, biases;
+  for (const auto& name : names) {
+    const auto found = by_name_.find(name + ".weight");
+    if (found == by_name_.end()) return;
+    weights.push_back(found->second);
+    if (bias) {
+      const auto copy = vectors_.find(name + ".bias");
+      if (copy == vectors_.end()) return;
+      biases.push_back(copy->second);
+    }
+  }
+  int64_t rows = 0;
+  for (auto* tensor : weights) {
+    if (tensor->type != weights[0]->type || tensor->ne[0] != weights[0]->ne[0] || ggml_n_dims(tensor) != 2) return;
+    rows += tensor->ne[1];
+  }
+  const auto stack = [&](const std::vector<Tensor*>& parts, Tensor* whole) {
+    size_t offset = 0;
+    for (auto* part : parts) {
+      part->view_src = whole;
+      part->view_offs = offset;
+      offset += ggml_nbytes(part);
+    }
+    groups_.emplace(parts[0]->name, whole);
+  };
+  stack(weights, ggml_new_tensor_2d(group_ctx_.get(), weights[0]->type, weights[0]->ne[0], rows));
+  if (bias) stack(biases, ggml_new_tensor_1d(group_ctx_.get(), GGML_TYPE_F32, rows));
+}
+
+// The matrix or vector whose rows hold the group starting with the named weight or bias, or null.
+Tensor* Transcriber::Model::group(const std::string& name) const {
+  const auto found = groups_.find(name);
+  return found == groups_.end() ? nullptr : found->second;
+}
+
 Tensor* Transcriber::Model::linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
   auto* y = matmul(g, weight(name + ".weight", {x->ne[0], width}, true), x);
   return bias ? ggml_add(g, y, vector_weight(name + ".bias", width)) : y;
+}
+
+// The projections of x by the named weights, of the given widths. A group runs as one matrix product and each
+// projection is a view of its rows.
+std::vector<Tensor*> Transcriber::Model::projections(ggml_context* g, Tensor* x,
+                                                     const std::vector<std::pair<std::string, int>>& parts,
+                                                     bool bias) {
+  std::vector<Tensor*> outputs;
+  auto* whole = group(parts[0].first + ".weight");
+  if (!whole) {
+    for (const auto& [name, width] : parts) outputs.push_back(linear(g, x, name, width, bias));
+    return outputs;
+  }
+  int64_t rows = 0;
+  for (const auto& [name, width] : parts) {
+    weight(name + ".weight", {x->ne[0], width}, true);
+    rows += width;
+  }
+  if (whole->ne[1] != rows) throw std::logic_error("Cohere projection group does not match its parts");
+  auto* y = matmul(g, whole, x);
+  if (bias) y = ggml_add(g, y, group(parts[0].first + ".bias"));
+  size_t offset = 0;
+  for (const auto& [name, width] : parts) {
+    outputs.push_back(ggml_view_2d(g, y, width, y->ne[1], y->nb[1], offset));
+    offset += width * y->nb[0];
+  }
+  return outputs;
 }
 
 Tensor* Transcriber::Model::norm(ggml_context* g, Tensor* x, const std::string& name) {
@@ -520,16 +618,18 @@ Tensor* Transcriber::Model::norm(ggml_context* g, Tensor* x, const std::string& 
 }
 
 Tensor* Transcriber::Model::mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
-  auto* gate = ggml_silu(g, linear(g, x, name + ".gate_proj", width, bias));
-  auto* up = linear(g, x, name + ".up_proj", width, bias);
-  return linear(g, ggml_mul(g, gate, up), name + ".down_proj", static_cast<int>(x->ne[0]), bias);
+  const auto gate_up = projections(g, x, {{name + ".gate_proj", width}, {name + ".up_proj", width}}, bias);
+  // One kernel applies SiLU to the gate and multiplies by up, with the arithmetic of the two separate ops.
+  return linear(g, ggml_swiglu_split(g, gate_up[0], gate_up[1]), name + ".down_proj", static_cast<int>(x->ne[0]),
+                bias);
 }
 
-Tensor* Transcriber::Model::attention_projection(ggml_context* g, Tensor* input, int head, int count,
-                                                     const std::string& name, const std::string& norm_name,
-                                                     Tensor* positions) {
-  auto* projected = linear(g, input, name, count * head);
-  projected = ggml_reshape_3d(g, projected, head, count, input->ne[1]);
+// Splits a projection [heads * head, frames] into heads, normalises and rotates them when named, and returns them as
+// [head, frames, heads].
+Tensor* Transcriber::Model::attention_projection(ggml_context* g, Tensor* projected, int head,
+                                                     const std::string& norm_name, Tensor* positions) {
+  projected = ggml_view_3d(g, projected, head, projected->ne[0] / head, projected->ne[1], head * projected->nb[0],
+                           projected->nb[1], 0);
   if (!norm_name.empty()) {
     projected = norm(g, projected, norm_name);
     if (positions) {
@@ -540,19 +640,26 @@ Tensor* Transcriber::Model::attention_projection(ggml_context* g, Tensor* input,
   return ggml_cont(g, ggml_permute(g, projected, 0, 2, 1, 3));
 }
 
-Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, Tensor* source, const std::string& name,
+Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, const std::string& name,
                                      int kv_heads, Tensor* positions, Tensor* mask, bool encoder,
                                      const std::array<Tensor*, 2>& cached) {
   constexpr int heads = 8;
   const auto width = static_cast<int>(x->ne[0]);
   const int head = width / heads;
-  if (!source) source = x;
-  auto* q = attention_projection(g, x, head, heads, name + (encoder ? ".linear_q" : ".q_proj"),
-                                 name + ".q_norm", positions);
-  auto* k = cached[0] ? cached[0] : attention_projection(g, source, head, kv_heads,
-      name + (encoder ? ".linear_k" : ".k_proj"), name + ".k_norm", positions);
-  auto* v = cached[1] ? cached[1] : attention_projection(g, source, head, kv_heads,
-      name + (encoder ? ".linear_v" : ".v_proj"), "", nullptr);
+  const auto q_name = name + (encoder ? ".linear_q" : ".q_proj");
+  Tensor* q = nullptr;
+  Tensor* k = cached[0];
+  Tensor* v = cached[1];
+  if (k && v) {
+    q = attention_projection(g, linear(g, x, q_name, width), head, name + ".q_norm", positions);
+  } else {
+    const auto rows = projections(g, x, {{q_name, width},
+                                         {name + (encoder ? ".linear_k" : ".k_proj"), kv_heads * head},
+                                         {name + (encoder ? ".linear_v" : ".v_proj"), kv_heads * head}});
+    q = attention_projection(g, rows[0], head, name + ".q_norm", positions);
+    k = attention_projection(g, rows[1], head, name + ".k_norm", positions);
+    v = attention_projection(g, rows[2], head, "", nullptr);
+  }
   const float scale = 1.f / std::sqrt(static_cast<float>(head));
   auto* y = ggml_flash_attn_ext(g, q, k, v, mask, scale, 0.f, 0.f);
   if (encoder && accelerator_ && !ggml_backend_supports_op(accelerator_.get(), y)) {
@@ -577,9 +684,11 @@ Tensor* Transcriber::Model::self_attention(ggml_context* g, Tensor* x, const std
   constexpr int kv_heads = 4;
   const auto width = static_cast<int>(x->ne[0]);
   const int head = width / heads;
-  auto* q = attention_projection(g, x, head, heads, name + ".q_proj", name + ".q_norm", positions);
-  auto* k = attention_projection(g, x, head, kv_heads, name + ".k_proj", name + ".k_norm", positions);
-  auto* v = attention_projection(g, x, head, kv_heads, name + ".v_proj", "", nullptr);
+  const auto rows = projections(g, x, {{name + ".q_proj", heads * head}, {name + ".k_proj", kv_heads * head},
+                                       {name + ".v_proj", kv_heads * head}});
+  auto* q = attention_projection(g, rows[0], head, name + ".q_norm", positions);
+  auto* k = attention_projection(g, rows[1], head, name + ".k_norm", positions);
+  auto* v = attention_projection(g, rows[2], head, "", nullptr);
   // ggml_set_rows returns a view of the cache, so attention runs after the new rows are stored.
   auto* keys = ggml_set_rows(g, cache[0], k, positions);
   auto* values = ggml_set_rows(g, cache[1], v, positions);
@@ -590,8 +699,8 @@ Tensor* Transcriber::Model::self_attention(ggml_context* g, Tensor* x, const std
 
 std::array<Tensor*, 2> Transcriber::Model::cross_keys_values(ggml_context* g, Tensor* encoded, int layer) {
   const auto name = std::string(kDecoder) + "layers." + std::to_string(layer) + ".cross_attention";
-  return {attention_projection(g, encoded, 128, 8, name + ".k_proj", name + ".k_norm", nullptr),
-          attention_projection(g, encoded, 128, 8, name + ".v_proj", "", nullptr)};
+  return {attention_projection(g, linear(g, encoded, name + ".k_proj", 1024), 128, name + ".k_norm", nullptr),
+          attention_projection(g, linear(g, encoded, name + ".v_proj", 1024), 128, "", nullptr)};
 }
 
 Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
@@ -651,7 +760,7 @@ Tensor* Transcriber::Model::encoder(ggml_context* g, Tensor* audio, Tensor** pos
       x = ggml_add(g, x, ggml_scale(g, ff, 0.5f));
     };
     feed_forward("1");
-    auto* y = attention(g, norm(g, x, name + ".norm_self_att"), nullptr, name + ".self_attn",
+    auto* y = attention(g, norm(g, x, name + ".norm_self_att"), name + ".self_attn",
                         8, positions, nullptr, true);
     x = ggml_add(g, x, y);
     x = ggml_add(g, x, convolution(g, norm(g, x, name + ".norm_conv"), name + ".conv"));
@@ -725,7 +834,7 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, Tensor* input, Tensor* posi
     const auto name = std::string(kDecoder) + "layers." + std::to_string(layer);
     x = ggml_add(g, x, self_attention(g, norm(g, x, name + ".self_norm"), name + ".self_attention",
                                       positions, mask, memory.self[layer]));
-    auto* y = attention(g, norm(g, x, name + ".cross_norm"), nullptr, name + ".cross_attention",
+    auto* y = attention(g, norm(g, x, name + ".cross_norm"), name + ".cross_attention",
                         8, nullptr, nullptr, false, memory.cross[layer]);
     x = ggml_add(g, x, y);
     x = ggml_add(g, x, mlp(g, norm(g, x, name + ".ffn_norm"), name + ".ffn", 3072, false));
