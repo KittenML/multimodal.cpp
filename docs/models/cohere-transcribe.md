@@ -1,6 +1,6 @@
 # Cohere Transcribe 2.0
 
-Experimental. Cohere Transcribe 2.0 runs from a source build on Linux x86-64 CPU only. It transcribes one recording of up to 35 seconds per request and returns the whole transcript at the end. Word timestamps, forced alignment, longer recordings, batch requests, beam search and streaming are not supported yet. Other platforms are planned.
+Experimental. Cohere Transcribe 2.0 runs from a source build on Linux x86-64 CPU. It transcribes one recording of up to 35 seconds per request and returns the whole transcript at the end. Longer recordings, beam search, sampling, configurable token limits, word timestamps, forced alignment, batch requests and streaming (including provisional updates) are not yet supported.
 
 ## Run it
 
@@ -12,16 +12,19 @@ curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf
 
 ### Build
 
+The build below uses a baseline x86-64 binary. ggml selects a compatible CPU module at runtime, from the baseline module through SSE4.2, AVX, AVX2, AVX-512 and AMX variants depending on the processor.
+
 From a [source checkout](../build.md#get-the-source), build the shared ggml library, then the CLI and server with the Cohere runner.
 
 ```sh
 git clone https://github.com/ggml-org/ggml.git build/ggml
 git -C build/ggml checkout 4b326040f9303c302abf1ab9703261be2286b167
 cmake -S build/ggml -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
-  -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+  -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON \
+  -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
 cmake --build build/ggml-build --parallel 2
 cmake --install build/ggml-build --prefix "$PWD/build/ggml-sdk"
-cmake --preset cpu -B build/cohere -DMM_MODELS='stub;cohere_asr' -DMM_BUILD_SERVER=ON \
+cmake --preset cpu -B build/cohere -DMM_CPU_ISA=GENERIC -DMM_MODELS='stub;cohere_asr' -DMM_BUILD_SERVER=ON \
   -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk"
 cmake --build build/cohere --parallel 2
 cmake --install build/cohere --prefix "$HOME/.local/cohere"
@@ -38,7 +41,7 @@ uvx --from huggingface_hub hf download CohereLabs/cohere-transcribe-2.0 \
 python3 tools/convert_cohere_transcribe_gguf.py build/cohere-checkpoint cohere-transcribe-2.0-bf16.gguf
 ```
 
-The converter checks the checkpoint digest and prints the SHA-256 of the 4.1 GB BF16 pack, `b75612cb41f967c1c6a5350a338021abb4f6b5c747165f27fcc8d2ccd5240711`. Run the commands below from the directory holding the pack and `speech.wav`.
+The converter checks the checkpoint digest and prints the SHA-256 of the 4.3 GB BF16 pack, `b75612cb41f967c1c6a5350a338021abb4f6b5c747165f27fcc8d2ccd5240711`. Run the commands below from the directory holding the pack and `speech.wav`.
 
 ### Transcription
 

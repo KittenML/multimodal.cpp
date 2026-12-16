@@ -1,6 +1,6 @@
 #include "../models/cohere_asr/decoder_io.h"
 
-#include <ggml-cpu.h>
+#include "../models/cohere_asr/cpu_backend.h"
 
 #include <array>
 #include <cstdint>
@@ -15,7 +15,7 @@ int main() {
   const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
       ggml_init({1 << 20, nullptr, true}), ggml_free);
   const std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(
-      ggml_backend_cpu_init(), ggml_backend_free);
+      init_cpu_backend(), ggml_backend_free);
   if (!ctx || !backend) return 1;
 
   auto* weights = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_BF16, width, vocab);

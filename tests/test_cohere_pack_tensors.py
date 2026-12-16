@@ -53,19 +53,20 @@ def check(cli, pack, audio, directory):
         os.truncate(path, size)
         start = time.perf_counter()
         result = subprocess.run([cli, "--model", "cohere-transcribe-2.0", "--device-kind", "cpu",
-                                 "--pack", path, "--audio", audio], capture_output=True, text=True, timeout=120)
+                                 "--pack", path, "--audio", audio], capture_output=True, text=True, timeout=5)
         elapsed = time.perf_counter() - start
         assert result.returncode == 1 and not result.stdout and expected in result.stderr, result
         print(f"PASS {expected!r} in {elapsed:.2f} s: {result.stderr.strip()}")
 
-    name = "encoder.layers.17.conv.depthwise_conv.weight"
-    start, _, _ = tensors[name]
-    run(lambda b: b.__setitem__(slice(start + 8 + len(name) - 1, start + 8 + len(name)), b"X"),
-        "missing Cohere tensor " + name)
-    name = "encoder.layers.0.feed_forward1.up_proj.weight"
-    _, dims, shape = tensors[name]
-    assert len(shape) == 2 and shape[0] != shape[1], shape
-    run(lambda b: struct.pack_into("<2Q", b, dims, shape[1], shape[0]), "invalid Cohere tensor shape " + name)
+    for name in ("encoder.layers.17.conv.depthwise_conv.weight",
+                 "aux_ctc.boundary_head.out.weight", "preprocessor.featurizer.window"):
+        start, _, _ = tensors[name]
+        end = start + 8 + len(name)
+        run(lambda b: b.__setitem__(slice(end - 1, end), b"X"), "missing Cohere tensor " + name)
+    for name in ("encoder.layers.0.feed_forward1.up_proj.weight", "aux_ctc.boundary_head.sub"):
+        _, dims, shape = tensors[name]
+        assert len(shape) == 2 and shape[0] != shape[1], shape
+        run(lambda b: struct.pack_into("<2Q", b, dims, shape[1], shape[0]), "invalid Cohere tensor shape " + name)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,10 @@ if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test
     SOURCES cohere_decoder_io_test.cc ../models/cohere_asr/decoder_io.cc
-    LIBS ggml::ggml ggml::ggml-cpu LABELS cpu)
+    LIBS ggml::ggml LABELS cpu)
+  if(GGML_BACKEND_DL)
+    target_compile_definitions(mm_cohere_decoder_io_test PRIVATE MM_COHERE_GGML_DISPATCH)
+  endif()
 endif()
 # The C ABI header compiles as C11 and links against the shared library.
 add_executable(mm_header_c_test core/multimodal_h_test.c)

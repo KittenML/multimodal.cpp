@@ -2,8 +2,8 @@
 #include "transcribe.h"
 
 #include "decoder_io.h"
+#include "cpu_backend.h"
 #include <ggml-alloc.h>
-#include <ggml-cpu.h>
 #ifdef MM_COHERE_CUDA
 #include <ggml-cuda.h>
 #endif
@@ -27,6 +27,7 @@ namespace {
 
 using Tensor = ggml_tensor;
 using Json = nlohmann::json;
+using SetAbortCallback = void (*)(ggml_backend_t, ggml_abort_callback, void*);
 
 size_t read_at(void* source, void* output, uint64_t offset, size_t length) {
   auto& file = *static_cast<std::ifstream*>(source);
@@ -212,7 +213,8 @@ class Transcriber::Model {
   int predict(const EncodedAudio& encoded, const std::vector<int32_t>& ids);
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
-  Backend backend_{ggml_backend_cpu_init(), ggml_backend_free};
+  Backend backend_{init_cpu_backend(), ggml_backend_free};
+  SetAbortCallback set_abort_callback_ = nullptr;
   Backend accelerator_;
   bool direct_cuda_ = false;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
@@ -225,8 +227,14 @@ class Transcriber::Model {
 
 Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backend accelerator)
     : accelerator_(std::move(accelerator)) {
-  if (!backend_) throw std::runtime_error("cannot initialize Cohere CPU backend");
-  ggml_backend_cpu_set_n_threads(backend_.get(), std::clamp(threads, 1, 64));
+  if (!backend_) throw std::runtime_error("cannot initialize Cohere CPU backend. Install a matching ggml CPU module.");
+  auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_.get()));
+  const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
+      ggml_backend_reg_get_proc_address(registry, "ggml_backend_set_n_threads"));
+  set_abort_callback_ = reinterpret_cast<SetAbortCallback>(
+      ggml_backend_reg_get_proc_address(registry, "ggml_backend_set_abort_callback"));
+  if (!set_threads || !set_abort_callback_) throw std::runtime_error("incompatible Cohere ggml CPU backend");
+  set_threads(backend_.get(), std::clamp(threads, 1, 64));
 #ifdef MM_COHERE_CUDA
   direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
 #endif
@@ -257,7 +265,11 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   const auto start = gguf_get_data_offset(pack.get());
   const auto last = gguf_get_n_tensors(pack.get()) - 1;
   const auto tail = gguf_get_tensor_size(pack.get(), last);
-  if (static_cast<uint64_t>(length) != start + gguf_get_tensor_offset(pack.get(), last) + ((tail + 31) & ~size_t(31))) {
+  const auto file_size = static_cast<uint64_t>(length);
+  const auto last_offset = gguf_get_tensor_offset(pack.get(), last);
+  const auto padding = (32 - tail % 32) % 32;
+  if (start > file_size || last_offset > file_size - start ||
+      tail > file_size - start - last_offset || padding != file_size - start - last_offset - tail) {
     throw std::runtime_error("invalid Cohere GGUF payload length");
   }
   const auto tokenizer = Json::parse(string_value("tokenizer.huggingface.json"));
@@ -515,6 +527,27 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, Tensor* input, Tensor* posi
 // at load, before the weights are read.
 void Transcriber::Model::check_tensors() {
   weight("preprocessor.featurizer.fb", {257, 128});
+  // The full converter pack also carries tensors outside the buffered transcription graphs.
+  weight("preprocessor.featurizer.window", {400});
+  weight("aux_ctc.heads.8.net.1.bias", {14965});
+  weight("aux_ctc.heads.8.net.1.weight", {1, 1280, 14965});
+  const std::string boundary = "aux_ctc.boundary_head.";
+  for (int layer = 0; layer < 4; ++layer) {
+    const auto block = boundary + "blocks." + std::to_string(layer);
+    weight(block + ".conv.weight", {5, 256, 256});
+    weight(block + ".norm.weight", {256});
+    weight(block + ".pw.weight", {1, 256, 256});
+    for (const char* suffix : {".conv.bias", ".norm.bias", ".pw.bias"}) {
+      weight(block + suffix, {256});
+    }
+  }
+  weight(boundary + "enc_proj.weight", {1280, 256});
+  weight(boundary + "enc_proj.bias", {256});
+  weight(boundary + "mel_proj.weight", {5, 128, 256});
+  weight(boundary + "mel_proj.bias", {256});
+  weight(boundary + "out.weight", {1, 256, 2});
+  weight(boundary + "out.bias", {2});
+  weight(boundary + "sub", {256, 8});
   Graph encoder_graph;
   auto* audio = ggml_new_tensor_2d(encoder_graph.ctx.get(), GGML_TYPE_F32, kBins, 64);
   Tensor* positions = nullptr;
@@ -598,9 +631,10 @@ std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view
   const size_t start = prompt.size();
   struct ResetAbort {
     ggml_backend_t backend;
-    ~ResetAbort() { if (backend) ggml_backend_cpu_set_abort_callback(backend, nullptr, nullptr); }
-  } abort{ggml_backend_is_cpu(backend_.get()) ? backend_.get() : nullptr};
-  if (abort.backend) ggml_backend_cpu_set_abort_callback(
+    SetAbortCallback set;
+    ~ResetAbort() { set(backend, nullptr, nullptr); }
+  } abort{backend_.get(), set_abort_callback_};
+  set_abort_callback_(
       abort.backend,
       [](void* data) {
         const auto& callback = *static_cast<const std::function<bool()>*>(data);
