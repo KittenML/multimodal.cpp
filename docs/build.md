@@ -105,7 +105,7 @@ Use the [Android](hardware/android.md) and [iPhone](hardware/iphone.md) guides f
 
 ## Model builds
 
-MiniMax-H3 and Mithi use source setup. The other models are available through `multimodal pull`. The recipes here can also prepare files for a standalone `multimodal-server` build. Install `uv` when a recipe needs a Python environment. Set `HF_TOKEN` for gated publisher files. Launch the server using the generated `server.json` and use the request fields in the [HTTP reference](server.md).
+MiniMax-H3, Mithi and Cohere Transcribe use source setup. The other models are available through `multimodal pull`. The recipes here can also prepare files for a standalone `multimodal-server` build. Install `uv` when a recipe needs a Python environment. Set `HF_TOKEN` for gated publisher files. Launch the server using the generated `server.json` and use the request fields in the [HTTP reference](server.md).
 
 ### Kokoro, Sano, Kyutai and VieNeu
 
@@ -321,7 +321,37 @@ Choose `kitten-asr-small-enhanced` or `kitten-asr-medium-enhanced` for the Enhan
 
 ### Cohere Transcribe
 
-Cohere Transcribe 2.0 support, including Nano and the quantized packs, is experimental. Build Cohere Transcribe 2.0 and convert its checkpoint as on the [model page](models/cohere-transcribe.md). The build also installs `vc-gguf-quantize`. For Cohere Transcribe 2.0 Nano, download and convert the Nano checkpoint, then run it with `--model cohere-transcribe-2.0-nano`.
+Cohere Transcribe 2.0 support, including Nano and the quantized packs, is experimental. It lives in `models/cohere_asr` and runs on a shared ggml build. On Linux, build ggml with every x86-64 or Arm CPU variant, then the CLI and runner. Run the model page commands in the same shell.
+
+```sh
+git init -q build/ggml-source
+git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167
+git -C build/ggml-source checkout --detach FETCH_HEAD
+cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+  -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+cmake --build build/ggml-build --parallel 2
+cmake --install build/ggml-build --prefix "$PWD/build/ggml-sdk"
+cmake --preset cpu -B build/cohere -DMM_MODELS='stub;cohere_asr' -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk"
+cmake --build build/cohere --parallel 2 --target multimodal multimodal-server
+export PATH="$PWD/build/cohere/bin:$PATH" MULTIMODAL_RUNNER_DIR="$PWD/build/cohere/bin"
+multimodal pull cohere-transcribe-2.0
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+multimodal run cohere-transcribe-2.0 speech.wav
+```
+
+For an NVIDIA GPU, replace `-DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON` in the ggml configure command with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=89 '-DCMAKE_INSTALL_RPATH=$ORIGIN'`, using your GPU's compute capability, and configure with `--preset cuda`. For an AMD GPU, use `-DGGML_HIP=ON -DGPU_TARGETS=gfx1100 '-DCMAKE_INSTALL_RPATH=$ORIGIN'` with the `gfx` target of your GPU, and configure with `--preset rocm -DCMAKE_HIP_ARCHITECTURES=gfx1100`. On WSL2, follow the [ROCm driver setup](hardware/amd.md#wsl2) first. On Apple silicon, install the dependencies with `brew install cmake ninja boost nlohmann-json` and replace the same three options with `-DGGML_METAL=ON`. On Linux Arm64, install `gcc-14` and `g++-14` and add `-DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14` to the ggml configure command, because GCC 13 rejects the `+sme` CPU variant. On Windows, complete the [Windows setup](#windows) and use Git Bash. Configure ggml with `-G "Visual Studio 17 2022" -A x64 -DBUILD_SHARED_LIBS=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF`, add `--config Release` to its build and install, and configure with `--preset windows-cpu "-DCMAKE_TOOLCHAIN_FILE=$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"`. Build all targets with `cmake --build build/cohere --config Release --parallel 2`, run `cmake --install build/cohere --config Release --prefix "$PWD/build/cohere-install"` to place the ggml DLLs beside the executables, and use `build/cohere-install/bin` for `PATH` and `MULTIMODAL_RUNNER_DIR`. For Android, build ggml with the NDK r27c toolchain and `-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16 -DGGML_OPENMP=OFF`, then configure `--preset android-arm64` with the ggml SDK and nlohmann_json on `CMAKE_PREFIX_PATH`. The Android build has `multimodal-cli` only.
+
+To build the pack yourself, convert the publisher checkpoint with [`uv`](https://docs.astral.sh/uv/) and Python 3.11 or later. The conversion needs about 8.5 GB of free disk.
+
+```sh
+uvx --from huggingface_hub hf download CohereLabs/cohere-transcribe-2.0 \
+  --revision e7a14c47621a0b2f905fe22e42f601ac0e218201 --local-dir build/cohere-checkpoint
+python3 tools/convert_cohere_transcribe_gguf.py build/cohere-checkpoint cohere-transcribe-2.0-bf16.gguf
+```
+
+The converter checks the checkpoint digest and prints the SHA-256 of the 4.3 GB BF16 pack, which matches the file that `multimodal pull` downloads.
+
+For Cohere Transcribe 2.0 Nano, download and convert the Nano checkpoint. Build `multimodal-cli` and `vc-gguf-quantize` with `cmake --build build/cohere --parallel 2 --target multimodal-cli vc-gguf-quantize`, then run Nano with `multimodal-cli --model cohere-transcribe-2.0-nano --device-kind cpu --pack cohere-transcribe-2.0-nano-bf16.gguf --audio speech.wav`.
 
 ```sh
 uvx --from huggingface_hub hf download CohereLabs/cohere-transcribe-2.0-nano \

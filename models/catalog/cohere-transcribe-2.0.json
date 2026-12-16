@@ -1,0 +1,60 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "cohere-transcribe-2.0",
+  "aliases": [],
+  "name": "Cohere Transcribe 2.0",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "cohere-transcribe-2.0",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "params": {
+    "language": {
+      "type": "enum",
+      "values": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+      "flag": "--language",
+      "server": "language"
+    },
+    "transcript_mode": {
+      "type": "enum",
+      "values": ["verbatim", "clean"],
+      "server": "control.transcript_mode"
+    }
+  },
+  "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "cohere-transcribe-2.0",
+        "backend": "multimodal",
+        "pack": "$file:Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf",
+        "revision": "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+        "dtype": "bf16",
+        "quant": "none"
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "language": "now",
+    "language_detection": "now",
+    "transcript_mode": "now",
+    "long_audio": "now",
+    "beam_size": "planned",
+    "timestamps": "planned",
+    "alignment": "planned",
+    "stream": "planned",
+    "batch": "planned",
+    "quantized_precisions": "planned"
+  }
+}
