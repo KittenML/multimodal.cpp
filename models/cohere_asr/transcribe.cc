@@ -637,7 +637,9 @@ Tensor* Transcriber::Model::attention_projection(ggml_context* g, Tensor* projec
                                10000.f, 1.f, 0.f, 1.f, 0.f, 0.f);
     }
   }
-  return ggml_cont(g, ggml_permute(g, projected, 0, 2, 1, 3));
+  // With one frame, as in a decoder step, the permuted heads are already contiguous and need no copy.
+  auto* heads = ggml_permute(g, projected, 0, 2, 1, 3);
+  return ggml_is_contiguous(heads) ? heads : ggml_cont(g, heads);
 }
 
 Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, const std::string& name,
