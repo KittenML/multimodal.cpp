@@ -254,6 +254,7 @@ class Transcriber::Model {
 
  private:
   Tensor* weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix = false) const;
+  Tensor* vector_weight(const std::string& name, int64_t size) const;
   Tensor* linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias = false);
   Tensor* norm(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias);
@@ -283,6 +284,11 @@ class Transcriber::Model {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
   // Graph builds look up hundreds of weights by name; ggml_get_tensor scans the whole context for each.
   std::unordered_map<std::string_view, Tensor*> by_name_;
+  // F32 copies of the BF16 vectors (norm weights, biases), converted once at load so graphs do not cast them.
+  std::unordered_map<std::string_view, Tensor*> vectors_;
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> vector_ctx_{nullptr, ggml_free};
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> vector_buffer_{
+      nullptr, ggml_backend_buffer_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer_{
       nullptr, ggml_backend_buffer_free};
   Json vocab_;
@@ -388,13 +394,24 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
     by_name_.emplace(tensor->name, tensor);
   }
+  vector_ctx_.reset(ggml_init({ggml_tensor_overhead() * by_name_.size(), nullptr, true}));
+  for (const auto& [name, tensor] : by_name_) {
+    if (tensor->type != GGML_TYPE_BF16 || ggml_n_dims(tensor) != 1) continue;
+    auto* copy = ggml_new_tensor_1d(vector_ctx_.get(), GGML_TYPE_F32, tensor->ne[0]);
+    ggml_set_name(copy, tensor->name);
+    vectors_.emplace(name, copy);
+  }
   check_tensors();
-  buffer_.reset(ggml_backend_alloc_ctx_tensors(weights_.get(), accelerator_ ? accelerator_.get() : backend_.get()));
-  if (!buffer_) throw std::runtime_error("cannot allocate Cohere weights");
+  auto* device = accelerator_ ? accelerator_.get() : backend_.get();
+  buffer_.reset(ggml_backend_alloc_ctx_tensors(weights_.get(), device));
+  vector_buffer_.reset(ggml_backend_alloc_ctx_tensors(vector_ctx_.get(), device));
+  if (!buffer_ || !vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  ggml_backend_buffer_set_usage(vector_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   std::vector<char> staging;
+  std::vector<float> converted;
   for (int64_t i = 0; i <= last; ++i) {
-    auto* tensor = ggml_get_tensor(weights_.get(), gguf_get_tensor_name(pack.get(), i));
+    auto* tensor = by_name_.at(gguf_get_tensor_name(pack.get(), i));
     const auto size = ggml_nbytes(tensor);
     void* target = tensor->data;
     if (accelerator_) {
@@ -405,6 +422,11 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       throw std::runtime_error(std::string("cannot read Cohere tensor ") + tensor->name);
     }
     if (accelerator_) ggml_backend_tensor_set(tensor, staging.data(), 0, size);
+    if (const auto copy = vectors_.find(tensor->name); copy != vectors_.end()) {
+      converted.resize(tensor->ne[0]);
+      ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(target), converted.data(), tensor->ne[0]);
+      ggml_backend_tensor_set(copy->second, converted.data(), 0, ggml_nbytes(copy->second));
+    }
   }
 }
 
@@ -426,14 +448,19 @@ Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_lis
   return tensor;
 }
 
+// The F32 copy of a BF16 vector weight, with the same exact values.
+Tensor* Transcriber::Model::vector_weight(const std::string& name, int64_t size) const {
+  weight(name, {size});
+  return vectors_.at(name);
+}
+
 Tensor* Transcriber::Model::linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
   auto* y = ggml_mul_mat(g, weight(name + ".weight", {x->ne[0], width}, true), x);
-  return bias ? ggml_add(g, y, ggml_cast(g, weight(name + ".bias", {width}), GGML_TYPE_F32)) : y;
+  return bias ? ggml_add(g, y, vector_weight(name + ".bias", width)) : y;
 }
 
 Tensor* Transcriber::Model::norm(ggml_context* g, Tensor* x, const std::string& name) {
-  return ggml_mul(g, ggml_rms_norm(g, x, kNormEps),
-                  ggml_cast(g, weight(name + ".weight", {x->ne[0]}), GGML_TYPE_F32));
+  return ggml_mul(g, ggml_rms_norm(g, x, kNormEps), vector_weight(name + ".weight", x->ne[0]));
 }
 
 Tensor* Transcriber::Model::mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
@@ -520,7 +547,7 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
     const int padding = kernel / 2;
     auto* y = depthwise ? ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1)
                         : ggml_conv_2d(g, w, input, stride, stride, padding, padding, 1, 1);
-    auto* b = ggml_cast(g, weight(name + ".bias", {channels}), GGML_TYPE_F32);
+    auto* b = vector_weight(name + ".bias", channels);
     return ggml_add(g, y, ggml_reshape_3d(g, b, 1, 1, channels));
   };
   x = ggml_silu(g, conv(x, 0, 3, 2, false));
@@ -538,7 +565,7 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
     const auto prefix = name + ".pointwise_conv" + std::to_string(index);
     auto* w = weight(prefix + ".weight", {1, input->ne[0], out});
     auto* y = ggml_mul_mat(g, ggml_reshape_2d(g, w, input->ne[0], out), input);
-    return ggml_add(g, y, ggml_cast(g, weight(prefix + ".bias", {out}), GGML_TYPE_F32));
+    return ggml_add(g, y, vector_weight(prefix + ".bias", out));
   };
   x = pointwise(x, 1, 2 * width);
   auto* a = ggml_view_2d(g, x, width, frames, x->nb[1], 0);
@@ -549,14 +576,12 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
   w = ggml_cast(g, ggml_reshape_4d(g, w, 9, 1, 1, width), GGML_TYPE_F16);
   x = ggml_conv_2d_dw(g, w, ggml_reshape_4d(g, x, frames, 1, width, 1), 1, 1, 4, 0, 1, 1);
   x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
-  auto vector = [&](const char* suffix) {
-    return ggml_cast(g, weight(name + suffix, {width}), GGML_TYPE_F32);
-  };
-  x = ggml_add(g, x, vector(".depthwise_conv.bias"));
-  x = ggml_sub(g, x, vector(".batch_norm.running_mean"));
-  auto* variance = ggml_scale_bias(g, vector(".batch_norm.running_var"), 1.f, 1e-5f);
+  auto channel = [&](const char* suffix) { return vector_weight(name + suffix, width); };
+  x = ggml_add(g, x, channel(".depthwise_conv.bias"));
+  x = ggml_sub(g, x, channel(".batch_norm.running_mean"));
+  auto* variance = ggml_scale_bias(g, channel(".batch_norm.running_var"), 1.f, 1e-5f);
   x = ggml_div(g, x, ggml_sqrt(g, variance));
-  x = ggml_add(g, ggml_mul(g, x, vector(".batch_norm.weight")), vector(".batch_norm.bias"));
+  x = ggml_add(g, ggml_mul(g, x, channel(".batch_norm.weight")), channel(".batch_norm.bias"));
   return pointwise(ggml_silu(g, x), 2, width);
 }
 
