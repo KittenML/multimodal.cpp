@@ -1,12 +1,30 @@
 if(MM_BUILD_CLI)
-  add_executable(multimodal-cli multimodal-cli/main.cc)
+  # The Cohere request check reads --control before any model loads.
+  add_executable(multimodal-cli multimodal-cli/main.cc ../core/src/registry/json_lite.cc)
   target_link_libraries(multimodal-cli PRIVATE multimodal_core)
+  target_include_directories(multimodal-cli PRIVATE "${PROJECT_SOURCE_DIR}")
   mm_target(multimodal-cli)
   set_target_properties(multimodal-cli PROPERTIES BUILD_RPATH_USE_ORIGIN ON INSTALL_RPATH "${MM_EXE_INSTALL_RPATH}")
   install(TARGETS multimodal-cli RUNTIME DESTINATION ${MM_EXE_INSTALL_DIR})
   if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME mm_cli_help COMMAND multimodal-cli --help)
     set_tests_properties(mm_cli_help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: multimodal-cli")
+    if(TARGET mm_model_cohere_asr)
+      add_test(NAME mm_cohere_cli_preflight COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:multimodal-cli>"
+        "-DLANES=${CMAKE_SOURCE_DIR}/config/lanes.json"
+        -P "${CMAKE_SOURCE_DIR}/tests/cohere_cli_preflight.cmake")
+      set_tests_properties(mm_cohere_cli_preflight PROPERTIES LABELS cpu TIMEOUT 10)
+      set(MM_COHERE_TEST_PACK "" CACHE FILEPATH "Pinned full BF16 Cohere GGUF for pack validation")
+      set(MM_COHERE_TEST_AUDIO "" CACHE FILEPATH "WAV fixture for Cohere pack validation")
+      if(MM_COHERE_TEST_PACK AND MM_COHERE_TEST_AUDIO)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME mm_cohere_pack_tensors COMMAND Python3::Interpreter
+          "${PROJECT_SOURCE_DIR}/tests/test_cohere_pack_tensors.py"
+          "$<TARGET_FILE:multimodal-cli>" "${MM_COHERE_TEST_PACK}" "${MM_COHERE_TEST_AUDIO}")
+        set_tests_properties(mm_cohere_pack_tensors PROPERTIES LABELS cpu TIMEOUT 30)
+      endif()
+    endif()
     if("stub" IN_LIST MM_MODELS)
       add_test(NAME mm_cli_output COMMAND "${CMAKE_COMMAND}"
         "-DCLI=$<TARGET_FILE:multimodal-cli>"

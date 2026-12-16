@@ -150,6 +150,9 @@ const LanesTable& LanesTable::builtin() {
     // The plugin's own defaults apply (fp32 direct conv); load options choose the Winograd row.
     add("kokoro", "android-arm64", "vcn-arm64", "X", "fp32", "");
 #endif
+#if defined(MM_HAVE_MODEL_COHERE_ASR) && defined(__linux__) && defined(__x86_64__)
+    add("cohere-transcribe-2.0", "cpu-x86_64", "cohere-asr-ggml-cpu", "X", "bf16", "");
+#endif
     return t;
   }();
   return table;
