@@ -20,6 +20,7 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -280,6 +281,8 @@ class Transcriber::Model {
   bool direct_cuda_ = false;
   int threads_ = 1;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
+  // Graph builds look up hundreds of weights by name; ggml_get_tensor scans the whole context for each.
+  std::unordered_map<std::string_view, Tensor*> by_name_;
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer_{
       nullptr, ggml_backend_buffer_free};
   Json vocab_;
@@ -381,6 +384,10 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       throw std::runtime_error("Cohere GGUF requires BF16 or ggml block-quantized tensors");
     }
   }
+  auto* context = weights_.get();
+  for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
+    by_name_.emplace(tensor->name, tensor);
+  }
   check_tensors();
   buffer_.reset(ggml_backend_alloc_ctx_tensors(weights_.get(), accelerator_ ? accelerator_.get() : backend_.get()));
   if (!buffer_) throw std::runtime_error("cannot allocate Cohere weights");
@@ -402,8 +409,9 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
 }
 
 Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix) const {
-  auto* tensor = ggml_get_tensor(weights_.get(), name.c_str());
-  if (!tensor) throw std::runtime_error("missing Cohere tensor " + name);
+  const auto found = by_name_.find(name);
+  if (found == by_name_.end()) throw std::runtime_error("missing Cohere tensor " + name);
+  auto* tensor = found->second;
   size_t axis = 0;
   for (const auto dim : shape) {
     if (tensor->ne[axis++] != dim) throw std::runtime_error("invalid Cohere tensor shape " + name);
