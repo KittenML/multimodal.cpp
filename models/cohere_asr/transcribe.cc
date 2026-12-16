@@ -622,13 +622,17 @@ DecoderMemory Transcriber::Model::encode(std::span<const float> pcm) {
   DecoderMemory memory;
   memory.ctx.reset(ggml_init({4 * decoder_layers_ * ggml_tensor_overhead(), nullptr, true}));
   if (!memory.ctx) throw std::runtime_error("cannot allocate Cohere decoder memory context");
+  // CUDA flash attention converts F32 keys and values to F16 at every call, so on CUDA they are stored as F16,
+  // the same values, converted once.
+  const auto type = direct_cuda_ ? GGML_TYPE_F16 : GGML_TYPE_F32;
+  auto* m = memory.ctx.get();
   for (int layer = 0; layer < decoder_layers_; ++layer) {
     const auto cross = cross_keys_values(g, x, layer);
     auto& cache = memory.cross[layer];
-    cache = {ggml_dup_tensor(memory.ctx.get(), cross[0]), ggml_dup_tensor(memory.ctx.get(), cross[1])};
+    cache = {ggml_new_tensor(m, type, 4, cross[0]->ne), ggml_new_tensor(m, type, 4, cross[1]->ne)};
     build.add_output(ggml_cpy(g, cross[0], cache[0]));
     build.add_output(ggml_cpy(g, cross[1], cache[1]));
-    for (auto& rows : memory.self[layer]) rows = ggml_new_tensor_3d(memory.ctx.get(), GGML_TYPE_F32, 128, kContext, 4);
+    for (auto& rows : memory.self[layer]) rows = ggml_new_tensor_3d(m, type, 128, kContext, 4);
   }
   auto* device = accelerator_ ? accelerator_.get() : backend_.get();
   memory.buffer.reset(ggml_backend_alloc_ctx_tensors(memory.ctx.get(), device));
@@ -697,7 +701,9 @@ void Transcriber::Model::check_tensors() {
   DecoderMemory memory;
   for (int layer = 0; layer < decoder_layers_; ++layer) {
     memory.cross[layer] = cross_keys_values(e, encoded, layer);
-    for (auto& rows : memory.self[layer]) rows = ggml_new_tensor_3d(g, GGML_TYPE_F32, 128, kContext, 4);
+    for (auto& rows : memory.self[layer]) {
+      rows = ggml_new_tensor_3d(g, direct_cuda_ ? GGML_TYPE_F16 : GGML_TYPE_F32, 128, kContext, 4);
+    }
   }
   decoder(g, ggml_new_tensor_1d(g, GGML_TYPE_I32, 2), ggml_new_tensor_1d(g, GGML_TYPE_I32, 2),
           ggml_new_tensor_2d(g, GGML_TYPE_F16, kContext, 2), memory);
