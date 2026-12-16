@@ -321,7 +321,7 @@ Choose `kitten-asr-small-enhanced` or `kitten-asr-medium-enhanced` for the Enhan
 
 ### Cohere Transcribe
 
-Build Cohere Transcribe 2.0 and convert its checkpoint as on the [model page](models/cohere-transcribe.md). The build also installs `vc-gguf-quantize`. For Cohere Transcribe 2.0 Nano, download and convert the Nano checkpoint, then run it with `--model cohere-transcribe-2.0-nano`.
+Cohere Transcribe 2.0 support, including Nano and the quantized packs, is experimental. Build Cohere Transcribe 2.0 and convert its checkpoint as on the [model page](models/cohere-transcribe.md). The build also installs `vc-gguf-quantize`. For Cohere Transcribe 2.0 Nano, download and convert the Nano checkpoint, then run it with `--model cohere-transcribe-2.0-nano`.
 
 ```sh
 uvx --from huggingface_hub hf download CohereLabs/cohere-transcribe-2.0-nano \
