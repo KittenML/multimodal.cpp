@@ -255,6 +255,7 @@ class Transcriber::Model {
  private:
   Tensor* weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix = false) const;
   Tensor* vector_weight(const std::string& name, int64_t size) const;
+  Tensor* half_weight(const std::string& name, std::initializer_list<int64_t> shape);
   Tensor* linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias = false);
   Tensor* norm(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias);
@@ -286,6 +287,9 @@ class Transcriber::Model {
   std::unordered_map<std::string_view, Tensor*> by_name_;
   // F32 copies of the BF16 vectors (norm weights, biases), converted once at load so graphs do not cast them.
   std::unordered_map<std::string_view, Tensor*> vectors_;
+  // F16 copies of the BF16 convolution kernels, which im2col reads as F16. The graphs check_tensors builds
+  // create them, so they exist before the weights are read.
+  std::unordered_map<std::string_view, Tensor*> halves_;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> vector_ctx_{nullptr, ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> vector_buffer_{
       nullptr, ggml_backend_buffer_free};
@@ -394,7 +398,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
     by_name_.emplace(tensor->name, tensor);
   }
-  vector_ctx_.reset(ggml_init({ggml_tensor_overhead() * by_name_.size(), nullptr, true}));
+  vector_ctx_.reset(ggml_init({2 * ggml_tensor_overhead() * by_name_.size(), nullptr, true}));
   for (const auto& [name, tensor] : by_name_) {
     if (tensor->type != GGML_TYPE_BF16 || ggml_n_dims(tensor) != 1) continue;
     auto* copy = ggml_new_tensor_1d(vector_ctx_.get(), GGML_TYPE_F32, tensor->ne[0]);
@@ -427,6 +431,14 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(target), converted.data(), tensor->ne[0]);
       ggml_backend_tensor_set(copy->second, converted.data(), 0, ggml_nbytes(copy->second));
     }
+    if (const auto copy = halves_.find(tensor->name); copy != halves_.end()) {
+      const auto count = ggml_nelements(tensor);
+      converted.resize(count);
+      std::vector<ggml_fp16_t> half(count);
+      ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(target), converted.data(), count);
+      ggml_fp32_to_fp16_row(converted.data(), half.data(), count);
+      ggml_backend_tensor_set(copy->second, half.data(), 0, ggml_nbytes(copy->second));
+    }
   }
 }
 
@@ -452,6 +464,16 @@ Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_lis
 Tensor* Transcriber::Model::vector_weight(const std::string& name, int64_t size) const {
   weight(name, {size});
   return vectors_.at(name);
+}
+
+// The F16 copy of a BF16 convolution kernel. Converting BF16 to F16 rounds to nearest even, as the graph cast did.
+Tensor* Transcriber::Model::half_weight(const std::string& name, std::initializer_list<int64_t> shape) {
+  auto* tensor = weight(name, shape);
+  if (const auto found = halves_.find(name); found != halves_.end()) return found->second;
+  if (vector_buffer_) throw std::logic_error("Cohere F16 kernel requested after load: " + name);
+  auto* copy = ggml_new_tensor(vector_ctx_.get(), GGML_TYPE_F16, GGML_MAX_DIMS, tensor->ne);
+  ggml_set_name(copy, tensor->name);
+  return halves_.emplace(tensor->name, copy).first->second;
 }
 
 Tensor* Transcriber::Model::linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
@@ -542,8 +564,7 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
   constexpr int channels = 256;
   auto conv = [&](Tensor* input, int index, int kernel, int stride, bool depthwise) {
     const std::string name = "encoder.pre_encode.conv." + std::to_string(index);
-    auto* w = weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
-    w = ggml_cast(g, w, GGML_TYPE_F16);
+    auto* w = half_weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
     const int padding = kernel / 2;
     auto* y = depthwise ? ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1)
                         : ggml_conv_2d(g, w, input, stride, stride, padding, padding, 1, 1);
@@ -572,8 +593,7 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
   auto* b = ggml_view_2d(g, x, width, frames, x->nb[1], width * x->nb[0]);
   x = ggml_mul(g, a, ggml_sigmoid(g, b));
   x = ggml_cont(g, ggml_transpose(g, x));
-  auto* w = weight(name + ".depthwise_conv.weight", {9, 1, width});
-  w = ggml_cast(g, ggml_reshape_4d(g, w, 9, 1, 1, width), GGML_TYPE_F16);
+  auto* w = ggml_reshape_4d(g, half_weight(name + ".depthwise_conv.weight", {9, 1, width}), 9, 1, 1, width);
   x = ggml_conv_2d_dw(g, w, ggml_reshape_4d(g, x, frames, 1, width, 1), 1, 1, 4, 0, 1, 1);
   x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
   auto channel = [&](const char* suffix) { return vector_weight(name + suffix, width); };
