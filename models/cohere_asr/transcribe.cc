@@ -19,6 +19,7 @@
 #include <numeric>
 #include <random>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -111,7 +112,21 @@ struct Graph {
   }
 };
 
+// FFT twiddle factors, stage by stage: the stage of width w starts at w / 2 - 1 and holds w / 2 phases.
+const std::array<std::complex<float>, kFft - 1>& twiddles() {
+  static const auto table = [] {
+    std::array<std::complex<float>, kFft - 1> phases{};
+    for (size_t width = 2; width <= kFft; width *= 2) {
+      const auto angle = -2 * std::numbers::pi_v<float> / static_cast<float>(width);
+      for (size_t j = 0; j < width / 2; ++j) phases[width / 2 - 1 + j] = std::polar(1.f, angle * static_cast<float>(j));
+    }
+    return phases;
+  }();
+  return table;
+}
+
 std::array<float, kFft / 2 + 1> power_spectrum(std::array<std::complex<float>, kFft> x) {
+  const auto& phases = twiddles();
   for (size_t i = 1, j = 0; i < x.size(); ++i) {
     size_t bit = x.size() / 2;
     for (; j & bit; bit /= 2) j ^= bit;
@@ -119,9 +134,8 @@ std::array<float, kFft / 2 + 1> power_spectrum(std::array<std::complex<float>, k
     if (i < j) std::swap(x[i], x[j]);
   }
   for (size_t width = 2; width <= x.size(); width *= 2) {
-    const auto angle = -2 * std::numbers::pi_v<float> / static_cast<float>(width);
     for (size_t j = 0; j < width / 2; ++j) {
-      const auto phase = std::polar(1.f, angle * static_cast<float>(j));
+      const auto phase = phases[width / 2 - 1 + j];
       for (size_t i = j; i < x.size(); i += width) {
         const auto even = x[i];
         const auto odd = x[i + width / 2] * phase;
@@ -136,7 +150,8 @@ std::array<float, kFft / 2 + 1> power_spectrum(std::array<std::complex<float>, k
   return power;
 }
 
-std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16_t> mel) {
+// Frames are independent, so threads split them. Each frame is computed exactly as on one thread.
+std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16_t> mel, int threads) {
   constexpr int window_size = 400;
   const int frames = static_cast<int>(pcm.size()) / kHop;
   std::array<float, window_size> hann{};
@@ -155,19 +170,41 @@ std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16
   }
   std::vector<float> filters(mel.size());
   ggml_bf16_to_fp32_row(mel.data(), filters.data(), static_cast<int64_t>(mel.size()));
-  std::vector<float> features(frames * kBins);
-  for (int frame = 0; frame < frames; ++frame) {
-    std::array<std::complex<float>, kFft> window{};
-    for (int i = 0; i < window_size; ++i) {
-      const int sample = frame * kHop + i - window_size / 2;
-      if (sample >= 0 && sample < static_cast<int>(samples.size())) window[i] = samples[sample] * hann[i];
-    }
-    const auto power = power_spectrum(window);
-    for (int bin = 0; bin < kBins; ++bin) {
-      float sum = std::inner_product(power.begin(), power.end(), filters.begin() + bin * power.size(), 0.f);
-      features[frame * kBins + bin] = std::log(sum + 0x1p-24f);
-    }
+  // Each triangular filter is nonzero over a few spectrum bins. Products with its zero weights add exact zeros
+  // to the nonnegative sum, so summing only the nonzero span gives the same value.
+  constexpr int spectrum = kFft / 2 + 1;
+  std::array<std::pair<int, int>, kBins> spans{};
+  for (int bin = 0; bin < kBins; ++bin) {
+    const auto* row = filters.data() + bin * spectrum;
+    int first = 0, last = spectrum;
+    while (first < last && row[first] == 0.f) ++first;
+    while (last > first && row[last - 1] == 0.f) --last;
+    spans[bin] = {first, last};
   }
+  std::vector<float> features(frames * kBins);
+  const auto transform = [&](int begin, int end) {
+    for (int frame = begin; frame < end; ++frame) {
+      std::array<std::complex<float>, kFft> window{};
+      for (int i = 0; i < window_size; ++i) {
+        const int sample = frame * kHop + i - window_size / 2;
+        if (sample >= 0 && sample < static_cast<int>(samples.size())) window[i] = samples[sample] * hann[i];
+      }
+      const auto power = power_spectrum(window);
+      for (int bin = 0; bin < kBins; ++bin) {
+        const auto [first, last] = spans[bin];
+        const auto* row = filters.data() + bin * spectrum;
+        const float sum = std::inner_product(power.begin() + first, power.begin() + last, row + first, 0.f);
+        features[frame * kBins + bin] = std::log(sum + 0x1p-24f);
+      }
+    }
+  };
+  const int workers = std::clamp(threads, 1, std::max(1, frames / 64));
+  std::vector<std::thread> pool;
+  for (int worker = 1; worker < workers; ++worker) {
+    pool.emplace_back(transform, frames * worker / workers, frames * (worker + 1) / workers);
+  }
+  transform(0, frames / workers);
+  for (auto& thread : pool) thread.join();
   for (int bin = 0; bin < kBins; ++bin) {
     float mean = 0, variance = 0;
     for (int frame = 0; frame < frames; ++frame) mean += features[frame * kBins + bin];
@@ -241,6 +278,7 @@ class Transcriber::Model {
   SetAbortCallback set_abort_callback_ = nullptr;
   Backend accelerator_;
   bool direct_cuda_ = false;
+  int threads_ = 1;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer_{
       nullptr, ggml_backend_buffer_free};
@@ -255,7 +293,7 @@ class Transcriber::Model {
 
 Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backend accelerator,
                           std::string_view checkpoint)
-    : accelerator_(std::move(accelerator)) {
+    : accelerator_(std::move(accelerator)), threads_(std::clamp(threads, 1, 64)) {
   if (!backend_) throw std::runtime_error("cannot initialize Cohere CPU backend. Install a matching ggml CPU module.");
   auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_.get()));
   const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
@@ -263,7 +301,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   set_abort_callback_ = reinterpret_cast<SetAbortCallback>(
       ggml_backend_reg_get_proc_address(registry, "ggml_backend_set_abort_callback"));
   if (!set_threads || !set_abort_callback_) throw std::runtime_error("incompatible Cohere ggml CPU backend");
-  set_threads(backend_.get(), std::clamp(threads, 1, 64));
+  set_threads(backend_.get(), threads_);
 #ifdef MM_COHERE_CUDA
   direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
 #endif
@@ -540,7 +578,7 @@ DecoderMemory Transcriber::Model::encode(std::span<const float> pcm) {
   const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
   std::vector<ggml_bf16_t> mel_filters(257 * 128);
   ggml_backend_tensor_get(filters, mel_filters.data(), 0, ggml_nbytes(filters));
-  const auto features = log_mel(pcm, mel_filters);
+  const auto features = log_mel(pcm, mel_filters, threads_);
   Graph build;
   auto* g = build.ctx.get();
   auto* audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, static_cast<int64_t>(features.size() / kBins));
