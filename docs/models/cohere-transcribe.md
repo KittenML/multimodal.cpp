@@ -8,9 +8,7 @@ Save a mono recording as `speech.wav` or download this sample.
 curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
 ```
 
-Use a Linux x86-64 CPU development build with the shared ggml 1.2 SDK and `-DMM_MODELS='stub;cohere_asr' -DMM_BUILD_SERVER=ON`. Put the full BF16 pack at `cohere-transcribe-2.0-bf16.gguf` in your working directory. The pack is pending in the [KittenML GGUF repository](https://huggingface.co/KittenML/multimodal.cpp-ggufs).
-
-CUDA, ROCm, Metal and Vulkan builds still need device verification.
+From a Linux x86-64 source checkout, build with the shared ggml 1.2 SDK and `-DMM_MODELS='stub;cohere_asr' -DMM_BUILD_SERVER=ON`. Put the full BF16 pack at `cohere-transcribe-2.0-bf16.gguf` in your working directory. The Cohere pack is awaiting publication in the [KittenML GGUF repository](https://huggingface.co/KittenML/multimodal.cpp-ggufs).
 
 ### Transcription
 
@@ -31,7 +29,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Languages
 
-Omit the language to detect it automatically. Use `--language en` on the CLI or `language=en` over HTTP to select English. English and Spanish were verified on Linux CPU.
+Omit the language to detect it automatically. Use `--language en` on the CLI or `language=en` over HTTP to select English.
 
 ### Transcript mode
 
@@ -42,11 +40,5 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=cohere-transcribe-2.0 -F file=@speech.wav \
   -F 'control={"transcript_mode":"clean"}' -F response_format=text
 ```
-
-Long-audio chunking, VAD, beam search, timestamps, forced alignment, batching and streaming are pending.
-
-## Precisions and memory
-
-The experimental runner uses the full BF16 GGUF. A Linux CPU run used about 4.2 GiB of peak host memory. [Benchmarks](../benchmarks.md)
 
 [Build from source](../build.md)
