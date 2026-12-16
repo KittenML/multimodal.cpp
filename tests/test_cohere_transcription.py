@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 
 
-def post(url, model, audio, **fields):
+def request(url, model, audio, **fields):
     boundary = "mm-cohere-golden-fixture"
     body = bytearray()
     for name, value in {"model": model, **fields}.items():
@@ -20,11 +20,35 @@ def post(url, model, audio, **fields):
                 'Content-Type: audio/wav\r\n\r\n'.encode())
     body.extend(audio)
     body.extend(f"\r\n--{boundary}--\r\n".encode())
-    request = urllib.request.Request(url.rstrip("/") + "/v1/audio/transcriptions", body, {
+    return urllib.request.Request(url.rstrip("/") + "/v1/audio/transcriptions", body, {
         "Content-Type": f"multipart/form-data; boundary={boundary}",
     })
-    with urllib.request.urlopen(request, timeout=360) as response:
+
+
+def post(url, model, audio, **fields):
+    with urllib.request.urlopen(request(url, model, audio, **fields), timeout=360) as response:
         return json.load(response)
+
+
+def post_stream(url, model, audio, **fields):
+    """Returns the text deltas, the final transcript and the seconds to the first delta of a stream=true request."""
+    start = time.perf_counter()
+    deltas, first = [], None
+    with urllib.request.urlopen(request(url, model, audio, stream="true", **fields), timeout=360) as response:
+        if not response.headers.get("Content-Type", "").startswith("text/event-stream"):
+            raise AssertionError(f"stream=true returned {response.headers.get('Content-Type')!r}")
+        for line in response:
+            if not line.startswith(b"data:"):
+                continue
+            event = json.loads(line[5:])
+            if event["type"] == "transcript.text.delta":
+                first = first if first is not None else time.perf_counter() - start
+                deltas.append(event["delta"])
+            elif event["type"] == "transcript.text.done":
+                return deltas, event["text"], first
+            else:
+                raise AssertionError(f"unexpected stream event {event!r}")
+    raise AssertionError("stream ended without transcript.text.done")
 
 
 def main():
@@ -43,9 +67,12 @@ def main():
     parser.add_argument("--language", choices=["en", "es"], action="append")
     parser.add_argument("--mode", choices=["verbatim", "clean"], default="verbatim")
     parser.add_argument("--auto", action="store_true", help="omit request language")
+    parser.add_argument("--stream", action="store_true", help="request stream=true and check the text deltas")
     args = parser.parse_args()
     if bool(args.cli) == bool(args.server) or (args.cli and not args.pack):
         parser.error("provide --server, or --cli together with --pack")
+    if args.stream and not args.server:
+        parser.error("--stream needs --server")
     samples = json.loads((args.fixtures / "transcripts.json").read_text(encoding="utf-8"))["samples"]
     for language, filename in {"en": "english.wav", "es": "spanish.wav"}.items():
         if args.language and language not in args.language:
@@ -72,13 +99,21 @@ def main():
             if not match:
                 raise AssertionError(f"Invalid native CLI transcript: {result.stdout!r}")
             got = match[1]
+        elif args.stream:
+            fields = {} if args.auto else {"language": language}
+            deltas, got, first = post_stream(args.server, args.model, audio, control=control, **fields)
+            # The deltas arrive while the transcript is decoded and add up to it.
+            if len(deltas) < 2 or "".join(deltas).lstrip() != got:
+                raise AssertionError(f"{len(deltas)} deltas {deltas!r} do not add up to {got!r}")
         else:
             fields = {} if args.auto else {"language": language}
             got = post(args.server, args.model, audio, control=control, **fields)["text"]
         elapsed = time.perf_counter() - start
         print(json.dumps({"fixture": sample["sample_id"], "sha256": digest, "language": language,
                           "mode": args.mode, "auto": args.auto, "seconds": elapsed,
-                          "exact": got == expected, "text": got}, ensure_ascii=False), flush=True)
+                          "exact": got == expected, "text": got,
+                          **({"first_delta_seconds": first, "deltas": len(deltas)} if args.stream else {})},
+                         ensure_ascii=False), flush=True)
         if got != expected:
             raise AssertionError(f"{sample['sample_id']}: expected {expected!r}, got {got!r}")
     if args.server:

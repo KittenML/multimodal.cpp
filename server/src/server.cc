@@ -163,7 +163,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   std::string rid_, route_, model_, ctype_, voice_, format_;
   bool keep_alive_ = true, active_ = false, done_ = false, headers_sent_ = false, sse_ = false;
   bool writing_ = false, watching_ = false, finish_after_write_ = false, closed_ = false, read_next_ = false;
-  bool asr_ = false, asr_stream_ = false, counted_ = false;
+  bool asr_ = false, asr_stream_ = false, asr_partial_ = false, counted_ = false;
   bool media_ = false;
   int benchmark_rate_ = 0;
   std::string asr_format_;
@@ -918,6 +918,7 @@ void HttpSession::transcriptions() {
   p.word_timestamps = want_words_;
   p.segment_timestamps = want_words_ || want_segments_ || asr_format_ == "verbose_json" || asr_format_ == "srt" ||
                          asr_format_ == "vtt";
+  p.partial_text = asr_stream_;
   const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
   p.deadline_ns = deadline_ns;
   audio_s_ = double(p.pcm.size()) / rate;
@@ -925,6 +926,7 @@ void HttpSession::transcriptions() {
   benchmark_rate_ = 0;
   sse_ = asr_stream_;
   asr_segments_ = json::array();
+  asr_partial_ = false;
   active_ = true;
   done_ = headers_sent_ = finish_after_write_ = false;
   bytes_ = 0;
@@ -1152,15 +1154,20 @@ void HttpSession::emit_audio(std::string&& b) {
 }
 
 void HttpSession::deliver_event(const json& ev) {
-  if (done_ || closed_ || !active_) return;
-  if (asr_ && ev.value("type", "") == "segment") {
+  if (done_ || closed_ || !active_ || !asr_) return;
+  const auto type = ev.value("type", "");
+  const auto send_delta = [&](const std::string& text) {
+    if (!headers_sent_) begin_stream("text/event-stream");
+    if (!t_first_) t_first_ = vc::now_ns();
+    enqueue(chunk("data: " + json{{"type", "transcript.text.delta"}, {"delta", text}}.dump() + "\n\n"));
+  };
+  if (type == "transcript.text.delta" && sse_) {
+    // A model that streams a segment's text as it decodes sends all of it this way, so its segment adds nothing.
+    asr_partial_ = true;
+    send_delta(ev.value("delta", ""));
+  } else if (type == "segment") {
     asr_segments_.push_back(ev["segment"]);
-    if (sse_) {
-      if (!headers_sent_) begin_stream("text/event-stream");
-      if (!t_first_) t_first_ = vc::now_ns();
-      std::string text = ev["segment"].value("text", "");
-      enqueue(chunk("data: " + json{{"type", "transcript.text.delta"}, {"delta", text}}.dump() + "\n\n"));
-    }
+    if (sse_ && !std::exchange(asr_partial_, false)) send_delta(ev["segment"].value("text", ""));
   }
 }
 

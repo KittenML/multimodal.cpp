@@ -468,6 +468,7 @@ class VcBackend final : public Backend {
                                            : MM_TIMESTAMPS_NONE;
     ap.temperature = a.temperature;
     ap.beam_size = a.beam_size;
+    if (a.partial_text) ap.flags |= MM_REQ_PARTIAL_TEXT;
     ap.request_id = a.request_id.empty() ? nullptr : a.request_id.c_str();
     ap.deadline_ns = a.deadline_ns;
     const std::string control = a.control.is_object() && !a.control.empty() ? a.control.dump() : std::string();
@@ -718,7 +719,7 @@ class VcBackend final : public Backend {
         break;
       case MM_EVENT_TRANSCRIPT: {
         if (!ev.is_final) {
-          if (r.asr_stream && ev.text && *ev.text)
+          if ((r.asr_stream || r.asr.partial_text) && ev.text && *ev.text)
             r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", ev.text}});
           break;
         }
