@@ -10,7 +10,9 @@
 // --config are replaced with real paths.
 // The app writes Documents/logs/runner.log (stderr of every runner) and Documents/logs/status.json:
 //   {"state": "starting|running|exited|failed", "runners": [...], "exit_code": N, "error": "...",
-//    "footprint_mib": N, "footprint_peak_mib": N, "pid": N, "job_id": "..."}
+//    "footprint_mib": N, "footprint_peak_mib": N, "pid": N, "job_id": "...", "beat": N, "background": bool}
+// The app rewrites the status every second with a new "beat": a status that stops changing while the app is on screen
+// ("background" false) means iOS stopped the app.
 // Launch arguments override the job file: `--job PATH` reads another job file.
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -43,6 +45,7 @@ std::mutex status_mutex;
 json status = {{"state", "starting"}};
 std::atomic<int> running{0};
 std::atomic<double> peak_mib{0};
+long beats = 0;  // status writes, guarded by status_mutex
 
 std::string slurp(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -80,6 +83,7 @@ void write_status() {
   // 12 GB iPhone by default; the increased-memory-limit entitlement raises it.
   if (now >= 0) status["memory_limit_mib"] = now + os_proc_available_memory() / 1048576.0;
   status["pid"] = getpid();
+  status["beat"] = ++beats;
   const auto path = docs + "/logs/status.json";
   {
     std::ofstream file(path + ".tmp");
@@ -269,6 +273,12 @@ void* start(void*) {
   [controller.view addSubview:self.label];
   self.window.rootViewController = controller;
   [self.window makeKeyAndVisible];
+  // A suspended app stops writing its status: say so first, so the CLI keeps waiting instead of reporting a stop.
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil
+                  usingBlock:^(NSNotification*) { set_status("background", true); }];
+  [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil
+                  usingBlock:^(NSNotification*) { set_status("background", false); }];
   [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer*) {
     write_status();
     json copy;
