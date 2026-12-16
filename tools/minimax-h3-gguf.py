@@ -14,16 +14,78 @@ import sys
 COMPONENTS = (("text_encoder", "model.safetensors.index.json"),
               ("transformer_diffusers", "diffusion_pytorch_model.safetensors.index.json"),
               ("vae_diffusers", "diffusion_pytorch_model.safetensors"))
-CONFIGS = ("tokenizer/tokenizer.json", "vae_diffusers/config.json", "transformer_diffusers/config.json",
+TOKENIZER = "tokenizer/tokenizer.json"
+CONFIGS = ("vae_diffusers/config.json", "transformer_diffusers/config.json",
            "text_encoder/config.json", "model_index.json")
 GGML_TYPES = {"BF16": 30, "F32": 0}
 ALIGNMENT = 32
 REVISION = "8ced60068623def5b74b4d10558117cb61d6482d"
+# ICU Split pattern from tokenizer/tokenizer.json at REVISION.
+SPLIT_PATTERN = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
 
 
 def text(value):
     data = value.encode()
     return struct.pack("<Q", len(data)) + data
+
+
+def read_tokenizer(path):
+    try:
+        raw = path.read_bytes()
+        config = json.loads(raw)
+        model = config["model"]
+        if (model["type"] != "BPE" or model["dropout"] is not None or model["unk_token"] is not None
+                or model.get("byte_fallback", False) is not False or model.get("ignore_merges", False) is not False
+                or model["continuing_subword_prefix"] not in (None, "")
+                or model["end_of_word_suffix"] not in (None, "")):
+            raise ValueError("expected the native byte-level BPE model")
+        pre = config["pre_tokenizer"]
+        split, byte_level = pre["pretokenizers"]
+        pattern = split["pattern"]["Regex"]
+        if (config["normalizer"]["type"] != "NFC" or pre["type"] != "Sequence"
+                or split["type"] != "Split" or split["behavior"] != "Isolated" or split["invert"] is not False
+                or byte_level["type"] != "ByteLevel" or byte_level["add_prefix_space"] is not False
+                or byte_level["use_regex"] is not False):
+            raise ValueError("expected NFC normalization and isolated Split followed by ByteLevel")
+        if pattern != SPLIT_PATTERN:
+            raise ValueError(f"expected the pinned MiniMax-H3-Image Split pattern from {REVISION}")
+
+        vocab = model["vocab"]
+        if not isinstance(vocab, dict) or any(type(i) is not int or not 0 <= i < 2**31 for i in vocab.values()):
+            raise ValueError("expected model.vocab with nonnegative 32-bit token IDs")
+        replacement = 256
+        for byte in range(256):
+            if 33 <= byte <= 126 or 161 <= byte <= 172 or byte >= 174:
+                symbol = chr(byte)
+            else:
+                symbol = chr(replacement)
+                replacement += 1
+            if symbol not in vocab:
+                raise ValueError(f"model.vocab is missing the symbol for byte {byte}")
+
+        if not isinstance(model["merges"], list):
+            raise ValueError("expected a model.merges array")
+        for index, pair in enumerate(model["merges"]):
+            if isinstance(pair, str):
+                pair = pair.split(" ")
+            if (not isinstance(pair, list) or len(pair) != 2
+                    or any(not isinstance(part, str) or not part or part not in vocab for part in pair)
+                    or "".join(pair) not in vocab):
+                raise ValueError(f"invalid model.merges entry {index}")
+
+        if not isinstance(config["added_tokens"], list):
+            raise ValueError("expected an added_tokens array")
+        for token in config["added_tokens"]:
+            if (not isinstance(token["content"], str) or not token["content"]
+                    or type(token["id"]) is not int or not 0 <= token["id"] < 2**31
+                    or any(token[flag] is not False for flag in ("normalized", "single_word", "lstrip", "rstrip"))):
+                raise ValueError("invalid or unsupported added token")
+        return raw
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise SystemExit(f"{path}: invalid tokenizer: {error}") from None
 
 
 def tensors(directory, entry):
@@ -85,6 +147,7 @@ def write(directory, entry, output, component):
 
 def main():
     source, pack = (Path(arg) for arg in sys.argv[1:3])
+    tokenizer = read_tokenizer(source / TOKENIZER)
     report = []
     for component, entry in COMPONENTS:
         (pack / component).mkdir(parents=True, exist_ok=True)
@@ -95,6 +158,8 @@ def main():
         if (source / name).exists():
             (pack / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, pack / name)
+    (pack / TOKENIZER).parent.mkdir(parents=True, exist_ok=True)
+    (pack / TOKENIZER).write_bytes(tokenizer)
     print(json.dumps(report, indent=2))
 
 
