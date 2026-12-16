@@ -61,6 +61,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_catalog_manifest_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_catalog_manifest_test PROPERTIES LABELS cpu)
+  add_test(NAME mm_model_docs_test COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_model_docs.py" --root "${PROJECT_SOURCE_DIR}")
+  set_tests_properties(mm_model_docs_test PROPERTIES LABELS cpu)
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)

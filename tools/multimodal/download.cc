@@ -329,8 +329,12 @@ std::string asset_url(const std::string& file) {
     }
   }
   const auto& pinned = release();
-  return endpoint + '/' + pinned.at("repository").get<std::string>() + "/resolve/" +
-         pinned.at("revision").get<std::string>() + '/' + encoded;
+  // A file published after the pinned revision names its own commit. The cache folder stays the release's.
+  auto revision = pinned.at("revision").get<std::string>();
+  if (const auto files = pinned.find("file_revisions"); files != pinned.end()) {
+    if (const auto entry = files->find(file); entry != files->end()) revision = entry->get<std::string>();
+  }
+  return endpoint + '/' + pinned.at("repository").get<std::string>() + "/resolve/" + revision + '/' + encoded;
 }
 
 struct Transfer {

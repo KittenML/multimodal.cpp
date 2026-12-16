@@ -27,11 +27,11 @@ foreach(kind cuda hip metal vulkan)
 endforeach()
 
 execute_process(
-  COMMAND "${CLI}" --model cohere-transcribe-2.0 --device-kind cuda
-    --lane nvidia --lanes "${LANES}" --pack missing-cohere.gguf --audio missing-cohere.wav
+  COMMAND "${CLI}" --model cohere-transcribe-2.0 --device-kind hip
+    --lane amd --lanes "${LANES}" --pack missing-cohere.gguf --audio missing-cohere.wav
   RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT status STREQUAL "1" OR NOT output STREQUAL "" OR NOT error MATCHES "no active backend")
-  message(FATAL_ERROR "Expected an inactive NVIDIA lane, got ${status}: ${output}${error}")
+  message(FATAL_ERROR "Expected an inactive AMD lane, got ${status}: ${output}${error}")
 endif()
 
 execute_process(

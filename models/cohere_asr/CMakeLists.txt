@@ -29,13 +29,21 @@ elseif(MM_GPU STREQUAL "CUDA")
   set(cohere_ggml_libraries ggml ggml-base ggml-cpu ggml-cuda)
 endif()
 
-# Ship the linked ggml runtime with the opt-in Linux package.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# Install the linked ggml runtime beside the server: shared libraries in lib, Windows DLLs in bin.
+if(WIN32)
+  foreach(lib IN LISTS cohere_ggml_libraries)
+    # The imported location is the import library. The SDK installs the DLL in its bin directory.
+    set(ggml_dll "${GGML_LIB_DIR}/../bin/${lib}.dll")
+    if(EXISTS "${ggml_dll}")
+      install(FILES "${ggml_dll}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+  endforeach()
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
   foreach(lib IN LISTS cohere_ggml_libraries)
     get_target_property(ggml_library ggml::${lib} IMPORTED_LOCATION)
-    if(ggml_library MATCHES "[.]so([.]|$)")
-      # ggml exports UNKNOWN imported targets. Follow the SDK's SONAME chain.
-      if(ggml_library MATCHES "[.]so$" AND IS_SYMLINK "${ggml_library}")
+    if(ggml_library MATCHES "[.]so([.]|$)|[.]dylib$")
+      # ggml exports UNKNOWN imported targets. Follow the SDK's SONAME or install-name chain.
+      if(ggml_library MATCHES "[.](so|dylib)$" AND IS_SYMLINK "${ggml_library}")
         file(READ_SYMLINK "${ggml_library}" ggml_soname)
         cmake_path(GET ggml_library PARENT_PATH ggml_libdir)
         cmake_path(ABSOLUTE_PATH ggml_soname BASE_DIRECTORY "${ggml_libdir}" NORMALIZE)
