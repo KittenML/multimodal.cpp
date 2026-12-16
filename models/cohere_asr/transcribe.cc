@@ -128,6 +128,9 @@ class Executor {
     }
   }
 
+  // Whether one backend runs the whole graph, so an event recorded on it after the graph marks its end.
+  bool direct() const { return backend_ != nullptr; }
+
   void finish() {
     if (backend_) {
       ggml_backend_synchronize(backend_);
@@ -268,6 +271,8 @@ struct DecoderMemory {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx{nullptr, ggml_free};
   std::array<std::array<Tensor*, 2>, kMaxDecoderLayers> cross{};
   std::array<std::array<Tensor*, 2>, kMaxDecoderLayers> self{};
+  // Two one-token slots on the device: a queued pass writes its greedy token into one and the next pass reads it.
+  std::array<Tensor*, 2> next{};
 };
 
 // A decoder graph for a fixed number of new tokens. It is built and allocated once per chunk and run
@@ -280,6 +285,8 @@ struct DecoderPass {
   Tensor* positions = nullptr;
   Tensor* mask = nullptr;
   Tensor* logits = nullptr;
+  // The device slot this pass writes its greedy token into, when it feeds a queued pass.
+  Tensor* next = nullptr;
 };
 
 class Transcriber::Model {
@@ -314,8 +321,13 @@ class Transcriber::Model {
   Tensor* decoder(ggml_context* g, Tensor* input, Tensor* positions, Tensor* mask, const DecoderMemory& memory);
   void check_tensors();
   DecoderMemory encode(std::span<const float> pcm, Graph& build);
-  DecoderPass decoder_pass(const DecoderMemory& memory, int count, Executor& run);
+  DecoderPass decoder_pass(const DecoderMemory& memory, int count, Executor& run, Tensor* input = nullptr,
+                           Tensor* next = nullptr);
+  void set_inputs(DecoderPass& pass, std::span<const int32_t> tokens, int position, int count);
+  int greedy_token(DecoderPass& pass);
   int predict(DecoderPass& pass, std::span<const int32_t> tokens, int position);
+  std::string generate(const DecoderMemory& memory, std::vector<int32_t>& prompt, size_t start,
+                       const std::function<bool()>& cancelled);
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
   Backend backend_{init_cpu_backend(), ggml_backend_free};
@@ -348,7 +360,10 @@ class Transcriber::Model {
   // with their compute buffers.
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> memory_buffer_{
       nullptr, ggml_backend_buffer_free};
-  Executor encoder_run_, prefill_run_, step_run_;
+  Executor encoder_run_, prefill_run_, step_run_, queued_step_run_;
+  // Whether decoder steps are queued on the accelerator one ahead of the host, with the device choosing each step's
+  // token and the host checking it: for a device that shares memory with the host and has events.
+  bool queue_steps_ = false;
   Json vocab_;
   std::vector<std::string> tokens_;
   std::vector<bool> special_;
@@ -372,6 +387,14 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
 #ifdef MM_COHERE_CUDA
   direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
 #endif
+  if (accelerator_) {
+    // A device that can use host memory as its buffers shares the host's memory, so setting a pass's inputs and
+    // reading its scores are plain copies that do not wait for the device's queue, and the host can do them while
+    // another pass runs.
+    ggml_backend_dev_props props{};
+    ggml_backend_dev_get_props(ggml_backend_get_device(accelerator_.get()), &props);
+    queue_steps_ = props.caps.events && props.caps.buffer_from_host_ptr;
+  }
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   const auto length = file.tellg();
   if (length <= 0) throw std::runtime_error("cannot open Cohere GGUF");
@@ -800,7 +823,7 @@ DecoderMemory Transcriber::Model::encode(std::span<const float> pcm, Graph& buil
   auto* x = encoder(g, audio, &positions);
   const auto frames = x->ne[1];
   DecoderMemory memory;
-  memory.ctx.reset(ggml_init({4 * decoder_layers_ * ggml_tensor_overhead(), nullptr, true}));
+  memory.ctx.reset(ggml_init({(4 * decoder_layers_ + 2) * ggml_tensor_overhead(), nullptr, true}));
   if (!memory.ctx) throw std::runtime_error("cannot allocate Cohere decoder memory context");
   // CUDA flash attention converts F32 keys and values to F16 at every call, so on CUDA they are stored as F16,
   // the same values, converted once.
@@ -813,6 +836,9 @@ DecoderMemory Transcriber::Model::encode(std::span<const float> pcm, Graph& buil
     build.add_output(ggml_cpy(g, cross[0], cache[0]));
     build.add_output(ggml_cpy(g, cross[1], cache[1]));
     for (auto& rows : memory.self[layer]) rows = ggml_new_tensor_3d(m, type, 128, kContext, 4);
+  }
+  if (queue_steps_) {
+    for (auto& slot : memory.next) slot = ggml_new_tensor_1d(m, GGML_TYPE_I32, 1);
   }
   // The memory goes at the start of the model's buffer, which grows first when this chunk needs more.
   auto* buffer_type = ggml_backend_get_default_buffer_type(accelerator_ ? accelerator_.get() : backend_.get());
@@ -905,33 +931,49 @@ void Transcriber::Model::check_tensors() {
           ggml_new_tensor_2d(g, GGML_TYPE_F16, kContext, 2), memory);
 }
 
-DecoderPass Transcriber::Model::decoder_pass(const DecoderMemory& memory, int count, Executor& run) {
+// A decoder pass reads its tokens from the host, or from the device slot input that the pass before it wrote. When
+// next is set, the pass also writes its greedy token into that slot.
+DecoderPass Transcriber::Model::decoder_pass(const DecoderMemory& memory, int count, Executor& run, Tensor* input,
+                                             Tensor* next) {
   DecoderPass pass;
   pass.run = &run;
+  pass.next = next;
   auto* g = pass.build.ctx.get();
-  pass.tokens = ggml_new_tensor_1d(g, GGML_TYPE_I32, count);
+  pass.tokens = input ? input : ggml_new_tensor_1d(g, GGML_TYPE_I32, count);
   pass.positions = ggml_new_tensor_1d(g, GGML_TYPE_I32, count);
   pass.mask = ggml_new_tensor_2d(g, GGML_TYPE_F16, kContext, count);
-  for (auto* tensor : {pass.tokens, pass.positions, pass.mask}) ggml_set_input(tensor);
+  for (auto* tensor : {pass.positions, pass.mask}) ggml_set_input(tensor);
+  if (!input) ggml_set_input(pass.tokens);
   pass.logits = decoder(g, pass.tokens, pass.positions, pass.mask, memory);
   pass.build.add_output(pass.logits);
+  if (next) pass.build.add_output(ggml_cpy(g, ggml_argmax(g, pass.logits), next));
   run.prepare(pass.build.graph, accelerator_.get(), backend_.get(), direct_cuda_);
   return pass;
 }
 
-// Runs the decoder on tokens at positions position, position + 1, ... and returns the greedy next token.
-int Transcriber::Model::predict(DecoderPass& pass, std::span<const int32_t> tokens, int position) {
-  const auto count = static_cast<int>(tokens.size());
+// Sets a pass's inputs for count tokens at positions position, position + 1, ...; tokens is empty when the pass
+// reads them from the device.
+void Transcriber::Model::set_inputs(DecoderPass& pass, std::span<const int32_t> tokens, int position, int count) {
   std::vector<int32_t> positions(count);
   std::iota(positions.begin(), positions.end(), position);
   std::vector<ggml_fp16_t> mask(static_cast<size_t>(kContext) * count, ggml_fp32_to_fp16(-INFINITY));
   for (int q = 0; q < count; ++q) {
     std::fill_n(mask.begin() + static_cast<size_t>(q) * kContext, position + q + 1, ggml_fp32_to_fp16(0.f));
   }
-  ggml_backend_tensor_set(pass.tokens, tokens.data(), 0, tokens.size_bytes());
+  if (!tokens.empty()) ggml_backend_tensor_set(pass.tokens, tokens.data(), 0, tokens.size_bytes());
   ggml_backend_tensor_set(pass.positions, positions.data(), 0, positions.size() * sizeof(int32_t));
   ggml_backend_tensor_set(pass.mask, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+}
+
+// Runs the decoder on tokens at positions position, position + 1, ... and returns the greedy next token.
+int Transcriber::Model::predict(DecoderPass& pass, std::span<const int32_t> tokens, int position) {
+  set_inputs(pass, tokens, position, static_cast<int>(tokens.size()));
   pass.run->compute(pass.build.graph);
+  return greedy_token(pass);
+}
+
+// The greedy token of a finished pass, the first of the highest scores, read on the host.
+int Transcriber::Model::greedy_token(DecoderPass& pass) {
   std::vector<float> scores(tokens_.size());
   ggml_backend_tensor_get(pass.logits, scores.data(), 0, scores.size() * sizeof(float));
   if (!std::all_of(scores.begin(), scores.end(), [](float score) { return std::isfinite(score); })) {
@@ -989,27 +1031,98 @@ std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view
       const_cast<std::function<bool()>*>(&cancelled));
   Graph encoder_graph;
   const auto memory = encode(pcm, encoder_graph);
-  // The decoder graphs are built while the encoder runs. The prompt runs as one prefill pass. Each later step
-  // feeds only the newest token.
+  return generate(memory, prompt, start, cancelled);
+}
+
+// Greedy decoding of the transcript after the prompt. The prompt runs as one prefill pass. Each later step feeds
+// only the newest token.
+std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vector<int32_t>& prompt, size_t start,
+                                         const std::function<bool()>& cancelled) {
+  const auto limit = [] {
+    return std::runtime_error("Cohere transcription reached its token limit before end of transcript");
+  };
+  const auto check_cancelled = [&] {
+    if (cancelled && cancelled()) throw std::runtime_error("Cohere transcription cancelled");
+  };
+  // The decoder graphs are built while the encoder runs.
   struct Finish {
     Executor& run;
     ~Finish() { run.finish(); }
   };
-  std::optional<DecoderPass> prefill, step;
+  std::optional<DecoderPass> prefill;
+  std::array<std::optional<DecoderPass>, 2> steps;
   {
     Finish encoded{encoder_run_};
-    prefill.emplace(decoder_pass(memory, kPromptTokens, prefill_run_));
-    step.emplace(decoder_pass(memory, 1, step_run_));
+    if (queue_steps_) {
+      prefill.emplace(decoder_pass(memory, kPromptTokens, prefill_run_, nullptr, memory.next[0]));
+      steps[0].emplace(decoder_pass(memory, 1, step_run_, memory.next[0], memory.next[1]));
+      steps[1].emplace(decoder_pass(memory, 1, queued_step_run_, memory.next[1], memory.next[0]));
+    } else {
+      prefill.emplace(decoder_pass(memory, kPromptTokens, prefill_run_));
+      steps[0].emplace(decoder_pass(memory, 1, step_run_));
+    }
   }
-  while (prompt.size() < kContext) {
-    if (cancelled && cancelled()) throw std::runtime_error("Cohere transcription cancelled");
-    const auto position = static_cast<int>(prompt.size()) - 1;
-    const auto token = prompt.size() == start ? predict(*prefill, prompt, 0)
-                                              : predict(*step, std::span(prompt).last(1), position);
+  if (!queue_steps_ || !prefill_run_.direct() || !step_run_.direct() || !queued_step_run_.direct()) {
+    while (prompt.size() < kContext) {
+      check_cancelled();
+      const auto position = static_cast<int>(prompt.size()) - 1;
+      const auto token = prompt.size() == start ? predict(*prefill, prompt, 0)
+                                                : predict(*steps[0], std::span(prompt).last(1), position);
+      if (token == kEndOfText) return decode(prompt, start);
+      prompt.push_back(token);
+    }
+    throw limit();
+  }
+  // Each step is queued before the host waits for the pass before it, so the accelerator does not wait for the host
+  // between steps. A pass writes its greedy token into the slot the queued step reads. The host still reads every
+  // pass's scores and picks the token itself. Where the device broke a tie between equal scores differently, the
+  // queued step runs again with the host's token, so the transcript is the one host-chosen tokens give.
+  auto* backend = accelerator_.get();
+  using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
+  std::array<Event, 3> done{Event{ggml_backend_event_new(ggml_backend_get_device(backend)), ggml_backend_event_free},
+                            Event{ggml_backend_event_new(ggml_backend_get_device(backend)), ggml_backend_event_free},
+                            Event{ggml_backend_event_new(ggml_backend_get_device(backend)), ggml_backend_event_free}};
+  for (const auto& event : done) {
+    if (!event) throw std::runtime_error("cannot create Cohere accelerator event");
+  }
+  struct Drain {
+    ggml_backend_t backend;
+    ~Drain() { ggml_backend_synchronize(backend); }
+  } drain{backend};
+  set_inputs(*prefill, prompt, 0, static_cast<int>(prompt.size()));
+  prefill->run->start(prefill->build.graph);
+  ggml_backend_event_record(done[2].get(), backend);
+  DecoderPass* pending = &*prefill;
+  ggml_backend_event_t pending_done = done[2].get();
+  for (int slot = 0;; slot ^= 1) {
+    check_cancelled();
+    // pending predicts the token at index prompt.size(); the queued step reads it at that position.
+    const auto position = static_cast<int>(prompt.size());
+    DecoderPass* queued = nullptr;
+    if (position + 1 < kContext) {
+      queued = &*steps[slot];
+      set_inputs(*queued, {}, position, 1);
+      queued->run->start(queued->build.graph);
+      ggml_backend_event_record(done[slot].get(), backend);
+    }
+    ggml_backend_event_synchronize(pending_done);
+    const int32_t token = greedy_token(*pending);
     if (token == kEndOfText) return decode(prompt, start);
     prompt.push_back(token);
+    if (!queued) throw limit();
+    int32_t chosen = -1;
+    ggml_backend_tensor_get(pending->next, &chosen, 0, sizeof(chosen));
+    if (chosen != token) {
+      ggml_backend_synchronize(backend);
+      ggml_backend_tensor_set(pending->next, &token, 0, sizeof(token));
+      // The pass may have reused the memory of its inputs, so they are set again.
+      set_inputs(*queued, {}, position, 1);
+      queued->run->start(queued->build.graph);
+      ggml_backend_event_record(done[slot].get(), backend);
+    }
+    pending = queued;
+    pending_done = done[slot].get();
   }
-  throw std::runtime_error("Cohere transcription reached its token limit before end of transcript");
 }
 
 Transcriber::Transcriber(const std::filesystem::path& path, int threads, Backend accelerator,
