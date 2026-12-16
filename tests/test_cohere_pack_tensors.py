@@ -1,6 +1,6 @@
-"""Check that the CLI rejects a full Cohere pack with a missing or misshapen tensor before reading weights.
+"""Check that the CLI rejects a Cohere pack with a missing or misshapen tensor before reading weights.
 
-Run with the installed multimodal-cli, a local conversion of the pinned checkpoint, and a WAV file.
+Run with the installed multimodal-cli, a local conversion of a pinned checkpoint, and a WAV file.
 Each corrupt copy is sparse: only its header is written.
 """
 
@@ -40,7 +40,7 @@ def header(path):
     return bytearray(data[:pos]), tensors
 
 
-def check(cli, pack, audio, directory):
+def check(cli, pack, audio, directory, model):
     data, tensors = header(pack)
     size = pack.stat().st_size
 
@@ -52,7 +52,7 @@ def check(cli, pack, audio, directory):
             stream.write(corrupt)
         os.truncate(path, size)
         start = time.perf_counter()
-        result = subprocess.run([cli, "--model", "cohere-transcribe-2.0", "--device-kind", "cpu",
+        result = subprocess.run([cli, "--model", model, "--device-kind", "cpu",
                                  "--pack", path, "--audio", audio], capture_output=True, text=True, timeout=5)
         elapsed = time.perf_counter() - start
         assert result.returncode == 1 and not result.stdout and expected in result.stderr, result
@@ -74,6 +74,8 @@ if __name__ == "__main__":
     parser.add_argument("cli", type=Path)
     parser.add_argument("pack", type=Path)
     parser.add_argument("audio", type=Path)
+    parser.add_argument("--model", choices=["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
+                        default="cohere-transcribe-2.0")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        check(args.cli, args.pack, args.audio, Path(directory))
+        check(args.cli, args.pack, args.audio, Path(directory), args.model)

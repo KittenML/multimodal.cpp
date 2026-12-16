@@ -211,9 +211,10 @@ int main(int argc, char** argv) try {
   }
 
   const auto language = get("--language");
-  if (*model_name == "cohere-transcribe-2.0" && language && !mm_cohere_asr::valid_language(*language))
+  const bool cohere = *model_name == "cohere-transcribe-2.0" || *model_name == "cohere-transcribe-2.0-nano";
+  if (cohere && language && !mm_cohere_asr::valid_language(*language))
     die("invalid --language for Cohere Transcribe 2.0, use auto or a supported language code", 2);
-  if (std::string mode; *model_name == "cohere-transcribe-2.0") {
+  if (std::string mode; cohere) {
     if (const auto control = get("--control")) {
       if (const auto error = mm_cohere_asr::control_error(control->c_str(), &mode); !error.empty())
         die("invalid --control: " + error, 2);

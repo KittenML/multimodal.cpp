@@ -15,7 +15,8 @@ using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
 
 class Transcriber {
  public:
-  Transcriber(const std::filesystem::path& path, int threads, Backend accelerator);
+  // checkpoint is the publisher checkpoint SHA-256 the converter recorded in the pack.
+  Transcriber(const std::filesystem::path& path, int threads, Backend accelerator, std::string_view checkpoint);
   ~Transcriber();
   std::string run(std::span<const float> pcm, std::string_view language,
                   std::string_view mode, const std::function<bool()>& cancelled = {});

@@ -1,4 +1,4 @@
-"""Check the full BF16 model through the installed CLI or running HTTP server."""
+"""Check a Cohere Transcribe 2.0 pack through the installed CLI or running HTTP server."""
 
 import argparse
 import hashlib
@@ -11,13 +11,10 @@ import urllib.request
 from pathlib import Path
 
 
-MODEL = "cohere-transcribe-2.0"
-
-
-def post(url, audio, **fields):
+def post(url, model, audio, **fields):
     boundary = "mm-cohere-golden-fixture"
     body = bytearray()
-    for name, value in {"model": MODEL, **fields}.items():
+    for name, value in {"model": model, **fields}.items():
         body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.wav"\r\n'
                 'Content-Type: audio/wav\r\n\r\n'.encode())
@@ -33,6 +30,8 @@ def post(url, audio, **fields):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
+    parser.add_argument("--model", choices=["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
+                        default="cohere-transcribe-2.0")
     parser.add_argument("--cli", type=Path)
     parser.add_argument("--lanes", type=Path)
     parser.add_argument("--pack", type=Path)
@@ -59,7 +58,7 @@ def main():
         control = json.dumps({"transcript_mode": args.mode})
         start = time.perf_counter()
         if args.cli:
-            command = [args.cli, "--model", MODEL, "--device-kind", args.device_kind, "--device", str(args.device),
+            command = [args.cli, "--model", args.model, "--device-kind", args.device_kind, "--device", str(args.device),
                        "--pack", args.pack, "--audio", fixture, "--control", control,
                        "--options", json.dumps({"threads": args.threads})]
             if args.lanes:
@@ -75,7 +74,7 @@ def main():
             got = match[1]
         else:
             fields = {} if args.auto else {"language": language}
-            got = post(args.server, audio, control=control, **fields)["text"]
+            got = post(args.server, args.model, audio, control=control, **fields)["text"]
         elapsed = time.perf_counter() - start
         print(json.dumps({"fixture": sample["sample_id"], "sha256": digest, "language": language,
                           "mode": args.mode, "auto": args.auto, "seconds": elapsed,
@@ -85,7 +84,7 @@ def main():
     if args.server:
         fixture = args.fixtures / "english.wav"
         try:
-            post(args.server, fixture.read_bytes(), language="invalid")
+            post(args.server, args.model, fixture.read_bytes(), language="invalid")
         except urllib.error.HTTPError as error:
             if error.code != 400 or "invalid_language" not in error.read().decode():
                 raise

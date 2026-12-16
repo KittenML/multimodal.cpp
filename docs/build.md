@@ -319,6 +319,26 @@ MULTIMODAL_RUNNER_DIR="$PWD/build/kitten-asr/bin" \
 
 Choose `kitten-asr-small-enhanced` or `kitten-asr-medium-enhanced` for the Enhanced checkpoints. For GPU builds, pass `cuda 89` or `rocm gfx1100` to the SDK script with the architecture for your GPU. On Apple silicon, pass `metal` to the SDK script and add `-DCMAKE_OSX_ARCHITECTURES=arm64 -DMM_CPU_ISA=NEON` to the CMake configure command.
 
+### Cohere Transcribe
+
+Build Cohere Transcribe 2.0 and convert its checkpoint as on the [model page](models/cohere-transcribe.md). The build also installs `vc-gguf-quantize`. For Cohere Transcribe 2.0 Nano, download and convert the Nano checkpoint, then run it with `--model cohere-transcribe-2.0-nano`.
+
+```sh
+uvx --from huggingface_hub hf download CohereLabs/cohere-transcribe-2.0-nano \
+  --revision d99838e261282b5198596c33d7a106ca66230ff0 --local-dir build/cohere-nano-checkpoint
+python3 tools/convert_cohere_transcribe_gguf.py --model cohere-transcribe-2.0-nano \
+  build/cohere-nano-checkpoint cohere-transcribe-2.0-nano-bf16.gguf
+```
+
+To make a Q8_0 or Q4_K pack from either BF16 pack, quantize it and keep the decoder token embedding and the boundary head's `sub` table in BF16. Load a quantized pack with the model name of its BF16 source.
+
+```sh
+vc-gguf-quantize cohere-transcribe-2.0-bf16.gguf cohere-transcribe-2.0-q8_0.gguf q8_0 \
+  --keep token_embedding --keep boundary_head.sub --threads 8
+vc-gguf-quantize cohere-transcribe-2.0-bf16.gguf cohere-transcribe-2.0-q4_k.gguf q4_k \
+  --keep token_embedding --keep boundary_head.sub --threads 8
+```
+
 ## Image runtime
 
 On Ubuntu, install `pkg-config`, `libpng-dev`, `libicu-dev`, `libopenblas-dev` and `jq`. Select CPU (default), CUDA or ROCm in Bash. Set `MM_IMAGE_BACKEND` to `cuda` or `rocm`. The GPU targets default to RTX 4090 (sm89) and RX 7900 XTX (gfx1100). For another GPU, export `CUDAARCHS` (for example `75` for T4, `86` for RTX 30 series, `90` for H100, `100` for B200, `120` for RTX 5090) or `HIPARCHS` with the `gfx` name that `rocminfo` lists (for example `gfx1201` for RX 9070 XT or `gfx942` for MI300X). Install the corresponding GPU dependencies above.
