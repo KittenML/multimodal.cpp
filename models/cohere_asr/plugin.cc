@@ -33,8 +33,9 @@ struct Request {
 
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, mm_cohere_asr::Backend accelerator)
-      : sink_(sink), model_(path, threads, std::move(accelerator)), worker_([this] { work(); }) {}
+  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, mm_cohere_asr::Backend accelerator,
+           const char* checkpoint)
+      : sink_(sink), model_(path, threads, std::move(accelerator), checkpoint), worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -178,7 +179,8 @@ class Instance final : public vc::ModelInstance {
 
 class Plugin final : public vc::ModelPlugin {
  public:
-  const char* name() const override { return "cohere-transcribe-2.0"; }
+  Plugin(const char* name, const char* checkpoint) : name_(name), checkpoint_(checkpoint) {}
+  const char* name() const override { return name_; }
   int32_t task() const override { return MM_TASK_ASR; }
   uint32_t caps() const override { return kCaps; }
   bool supports_metal() const override { return true; }
@@ -207,7 +209,7 @@ class Plugin final : public vc::ModelPlugin {
       }
     }
     if (!ctx.desc || !ctx.desc->pack || !*ctx.desc->pack) {
-      return Status::Error(MM_ERR_INVALID_ARGUMENT, "The full Cohere BF16 GGUF pack is required", "pack");
+      return Status::Error(MM_ERR_INVALID_ARGUMENT, "A Cohere GGUF pack is required", "pack");
     }
     vc::json::Value options;
     std::string error;
@@ -232,17 +234,24 @@ class Plugin final : public vc::ModelPlugin {
     }
     try {
       *out = std::make_unique<Instance>(ctx.sink, std::filesystem::path(reinterpret_cast<const char8_t*>(ctx.desc->pack)),
-                                        threads, std::move(accelerator));
+                                        threads, std::move(accelerator), checkpoint_);
       return Status::Ok();
     } catch (const std::exception& error) {
       return Status::Error(MM_ERR_INTEGRITY, error.what(), "pack");
     }
   }
+
+ private:
+  const char* name_;
+  const char* checkpoint_;
 };
 
 }  // namespace
 
 MM_DECLARE_PLUGINS(cohere_asr) {
-  static Plugin plugin;
-  registry.add(&plugin);
+  // Each name loads only packs converted from its publisher checkpoint (SHA-256 of model.safetensors).
+  static Plugin full("cohere-transcribe-2.0", "fa297096a0ca09110b7d21c89a8987ed5e8bfbd377809221dd45f0da11319e30");
+  static Plugin nano("cohere-transcribe-2.0-nano", "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14");
+  registry.add(&full);
+  registry.add(&nano);
 }

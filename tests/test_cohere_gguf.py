@@ -1,4 +1,4 @@
-"""Golden check for a local conversion of the pinned, full publisher checkpoint.
+"""Golden check for a local conversion of a pinned publisher checkpoint.
 
 Run with the publisher snapshot directory and the converted GGUF path.
 """
@@ -29,7 +29,7 @@ def check(assets, gguf):
 
         assert converted.read(4) == b"GGUF"
         version, count, metadata_count = unpack(converted, "IQQ")
-        assert (version, count, len(weights)) == (3, 1779, 1779)
+        assert (version, count) == (3, len(weights)) and count in (1779, 915)
         metadata = {}
         for _ in range(metadata_count):
             key = read_string(converted)

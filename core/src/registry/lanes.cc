@@ -152,6 +152,7 @@ const LanesTable& LanesTable::builtin() {
 #endif
 #if defined(MM_HAVE_MODEL_COHERE_ASR) && defined(__linux__) && defined(__x86_64__)
     add("cohere-transcribe-2.0", "cpu-x86_64", "cohere-asr-ggml-cpu", "X", "bf16", "");
+    add("cohere-transcribe-2.0-nano", "cpu-x86_64", "cohere-asr-ggml-cpu", "X", "bf16", "");
 #endif
     return t;
   }();

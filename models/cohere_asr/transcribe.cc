@@ -37,7 +37,7 @@ size_t read_at(void* source, void* output, uint64_t offset, size_t length) {
 }
 
 constexpr int kGraphSize = 16384;
-constexpr int kDecoderLayers = 8;
+constexpr int kMaxDecoderLayers = 8;
 constexpr int kHop = 160;
 constexpr int kFft = 512;
 constexpr int kBins = 128;
@@ -183,18 +183,18 @@ struct EncodedAudio {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx{nullptr, ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{
       nullptr, ggml_backend_buffer_free};
-  std::array<std::array<Tensor*, 2>, kDecoderLayers> cross{};
+  std::array<std::array<Tensor*, 2>, kMaxDecoderLayers> cross{};
   std::vector<float> host;
 };
 
 class Transcriber::Model {
  public:
-  Model(const std::filesystem::path& path, int threads, Backend accelerator);
+  Model(const std::filesystem::path& path, int threads, Backend accelerator, std::string_view checkpoint);
   std::string run(std::span<const float> pcm, std::string_view language,
                   std::string_view mode, const std::function<bool()>& cancelled);
 
  private:
-  Tensor* weight(const std::string& name, std::initializer_list<int64_t> shape) const;
+  Tensor* weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix = false) const;
   Tensor* linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias = false);
   Tensor* norm(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias);
@@ -223,9 +223,14 @@ class Transcriber::Model {
   Json vocab_;
   std::vector<std::string> tokens_;
   std::vector<bool> special_;
+  int encoder_width_ = 0;
+  int encoder_layers_ = 0;
+  int encoder_ffn_ = 0;
+  int decoder_layers_ = 0;
 };
 
-Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backend accelerator)
+Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backend accelerator,
+                          std::string_view checkpoint)
     : accelerator_(std::move(accelerator)) {
   if (!backend_) throw std::runtime_error("cannot initialize Cohere CPU backend. Install a matching ggml CPU module.");
   auto* registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_.get()));
@@ -246,9 +251,8 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       gguf_init_from_callback(read_at, &file, 1 << 20, static_cast<uint64_t>(length), {true, &tensors}),
       gguf_free);
   weights_.reset(tensors);
-  if (!pack || !weights_ || gguf_get_version(pack.get()) != 3 || gguf_get_alignment(pack.get()) != 32 ||
-      gguf_get_n_tensors(pack.get()) != 1779) {
-    throw std::runtime_error("expected the full converter v1 Cohere BF16 GGUF");
+  if (!pack || !weights_ || gguf_get_version(pack.get()) != 3 || gguf_get_alignment(pack.get()) != 32) {
+    throw std::runtime_error("expected a converter v1 Cohere GGUF");
   }
   auto string_value = [&](const char* name) {
     const auto key = gguf_find_key(pack.get(), name);
@@ -259,8 +263,25 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   };
   if (string_value("general.architecture") != "cohere_asr_v2" ||
       string_value("cohere_asr_v2.converter_version") != "1" ||
-      string_value("cohere_asr_v2.source_sha256") != "fa297096a0ca09110b7d21c89a8987ed5e8bfbd377809221dd45f0da11319e30") {
+      string_value("cohere_asr_v2.source_sha256") != checkpoint) {
     throw std::runtime_error("unsupported Cohere GGUF architecture or checkpoint");
+  }
+  // The full and Nano checkpoints differ only in encoder size and decoder depth.
+  const auto config = Json::parse(string_value("cohere_asr_v2.config"));
+  const auto dimension = [](const Json& value, int maximum) {
+    if (!value.is_number_integer() || value < 1 || value > maximum) {
+      throw std::runtime_error("invalid Cohere model configuration");
+    }
+    return value.get<int>();
+  };
+  const auto& encoder_config = config.at("encoder_config");
+  encoder_width_ = dimension(encoder_config.at("hidden_size"), 4096);
+  encoder_layers_ = dimension(encoder_config.at("num_hidden_layers"), 128);
+  encoder_ffn_ = dimension(encoder_config.at("intermediate_size"), 16384);
+  decoder_layers_ = dimension(config.at("decoder_config").at("num_hidden_layers"), kMaxDecoderLayers);
+  // 51 shared tensors, 33 per encoder layer and 18 per decoder layer.
+  if (encoder_width_ % 8 || gguf_get_n_tensors(pack.get()) != 51 + 33 * encoder_layers_ + 18 * decoder_layers_) {
+    throw std::runtime_error("Cohere GGUF tensors do not match its configuration");
   }
   const auto start = gguf_get_data_offset(pack.get());
   const auto last = gguf_get_n_tensors(pack.get()) - 1;
@@ -293,8 +314,9 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     throw std::runtime_error("invalid Cohere generation tokens");
   }
   for (int64_t i = 0; i <= last; ++i) {
-    if (gguf_get_tensor_type(pack.get(), i) != GGML_TYPE_BF16) {
-      throw std::runtime_error("Cohere GGUF requires BF16 tensors");
+    const auto type = gguf_get_tensor_type(pack.get(), i);
+    if (type != GGML_TYPE_BF16 && !ggml_is_quantized(type)) {
+      throw std::runtime_error("Cohere GGUF requires BF16 or ggml block-quantized tensors");
     }
   }
   check_tensors();
@@ -317,7 +339,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   }
 }
 
-Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_list<int64_t> shape) const {
+Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix) const {
   auto* tensor = ggml_get_tensor(weights_.get(), name.c_str());
   if (!tensor) throw std::runtime_error("missing Cohere tensor " + name);
   size_t axis = 0;
@@ -327,11 +349,15 @@ Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_lis
   for (; axis < GGML_MAX_DIMS; ++axis) {
     if (tensor->ne[axis] != 1) throw std::runtime_error("invalid Cohere tensor rank " + name);
   }
+  // ggml_mul_mat reads block-quantized weight matrices directly. Other weights are read or cast as BF16.
+  if (tensor->type != GGML_TYPE_BF16 && !(matrix && ggml_is_quantized(tensor->type))) {
+    throw std::runtime_error("unsupported Cohere tensor type " + name);
+  }
   return tensor;
 }
 
 Tensor* Transcriber::Model::linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
-  auto* y = ggml_mul_mat(g, weight(name + ".weight", {x->ne[0], width}), x);
+  auto* y = ggml_mul_mat(g, weight(name + ".weight", {x->ne[0], width}, true), x);
   return bias ? ggml_add(g, y, ggml_cast(g, weight(name + ".bias", {width}), GGML_TYPE_F32)) : y;
 }
 
@@ -406,11 +432,11 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
   x = ggml_silu(g, conv(conv(x, 5, 3, 2, true), 6, 1, 1, false));
   const auto frames = x->ne[1];
   x = ggml_cont(g, ggml_permute(g, x, 0, 2, 1, 3));
-  return linear(g, ggml_reshape_2d(g, x, 16 * channels, frames), "encoder.pre_encode.out", 1280, true);
+  return linear(g, ggml_reshape_2d(g, x, 16 * channels, frames), "encoder.pre_encode.out", encoder_width_, true);
 }
 
 Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::string& name) {
-  constexpr int width = 1280;
+  const int width = encoder_width_;
   const auto frames = x->ne[1];
   auto pointwise = [&](Tensor* input, int index, int out) {
     const auto prefix = name + ".pointwise_conv" + std::to_string(index);
@@ -442,11 +468,11 @@ Tensor* Transcriber::Model::encoder(ggml_context* g, Tensor* audio, Tensor** pos
   auto* x = subsample(g, audio);
   auto* positions = *positions_out = ggml_new_tensor_1d(g, GGML_TYPE_I32, x->ne[1]);
   ggml_set_input(positions);
-  for (int layer = 0; layer < 48; ++layer) {
+  for (int layer = 0; layer < encoder_layers_; ++layer) {
     const auto name = "encoder.layers." + std::to_string(layer);
     auto feed_forward = [&](const char* suffix) {
       const auto block = std::string("feed_forward") + suffix;
-      auto* ff = mlp(g, norm(g, x, name + ".norm_" + block), name + "." + block, 3840, true);
+      auto* ff = mlp(g, norm(g, x, name + ".norm_" + block), name + "." + block, encoder_ffn_, true);
       x = ggml_add(g, x, ggml_scale(g, ff, 0.5f));
     };
     feed_forward("1");
@@ -476,9 +502,9 @@ EncodedAudio Transcriber::Model::encode(std::span<const float> pcm) {
   if (!direct_cuda_) {
     build.add_output(x);
   } else {
-    encoded.ctx.reset(ggml_init({2 * kDecoderLayers * ggml_tensor_overhead(), nullptr, true}));
+    encoded.ctx.reset(ggml_init({2 * decoder_layers_ * ggml_tensor_overhead(), nullptr, true}));
     if (!encoded.ctx) throw std::runtime_error("cannot allocate Cohere cross-attention context");
-    for (int layer = 0; layer < kDecoderLayers; ++layer) {
+    for (int layer = 0; layer < decoder_layers_; ++layer) {
       const auto name = std::string(kDecoder) + "layers." + std::to_string(layer) + ".cross_attention";
       const auto key = attention_projection(g, x, 128, 8, name + ".k_proj", name + ".k_norm", nullptr);
       const auto value = attention_projection(g, x, 128, 8, name + ".v_proj", "", nullptr);
@@ -507,7 +533,7 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, Tensor* input, Tensor* posi
                                     Tensor* source, const EncodedAudio& encoded) {
   auto* embedding = weight(kEmbedding, {1024, 16384});
   auto* x = ggml_cast(g, embed_tokens(g, embedding, input), GGML_TYPE_F32);
-  for (int layer = 0; layer < kDecoderLayers; ++layer) {
+  for (int layer = 0; layer < decoder_layers_; ++layer) {
     const auto name = std::string(kDecoder) + "layers." + std::to_string(layer);
     auto* y = attention(g, norm(g, x, name + ".self_norm"), nullptr, name + ".self_attention",
                         4, positions, mask, false);
@@ -530,7 +556,7 @@ void Transcriber::Model::check_tensors() {
   // The full converter pack also carries tensors outside the buffered transcription graphs.
   weight("preprocessor.featurizer.window", {400});
   weight("aux_ctc.heads.8.net.1.bias", {14965});
-  weight("aux_ctc.heads.8.net.1.weight", {1, 1280, 14965});
+  weight("aux_ctc.heads.8.net.1.weight", {1, encoder_width_, 14965});
   const std::string boundary = "aux_ctc.boundary_head.";
   for (int layer = 0; layer < 4; ++layer) {
     const auto block = boundary + "blocks." + std::to_string(layer);
@@ -541,7 +567,7 @@ void Transcriber::Model::check_tensors() {
       weight(block + suffix, {256});
     }
   }
-  weight(boundary + "enc_proj.weight", {1280, 256});
+  weight(boundary + "enc_proj.weight", {encoder_width_, 256}, true);
   weight(boundary + "enc_proj.bias", {256});
   weight(boundary + "mel_proj.weight", {5, 128, 256});
   weight(boundary + "mel_proj.bias", {256});
@@ -651,8 +677,9 @@ std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view
   throw std::runtime_error("Cohere transcription reached its token limit before end of transcript");
 }
 
-Transcriber::Transcriber(const std::filesystem::path& path, int threads, Backend accelerator)
-    : model_(std::make_unique<Model>(path, threads, std::move(accelerator))) {}
+Transcriber::Transcriber(const std::filesystem::path& path, int threads, Backend accelerator,
+                         std::string_view checkpoint)
+    : model_(std::make_unique<Model>(path, threads, std::move(accelerator), checkpoint)) {}
 Transcriber::~Transcriber() = default;
 
 void Transcriber::validate_options(std::string_view lang, std::string_view mode) {
