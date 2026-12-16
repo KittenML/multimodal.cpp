@@ -1314,6 +1314,6 @@
     }
   },
   "source_builds": {
-    "cohere-asr": {"models": ["cohere-transcribe-2.0"], "docs": "docs/build.md#cohere-transcribe"}
+    "cohere-asr": {"models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"], "docs": "docs/build.md#cohere-transcribe"}
   }
 }
