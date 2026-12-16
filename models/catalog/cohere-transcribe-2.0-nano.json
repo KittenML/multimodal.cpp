@@ -1,0 +1,92 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "cohere-transcribe-2.0-nano",
+  "aliases": [],
+  "name": "Cohere Transcribe 2.0 Nano",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "cohere-transcribe-2.0-nano",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0",
+  "gated": false,
+  "tasks": ["transcribe"],
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "params": {
+    "language": {
+      "type": "enum",
+      "values": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+      "flag": "--language",
+      "server": "language"
+    },
+    "transcript_mode": {
+      "type": "enum",
+      "values": ["verbatim", "clean"],
+      "server": "control.transcript_mode"
+    }
+  },
+  "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "bf16": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": ["cpu", "cuda", "rocm", "metal"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "cohere-transcribe-2.0-nano",
+        "backend": "multimodal",
+        "pack": "$file:Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf",
+        "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
+        "dtype": "bf16",
+        "quant": "none"
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "cohere-transcribe-2.0-nano",
+        "backend": "multimodal",
+        "pack": "$file:Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf",
+        "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
+        "dtype": "q8_0",
+        "quant": "q8_0"
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "cohere-transcribe-2.0-nano",
+        "backend": "multimodal",
+        "pack": "$file:Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf",
+        "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
+        "dtype": "q4_k",
+        "quant": "q4_k"
+      }
+    }
+  },
+  "features": {
+    "transcription": "now",
+    "language": "now",
+    "language_detection": "now",
+    "transcript_mode": "now",
+    "long_audio": "now",
+    "beam_size": "planned",
+    "timestamps": "planned",
+    "alignment": "planned",
+    "stream": "planned",
+    "batch": "planned",
+    "quantized_precisions": "now"
+  }
+}

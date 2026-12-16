@@ -45,6 +45,36 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+### Nano
+
+Cohere Transcribe 2.0 Nano is a smaller model with the same options. Use `cohere-transcribe-2.0-nano` in place of `cohere-transcribe-2.0` in any command on this page.
+
+```sh
+multimodal pull cohere-transcribe-2.0-nano
+multimodal run cohere-transcribe-2.0-nano speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0-nano -F file=@speech.wav \
+  -F response_format=text
+```
+
+### Quantized packs
+
+Add `:q8_0` or `:q4_k` to either model ID for a smaller pack.
+
+```sh
+multimodal pull cohere-transcribe-2.0:q4_k
+multimodal run cohere-transcribe-2.0:q4_k speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0:q4_k -F file=@speech.wav \
+  -F response_format=text
+```
+
 ### Languages
 
 Omit the language to detect it automatically, or set one such as `en` for English. The supported codes are `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi` and `zh`.
@@ -75,6 +105,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`cohere-transcribe-2.0` runs the `bf16` pack on CPU, CUDA, ROCm and Metal. The weights are Apache-2.0. [Licences](../licences.md)
+`cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano` default to `bf16`. Each also accepts `q8_0` and `q4_k`. The `cohere-transcribe-2.0` packs download 4.3, 2.5 and 1.6 GB, and the Nano packs 0.9, 0.6 and 0.4 GB. Every pack runs on CPU, CUDA, ROCm and Metal. The weights are Apache-2.0. [Licences](../licences.md)
 
 [Build from source](../build.md)

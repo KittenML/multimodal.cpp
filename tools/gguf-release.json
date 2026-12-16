@@ -2,7 +2,12 @@
   "repository": "KittenML/multimodal.cpp-ggufs",
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
   "file_revisions": {
-    "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf": "0bb06f5ae252388b1efd17fd6a532d2d289924ea"
+    "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf": "0bb06f5ae252388b1efd17fd6a532d2d289924ea",
+    "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
+    "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d"
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
@@ -32,6 +37,11 @@
     "Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf": "75643c96b78251792d6dd6c9356730b5a070a6e3433a8ad5930a0f5b8712aa7a",
     "Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf": "1f3ba51a80101977c0825631cf86d7894a46a7228e2a257adf2a7fa990e9ce85",
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf": "b75612cb41f967c1c6a5350a338021abb4f6b5c747165f27fcc8d2ccd5240711",
+    "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q4_k.gguf": "250b8032da949fdb370be05c5eee2c25f813757107e4a24e6643ce5b4983972d",
+    "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf": "60b54cc88aa7ebe10d7a27f51b5186b27ba036b684b1b811939af86e5374b39b",
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf": "ae6b821dfd25927bbd3f7172af311c97990adf12fa42b8ad11f1e4c7af7b34c4",
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf": "a5a455213140a8fa2dee460dadab779136ae3e96f6ea189a608eedd943d9ed93",
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "b6cade620b3555b05a650361e07e5b89e6348fd9a30169f8790a2522860dad8d",
     "Drama3-Small-GGUF/LICENSE": "733a32442087acbda12ecafe8e71eb8ee5890c89b50ce7ac4ea3777faa3c823e",
     "Drama3-Small-GGUF/NOTICE": "080fd69d078ccd97c6890852390413a81dfe0d9fe770eabf9a1980b73e4b982d",
     "Drama3-Small-GGUF/drama3-small-iq3_xxs.gguf": "97d773973d756141a65432b08de76fd4bedbb44e8b98805755130e02d7fe2561",

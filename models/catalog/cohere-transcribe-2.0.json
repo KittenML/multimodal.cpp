@@ -42,6 +42,38 @@
         "dtype": "bf16",
         "quant": "none"
       }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "cohere-transcribe-2.0",
+        "backend": "multimodal",
+        "pack": "$file:Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf",
+        "revision": "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+        "dtype": "q8_0",
+        "quant": "q8_0"
+      }
+    },
+    "q4_k": {
+      "backends": ["cpu", "cuda", "rocm", "metal"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
+      "files": ["Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q4_k.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "cohere-transcribe-2.0",
+        "backend": "multimodal",
+        "pack": "$file:Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q4_k.gguf",
+        "revision": "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+        "dtype": "q4_k",
+        "quant": "q4_k"
+      }
     }
   },
   "features": {
@@ -55,6 +87,6 @@
     "alignment": "planned",
     "stream": "planned",
     "batch": "planned",
-    "quantized_precisions": "planned"
+    "quantized_precisions": "now"
   }
 }
