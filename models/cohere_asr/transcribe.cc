@@ -18,6 +18,7 @@
 #include <fstream>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -114,10 +115,24 @@ class Executor {
 
   // A prepared graph can run many times. Callers change only the contents of its input tensors between runs.
   void compute(ggml_cgraph* graph) {
-    const auto status = backend_ ? ggml_backend_graph_compute(backend_, graph)
-                                 : ggml_backend_sched_graph_compute(scheduler_.get(), graph);
+    start(graph);
+    finish();
+  }
+
+  // Submits a prepared graph without waiting for it. The graph and its inputs must stay unchanged until finish.
+  void start(ggml_cgraph* graph) {
+    const auto status = backend_ ? ggml_backend_graph_compute_async(backend_, graph)
+                                 : ggml_backend_sched_graph_compute_async(scheduler_.get(), graph);
     if (status != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("Cohere graph execution failed");
+    }
+  }
+
+  void finish() {
+    if (backend_) {
+      ggml_backend_synchronize(backend_);
+    } else if (scheduler_) {
+      ggml_backend_sched_synchronize(scheduler_.get());
     }
   }
 
@@ -298,7 +313,7 @@ class Transcriber::Model {
   Tensor* encoder(ggml_context* g, Tensor* audio, Tensor** positions);
   Tensor* decoder(ggml_context* g, Tensor* input, Tensor* positions, Tensor* mask, const DecoderMemory& memory);
   void check_tensors();
-  DecoderMemory encode(std::span<const float> pcm);
+  DecoderMemory encode(std::span<const float> pcm, Graph& build);
   DecoderPass decoder_pass(const DecoderMemory& memory, int count, Executor& run);
   int predict(DecoderPass& pass, std::span<const int32_t> tokens, int position);
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
@@ -772,12 +787,12 @@ Tensor* Transcriber::Model::encoder(ggml_context* g, Tensor* audio, Tensor** pos
   return linear(g, x, std::string(kDecoder) + "encoder_bridge", 1024);
 }
 
-DecoderMemory Transcriber::Model::encode(std::span<const float> pcm) {
+// Starts the encoder graph, built in build, which must outlive the run; encoder_run_.finish() waits for it.
+DecoderMemory Transcriber::Model::encode(std::span<const float> pcm, Graph& build) {
   const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
   std::vector<ggml_bf16_t> mel_filters(257 * 128);
   ggml_backend_tensor_get(filters, mel_filters.data(), 0, ggml_nbytes(filters));
   const auto features = log_mel(pcm, mel_filters, threads_);
-  Graph build;
   auto* g = build.ctx.get();
   auto* audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, static_cast<int64_t>(features.size() / kBins));
   ggml_set_input(audio);
@@ -824,7 +839,7 @@ DecoderMemory Transcriber::Model::encode(std::span<const float> pcm) {
   std::iota(indices.begin(), indices.end(), 0);
   ggml_backend_tensor_set(positions, indices.data(), 0, indices.size() * sizeof(int32_t));
   ggml_backend_tensor_set(audio, features.data(), 0, features.size() * sizeof(float));
-  encoder_run_.compute(build.graph);
+  encoder_run_.start(build.graph);
   return memory;
 }
 
@@ -972,15 +987,25 @@ std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view
         return callback && callback();
       },
       const_cast<std::function<bool()>*>(&cancelled));
-  const auto memory = encode(pcm);
-  // The prompt runs as one prefill pass. Each later step feeds only the newest token.
-  auto prefill = decoder_pass(memory, kPromptTokens, prefill_run_);
-  auto step = decoder_pass(memory, 1, step_run_);
+  Graph encoder_graph;
+  const auto memory = encode(pcm, encoder_graph);
+  // The decoder graphs are built while the encoder runs. The prompt runs as one prefill pass. Each later step
+  // feeds only the newest token.
+  struct Finish {
+    Executor& run;
+    ~Finish() { run.finish(); }
+  };
+  std::optional<DecoderPass> prefill, step;
+  {
+    Finish encoded{encoder_run_};
+    prefill.emplace(decoder_pass(memory, kPromptTokens, prefill_run_));
+    step.emplace(decoder_pass(memory, 1, step_run_));
+  }
   while (prompt.size() < kContext) {
     if (cancelled && cancelled()) throw std::runtime_error("Cohere transcription cancelled");
     const auto position = static_cast<int>(prompt.size()) - 1;
-    const auto token = prompt.size() == start ? predict(prefill, prompt, 0)
-                                              : predict(step, std::span(prompt).last(1), position);
+    const auto token = prompt.size() == start ? predict(*prefill, prompt, 0)
+                                              : predict(*step, std::span(prompt).last(1), position);
     if (token == kEndOfText) return decode(prompt, start);
     prompt.push_back(token);
   }
