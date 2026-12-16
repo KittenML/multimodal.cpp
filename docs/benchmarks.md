@@ -150,7 +150,7 @@ weight loading.
 |---|---|
 | Desktop Linux CPU, AMD EPYC-Milan, 8 threads | Both references timed out before producing a transcript. Matched p95, real-time capacity, peak memory and measured differences remain open. |
 | Windows CPU | No Windows CPU worker assigned. |
-| NVIDIA CUDA | No CUDA worker assigned. |
+| NVIDIA GeForce RTX 4090, Linux CUDA | An earlier full BF16 build matched the native CPU transcripts on English and Spanish through the installed CLI and HTTP server. The current build and matched PyTorch and audio.cpp measurements remain open. |
 | AMD ROCm | No Linux ROCm worker assigned. |
 | Windows AMD | No Windows AMD worker or runtime verification. |
 | Apple CPU and Metal | No Apple Silicon worker assigned. |

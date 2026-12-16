@@ -6,9 +6,19 @@ target_link_libraries(mm_model_cohere_asr PUBLIC mm_core_iface ggml::ggml ggml::
 mm_target(mm_model_cohere_asr)
 set_target_properties(mm_model_cohere_asr PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
+set(cohere_ggml_libraries ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
+if(MM_GPU STREQUAL "CUDA")
+  if(NOT TARGET ggml::ggml-cuda)
+    message(FATAL_ERROR "Cohere CUDA requires the shared ggml SDK built with GGML_CUDA=ON")
+  endif()
+  target_link_libraries(mm_model_cohere_asr PUBLIC ggml::ggml-cuda)
+  target_compile_definitions(mm_model_cohere_asr PRIVATE MM_COHERE_CUDA)
+  set(cohere_ggml_libraries ggml ggml-base ggml-cpu ggml-cuda)
+endif()
+
 # Ship the linked ggml runtime with the opt-in Linux package.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  foreach(lib ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
+  foreach(lib IN LISTS cohere_ggml_libraries)
     get_target_property(ggml_library ggml::${lib} IMPORTED_LOCATION)
     if(ggml_library MATCHES "[.]so([.]|$)")
       # ggml exports UNKNOWN imported targets. Follow the SDK's SONAME chain.

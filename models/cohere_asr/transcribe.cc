@@ -4,6 +4,9 @@
 #include "decoder_io.h"
 #include <ggml-alloc.h>
 #include <ggml-cpu.h>
+#ifdef MM_COHERE_CUDA
+#include <ggml-cuda.h>
+#endif
 #include <gguf.h>
 #include <nlohmann/json.hpp>
 
@@ -33,6 +36,7 @@ size_t read_at(void* source, void* output, uint64_t offset, size_t length) {
 }
 
 constexpr int kGraphSize = 16384;
+constexpr int kDecoderLayers = 8;
 constexpr int kHop = 160;
 constexpr int kFft = 512;
 constexpr int kBins = 128;
@@ -55,13 +59,17 @@ struct Graph {
     graph = ggml_new_graph_custom(ctx.get(), kGraphSize, false);
   }
 
-  void prepare(Tensor* output, ggml_backend_t accelerator, ggml_backend_t cpu) {
+  void add_output(Tensor* output) {
     ggml_set_output(output);
     ggml_build_forward_expand(graph, output);
-    if (!accelerator) {
-      alloc.reset(ggml_gallocr_new(ggml_backend_cpu_buffer_type()));
+  }
+
+  void prepare(ggml_backend_t accelerator, ggml_backend_t cpu, bool direct_cuda) {
+    if (!accelerator || direct_cuda) {
+      auto* backend = direct_cuda ? accelerator : cpu;
+      alloc.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
       if (!alloc || !ggml_gallocr_alloc_graph(alloc.get(), graph)) {
-        throw std::runtime_error("Cohere CPU graph allocation failed");
+        throw std::runtime_error("Cohere graph allocation failed");
       }
       return;
     }
@@ -79,7 +87,15 @@ struct Graph {
     throw std::runtime_error(std::string("No Cohere matrix products scheduled on ") + ggml_backend_name(accelerator));
   }
 
-  void compute(ggml_backend_t backend) {
+  void compute(ggml_backend_t backend, bool direct_cuda) {
+    if (direct_cuda) {
+      for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        const auto* node = ggml_graph_node(graph, i);
+        if (!ggml_backend_supports_op(backend, node)) {
+          throw std::runtime_error(std::string("Cohere CUDA does not support graph operation ") + ggml_op_name(node->op));
+        }
+      }
+    }
     const auto status = scheduler ? ggml_backend_sched_graph_compute(scheduler.get(), graph)
                                   : ggml_backend_graph_compute(backend, graph);
     if (status != GGML_STATUS_SUCCESS) {
@@ -162,6 +178,14 @@ std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16
 
 }  // namespace
 
+struct EncodedAudio {
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx{nullptr, ggml_free};
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{
+      nullptr, ggml_backend_buffer_free};
+  std::array<std::array<Tensor*, 2>, kDecoderLayers> cross{};
+  std::vector<float> host;
+};
+
 class Transcriber::Model {
  public:
   Model(const std::filesystem::path& path, int threads, Backend accelerator);
@@ -173,16 +197,20 @@ class Transcriber::Model {
   Tensor* linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias = false);
   Tensor* norm(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias);
+  Tensor* attention_projection(ggml_context* g, Tensor* input, int head, int count,
+                               const std::string& name, const std::string& norm_name, Tensor* positions);
   Tensor* attention(ggml_context* g, Tensor* x, Tensor* source, const std::string& name,
-                    int kv_heads, Tensor* positions, Tensor* mask, bool encoder);
+                    int kv_heads, Tensor* positions, Tensor* mask, bool encoder,
+                    const std::array<Tensor*, 2>& cached = {});
   Tensor* convolution(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* subsample(ggml_context* g, Tensor* x);
-  std::vector<float> encode(std::span<const float> pcm);
-  int predict(std::span<const float> encoded, const std::vector<int32_t>& ids);
+  EncodedAudio encode(std::span<const float> pcm);
+  int predict(const EncodedAudio& encoded, const std::vector<int32_t>& ids);
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
   Backend backend_{ggml_backend_cpu_init(), ggml_backend_free};
   Backend accelerator_;
+  bool direct_cuda_ = false;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer_{
       nullptr, ggml_backend_buffer_free};
@@ -195,6 +223,9 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     : accelerator_(std::move(accelerator)) {
   if (!backend_) throw std::runtime_error("cannot initialize Cohere CPU backend");
   ggml_backend_cpu_set_n_threads(backend_.get(), std::clamp(threads, 1, 64));
+#ifdef MM_COHERE_CUDA
+  direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
+#endif
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   const auto length = file.tellg();
   if (length <= 0) throw std::runtime_error("cannot open Cohere GGUF");
@@ -298,28 +329,45 @@ Tensor* Transcriber::Model::mlp(ggml_context* g, Tensor* x, const std::string& n
   return linear(g, ggml_mul(g, gate, up), name + ".down_proj", static_cast<int>(x->ne[0]), bias);
 }
 
+Tensor* Transcriber::Model::attention_projection(ggml_context* g, Tensor* input, int head, int count,
+                                                     const std::string& name, const std::string& norm_name,
+                                                     Tensor* positions) {
+  auto* projected = linear(g, input, name, count * head);
+  projected = ggml_reshape_3d(g, projected, head, count, input->ne[1]);
+  if (!norm_name.empty()) {
+    projected = norm(g, projected, norm_name);
+    if (positions) {
+      projected = ggml_rope_ext(g, projected, positions, nullptr, head, GGML_ROPE_TYPE_NEOX, 0,
+                               10000.f, 1.f, 0.f, 1.f, 0.f, 0.f);
+    }
+  }
+  return ggml_cont(g, ggml_permute(g, projected, 0, 2, 1, 3));
+}
+
 Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, Tensor* source, const std::string& name,
-                                     int kv_heads, Tensor* positions, Tensor* mask, bool encoder) {
+                                     int kv_heads, Tensor* positions, Tensor* mask, bool encoder,
+                                     const std::array<Tensor*, 2>& cached) {
   constexpr int heads = 8;
   const auto width = static_cast<int>(x->ne[0]);
   const int head = width / heads;
   if (!source) source = x;
-  auto project = [&](Tensor* input, int count, const char* suffix, const char* norm_suffix) {
-    auto* y = linear(g, input, name + suffix, count * head);
-    y = ggml_reshape_3d(g, y, head, count, input->ne[1]);
-    if (norm_suffix) {
-      y = norm(g, y, name + norm_suffix);
-      if (positions) {
-        y = ggml_rope_ext(g, y, positions, nullptr, head, GGML_ROPE_TYPE_NEOX, 0,
-                         10000.f, 1.f, 0.f, 1.f, 0.f, 0.f);
-      }
-    }
-    return ggml_cont(g, ggml_permute(g, y, 0, 2, 1, 3));
-  };
-  auto* q = project(x, heads, encoder ? ".linear_q" : ".q_proj", ".q_norm");
-  auto* k = project(source, kv_heads, encoder ? ".linear_k" : ".k_proj", ".k_norm");
-  auto* v = project(source, kv_heads, encoder ? ".linear_v" : ".v_proj", nullptr);
-  auto* y = ggml_flash_attn_ext(g, q, k, v, mask, 1.f / std::sqrt(static_cast<float>(head)), 0.f, 0.f);
+  auto* q = attention_projection(g, x, head, heads, name + (encoder ? ".linear_q" : ".q_proj"),
+                                 name + ".q_norm", positions);
+  auto* k = cached[0] ? cached[0] : attention_projection(g, source, head, kv_heads,
+      name + (encoder ? ".linear_k" : ".k_proj"), name + ".k_norm", positions);
+  auto* v = cached[1] ? cached[1] : attention_projection(g, source, head, kv_heads,
+      name + (encoder ? ".linear_v" : ".v_proj"), "", nullptr);
+  const float scale = 1.f / std::sqrt(static_cast<float>(head));
+  auto* y = ggml_flash_attn_ext(g, q, k, v, mask, scale, 0.f, 0.f);
+  if (encoder && direct_cuda_ && !ggml_backend_supports_op(accelerator_.get(), y)) {
+    // CUDA flash attention does not handle the encoder's 160-wide heads.
+    auto* scores = ggml_mul_mat(g, k, q);
+    ggml_prec_set_acc(scores, GGML_PREC_F32);
+    auto* probabilities = ggml_soft_max_ext(g, scores, nullptr, scale, 0.f);
+    y = ggml_mul_mat(g, ggml_cont(g, ggml_transpose(g, v)), probabilities);
+    ggml_prec_set_acc(y, GGML_PREC_F32);
+    y = ggml_cont(g, ggml_permute(g, y, 0, 2, 1, 3));
+  }
   y = ggml_reshape_2d(g, y, width, x->ne[1]);
   return linear(g, y, name + (encoder ? ".linear_out" : ".o_proj"), width, encoder);
 }
@@ -373,7 +421,7 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
   return pointwise(ggml_silu(g, x), 2, width);
 }
 
-std::vector<float> Transcriber::Model::encode(std::span<const float> pcm) {
+EncodedAudio Transcriber::Model::encode(std::span<const float> pcm) {
   const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
   std::vector<ggml_bf16_t> mel_filters(257 * 128);
   ggml_backend_tensor_get(filters, mel_filters.data(), 0, ggml_nbytes(filters));
@@ -402,42 +450,67 @@ std::vector<float> Transcriber::Model::encode(std::span<const float> pcm) {
   }
   x = norm(g, x, "encoder.final_norm");
   x = linear(g, x, std::string(kDecoder) + "encoder_bridge", 1024);
-  build.prepare(x, accelerator_.get(), backend_.get());
+  EncodedAudio encoded;
+  if (!direct_cuda_) {
+    build.add_output(x);
+  } else {
+    encoded.ctx.reset(ggml_init({2 * kDecoderLayers * ggml_tensor_overhead(), nullptr, true}));
+    if (!encoded.ctx) throw std::runtime_error("cannot allocate Cohere cross-attention context");
+    for (int layer = 0; layer < kDecoderLayers; ++layer) {
+      const auto name = std::string(kDecoder) + "layers." + std::to_string(layer) + ".cross_attention";
+      const auto key = attention_projection(g, x, 128, 8, name + ".k_proj", name + ".k_norm", nullptr);
+      const auto value = attention_projection(g, x, 128, 8, name + ".v_proj", "", nullptr);
+      auto& cache = encoded.cross[layer];
+      cache = {ggml_dup_tensor(encoded.ctx.get(), key), ggml_dup_tensor(encoded.ctx.get(), value)};
+      build.add_output(ggml_cpy(g, key, cache[0]));
+      build.add_output(ggml_cpy(g, value, cache[1]));
+    }
+    encoded.buffer.reset(ggml_backend_alloc_ctx_tensors(encoded.ctx.get(), accelerator_.get()));
+    if (!encoded.buffer) throw std::runtime_error("cannot allocate Cohere cross-attention cache");
+  }
+  build.prepare(accelerator_.get(), backend_.get(), direct_cuda_);
   std::vector<int32_t> indices(frames);
   std::iota(indices.begin(), indices.end(), 0);
   ggml_backend_tensor_set(positions, indices.data(), 0, indices.size() * sizeof(int32_t));
   ggml_backend_tensor_set(audio, features.data(), 0, features.size() * sizeof(float));
-  build.compute(backend_.get());
-  std::vector<float> encoded(1024 * frames);
-  ggml_backend_tensor_get(x, encoded.data(), 0, encoded.size() * sizeof(float));
+  build.compute(direct_cuda_ ? accelerator_.get() : backend_.get(), direct_cuda_);
+  if (!encoded.buffer) {
+    encoded.host.resize(1024 * frames);
+    ggml_backend_tensor_get(x, encoded.host.data(), 0, encoded.host.size() * sizeof(float));
+  }
   return encoded;
 }
 
-int Transcriber::Model::predict(std::span<const float> encoded, const std::vector<int32_t>& ids) {
+int Transcriber::Model::predict(const EncodedAudio& encoded, const std::vector<int32_t>& ids) {
   Graph build;
   auto* g = build.ctx.get();
   const auto count = static_cast<int64_t>(ids.size());
   auto* input = ggml_new_tensor_1d(g, GGML_TYPE_I32, count);
   auto* positions = ggml_new_tensor_1d(g, GGML_TYPE_I32, count);
   auto* mask = ggml_new_tensor_2d(g, GGML_TYPE_F16, count, count);
-  auto* source = ggml_new_tensor_2d(g, GGML_TYPE_F32, 1024, encoded.size() / 1024);
-  for (auto* tensor : {input, positions, mask, source}) ggml_set_input(tensor);
+  Tensor* source = nullptr;
+  if (!encoded.buffer) {
+    source = ggml_new_tensor_2d(g, GGML_TYPE_F32, 1024, encoded.host.size() / 1024);
+    ggml_set_input(source);
+  }
+  for (auto* tensor : {input, positions, mask}) ggml_set_input(tensor);
   auto* embedding = weight(kEmbedding, {1024, 16384});
   auto* x = ggml_cast(g, embed_tokens(g, embedding, input), GGML_TYPE_F32);
-  for (int layer = 0; layer < 8; ++layer) {
+  for (int layer = 0; layer < kDecoderLayers; ++layer) {
     const auto name = std::string(kDecoder) + "layers." + std::to_string(layer);
     auto* y = attention(g, norm(g, x, name + ".self_norm"), nullptr, name + ".self_attention",
                         4, positions, mask, false);
     x = ggml_add(g, x, y);
     y = attention(g, norm(g, x, name + ".cross_norm"), source, name + ".cross_attention",
-                  8, nullptr, nullptr, false);
+                  8, nullptr, nullptr, false, encoded.cross[layer]);
     x = ggml_add(g, x, y);
     x = ggml_add(g, x, mlp(g, norm(g, x, name + ".ffn_norm"), name + ".ffn", 3072, false));
   }
   x = norm(g, x, std::string(kDecoder) + "final_norm");
   x = ggml_view_2d(g, x, 1024, 1, x->nb[1], (count - 1) * x->nb[1]);
   auto* logits = ggml_cast(g, project_logits(g, embedding, ggml_cast(g, x, GGML_TYPE_BF16)), GGML_TYPE_F32);
-  build.prepare(logits, accelerator_.get(), backend_.get());
+  build.add_output(logits);
+  build.prepare(accelerator_.get(), backend_.get(), direct_cuda_);
   std::vector<int32_t> indices(count);
   std::iota(indices.begin(), indices.end(), 0);
   std::vector<ggml_fp16_t> causal(count * count);
@@ -447,8 +520,10 @@ int Transcriber::Model::predict(std::span<const float> encoded, const std::vecto
   ggml_backend_tensor_set(input, ids.data(), 0, count * sizeof(int32_t));
   ggml_backend_tensor_set(positions, indices.data(), 0, count * sizeof(int32_t));
   ggml_backend_tensor_set(mask, causal.data(), 0, causal.size() * sizeof(ggml_fp16_t));
-  ggml_backend_tensor_set(source, encoded.data(), 0, encoded.size_bytes());
-  build.compute(backend_.get());
+  if (!encoded.buffer) {
+    ggml_backend_tensor_set(source, encoded.host.data(), 0, encoded.host.size() * sizeof(float));
+  }
+  build.compute(direct_cuda_ ? accelerator_.get() : backend_.get(), direct_cuda_);
   std::vector<float> scores(tokens_.size());
   ggml_backend_tensor_get(logits, scores.data(), 0, scores.size() * sizeof(float));
   if (!std::all_of(scores.begin(), scores.end(), [](float score) { return std::isfinite(score); })) {
@@ -493,10 +568,10 @@ std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view
   const size_t start = prompt.size();
   struct ResetAbort {
     ggml_backend_t backend;
-    ~ResetAbort() { ggml_backend_cpu_set_abort_callback(backend, nullptr, nullptr); }
-  } abort{backend_.get()};
-  ggml_backend_cpu_set_abort_callback(
-      backend_.get(),
+    ~ResetAbort() { if (backend) ggml_backend_cpu_set_abort_callback(backend, nullptr, nullptr); }
+  } abort{ggml_backend_is_cpu(backend_.get()) ? backend_.get() : nullptr};
+  if (abort.backend) ggml_backend_cpu_set_abort_callback(
+      abort.backend,
       [](void* data) {
         const auto& callback = *static_cast<const std::function<bool()>*>(data);
         return callback && callback();
