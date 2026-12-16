@@ -119,6 +119,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano` default to `bf16`. Each also accepts `q8_0` and `q4_k`. The `cohere-transcribe-2.0` packs download 4.3, 2.5 and 1.6 GB, and the Nano packs 0.9, 0.6 and 0.4 GB. Every pack runs on CPU, CUDA, ROCm and Metal. The weights are Apache-2.0. [Licences](../licences.md)
+`cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano` default to `bf16`. Each also accepts `q8_0` and `q4_k`. The `cohere-transcribe-2.0` packs download 4.3, 2.5 and 1.6 GB, and the Nano packs 0.9, 0.6 and 0.4 GB. Every pack runs on CPU, CUDA, ROCm and Metal. On an iPhone, use Nano or a `q8_0` or `q4_k` pack. The weights are Apache-2.0. [Licences](../licences.md)
 
-[Build from source](../build.md)
+[Build from source](../build.md) · [iPhone setup](../hardware/iphone.md#cohere-transcribe-20)
