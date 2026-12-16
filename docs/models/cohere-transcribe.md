@@ -19,7 +19,7 @@ multimodal serve
 
 ### Transcription
 
-Give Cohere Transcribe a recording up to 35 seconds long.
+Give Cohere Transcribe a recording.
 
 ```sh
 multimodal run cohere-transcribe-2.0 speech.wav
@@ -28,6 +28,20 @@ multimodal run cohere-transcribe-2.0 speech.wav
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=cohere-transcribe-2.0 -F file=@speech.wav \
+  -F response_format=text
+```
+
+### Long recordings
+
+Give Cohere Transcribe a recording of any length, such as a talk saved as `talk.wav`. It transcribes long recordings in chunks and returns one transcript.
+
+```sh
+multimodal run cohere-transcribe-2.0 talk.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@talk.wav \
   -F response_format=text
 ```
 

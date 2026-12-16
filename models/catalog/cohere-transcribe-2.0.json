@@ -49,7 +49,7 @@
     "language": "now",
     "language_detection": "now",
     "transcript_mode": "now",
-    "long_audio": "planned",
+    "long_audio": "now",
     "beam_size": "planned",
     "timestamps": "planned",
     "alignment": "planned",
