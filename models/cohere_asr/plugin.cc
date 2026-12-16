@@ -1,3 +1,4 @@
+#include "chunking.h"
 #include "language.h"
 #include "transcribe.h"
 
@@ -60,9 +61,6 @@ class Instance final : public vc::ModelInstance {
         return Status::Error(MM_ERR_INVALID_AUDIO, "Cohere expects mono PCM at 8 to 48 kHz", "audio");
       }
       const size_t count = params.audio_len / bytes;
-      if (count > 35u * job.rate) {
-        return Status::Error(MM_ERR_AUDIO_TOO_LONG, "Cohere audio must be at most 35 seconds", "audio");
-      }
       job.pcm.resize(count);
       if (params.input == MM_AUDIO_IN_PCM_F32) {
         std::memcpy(job.pcm.data(), params.audio, params.audio_len);
@@ -76,9 +74,6 @@ class Instance final : public vc::ModelInstance {
     }
     if (job.rate < 8000 || job.rate > 48000 || job.pcm.size() * 50 < static_cast<size_t>(job.rate)) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "Cohere expects at least 20 milliseconds at 8 to 48 kHz", "audio");
-    }
-    if (job.pcm.size() > 35u * job.rate) {
-      return Status::Error(MM_ERR_AUDIO_TOO_LONG, "Cohere audio must be at most 35 seconds", "audio");
     }
     if (const auto error = mm_cohere_asr::control_error(params.control_json, &job.mode); !error.empty()) {
       return Status::Error(MM_ERR_INVALID_REQUEST, error, "control");
@@ -134,20 +129,25 @@ class Instance final : public vc::ModelInstance {
         return job.cancellation != MM_OK || expired();
       };
 
+      // Long audio is transcribed chunk by chunk, and each chunk's text is published as a segment when it is ready.
       Status status = Status::Ok();
-      vc::EventRecord transcript;
-      if (!cancelled()) {
-        try {
-          const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
-          transcript.text = model_.run(pcm, job.language, job.mode, cancelled);
+      try {
+        const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
+        const auto chunks = mm_cohere_asr::split_audio(pcm);
+        for (size_t i = 0; i < chunks.size() && !cancelled(); ++i) {
+          const auto [begin, end] = chunks[i];
+          vc::EventRecord transcript;
+          transcript.text = model_.run(std::span(pcm).subspan(begin, end - begin), job.language, job.mode, cancelled);
           transcript.kind = MM_EVENT_TRANSCRIPT;
-          transcript.segment_index = 0;
+          transcript.segment_index = static_cast<int32_t>(i);
           transcript.is_final = 1;
-          transcript.t0_ms = 0;
-          transcript.t1_ms = static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate;
-        } catch (const std::exception& error) {
-          status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
+          transcript.t0_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
+          transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
+                                                    : static_cast<int64_t>(end) * 1000 / kSampleRate;
+          if (!cancelled()) sink_->publish(job.id, std::move(transcript));
         }
+      } catch (const std::exception& error) {
+        status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
       }
       lock.lock();
       active_ = nullptr;
@@ -155,7 +155,6 @@ class Instance final : public vc::ModelInstance {
       else if (expired()) status = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "Cohere transcription deadline exceeded");
       lock.unlock();
 
-      if (status.ok()) sink_->publish(job.id, std::move(transcript));
       vc::EventRecord done;
       done.kind = MM_EVENT_DONE;
       done.status = status.code;

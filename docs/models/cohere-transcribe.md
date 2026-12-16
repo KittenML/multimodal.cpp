@@ -1,6 +1,6 @@
 # Cohere Transcribe 2.0
 
-Experimental. Cohere Transcribe 2.0 runs from a source build on Linux x86-64 CPU. It transcribes one recording of up to 35 seconds per request and returns the whole transcript at the end. Longer recordings, beam search, sampling, configurable token limits, word timestamps, forced alignment, batch requests and streaming (including provisional updates) are not yet supported.
+Experimental. Cohere Transcribe 2.0 runs from a source build on Linux x86-64 CPU. It transcribes one recording of any length per request. Beam search, sampling, configurable token limits, word timestamps, forced alignment, batch requests and provisional updates are not yet supported.
 
 ## Run it
 
@@ -45,7 +45,7 @@ The converter checks the checkpoint digest and prints the SHA-256 of the 4.3 GB 
 
 ### Transcription
 
-Give Cohere a recording up to 35 seconds long. The runner returns buffered text.
+Give Cohere a recording of any length. The runner returns buffered text for up to 35 seconds.
 
 ```sh
 multimodal-cli --model cohere-transcribe-2.0 --device-kind cpu \
@@ -77,6 +77,10 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=cohere-transcribe-2.0 -F file=@speech.wav \
   -F response_format=text
 ```
+
+### Long recordings
+
+Recordings longer than 35 seconds are split into chunks of up to 35 seconds, cut at the quietest point of the last 5 seconds of each chunk, as Cohere's reference processor does. Each chunk's text is returned as a segment when it is ready: the CLI prints one line per chunk, and over HTTP `stream=true` sends each chunk as a `transcript.text.delta` event.
 
 ### Languages
 
