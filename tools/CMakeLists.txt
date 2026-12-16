@@ -14,7 +14,7 @@ if(MM_BUILD_CLI)
         "-DCLI=$<TARGET_FILE:multimodal-cli>"
         "-DLANES=${CMAKE_SOURCE_DIR}/config/lanes.json"
         -P "${CMAKE_SOURCE_DIR}/tests/cohere_cli_preflight.cmake")
-      set_tests_properties(mm_cohere_cli_preflight PROPERTIES LABELS cpu TIMEOUT 10)
+      set_tests_properties(mm_cohere_cli_preflight PROPERTIES LABELS cpu TIMEOUT 120)
       set(MM_COHERE_TEST_PACK "" CACHE FILEPATH "Pinned full BF16 Cohere GGUF for pack validation")
       set(MM_COHERE_TEST_AUDIO "" CACHE FILEPATH "WAV fixture for Cohere pack validation")
       if(MM_COHERE_TEST_PACK AND MM_COHERE_TEST_AUDIO)

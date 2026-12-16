@@ -80,7 +80,7 @@ def write_gguf(output, chosen, kv):
                     out.write(block)
                     remaining -= len(block)
             out.write(b"\0" * (-(end - begin) % ALIGN))
-    tmp.rename(output)
+    tmp.replace(output)
     print(f"{output}: {len(chosen)} tensors, {offset} data bytes")
 
 
