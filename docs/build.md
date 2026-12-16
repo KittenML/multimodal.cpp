@@ -321,7 +321,7 @@ Choose `kitten-asr-small-enhanced` or `kitten-asr-medium-enhanced` for the Enhan
 
 ### Cohere Transcribe
 
-Cohere Transcribe 2.0 lives in `models/cohere_asr` and runs on a shared ggml build. On Linux, build ggml with every x86-64 or Arm CPU variant, then the CLI and runner. Run the model page commands in the same shell.
+Cohere Transcribe 2.0 support is experimental. It lives in `models/cohere_asr` and runs on a shared ggml build. On Linux, build ggml with every x86-64 or Arm CPU variant, then the CLI and runner. Run the model page commands in the same shell.
 
 ```sh
 git init -q build/ggml-source
