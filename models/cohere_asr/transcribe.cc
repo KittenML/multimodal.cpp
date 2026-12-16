@@ -1,6 +1,7 @@
 #include "language.h"
 #include "transcribe.h"
 
+#include "bf16_matmul.h"
 #include "decoder_io.h"
 #include "cpu_backend.h"
 #include <ggml-alloc.h>
@@ -264,6 +265,7 @@ class Transcriber::Model {
   Tensor* weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix = false) const;
   Tensor* vector_weight(const std::string& name, int64_t size) const;
   Tensor* half_weight(const std::string& name, std::initializer_list<int64_t> shape);
+  Tensor* matmul(ggml_context* g, Tensor* weight, Tensor* x) const;
   Tensor* linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias = false);
   Tensor* norm(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias);
@@ -290,6 +292,7 @@ class Transcriber::Model {
   Backend accelerator_;
   bool direct_cuda_ = false;
   int threads_ = 1;
+  bool bf16_kernel_ = false;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
   // Graph builds look up hundreds of weights by name; ggml_get_tensor scans the whole context for each.
   std::unordered_map<std::string_view, Tensor*> by_name_;
@@ -413,6 +416,8 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     ggml_set_name(copy, tensor->name);
     vectors_.emplace(name, copy);
   }
+  // The CPU backend multiplies BF16 weights with the runner's kernel where the build has one.
+  bf16_kernel_ = !accelerator_ && has_bf16_matmul_kernel();
   check_tensors();
   auto* device = accelerator_ ? accelerator_.get() : backend_.get();
   buffer_.reset(ggml_backend_alloc_ctx_tensors(weights_.get(), device));
@@ -484,8 +489,12 @@ Tensor* Transcriber::Model::half_weight(const std::string& name, std::initialize
   return halves_.emplace(tensor->name, copy).first->second;
 }
 
+Tensor* Transcriber::Model::matmul(ggml_context* g, Tensor* weight, Tensor* x) const {
+  return bf16_kernel_ && weight->type == GGML_TYPE_BF16 ? bf16_matmul(g, weight, x) : ggml_mul_mat(g, weight, x);
+}
+
 Tensor* Transcriber::Model::linear(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
-  auto* y = ggml_mul_mat(g, weight(name + ".weight", {x->ne[0], width}, true), x);
+  auto* y = matmul(g, weight(name + ".weight", {x->ne[0], width}, true), x);
   return bias ? ggml_add(g, y, vector_weight(name + ".bias", width)) : y;
 }
 
@@ -593,7 +602,7 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
   auto pointwise = [&](Tensor* input, int index, int out) {
     const auto prefix = name + ".pointwise_conv" + std::to_string(index);
     auto* w = weight(prefix + ".weight", {1, input->ne[0], out});
-    auto* y = ggml_mul_mat(g, ggml_reshape_2d(g, w, input->ne[0], out), input);
+    auto* y = matmul(g, ggml_reshape_2d(g, w, input->ne[0], out), input);
     return ggml_add(g, y, vector_weight(prefix + ".bias", out));
   };
   x = pointwise(x, 1, 2 * width);
@@ -692,7 +701,8 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, Tensor* input, Tensor* posi
   x = norm(g, x, std::string(kDecoder) + "final_norm");
   const auto count = input->ne[0];
   x = ggml_view_2d(g, x, 1024, 1, x->nb[1], (count - 1) * x->nb[1]);
-  return ggml_cast(g, project_logits(g, embedding, ggml_cast(g, x, GGML_TYPE_BF16)), GGML_TYPE_F32);
+  return ggml_cast(g, project_logits(g, embedding, ggml_cast(g, x, GGML_TYPE_BF16),
+                                     bf16_kernel_ ? bf16_matmul : ggml_mul_mat), GGML_TYPE_F32);
 }
 
 // Builds both graphs from tensor metadata only, so a pack with a missing or misshapen tensor fails
