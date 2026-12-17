@@ -426,6 +426,9 @@ def bundle_release(stage, cache, backend, run, env, log):
     files = [p for directory in [bin_dir, common, *runner_dirs] for p in binaries(directory)]
     if system == "Linux":
         linux_dependencies(files, common, stage, cache, env)
+        if backend == "cuda":
+            # Some SDKs link against the distro's NCCL package. Keep that library in the same CUDA download.
+            cuda_files = sorted(set(cuda_files).union(common.glob("libnccl.so.*")))
     elif system == "Darwin":
         macos_dependencies(files, common, stage)
 
