@@ -70,6 +70,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     patches = [ROOT / "tools" / "ggml_cpu_type_traits.patch"]
     if variables["backend"] == "rocm":
         patches.append(ROOT / "tools" / "flux_q8f16_ggml.patch")
+    if variables["platform"] == "macos-arm64" and variables["backend"] == "cpu":
+        patches.append(ROOT / "tools" / "speech_ggml_apple_sgemm.patch")
     flags = [expand(flag, variables) for flag in profile]
     settings = [revision, *flags, *(env.get(key, "") for key in (
         "CC", "CXX", "CUDACXX", "MACOSX_DEPLOYMENT_TARGET", "ANDROID_NDK",
@@ -457,7 +459,7 @@ def package(args):
     rocm_preset = next(preset for preset in presets if preset["name"] == "rocm")
     rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
-    variables = dict(root=ROOT, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs)
+    variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs)
     args.android = None
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
