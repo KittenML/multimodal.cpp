@@ -35,7 +35,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 
 - Speech, transcription, image and video models behind one CLI, `multimodal`, and one HTTP server, `multimodal serve`.
 - OpenAI-compatible routes: `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`, `/v1/images/edits` and `/v1/videos`, plus `/v1/models` and `/v1/generate`.
-- Runs on x86-64 and ARM64 CPUs, NVIDIA CUDA, AMD ROCm and Apple Metal, on Linux, macOS and Windows, and on Android and iPhone from source.
+- Runs on x86-64 and ARM64 CPUs, NVIDIA CUDA, AMD ROCm and Apple Metal, on Linux, macOS and Windows, and on Android and iPhone.
 - Many models offer `f32`, `bf16`, `f16`, `q8_0` and `q4_k` weights. Pick one with `model:precision`.
 - Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket.
 - Voice cloning from a reference clip with Qwen3-TTS Base, OmniVoice, BreezeTTS 2 and Chatterbox Turbo, and preset voices for Kokoro, Qwen3-TTS CustomVoice, Chatterbox Turbo and Sano.
@@ -133,7 +133,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 
-† Requires [source setup](docs/build.md).
+† Requires [local model setup](docs/build.md#model-builds).
 
 ## HTTP API
 

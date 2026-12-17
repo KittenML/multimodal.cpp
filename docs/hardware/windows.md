@@ -37,7 +37,7 @@ These models run on an NVIDIA GPU.
 
 These models run on the CPU: Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Kyutai TTS, Mithi V1 Flash †, Sano and VieNeu V3 Turbo.
 
-† Requires [source setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
+† Requires [local model setup](../build.md#model-builds). For a source build, see [Build from source](../build.md#windows).
 
 ## Benchmarks
 

@@ -2,13 +2,13 @@
 
 ## Run it
 
-Mithi uses a Python text frontend on desktop. Build the runner using the [source setup](../build.md#model-builds) and follow the instructions from `pull` to place the prepared pack.
+Mithi uses a Python text frontend on desktop. Follow the instructions from `pull` to prepare the model pack.
 
 ```sh
 multimodal pull mithi
 ```
 
-Set `MULTIMODAL_RUNNER_DIR` to the directory containing the built server and start [`multimodal serve`](../server.md) for the HTTP examples.
+Start [`multimodal serve`](../server.md) for the HTTP examples.
 
 ### Text to speech
 

@@ -41,7 +41,7 @@ On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except
 | Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
-† Requires [source setup](../build.md#model-builds). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
+† Requires [local model setup](../build.md#model-builds). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
 
 ## Benchmarks
 

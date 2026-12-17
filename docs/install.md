@@ -47,7 +47,11 @@ Run in PowerShell on x64 Windows.
 
 The installer picks CUDA when `nvidia-smi -L` finds a GPU and CPU otherwise. It checks SHA-256, installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. See the [Windows guide](hardware/windows.md) for GPU requirements and models.
 
-On Android, run the Linux installer in Termux, or copy the Android archive over adb. See the [Android guide](hardware/android.md). For iPhone, build from source with the [iPhone guide](hardware/iphone.md).
+## Android and iPhone
+
+On Android, run the Linux installer in Termux, or copy the Android archive over adb. See the [Android guide](hardware/android.md).
+
+For iPhone, install Multimodal.cpp on your computer and run with `--device iphone`. The desktop package includes the runner app. See the [iPhone guide](hardware/iphone.md).
 
 ## What's included
 

@@ -18,6 +18,7 @@ Use the preset for the backend you change and run its model feature checks.
 ## Documentation and benchmark rules
 
 Keep public documentation concise. State results with their essential qualifiers. Preserve the meaning of existing claims when shortening them.
+Write user documentation for the release package that will contain the change. Omit transitional instructions for older packages.
 Update [the benchmark page](docs/benchmarks.md) when adding a benchmarked model or hardware configuration. Keep the README to selected highlights and a link.
 
 ## Write new model code in this repo

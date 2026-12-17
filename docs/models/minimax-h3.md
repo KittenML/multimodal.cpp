@@ -2,13 +2,13 @@
 
 ## Run it
 
-Build the image runner using the [source setup](../build.md#model-builds) and follow the instructions from `pull` to place the converted pack.
+Follow the instructions from `pull` to convert and install the model pack.
 
 ```sh
 multimodal pull minimax-h3-image
 ```
 
-Set `MULTIMODAL_RUNNER_DIR` to the directory containing the built server and start [`multimodal serve`](../server.md) for the HTTP examples. The examples use `jq` to extract PNGs.
+Start [`multimodal serve`](../server.md) for the HTTP examples. The examples use `jq` to extract PNGs.
 
 ### Text to image
 
