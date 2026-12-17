@@ -371,31 +371,11 @@ def macos_dependencies(files, common, stage, origin=None):
             macos_dependencies([common / path.name], common, stage, resolved.parent)
 
 
-def link_duplicate_vck(runner_dirs):
-    """Store identical ROCm kernel libraries once in the Linux tar archive."""
-    libraries = {}
-    for directory in runner_dirs:
-        library = directory / "libvck.so"
-        if library.is_symlink() or not library.is_file():
-            continue
-        with library.open("rb") as stream:
-            key = sha256_stream(stream), library.stat().st_mode
-        first = libraries.setdefault(key, library)
-        if first == library or library.samefile(first):
-            continue
-        link = directory / ".libvck.so.link"
-        try:
-            link.hardlink_to(first)
-            link.replace(library)
-        except OSError:
-            link.unlink(missing_ok=True)
-
-
-def link_duplicate_ggml(runner_dirs):
-    """Store byte-identical ggml libraries once while keeping runner-relative loader paths."""
+def link_duplicate_libraries(directories):
+    """Store byte-identical shared libraries once while keeping each loader path."""
     groups = {}
-    for directory in runner_dirs:
-        for library in sorted(directory.glob("libggml*")):
+    for directory in directories:
+        for library in sorted(directory.iterdir()):
             if library.is_symlink() or not library.is_file() or not shared_library(library):
                 continue
             info = library.stat()
@@ -452,12 +432,10 @@ def bundle_release(stage, cache, backend, run, env, log):
             relocate_linux(directory, binaries(directory))
         for binary in binaries(bin_dir):
             subprocess.run(["patchelf", "--force-rpath", "--set-rpath", "$ORIGIN/../libexec/multimodal/runtime", binary], check=True)
-        if backend == "rocm":
-            link_duplicate_vck(runner_dirs)
     elif system == "Darwin":
         relocate_macos(common, binaries(common))
         for directory in runner_dirs:
             relocate_macos(directory, binaries(directory))
         relocate_macos(common, binaries(bin_dir))
     if system in ("Linux", "Darwin"):
-        link_duplicate_ggml(runner_dirs)
+        link_duplicate_libraries([common, *runner_dirs])
