@@ -268,7 +268,7 @@ tar -xzf "$tmp/$archive" -C "$installed" || die "could not extract $archive" 'ch
 
 cuda_manifest="$installed/libexec/multimodal/runtime/cuda-libraries.txt"
 if [ "$backend" = cuda ] && [ -f "$cuda_manifest" ]; then
-    if ! "$installed/bin/multimodal" --check-cuda-runtime "$cuda_manifest"; then
+    if ! "$installed/bin/multimodal" --check-cuda-runtime; then
         companion="multimodal-$tag-$package-runtime.tar.gz"
         download_archive "$companion" ${archives#*|}
         tar -xzf "$tmp/$companion" -C "$installed" ||
