@@ -82,6 +82,7 @@ int main() {
       ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));
   if (set_threads) set_threads(backend.get(), 4);
   std::cout << "Cohere CPU matrix kernel: " << (mm_cohere_asr::has_cpu_matmul_kernel() ? "yes" : "no") << '\n';
+  std::cout << "Arm BF16 instructions: " << (mm_cohere_asr::has_arm_bf16_instructions() ? "yes" : "no") << '\n';
   std::mt19937 rng(7);
   // Row and column counts that leave every tail size, and depths that span one or many panels.
   for (const int64_t k : {8, 72, 1024, 5120}) {
@@ -98,5 +99,10 @@ int main() {
     if (!matches(backend.get(), 128, 48, 17, false, rng, weight_type, true)) return 1;
     if (!matches(backend.get(), 768, 64, 33, true, rng, weight_type, true)) return 1;
   }
+  if (!matches(backend.get(), 72, 7, 3, false, rng, GGML_TYPE_BF16, true)) return 1;
+  if (!matches(backend.get(), 72, 7, 3, true, rng, GGML_TYPE_BF16, true)) return 1;
+  // Wider products, past one block of columns: encoder frames against the largest depth.
+  if (!matches(backend.get(), 5120, 40, 41, false, rng)) return 1;
+  if (!matches(backend.get(), 1280, 133, 140, true, rng)) return 1;
   return 0;
 }

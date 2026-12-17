@@ -1011,8 +1011,9 @@ Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, const std::str
   auto* v = attention_projection(g, rows[2], head, "", nullptr);
   const float scale = 1.f / std::sqrt(static_cast<float>(head));
   auto* y = ggml_flash_attn_ext(g, q, k, v, nullptr, scale, 0.f, 0.f);
-  if (accelerator_ && !ggml_backend_supports_op(accelerator_.get(), y)) {
-    // CUDA and Metal flash attention do not handle the encoder's 160-wide heads, which would otherwise run on the CPU.
+  // CUDA and Metal flash attention do not handle the encoder's 160-wide heads, which would otherwise run on the CPU.
+  // The separate products also run faster on Arm CPUs with BF16 instructions.
+  if (accelerator_ ? !ggml_backend_supports_op(accelerator_.get(), y) : has_arm_bf16_instructions()) {
     auto* scores = ggml_mul_mat(g, k, q);
     ggml_prec_set_acc(scores, GGML_PREC_F32);
     auto* probabilities = ggml_soft_max_ext(g, scores, nullptr, scale, 0.f);

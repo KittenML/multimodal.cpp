@@ -18,6 +18,24 @@
 #include <unistd.h>
 #endif
 
+// The BF16 matrix instructions (Armv8.6 FEAT_BF16) are built into separate functions for that target, while
+// the rest of the runner keeps the base Arm target, and are used only when the CPU reports them at run time.
+// Clang and GCC can enable the instructions for individual functions.
+#if defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__)) && (defined(__clang__) || defined(__GNUC__))
+#define MM_COHERE_ARM_BF16 1
+#if defined(__clang__)
+#define MM_COHERE_BF16_TARGET __attribute__((target("bf16")))
+#else
+#define MM_COHERE_BF16_TARGET __attribute__((target("+bf16")))
+#endif
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#else
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
+#endif
+
 namespace mm_cohere_asr {
 namespace {
 
@@ -455,6 +473,244 @@ MM_COHERE_AMX_INT8_TARGET void multiply_q8_tiles(ggml_tensor* dst, int ith, int 
 
 #endif
 
+#if defined(MM_COHERE_ARM_BF16)
+
+// A single input column is a matrix-vector product. BFDOT consumes eight BF16 terms without pairing
+// the weights or reserving a second, unused column. Read the input once for four independent output rows.
+MM_COHERE_BF16_TARGET void dot_multiply(ggml_tensor* dst, int ith, int nth, void*) {
+  const ggml_tensor* weight = dst->src[0];
+  const auto* x = static_cast<const uint16_t*>(dst->src[1]->data);
+  const auto* weights = static_cast<const uint16_t*>(weight->data);
+  auto* out = static_cast<float*>(dst->data);
+  const int64_t k = weight->ne[0];
+  const int64_t m = weight->ne[1];
+  const int64_t tiles = (m + kTile - 1) / kTile;
+  const int64_t begin = std::min(m, tiles * ith / nth * kTile);
+  const int64_t end = std::min(m, tiles * (ith + 1) / nth * kTile);
+  for (int64_t first = begin; first < end; first += kTile) {
+    const int64_t rows = std::min(kTile, end - first);
+    const uint16_t* row[kTile];
+    float32x4_t sum[kTile];
+    for (int r = 0; r < kTile; ++r) {
+      row[r] = weights + (first + std::min<int64_t>(r, rows - 1)) * k;
+      sum[r] = vdupq_n_f32(0.f);
+    }
+    for (int64_t i = 0; i < k; i += 8) {
+      const bfloat16x8_t values = vreinterpretq_bf16_u16(vld1q_u16(x + i));
+#pragma GCC unroll 4
+      for (int r = 0; r < kTile; ++r) {
+        sum[r] = vbfdotq_f32(sum[r], vreinterpretq_bf16_u16(vld1q_u16(row[r] + i)), values);
+      }
+    }
+    for (int64_t r = 0; r < rows; ++r) out[first + r] = vaddvq_f32(sum[r]);
+  }
+}
+
+#if !defined(__APPLE__)
+
+// BFMMLA multiplies a 2 x 4 block of BF16 by a 4 x 2 block and adds the 2 x 2 result to four F32 sums. Both
+// operands hold two rows of four consecutive values along k: two weight rows, or two columns of x.
+//
+// Columns of x are paired once per product, by pair_columns: for each pair, every run of four values along k
+// from the first column is followed by the same four from the second, so one 16-byte load is one operand.
+// Weight rows are paired while the product runs, from two plain loads of eight values per row.
+
+// Match ggml's round-to-nearest-even conversion, quieting NaNs before narrowing.
+inline uint16x4_t round_bf16(float32x4_t values) {
+  const uint32x4_t bits = vreinterpretq_u32_f32(values);
+  const uint32x4_t odd = vandq_u32(vshrq_n_u32(bits, 16), vdupq_n_u32(1));
+  const uint32x4_t rounded = vshrq_n_u32(vaddq_u32(bits, vaddq_u32(odd, vdupq_n_u32(0x7fff))), 16);
+  const uint32x4_t magnitude = vandq_u32(bits, vdupq_n_u32(0x7fffffff));
+  const uint32x4_t nan = vcgtq_u32(magnitude, vdupq_n_u32(0x7f800000));
+  const uint32x4_t quiet = vorrq_u32(vshrq_n_u32(bits, 16), vdupq_n_u32(0x40));
+  return vmovn_u32(vbslq_u32(nan, quiet, rounded));
+}
+
+inline uint16x4_t four_bf16(const float* column, int64_t i) { return round_bf16(vld1q_f32(column + i)); }
+inline uint16x4_t four_bf16(const uint16_t* column, int64_t i) { return vld1_u16(column + i); }
+
+// x [k, n] as BF16 column pairs [2k, (n + 1) / 2]. A missing second column of the last pair is zeros.
+template <typename Value>
+void pair_columns_of(const ggml_tensor* x, ggml_tensor* dst, int ith, int nth) {
+  const int64_t k = x->ne[0];
+  const int64_t n = x->ne[1];
+  const int64_t pairs = dst->ne[1];
+  const auto column = [&](int64_t c) {
+    return reinterpret_cast<const Value*>(static_cast<const char*>(x->data) + c * x->nb[1]);
+  };
+  for (int64_t p = pairs * ith / nth; p < pairs * (ith + 1) / nth; ++p) {
+    auto* out = reinterpret_cast<uint16_t*>(static_cast<char*>(dst->data) + p * dst->nb[1]);
+    const Value* first = column(2 * p);
+    if (2 * p + 1 < n) {
+      const Value* second = column(2 * p + 1);
+      for (int64_t i = 0; i < k; i += 4) {
+        vst1q_u16(out + 2 * i, vcombine_u16(four_bf16(first, i), four_bf16(second, i)));
+      }
+    } else {
+      for (int64_t i = 0; i < k; i += 4) {
+        vst1q_u16(out + 2 * i, vcombine_u16(four_bf16(first, i), vdup_n_u16(0)));
+      }
+    }
+  }
+}
+
+void pair_columns(ggml_tensor* dst, int ith, int nth, void*) {
+  const ggml_tensor* x = dst->src[0];
+  if (x->type == GGML_TYPE_F32) {
+    pair_columns_of<float>(x, dst, ith, nth);
+  } else {
+    pair_columns_of<uint16_t>(x, dst, ith, nth);
+  }
+}
+
+// A tile is 8 weight rows by 8 columns of x: 16 sums, 8 paired weight operands and two x operands fit the 32
+// vector registers, and each 16-byte operand loaded feeds four instructions.
+constexpr int kRowPairs = 4;
+constexpr int kColumnPairs = 4;
+// Columns of x are taken in blocks of about this size, so a block stays in a core's L2 cache while every tile of
+// the thread's weight rows passes over it.
+constexpr int64_t kColumnBlockBytes = 256 * 1024;
+
+// R row pairs starting at rows[0] (each entry points at one weight row) against C column pairs of paired x,
+// over the whole depth k. Writes rows_valid x columns_valid results.
+template <int R, int C>
+MM_COHERE_BF16_TARGET void mmla_tile(const uint16_t* const* rows, const uint16_t* pairs, int64_t pair_stride,
+                                     int64_t k, float* out, int64_t out_stride, int64_t rows_valid,
+                                     int64_t columns_valid) {
+  float32x4_t sum[R][C];
+#pragma GCC unroll 4
+  for (int r = 0; r < R; ++r) {
+#pragma GCC unroll 4
+    for (int c = 0; c < C; ++c) sum[r][c] = vdupq_n_f32(0.f);
+  }
+  for (int64_t i = 0; i < k; i += 8) {
+    bfloat16x8_t low[R];
+    bfloat16x8_t high[R];
+#pragma GCC unroll 4
+    for (int r = 0; r < R; ++r) {
+      // Eight values from each of two rows become [row a 0..3, row b 0..3] and [row a 4..7, row b 4..7].
+      const uint64x2_t a = vreinterpretq_u64_u16(vld1q_u16(rows[2 * r] + i));
+      const uint64x2_t b = vreinterpretq_u64_u16(vld1q_u16(rows[2 * r + 1] + i));
+      low[r] = vreinterpretq_bf16_u64(vzip1q_u64(a, b));
+      high[r] = vreinterpretq_bf16_u64(vzip2q_u64(a, b));
+    }
+#pragma GCC unroll 4
+    for (int c = 0; c < C; ++c) {
+      const uint16_t* x = pairs + c * pair_stride + 2 * i;
+      const bfloat16x8_t first = vreinterpretq_bf16_u16(vld1q_u16(x));
+#pragma GCC unroll 4
+      for (int r = 0; r < R; ++r) sum[r][c] = vbfmmlaq_f32(sum[r][c], low[r], first);
+      const bfloat16x8_t second = vreinterpretq_bf16_u16(vld1q_u16(x + 8));
+#pragma GCC unroll 4
+      for (int r = 0; r < R; ++r) sum[r][c] = vbfmmlaq_f32(sum[r][c], high[r], second);
+    }
+  }
+  // Each sum is [row a x column a, row a x column b, row b x column a, row b x column b].
+#pragma GCC unroll 4
+  for (int r = 0; r < R; ++r) {
+#pragma GCC unroll 4
+    for (int c = 0; c < C; ++c) {
+      float lanes[4];
+      vst1q_f32(lanes, sum[r][c]);
+      for (int a = 0; a < 2; ++a) {
+        for (int b = 0; b < 2; ++b) {
+          if (2 * r + a < rows_valid && 2 * c + b < columns_valid) {
+            out[(2 * c + b) * out_stride + 2 * r + a] = lanes[2 * a + b];
+          }
+        }
+      }
+    }
+  }
+}
+
+template <int R>
+MM_COHERE_BF16_TARGET void mmla_rows(int64_t column_pairs, const uint16_t* const* rows, const uint16_t* pairs,
+                                     int64_t pair_stride, int64_t k, float* out, int64_t out_stride,
+                                     int64_t rows_valid, int64_t columns_valid) {
+  switch (std::min<int64_t>(kColumnPairs, column_pairs)) {
+    case 4: return mmla_tile<R, 4>(rows, pairs, pair_stride, k, out, out_stride, rows_valid, columns_valid);
+    case 3: return mmla_tile<R, 3>(rows, pairs, pair_stride, k, out, out_stride, rows_valid, columns_valid);
+    case 2: return mmla_tile<R, 2>(rows, pairs, pair_stride, k, out, out_stride, rows_valid, columns_valid);
+    default: return mmla_tile<R, 1>(rows, pairs, pair_stride, k, out, out_stride, rows_valid, columns_valid);
+  }
+}
+
+MM_COHERE_BF16_TARGET void mmla_multiply(ggml_tensor* dst, int ith, int nth, void*) {
+  const ggml_tensor* weight = dst->src[0];
+  const ggml_tensor* paired = dst->src[1];
+  const int64_t k = weight->ne[0];
+  const int64_t m = weight->ne[1];
+  const int64_t n = dst->ne[1];
+  const int64_t pair_count = paired->ne[1];
+  const int64_t pair_stride = static_cast<int64_t>(paired->nb[1] / sizeof(uint16_t));
+  const int64_t row_stride = static_cast<int64_t>(weight->nb[1] / sizeof(uint16_t));
+  const auto* bits = static_cast<const uint16_t*>(weight->data);
+  const auto* pairs = static_cast<const uint16_t*>(paired->data);
+  auto* out = static_cast<float*>(dst->data);
+  const int64_t out_stride = static_cast<int64_t>(dst->nb[1] / sizeof(float));
+  // Split the output rows evenly across threads, in whole tiles.
+  constexpr int64_t kTileRows = 2 * kRowPairs;
+  const int64_t tiles = (m + kTileRows - 1) / kTileRows;
+  const int64_t begin = std::min(m, tiles * ith / nth * kTileRows);
+  const int64_t end = std::min(m, tiles * (ith + 1) / nth * kTileRows);
+  const int64_t block = std::max<int64_t>(kColumnPairs, kColumnBlockBytes / (4 * k) / kColumnPairs * kColumnPairs);
+  for (int64_t first_pair = 0; first_pair < pair_count; first_pair += block) {
+    const int64_t last_pair = std::min(pair_count, first_pair + block);
+    for (int64_t r = begin; r < end; r += kTileRows) {
+      const int64_t rows_valid = std::min(kTileRows, end - r);
+      // An odd last row is paired with itself; only one of the two results is kept.
+      const uint16_t* rows[kTileRows];
+      for (int64_t j = 0; j < kTileRows; ++j) rows[j] = bits + std::min(r + j, end - 1) * row_stride;
+      for (int64_t p = first_pair; p < last_pair; p += kColumnPairs) {
+        const int64_t columns_valid = std::min<int64_t>(2 * kColumnPairs, n - 2 * p);
+        float* tile_out = out + 2 * p * out_stride + r;
+        const int64_t column_pairs = last_pair - p;
+        switch ((rows_valid + 1) / 2) {
+          case 1: mmla_rows<1>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k, tile_out, out_stride,
+                               rows_valid, columns_valid);
+            break;
+          case 2: mmla_rows<2>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k, tile_out, out_stride,
+                               rows_valid, columns_valid);
+            break;
+          case 3: mmla_rows<3>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k, tile_out, out_stride,
+                               rows_valid, columns_valid);
+            break;
+          default: mmla_rows<kRowPairs>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k, tile_out,
+                                        out_stride, rows_valid, columns_valid);
+        }
+      }
+    }
+  }
+}
+
+#endif
+
+bool cpu_has_bf16() {
+#if defined(__APPLE__)
+  int value = 0;
+  size_t size = sizeof(value);
+  return sysctlbyname("hw.optional.arm.FEAT_BF16", &value, &size, nullptr, 0) == 0 && value != 0;
+#else
+#if defined(HWCAP2_BF16)
+  constexpr unsigned long kBf16 = HWCAP2_BF16;
+#else
+  constexpr unsigned long kBf16 = 1UL << 14;  // Also build with older Linux and Android headers.
+#endif
+  return (getauxval(AT_HWCAP2) & kBf16) != 0;
+#endif
+}
+
+#endif
+
+bool use_arm_bf16() {
+#if defined(MM_COHERE_ARM_BF16)
+  static const bool available = cpu_has_bf16();
+  return available;
+#else
+  return false;
+#endif
+}
+
 }  // namespace
 
 bool has_cpu_matmul_kernel() {
@@ -467,11 +723,33 @@ bool has_cpu_matmul_kernel() {
 #endif
 }
 
+bool has_arm_bf16_instructions() { return use_arm_bf16(); }
+
 ggml_tensor* cpu_matmul(ggml_context* graph, ggml_tensor* weight, ggml_tensor* x) {
 #if defined(__aarch64__)
   if (weight->type == GGML_TYPE_BF16 && ggml_is_matrix(weight) && ggml_is_contiguous(weight) &&
       weight->ne[0] % 8 == 0 && ggml_is_matrix(x) && x->ne[0] == weight->ne[0] &&
       (x->type == GGML_TYPE_F32 || x->type == GGML_TYPE_BF16)) {
+#if defined(MM_COHERE_ARM_BF16)
+    if (use_arm_bf16() && x->nb[0] == ggml_type_size(x->type)) {
+      if (x->ne[1] == 1) {
+        if (x->type == GGML_TYPE_F32) x = ggml_cast(graph, x, GGML_TYPE_BF16);
+        ggml_tensor* args[] = {weight, x};
+        return ggml_custom_4d(graph, GGML_TYPE_F32, weight->ne[1], 1, 1, 1, args, 2, dot_multiply,
+                              GGML_N_TASKS_MAX, nullptr);
+      }
+#if !defined(__APPLE__)
+      // Round x to BF16 as ggml_mul_mat does for a BF16 weight, in the paired layout the instruction reads.
+      ggml_tensor* source[] = {x};
+      auto* paired = ggml_custom_4d(graph, GGML_TYPE_BF16, 2 * x->ne[0], (x->ne[1] + 1) / 2, 1, 1, source, 1,
+                                    pair_columns, GGML_N_TASKS_MAX, nullptr);
+      ggml_tensor* args[] = {weight, paired};
+      return ggml_custom_4d(graph, GGML_TYPE_F32, weight->ne[1], x->ne[1], 1, 1, args, 2, mmla_multiply,
+                            GGML_N_TASKS_MAX, nullptr);
+#endif
+    }
+#endif
+    // Apple Silicon uses the widening kernel for multiple columns.
     // Round x to BF16 as ggml_mul_mat does for a BF16 weight, then hand the kernel exact F32 copies.
     if (x->type == GGML_TYPE_F32) x = ggml_cast(graph, x, GGML_TYPE_BF16);
     x = ggml_cast(graph, x, GGML_TYPE_F32);
