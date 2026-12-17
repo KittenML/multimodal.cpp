@@ -137,18 +137,11 @@
       },
       "gguf-asr": {
         "models": ["qwen3-asr", "parakeet"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}/speech"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["mkdir", "-p", "${sdk}/speech/include", "${sdk}/speech/lib"],
-          ["curl", "-fL", "--retry", "3", "https://github.com/nyosegawa/speech.cpp/releases/download/v0.11.3/speech-0.11.3-linux-x64-cpu.zip", "-o", "${downloads}/speech-cpu.zip"],
-          ["unzip", "-oq", "${downloads}/speech-cpu.zip", "-d", "${sdk}/speech"],
-          ["cp", "${sdk}/speech/speech.h", "${sdk}/speech/include/"],
-          ["bash", "-euo", "pipefail", "-c", "cp -P \"${sdk}/speech/\"libspeech.so* \"${sdk}/speech/lib/\""],
-          ["cmake", "-E", "make_directory", "${sdk}/speech/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${root}/packaging/licenses/speech.cpp-v0.11.3.txt", "${sdk}/speech/share/licenses/speech.cpp/LICENSE"]
-        ],
-        "sdk_dirs": ["${sdk}/speech"]
+        "sdk": [["python3", "tools/build_shared_speech_sdk.py", "${sdk}", "${ggml}", "${downloads}/speech-source", "${build}-dep", "${platform}", "${backend}", "${jobs}"]],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
@@ -291,9 +284,9 @@
         "models": ["qwen3-asr", "parakeet"],
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["bash", "tools/build_parakeet_cuda_sdk.sh", "${sdk}", "${arch}"]
-        ]
+        "sdk": [["python3", "tools/build_shared_speech_sdk.py", "${sdk}", "${ggml}", "${downloads}/speech-source", "${build}-dep", "${platform}", "${backend}", "${jobs}"]],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
@@ -664,15 +657,9 @@
         "models": ["qwen3-asr", "parakeet"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["curl", "-fL", "--retry", "3", "https://github.com/nyosegawa/speech.cpp/releases/download/v0.11.3/speech-0.11.3-macos-arm64-metal.zip", "-o", "${downloads}/speech-metal.zip"],
-          ["unzip", "-oq", "${downloads}/speech-metal.zip", "-d", "${sdk}"],
-          ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib"],
-          ["cmake", "-E", "copy", "${sdk}/speech.h", "${sdk}/include/"],
-          ["bash", "-euo", "pipefail", "-c", "cp -P \"${sdk}/\"libspeech*.dylib \"${sdk}/lib/\""],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${root}/packaging/licenses/speech.cpp-v0.11.3.txt", "${sdk}/share/licenses/speech.cpp/LICENSE"]
-        ]
+        "sdk": [["python3", "tools/build_shared_speech_sdk.py", "${sdk}", "${ggml}", "${downloads}/speech-source", "${build}-dep", "${platform}", "${backend}", "${jobs}"]],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
@@ -824,21 +811,9 @@
         "models": ["qwen3-asr", "parakeet"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/speech-source"],
-          ["git", "-C", "${downloads}/speech-source", "fetch", "--depth", "1", "https://github.com/nyosegawa/speech.cpp.git", "d4b53e6091d28e0f127e718aec06eaa433f407dd"],
-          ["git", "-C", "${downloads}/speech-source", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["git", "-C", "${downloads}/speech-source", "submodule", "update", "--init", "--recursive", "--depth", "1"],
-          ["git", "-C", "${downloads}/speech-source", "apply", "${root}/tools/speech_qwen_asr_apple_sgemm.patch"],
-          ["git", "-C", "${downloads}/speech-source/ggml", "apply", "${root}/tools/speech_ggml_apple_sgemm.patch"],
-          ["cmake", "-S", "${downloads}/speech-source", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_METAL=OFF", "-DGGML_OPENMP=OFF", "-DGGML_NATIVE=OFF"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}", "--target", "libspeech.dylib"],
-          ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib"],
-          ["cmake", "-E", "copy", "${downloads}/speech-source/include/speech.h", "${sdk}/include/"],
-          ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech*.dylib \"${sdk}/lib/\""],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech-source/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"]
-        ]
+        "sdk": [["python3", "tools/build_shared_speech_sdk.py", "${sdk}", "${ggml}", "${downloads}/speech-source", "${build}-dep", "${platform}", "${backend}", "${jobs}"]],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       }
     },
     "windows-x64-cpu": {
@@ -919,22 +894,9 @@
         "models": ["qwen3-asr", "parakeet"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/speech.cpp"],
-          ["git", "-C", "${downloads}/speech.cpp", "fetch", "--depth", "1", "https://github.com/nyosegawa/speech.cpp.git", "d4b53e6091d28e0f127e718aec06eaa433f407dd"],
-          ["git", "-C", "${downloads}/speech.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["git", "-C", "${downloads}/speech.cpp", "submodule", "update", "--init", "--recursive", "--depth", "1"],
-          ["cmake", "-S", "${downloads}/speech.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_NATIVE=OFF"],
-          ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "speech"],
-          ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
-          ["cmake", "-E", "copy", "${downloads}/speech.cpp/include/speech.h", "${sdk}/include/"],
-          ["cmake", "-E", "copy", "${build}-dep/Release/speech.lib", "${sdk}/lib/"],
-          ["cmake", "-E", "copy", "${build}-dep/Release/speech.dll", "${sdk}/bin/"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech.cpp/LICENSE", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/speech.cpp/ggml/LICENSE", "${sdk}/share/licenses/ggml"]
-        ]
+        "sdk": [["python", "tools/build_shared_speech_sdk.py", "${sdk}", "${ggml}", "${downloads}/speech-source", "${build}-dep", "${platform}", "${backend}", "${jobs}"]],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "ggml-tts": {
         "models": ["omnivoice", "breeze", "drama", "kitten-tts-2-gguf"],
@@ -1036,22 +998,9 @@
         "models": ["qwen3-asr", "parakeet"],
         "configure": ["cmake", "--preset", "windows-cuda", "-B", "${build}", "-DMM_MODELS=stub;sherpa", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_SPEECH_CPP_ROOT=${sdk}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/speech.cpp"],
-          ["git", "-C", "${downloads}/speech.cpp", "fetch", "--depth", "1", "https://github.com/nyosegawa/speech.cpp.git", "d4b53e6091d28e0f127e718aec06eaa433f407dd"],
-          ["git", "-C", "${downloads}/speech.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["git", "-C", "${downloads}/speech.cpp", "submodule", "update", "--init", "--recursive", "--depth", "1"],
-          ["cmake", "-S", "${downloads}/speech.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_NATIVE=OFF", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
-          ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "speech"],
-          ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib", "${sdk}/bin"],
-          ["cmake", "-E", "copy", "${downloads}/speech.cpp/include/speech.h", "${sdk}/include/"],
-          ["cmake", "-E", "copy", "${build}-dep/Release/speech.lib", "${sdk}/lib/"],
-          ["cmake", "-E", "copy", "${build}-dep/Release/speech.dll", "${sdk}/bin/"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech.cpp/LICENSE", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/speech.cpp/ggml/LICENSE", "${sdk}/share/licenses/ggml"]
-        ]
+        "sdk": [["python", "tools/build_shared_speech_sdk.py", "${sdk}", "${ggml}", "${downloads}/speech-source", "${build}-dep", "${platform}", "${backend}", "${jobs}"]],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "ggml-tts": {
         "models": ["omnivoice", "breeze", "drama", "kitten-tts-2-gguf"],
@@ -1238,19 +1187,9 @@
         "models": ["qwen3-asr", "parakeet"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;sherpa", "-DMM_SPEECH_CPP_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/speech-source"],
-          ["git", "-C", "${downloads}/speech-source", "fetch", "--depth", "1", "https://github.com/nyosegawa/speech.cpp.git", "d4b53e6091d28e0f127e718aec06eaa433f407dd"],
-          ["git", "-C", "${downloads}/speech-source", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["git", "-C", "${downloads}/speech-source", "submodule", "update", "--init", "--recursive", "--depth", "1"],
-          ["cmake", "-S", "${downloads}/speech-source", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DGGML_OPENMP=OFF", "-DGGML_NATIVE=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}", "--target", "libspeech.so"],
-          ["cmake", "-E", "make_directory", "${sdk}/include", "${sdk}/lib"],
-          ["cmake", "-E", "copy", "${downloads}/speech-source/include/speech.h", "${sdk}/include/"],
-          ["bash", "-euo", "pipefail", "-c", "cp -P \"${build}-dep/\"libspeech.so* \"${sdk}/lib/\""],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/speech.cpp"],
-          ["cmake", "-E", "copy", "${downloads}/speech-source/LICENSE", "${sdk}/share/licenses/speech.cpp/LICENSE"]
-        ]
+        "sdk": [["python3", "tools/build_shared_speech_sdk.py", "${sdk}", "${ggml}", "${downloads}/speech-source", "${build}-dep", "${platform}", "${backend}", "${jobs}", "--toolchain", "${toolchain}"]],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
