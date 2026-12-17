@@ -908,13 +908,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   // reading its scores are plain copies that do not wait for the device's queue, and the host can do them while
   // another pass runs.
   if (accelerator_) queue_steps_ = props.caps.events && props.caps.buffer_from_host_ptr;
-  // The groups are allocated first: placing the weights and allocating the vectors set their views into them.
-  if (!groups_.empty()) {
-    group_buffer_.reset(ggml_backend_alloc_ctx_tensors(group_ctx_.get(), device));
-    if (!group_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
-    ggml_backend_buffer_set_usage(group_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  }
-  buffer_.reset(place_weights(*pack_file_, placed, weights_.get(), device));
+  buffer_.reset(place_weights(*pack_file_, placed, weights_.get(), device, group_ctx_.get(), &group_buffer_));
   vector_buffer_.reset(ggml_backend_alloc_ctx_tensors(vector_ctx_.get(), device));
   if (!vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);

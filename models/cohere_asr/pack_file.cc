@@ -7,9 +7,14 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
+
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -363,7 +368,7 @@ void PackFile::prefetch(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
 }
 
 ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> tensors, ggml_context* context,
-                                    ggml_backend_t backend) {
+                                    ggml_backend_t backend, ggml_context* groups, WeightBuffer* group_buffer) {
   if (tensors.empty()) fail("Cohere GGUF has no tensors");
   for (size_t i = 0; i < tensors.size(); ++i) {
     const auto& [tensor, offset] = tensors[i];
@@ -372,44 +377,95 @@ ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> 
         (i && tensors[i - 1].offset + ggml_nbytes(tensors[i - 1].tensor) > offset)) {
       fail("Cohere GGUF tensor data lies outside the file or overlaps");
     }
-    if (tensor->view_src && !tensor->view_src->buffer) fail("Cohere weight view has no source buffer");
   }
   auto* device = ggml_backend_get_device(backend);
   ggml_backend_dev_props props{};
   ggml_backend_dev_get_props(device, &props);
   std::vector<PackTensor> own, views;
   for (const auto& entry : tensors) (entry.tensor->view_src ? views : own).push_back(entry);
+  const auto allocate_groups = [&] {
+    if (groups) {
+      for (auto* tensor = ggml_get_first_tensor(groups); tensor; tensor = ggml_get_next_tensor(groups, tensor)) {
+        if (tensor->data || tensor->view_src) continue;
+        group_buffer->reset(ggml_backend_alloc_ctx_tensors(groups, backend));
+        if (!*group_buffer) fail("cannot allocate Cohere weights");
+        ggml_backend_buffer_set_usage(group_buffer->get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        break;
+      }
+    }
+    for (const auto& entry : views) {
+      if (!entry.tensor->view_src->buffer) fail("Cohere weight view has no source buffer");
+    }
+  };
   if (pack.mapped() && props.caps.buffer_from_host_ptr && !own.empty()) {
     // The mapping holds every tensor at its file offset, so the device buffer is the mapped payload itself.
     const uint64_t begin = own.front().offset;
     const uint64_t end = own.back().offset + ggml_nbytes(own.back().tensor);
     size_t largest = 0;
     for (const auto& entry : own) largest = std::max(largest, ggml_nbytes(entry.tensor));
+    std::vector<PackTensor> mapped_groups;
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    auto* registry = ggml_backend_dev_backend_reg(device);
+    if (groups && registry && std::string_view(ggml_backend_reg_name(registry)) == "MTL") {
+      // A grouped matrix can use the file only when every row is already adjacent and in projection order.
+      for (size_t i = 0; i < views.size(); ++i) {
+        const auto& first = views[i];
+        if (first.tensor->view_offs != 0 || first.offset < begin || first.offset >= end) continue;
+        auto* group = first.tensor->view_src;
+        const auto bytes = ggml_nbytes(group);
+        if (bytes > end - first.offset) continue;
+        size_t covered = 0;
+        for (size_t j = i; j < views.size(); ++j) {
+          const auto& part = views[j];
+          if (part.tensor->view_src != group || part.tensor->view_offs != covered ||
+              part.offset != first.offset + covered) break;
+          covered += ggml_nbytes(part.tensor);
+        }
+        if (covered != bytes) continue;
+        mapped_groups.push_back({group, first.offset});
+        largest = std::max(largest, bytes);
+      }
+    }
+#endif
     auto* payload = const_cast<uint8_t*>(pack.mapped()) + begin;
     BufferPtr buffer(ggml_backend_dev_buffer_from_host_ptr(device, payload, static_cast<size_t>(end - begin), largest),
                      ggml_backend_buffer_free);
     if (buffer) {
-      std::vector<std::pair<uint64_t, uint64_t>> ranges;
+      for (const auto& [tensor, offset] : mapped_groups) {
+        if (ggml_backend_tensor_alloc(buffer.get(), tensor, payload + (offset - begin)) != GGML_STATUS_SUCCESS) {
+          tensor->buffer = nullptr;
+          tensor->data = nullptr;
+        }
+      }
+      allocate_groups();
       for (const auto& [tensor, offset] : own) {
         if (ggml_backend_tensor_alloc(buffer.get(), tensor, payload + (offset - begin)) != GGML_STATUS_SUCCESS) {
           fail("cannot map Cohere GGUF tensor");
-        }
-        // Tensors that follow each other in the file, apart from alignment padding, form one range.
-        const uint64_t until = offset + ggml_nbytes(tensor);
-        if (!ranges.empty() && offset <= ranges.back().second + 32) {
-          ranges.back().second = until;
-        } else {
-          ranges.emplace_back(offset, until);
         }
       }
       for (const auto& entry : views) {
         if (ggml_backend_view_init(entry.tensor) != GGML_STATUS_SUCCESS) fail("cannot place Cohere weight view");
       }
+      const auto file_backed = [&](const PackTensor& entry) {
+        return entry.tensor->data == pack.mapped() + entry.offset;
+      };
+      std::erase_if(views, file_backed);
       copy_tensors(pack, views);
+      std::vector<std::pair<uint64_t, uint64_t>> ranges;
+      for (const auto& entry : tensors) {
+        if (!file_backed(entry)) continue;
+        const auto until = entry.offset + ggml_nbytes(entry.tensor);
+        if (!ranges.empty() && entry.offset <= ranges.back().second + 32) {
+          ranges.back().second = until;
+        } else {
+          ranges.emplace_back(entry.offset, until);
+        }
+      }
       pack.prefetch(std::move(ranges));
       return buffer.release();
     }
   }
+  allocate_groups();
   // Allocating the context also points each view at its source.
   BufferPtr buffer(ggml_backend_alloc_ctx_tensors(context, backend), ggml_backend_buffer_free);
   if (!buffer) fail("cannot allocate Cohere weights");

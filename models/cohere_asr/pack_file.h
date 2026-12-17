@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <thread>
 #include <utility>
@@ -48,12 +49,13 @@ struct PackTensor {
 
 // Gives every tensor in context its bytes from the pack on backend's device and returns the buffer that holds the
 // tensors that are not views. tensors lists every tensor of context, sorted by offset. A view must already have a
-// view source with a buffer on the same device; its bytes are written there.
+// view source in groups or a buffer already assigned on the same device.
 // A device that can wrap host memory gets the mapped file itself as the buffer, without a copy, and the file is
-// prefetched behind it; views are copied into their sources, because a view source's rows are not adjacent in the
-// file. Any other device gets one buffer filled by streaming the file through a few pinned host slots, so each byte
+// prefetched behind it. Views are copied into their sources unless a complete group can reuse adjacent file pages. Any other device gets one buffer filled by streaming the file through a few pinned host slots, so each byte
 // is copied once from the page cache and the host never holds a whole tensor.
+using WeightBuffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> tensors, ggml_context* context,
-                                    ggml_backend_t backend);
+                                    ggml_backend_t backend, ggml_context* groups = nullptr,
+                                    WeightBuffer* group_buffer = nullptr);
 
 }  // namespace mm_cohere_asr
