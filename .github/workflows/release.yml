@@ -352,7 +352,7 @@ jobs:
               groups = {}
               for runner, recipe in profile.items():
                   owners = shared_sdks(recipe) & set(profile)
-                  owner = "@ggml" if recipe.get("shared_ggml") else min(owners) if owners else runner
+                  owner = "@ggml" if recipe.get("shared_ggml") else recipe.get("sdk_owner", min(owners) if owners else runner)
                   groups.setdefault(owner, []).append(runner)
               return [{"runners": ",".join(group), "label": "+".join(group)} for group in groups.values()]
 
