@@ -9,6 +9,7 @@
 #include "vc/platform.h"
 #include "vc/registry.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -16,6 +17,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -180,9 +182,12 @@ class Instance final : public vc::ModelInstance {
         return job.cancellation != MM_OK || expired();
       };
 
-      // Long audio is transcribed chunk by chunk, and each chunk's text is published as a segment when it is ready.
-      // A streaming request also gets the text as it is decoded, as deltas that add up to the joined segments.
-      // Word times count each chunk's whole 10 ms frames from the start, as the publisher's processor does.
+      // Long audio is cut into chunks. Greedy decoding transcribes them in groups of up to kBatchChunks whose decoder
+      // steps run together; a beam search transcribes them one by one. Each chunk's text is published as a segment,
+      // in audio order, once it and the chunks before it are done. A streaming request also gets the text as it is
+      // decoded, as deltas that add up to the joined segments: the earliest unfinished chunk's text as it grows, and a
+      // later chunk's text once the chunks before it are done. A streaming request transcribes its first chunk alone,
+      // so that chunk's text arrives token by token as soon as it would without the other chunks.
       Status status = Status::Ok();
       try {
         const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
@@ -192,39 +197,79 @@ class Instance final : public vc::ModelInstance {
           align(job, pcm, chunks, cancelled);
         }
         mm_cohere_asr::StreamText stream;
-        for (size_t i = 0, offset = 0; job.align_text.empty() && i < chunks.size() && !cancelled(); ++i) {
-          const auto [begin, end] = chunks[i];
-          const auto chunk = std::span(pcm).subspan(begin, end - begin);
-          const auto start_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
-          stream.next_chunk();
-          const auto publish_delta = [&](std::string_view decoded, bool final) {
-            vc::EventRecord delta;
-            delta.text = stream.update(decoded, final);
-            if (delta.text.empty() || cancelled()) return;
-            delta.kind = MM_EVENT_TRANSCRIPT;
-            delta.segment_index = static_cast<int32_t>(i);
-            delta.t0_ms = start_ms;
-            sink_->publish(job.id, std::move(delta));
-          };
-          std::function<void(std::string_view)> progress;
-          if (job.partial) progress = [&](std::string_view decoded) { publish_delta(decoded, false); };
-          mm_cohere_asr::TimingScores scores;
-          vc::EventRecord transcript;
-          transcript.text = model_.run(chunk, job.language, job.mode, job.beams, cancelled, progress,
-                                       words ? &scores : nullptr);
-          if (job.partial) publish_delta(transcript.text, true);
-          if (words) {
-            transcript.fields_json = timing_json(model_.time_words(transcript.text, job.language, scores),
-                                                 static_cast<int>(offset));
+        std::vector<std::string> texts(chunks.size());
+        std::vector<std::string> timings(chunks.size());  // each chunk's timed words, with word timestamps
+        std::vector<bool> done(chunks.size(), false);
+        size_t published = 0;  // the chunks whose segments are published
+        const auto publish = [&] {
+          for (; published < chunks.size() && !cancelled(); ++published) {
+            const auto i = published;
+            const auto start_ms = static_cast<int64_t>(chunks[i].begin) * 1000 / kSampleRate;
+            if (job.partial) {
+              vc::EventRecord delta;
+              delta.text = stream.update(texts[i], done[i]);
+              if (!delta.text.empty()) {
+                delta.kind = MM_EVENT_TRANSCRIPT;
+                delta.segment_index = static_cast<int32_t>(i);
+                delta.t0_ms = start_ms;
+                sink_->publish(job.id, std::move(delta));
+              }
+            }
+            if (!done[i]) return;
+            vc::EventRecord transcript;
+            transcript.text = texts[i];
+            transcript.fields_json = timings[i];
+            transcript.kind = MM_EVENT_TRANSCRIPT;
+            transcript.segment_index = static_cast<int32_t>(i);
+            transcript.is_final = 1;
+            transcript.t0_ms = start_ms;
+            transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
+                                                      : static_cast<int64_t>(chunks[i].end) * 1000 / kSampleRate;
+            sink_->publish(job.id, std::move(transcript));
+            stream.next_chunk();
           }
-          offset += chunk.size() / 160;
-          transcript.kind = MM_EVENT_TRANSCRIPT;
-          transcript.segment_index = static_cast<int32_t>(i);
-          transcript.is_final = 1;
-          transcript.t0_ms = start_ms;
-          transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
-                                                    : static_cast<int64_t>(end) * 1000 / kSampleRate;
-          if (!cancelled()) sink_->publish(job.id, std::move(transcript));
+        };
+        const auto part = [&](size_t i) {
+          return std::span<const float>(pcm).subspan(chunks[i].begin, chunks[i].end - chunks[i].begin);
+        };
+        // A beam search or word timing transcribes chunk by chunk. Word times count each chunk's whole 10 ms frames
+        // from the start, as the publisher's processor does.
+        const bool one_by_one = job.beams > 1 || words;
+        for (size_t i = 0, offset = 0; job.align_text.empty() && one_by_one && i < chunks.size() && !cancelled(); ++i) {
+          std::function<void(std::string_view)> progress;
+          if (job.partial) {
+            progress = [&](std::string_view decoded) {
+              texts[i] = decoded;
+              publish();
+            };
+          }
+          mm_cohere_asr::TimingScores scores;
+          texts[i] = model_.run(part(i), job.language, job.mode, job.beams, cancelled, progress,
+                                words ? &scores : nullptr);
+          if (words) {
+            timings[i] = timing_json(model_.time_words(texts[i], job.language, scores), static_cast<int>(offset));
+          }
+          offset += part(i).size() / 160;
+          done[i] = true;
+          publish();
+        }
+        constexpr auto group = mm_cohere_asr::Transcriber::kBatchChunks;
+        for (size_t first = 0, size = 0; job.align_text.empty() && !one_by_one && first < chunks.size() && !cancelled();
+             first += size) {
+          size = job.partial && first == 0 ? 1 : std::min(group, chunks.size() - first);
+          std::vector<std::span<const float>> parts;
+          for (size_t i = first; i < first + size; ++i) parts.push_back(part(i));
+          const auto text = [&](size_t chunk, std::string_view decoded, bool final) {
+            texts[first + chunk] = decoded;
+            done[first + chunk] = done[first + chunk] || final;
+            if (first + chunk == published) publish();
+          };
+          const auto finals = model_.run_chunks(parts, job.language, job.mode, cancelled, text, job.partial);
+          for (size_t i = 0; i < finals.size(); ++i) {
+            texts[first + i] = finals[i];
+            done[first + i] = true;
+          }
+          publish();
         }
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
