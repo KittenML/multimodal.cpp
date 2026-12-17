@@ -155,7 +155,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           [[ $(uname -m) == arm64 ]]
-          brew install ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm
+          brew install ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm xz
           printf '%s\n' "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           printf 'ICU_ROOT=%s\n' "$(brew --prefix icu4c)" >> "$GITHUB_ENV"
           printf 'CMAKE_PREFIX_PATH=%s\n' "$(brew --prefix libomp)" >> "$GITHUB_ENV"
@@ -178,7 +178,7 @@ jobs:
         with:
           name: multimodal-${{ matrix.platform }}-${{ matrix.backend }}
           path: |
-            dist/multimodal-*.tar.gz
+            dist/multimodal-*.tar.*
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -239,7 +239,7 @@ jobs:
         with:
           name: multimodal-linux-x64-cpu
           path: |
-            dist/multimodal-*.tar.gz
+            dist/multimodal-*.tar.*
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -537,7 +537,7 @@ jobs:
             --env DEBIAN_FRONTEND=noninteractive \
             --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
             "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist --assemble runner-parts "${options[@]}"
-          for file in dist/multimodal-*.tar.gz; do
+          for file in dist/multimodal-*.tar.*; do
             bytes=$(wc -c < "$file" | tr -d '[:space:]')
             printf '%s · %s bytes\n' "${file##*/}" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
           done
@@ -545,7 +545,7 @@ jobs:
         with:
           name: multimodal-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}
           path: |
-            dist/multimodal-*.tar.gz
+            dist/multimodal-*.tar.*
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -700,8 +700,9 @@ jobs:
             cp -- "$package"/multimodal-* release/
           done
           cd release
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 10
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 17
           test -f "multimodal-$GITHUB_REF_NAME-linux-x64-cuda-runtime.tar.gz"
+          test -f "multimodal-$GITHUB_REF_NAME-linux-x64-cuda-runtime.tar.xz"
           test -f "multimodal-$GITHUB_REF_NAME-windows-x64-cuda-runtime.zip"
           cp ../ios/MultimodalRunner.ipa "multimodal-$GITHUB_REF_NAME-ios-arm64.ipa"
           sha256sum multimodal-* > SHA256SUMS

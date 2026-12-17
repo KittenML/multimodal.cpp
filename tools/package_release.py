@@ -352,6 +352,24 @@ def split_cuda_runtime(stage, companion, paths):
     (stage / licences).replace(companion / licences)
 
 
+def archive_release(output, name, stage, windows, jobs):
+    if windows:
+        return [Path(shutil.make_archive(str(output / name), "zip", stage))]
+    gzip = Path(shutil.make_archive(str(output / name), "gztar", stage))
+    if not shutil.which("xz"):
+        return [gzip, Path(shutil.make_archive(str(output / name), "xztar", stage))]
+    xz = output / f"{name}.tar.xz"
+    with xz.open("wb") as stream, subprocess.Popen(
+        ["xz", "-3", f"-T{jobs}"], stdin=subprocess.PIPE, stdout=stream,
+    ) as compress:
+        with tarfile.open(fileobj=compress.stdin, mode="w|") as archive:
+            archive.add(stage, arcname=".")
+        compress.stdin.close()
+        if compress.wait():
+            raise ValueError(f"could not compress {xz.name}")
+    return [gzip, xz]
+
+
 PORTABLE_CC = """#!/bin/sh
 # Release builds must run on any x86-64-v3 (AVX2/FMA) CPU, not only on the build host. Some runner SDKs default to
 # -march=native, which on an AVX-512 build host emits EVEX code that dies with SIGILL on AVX2-only CPUs. Rewrite it.
@@ -667,7 +685,6 @@ def package(args):
         if notes:
             (stage / "RUNTIME.txt").write_text(notes, encoding="utf-8")
         basename = f"multimodal-{args.version}-{key}"
-        archive_format = "zip" if args.platform == "windows-x64" else "gztar"
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
             archives = [(basename, stage)]
@@ -675,8 +692,8 @@ def package(args):
                 companion = temporary / "cuda"
                 split_cuda_runtime(stage, companion, cuda_files)
                 archives.append((basename + "-runtime", companion))
-            pending = [Path(shutil.make_archive(str(temporary / name), archive_format, root))
-                       for name, root in archives]
+            pending = [file for name, root in archives
+                       for file in archive_release(temporary, name, root, os.name == "nt", jobs)]
             entries = []
             for archive in pending:
                 with archive.open("rb") as stream:
