@@ -75,6 +75,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+### Streaming
+
+Print the transcript while it is decoded instead of after the whole recording. Over HTTP, text arrives as `transcript.text.delta` events, then the whole transcript in `transcript.text.done`.
+
+```sh
+multimodal run cohere-transcribe-2.0 speech.wav --stream
+```
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav \
+  -F stream=true
+```
+
 ### Languages
 
 Omit the language to detect it automatically, or set one such as `en` for English. The supported codes are `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi` and `zh`.

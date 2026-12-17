@@ -1,6 +1,6 @@
-#include <cstdlib>
 #include "chunking.h"
 #include "language.h"
+#include "stream_text.h"
 #include "transcribe.h"
 
 #include "vc/audio.h"
@@ -9,7 +9,9 @@
 #include "vc/platform.h"
 #include "vc/registry.h"
 
+#include <algorithm>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <stdexcept>
@@ -29,6 +31,7 @@ struct Request {
   std::string language;
   std::string mode;
   std::vector<float> pcm;
+  bool partial = false;  // MM_REQ_PARTIAL_TEXT: publish text deltas while decoding
   int32_t cancellation = MM_OK;
 };
 
@@ -51,6 +54,7 @@ class Instance final : public vc::ModelInstance {
       return unsupported("Cohere options beyond buffered greedy transcription without timestamps or initial text");
     }
     Request job{handle.id, params.deadline_ns, params.sample_rate, params.language ? params.language : "", "", {}};
+    job.partial = (params.flags & MM_REQ_PARTIAL_TEXT) != 0;
     if (params.input == MM_AUDIO_IN_ENCODED) {
       std::string error;
       if (!vc::decode_wav({static_cast<const char*>(params.audio), params.audio_len}, &job.pcm, &job.rate, &error)) {
@@ -131,31 +135,61 @@ class Instance final : public vc::ModelInstance {
         return job.cancellation != MM_OK || expired();
       };
 
-      // Group chunks from this request only and publish their segments in audio order.
+      // Long audio is transcribed chunk by chunk, and each chunk's text is published as a segment when it is ready.
+      // A streaming request also gets the text as it is decoded, as deltas that add up to the joined segments.
       Status status = Status::Ok();
       try {
         const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
         const auto chunks = mm_cohere_asr::split_audio(pcm);
-        const size_t cap = std::getenv("MM_EXPERIMENT_COHERE_CHUNK_BATCH") ? mm_cohere_asr::kChunkBatch : 1;
-        for (size_t first = 0; first < chunks.size() && !cancelled(); first += cap) {
-          std::vector<std::span<const float>> audio;
-          for (size_t i = first; i < std::min(first + cap, chunks.size()); ++i) {
-            const auto [begin, end] = chunks[i];
-            audio.push_back(std::span(pcm).subspan(begin, end - begin));
+        const auto publish_segment = [&](size_t i, std::string text) {
+          if (cancelled()) return;
+          const auto [begin, end] = chunks[i];
+          vc::EventRecord transcript;
+          transcript.text = std::move(text);
+          transcript.kind = MM_EVENT_TRANSCRIPT;
+          transcript.segment_index = static_cast<int32_t>(i);
+          transcript.is_final = 1;
+          transcript.t0_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
+          transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
+                                                    : static_cast<int64_t>(end) * 1000 / kSampleRate;
+          sink_->publish(job.id, std::move(transcript));
+        };
+        // Buffered requests can share decoder projections across chunks. Streaming keeps
+        // emitting the current chunk's partial text as it is decoded.
+        if (!job.partial && chunks.size() > 1 && std::getenv("MM_EXPERIMENT_COHERE_CHUNK_BATCH")) {
+          for (size_t first = 0; first < chunks.size() && !cancelled(); first += mm_cohere_asr::kChunkBatch) {
+            std::vector<std::span<const float>> audio;
+            for (size_t i = first; i < std::min(first + mm_cohere_asr::kChunkBatch, chunks.size()); ++i) {
+              const auto [begin, end] = chunks[i];
+              audio.push_back(std::span(pcm).subspan(begin, end - begin));
+            }
+            auto segments = model_.run_batch(audio, job.language, job.mode, cancelled);
+            for (size_t row = 0; row < segments.size() && !cancelled(); ++row) {
+              publish_segment(first + row, std::move(segments[row]));
+            }
           }
-          auto text = model_.run_batch(audio, job.language, job.mode, cancelled);
-          for (size_t row = 0; row < text.size() && !cancelled(); ++row) {
-            const auto i = first + row;
+        } else {
+          mm_cohere_asr::StreamText stream;
+          for (size_t i = 0; i < chunks.size() && !cancelled(); ++i) {
             const auto [begin, end] = chunks[i];
+            const auto start_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
+            stream.next_chunk();
+            const auto publish_delta = [&](std::string_view decoded, bool final) {
+              vc::EventRecord delta;
+              delta.text = stream.update(decoded, final);
+              if (delta.text.empty() || cancelled()) return;
+              delta.kind = MM_EVENT_TRANSCRIPT;
+              delta.segment_index = static_cast<int32_t>(i);
+              delta.t0_ms = start_ms;
+              sink_->publish(job.id, std::move(delta));
+            };
+            std::function<void(std::string_view)> progress;
+            if (job.partial) progress = [&](std::string_view decoded) { publish_delta(decoded, false); };
             vc::EventRecord transcript;
-            transcript.text = std::move(text[row]);
-            transcript.kind = MM_EVENT_TRANSCRIPT;
-            transcript.segment_index = static_cast<int32_t>(i);
-            transcript.is_final = 1;
-            transcript.t0_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
-            transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
-                                                      : static_cast<int64_t>(end) * 1000 / kSampleRate;
-            sink_->publish(job.id, std::move(transcript));
+            transcript.text = model_.run(std::span(pcm).subspan(begin, end - begin), job.language, job.mode, cancelled,
+                                         progress);
+            if (job.partial) publish_delta(transcript.text, true);
+            publish_segment(i, std::move(transcript.text));
           }
         }
       } catch (const std::exception& error) {

@@ -327,8 +327,8 @@ struct DecoderPass {
 class Transcriber::Model {
  public:
   Model(const std::filesystem::path& path, int threads, Backend accelerator, std::string_view checkpoint);
-  std::string run(std::span<const float> pcm, std::string_view language,
-                  std::string_view mode, const std::function<bool()>& cancelled);
+  std::string run(std::span<const float> pcm, std::string_view language, std::string_view mode,
+                  const std::function<bool()>& cancelled, const std::function<void(std::string_view)>& progress);
 
   std::vector<std::string> run_batch(std::span<const std::span<const float>> chunks,
                                      std::string_view language, std::string_view mode,
@@ -370,7 +370,7 @@ class Transcriber::Model {
   int greedy_token(DecoderPass& pass);
   int predict(DecoderPass& pass, std::span<const int32_t> tokens, int position);
   std::string generate(const DecoderMemory& memory, std::vector<int32_t>& prompt, size_t start,
-                       const std::function<bool()>& cancelled);
+                       const std::function<bool()>& cancelled, const std::function<void(std::string_view)>& progress);
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
   Backend backend_{init_cpu_backend(), ggml_backend_free};
@@ -1142,14 +1142,15 @@ std::vector<int32_t> Transcriber::Model::make_prompt(std::string_view language, 
   return prompt;
 }
 
-std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view language,
-                                    std::string_view mode, const std::function<bool()>& cancelled) {
+std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view language, std::string_view mode,
+                                    const std::function<bool()>& cancelled,
+                                    const std::function<void(std::string_view)>& progress) {
   validate_pcm(pcm);
   auto prompt = make_prompt(language, mode);
   RequestAbort abort(backend_.get(), set_abort_callback_, cancelled);
   Graph encoder_graph;
   const auto memory = encode(pcm, encoder_graph);
-  return generate(memory, prompt, kPromptTokens, cancelled);
+  return generate(memory, prompt, kPromptTokens, cancelled, progress);
 }
 
 // A backend can report a failed command on its next submission after synchronization.
@@ -1169,7 +1170,8 @@ void Transcriber::Model::check_device() {
 // Greedy decoding of the transcript after the prompt. The prompt runs as one prefill pass. Each later step feeds
 // only the newest token.
 std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vector<int32_t>& prompt, size_t start,
-                                         const std::function<bool()>& cancelled) {
+                                         const std::function<bool()>& cancelled,
+                                         const std::function<void(std::string_view)>& progress) {
   const auto limit = [] {
     return std::runtime_error("Cohere transcription reached its token limit before end of transcript");
   };
@@ -1202,6 +1204,7 @@ std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vecto
                                                 : predict(*steps[0], std::span(prompt).last(1), position);
       if (token == kEndOfText) return decode(prompt, start);
       prompt.push_back(token);
+      if (progress) progress(decode(prompt, start));
     }
     throw limit();
   }
@@ -1270,6 +1273,7 @@ std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vecto
       queued->run->start(queued->build.graph);
       ggml_backend_event_record(done[slot].get(), backend);
     }
+    if (progress) progress(decode(prompt, start));
     pending = queued;
     pending_done = done[slot].get();
   }
@@ -1349,7 +1353,7 @@ std::vector<std::string> Transcriber::run_batch(std::span<const std::span<const 
                                                std::string_view language, std::string_view mode,
                                                const std::function<bool()>& cancelled) {
   validate_options(language, mode);
-  if (chunks.size() == 1) return {model_->run(chunks.front(), language, mode, cancelled)};
+  if (chunks.size() == 1) return {model_->run(chunks.front(), language, mode, cancelled, {})};
   return model_->run_batch(chunks, language, mode, cancelled);
 }
 
@@ -1367,10 +1371,11 @@ void Transcriber::validate_options(std::string_view lang, std::string_view mode)
   }
 }
 
-std::string Transcriber::run(std::span<const float> pcm, std::string_view language,
-                             std::string_view mode, const std::function<bool()>& cancelled) {
+std::string Transcriber::run(std::span<const float> pcm, std::string_view language, std::string_view mode,
+                             const std::function<bool()>& cancelled,
+                             const std::function<void(std::string_view)>& progress) {
   validate_options(language, mode);
-  return model_->run(pcm, language, mode, cancelled);
+  return model_->run(pcm, language, mode, cancelled, progress);
 }
 
 }  // namespace mm_cohere_asr
