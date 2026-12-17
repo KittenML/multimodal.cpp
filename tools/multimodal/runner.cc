@@ -109,20 +109,29 @@ std::string path_arg(const fs::path& path) {
 }
 
 #if defined(_WIN32)
-void use_bundled_ggml(const fs::path& binary, RunOptions& options) {
+void use_bundled_dlls(const fs::path& binary, RunOptions& options) {
     const auto runner = binary.parent_path();
     const auto runtime = runner.parent_path() / "runtime";
+    std::string bundled;
+    std::ifstream shared(runner / "shared-dlls.txt");
+    for (std::string entry; std::getline(shared, entry);) {
+        const auto slash = entry.find('/');
+        if (slash != 64 || entry.substr(0, slash).find_first_not_of("0123456789abcdef") != std::string::npos) continue;
+        bundled += path_arg(runtime / "dlls" / entry.substr(0, slash)) + ";";
+    }
     for (const auto backend : {"cpu", "cuda"}) {
         const auto libraries = runtime / "ggml" / backend;
         std::ifstream readers(libraries / "runners.txt");
         for (std::string name; std::getline(readers, name);) {
             if (runner.filename() != name) continue;
-            auto path = options.environment.find("PATH");
-            const auto previous = path == options.environment.end() ? path_arg(env_path("PATH")) : path->second;
-            options.environment["PATH"] = path_arg(libraries) + ";" + path_arg(runtime) + ";" + previous;
-            return;
+            bundled += path_arg(libraries) + ";";
+            break;
         }
     }
+    if (bundled.empty()) return;
+    const auto path = options.environment.find("PATH");
+    const auto previous = path == options.environment.end() ? path_arg(env_path("PATH")) : path->second;
+    options.environment["PATH"] = bundled + path_arg(runtime) + ";" + previous;
 }
 #endif
 
@@ -757,7 +766,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     auto launch_options = options;
     use_bundled_runtimes(launch_options);
 #if defined(_WIN32)
-    use_bundled_ggml(binary, launch_options);
+    use_bundled_dlls(binary, launch_options);
 #endif
     if (runner == "gguf-asr" && options.backend == "cuda") {
         launch_options.environment["GGML_CUDA_MMQ_PREC"] = "q8";

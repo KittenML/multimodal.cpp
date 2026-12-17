@@ -125,6 +125,22 @@ function Install-GgmlLibraries($Staged) {
     }
 }
 
+function Install-SharedLibraries($Staged) {
+    $root = Join-Path $Staged 'libexec\multimodal'
+    $shared = Join-Path $root 'runtime\dlls'
+    foreach ($runner in Get-ChildItem -LiteralPath $root -Directory) {
+        $manifest = Join-Path $runner.FullName 'shared-dlls.txt'
+        if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { continue }
+        foreach ($entry in Get-Content -LiteralPath $manifest) {
+            if ($entry -cnotmatch '^[0-9a-f]{64}/[A-Za-z0-9_][A-Za-z0-9._+-]*(?i:\.dll)\z') {
+                throw 'the shared library manifest contains an invalid path'
+            }
+            $library = Get-Item -LiteralPath (Join-Path $shared $entry)
+            Install-RuntimeLibrary $library $runner.FullName
+        }
+    }
+}
+
 $architecture = $env:PROCESSOR_ARCHITEW6432
 if (-not $architecture) { $architecture = $env:PROCESSOR_ARCHITECTURE }
 if ($env:OS -ne 'Windows_NT' -or $architecture -ne 'AMD64') {
@@ -229,8 +245,9 @@ try {
     }
     try {
         Install-GgmlLibraries $staged
+        Install-SharedLibraries $staged
     } catch {
-        Stop-Install "could not prepare ggml libraries in $archive" $_.Exception.Message 3
+        Stop-Install "could not prepare shared libraries in $archive" $_.Exception.Message 3
     }
 
     Show-Stage installing $prefix
