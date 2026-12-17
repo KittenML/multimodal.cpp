@@ -24,13 +24,13 @@ if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test
     SOURCES cohere_decoder_io_test.cc ../models/cohere_asr/decoder_io.cc
-    LIBS ggml::ggml LABELS cpu)
+    LIBS ggml::ggml mm_core_iface LABELS cpu)
   mm_add_test(mm_cohere_bf16_matmul_test
     SOURCES cohere_bf16_matmul_test.cc ../models/cohere_asr/bf16_matmul.cc
-    LIBS ggml::ggml LABELS cpu)
+    LIBS ggml::ggml mm_core_iface LABELS cpu)
   mm_add_test(mm_cohere_pack_file_test
     SOURCES cohere_pack_file_test.cc ../models/cohere_asr/pack_file.cc
-    LIBS ggml::ggml ggml::ggml-base LABELS cpu)
+    LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS cpu)
   if(GGML_BACKEND_DL)
     target_compile_definitions(mm_cohere_decoder_io_test PRIVATE MM_COHERE_GGML_DISPATCH)
     target_compile_definitions(mm_cohere_bf16_matmul_test PRIVATE MM_COHERE_GGML_DISPATCH)
