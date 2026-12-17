@@ -456,7 +456,7 @@ Tensor* attend_chunks(ggml_context* g, Tensor* q, Tensor* k, Tensor* v, Tensor* 
     const auto frames = kv_widths.empty() ? k->ne[1] : kv_widths[slot];
     auto* rows = mask ? attention_chunk(g, mask, slot, mask->ne[1]) : nullptr;
     if (rows && frames != rows->ne[0]) {
-      rows = ggml_view_2d(g, rows, frames, rows->ne[1], rows->nb[1], 0);
+      rows = ggml_cont(g, ggml_view_2d(g, rows, frames, rows->ne[1], rows->nb[1], 0));
     }
     auto* out = ggml_flash_attn_ext(g, attention_chunk(g, q, slot, q->ne[1]), attention_chunk(g, k, slot, frames),
                                    attention_chunk(g, v, slot, frames), rows, scale, 0.f, 0.f);
