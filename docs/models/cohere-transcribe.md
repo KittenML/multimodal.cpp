@@ -8,6 +8,12 @@ Save a recording as `speech.wav` or download this sample.
 curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
 ```
 
+In PowerShell, use `curl.exe` to download the sample.
+
+```powershell
+curl.exe -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+```
+
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
 ```sh
@@ -27,6 +33,12 @@ multimodal run cohere-transcribe-2.0 speech.wav
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=cohere-transcribe-2.0 -F file=@speech.wav \
   -F response_format=text
+```
+
+In PowerShell, send the request on one line.
+
+```powershell
+curl.exe -fsS http://127.0.0.1:8000/v1/audio/transcriptions -F model=cohere-transcribe-2.0 -F file=@speech.wav -F response_format=text
 ```
 
 ### Long recordings
