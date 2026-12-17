@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert a pinned Cohere Transcribe 2.0 checkpoint to experimental BF16 GGUF."""
+"""Convert a pinned Cohere Transcribe 2.0 checkpoint to BF16 GGUF."""
 
 import argparse
 import hashlib
