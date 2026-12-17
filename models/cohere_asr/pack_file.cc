@@ -159,8 +159,8 @@ void run_parallel(Work&& work) {
 }
 
 // Copies each tensor's bytes from the pack into the memory it already has. Host memory is filled by kReaders threads
-// that read pieces of up to kSlotBytes straight from the file. Other memory is set one tensor after another from the
-// mapping, or from reads into a host slot where the file is not mapped.
+// that read pieces of up to kSlotBytes straight from the file. Other memory is set one piece after another from a host
+// slot. Both read the file, not the mapping, so the copied bytes do not also stay resident as mapped pages.
 void copy_tensors(const PackFile& pack, std::span<const PackTensor> tensors) {
   struct Piece {
     const PackTensor* entry;
@@ -170,19 +170,16 @@ void copy_tensors(const PackFile& pack, std::span<const PackTensor> tensors) {
   std::vector<uint8_t> slot;
   for (const auto& entry : tensors) {
     const size_t size = ggml_nbytes(entry.tensor);
-    if (ggml_backend_buffer_is_host(entry.tensor->buffer)) {
-      for (size_t from = 0; from < size; from += kSlotBytes) pieces.push_back({&entry, from, std::min(kSlotBytes, size - from)});
-      continue;
-    }
+    const bool host = ggml_backend_buffer_is_host(entry.tensor->buffer);
     for (size_t from = 0; from < size; from += kSlotBytes) {
       const size_t bytes = std::min(kSlotBytes, size - from);
-      const uint8_t* source = pack.mapped() ? pack.mapped() + entry.offset + from : nullptr;
-      if (!source) {
-        slot.resize(kSlotBytes);
-        if (pack.read(entry.offset + from, slot.data(), bytes) != bytes) fail("Cohere GGUF payload is truncated");
-        source = slot.data();
+      if (host) {
+        pieces.push_back({&entry, from, bytes});
+        continue;
       }
-      ggml_backend_tensor_set(entry.tensor, source, from, bytes);
+      slot.resize(kSlotBytes);
+      if (pack.read(entry.offset + from, slot.data(), bytes) != bytes) fail("Cohere GGUF payload is truncated");
+      ggml_backend_tensor_set(entry.tensor, slot.data(), from, bytes);
     }
   }
   std::atomic<size_t> next{0};
