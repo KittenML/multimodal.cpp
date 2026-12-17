@@ -2,7 +2,7 @@
 # In every experiment (quantisation, precision, activation bit-width, kernel or graph change, approximation, any optimisation), measure the speed of every variant even when its quality fails or is broken. Never skip, defer or drop a timing because quality broke. Record quality and speed side by side, and label a broken-quality row as such, but still time it. If a timing truly cannot run (the build is refused, or it crashes), report it as NOT RUN with the exact error, never "skipped because of quality". Pass this rule verbatim into every subagent and workflow brief.
 set -euo pipefail
 
-usage='usage: build_kitten_asr_sdk.sh PREFIX cpu|metal|rocm|cuda|android|ios [GPU_ARCH] [GGML_SDK]'
+usage='usage: build_kitten_asr_sdk.sh PREFIX cpu|metal|rocm|cuda|android|ios [GPU_ARCH]'
 destination=${1:?$usage}
 backend=${2:?$usage}
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -11,18 +11,12 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 llama_pin=9048bad8d6e3a0f9f1726e238e451181c7e02613
 options=(-DGGML_METAL=OFF -DGGML_HIP=OFF -DGGML_CUDA=OFF)
-ggml_sdk=${4:-}
-if [[ -n "$ggml_sdk" ]]; then
-  options+=("-DKASR_GGML_SDK=$ggml_sdk")
-fi
 case "$backend" in
   cpu) ;;
   android)
     ndk=${ANDROID_NDK:?Set ANDROID_NDK to Android NDK r27c or newer}
-    stl=c++_static
-    if [[ -n "$ggml_sdk" ]]; then stl=c++_shared; fi
     options+=("-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake"
-              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 "-DANDROID_STL=$stl"
+              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static
               -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
               # The package's ARM64 baseline (packaging/runners.json, checked by the CLI): without it ggml builds for
               # plain Armv8.0 and its matrix kernels have no dot-product or FP16 instructions.
