@@ -23,6 +23,7 @@ SPEED_DEFAULTS = {
     "GGML_CUDA_GRAPHS": "OFF",
     "GGML_HIP": "OFF",
     "GGML_METAL": None,  # ON on Apple platforms, OFF elsewhere
+    "GGML_METAL_EMBED_LIBRARY": None,  # follows GGML_METAL when omitted
     "CMAKE_C_COMPILER": "",
     "CMAKE_CXX_COMPILER": "",
 }
@@ -74,17 +75,23 @@ def guide_flags(root):
     if "replace the same three options" not in apple:
         raise AssertionError("the Apple silicon sentence no longer replaces the three CPU variant options")
     arm = sentence("On Linux Arm64")
-    windows = sentence("Configure ggml with")
+    windows = cache_flags(shlex.split(code_spans(sentence("Configure ggml with"))[0]))
+    windows_cuda = next(block for block in section.split("\n\n") if block.startswith("For Windows CUDA"))
+    removed, added = code_spans(windows_cuda)[:2]
+    windows_gpu = windows.copy()
+    for name in cache_flags(shlex.split(removed)):
+        del windows_gpu[name]
+    windows_gpu.update(cache_flags(shlex.split(added)))
+    android = next(block for block in section.split("\n\n") if block.startswith("For Android"))
     return {
         "linux": cache_flags(base),
         "linux-arm64": cache_flags(base + shlex.split(next(span for span in code_spans(arm) if "-D" in span))),
         "cuda": cache_flags(replaced(code_spans(nvidia)[1])),
         "rocm": cache_flags(replaced(code_spans(amd)[0])),
         "metal": cache_flags(replaced(next(span for span in code_spans(apple) if "GGML_METAL" in span))),
-        "windows": cache_flags(shlex.split(code_spans(windows)[0])),
-        "windows-cuda": cache_flags([argument for argument in shlex.split(code_spans(windows)[0])
-                                     if argument not in CPU_VARIANT_OPTIONS.split()]
-                                    + shlex.split(code_spans(nvidia)[1])),
+        "windows": windows,
+        "windows-cuda": windows_gpu,
+        "android": cache_flags(shlex.split(code_spans(android)[0])),
     }
 
 
@@ -97,22 +104,14 @@ PACKAGES = {
     "macos-arm64-metal": "metal",
     "windows-x64-cpu": "windows",
     "windows-x64-cuda": "windows-cuda",
-    # docs/build.md builds the Android package with tools/package_release.sh, so it has no command of its own. The
-    # runner picks ggml CPU variants at run time only on Linux and Windows (models/cohere_asr/CMakeLists.txt), and
-    # Android runners use one Arm target without OpenMP; every other speed flag follows the Linux command.
-    "android-arm64": "linux",
-}
-PACKAGE_EXCEPTIONS = {
-    "android-arm64": {"GGML_CPU_ALL_VARIANTS": "OFF", "GGML_BACKEND_DL": "OFF", "GGML_OPENMP": "OFF"},
+    "android-arm64": "android",
 }
 
 
 def speed_flags(flags, apple):
-    values = {}
-    for name, default in SPEED_DEFAULTS.items():
-        if default is None:
-            default = "ON" if apple else "OFF"
-        values[name] = flags.get(name, default)
+    values = {name: flags.get(name, default) for name, default in SPEED_DEFAULTS.items()}
+    values["GGML_METAL"] = flags.get("GGML_METAL", "ON" if apple else "OFF")
+    values["GGML_METAL_EMBED_LIBRARY"] = flags.get("GGML_METAL_EMBED_LIBRARY", values["GGML_METAL"])
     return values
 
 
@@ -152,7 +151,7 @@ def main():
         flags = ggml_configure(recipes["cohere-asr"])
         if flags.get("GGML_NATIVE") != "OFF":
             errors.append(f"{package}: release ggml must set GGML_NATIVE=OFF to run on every CPU")
-        expected = speed_flags(guide[PACKAGES[package]], apple) | PACKAGE_EXCEPTIONS.get(package, {})
+        expected = speed_flags(guide[PACKAGES[package]], apple)
         actual = speed_flags(flags, apple)
         for name in SPEED_DEFAULTS:
             if expected[name] != actual[name]:

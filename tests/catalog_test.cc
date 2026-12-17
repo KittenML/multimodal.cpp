@@ -273,13 +273,26 @@ int main(int argc, char** argv) {
             "Mithi should keep the CPU on the desktop packages that build it");
     require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
-    // The Android package and the iPhone runner app ship the Cohere runner. Every Cohere pack runs on the Android
-    // CPU; on the iPhone, the 4.3 GB 2.0 bf16 pack is above the app's memory limit, so only the other packs are offered.
+    mm::override_cpu_platform("ios-arm64");
+    const auto iphone = mm::Catalog::load(argv[1]);
+    mm::override_cpu_platform("darwin-arm64");
+    const auto mac = mm::Catalog::load(argv[1]);
+    mm::override_cpu_platform("");
+    require(mm::default_precision(find(iphone, "cohere-transcribe-2.0"), "metal") == "q8_0",
+            "Cohere Transcribe should default to q8_0 on iPhone Metal");
+    require(mm::default_precision(find(mac, "cohere-transcribe-2.0"), "metal") == "bf16",
+            "Cohere Transcribe should default to bf16 on Mac Metal");
+    require(mm::default_precision(find(iphone, "cohere-transcribe-2.0-nano"), "metal") == "bf16",
+            "Cohere Transcribe Nano should default to bf16 on iPhone Metal");
+
     for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"}) {
       for (const auto* tag : {"bf16", "q8_0", "q4_k"}) {
         const auto pack = std::string(id) + ":" + tag;
         require(cpu_here("android-arm64", id, tag), pack + " should run on the Android CPU");
         const bool fits_iphone = std::string(id) != "cohere-transcribe-2.0" || std::string(tag) != "bf16";
+        const auto& backends = find(iphone, id).precisions.at(tag).backends;
+        const bool available_on_iphone = std::find(backends.begin(), backends.end(), "metal") != backends.end();
+        require(available_on_iphone == fits_iphone, pack + " has incorrect iPhone Metal availability");
         require(cpu_here("ios-arm64", id, tag) == fits_iphone,
                 pack + (fits_iphone ? " should run on the iPhone CPU" : " should be refused on the iPhone CPU"));
       }
@@ -289,9 +302,12 @@ int main(int argc, char** argv) {
       mm::override_cpu_platform(platform);
       const auto there = mm::Catalog::load(argv[1]);
       mm::override_cpu_platform("");
-      const auto& backends = find(there, "cohere-transcribe-2.0").precisions.at("bf16").backends;
-      require(std::find(backends.begin(), backends.end(), "cuda") != backends.end(),
-              std::string("Cohere Transcribe should be offered on CUDA on ") + platform);
+      for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"}) {
+        for (const auto& [tag, precision] : find(there, id).precisions) {
+          require(std::find(precision.backends.begin(), precision.backends.end(), "cuda") != precision.backends.end(),
+                  std::string(id) + ":" + tag + " should be offered on CUDA on " + platform);
+        }
+      }
     }
     // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships
     // only in the Linux packages.

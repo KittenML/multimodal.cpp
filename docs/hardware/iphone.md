@@ -57,12 +57,13 @@ export MULTIMODAL_IPHONE_APP="$PWD/build/ios-app/MultimodalRunner.ipa"
 
 ## Cohere Transcribe 2.0
 
-The runner app in the archives includes Cohere Transcribe 2.0 and Nano. Cohere Transcribe runs on the iPhone's GPU with Metal. Use Nano, or the `q8_0` or `q4_k` pack of `cohere-transcribe-2.0`. The 4.3 GB `bf16` pack of `cohere-transcribe-2.0` does not fit the default app memory limit, about 3.3 GB on an iPhone 17 Pro.
+The runner app in the desktop archives runs Cohere Transcribe 2.0 and Nano on the iPhone's GPU with Metal. Nano supports all its packs. The 2.0 model defaults to `q8_0` and also supports `q4_k`. Its 4.3 GB `bf16` pack exceeds the default app memory limit, about 3.3 GB on an iPhone 17 Pro.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
 multimodal pull cohere-transcribe-2.0-nano --device iphone
 multimodal run cohere-transcribe-2.0-nano speech.wav --device iphone
+multimodal pull cohere-transcribe-2.0:q8_0 --device iphone
 multimodal run cohere-transcribe-2.0:q8_0 speech.wav --device iphone
 ```
 
