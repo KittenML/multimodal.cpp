@@ -68,8 +68,8 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(KASR_GGML_SDK "" CACHE PATH "The ggml SDK used by the release packager")
 if(KASR_GGML_SDK)
-    list(PREPEND CMAKE_PREFIX_PATH "${KASR_GGML_SDK}")
-    find_package(ggml 1.2 CONFIG REQUIRED)
+    # The packager already built this SDK for the selected target. Android keeps it outside the NDK sysroot.
+    find_package(ggml 1.2 CONFIG REQUIRED PATHS "${KASR_GGML_SDK}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
     set(LLAMA_USE_SYSTEM_GGML ON)
     set(kasr_ggml ggml::ggml)
 else()
