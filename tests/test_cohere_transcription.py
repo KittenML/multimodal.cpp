@@ -8,6 +8,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -16,10 +17,13 @@ def request(url, model, audio, **fields):
     body = bytearray()
     for name, value in {"model": model, **fields}.items():
         body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
-    body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.wav"\r\n'
-                'Content-Type: audio/wav\r\n\r\n'.encode())
-    body.extend(audio)
-    body.extend(f"\r\n--{boundary}--\r\n".encode())
+    files = [("sample.wav", audio)] if isinstance(audio, bytes) else audio
+    for name, data in files:
+        body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                    'Content-Type: audio/wav\r\n\r\n'.encode())
+        body.extend(data)
+        body.extend(b"\r\n")
+    body.extend(f"--{boundary}--\r\n".encode())
     return urllib.request.Request(url.rstrip("/") + "/v1/audio/transcriptions", body, {
         "Content-Type": f"multipart/form-data; boundary={boundary}",
     })
@@ -51,6 +55,30 @@ def post_stream(url, model, audio, **fields):
     raise AssertionError("stream ended without transcript.text.done")
 
 
+def check_batches(url, model, samples, control):
+    def one(sample):
+        language, audio, expected = sample
+        got = post(url, model, audio, language=language, control=control)["text"]
+        if got != expected:
+            raise AssertionError(f"{language} concurrent request: expected {expected!r}, got {got!r}")
+
+    # Interleave languages, a multi-file upload, and a streaming request on the same loaded model.
+    language, audio, expected = samples[0]
+    names = [f"sample-{i}.wav" for i in range(4)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        singles = [pool.submit(one, sample) for sample in samples * 4]
+        upload = pool.submit(post, url, model, [(name, audio) for name in names], language=language, control=control)
+        stream = pool.submit(post_stream, url, model, audio, language=language, control=control)
+        for future in singles:
+            future.result()
+        transcripts = upload.result()["transcripts"]
+        if transcripts != [{"file": name, "text": expected} for name in names]:
+            raise AssertionError(f"multi-file upload returned {transcripts!r}")
+        deltas, text, _ = stream.result()
+        if text != expected or "".join(deltas).lstrip() != expected:
+            raise AssertionError(f"concurrent stream returned {text!r} with deltas {deltas!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
@@ -68,12 +96,15 @@ def main():
     parser.add_argument("--mode", choices=["verbatim", "clean"], default="verbatim")
     parser.add_argument("--auto", action="store_true", help="omit request language")
     parser.add_argument("--stream", action="store_true", help="request stream=true and check the text deltas")
+    parser.add_argument("--batch", action="store_true", help="check overlapping requests and a multi-file upload")
     args = parser.parse_args()
     if bool(args.cli) == bool(args.server) or (args.cli and not args.pack):
         parser.error("provide --server, or --cli together with --pack")
-    if args.stream and not args.server:
-        parser.error("--stream needs --server")
+    if (args.stream or args.batch) and not args.server:
+        parser.error("--stream and --batch need --server")
     samples = json.loads((args.fixtures / "transcripts.json").read_text(encoding="utf-8"))["samples"]
+    batch_samples = []
+    control = json.dumps({"transcript_mode": args.mode})
     for language, filename in {"en": "english.wav", "es": "spanish.wav"}.items():
         if args.language and language not in args.language:
             continue
@@ -82,7 +113,6 @@ def main():
         digest = hashlib.sha256(audio).hexdigest()
         sample = next(row for row in samples if row["audio_sha256"] == digest and row["language"] == language)
         expected = sample["outputs"][args.mode]["transcript"]
-        control = json.dumps({"transcript_mode": args.mode})
         start = time.perf_counter()
         if args.cli:
             command = [args.cli, "--model", args.model, "--device-kind", args.device_kind, "--device", str(args.device),
@@ -116,6 +146,9 @@ def main():
                          ensure_ascii=False), flush=True)
         if got != expected:
             raise AssertionError(f"{sample['sample_id']}: expected {expected!r}, got {got!r}")
+        batch_samples.append((language, audio, expected))
+    if args.batch:
+        check_batches(args.server, args.model, batch_samples, control)
     if args.server:
         fixture = args.fixtures / "english.wav"
         try:
