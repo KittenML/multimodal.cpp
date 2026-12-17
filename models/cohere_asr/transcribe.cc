@@ -18,7 +18,6 @@
 #include <fstream>
 #include <numbers>
 #include <numeric>
-#include <optional>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -69,6 +68,14 @@ struct Graph {
   void add_output(Tensor* output) {
     ggml_set_output(output);
     ggml_build_forward_expand(graph, output);
+  }
+
+  // Empties the graph for a rebuild. The context keeps its memory, so a graph built again in the same order
+  // has its nodes at the same addresses, and ggml-cuda, which keys captured CUDA graphs by the first node,
+  // updates its capture instead of keeping a stale one.
+  void clear() {
+    ggml_reset(ctx.get());
+    graph = ggml_new_graph_custom(ctx.get(), kGraphSize, false);
   }
 };
 
@@ -275,7 +282,7 @@ struct DecoderMemory {
   std::array<Tensor*, 2> next{};
 };
 
-// A decoder graph for a fixed number of new tokens. It is built and allocated once per chunk and run
+// A decoder graph for a fixed number of new tokens. It is built and allocated once per chunk length and run
 // for every step, so only its inputs change: the token IDs, their positions, which are also the cache
 // rows their keys and values go to, and the mask over the cache rows each token may attend to.
 struct DecoderPass {
@@ -287,6 +294,25 @@ struct DecoderPass {
   Tensor* logits = nullptr;
   // The device slot this pass writes its greedy token into, when it feeds a queued pass.
   Tensor* next = nullptr;
+};
+
+// Everything the device needs for chunks of one length: the encoder graph, the decoder memory it fills
+// and the decoder graphs that read it, built and allocated together. The next chunk or request of the
+// same length reuses them, so it builds and allocates nothing and its graphs keep the same nodes and
+// buffers, which lets ggml-cuda replay them as captured CUDA graphs. Another length rebuilds them in the
+// same graph contexts.
+struct LengthGraphs {
+  int64_t mel_frames = 0;
+  Graph encoder;
+  Tensor* audio = nullptr;
+  // encode() uploads audio and positions before every run, because ggml-alloc can place later nodes in the
+  // bytes of an input that no remaining node reads.
+  Tensor* positions = nullptr;
+  std::vector<int32_t> frame_indices;
+  DecoderMemory memory;
+  DecoderPass prefill;
+  // The second step is built only when steps are queued; the two then alternate.
+  std::array<DecoderPass, 2> steps;
 };
 
 class Transcriber::Model {
@@ -320,13 +346,14 @@ class Transcriber::Model {
   Tensor* encoder(ggml_context* g, Tensor* audio, Tensor** positions);
   Tensor* decoder(ggml_context* g, Tensor* input, Tensor* positions, Tensor* mask, const DecoderMemory& memory);
   void check_tensors();
-  DecoderMemory encode(std::span<const float> pcm, Graph& build);
-  DecoderPass decoder_pass(const DecoderMemory& memory, int count, Executor& run, Tensor* input = nullptr,
-                           Tensor* next = nullptr);
+  void build_encoder(LengthGraphs& graphs, int64_t mel_frames);
+  LengthGraphs& encode(std::span<const float> pcm);
+  void decoder_pass(DecoderPass& pass, const DecoderMemory& memory, int count, Executor& run,
+                    Tensor* input = nullptr, Tensor* next = nullptr);
   void set_inputs(DecoderPass& pass, std::span<const int32_t> tokens, int position, int count);
   int greedy_token(DecoderPass& pass);
   int predict(DecoderPass& pass, std::span<const int32_t> tokens, int position);
-  std::string generate(const DecoderMemory& memory, std::vector<int32_t>& prompt, size_t start,
+  std::string generate(LengthGraphs& graphs, std::vector<int32_t>& prompt, size_t start,
                        const std::function<bool()>& cancelled, const std::function<void(std::string_view)>& progress);
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
@@ -362,6 +389,9 @@ class Transcriber::Model {
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> memory_buffer_{
       nullptr, ggml_backend_buffer_free};
   Executor encoder_run_, prefill_run_, step_run_, queued_step_run_;
+  // The graphs of the latest chunk length. Holding one length at a time keeps the compute buffers at the size
+  // of the largest chunk.
+  std::unique_ptr<LengthGraphs> length_graphs_;
   // Whether decoder steps are queued on the accelerator one ahead of the host, with the device choosing each step's
   // token and the host checking it: for a device that shares memory with the host and has events.
   bool queue_steps_ = false;
@@ -827,19 +857,21 @@ Tensor* Transcriber::Model::encoder(ggml_context* g, Tensor* audio, Tensor** pos
   return linear(g, x, std::string(kDecoder) + "encoder_bridge", 1024);
 }
 
-// Starts the encoder graph, built in build, which must outlive the run; encoder_run_.finish() waits for it.
-DecoderMemory Transcriber::Model::encode(std::span<const float> pcm, Graph& build) {
-  const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
-  std::vector<ggml_bf16_t> mel_filters(257 * 128);
-  ggml_backend_tensor_get(filters, mel_filters.data(), 0, ggml_nbytes(filters));
-  const auto features = log_mel(pcm, mel_filters, threads_);
-  auto* g = build.ctx.get();
-  auto* audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, static_cast<int64_t>(features.size() / kBins));
-  ggml_set_input(audio);
-  Tensor* positions = nullptr;
-  auto* x = encoder(g, audio, &positions);
+// Builds the encoder graph for chunks of mel_frames frames and the decoder memory it fills, in the graphs' kept
+// context, and places both.
+void Transcriber::Model::build_encoder(LengthGraphs& graphs, int64_t mel_frames) {
+  // Marked unbuilt until the rebuild completes.
+  graphs.mel_frames = 0;
+  graphs.encoder.clear();
+  auto* g = graphs.encoder.ctx.get();
+  graphs.audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, mel_frames);
+  ggml_set_input(graphs.audio);
+  auto* x = encoder(g, graphs.audio, &graphs.positions);
   const auto frames = x->ne[1];
-  DecoderMemory memory;
+  graphs.frame_indices.resize(frames);
+  std::iota(graphs.frame_indices.begin(), graphs.frame_indices.end(), 0);
+  auto& memory = graphs.memory;
+  memory = {};
   memory.ctx.reset(ggml_init({(4 * decoder_layers_ + 2) * ggml_tensor_overhead(), nullptr, true}));
   if (!memory.ctx) throw std::runtime_error("cannot allocate Cohere decoder memory context");
   // CUDA flash attention converts F32 keys and values to F16 at every call, so on CUDA they are stored as F16,
@@ -850,8 +882,8 @@ DecoderMemory Transcriber::Model::encode(std::span<const float> pcm, Graph& buil
     const auto cross = cross_keys_values(g, x, layer);
     auto& cache = memory.cross[layer];
     cache = {ggml_new_tensor(m, type, 4, cross[0]->ne), ggml_new_tensor(m, type, 4, cross[1]->ne)};
-    build.add_output(ggml_cpy(g, cross[0], cache[0]));
-    build.add_output(ggml_cpy(g, cross[1], cache[1]));
+    graphs.encoder.add_output(ggml_cpy(g, cross[0], cache[0]));
+    graphs.encoder.add_output(ggml_cpy(g, cross[1], cache[1]));
     for (auto& rows : memory.self[layer]) rows = ggml_new_tensor_3d(m, type, 128, kContext, 4);
   }
   if (queue_steps_) {
@@ -875,15 +907,45 @@ DecoderMemory Transcriber::Model::encode(std::span<const float> pcm, Graph& buil
       throw std::runtime_error("cannot place Cohere decoder memory");
     }
   }
-  // Attention weights masked rows by zero, so unused cache rows must hold finite values.
+  // Attention weights masked rows by zero, so unused cache rows must hold finite values. Rows left by an earlier
+  // chunk of this length are finite too, so a reused cache needs no clearing.
   ggml_backend_buffer_clear(memory_buffer_.get(), 0);
-  encoder_run_.prepare(build.graph, accelerator_.get(), backend_.get(), direct_cuda_);
-  std::vector<int32_t> indices(frames);
-  std::iota(indices.begin(), indices.end(), 0);
-  ggml_backend_tensor_set(positions, indices.data(), 0, indices.size() * sizeof(int32_t));
-  ggml_backend_tensor_set(audio, features.data(), 0, features.size() * sizeof(float));
-  encoder_run_.start(build.graph);
-  return memory;
+  encoder_run_.prepare(graphs.encoder.graph, accelerator_.get(), backend_.get(), direct_cuda_);
+}
+
+// Runs the encoder on pcm and returns the graphs of its length with the decoder memory filled. A new length builds
+// them first, and its decoder graphs are built while the encoder runs.
+LengthGraphs& Transcriber::Model::encode(std::span<const float> pcm) {
+  const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
+  std::vector<ggml_bf16_t> mel_filters(257 * 128);
+  ggml_backend_tensor_get(filters, mel_filters.data(), 0, ggml_nbytes(filters));
+  const auto features = log_mel(pcm, mel_filters, threads_);
+  const auto mel_frames = static_cast<int64_t>(features.size() / kBins);
+  if (!length_graphs_) length_graphs_ = std::make_unique<LengthGraphs>();
+  auto& graphs = *length_graphs_;
+  const bool build = graphs.mel_frames != mel_frames;
+  if (build) build_encoder(graphs, mel_frames);
+  ggml_backend_tensor_set(graphs.positions, graphs.frame_indices.data(), 0,
+                          graphs.frame_indices.size() * sizeof(int32_t));
+  ggml_backend_tensor_set(graphs.audio, features.data(), 0, features.size() * sizeof(float));
+  encoder_run_.start(graphs.encoder.graph);
+  struct Finish {
+    Executor& run;
+    ~Finish() { run.finish(); }
+  } encoded{encoder_run_};
+  if (build) {
+    const auto& memory = graphs.memory;
+    if (queue_steps_) {
+      decoder_pass(graphs.prefill, memory, kPromptTokens, prefill_run_, nullptr, memory.next[0]);
+      decoder_pass(graphs.steps[0], memory, 1, step_run_, memory.next[0], memory.next[1]);
+      decoder_pass(graphs.steps[1], memory, 1, queued_step_run_, memory.next[1], memory.next[0]);
+    } else {
+      decoder_pass(graphs.prefill, memory, kPromptTokens, prefill_run_);
+      decoder_pass(graphs.steps[0], memory, 1, step_run_);
+    }
+    graphs.mel_frames = mel_frames;
+  }
+  return graphs;
 }
 
 Tensor* Transcriber::Model::decoder(ggml_context* g, Tensor* input, Tensor* positions, Tensor* mask,
@@ -950,9 +1012,9 @@ void Transcriber::Model::check_tensors() {
 
 // A decoder pass reads its tokens from the host, or from the device slot input that the pass before it wrote. When
 // next is set, the pass also writes its greedy token into that slot.
-DecoderPass Transcriber::Model::decoder_pass(const DecoderMemory& memory, int count, Executor& run, Tensor* input,
-                                             Tensor* next) {
-  DecoderPass pass;
+void Transcriber::Model::decoder_pass(DecoderPass& pass, const DecoderMemory& memory, int count, Executor& run,
+                                      Tensor* input, Tensor* next) {
+  pass.build.clear();
   pass.run = &run;
   pass.next = next;
   auto* g = pass.build.ctx.get();
@@ -965,7 +1027,6 @@ DecoderPass Transcriber::Model::decoder_pass(const DecoderMemory& memory, int co
   pass.build.add_output(pass.logits);
   if (next) pass.build.add_output(ggml_cpy(g, ggml_argmax(g, pass.logits), next));
   run.prepare(pass.build.graph, accelerator_.get(), backend_.get(), direct_cuda_);
-  return pass;
 }
 
 // Sets a pass's inputs for count tokens at positions position, position + 1, ...; tokens is empty when the pass
@@ -1047,14 +1108,19 @@ std::string Transcriber::Model::run(std::span<const float> pcm, std::string_view
         return callback && callback();
       },
       const_cast<std::function<bool()>*>(&cancelled));
-  Graph encoder_graph;
-  const auto memory = encode(pcm, encoder_graph);
-  return generate(memory, prompt, start, cancelled, progress);
+  try {
+    return generate(encode(pcm), prompt, start, cancelled, progress);
+  } catch (...) {
+    // The kept graphs carry their decoder memory into the next run of the same length. A failed run may have
+    // left unfinished or nonfinite rows there, so the next run rebuilds the graphs and clears that memory.
+    if (length_graphs_) length_graphs_->mel_frames = 0;
+    throw;
+  }
 }
 
 // Greedy decoding of the transcript after the prompt. The prompt runs as one prefill pass. Each later step feeds
 // only the newest token.
-std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vector<int32_t>& prompt, size_t start,
+std::string Transcriber::Model::generate(LengthGraphs& graphs, std::vector<int32_t>& prompt, size_t start,
                                          const std::function<bool()>& cancelled,
                                          const std::function<void(std::string_view)>& progress) {
   const auto limit = [] {
@@ -1063,30 +1129,14 @@ std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vecto
   const auto check_cancelled = [&] {
     if (cancelled && cancelled()) throw std::runtime_error("Cohere transcription cancelled");
   };
-  // The decoder graphs are built while the encoder runs.
-  struct Finish {
-    Executor& run;
-    ~Finish() { run.finish(); }
-  };
-  std::optional<DecoderPass> prefill;
-  std::array<std::optional<DecoderPass>, 2> steps;
-  {
-    Finish encoded{encoder_run_};
-    if (queue_steps_) {
-      prefill.emplace(decoder_pass(memory, kPromptTokens, prefill_run_, nullptr, memory.next[0]));
-      steps[0].emplace(decoder_pass(memory, 1, step_run_, memory.next[0], memory.next[1]));
-      steps[1].emplace(decoder_pass(memory, 1, queued_step_run_, memory.next[1], memory.next[0]));
-    } else {
-      prefill.emplace(decoder_pass(memory, kPromptTokens, prefill_run_));
-      steps[0].emplace(decoder_pass(memory, 1, step_run_));
-    }
-  }
+  auto& prefill = graphs.prefill;
+  auto& steps = graphs.steps;
   if (!queue_steps_ || !prefill_run_.direct() || !step_run_.direct() || !queued_step_run_.direct()) {
     while (prompt.size() < kContext) {
       check_cancelled();
       const auto position = static_cast<int>(prompt.size()) - 1;
-      const auto token = prompt.size() == start ? predict(*prefill, prompt, 0)
-                                                : predict(*steps[0], std::span(prompt).last(1), position);
+      const auto token = prompt.size() == start ? predict(prefill, prompt, 0)
+                                                : predict(steps[0], std::span(prompt).last(1), position);
       if (token == kEndOfText) return decode(prompt, start);
       prompt.push_back(token);
       if (progress) progress(decode(prompt, start));
@@ -1121,10 +1171,10 @@ std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vecto
       throw std::runtime_error("Cohere graph execution failed");
     }
   };
-  set_inputs(*prefill, prompt, 0, static_cast<int>(prompt.size()));
-  prefill->run->start(prefill->build.graph);
+  set_inputs(prefill, prompt, 0, static_cast<int>(prompt.size()));
+  prefill.run->start(prefill.build.graph);
   ggml_backend_event_record(done[2].get(), backend);
-  DecoderPass* pending = &*prefill;
+  DecoderPass* pending = &prefill;
   ggml_backend_event_t pending_done = done[2].get();
   for (int slot = 0;; slot ^= 1) {
     check_cancelled();
@@ -1132,7 +1182,7 @@ std::string Transcriber::Model::generate(const DecoderMemory& memory, std::vecto
     const auto position = static_cast<int>(prompt.size());
     DecoderPass* queued = nullptr;
     if (position + 1 < kContext) {
-      queued = &*steps[slot];
+      queued = &steps[slot];
       set_inputs(*queued, {}, position, 1);
       queued->run->start(queued->build.graph);
       ggml_backend_event_record(done[slot].get(), backend);
