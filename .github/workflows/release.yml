@@ -537,9 +537,10 @@ jobs:
             --env DEBIAN_FRONTEND=noninteractive \
             --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
             "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist --assemble runner-parts "${options[@]}"
-          archive="multimodal-$version-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND.tar.gz"
-          bytes=$(wc -c < "dist/$archive" | tr -d '[:space:]')
-          printf '%s · %s bytes\n' "$archive" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          for file in dist/multimodal-*.tar.gz; do
+            bytes=$(wc -c < "$file" | tr -d '[:space:]')
+            printf '%s · %s bytes\n' "${file##*/}" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: multimodal-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}
@@ -655,8 +656,9 @@ jobs:
           Get-ChildItem -Recurse -File runner-parts | Format-Table Length, FullName -AutoSize
           python tools/package_release.py $version $env:MULTIMODAL_PLATFORM $env:MULTIMODAL_BACKEND dist @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $archive = Get-Item "dist/multimodal-$version-$env:MULTIMODAL_PLATFORM-$env:MULTIMODAL_BACKEND.zip"
-          "$($archive.Name) · $($archive.Length) bytes" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          Get-ChildItem dist/multimodal-*.zip | ForEach-Object {
+            "$($_.Name) · $($_.Length) bytes" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: multimodal-windows-x64-cuda
@@ -694,7 +696,9 @@ jobs:
             cp -- "$package"/multimodal-* release/
           done
           cd release
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 8
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 10
+          test -f "multimodal-$GITHUB_REF_NAME-linux-x64-cuda-runtime.tar.gz"
+          test -f "multimodal-$GITHUB_REF_NAME-windows-x64-cuda-runtime.zip"
           sha256sum multimodal-* > SHA256SUMS
           for archive in multimodal-*; do
             size=$(stat -c %s -- "$archive")
