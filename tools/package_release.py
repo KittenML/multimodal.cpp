@@ -67,13 +67,15 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     source = cache / "ggml-source"
     build = cache / "ggml-build"
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
-    patch = ROOT / "tools" / "flux_q8f16_ggml.patch"
+    patches = [ROOT / "tools" / "ggml_cpu_type_traits.patch"]
+    if variables["backend"] == "rocm":
+        patches.append(ROOT / "tools" / "flux_q8f16_ggml.patch")
     flags = [expand(flag, variables) for flag in profile]
     settings = [revision, *flags, *(env.get(key, "") for key in (
         "CC", "CXX", "CUDACXX", "MACOSX_DEPLOYMENT_TARGET", "ANDROID_NDK",
     ))]
     fingerprint = hashlib.sha256(json.dumps(settings).encode())
-    if variables["backend"] == "rocm":
+    for patch in patches:
         fingerprint.update(patch.read_bytes())
     stamp = prefix / ".release-sdk"
     version = fingerprint.hexdigest()
@@ -87,7 +89,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     run(["git", "init", "-q", source], env, log)
     run(["git", "-C", source, "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", revision], env, log)
     run(["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"], env, log)
-    if variables["backend"] == "rocm":
+    for patch in patches:
         run(["git", "-C", source, "apply", patch], env, log)
     run(["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
          "-DGGML_NATIVE=OFF", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF",
