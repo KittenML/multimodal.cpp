@@ -124,6 +124,11 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere align_text returns word timestamps; request them",
                            "timestamp_granularities");
     }
+    // A streamed response carries only the transcript text, so the timing heads would run for nothing.
+    if (job.partial && job.timestamps == MM_TIMESTAMPS_WORD) {
+      return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere returns word timestamps only without stream=true",
+                           "stream");
+    }
     try {
       mm_cohere_asr::Transcriber::validate_options(job.language, "");
     } catch (const std::invalid_argument& error) {
