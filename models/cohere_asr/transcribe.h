@@ -39,7 +39,7 @@ class Transcriber {
   // added in order.
   std::unique_ptr<TextAligner> aligner(std::string_view text, std::string_view language, int chunks);
   // Transcribes up to kBatchChunks chunks of one recording, each 0.02 to 35 seconds long, and returns one text per
-  // chunk. Their decoder steps run together, so each step reads the decoder weights once for all unfinished chunks.
+  // chunk. Each decoder step advances all unfinished chunks.
   std::vector<std::string> run_chunks(std::span<const std::span<const float>> chunks, std::string_view language,
                                       std::string_view mode, const std::function<bool()>& cancelled = {},
                                       const ChunkText& text = {}, bool partial = false);
@@ -72,9 +72,8 @@ class Transcriber {
     virtual bool waiting() = 0;
   };
   // Decodes chunks from the feed together until none is in flight and the feed offers no more. A chunk joins the
-  // batch at a step boundary, with its own slot of decoder memory, and leaves it at the end of its transcript, so
-  // every decoder step reads the decoder weights once for all the chunks in flight. The loaded model and backend
-  // determine the slot limit.
+  // batch at a step boundary, with its own slot of decoder memory, and leaves it at the end of its transcript. Each
+  // decoder step advances all the chunks in flight. The loaded model and backend determine the slot limit.
   void run_batch(BatchFeed& feed);
   static void validate_options(std::string_view language, std::string_view mode);
 
