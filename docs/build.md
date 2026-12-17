@@ -22,7 +22,7 @@ On Linux ARM64, use `linux-arm64` in the package command. For an x86-64 CPU with
 
 ## CUDA
 
-Install Docker and the NVIDIA driver. Use the CUDA 12.8 build image from the release workflow.
+On Linux x86-64 with Docker, use the CUDA 12.8 build image from the release workflow. Install a compatible [NVIDIA driver](hardware/nvidia.md#what-you-need) on the machine that runs the package.
 
 ```sh
 docker run --rm -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cuda \
@@ -34,7 +34,7 @@ For a single architecture, pass it to the container as `-e CUDAARCHS=89` for an 
 
 ## ROCm / HIP
 
-Install Docker and the [AMD driver](hardware/amd.md#what-you-need). Use the ROCm 7.2 build image from the release workflow.
+On Linux x86-64 with Docker, use the ROCm 7.2 build image from the release workflow. Install a compatible [AMD driver](hardware/amd.md#what-you-need) on the machine that runs the package.
 
 ```sh
 docker run --rm -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=rocm \
