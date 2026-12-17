@@ -50,6 +50,11 @@ endif()
 
 # Install the linked ggml runtime beside the server: shared libraries in lib, Windows DLLs in bin.
 if(WIN32)
+  if(EXISTS "${GGML_LIB_DIR}/../bin/libomp.dll")
+    list(APPEND cohere_ggml_libraries libomp)
+    install(FILES "${GGML_LIB_DIR}/../bin/LICENSE-LLVM-OpenMP"
+      DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/llvm-openmp" RENAME LICENSE OPTIONAL)
+  endif()
   foreach(lib IN LISTS cohere_ggml_libraries)
     # The imported location is the import library. The SDK installs the DLL in its bin directory.
     set(ggml_dll "${GGML_LIB_DIR}/../bin/${lib}.dll")

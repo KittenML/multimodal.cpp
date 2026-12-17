@@ -339,7 +339,25 @@ curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf
 multimodal run cohere-transcribe-2.0 speech.wav
 ```
 
-For an NVIDIA GPU, replace `-DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON` in the ggml configure command with `-DGGML_CUDA=ON -DGGML_CUDA_GRAPHS=ON -DCMAKE_CUDA_ARCHITECTURES=89 '-DCMAKE_INSTALL_RPATH=$ORIGIN'`, using your GPU's compute capability, and configure with `--preset cuda`. For an AMD GPU, use `-DGGML_HIP=ON -DGPU_TARGETS=gfx1100 '-DCMAKE_INSTALL_RPATH=$ORIGIN'` with the `gfx` target of your GPU, and configure with `--preset rocm -DCMAKE_HIP_ARCHITECTURES=gfx1100`. On WSL2, follow the [ROCm driver setup](hardware/amd.md#wsl2) first. On Apple silicon, install the dependencies with `brew install cmake ninja boost nlohmann-json` and replace the same three options with `-DGGML_METAL=ON -DGGML_OPENMP=OFF`. On Linux Arm64, install `gcc-14` and `g++-14` and add `-DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14` to the ggml configure command, because GCC 13 rejects the `+sme` CPU variant. On Windows, complete the [Windows setup](#windows) and use Git Bash. Configure ggml with `-G "Visual Studio 17 2022" -A x64 -DBUILD_SHARED_LIBS=ON -DGGML_LLAMAFILE=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF`, so the runner picks the fastest CPU variant for the machine it runs on, add `--config Release` to its build and install, and configure with `--preset windows-cpu "-DCMAKE_TOOLCHAIN_FILE=$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"`. Build all targets with `cmake --build build/cohere --config Release --parallel 2`, run `cmake --install build/cohere --config Release --prefix "$PWD/build/cohere-install"` to place the ggml DLLs, including the `ggml-cpu-*.dll` variants, beside the executables, and use `build/cohere-install/bin` for `PATH` and `MULTIMODAL_RUNNER_DIR`.
+For an NVIDIA GPU, replace `-DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON` in the ggml configure command with `-DGGML_CUDA=ON -DGGML_CUDA_GRAPHS=ON -DCMAKE_CUDA_ARCHITECTURES=89 '-DCMAKE_INSTALL_RPATH=$ORIGIN'`, using your GPU's compute capability, and configure with `--preset cuda`. For an AMD GPU, use `-DGGML_HIP=ON -DGPU_TARGETS=gfx1100 '-DCMAKE_INSTALL_RPATH=$ORIGIN'` with the `gfx` target of your GPU, and configure with `--preset rocm -DCMAKE_HIP_ARCHITECTURES=gfx1100`. On WSL2, follow the [ROCm driver setup](hardware/amd.md#wsl2) first. On Apple silicon, install the dependencies with `brew install cmake ninja boost nlohmann-json` and replace the same three options with `-DGGML_METAL=ON -DGGML_OPENMP=OFF`. On Linux Arm64, install `gcc-14` and `g++-14` and add `-DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14` to the ggml configure command, because GCC 13 rejects the `+sme` CPU variant.
+
+On Windows x64, complete the [Windows setup](#windows) and install LLVM 22.1.8, Ninja and 7-Zip. Start Git Bash from an x64 Visual Studio developer prompt. Put LLVM 22.1.8 first on `PATH` and check `clang --version`. Use the same ggml checkout commands above. Configure ggml with Clang and LLVM OpenMP so Windows can use the BF16 kernels on CPUs that support them.
+
+```sh
+cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGGML_OPENMP_FETCH=ON -DGGML_LLAMAFILE=ON \
+  -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+cmake --build build/ggml-build --parallel 2
+cmake --install build/ggml-build --prefix "$PWD/build/ggml-sdk"
+cmake --preset windows-cohere-cpu -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
+  "-DCMAKE_TOOLCHAIN_FILE=$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"
+cmake --build --preset windows-cohere-cpu --parallel 2
+cmake --install build/windows-cohere-cpu --config Release --prefix "$PWD/build/cohere-install"
+export PATH="$PWD/build/cohere-install/bin:$PATH" MULTIMODAL_RUNNER_DIR="$PWD/build/cohere-install/bin"
+multimodal pull cohere-transcribe-2.0
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+multimodal run cohere-transcribe-2.0 speech.wav
+```
 
 For Android, build the Android package on a Linux x86-64 host. It holds the `multimodal` CLI with the Cohere runner and every other Android runner. Install [rustup](https://rustup.rs) first. The build runs 3 compile jobs by default; set `CMAKE_BUILD_PARALLEL_LEVEL` to change that.
 

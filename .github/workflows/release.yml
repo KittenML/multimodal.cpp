@@ -288,6 +288,7 @@ jobs:
       - uses: ./.github/actions/windows-build-deps
         with:
           runtime-files: 'true'
+      - uses: ./.github/actions/cohere-windows-llvm
       - name: Build Windows archive
         shell: pwsh
         run: |
