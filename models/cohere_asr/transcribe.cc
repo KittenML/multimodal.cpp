@@ -427,8 +427,18 @@ Tensor* join_frames(ggml_context* g, std::vector<Tensor*> parts) {
 
 // Keeps each projection's matrix dimensions independent of the request count.
 template <class Project>
-Tensor* project_chunks(ggml_context* g, Tensor* x, int64_t columns, const Project& project) {
-  if (columns == 0 || x->ne[1] == columns) return project(x);
+Tensor* project_chunks(ggml_context* g, Tensor* x, int64_t columns, const Project& project, bool grouped = false) {
+  if (columns == 0 || (!grouped && x->ne[1] == columns)) return project(x);
+  if (grouped) {
+    const auto padded_columns = (x->ne[1] + columns - 1) / columns * columns;
+    auto* input = x;
+    if (padded_columns != x->ne[1]) input = ggml_pad(g, x, 0, padded_columns - x->ne[1], 0, 0);
+    else if (!ggml_is_contiguous(input)) input = ggml_cont(g, input);
+    auto* grouped_input = ggml_reshape_3d(g, input, x->ne[0], columns, padded_columns / columns);
+    auto* out = project(grouped_input);
+    auto* flat = ggml_reshape_2d(g, out, out->ne[0], padded_columns);
+    return ggml_view_2d(g, flat, flat->ne[0], x->ne[1], flat->nb[1], 0);
+  }
   std::vector<Tensor*> parts;
   for (int64_t first = 0; first < x->ne[1]; first += columns) {
     auto* part = ggml_view_2d(g, x, x->ne[0], columns, x->nb[1], first * x->nb[1]);
@@ -669,6 +679,7 @@ class Transcriber::Model {
   Backend accelerator_;
   // The whole graph runs on one CUDA or ROCm device, without the scheduler or CPU fallbacks.
   bool direct_cuda_ = false;
+  bool nvidia_cuda_ = false;
   int threads_ = 1;
   bool cpu_matmul_kernel_ = false;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
@@ -769,6 +780,10 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
 #ifdef MM_COHERE_CUDA
   // ggml's ROCm backend is its CUDA backend built with HIP, so this also holds on AMD GPUs.
   direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
+  if (direct_cuda_) {
+    auto* gpu_registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(accelerator_.get()));
+    nvidia_cuda_ = std::string_view(ggml_backend_reg_name(gpu_registry)) == "CUDA";
+  }
 #endif
   auto* device = accelerator_ ? accelerator_.get() : backend_.get();
   // The first query of a device creates its context, about 0.1 s on CUDA, so it runs while the pack is checked.
@@ -907,8 +922,11 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   const auto props = device_props.get();
   // A device that can use host memory as its buffers shares the host's memory, so setting a pass's inputs and
   // reading its scores are plain copies that do not wait for the device's queue, and the host can do them while
-  // another pass runs.
-  if (accelerator_) queue_steps_ = props.caps.events && props.caps.buffer_from_host_ptr;
+  // another pass runs. CUDA can queue writes from host memory and report when each pass finishes.
+  if (accelerator_) {
+    queue_steps_ = props.caps.events && (props.caps.buffer_from_host_ptr ||
+                                        (nvidia_cuda_ && props.caps.fast_async_host_input));
+  }
   // The groups are allocated first: placing the weights and allocating the vectors set their views into them.
   if (!groups_.empty()) {
     group_buffer_.reset(ggml_backend_alloc_ctx_tensors(group_ctx_.get(), device));
@@ -998,9 +1016,11 @@ Tensor* Transcriber::Model::half_weight(const std::string& name, std::initialize
 }
 
 Tensor* Transcriber::Model::matmul(ggml_context* g, Tensor* weight, Tensor* x) const {
+  const bool grouped = nvidia_cuda_ && projection_columns_ > 0 && projection_columns_ <= kPromptTokens &&
+                       weight->type == GGML_TYPE_BF16 && x->type == GGML_TYPE_F32;
   return project_chunks(g, x, projection_columns_, [&](Tensor* input) {
     return cpu_matmul_kernel_ ? cpu_matmul(g, weight, input) : ggml_mul_mat(g, weight, input);
-  });
+  }, grouped);
 }
 
 // Makes the named weights, and their biases when bias is set, views of the consecutive rows of one new matrix, when
@@ -1733,6 +1753,13 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, DecoderPass& pass, int chun
   x = norm(g, x, std::string(kDecoder) + "final_norm");
   // Each chunk's last token; every hypothesis of a beam step.
   if (!pass.kv_rows) x = ggml_view_2d(g, x, 1024, chunks, count * x->nb[1], (count - 1) * x->nb[1]);
+  if (nvidia_cuda_ && !pass.kv_rows) {
+    // The batched product uses the same BF16 rounding as project_logits, with one column per group.
+    auto* rounded = ggml_cast(g, x, GGML_TYPE_BF16);
+    return project_chunks(g, rounded, 1, [&](Tensor* input) {
+      return ggml_cast(g, ggml_cast(g, ggml_mul_mat(g, embedding, input), GGML_TYPE_BF16), GGML_TYPE_F32);
+    }, true);
+  }
   const auto project = [&](Tensor* input) {
     return ggml_cast(g, project_logits(g, embedding, ggml_cast(g, input, GGML_TYPE_BF16),
                                        cpu_matmul_kernel_ ? cpu_matmul : ggml_mul_mat), GGML_TYPE_F32);
