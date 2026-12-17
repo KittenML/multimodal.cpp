@@ -48,10 +48,14 @@ void on_interrupt(int) { stop_requested = 1; }
 bool interrupted() { return stop_requested != 0; }
 
 // Used by the installers in a short-lived process before downloading the CUDA runtime.
-bool check_cuda_runtime(const fs::path& manifest) {
+bool check_cuda_runtime() {
+  const auto manifest = frontend_prefix() / MM_INSTALL_LIBEXEC_DIR / "multimodal" / "runtime" / "cuda-libraries.txt";
   std::ifstream input(manifest);
   int minimum = 0;
   if (!(input >> minimum) || minimum <= 0) return false;
+#ifdef _WIN32
+  if (!SetDllDirectoryW(L"")) return false;
+#endif
   bool version_checked = false;
   for (std::string name; input >> name;) {
     if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos)
@@ -636,8 +640,8 @@ int start_serve(const CliOptions& options, const Catalog& catalog) {
 int main(int argc, char** argv) {
   using namespace mm;
   try {
-    if (argc == 3 && std::string_view(argv[1]) == "--check-cuda-runtime")
-      return check_cuda_runtime(utf8_path(argv[2])) ? 0 : 1;
+    if (argc == 2 && std::string_view(argv[1]) == "--check-cuda-runtime")
+      return check_cuda_runtime() ? 0 : 1;
     const auto options = parse_cli(argc, argv);
     if (options.help) {
       std::cout << help;
