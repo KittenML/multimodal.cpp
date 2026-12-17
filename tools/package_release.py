@@ -597,8 +597,11 @@ def package(args):
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
         if not android:  # phone binaries cannot run here; FFmpeg's LGPL configuration was checked when it was built
             check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime)
-            # --device iphone: go-ios and the runner app (tools/iphone_tools.py)
-            stage_iphone(stage, args.platform, cache_home / "packaging" / "iphone")
+            app_url = None
+            if args.preview or env.get("GITHUB_REF_TYPE") == "tag":
+                app_url = (f"https://github.com/KittenML/multimodal.cpp/releases/download/{args.version}/"
+                           f"multimodal-{args.version}-ios-arm64.ipa")
+            stage_iphone(stage, args.platform, cache_home / "packaging" / "iphone", app_url)
         shutil.copy2(ROOT / "LICENSE", stage)
         shutil.copy2(ROOT / "NOTICE", stage)
         if any(name.removesuffix("-cpu") == "sano" for name, _, _ in runners):
