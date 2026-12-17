@@ -285,6 +285,7 @@ def bundle_duplicate_windows_dlls(runtime, runners):
         for dll in sorted((runtime.parent / name).glob("*.dll")):
             groups.setdefault((dll.name.casefold(), dll.stat().st_size), []).append(dll)
     manifests = {}
+    group_number = 0
     for files in groups.values():
         if len(files) < 2:
             continue
@@ -292,10 +293,11 @@ def bundle_duplicate_windows_dlls(runtime, runners):
         for dll in files:
             with dll.open("rb") as stream:
                 matches.setdefault(sha256_stream(stream), []).append(dll)
-        for digest, copies in matches.items():
+        for copies in matches.values():
             if len(copies) < 2:
                 continue
-            target = runtime / "dlls" / digest / copies[0].name
+            group_number += 1
+            target = runtime / "dlls" / str(group_number) / copies[0].name
             target.parent.mkdir(parents=True, exist_ok=True)
             copies[0].replace(target)
             for duplicate in copies[1:]:
