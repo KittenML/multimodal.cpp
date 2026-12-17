@@ -6,7 +6,9 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 from functools import lru_cache
 from urllib.parse import quote
 
@@ -371,24 +373,36 @@ def macos_dependencies(files, common, stage, origin=None):
             macos_dependencies([common / path.name], common, stage, resolved.parent)
 
 
-def link_duplicate_vck(runner_dirs):
-    """Store identical ROCm kernel libraries once in the Linux tar archive."""
-    libraries = {}
-    for directory in runner_dirs:
-        library = directory / "libvck.so"
-        if library.is_symlink() or not library.is_file():
+def link_duplicate_libraries(stage):
+    """Store byte-identical libraries in a tarball once while preserving each loader path."""
+    root = stage / "libexec" / "multimodal"
+    candidates = {}
+    for library in sorted(root.glob("*/*")):
+        if library.is_symlink() or not shared_library(library):
             continue
-        with library.open("rb") as stream:
-            key = sha256_stream(stream), library.stat().st_mode
-        first = libraries.setdefault(key, library)
-        if first == library or library.samefile(first):
+        status = library.stat()
+        if stat.S_ISREG(status.st_mode):
+            key = library.name, status.st_size, status.st_mode
+            candidates.setdefault(key, []).append(library)
+    for copies in candidates.values():
+        if len(copies) < 2:
             continue
-        link = directory / ".libvck.so.link"
-        try:
-            link.hardlink_to(first)
-            link.replace(library)
-        except OSError:
-            link.unlink(missing_ok=True)
+        by_digest = {}
+        for library in copies:
+            with library.open("rb") as stream:
+                digest = sha256_stream(stream)
+            first = by_digest.setdefault(digest, library)
+            if first == library or library.samefile(first):
+                continue
+            # Only replace the input after the new link exists. Some staging filesystems
+            # (such as FAT) do not support hard links.
+            try:
+                with tempfile.TemporaryDirectory(dir=library.parent) as directory:
+                    link = Path(directory) / library.name
+                    link.hardlink_to(first)
+                    link.replace(library)
+            except OSError:
+                continue
 
 
 def bundle_release(stage, cache, backend, run, env, log):
@@ -425,8 +439,6 @@ def bundle_release(stage, cache, backend, run, env, log):
             relocate_linux(directory, binaries(directory))
         for binary in binaries(bin_dir):
             subprocess.run(["patchelf", "--force-rpath", "--set-rpath", "$ORIGIN/../libexec/multimodal/runtime", binary], check=True)
-        if backend == "rocm":
-            link_duplicate_vck(runner_dirs)
     elif system == "Darwin":
         relocate_macos(common, binaries(common))
         for directory in runner_dirs:

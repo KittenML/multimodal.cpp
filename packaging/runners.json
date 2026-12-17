@@ -189,7 +189,7 @@
       },
       "kyutai": {
         "models": ["kyutai"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;kyutai"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;kyutai", "-DMM_USE_SHARED_CUBLAS=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
       "mithi": {
@@ -199,7 +199,7 @@
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;vieneu"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;vieneu", "-DMM_USE_SHARED_CUBLAS=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
       "qwen-tts": {

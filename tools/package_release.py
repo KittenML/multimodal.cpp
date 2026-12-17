@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 
 from iphone_tools import stage_iphone
-from package_runtime import bundle_release, prepare_runtimes
+from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes
 
 
 def sha256_stream(stream):
@@ -128,8 +128,9 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
         "-DMM_INSTALL_SDK_DIRS=" + ";".join(command(sdk_dirs)),
     ], env, log)
     run(command(recipe["build"]), env, log)
+    strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
-         "--component", "MultimodalRunner"], env, log)
+         "--component", "MultimodalRunner", *strip], env, log)
     if os.name == "nt" and name == "kokoro":
         run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
              "--component", "MultimodalHostRuntime"], env, log)
@@ -165,8 +166,9 @@ def build_cli(args, recipes, build_dir, stage, env):
          "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_CLI=ON", f"-DMM_MULTIMODAL_DEFAULT_BACKEND={args.backend}", *flags], env, log)
     run(["cmake", "--build", build, "--config", "Release", "--parallel",
          env["CMAKE_BUILD_PARALLEL_LEVEL"], "--target", "multimodal"], env, log)
+    strip = ["--strip"] if sys.platform.startswith("linux") and not args.android else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
-         "--component", "MultimodalCLI"], env, log)
+         "--component", "MultimodalCLI", *strip], env, log)
     print("  multimodal     installed", flush=True)
 
 
@@ -476,6 +478,8 @@ def package(args):
             package_android.bundle_release(stage, Path(env["ANDROID_NDK"]), run, env, log)
         else:
             bundle_release(stage, cache_home / "packaging", args.backend, run, env, log)
+        if os.name != "nt":
+            link_duplicate_libraries(stage)
         runtime = stage / "libexec" / "multimodal" / "runtime"
         windows_cuda = os.name == "nt" and args.backend == "cuda"
         if windows_cuda:

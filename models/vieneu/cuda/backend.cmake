@@ -5,13 +5,13 @@ if(MM_GPU STREQUAL "CUDA")
   set(_vn "${CMAKE_CURRENT_LIST_DIR}")
   target_sources(mm_model_vieneu PRIVATE "${_vn}/plugin_cuda.cc" "${_vn}/vn_engine.cc" "${_vn}/vn_conductor.cc"
                                          "${_vn}/vn_frontend.cc" "${_vn}/vn_perth.cc")
-  target_link_libraries(mm_model_vieneu PRIVATE mm_kernels_gpu_vieneu CUDA::cublas_static CUDA::cudart_static
+  target_link_libraries(mm_model_vieneu PRIVATE mm_kernels_gpu_vieneu ${MM_CUBLAS} CUDA::cudart_static
                         ${CMAKE_DL_LIBS} Threads::Threads)
   target_include_directories(mm_model_vieneu PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/include")
   target_compile_definitions(mm_model_vieneu PRIVATE MM_VIENEU_HAS_CUDA=1)
   add_executable(vn_cli "${_vn}/tools/vn_cli.cc" "${_vn}/vn_engine.cc" "${PROJECT_SOURCE_DIR}/core/src/registry/json_lite.cc")
   target_include_directories(vn_cli PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/core/include")
-  target_link_libraries(vn_cli PRIVATE mm_kernels_gpu_vieneu CUDA::cublas_static CUDA::cudart_static Threads::Threads)
+  target_link_libraries(vn_cli PRIVATE mm_kernels_gpu_vieneu ${MM_CUBLAS} CUDA::cudart_static Threads::Threads)
 endif()
 if(MM_GPU STREQUAL "CUDA")
   # parity / timing tools for the front end and the watermark (tools/fe_ref.py, tools/perth_ref.py compare them)
