@@ -226,7 +226,9 @@ def ubuntu_notice(library, stage, cache):
 
 
 def gpu_runtime(stage, common, backend, run, env, log):
+    cuda_files = []
     if backend == "cuda":
+        bundled = set(common.iterdir())
         if os.name == "nt":
             bin_dir = Path(env.get("CUDA_PATH", "")) / "bin"
             directories = [bin_dir / "x64", bin_dir]
@@ -260,6 +262,7 @@ def gpu_runtime(stage, common, backend, run, env, log):
             run(["curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
                  "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/LICENSE.txt",
                  "-o", licences / "cuDNN-LICENSE.txt"], env, log)
+        cuda_files = sorted(set(common.iterdir()) - bundled)
     if backend == "rocm":
         rocm = Path(env.get("ROCM_PATH", "/opt/rocm"))
         for component in ("amdhip64", "hipblas", "rocblas", "hipblaslt", "rocrand", "hsa-runtime64",
@@ -285,6 +288,7 @@ def gpu_runtime(stage, common, backend, run, env, log):
         rocroller_notice.mkdir(parents=True, exist_ok=True)
         source_license = Path(__file__).resolve().parents[1] / "packaging" / "licenses" / "rocroller-7.2.4.txt"
         shutil.copy2(source_license, rocroller_notice / "rocroller-7.2.4.txt")
+    return cuda_files
 
 
 def linux_dependencies(files, common, stage, cache, env):
@@ -405,7 +409,7 @@ def bundle_release(stage, cache, backend, run, env, log):
     common = platform_root / "runtime"
     bin_dir = stage / "bin"
     runner_dirs = [p for p in sorted(platform_root.iterdir()) if (p / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")).is_file()]
-    gpu_runtime(stage, common, backend, run, env, log)
+    cuda_files = gpu_runtime(stage, common, backend, run, env, log)
     system = platform.system()
     if system == "Linux" and backend == "cuda" and platform_root / "vieneu" in runner_dirs:
         # VieNeu loads the resampler with dlopen, so ldd cannot discover it.
@@ -439,3 +443,4 @@ def bundle_release(stage, cache, backend, run, env, log):
         relocate_macos(common, binaries(bin_dir))
     if system in ("Linux", "Darwin"):
         link_duplicate_libraries([common, *runner_dirs])
+    return cuda_files
