@@ -104,7 +104,9 @@ jobs:
           - name: windows-x64
             runner: windows-2022
             jobs: 4
-            ggml_options: -G "Visual Studio 17 2022" -A x64 -DBUILD_SHARED_LIBS=ON -DGGML_LLAMAFILE=ON
+            ggml_options: >-
+              -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGGML_OPENMP_FETCH=ON -DGGML_LLAMAFILE=ON
+              -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON
             cohere_options: -DCMAKE_TOOLCHAIN_FILE="$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"
     env:
       GGML_REVISION: 4b326040f9303c302abf1ab9703261be2286b167
@@ -158,20 +160,20 @@ jobs:
         with:
           path: .vcpkg-binary
           key: ${{ steps.vcpkg-key.outputs.key }}
+      - uses: ./.github/actions/cohere-windows-llvm
+        if: runner.os == 'Windows'
       - name: Build the shared ggml SDK
         run: |
           git init -q build/ggml-source
           git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git "$GGML_REVISION"
           git -C build/ggml-source checkout --detach FETCH_HEAD
-          config=() generator=()
-          if [[ $RUNNER_OS == Windows ]]; then config=(--config Release); else generator=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON); fi
-          cmake -S build/ggml-source -B build/ggml-build "${generator[@]}" ${{ matrix.ggml_options }} \
-            -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
-          cmake --build build/ggml-build "${config[@]}" --parallel ${{ matrix.jobs }}
-          cmake --install build/ggml-build "${config[@]}" --prefix "$PWD/build/ggml-sdk"
+          cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+            ${{ matrix.ggml_options }} -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+          cmake --build build/ggml-build --parallel ${{ matrix.jobs }}
+          cmake --install build/ggml-build --prefix "$PWD/build/ggml-sdk"
       - name: Configure and build the Cohere runner
         run: |
-          if [[ $RUNNER_OS == Windows ]]; then preset=windows-cpu; config=(--config Release); else preset=cpu; config=(); fi
+          if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
           cmake --preset "$preset" -B build/cohere -DMM_MODELS='stub;cohere_asr' -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
             ${{ matrix.cohere_options }}
           cmake --build build/cohere "${config[@]}" --parallel ${{ matrix.jobs }}

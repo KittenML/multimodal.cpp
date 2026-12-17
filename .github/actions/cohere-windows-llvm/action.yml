@@ -1,0 +1,30 @@
+name: Set up LLVM for Windows Cohere
+description: Install the LLVM compiler used for the Cohere CPU SDK.
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $root = Join-Path $env:RUNNER_TEMP cohere-llvm
+        $installer = Join-Path $env:RUNNER_TEMP cohere-llvm.exe
+        curl.exe --fail --silent --show-error --retry 3 --location `
+          'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe' --output $installer
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c') {
+          throw 'LLVM 22.1.8 installer SHA-256 mismatch.'
+        }
+        $install = Start-Process -FilePath $installer -ArgumentList '/S', "/D=$root" -Wait -PassThru
+        if ($install.ExitCode) { exit $install.ExitCode }
+        & "$root/bin/clang.exe" --version
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $oldPaths = $env:PATH -split ';'
+        $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' `
+          -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (!$vs) { throw 'Visual Studio x64 Build Tools are required.' }
+        & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+        $env:PATH -split ';' | Where-Object { $_ -and $_ -notin $oldPaths } >> $env:GITHUB_PATH
+        if (!$env:INCLUDE -or !$env:LIB) { throw 'Could not load the x64 Visual Studio environment.' }
+        "INCLUDE=$env:INCLUDE" >> $env:GITHUB_ENV
+        "LIB=$env:LIB" >> $env:GITHUB_ENV
+        "$root/bin" >> $env:GITHUB_PATH
