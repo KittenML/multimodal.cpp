@@ -394,8 +394,8 @@ def archive_release(output, name, stage, windows, backend, jobs):
     gzip = Path(shutil.make_archive(str(output / name), "gztar", stage))
     if not shutil.which("xz"):
         return [gzip, Path(shutil.make_archive(str(output / name), "xztar", stage))]
-    # Keep the build cost bounded for multi-gigabyte GPU archives. Small archives benefit from the larger dictionary.
-    gpu = backend in ("cuda", "rocm")
+    # Use the larger dictionary for desktop CPU archives and the shared CUDA runtime, which is built once per release.
+    gpu = backend in ("cuda", "rocm") and not name.endswith("-runtime")
     preset, threads = ("-3", jobs) if gpu else ("-9e", min(jobs, 2))
     xz = output / f"{name}.tar.xz"
     with xz.open("wb") as stream, subprocess.Popen(
