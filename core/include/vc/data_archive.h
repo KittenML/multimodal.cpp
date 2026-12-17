@@ -289,28 +289,34 @@ inline std::string fallback_name(const fs::path& archive, uintmax_t size, long l
   return "vc-archive-" + std::to_string(static_cast<unsigned long long>(geteuid())) + "-" + hex;  // per user
 #endif
 }
-}  // namespace data_archive_detail
 
-inline std::string resolve_data_dir(const std::string& path) {
-  namespace fs = std::filesystem;
-  using namespace data_archive_detail;
+inline std::string resolve_tar(const std::string& path, size_t max_dir_length) {
   std::error_code ec;
-  if (path.empty() || !has_tar_suffix(path) || fs::is_directory(path, ec)) return path;
+  if (fs::is_directory(path, ec)) return path;
   if (!fs::is_regular_file(path, ec)) throw std::runtime_error("data archive not found: " + path);
   const fs::path archive = fs::absolute(path, ec);
   if (ec) throw std::runtime_error("data archive: cannot resolve " + path);
   const uintmax_t size = fs::file_size(archive);
   const long long mtime = mtime_ticks(archive);
   const fs::path beside = archive.string() + ".d";
-  if (materialize(archive, beside, size, mtime)) return beside.string();
+  if (beside.string().size() <= max_dir_length && materialize(archive, beside, size, mtime))
+    return beside.string();
   const fs::path temp = fs::temp_directory_path() / fallback_name(archive, size, mtime);
-  if (materialize(archive, temp, size, mtime)) return temp.string();
+  if (temp.string().size() <= max_dir_length && materialize(archive, temp, size, mtime)) return temp.string();
   throw std::runtime_error("data archive: no writable directory to extract " + path);
+}
+}  // namespace data_archive_detail
+
+inline std::string resolve_data_dir(const std::string& path) {
+  if (!data_archive_detail::has_tar_suffix(path)) return path;
+  return data_archive_detail::resolve_tar(path, std::string::npos);
 }
 
 // espeak_data option: an espeak-ng-data directory, or a .tar whose top level holds espeak-ng-data/.
 inline std::string resolve_espeak_data(const std::string& path) {
   if (!data_archive_detail::has_tar_suffix(path)) return path;
-  return resolve_data_dir(path) + "/espeak-ng-data";
+  constexpr char suffix[] = "/espeak-ng-data";
+  // eSpeak NG stores the data directory, including its terminator, in a 160-byte buffer on Linux.
+  return data_archive_detail::resolve_tar(path, 160 - sizeof suffix) + suffix;
 }
 }  // namespace vc
