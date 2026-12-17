@@ -414,6 +414,65 @@ Tensor* chunk_heads(ggml_context* g, Tensor* heads, int chunks) {
   return ggml_is_contiguous(split) ? split : ggml_cont(g, split);
 }
 
+// Concatenates adjacent groups of frames in pairs to keep the copy depth logarithmic.
+Tensor* join_frames(ggml_context* g, std::vector<Tensor*> parts) {
+  while (parts.size() > 1) {
+    size_t next = 0;
+    for (size_t i = 0; i + 1 < parts.size(); i += 2) parts[next++] = ggml_concat(g, parts[i], parts[i + 1], 1);
+    if (parts.size() % 2) parts[next++] = parts.back();
+    parts.resize(next);
+  }
+  return parts.front();
+}
+
+// Keeps each projection's matrix dimensions independent of the request count.
+template <class Project>
+Tensor* project_chunks(ggml_context* g, Tensor* x, int64_t columns, const Project& project) {
+  if (columns == 0 || x->ne[1] == columns) return project(x);
+  std::vector<Tensor*> parts;
+  for (int64_t first = 0; first < x->ne[1]; first += columns) {
+    auto* part = ggml_view_2d(g, x, x->ne[0], columns, x->nb[1], first * x->nb[1]);
+    parts.push_back(project(part));
+  }
+  return join_frames(g, std::move(parts));
+}
+
+Tensor* attention_chunk(ggml_context* g, Tensor* batch, int64_t slot, int64_t frames) {
+  if (!batch) return nullptr;
+  return ggml_view_3d(g, batch, batch->ne[0], frames, batch->ne[2], batch->nb[1], batch->nb[2],
+                      (batch->ne[3] == 1 ? 0 : slot) * batch->nb[3]);
+}
+
+// Attention kernels can change the reduction when the total number of queries changes, even if each slot has
+// the same queries and keys. Give every slot a separate operation in the same scheduled graph.
+Tensor* attend_chunks(ggml_context* g, Tensor* q, Tensor* k, Tensor* v, Tensor* mask, float scale,
+                       std::span<const int64_t> kv_widths = {}) {
+  if (q->ne[3] == 1 && (kv_widths.empty() || kv_widths.front() == k->ne[1])) {
+    return ggml_reshape_2d(g, ggml_flash_attn_ext(g, q, k, v, mask, scale, 0.f, 0.f),
+                          q->ne[0] * q->ne[2], q->ne[1]);
+  }
+  std::vector<Tensor*> parts;
+  for (int64_t slot = 0; slot < q->ne[3]; ++slot) {
+    const auto frames = kv_widths.empty() ? k->ne[1] : kv_widths[slot];
+    auto* rows = mask ? attention_chunk(g, mask, slot, mask->ne[1]) : nullptr;
+    if (rows && frames != rows->ne[0]) {
+      rows = ggml_view_2d(g, rows, frames, rows->ne[1], rows->nb[1], 0);
+    }
+    auto* out = ggml_flash_attn_ext(g, attention_chunk(g, q, slot, q->ne[1]), attention_chunk(g, k, slot, frames),
+                                   attention_chunk(g, v, slot, frames), rows, scale, 0.f, 0.f);
+    parts.push_back(ggml_reshape_2d(g, out, q->ne[0] * q->ne[2], q->ne[1]));
+  }
+  return join_frames(g, std::move(parts));
+}
+
+// An encoder or decoder pass sets its projection width while it builds the graph.
+struct ProjectionColumns {
+  ProjectionColumns(int64_t& columns, int64_t value) : columns(columns), previous(columns) { columns = value; }
+  ~ProjectionColumns() { columns = previous; }
+  int64_t& columns;
+  int64_t previous;
+};
+
 }  // namespace
 
 // What the decoder reads besides its weights while it transcribes a group of chunks, placed in the model's memory
@@ -452,6 +511,7 @@ struct DecoderPass {
   int chunks = 0;  // 0 until built
   int count = 0;
   bool separate_positions = false;
+  std::vector<int64_t> cross_widths;
   Tensor* tokens = nullptr;
   Tensor* positions = nullptr;
   Tensor* rows = nullptr;  // the cache rows, 64-bit as ggml-cuda fuses them into rope
@@ -502,6 +562,7 @@ struct EncoderGraph {
 // as captured CUDA graphs. Another shape rebuilds them in the same graph contexts.
 struct GroupGraphs {
   DecoderMemory memory;
+  std::vector<int64_t> cross_widths;
   EncoderGraph encoder;
   DecoderPass first;  // the first chunk's prompt, alone, so its text starts before the other chunks are encoded
   DecoderPass rest;   // the other chunks' prompts
@@ -548,7 +609,8 @@ class Transcriber::Model {
   Tensor* self_attention(ggml_context* g, Tensor* x, const std::string& name, DecoderPass& pass, int chunks,
                          const std::array<Tensor*, 2>& cache);
   Tensor* cross_attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* mask,
-                          const std::array<Tensor*, 2>& memory, int64_t frames, int first, int chunks);
+                          const std::array<Tensor*, 2>& memory, int64_t frames, int first, int chunks,
+                          std::span<const int64_t> kv_widths);
   Tensor* self_cache(ggml_context* g, int64_t rows) const;
   std::array<Tensor*, 2> cross_keys_values(ggml_context* g, Tensor* encoded, int layer);
   Tensor* convolution(ggml_context* g, Tensor* x, const std::string& name, std::span<const int64_t> lengths);
@@ -576,6 +638,7 @@ class Transcriber::Model {
               TimingScores* timing = nullptr);
   void decoder_pass(DecoderPass& pass, int first, int chunks, int count, Executor& run, Tensor* input = nullptr,
                     Tensor* next = nullptr, bool separate_positions = false);
+  bool decoder_matches(const DecoderPass& pass, int first, int chunks) const;
   void build_steps(int chunks, bool separate_positions = false);
   void beam_pass(DecoderPass& pass, int beams, Executor& run);
   void set_inputs(DecoderPass& pass, std::span<const int32_t> tokens, int position);
@@ -641,6 +704,7 @@ class Transcriber::Model {
   // Whether decoder steps are queued on the accelerator one ahead of the host, with the device choosing each step's
   // token and the host checking it: for a device that shares memory with the host and has events.
   bool queue_steps_ = false;
+  int64_t projection_columns_ = 0;
   // The number of decoder slots that fit even if all active chunks are as long as the model allows.
   size_t batch_slots_ = 1;
   int64_t widest_frames_ = 0;
@@ -934,7 +998,9 @@ Tensor* Transcriber::Model::half_weight(const std::string& name, std::initialize
 }
 
 Tensor* Transcriber::Model::matmul(ggml_context* g, Tensor* weight, Tensor* x) const {
-  return cpu_matmul_kernel_ ? cpu_matmul(g, weight, x) : ggml_mul_mat(g, weight, x);
+  return project_chunks(g, x, projection_columns_, [&](Tensor* input) {
+    return cpu_matmul_kernel_ ? cpu_matmul(g, weight, input) : ggml_mul_mat(g, weight, input);
+  });
 }
 
 // Makes the named weights, and their biases when bias is set, views of the consecutive rows of one new matrix, when
@@ -1043,18 +1109,7 @@ Tensor* Transcriber::Model::attention_projection(ggml_context* g, Tensor* projec
   return ggml_is_contiguous(heads) ? heads : ggml_cont(g, heads);
 }
 
-// Concatenates adjacent groups of frames in pairs to keep the copy depth logarithmic.
-Tensor* join_frames(ggml_context* g, std::vector<Tensor*> parts) {
-  while (parts.size() > 1) {
-    size_t next = 0;
-    for (size_t i = 0; i + 1 < parts.size(); i += 2) parts[next++] = ggml_concat(g, parts[i], parts[i + 1], 1);
-    if (parts.size() % 2) parts[next++] = parts.back();
-    parts.resize(next);
-  }
-  return parts.front();
-}
-
-// Encoder projections share one matrix product over all frames. Every chunk attends only to its own frames.
+// Each recording attends only to its own frames, with the same reduction whether the graph contains one or many.
 Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* positions,
                                       std::span<const int64_t> lengths) {
   constexpr int heads = 8;
@@ -1089,7 +1144,15 @@ Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, const std::str
   } else {
     const auto chunks = static_cast<int>(lengths.size());
     if (!ggml_is_contiguous(v)) v = ggml_cont(g, v);
-    attended = attend(chunk_heads(g, q, chunks), chunk_heads(g, k, chunks), chunk_heads(g, v, chunks));
+    q = chunk_heads(g, q, chunks);
+    k = chunk_heads(g, k, chunks);
+    v = chunk_heads(g, v, chunks);
+    std::vector<Tensor*> parts;
+    for (int slot = 0; slot < chunks; ++slot) {
+      parts.push_back(attend(attention_chunk(g, q, slot, q->ne[1]), attention_chunk(g, k, slot, k->ne[1]),
+                             attention_chunk(g, v, slot, v->ne[1])));
+    }
+    attended = join_frames(g, std::move(parts));
   }
   return linear(g, attended, name + ".linear_out", width, true);
 }
@@ -1128,7 +1191,7 @@ Tensor* Transcriber::Model::self_attention(ggml_context* g, Tensor* x, const std
     auto* q = chunk_heads(g, split_heads(g, parts[0], head, name + ".q_norm", pass.positions), chunks);
     auto* keys = slots(store(cache[0], split_heads(g, parts[1], head, name + ".k_norm", pass.positions)));
     auto* values = slots(store(cache[1], split_heads(g, parts[2], head, "", nullptr)));
-    y = ggml_flash_attn_ext(g, q, keys, values, pass.mask, scale, 0.f, 0.f);
+    y = attend_chunks(g, q, keys, values, pass.mask, scale);
   } else {
     const auto per_head = [&](Tensor* stored) {
       return ggml_view_3d(g, stored, head, stored->ne[1], kv_heads, stored->nb[1], head * ggml_element_size(stored),
@@ -1161,7 +1224,7 @@ Tensor* Transcriber::Model::self_attention(ggml_context* g, Tensor* x, const std
 // hiding the rows past the chunk's encoder frames.
 Tensor* Transcriber::Model::cross_attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* mask,
                                            const std::array<Tensor*, 2>& memory, int64_t frames, int first,
-                                           int chunks) {
+                                           int chunks, std::span<const int64_t> kv_widths) {
   constexpr int heads = 8;
   const auto width = static_cast<int>(x->ne[0]);
   const int head = width / heads;
@@ -1172,9 +1235,11 @@ Tensor* Transcriber::Model::cross_attention(ggml_context* g, Tensor* x, const st
     const auto slot = heads * frames * rows->nb[1];
     return ggml_view_4d(g, rows, head, frames, heads, chunks, rows->nb[1], frames * rows->nb[1], slot, first * slot);
   };
-  auto* y = ggml_flash_attn_ext(g, q, slots(memory[0]), slots(memory[1]), mask,
-                                1.f / std::sqrt(static_cast<float>(head)), 0.f, 0.f);
-  y = ggml_reshape_2d(g, y, width, x->ne[1]);
+  const auto scale = 1.f / std::sqrt(static_cast<float>(head));
+  auto* y = kv_widths.empty()
+      ? ggml_reshape_2d(g, ggml_flash_attn_ext(g, q, slots(memory[0]), slots(memory[1]), mask, scale, 0.f, 0.f),
+                        width, x->ne[1])
+      : attend_chunks(g, q, slots(memory[0]), slots(memory[1]), direct_cuda_ ? mask : nullptr, scale, kv_widths);
   return linear(g, y, name + ".o_proj", width);
 }
 
@@ -1328,6 +1393,7 @@ Tensor* Transcriber::Model::encoder(ggml_context* g, std::span<Tensor* const> au
     lengths.push_back(part->ne[1]);
   }
   auto* x = join_frames(g, std::move(parts));
+  const ProjectionColumns columns(projection_columns_, lengths.front());
   auto* positions = *positions_out = ggml_new_tensor_1d(g, GGML_TYPE_I32, x->ne[1]);
   ggml_set_input(positions);
   for (int layer = 0; layer < depth; ++layer) {
@@ -1467,13 +1533,17 @@ void Transcriber::Model::place_chunks(std::span<const int64_t> frames, int beams
   // ggml-cuda's single-query attention kernel takes keys in blocks of 256 rows, so on CUDA and ROCm every slot's cross
   // rows are padded to whole blocks. Rows past a chunk's frames, padding or a shorter chunk's, are masked.
   const auto width = direct_cuda_ ? GGML_PAD(longest, 256) : longest;
-  const bool masked = std::any_of(frames.begin(), frames.end(), [&](int64_t value) { return value != width; });
+  const bool masked = (direct_cuda_ && beams == 1) ||
+                      std::any_of(frames.begin(), frames.end(), [&](int64_t value) { return value != width; });
   place_memory(width, static_cast<int>(frames.size()), masked, beams);
   set_cross_masks(frames);
 }
 
 // Lets each slot's tokens see the cross rows of its chunk's encoder frames, given per slot. Later slots see none.
 void Transcriber::Model::set_cross_masks(std::span<const int64_t> frames) {
+  auto& widths = group_->cross_widths;
+  widths.clear();
+  for (const auto used : frames) widths.push_back(direct_cuda_ ? GGML_PAD(used, 256) : used);
   for (auto* mask : group_->memory.cross_mask) {
     if (!mask) continue;
     const auto width = mask->ne[0];
@@ -1529,6 +1599,7 @@ void Transcriber::Model::build_encoder(std::span<const int64_t> mel_frames, Pass
   graph.rows = nullptr;
   if (pass != Pass::kTiming) {
     // The memory rows of each head's frames, in the chunk's slot.
+    const ProjectionColumns columns(projection_columns_, encoder_frames(mel_frames.front()));
     graph.rows = ggml_new_tensor_1d(g, GGML_TYPE_I64, frames * 8);
     ggml_set_input(graph.rows);
     for (int layer = 0; layer < decoder_layers_; ++layer) {
@@ -1643,6 +1714,7 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, DecoderPass& pass, int chun
   auto* x = ggml_cast(g, embed_tokens(g, embedding, pass.tokens), GGML_TYPE_F32);
   const auto count = pass.count;
   const auto first = pass.first;
+  const ProjectionColumns columns(projection_columns_, pass.kv_rows ? 0 : count);
   // The chunks' cross masks for count tokens each.
   Tensor* cross_mask = nullptr;
   if (memory.masked) {
@@ -1656,14 +1728,17 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, DecoderPass& pass, int chun
     x = ggml_add(g, x, self_attention(g, norm(g, x, name + ".self_norm"), name + ".self_attention", pass, chunks,
                                       memory.self[layer]));
     x = ggml_add(g, x, cross_attention(g, norm(g, x, name + ".cross_norm"), name + ".cross_attention", cross_mask,
-                                       memory.cross[layer], memory.frames, first, chunks));
+                                       memory.cross[layer], memory.frames, first, chunks, pass.cross_widths));
     x = ggml_add(g, x, mlp(g, norm(g, x, name + ".ffn_norm"), name + ".ffn", 3072, false));
   }
   x = norm(g, x, std::string(kDecoder) + "final_norm");
   // Each chunk's last token; every hypothesis of a beam step.
   if (!pass.kv_rows) x = ggml_view_2d(g, x, 1024, chunks, count * x->nb[1], (count - 1) * x->nb[1]);
-  return ggml_cast(g, project_logits(g, embedding, ggml_cast(g, x, GGML_TYPE_BF16),
-                                     cpu_matmul_kernel_ ? cpu_matmul : ggml_mul_mat), GGML_TYPE_F32);
+  const auto project = [&](Tensor* input) {
+    return ggml_cast(g, project_logits(g, embedding, ggml_cast(g, input, GGML_TYPE_BF16),
+                                       cpu_matmul_kernel_ ? cpu_matmul : ggml_mul_mat), GGML_TYPE_F32);
+  };
+  return project_chunks(g, x, pass.kv_rows ? 0 : 1, project);
 }
 
 // Builds the graphs from tensor metadata only, so a pack with a missing or misshapen tensor fails
@@ -1711,6 +1786,8 @@ void Transcriber::Model::decoder_pass(DecoderPass& pass, int first, int chunks, 
   pass.first = first;
   pass.count = count;
   pass.separate_positions = separate_positions;
+  const auto& widths = group_->cross_widths;
+  pass.cross_widths.assign(widths.begin() + first, widths.begin() + first + chunks);
   pass.next = next;
   pass.kv_rows = nullptr;
   pass.gather = nullptr;
@@ -1729,13 +1806,19 @@ void Transcriber::Model::decoder_pass(DecoderPass& pass, int first, int chunks, 
   pass.chunks = chunks;
 }
 
+bool Transcriber::Model::decoder_matches(const DecoderPass& pass, int first, int chunks) const {
+  if (pass.first != first || pass.chunks != chunks) return false;
+  const auto& widths = group_->cross_widths;
+  return std::equal(pass.cross_widths.begin(), pass.cross_widths.end(), widths.begin() + first);
+}
+
 // Builds the step graphs for one token in each of the chunks in slots 0 to chunks - 1, unless they are built.
 void Transcriber::Model::build_steps(int chunks, bool separate_positions) {
   auto& steps = group_->steps;
   const auto& memory = group_->memory;
   const bool queued = queue_steps_ && !separate_positions;
-  if (steps[0].chunks == chunks && steps[0].separate_positions == separate_positions &&
-      (!queued || steps[1].chunks == chunks)) return;
+  if (decoder_matches(steps[0], 0, chunks) && steps[0].separate_positions == separate_positions &&
+      (!queued || decoder_matches(steps[1], 0, chunks))) return;
   if (queued) {
     decoder_pass(steps[0], 0, chunks, 1, step_run_, memory.next[0], memory.next[1]);
     decoder_pass(steps[1], 0, chunks, 1, queued_step_run_, memory.next[1], memory.next[0]);
@@ -1752,6 +1835,7 @@ void Transcriber::Model::beam_pass(DecoderPass& pass, int beams, Executor& run) 
   pass.run = &run;
   pass.first = 0;
   pass.count = beams;
+  pass.cross_widths.clear();
   pass.next = nullptr;
   pass.gather = nullptr;
   auto* g = pass.build.ctx.get();
@@ -2069,7 +2153,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
   // decoder graphs are built while the second chunk is encoded, and each later chunk's features are computed while
   // the chunk before it is encoded.
   encode(features(chunks[0]), 0, [&] {
-    if (group.first.chunks == 0) decoder_pass(group.first, 0, 1, kPromptTokens, first_run_);
+    if (!decoder_matches(group.first, 0, 1)) decoder_pass(group.first, 0, 1, kPromptTokens, first_run_);
     if (count == 1) build_steps(1);
   }, timing);
   check_cancelled();
@@ -2081,7 +2165,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
       const auto mel = std::move(following);
       encode(mel, chunk, [&] {
         if (chunk == 1) {
-          if (group.rest.chunks != count - 1 || group.rest.first != 1) {
+          if (!decoder_matches(group.rest, 1, count - 1)) {
             decoder_pass(group.rest, 1, count - 1, kPromptTokens, rest_run_);
           }
           build_steps(count);
@@ -2290,7 +2374,7 @@ void Transcriber::Model::run_batch(Transcriber::BatchFeed& feed) {
   std::vector<bool> gone;
   if (!group_) group_ = std::make_unique<GroupGraphs>();
   const auto cross_masks = [&] {
-    if (!group_->memory.masked || live.empty()) return;
+    if (live.empty()) return;
     std::vector<int64_t> frames;
     for (const auto& chunk : live) frames.push_back(chunk.frames);
     set_cross_masks(frames);
@@ -2455,7 +2539,7 @@ void Transcriber::Model::run_batch(Transcriber::BatchFeed& feed) {
         joining.clear();
         auto& prompt = group.rest;
         const auto added = static_cast<int>(count - first);
-        if (prompt.chunks != added || prompt.first != static_cast<int>(first)) {
+        if (!decoder_matches(prompt, static_cast<int>(first), added)) {
           decoder_pass(prompt, static_cast<int>(first), added, kPromptTokens, rest_run_);
         }
         std::vector<int32_t> tokens;
