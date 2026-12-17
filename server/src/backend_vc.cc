@@ -441,7 +441,9 @@ class VcBackend final : public Backend {
 
   Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
     if (stopping_) return unavailable_error("model is shutting down");
-    if (plugin_ != "whisper-turbo" && (p.beam_size != 0 || p.vad))
+    // Whisper and Cohere Transcribe decode with a beam; only Whisper filters speech with VAD.
+    const bool beam = plugin_ == "whisper-turbo" || plugin_.starts_with("cohere-transcribe-");
+    if ((plugin_ != "whisper-turbo" && p.vad) || (!beam && p.beam_size != 0))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", p.vad ? "vad" : "beam_size");
     if (p.vad) p.control["vad"] = *p.vad;
