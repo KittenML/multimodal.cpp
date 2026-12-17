@@ -67,6 +67,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio.
 
+To transcribe up to 16 recordings in one request, repeat `file`. The response lists one transcript per file in upload order: `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`. Other formats, `stream` and timestamps take one file.
+
 ## POST /v1/audio/translations
 
 Send the same multipart fields to translate speech into English with a model that supports translation.

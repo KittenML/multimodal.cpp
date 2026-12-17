@@ -318,10 +318,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     const bool compressed_speech = model->kind == "speech" && format != "pcm" && format != "wav";
     bool compressed_input = false;
     if (model->kind == "transcription") {
-      for (const auto& [role, file] : inputs.items()) {
-        if (!file.is_string()) continue;
-        const auto extension = utf8_path(file.get<std::string>()).extension().string();
-        compressed_input |= extension != ".wav" && extension != ".WAV";
+      for (const auto& [role, files] : inputs.items()) {
+        for (const auto& file : files.is_array() ? files : json::array({files})) {
+          if (!file.is_string()) continue;
+          const auto extension = utf8_path(file.get<std::string>()).extension().string();
+          compressed_input |= extension != ".wav" && extension != ".WAV";
+        }
       }
     }
     if (compressed_speech || compressed_input) {
@@ -333,9 +335,17 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       }
     }
     if (!device.phone.empty()) {
-      for (auto& [role, file] : inputs.items()) {
+      std::vector<std::pair<std::string, json*>> files;
+      for (auto& [role, value] : inputs.items()) {
+        if (!value.is_array()) files.emplace_back(role, &value);
+        for (size_t i = 0; value.is_array() && i < value.size(); ++i) {
+          files.emplace_back(role + "-" + std::to_string(i + 1), &value[i]);
+        }
+      }
+      for (auto& [name, entry] : files) {
+        auto& file = *entry;
         if (!file.is_string() || !compressed_audio(utf8_path(file.get<std::string>()))) continue;
-        const auto wav = scratch.paths.emplace_back(phone_scratch(home, role + ".wav"));
+        const auto wav = scratch.paths.emplace_back(phone_scratch(home, name + ".wav"));
         // Speech recognition runs at 16 kHz: decoding at that rate keeps long recordings within the phone's body limit.
         std::vector<std::string> decode{"-i", file.get<std::string>(), "-ac", "1"};
         if (model->kind == "transcription") decode.insert(decode.end(), {"-ar", "16000"});
