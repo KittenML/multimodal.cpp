@@ -1367,6 +1367,7 @@ void HttpSession::deliver_done(int status, json info) {
       } else {
         json out = {{"text", text}};
         if (words) out["words"] = info["words"];
+        if (want_segments_) out["segments"] = std::move(segs);
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = out.dump();
       }

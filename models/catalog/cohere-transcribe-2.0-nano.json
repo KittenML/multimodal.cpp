@@ -14,7 +14,7 @@
   "params": {
     "language": {
       "type": "enum",
-      "values": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+      "values": ["auto", "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
       "flag": "--language",
       "server": "language"
     },

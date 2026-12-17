@@ -119,7 +119,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Languages
 
-Omit the language to detect it automatically, or set one such as `en` for English. The supported codes are `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi` and `zh`.
+Omit the language or set `auto` to detect it automatically. The supported language codes are `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi` and `zh`.
 
 ```sh
 multimodal run cohere-transcribe-2.0 speech.wav --language en
