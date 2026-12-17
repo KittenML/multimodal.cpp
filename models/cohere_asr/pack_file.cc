@@ -362,8 +362,7 @@ void PackFile::prefetch(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
 #endif
 }
 
-ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> tensors, ggml_context* context,
-                                    ggml_backend_t backend) {
+void check_pack_ranges(const PackFile& pack, std::span<const PackTensor> tensors) {
   if (tensors.empty()) fail("Cohere GGUF has no tensors");
   for (size_t i = 0; i < tensors.size(); ++i) {
     const auto& [tensor, offset] = tensors[i];
@@ -372,7 +371,14 @@ ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> 
         (i && tensors[i - 1].offset + ggml_nbytes(tensors[i - 1].tensor) > offset)) {
       fail("Cohere GGUF tensor data lies outside the file or overlaps");
     }
-    if (tensor->view_src && !tensor->view_src->buffer) fail("Cohere weight view has no source buffer");
+  }
+}
+
+ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> tensors, ggml_context* context,
+                                    ggml_backend_t backend) {
+  check_pack_ranges(pack, tensors);
+  for (const auto& entry : tensors) {
+    if (entry.tensor->view_src && !entry.tensor->view_src->buffer) fail("Cohere weight view has no source buffer");
   }
   auto* device = ggml_backend_get_device(backend);
   ggml_backend_dev_props props{};
@@ -410,8 +416,17 @@ ggml_backend_buffer_t place_weights(PackFile& pack, std::span<const PackTensor> 
       return buffer.release();
     }
   }
-  // Allocating the context also points each view at its source.
-  BufferPtr buffer(ggml_backend_alloc_ctx_tensors(context, backend), ggml_backend_buffer_free);
+  // Both allocation paths point each view at its source.
+  BufferPtr buffer(nullptr, ggml_backend_buffer_free);
+  if (context) {
+    buffer.reset(ggml_backend_alloc_ctx_tensors(context, backend));
+  } else {
+    std::vector<ggml_tensor*> selected;
+    selected.reserve(tensors.size());
+    for (const auto& entry : tensors) selected.push_back(entry.tensor);
+    buffer.reset(ggml_backend_buft_alloc_buffer_n(ggml_backend_get_default_buffer_type(backend), selected.data(),
+                                                 static_cast<int>(selected.size())));
+  }
   if (!buffer) fail("cannot allocate Cohere weights");
   if (ggml_backend_buffer_is_host(buffer.get())) {
     copy_tensors(pack, tensors);

@@ -518,6 +518,8 @@ class Transcriber::Model {
   TimingTensors timing_heads(ggml_context* g, Tensor* features, const std::array<Tensor*, 2>& taps);
   Tensor* decoder(ggml_context* g, DecoderPass& pass, const DecoderMemory& memory);
   void check_tensors();
+  void convert_weights(std::span<const PackTensor> tensors);
+  void load_timing_weights();
   void build_encoder(LengthGraphs& graphs, int64_t mel_frames, int beams, Pass pass);
   LengthGraphs& encode(std::span<const float> pcm, int beams, Pass pass, TimingScores* timing);
   void read_timing(const TimingTensors& heads, TimingScores& timing) const;
@@ -558,6 +560,9 @@ class Transcriber::Model {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> group_ctx_{nullptr, ggml_free};
   // The open pack. Declared before the buffers because on the CPU and Metal the weights buffer is its mapping.
   std::unique_ptr<PackFile> pack_file_;
+  std::vector<PackTensor> deferred_weights_;
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> timing_buffer_{
+      nullptr, ggml_backend_buffer_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> group_buffer_{
       nullptr, ggml_backend_buffer_free};
   std::unique_ptr<ggml_context, decltype(&ggml_free)> vector_ctx_{nullptr, ggml_free};
@@ -758,7 +763,15 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     if (!group_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
     ggml_backend_buffer_set_usage(group_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   }
-  buffer_.reset(place_weights(*pack_file_, placed, weights_.get(), device));
+  if (direct_cuda_ && !props.caps.buffer_from_host_ptr) {
+    check_pack_ranges(*pack_file_, placed);
+    const auto timing = std::stable_partition(placed.begin(), placed.end(), [](const PackTensor& entry) {
+      return !std::string_view(entry.tensor->name).starts_with("aux_ctc.");
+    });
+    deferred_weights_.assign(timing, placed.end());
+    placed.erase(timing, placed.end());
+  }
+  buffer_.reset(place_weights(*pack_file_, placed, deferred_weights_.empty() ? weights_.get() : nullptr, device));
   vector_buffer_.reset(ggml_backend_alloc_ctx_tensors(vector_ctx_.get(), device));
   if (!vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -777,12 +790,15 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     }
     ggml_backend_tensor_set(stft_basis_, basis.data(), 0, basis.size() * sizeof(float));
   }
-  // The F32 vector and F16 kernel copies are converted from the BF16 bytes in the pack: the weights themselves may
-  // be on a device the host cannot read.
+  convert_weights(placed);
+}
+
+void Transcriber::Model::convert_weights(std::span<const PackTensor> tensors) {
+  // Read BF16 bytes from the pack because the weights may be on a device the host cannot read.
   std::vector<ggml_bf16_t> bf16;
   std::vector<float> converted;
   std::vector<ggml_fp16_t> half;
-  for (const auto& [tensor, offset] : placed) {
+  for (const auto& [tensor, offset] : tensors) {
     const auto vector = vectors_.find(tensor->name);
     const auto kernel = halves_.find(tensor->name);
     const bool mel_filter = mel_weights_ && std::string_view(tensor->name) == "preprocessor.featurizer.fb";
@@ -807,6 +823,22 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       ggml_backend_tensor_set(kernel->second, half.data(), 0, ggml_nbytes(kernel->second));
     }
   }
+}
+
+void Transcriber::Model::load_timing_weights() {
+  try {
+    timing_buffer_.reset(place_weights(*pack_file_, deferred_weights_, nullptr, accelerator_.get()));
+    ggml_backend_buffer_set_usage(timing_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    convert_weights(deferred_weights_);
+  } catch (const std::exception& error) {
+    for (const auto& entry : deferred_weights_) {
+      entry.tensor->data = nullptr;
+      entry.tensor->buffer = nullptr;
+    }
+    timing_buffer_.reset();
+    throw std::runtime_error(std::string("cannot load Cohere timing weights: ") + error.what());
+  }
+  deferred_weights_.clear();
 }
 
 Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix) const {
@@ -1345,6 +1377,8 @@ void Transcriber::Model::build_encoder(LengthGraphs& graphs, int64_t mel_frames,
 // built while the encoder runs. Every pass but kText copies the timing heads' scores into timing once the encoder has
 // finished.
 LengthGraphs& Transcriber::Model::encode(std::span<const float> pcm, int beams, Pass pass, TimingScores* timing) {
+  // A failed timing-weight allocation must leave the cached text graph usable.
+  if (pass != Pass::kText && !deferred_weights_.empty()) load_timing_weights();
   const auto mel_frames = static_cast<int64_t>(pcm.size()) / kHop;
   if (!length_graphs_) length_graphs_ = std::make_unique<LengthGraphs>();
   auto& graphs = *length_graphs_;

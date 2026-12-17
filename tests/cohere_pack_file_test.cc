@@ -87,11 +87,21 @@ Loaded describe(const std::filesystem::path& path, ggml_backend_t backend) {
 // Places the tensors that metadata describes from the pack at path and checks every tensor's bytes, and that the
 // mapped ones use the mapping itself.
 bool places(const std::filesystem::path& path, const std::filesystem::path& metadata, bool map, ggml_backend_t backend,
-            const std::vector<std::vector<uint8_t>>& bytes) {
+            const std::vector<std::vector<uint8_t>>& bytes, bool defer_last = false) {
   mm_cohere_asr::PackFile pack(path, map);
   auto loaded = describe(metadata, backend);
-  const Buffer buffer(mm_cohere_asr::place_weights(pack, loaded.tensors, loaded.weights.get(), backend),
+  const std::span<const mm_cohere_asr::PackTensor> tensors = loaded.tensors;
+  const auto resident = defer_last ? tensors.first(tensors.size() - 1) : tensors;
+  const Buffer buffer(mm_cohere_asr::place_weights(pack, resident, defer_last ? nullptr : loaded.weights.get(), backend),
                       ggml_backend_buffer_free);
+  Buffer timing(nullptr, ggml_backend_buffer_free);
+  if (defer_last) {
+    if (tensors.back().tensor->data || tensors.back().tensor->buffer) {
+      std::cerr << "Cohere pack allocated a deferred tensor\n";
+      return false;
+    }
+    timing.reset(mm_cohere_asr::place_weights(pack, tensors.last(1), nullptr, backend));
+  }
   for (size_t i = 0; i < kSizes.size(); ++i) {
     const auto* tensor = ggml_get_tensor(loaded.weights.get(), name(i).c_str());
     std::vector<uint8_t> got(ggml_nbytes(tensor));
@@ -136,6 +146,7 @@ int main() {
   for (const bool map : {true, false}) {
     if (!places(path, path, map, backend.get(), bytes)) return 1;
   }
+  if (!places(path, path, false, backend.get(), bytes, true)) return 1;
   // A pack cut short inside its last tensor is refused.
   const auto truncated = directory / "truncated.gguf";
   std::filesystem::copy_file(path, truncated);

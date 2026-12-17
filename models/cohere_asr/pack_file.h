@@ -46,9 +46,12 @@ struct PackTensor {
   uint64_t offset;  // from the start of the file
 };
 
-// Gives every tensor in context its bytes from the pack on backend's device and returns the buffer that holds the
-// tensors that are not views. tensors lists every tensor of context, sorted by offset. A view must already have a
-// view source with a buffer on the same device; its bytes are written there.
+// Validates the sorted tensor ranges before some are deferred until the first timing request.
+void check_pack_ranges(const PackFile& pack, std::span<const PackTensor> tensors);
+
+// Gives the listed tensors their bytes from the pack on backend's device. The tensors must be sorted by offset.
+// When context is null, only the listed tensors are allocated. A view must already have a view source with a
+// buffer on the same device where its bytes are written.
 // A device that can wrap host memory gets the mapped file itself as the buffer, without a copy, and the file is
 // prefetched behind it; views are copied into their sources, because a view source's rows are not adjacent in the
 // file. Any other device gets one buffer filled by streaming the file through a few pinned host slots, so each byte
