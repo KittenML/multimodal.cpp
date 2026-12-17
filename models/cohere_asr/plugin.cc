@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "chunking.h"
 #include "language.h"
 #include "transcribe.h"
@@ -130,22 +131,32 @@ class Instance final : public vc::ModelInstance {
         return job.cancellation != MM_OK || expired();
       };
 
-      // Long audio is transcribed chunk by chunk, and each chunk's text is published as a segment when it is ready.
+      // Group chunks from this request only and publish their segments in audio order.
       Status status = Status::Ok();
       try {
         const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
         const auto chunks = mm_cohere_asr::split_audio(pcm);
-        for (size_t i = 0; i < chunks.size() && !cancelled(); ++i) {
-          const auto [begin, end] = chunks[i];
-          vc::EventRecord transcript;
-          transcript.text = model_.run(std::span(pcm).subspan(begin, end - begin), job.language, job.mode, cancelled);
-          transcript.kind = MM_EVENT_TRANSCRIPT;
-          transcript.segment_index = static_cast<int32_t>(i);
-          transcript.is_final = 1;
-          transcript.t0_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
-          transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
-                                                    : static_cast<int64_t>(end) * 1000 / kSampleRate;
-          if (!cancelled()) sink_->publish(job.id, std::move(transcript));
+        const size_t cap = std::getenv("MM_EXPERIMENT_COHERE_CHUNK_BATCH") ? mm_cohere_asr::kChunkBatch : 1;
+        for (size_t first = 0; first < chunks.size() && !cancelled(); first += cap) {
+          std::vector<std::span<const float>> audio;
+          for (size_t i = first; i < std::min(first + cap, chunks.size()); ++i) {
+            const auto [begin, end] = chunks[i];
+            audio.push_back(std::span(pcm).subspan(begin, end - begin));
+          }
+          auto text = model_.run_batch(audio, job.language, job.mode, cancelled);
+          for (size_t row = 0; row < text.size() && !cancelled(); ++row) {
+            const auto i = first + row;
+            const auto [begin, end] = chunks[i];
+            vc::EventRecord transcript;
+            transcript.text = std::move(text[row]);
+            transcript.kind = MM_EVENT_TRANSCRIPT;
+            transcript.segment_index = static_cast<int32_t>(i);
+            transcript.is_final = 1;
+            transcript.t0_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
+            transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
+                                                      : static_cast<int64_t>(end) * 1000 / kSampleRate;
+            sink_->publish(job.id, std::move(transcript));
+          }
         }
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());

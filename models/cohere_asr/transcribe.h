@@ -8,10 +8,13 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mm_cohere_asr {
 
 using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
+
+inline constexpr size_t kChunkBatch = 4;
 
 class Transcriber {
  public:
@@ -20,6 +23,9 @@ class Transcriber {
   ~Transcriber();
   std::string run(std::span<const float> pcm, std::string_view language,
                   std::string_view mode, const std::function<bool()>& cancelled = {});
+  std::vector<std::string> run_batch(std::span<const std::span<const float>> chunks,
+                                     std::string_view language, std::string_view mode,
+                                     const std::function<bool()>& cancelled = {});
   static void validate_options(std::string_view language, std::string_view mode);
 
  private:
