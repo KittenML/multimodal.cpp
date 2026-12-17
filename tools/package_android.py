@@ -13,7 +13,7 @@ import struct
 import subprocess
 
 from package_runner import copy_library, shared_library
-from package_runtime import FFMPEG, OPENH264, binaries, copy_notices, link_duplicate_ggml, link_runtime, source_archive
+from package_runtime import FFMPEG, OPENH264, binaries, copy_notices, link_duplicate_libraries, link_runtime, source_archive
 
 API = 29
 ROOT = Path(__file__).resolve().parents[1]
@@ -359,4 +359,4 @@ def bundle_release(stage, ndk, run, env, log):
                     problems.append(f"{binary.relative_to(stage)} needs {name}")
     if problems:
         raise ValueError("unresolved Android libraries:\n  " + "\n  ".join(problems))
-    link_duplicate_ggml(runner_dirs)
+    link_duplicate_libraries([common, *runner_dirs])

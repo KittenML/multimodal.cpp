@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 
 from iphone_tools import stage_iphone
-from package_runtime import bundle_release, link_duplicate_ggml, prepare_runtimes
+from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes
 
 
 def sha256_stream(stream):
@@ -350,7 +350,7 @@ def write_runner_parts(stage, before, built, archive, key):
         if not (directory / server).is_file():
             raise ValueError(f"{directory.name} did not install {server}")
     if os.name != "nt":
-        link_duplicate_ggml(runner_dirs)
+        link_duplicate_libraries(runner_dirs)
     installed = sorted(path for path, status in stage_paths(stage).items() if before.get(path) != status)
     manifest = {"key": key, "commit": head_commit(), "runners": {name: backend for name, _, backend in built}}
     data = (json.dumps(manifest, indent=2) + "\n").encode()
