@@ -40,7 +40,9 @@ cp "$(xcrun --sdk iphoneos clang -print-resource-dir)/lib/darwin/libclang_rt.ios
 cp -R "$(brew --prefix boost)/include/boost" "$tools/boost/"
 cp -R "$(brew --prefix nlohmann-json)/include/nlohmann" "$tools/json/"
 export IOS_BOOST_INCLUDE="$tools/boost" IOS_JSON_INCLUDE="$tools/json"
+# Some bundled dependencies still use CMake policies older than CMake 4 accepts by default.
 export CMAKE_POLICY_VERSION_MINIMUM=${CMAKE_POLICY_VERSION_MINIMUM:-3.5}
+export JOBS=${JOBS:-3}
 
 printf 'Runners: %s\n' "$*"
 exec "$brew_bin/bash" "$repo/packaging/ios/build_ios.sh" app "$out" "$@"
