@@ -214,10 +214,11 @@ int main(int argc, char** argv) try {
   const bool cohere = *model_name == "cohere-transcribe-2.0" || *model_name == "cohere-transcribe-2.0-nano";
   if (cohere && language && !mm_cohere_asr::valid_language(*language))
     die("invalid --language for Cohere Transcribe 2.0, use auto or a supported language code", 2);
-  if (std::string mode; cohere) {
+  if (std::string mode, align_text; cohere) {
     if (const auto control = get("--control")) {
-      if (const auto error = mm_cohere_asr::control_error(control->c_str(), &mode); !error.empty())
+      if (const auto error = mm_cohere_asr::control_error(control->c_str(), &mode, &align_text); !error.empty())
         die("invalid --control: " + error, 2);
+      if (!align_text.empty()) die("invalid --control: align_text needs word timestamps from multimodal-server", 2);
     }
   }
 

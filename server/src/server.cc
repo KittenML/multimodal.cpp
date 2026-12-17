@@ -22,6 +22,7 @@
 #endif
 #endif
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
@@ -874,10 +875,13 @@ void HttpSession::transcriptions() {
       want_segments_ |= part.data == "segment";
     }
     else if (part.name == "control") {  // KittenML extension: model-specific controls as one JSON object
+      // Controls can carry a transcript to align, so they share the server's text input limit.
       p.control = json::parse(part.data, nullptr, false);
-      if (!p.control.is_object() || part.data.size() > 4096)
+      const size_t limit = std::max<size_t>(4096, srv_.opt.max_input_chars);
+      if (!p.control.is_object() || part.data.size() > limit)
         return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
-                                          "control must be a JSON object (<= 4 KiB)", "control"));
+                                          "control must be a JSON object of at most " + std::to_string(limit) +
+                                              " bytes (the server's --max-input-chars)", "control"));
     }
   }
   p.translate = route_ == "translations";

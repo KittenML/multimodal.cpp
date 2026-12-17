@@ -131,6 +131,37 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F beam_size=4 -F response_format=text
 ```
 
+### Word timestamps
+
+Ask for word timestamps to get each word's start and end in seconds. Chinese and Japanese words are the model's text pieces.
+
+```sh
+multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word -o words.verbose_json
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav \
+  -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
+```
+
+### Forced alignment
+
+Give the transcript you already have, and Cohere Transcribe times its words in the recording instead of transcribing it.
+
+```sh
+multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word \
+  --set 'align_text=And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.' \
+  -o aligned.verbose_json
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav -F 'timestamp_granularities[]=word' \
+  -F 'control={"align_text":"And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."}' \
+  -F response_format=verbose_json -o aligned.verbose_json
+```
+
 ## Precisions and memory
 
 `cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano` default to `bf16`. Each also accepts `q8_0` and `q4_k`. The `cohere-transcribe-2.0` packs download 4.3, 2.5 and 1.6 GB, and the Nano packs 0.9, 0.6 and 0.4 GB. Every pack runs on CPU, CUDA, ROCm and Metal. On an iPhone, use Nano or a `q8_0` or `q4_k` pack. The weights are Apache-2.0. [Licences](../licences.md)
