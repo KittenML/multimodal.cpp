@@ -41,6 +41,9 @@ constexpr int kContext = 512;
 constexpr int kPromptTokens = 6;
 constexpr int kEndOfText = 3;
 constexpr int kMaxBeams = 8;
+// A shared batch of chunks holds at most kMaxBatchSlots chunks and kBatchMemory bytes of decoder memory.
+constexpr size_t kMaxBatchSlots = 32;
+constexpr size_t kBatchMemory = size_t{1} << 30;
 // Beam scores divide a hypothesis's log-probability by its generated length to this power, as Transformers does by
 // default, so longer transcripts are not penalized for their extra tokens.
 constexpr double kLengthPenalty = 1.0;
@@ -366,24 +369,27 @@ void strided_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
   }
 }
 
-// The values of a decoder pass's inputs besides its tokens, for count tokens per chunk at positions position,
-// position + 1, ... in the chunks of slots first, first + 1, ...: each token's position, its cache row, which is its
-// slot's first row plus its position, and the mask over a chunk's cache rows each token sees, the same for every chunk.
+// The values of a decoder pass's inputs besides its tokens, for count tokens per chunk in the chunks of slots first,
+// first + 1, ..., whose tokens sit at positions starts[i], starts[i] + 1, ...: each token's position, its cache row,
+// which is its slot's first row plus its position, and the mask over its chunk's cache rows that each token sees,
+// [kContext, count, 1, chunks]. Chunks of a shared batch stand at different positions.
 struct StepInputs {
   std::vector<int32_t> positions;
   std::vector<int64_t> rows;
   std::vector<ggml_fp16_t> mask;
 
-  StepInputs(int position, int count, int first, int chunks)
-      : mask(static_cast<size_t>(kContext) * count, ggml_fp32_to_fp16(-INFINITY)) {
-    for (int slot = first; slot < first + chunks; ++slot) {
+  StepInputs(std::span<const int> starts, int count, int first, bool separate_positions)
+      : mask(static_cast<size_t>(kContext) * count * (separate_positions ? starts.size() : 1),
+             ggml_fp32_to_fp16(-INFINITY)) {
+    for (size_t chunk = 0; chunk < starts.size(); ++chunk) {
       for (int q = 0; q < count; ++q) {
-        positions.push_back(position + q);
-        rows.push_back(static_cast<int64_t>(slot) * kContext + position + q);
+        const int position = starts[chunk] + q;
+        positions.push_back(position);
+        rows.push_back((first + static_cast<int64_t>(chunk)) * kContext + position);
+        if (separate_positions || chunk == 0) {
+          std::fill_n(mask.begin() + (chunk * count + q) * kContext, position + 1, ggml_fp32_to_fp16(0.f));
+        }
       }
-    }
-    for (int q = 0; q < count; ++q) {
-      std::fill_n(mask.begin() + static_cast<size_t>(q) * kContext, position + q + 1, ggml_fp32_to_fp16(0.f));
     }
   }
 };
@@ -441,6 +447,7 @@ struct DecoderPass {
   int first = 0;
   int chunks = 0;  // 0 until built
   int count = 0;
+  bool separate_positions = false;
   Tensor* tokens = nullptr;
   Tensor* positions = nullptr;
   Tensor* rows = nullptr;  // the cache rows, 64-bit as ggml-cuda fuses them into rope
@@ -472,10 +479,10 @@ struct TimingTensors {
 // The encoder graph for chunks of one length and pass. It writes a chunk's cross keys and values to the decoder memory
 // rows its rows input names, so every chunk of that length in any slot reuses it.
 struct EncoderGraph {
-  int64_t mel_frames = 0;  // 0 until built
+  std::vector<int64_t> mel_frames;  // empty until built
   Pass pass = Pass::kText;
   Graph build;
-  Tensor* audio = nullptr;
+  std::vector<Tensor*> audio;
   // encode() uploads every input before every run, because ggml-alloc can place later nodes in the bytes of an
   // input that no remaining node reads.
   Tensor* positions = nullptr;
@@ -500,6 +507,9 @@ struct GroupGraphs {
   DecoderPass beam_step;
 };
 
+// A queued decode can hand its live slots and token histories to the shared batch at a step boundary.
+using PauseDecode = std::function<bool(std::span<const int>, std::vector<std::vector<int32_t>>&)>;
+
 class Transcriber::Model {
  public:
   Model(const std::filesystem::path& path, int threads, Backend accelerator, std::string_view checkpoint);
@@ -512,6 +522,7 @@ class Transcriber::Model {
                        TimingScores* timing);
   TimingScores score(std::span<const float> pcm, const std::function<bool()>& cancelled);
   const WordTimer& timer();
+  void run_batch(Transcriber::BatchFeed& feed);
 
  private:
   Tensor* weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix = false) const;
@@ -528,46 +539,59 @@ class Transcriber::Model {
   Tensor* split_heads(ggml_context* g, Tensor* projected, int head, const std::string& norm_name, Tensor* positions);
   Tensor* attention_projection(ggml_context* g, Tensor* projected, int head, const std::string& norm_name,
                                Tensor* positions);
-  Tensor* attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* positions);
+  Tensor* attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* positions,
+                    std::span<const int64_t> lengths);
   Tensor* self_attention(ggml_context* g, Tensor* x, const std::string& name, DecoderPass& pass, int chunks,
                          const std::array<Tensor*, 2>& cache);
   Tensor* cross_attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* mask,
                           const std::array<Tensor*, 2>& memory, int64_t frames, int first, int chunks);
   Tensor* self_cache(ggml_context* g, int64_t rows) const;
   std::array<Tensor*, 2> cross_keys_values(ggml_context* g, Tensor* encoded, int layer);
-  Tensor* convolution(ggml_context* g, Tensor* x, const std::string& name);
+  Tensor* convolution(ggml_context* g, Tensor* x, const std::string& name, std::span<const int64_t> lengths);
+  Tensor* depthwise(ggml_context* g, Tensor* x, Tensor* w);
   Tensor* subsample(ggml_context* g, Tensor* x);
   Tensor* subsample_convolutions(ggml_context* g, Tensor* x);
-  Tensor* encoder(ggml_context* g, Tensor* audio, Tensor** positions, int depth, std::array<Tensor*, 2>* taps);
+  Tensor* encoder(ggml_context* g, std::span<Tensor* const> audio, Tensor** positions, int depth,
+                  std::array<Tensor*, 2>* taps);
   Tensor* temporal_conv(ggml_context* g, Tensor* x, const std::string& name, int kernel, int dilation, int out);
   Tensor* pointwise(ggml_context* g, Tensor* x, const std::string& name, int out);
   TimingTensors timing_heads(ggml_context* g, Tensor* features, const std::array<Tensor*, 2>& taps);
+  void encode_batch(std::span<const std::vector<float>> features, std::span<const int> slots,
+                    const std::function<void()>& while_running);
+  void set_encoder_rows(std::span<const int> slots);
   Tensor* decoder(ggml_context* g, DecoderPass& pass, int chunks, const DecoderMemory& memory);
   void check_tensors();
   void place_memory(int64_t frames, int slots, bool masked, int beams = 1);
   void place_chunks(std::span<const int64_t> frames, int beams);
   void guarded(const std::function<bool()>& cancelled, const std::function<void()>& work);
   void set_cross_masks(std::span<const int64_t> frames);
-  void build_encoder(int64_t mel_frames, Pass pass);
+  void build_encoder(std::span<const int64_t> mel_frames, Pass pass);
   void read_timing(const TimingTensors& heads, TimingScores& timing) const;
   std::vector<float> features(std::span<const float> pcm);
   void encode(const std::vector<float>& features, int slot, const std::function<void()>& while_running = {},
               TimingScores* timing = nullptr);
   void decoder_pass(DecoderPass& pass, int first, int chunks, int count, Executor& run, Tensor* input = nullptr,
-                    Tensor* next = nullptr);
-  void build_steps(int chunks);
+                    Tensor* next = nullptr, bool separate_positions = false);
+  void build_steps(int chunks, bool separate_positions = false);
   void beam_pass(DecoderPass& pass, int beams, Executor& run);
   void set_inputs(DecoderPass& pass, std::span<const int32_t> tokens, int position);
-  std::vector<int32_t> greedy_tokens(DecoderPass& pass);
-  std::vector<int32_t> greedy_tokens(std::span<const float> scores) const;
-  std::vector<int32_t> predict(DecoderPass& pass, std::span<const int32_t> tokens, int position);
+  void set_inputs(DecoderPass& pass, std::span<const int32_t> tokens, std::span<const int> starts);
+  std::vector<int32_t> greedy_tokens(DecoderPass& pass, bool isolate_errors = false);
+  std::vector<int32_t> greedy_tokens(std::span<const float> scores, bool isolate_errors) const;
+  std::vector<int32_t> predict(DecoderPass& pass, std::span<const int32_t> tokens, int position,
+                                bool isolate_errors = false);
+  std::vector<int32_t> predict(DecoderPass& pass, std::span<const int32_t> tokens, std::span<const int> starts,
+                                bool isolate_errors = false);
+  void grow_memory(int64_t frames, int slots, std::span<const int> rows);
   void move_chunk(int from, int to, int rows);
+  void clear_chunk(size_t slot);
   std::vector<int32_t> beam_search(int beams, const std::vector<int32_t>& prompt,
                                    const std::function<bool()>& cancelled,
                                    const std::function<void(std::string_view)>& progress);
   std::vector<std::string> transcribe(std::span<const std::span<const float>> chunks, std::span<const int64_t> frames,
                                       const std::vector<int32_t>& prompt, const std::function<bool()>& cancelled,
-                                      const Transcriber::ChunkText& text, bool partial, TimingScores* timing);
+                                      const Transcriber::ChunkText& text, bool partial, TimingScores* timing,
+                                      const PauseDecode& pause = {});
   std::vector<int32_t> prompt_tokens(std::string_view language, std::string_view mode) const;
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
@@ -613,6 +637,9 @@ class Transcriber::Model {
   // Whether decoder steps are queued on the accelerator one ahead of the host, with the device choosing each step's
   // token and the host checking it: for a device that shares memory with the host and has events.
   bool queue_steps_ = false;
+  // The number of decoder slots that fit even if all active chunks are as long as the model allows.
+  size_t batch_slots_ = 1;
+  int64_t widest_frames_ = 0;
   std::vector<ggml_bf16_t> mel_filters_;
   Json vocab_;
   std::vector<std::string> tokens_;
@@ -853,6 +880,19 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       ggml_backend_tensor_set(kernel->second, half.data(), 0, ggml_nbytes(kernel->second));
     }
   }
+  // A shared batch places one slot of decoder memory per chunk, wide enough for the longest chunk: each decoder
+  // layer's cross keys and values of every head's frames and its self keys and values of every position, stored as
+  // place_memory stores them. Reserve at most one eighth of free backend memory and at most kBatchMemory for decoder caches.
+  const auto longest = encoder_frames(kMaxSamples / kHop);
+  widest_frames_ = direct_cuda_ ? GGML_PAD(longest, 256) : longest;
+  const size_t slot_bytes = static_cast<size_t>(decoder_layers_) * 2 *
+                            (static_cast<size_t>(widest_frames_) * 8 * 128 + static_cast<size_t>(kContext) * 128 * 4) *
+                            sizeof(float);
+  size_t free_bytes = 0;
+  size_t total_bytes = 0;
+  ggml_backend_dev_memory(ggml_backend_get_device(device), &free_bytes, &total_bytes);
+  const auto budget = total_bytes == 0 ? kBatchMemory : std::min(kBatchMemory, free_bytes / 8);
+  batch_slots_ = std::clamp<size_t>(budget / slot_bytes, 1, kMaxBatchSlots);
 }
 
 Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix) const {
@@ -999,29 +1039,55 @@ Tensor* Transcriber::Model::attention_projection(ggml_context* g, Tensor* projec
   return ggml_is_contiguous(heads) ? heads : ggml_cont(g, heads);
 }
 
-// Encoder self-attention over all frames.
-Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* positions) {
+// Concatenates adjacent groups of frames in pairs to keep the copy depth logarithmic.
+Tensor* join_frames(ggml_context* g, std::vector<Tensor*> parts) {
+  while (parts.size() > 1) {
+    size_t next = 0;
+    for (size_t i = 0; i + 1 < parts.size(); i += 2) parts[next++] = ggml_concat(g, parts[i], parts[i + 1], 1);
+    if (parts.size() % 2) parts[next++] = parts.back();
+    parts.resize(next);
+  }
+  return parts.front();
+}
+
+// Encoder projections share one matrix product over all frames. Every chunk attends only to its own frames.
+Tensor* Transcriber::Model::attention(ggml_context* g, Tensor* x, const std::string& name, Tensor* positions,
+                                      std::span<const int64_t> lengths) {
   constexpr int heads = 8;
   const auto width = static_cast<int>(x->ne[0]);
   const int head = width / heads;
   const auto rows = projections(g, x, {{name + ".linear_q", width}, {name + ".linear_k", width},
                                        {name + ".linear_v", width}});
-  auto* q = attention_projection(g, rows[0], head, name + ".q_norm", positions);
-  auto* k = attention_projection(g, rows[1], head, name + ".k_norm", positions);
-  auto* v = attention_projection(g, rows[2], head, "", nullptr);
+  auto* q = split_heads(g, rows[0], head, name + ".q_norm", positions);
+  auto* k = split_heads(g, rows[1], head, name + ".k_norm", positions);
+  auto* v = split_heads(g, rows[2], head, "", nullptr);
   const float scale = 1.f / std::sqrt(static_cast<float>(head));
-  auto* y = ggml_flash_attn_ext(g, q, k, v, nullptr, scale, 0.f, 0.f);
-  if (accelerator_ && !ggml_backend_supports_op(accelerator_.get(), y)) {
-    // CUDA and Metal flash attention do not handle the encoder's 160-wide heads, which would otherwise run on the CPU.
-    auto* scores = ggml_mul_mat(g, k, q);
-    ggml_prec_set_acc(scores, GGML_PREC_F32);
-    auto* probabilities = ggml_soft_max_ext(g, scores, nullptr, scale, 0.f);
-    y = ggml_mul_mat(g, ggml_cont(g, ggml_transpose(g, v)), probabilities);
-    ggml_prec_set_acc(y, GGML_PREC_F32);
-    y = ggml_cont(g, ggml_permute(g, y, 0, 2, 1, 3));
+  const auto attend = [&](Tensor* queries, Tensor* keys, Tensor* values) {
+    auto* y = ggml_flash_attn_ext(g, queries, keys, values, nullptr, scale, 0.f, 0.f);
+    if (accelerator_ && !ggml_backend_supports_op(accelerator_.get(), y)) {
+      // Some accelerator kernels do not support the encoder's 160-wide heads.
+      auto* scores = ggml_mul_mat(g, keys, queries);
+      ggml_prec_set_acc(scores, GGML_PREC_F32);
+      auto* probabilities = ggml_soft_max_ext(g, scores, nullptr, scale, 0.f);
+      y = ggml_mul_mat(g, ggml_cont(g, ggml_transpose(g, values)), probabilities);
+      ggml_prec_set_acc(y, GGML_PREC_F32);
+      y = ggml_cont(g, ggml_permute(g, y, 0, 2, 1, 3));
+    }
+    return ggml_reshape_2d(g, y, width, queries->ne[1] * queries->ne[3]);
+  };
+  Tensor* attended = nullptr;
+  if (lengths.size() == 1) {
+    const auto per_head = [&](Tensor* part) {
+      auto* heads_by_frame = ggml_permute(g, part, 0, 2, 1, 3);
+      return ggml_is_contiguous(heads_by_frame) ? heads_by_frame : ggml_cont(g, heads_by_frame);
+    };
+    attended = attend(per_head(q), per_head(k), per_head(v));
+  } else {
+    const auto chunks = static_cast<int>(lengths.size());
+    if (!ggml_is_contiguous(v)) v = ggml_cont(g, v);
+    attended = attend(chunk_heads(g, q, chunks), chunk_heads(g, k, chunks), chunk_heads(g, v, chunks));
   }
-  y = ggml_reshape_2d(g, y, width, x->ne[1]);
-  return linear(g, y, name + ".linear_out", width, true);
+  return linear(g, attended, name + ".linear_out", width, true);
 }
 
 // Decoder self-attention over the cache, for count new tokens in each of chunks chunks, chunk after chunk, in the
@@ -1184,17 +1250,9 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
   return linear(g, features, "encoder.pre_encode.out", encoder_width_, true);
 }
 
-Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::string& name) {
-  const int width = encoder_width_;
+Tensor* Transcriber::Model::depthwise(ggml_context* g, Tensor* x, Tensor* w) {
+  const auto width = x->ne[0] / 2;
   const auto frames = x->ne[1];
-  auto pointwise = [&](Tensor* input, int index, int out) {
-    const auto prefix = name + ".pointwise_conv" + std::to_string(index);
-    auto* w = weight(prefix + ".weight", {1, input->ne[0], out});
-    auto* y = matmul(g, ggml_reshape_2d(g, w, input->ne[0], out), input);
-    return ggml_add(g, y, vector_weight(prefix + ".bias", out));
-  };
-  x = pointwise(x, 1, 2 * width);
-  auto* w = half_weight(name + ".depthwise_conv.weight", {9, 1, width});
   if (!accelerator_) {
     Tensor* args[] = {x, ggml_reshape_4d(g, w, 9, 1, 1, width)};
     x = ggml_custom_4d(g, GGML_TYPE_F32, width, frames, 1, 1, args, 2, gated_depthwise, GGML_N_TASKS_MAX, nullptr);
@@ -1218,6 +1276,33 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
       x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
     }
   }
+  return x;
+}
+
+Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::string& name,
+                                        std::span<const int64_t> lengths) {
+  const int width = encoder_width_;
+  auto pointwise = [&](Tensor* input, int index, int out) {
+    const auto prefix = name + ".pointwise_conv" + std::to_string(index);
+    auto* w = weight(prefix + ".weight", {1, input->ne[0], out});
+    auto* y = matmul(g, ggml_reshape_2d(g, w, input->ne[0], out), input);
+    return ggml_add(g, y, vector_weight(prefix + ".bias", out));
+  };
+  x = pointwise(x, 1, 2 * width);
+  auto* w = half_weight(name + ".depthwise_conv.weight", {9, 1, width});
+  if (lengths.size() == 1) {
+    x = depthwise(g, x, w);
+  } else {
+    // Per-recording views keep the convolution's zero padding at each recording boundary.
+    std::vector<Tensor*> parts;
+    int64_t offset = 0;
+    for (const auto frames : lengths) {
+      auto* part = ggml_view_2d(g, x, 2 * width, frames, x->nb[1], offset * x->nb[1]);
+      parts.push_back(depthwise(g, part, w));
+      offset += frames;
+    }
+    x = join_frames(g, std::move(parts));
+  }
   auto channel = [&](const char* suffix) { return vector_weight(name + suffix, width); };
   x = ggml_add(g, x, channel(".depthwise_conv.bias"));
   x = ggml_sub(g, x, channel(".batch_norm.running_mean"));
@@ -1229,9 +1314,16 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
 
 // Runs the first `depth` encoder blocks; all of them end with the final norm and the decoder bridge. `taps`
 // receives the outputs of the blocks the timing heads read.
-Tensor* Transcriber::Model::encoder(ggml_context* g, Tensor* audio, Tensor** positions_out, int depth,
-                                    std::array<Tensor*, 2>* taps) {
-  auto* x = subsample(g, audio);
+Tensor* Transcriber::Model::encoder(ggml_context* g, std::span<Tensor* const> audio, Tensor** positions_out,
+                                    int depth, std::array<Tensor*, 2>* taps) {
+  std::vector<Tensor*> parts;
+  std::vector<int64_t> lengths;
+  for (auto* input : audio) {
+    auto* part = subsample(g, input);
+    parts.push_back(part);
+    lengths.push_back(part->ne[1]);
+  }
+  auto* x = join_frames(g, std::move(parts));
   auto* positions = *positions_out = ggml_new_tensor_1d(g, GGML_TYPE_I32, x->ne[1]);
   ggml_set_input(positions);
   for (int layer = 0; layer < depth; ++layer) {
@@ -1242,9 +1334,9 @@ Tensor* Transcriber::Model::encoder(ggml_context* g, Tensor* audio, Tensor** pos
       x = ggml_add(g, x, ggml_scale(g, ff, 0.5f));
     };
     feed_forward("1");
-    auto* y = attention(g, norm(g, x, name + ".norm_self_att"), name + ".self_attn", positions);
+    auto* y = attention(g, norm(g, x, name + ".norm_self_att"), name + ".self_attn", positions, lengths);
     x = ggml_add(g, x, y);
-    x = ggml_add(g, x, convolution(g, norm(g, x, name + ".norm_conv"), name + ".conv"));
+    x = ggml_add(g, x, convolution(g, norm(g, x, name + ".norm_conv"), name + ".conv", lengths));
     feed_forward("2");
     if (taps && layer == ctc_block_) (*taps)[0] = x;
     if (taps && layer == boundary_block_) (*taps)[1] = x;
@@ -1317,7 +1409,7 @@ void Transcriber::Model::place_memory(int64_t frames, int slots, bool masked, in
   auto& group = *group_;
   auto& memory = group.memory;
   if (memory.frames == frames && memory.slots == slots && memory.masked == masked && memory.beams == beams) return;
-  group.encoder.mel_frames = 0;
+  group.encoder.mel_frames.clear();
   group.first.chunks = 0;
   group.rest.chunks = 0;
   for (auto& step : group.steps) step.chunks = 0;
@@ -1396,29 +1488,38 @@ void Transcriber::Model::set_cross_masks(std::span<const int64_t> frames) {
 // Builds the encoder graph of one pass for chunks of mel_frames frames in its kept context, and places it. kText and
 // kTextAndTiming write the chunk's cross keys and values into the placed decoder memory. kTiming runs only the encoder
 // blocks the timing heads read and writes no decoder memory. Every pass but kText adds the heads' outputs to the graph.
-void Transcriber::Model::build_encoder(int64_t mel_frames, Pass pass) {
+void Transcriber::Model::build_encoder(std::span<const int64_t> mel_frames, Pass pass) {
   auto& group = *group_;
   auto& graph = group.encoder;
   // Marked unbuilt until the rebuild completes.
-  graph.mel_frames = 0;
+  graph.mel_frames.clear();
   graph.pass = pass;
   graph.build.clear();
   auto* g = graph.build.ctx.get();
-  graph.audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, mel_frames);
-  ggml_set_input(graph.audio);
+  graph.audio.clear();
+  for (const auto frames : mel_frames) {
+    auto* input = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, frames);
+    ggml_set_input(input);
+    graph.audio.push_back(input);
+  }
   std::array<Tensor*, 2> taps{};
   // Forced alignment needs only the encoder blocks up to the last one the timing heads read.
   const int depth = pass == Pass::kTiming ? std::max(ctc_block_, boundary_block_) + 1 : encoder_layers_;
   auto* x = encoder(g, graph.audio, &graph.positions, depth, pass == Pass::kText ? nullptr : &taps);
   const auto frames = x->ne[1];
-  if (frames != encoder_frames(mel_frames) || (pass != Pass::kTiming && frames > group.memory.frames)) {
-    throw std::logic_error("Cohere encoder frames do not fit the decoder memory");
+  graph.frame_indices.clear();
+  for (const auto mel : mel_frames) {
+    const auto count = encoder_frames(mel);
+    if (pass != Pass::kTiming && count > group.memory.frames) {
+      throw std::logic_error("Cohere encoder frames do not fit the decoder memory");
+    }
+    const auto offset = graph.frame_indices.size();
+    graph.frame_indices.resize(offset + count);
+    std::iota(graph.frame_indices.begin() + offset, graph.frame_indices.end(), 0);
   }
-  graph.frame_indices.resize(frames);
-  std::iota(graph.frame_indices.begin(), graph.frame_indices.end(), 0);
   graph.heads = {};
   if (pass != Pass::kText) {
-    graph.heads = timing_heads(g, graph.audio, taps);
+    graph.heads = timing_heads(g, graph.audio.front(), taps);
     for (auto* output : {graph.heads.ctc, graph.heads.log_total, graph.heads.boundary}) graph.build.add_output(output);
   }
   graph.rows = nullptr;
@@ -1435,7 +1536,7 @@ void Transcriber::Model::build_encoder(int64_t mel_frames, Pass pass) {
     }
   }
   encoder_run_.prepare(graph.build.graph, accelerator_.get(), backend_.get(), direct_cuda_);
-  graph.mel_frames = mel_frames;
+  graph.mel_frames.assign(mel_frames.begin(), mel_frames.end());
 }
 
 // Copies the timing heads' scores of a finished encoder run to the host.
@@ -1475,20 +1576,11 @@ void Transcriber::Model::encode(const std::vector<float>& features, int slot,
   const auto pass = !timing ? Pass::kText : slot < 0 ? Pass::kTiming : Pass::kTextAndTiming;
   auto& group = *group_;
   auto& graph = group.encoder;
-  if (graph.mel_frames != mel_frames || graph.pass != pass) build_encoder(mel_frames, pass);
-  ggml_backend_tensor_set(graph.positions, graph.frame_indices.data(), 0,
-                          graph.frame_indices.size() * sizeof(int32_t));
-  if (graph.rows) {
-    const auto frames = static_cast<int64_t>(graph.frame_indices.size());
-    std::vector<int64_t> rows(static_cast<size_t>(frames) * 8);
-    for (int64_t head = 0; head < 8; ++head) {
-      for (int64_t frame = 0; frame < frames; ++frame) {
-        rows[head * frames + frame] = (static_cast<int64_t>(slot) * 8 + head) * group.memory.frames + frame;
-      }
-    }
-    ggml_backend_tensor_set(graph.rows, rows.data(), 0, rows.size() * sizeof(int64_t));
+  if (graph.mel_frames.size() != 1 || graph.mel_frames.front() != mel_frames || graph.pass != pass) {
+    build_encoder({&mel_frames, 1}, pass);
   }
-  ggml_backend_tensor_set(graph.audio, features.data(), 0, features.size() * sizeof(float));
+  set_encoder_rows({&slot, 1});
+  ggml_backend_tensor_set(graph.audio.front(), features.data(), 0, features.size() * sizeof(float));
   encoder_run_.start(graph.build.graph);
   {
     struct Finish {
@@ -1498,6 +1590,43 @@ void Transcriber::Model::encode(const std::vector<float>& features, int slot,
     if (while_running) while_running();
   }
   if (timing) read_timing(graph.heads, *timing);
+}
+
+void Transcriber::Model::set_encoder_rows(std::span<const int> slots) {
+  auto& group = *group_;
+  auto& graph = group.encoder;
+  ggml_backend_tensor_set(graph.positions, graph.frame_indices.data(), 0,
+                          graph.frame_indices.size() * sizeof(int32_t));
+  if (!graph.rows) return;
+  std::vector<int64_t> rows;
+  rows.reserve(graph.frame_indices.size() * 8);
+  // The projection lays out all frames per head. Scatter those rows to the corresponding head in each slot.
+  for (int head = 0; head < 8; ++head) {
+    for (size_t i = 0; i < slots.size(); ++i) {
+      const auto first = (static_cast<int64_t>(slots[i]) * 8 + head) * group.memory.frames;
+      const auto frames = encoder_frames(graph.mel_frames[i]);
+      for (int64_t frame = 0; frame < frames; ++frame) rows.push_back(first + frame);
+    }
+  }
+  ggml_backend_tensor_set(graph.rows, rows.data(), 0, rows.size() * sizeof(int64_t));
+}
+
+void Transcriber::Model::encode_batch(std::span<const std::vector<float>> features, std::span<const int> slots,
+                                      const std::function<void()>& while_running) {
+  std::vector<int64_t> lengths;
+  for (const auto& part : features) lengths.push_back(static_cast<int64_t>(part.size() / kBins));
+  auto& graph = group_->encoder;
+  if (graph.mel_frames != lengths || graph.pass != Pass::kText) build_encoder(lengths, Pass::kText);
+  set_encoder_rows(slots);
+  for (size_t i = 0; i < features.size(); ++i) {
+    ggml_backend_tensor_set(graph.audio[i], features[i].data(), 0, features[i].size() * sizeof(float));
+  }
+  encoder_run_.start(graph.build.graph);
+  struct Finish {
+    Executor& run;
+    ~Finish() { run.finish(); }
+  } encoded{encoder_run_};
+  if (while_running) while_running();
 }
 
 // The decoder for the pass's count tokens per chunk, chunk after chunk, in the chunks of slots first to
@@ -1544,7 +1673,7 @@ void Transcriber::Model::check_tensors() {
   auto* audio = ggml_new_tensor_2d(e, GGML_TYPE_F32, kBins, 64);
   Tensor* positions = nullptr;
   std::array<Tensor*, 2> taps{};
-  auto* encoded = encoder(e, audio, &positions, encoder_layers_, &taps);
+  auto* encoded = encoder(e, {&audio, 1}, &positions, encoder_layers_, &taps);
   timing_heads(e, audio, taps);
   Graph decoder_graph;
   auto* g = decoder_graph.ctx.get();
@@ -1570,13 +1699,14 @@ void Transcriber::Model::check_tensors() {
 // A decoder pass reads its tokens from the host, or from the device slot input that the pass before it wrote. When
 // next is set, the pass also writes its greedy tokens into that slot.
 void Transcriber::Model::decoder_pass(DecoderPass& pass, int first, int chunks, int count, Executor& run,
-                                      Tensor* input, Tensor* next) {
+                                      Tensor* input, Tensor* next, bool separate_positions) {
   // Marked unbuilt until the rebuild completes.
   pass.chunks = 0;
   pass.build.clear();
   pass.run = &run;
   pass.first = first;
   pass.count = count;
+  pass.separate_positions = separate_positions;
   pass.next = next;
   pass.kv_rows = nullptr;
   pass.gather = nullptr;
@@ -1585,7 +1715,7 @@ void Transcriber::Model::decoder_pass(DecoderPass& pass, int first, int chunks, 
   pass.tokens = input ? ggml_view_1d(g, input, tokens, 0) : ggml_new_tensor_1d(g, GGML_TYPE_I32, tokens);
   pass.positions = ggml_new_tensor_1d(g, GGML_TYPE_I32, tokens);
   pass.rows = ggml_new_tensor_1d(g, GGML_TYPE_I64, tokens);
-  pass.mask = ggml_new_tensor_2d(g, GGML_TYPE_F16, kContext, count);
+  pass.mask = ggml_new_tensor_4d(g, GGML_TYPE_F16, kContext, count, 1, separate_positions ? chunks : 1);
   for (auto* tensor : {pass.positions, pass.rows, pass.mask}) ggml_set_input(tensor);
   if (!input) ggml_set_input(pass.tokens);
   pass.logits = decoder(g, pass, chunks, group_->memory);
@@ -1596,15 +1726,17 @@ void Transcriber::Model::decoder_pass(DecoderPass& pass, int first, int chunks, 
 }
 
 // Builds the step graphs for one token in each of the chunks in slots 0 to chunks - 1, unless they are built.
-void Transcriber::Model::build_steps(int chunks) {
+void Transcriber::Model::build_steps(int chunks, bool separate_positions) {
   auto& steps = group_->steps;
   const auto& memory = group_->memory;
-  if (steps[0].chunks == chunks && (!queue_steps_ || steps[1].chunks == chunks)) return;
-  if (queue_steps_) {
+  const bool queued = queue_steps_ && !separate_positions;
+  if (steps[0].chunks == chunks && steps[0].separate_positions == separate_positions &&
+      (!queued || steps[1].chunks == chunks)) return;
+  if (queued) {
     decoder_pass(steps[0], 0, chunks, 1, step_run_, memory.next[0], memory.next[1]);
     decoder_pass(steps[1], 0, chunks, 1, queued_step_run_, memory.next[1], memory.next[0]);
   } else {
-    decoder_pass(steps[0], 0, chunks, 1, step_run_);
+    decoder_pass(steps[0], 0, chunks, 1, step_run_, nullptr, nullptr, separate_positions);
   }
 }
 
@@ -1641,7 +1773,12 @@ void Transcriber::Model::beam_pass(DecoderPass& pass, int beams, Executor& run) 
 // Sets a pass's inputs for its tokens at positions position, position + 1, ... in every chunk; tokens is empty when
 // the pass reads them from the device.
 void Transcriber::Model::set_inputs(DecoderPass& pass, std::span<const int32_t> tokens, int position) {
-  const StepInputs inputs(position, pass.count, pass.first, pass.chunks);
+  set_inputs(pass, tokens, std::vector<int>(static_cast<size_t>(pass.chunks), position));
+}
+
+// The same with each chunk's tokens starting at its own position.
+void Transcriber::Model::set_inputs(DecoderPass& pass, std::span<const int32_t> tokens, std::span<const int> starts) {
+  const StepInputs inputs(starts, pass.count, pass.first, pass.separate_positions);
   if (!tokens.empty()) ggml_backend_tensor_set(pass.tokens, tokens.data(), 0, tokens.size_bytes());
   ggml_backend_tensor_set(pass.positions, inputs.positions.data(), 0, inputs.positions.size() * sizeof(int32_t));
   ggml_backend_tensor_set(pass.rows, inputs.rows.data(), 0, inputs.rows.size() * sizeof(int64_t));
@@ -1650,15 +1787,22 @@ void Transcriber::Model::set_inputs(DecoderPass& pass, std::span<const int32_t> 
 
 // Runs the decoder on tokens, the pass's count per chunk, at positions position, position + 1, ... and returns each
 // chunk's greedy next token.
-std::vector<int32_t> Transcriber::Model::predict(DecoderPass& pass, std::span<const int32_t> tokens, int position) {
+std::vector<int32_t> Transcriber::Model::predict(DecoderPass& pass, std::span<const int32_t> tokens, int position,
+                                                 bool isolate_errors) {
+  return predict(pass, tokens, std::vector<int>(static_cast<size_t>(pass.chunks), position), isolate_errors);
+}
+
+// The same with each chunk's tokens starting at its own position.
+std::vector<int32_t> Transcriber::Model::predict(DecoderPass& pass, std::span<const int32_t> tokens,
+                                                 std::span<const int> starts, bool isolate_errors) {
   if (!direct_cuda_) {
-    set_inputs(pass, tokens, position);
+    set_inputs(pass, tokens, starts);
     pass.run->compute(pass.build.graph);
-    return greedy_tokens(pass);
+    return greedy_tokens(pass, isolate_errors);
   }
   // One device stream runs the copies, the graph and the read back in order, so a step waits once, at the end.
   // The host vectors outlive the wait.
-  const StepInputs inputs(position, pass.count, pass.first, pass.chunks);
+  const StepInputs inputs(starts, pass.count, pass.first, pass.separate_positions);
   std::vector<float> scores(tokens_.size() * pass.chunks);
   auto* device = accelerator_.get();
   ggml_backend_tensor_set_async(device, pass.tokens, tokens.data(), 0, tokens.size_bytes());
@@ -1669,24 +1813,27 @@ std::vector<int32_t> Transcriber::Model::predict(DecoderPass& pass, std::span<co
   pass.run->start(pass.build.graph);
   ggml_backend_tensor_get_async(device, pass.logits, scores.data(), 0, scores.size() * sizeof(float));
   ggml_backend_synchronize(device);
-  return greedy_tokens(scores);
+  return greedy_tokens(scores, isolate_errors);
 }
 
 // The greedy tokens of a finished pass, one per chunk, read on the host.
-std::vector<int32_t> Transcriber::Model::greedy_tokens(DecoderPass& pass) {
+std::vector<int32_t> Transcriber::Model::greedy_tokens(DecoderPass& pass, bool isolate_errors) {
   std::vector<float> scores(tokens_.size() * pass.chunks);
   ggml_backend_tensor_get(pass.logits, scores.data(), 0, scores.size() * sizeof(float));
-  return greedy_tokens(scores);
+  return greedy_tokens(scores, isolate_errors);
 }
 
-// The first of the highest scores in each chunk's row of scores.
-std::vector<int32_t> Transcriber::Model::greedy_tokens(std::span<const float> scores) const {
-  if (!std::all_of(scores.begin(), scores.end(), [](float score) { return std::isfinite(score); })) {
-    throw std::runtime_error("nonfinite Cohere logits");
-  }
+// The first of the highest scores in each row. A shared batch can fail a bad row without discarding other requests.
+std::vector<int32_t> Transcriber::Model::greedy_tokens(std::span<const float> scores, bool isolate_errors) const {
   std::vector<int32_t> tokens;
   for (auto row = scores.begin(); row != scores.end(); row += static_cast<std::ptrdiff_t>(tokens_.size())) {
-    tokens.push_back(static_cast<int32_t>(std::max_element(row, row + tokens_.size()) - row));
+    const auto end = row + tokens_.size();
+    if (!std::all_of(row, end, [](float score) { return std::isfinite(score); })) {
+      if (!isolate_errors) throw std::runtime_error("nonfinite Cohere logits");
+      tokens.push_back(-1);
+    } else {
+      tokens.push_back(static_cast<int32_t>(std::max_element(row, end) - row));
+    }
   }
   return tokens;
 }
@@ -1713,6 +1860,18 @@ void Transcriber::Model::move_chunk(int from, int to, int rows) {
       copy(cross, slot, slot);
     }
     for (auto* self : memory.self[layer]) copy(self, kContext * self->nb[1], rows * self->nb[1]);
+  }
+}
+
+// A failed chunk may have written nonfinite KV rows. Clear its whole slot before it is reused.
+void Transcriber::Model::clear_chunk(size_t slot) {
+  const auto& memory = group_->memory;
+  for (int layer = 0; layer < decoder_layers_; ++layer) {
+    for (auto* rows : {memory.cross[layer][0], memory.cross[layer][1],
+                       memory.self[layer][0], memory.self[layer][1]}) {
+      const auto bytes = ggml_nbytes(rows) / memory.slots;
+      ggml_backend_tensor_memset(rows, 0, slot * bytes, bytes);
+    }
   }
 }
 
@@ -1833,7 +1992,7 @@ void Transcriber::Model::guarded(const std::function<bool()>& cancelled, const s
     // unfinished or nonfinite rows in the memory, so the next run places it again, clears it and rebuilds the graphs.
     if (group_) {
       group_->memory.frames = 0;
-      group_->encoder.mel_frames = 0;
+      group_->encoder.mel_frames.clear();
     }
     throw;
   }
@@ -1849,7 +2008,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
                                                         const std::vector<int32_t>& prompt,
                                                         const std::function<bool()>& cancelled,
                                                         const Transcriber::ChunkText& text, bool partial,
-                                                        TimingScores* timing) {
+                                                        TimingScores* timing, const PauseDecode& pause) {
   const auto limit = [] {
     return std::runtime_error("Cohere transcription reached its token limit before end of transcript");
   };
@@ -1918,7 +2077,9 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
       const auto mel = std::move(following);
       encode(mel, chunk, [&] {
         if (chunk == 1) {
-          if (group.rest.chunks != count - 1) decoder_pass(group.rest, 1, count - 1, kPromptTokens, rest_run_);
+          if (group.rest.chunks != count - 1 || group.rest.first != 1) {
+            decoder_pass(group.rest, 1, count - 1, kPromptTokens, rest_run_);
+          }
           build_steps(count);
         }
         if (chunk + 1 < count) following = features(chunks[chunk + 1]);
@@ -1942,9 +2103,13 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
     for (const auto& sequence : ids) texts.push_back(decode(sequence, kPromptTokens));
     return texts;
   };
+  const auto paused = [&] {
+    return pause && pause(std::span(held).first(active), ids);
+  };
   if (!queue_steps_) {
     while (active > 0) {
       check_cancelled();
+      if (paused()) return {};
       build_steps(active);
       const bool any = take(predict(group.steps[0], newest(), position), 0);
       ++position;
@@ -1983,6 +2148,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
   };
   while (active > 0) {
     check_cancelled();
+    if (paused()) return {};
     build_steps(active);
     auto& steps = group.steps;
     if (!step_run_.direct() || !queued_step_run_.direct()) {
@@ -2023,6 +2189,11 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
         check_device();
         throw limit();
       }
+      if (paused()) {
+        // The speculative step may have written the next KV row. The first shared step overwrites that row.
+        check_device();
+        return {};
+      }
       std::vector<int32_t> chosen(next.size());
       ggml_backend_tensor_get(pending->next, chosen.data(), 0, chosen.size() * sizeof(int32_t));
       if (chosen != next) {
@@ -2043,6 +2214,267 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
   }
   check_device();
   return finish();
+}
+
+// Places a larger decoder memory, for slots chunks of up to frames encoder frames each, and moves the chunks of the
+// first rows.size() slots into it: their cross rows and their first rows[i] self rows. The device must be idle.
+void Transcriber::Model::grow_memory(int64_t frames, int slots, std::span<const int> rows) {
+  auto& group = *group_;
+  // The old memory and its buffer stay until their rows are copied.
+  const DecoderMemory old = std::move(group.memory);
+  const auto old_buffer = std::move(memory_buffer_);
+  group.memory = {};
+  place_memory(frames, slots, true);
+  const auto& memory = group.memory;
+  const auto live = rows.size();
+  if (live == 0) return;
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> views{
+      ggml_init({(live * 8 + live) * 4 * kMaxDecoderLayers * ggml_tensor_overhead(), nullptr, true}), ggml_free};
+  if (!views) throw std::runtime_error("Cohere graph context allocation failed");
+  const auto copy = [&](Tensor* from, Tensor* to, size_t source, size_t target, size_t bytes) {
+    const auto values = static_cast<int64_t>(bytes / ggml_element_size(from));
+    auto* a = ggml_view_1d(views.get(), from, values, source);
+    auto* b = ggml_view_1d(views.get(), to, values, target);
+    for (auto* view : {a, b}) {
+      if (ggml_backend_view_init(view) != GGML_STATUS_SUCCESS) throw std::runtime_error("cannot move Cohere memory");
+    }
+    ggml_backend_tensor_copy(a, b);
+  };
+  for (int layer = 0; layer < decoder_layers_; ++layer) {
+    for (int i = 0; i < 2; ++i) {
+      // Cross rows run slot after slot, head after head, frames rows per head, so each head's rows move on their own.
+      auto* from = old.cross[layer][i];
+      auto* to = memory.cross[layer][i];
+      if (frames == old.frames) {
+        copy(from, to, 0, 0, live * 8 * frames * from->nb[1]);
+      } else {
+        for (size_t slot = 0; slot < live; ++slot) {
+          for (size_t head = 0; head < 8; ++head) {
+            copy(from, to, (slot * 8 + head) * old.frames * from->nb[1], (slot * 8 + head) * frames * to->nb[1],
+                 old.frames * from->nb[1]);
+          }
+        }
+      }
+      auto* self_from = old.self[layer][i];
+      auto* self_to = memory.self[layer][i];
+      for (size_t slot = 0; slot < live; ++slot) {
+        const auto first = slot * kContext * self_from->nb[1];
+        copy(self_from, self_to, first, first, rows[slot] * self_from->nb[1]);
+      }
+    }
+  }
+}
+
+// Greedy decoding of chunks that come and go: the shared batch. Every step feeds the newest token of each chunk in
+// flight, chunk i in slot i at its own position, in one decoder pass. Between steps, chunks that ended or were cancelled
+// leave, the last chunk moving into each slot they free, and waiting chunks join: each is encoded into the next free
+// slot, then their prompts are decoded together. The first chunks get memory of their own shape, as run_chunks gives
+// them. When joining chunks do not fit, new slots accommodate the longest supported chunk so active audio stays
+// in place on subsequent arrivals. A memory of batch_slots_ slots is reused when a new batch starts.
+// When one recording starts alone, it uses the same steps as run_chunks until another request is ready.
+void Transcriber::Model::run_batch(Transcriber::BatchFeed& feed) {
+  struct Live {
+    uint64_t id;
+    std::vector<int32_t> ids;  // the prompt, then the generated tokens; the newest one is fed at the next step
+    int64_t frames;            // encoder frames
+    bool partial;
+  };
+  // The position of a chunk's next token, which is also how many of its self rows are filled.
+  const auto position = [](const Live& chunk) { return static_cast<int>(chunk.ids.size()) - 1; };
+  std::vector<Live> live;  // live[i] holds slot i
+  std::vector<Transcriber::BatchChunk> joining;
+  std::vector<bool> gone;
+  if (!group_) group_ = std::make_unique<GroupGraphs>();
+  const auto cross_masks = [&] {
+    if (!group_->memory.masked || live.empty()) return;
+    std::vector<int64_t> frames;
+    for (const auto& chunk : live) frames.push_back(chunk.frames);
+    set_cross_masks(frames);
+  };
+  // Drops the chunks marked gone, moving the last chunk in flight into each slot they free. The device must be idle.
+  const auto leave = [&] {
+    auto active = live.size();
+    for (size_t slot = 0; slot < active; ++slot) {
+      if (!gone[slot]) continue;
+      while (active > slot + 1 && gone[active - 1]) --active;
+      if (active == slot + 1) {
+        active = slot;
+        break;
+      }
+      move_chunk(static_cast<int>(active - 1), static_cast<int>(slot), position(live[active - 1]));
+      live[slot] = std::move(live[active - 1]);
+      gone[slot] = false;
+      --active;
+    }
+    live.resize(active);
+    gone.assign(active, false);
+    cross_masks();
+  };
+  // Takes the greedy tokens of the chunks in slots from first: a chunk ends at end of text and otherwise gains its
+  // token. A chunk that would pass the last position fails. Returns whether a chunk left.
+  const auto take = [&](std::span<const int32_t> next, size_t first) {
+    bool any = false;
+    for (size_t i = 0; i < next.size(); ++i) {
+      auto& chunk = live[first + i];
+      if (next[i] < 0) {
+        clear_chunk(first + i);
+        gone[first + i] = any = true;
+        feed.failed(chunk.id, "nonfinite Cohere logits");
+        continue;
+      }
+      if (next[i] == kEndOfText) {
+        gone[first + i] = any = true;
+        feed.text(chunk.id, decode(chunk.ids, kPromptTokens), true);
+        continue;
+      }
+      chunk.ids.push_back(next[i]);
+      if (position(chunk) + 1 >= kContext) {
+        gone[first + i] = any = true;
+        feed.failed(chunk.id, "Cohere transcription reached its token limit before end of transcript");
+        continue;
+      }
+      if (chunk.partial) feed.text(chunk.id, decode(chunk.ids, kPromptTokens), false);
+    }
+    return any;
+  };
+  try {
+    for (;;) {
+      bool cancelled = false;
+      for (size_t slot = 0; slot < live.size(); ++slot) {
+        if (!feed.cancelled(live[slot].id)) continue;
+        gone[slot] = cancelled = true;
+        feed.failed(live[slot].id, "Cohere transcription cancelled");
+      }
+      if (cancelled) leave();
+      joining.clear();
+      if (live.size() < batch_slots_) joining = feed.take(batch_slots_ - live.size());
+      if (joining.empty() && live.empty()) return;
+      std::vector<int64_t> frames;
+      std::vector<std::vector<int32_t>> prompts;
+      for (auto it = joining.begin(); it != joining.end();) {
+        const auto& pcm = it->pcm;
+        try {
+          if (pcm.size() < 2 * kHop || pcm.size() > kMaxSamples ||
+              !std::all_of(pcm.begin(), pcm.end(), [](float sample) { return std::isfinite(sample); })) {
+            throw std::invalid_argument("Cohere requires finite 16 kHz audio lasting 0.02 to 35 seconds");
+          }
+          Transcriber::validate_options(it->language, it->mode);
+          prompts.push_back(prompt_tokens(it->language, it->mode));
+        } catch (const std::exception& error) {
+          feed.failed(it->id, error.what());
+          it = joining.erase(it);
+          continue;
+        }
+        frames.push_back(encoder_frames(static_cast<int64_t>(pcm.size()) / kHop));
+        ++it;
+      }
+      auto& memory = group_->memory;
+      const bool kept = memory.frames > 0 && memory.slots == static_cast<int>(batch_slots_) &&
+                        memory.masked && memory.beams == 1;
+      const bool alone = live.empty() && !joining.empty() && joining.size() <= Transcriber::kBatchChunks &&
+                         std::all_of(joining.begin(), joining.end(), [&](const auto& chunk) {
+                           return chunk.request == joining[0].request && chunk.partial == joining[0].partial;
+                         });
+      if (!kept && alone && !feed.waiting()) {
+        // One recording's chunks alone, as run_chunks decodes them.
+        std::vector<std::span<const float>> parts;
+        for (const auto& chunk : joining) parts.push_back(chunk.pcm);
+        const auto text = [&](size_t chunk, std::string_view decoded, bool final) {
+          feed.text(joining[chunk].id, decoded, final);
+        };
+        const auto pause = [&](std::span<const int> held, std::vector<std::vector<int32_t>>& ids) {
+          if (!feed.waiting()) return false;
+          for (const auto chunk : held) {
+            live.push_back({joining[chunk].id, std::move(ids[chunk]), frames[chunk], joining[chunk].partial});
+          }
+          gone.assign(live.size(), false);
+          return true;
+        };
+        const auto cancelled = [&] { return feed.cancelled(joining[0].id); };
+        guarded(cancelled, [&] {
+          transcribe(parts, frames, prompts[0], cancelled, text, joining[0].partial, nullptr, pause);
+        });
+        for (const auto& chunk : joining) {
+          if (feed.cancelled(chunk.id)) feed.failed(chunk.id, "Cohere transcription cancelled");
+        }
+        joining.clear();
+        continue;
+      }
+      if (!joining.empty()) {
+        const auto first = live.size();
+        const auto count = live.size() + joining.size();
+        const auto longest = *std::max_element(frames.begin(), frames.end());
+        if (live.empty() && !kept) {
+          place_chunks(frames, 1);
+        } else if (static_cast<size_t>(memory.slots) < count || memory.frames < longest || !memory.masked) {
+          std::vector<int> rows;
+          for (const auto& chunk : live) rows.push_back(position(chunk));
+          const auto slots = std::clamp<size_t>(2 * static_cast<size_t>(memory.slots), count, batch_slots_);
+          grow_memory(widest_frames_, static_cast<int>(slots), rows);
+        }
+        auto& group = *group_;
+        for (size_t i = 0; i < joining.size(); ++i) {
+          live.push_back({joining[i].id, prompts[i], frames[i], joining[i].partial});
+        }
+        gone.assign(live.size(), false);
+        cross_masks();
+        // Match spectrogram shapes within each encoder pass. A clip's unpadded frames and convolution boundaries
+        // are the same as if it ran on its own. Limit the total audio in a pass to bound its workspace.
+        constexpr size_t kEncoderBatchSamples = 2 * kMaxSamples;
+        std::vector<std::vector<int>> encoder_batches;
+        std::vector<bool> assigned(joining.size(), false);
+        for (size_t next = 0; next < joining.size(); ++next) {
+          if (assigned[next]) continue;
+          const auto length = joining[next].pcm.size() / kHop;
+          auto& batch = encoder_batches.emplace_back();
+          size_t samples = 0;
+          for (size_t i = next; i < joining.size() && batch.size() < Transcriber::kBatchChunks; ++i) {
+            const auto pcm = joining[i].pcm;
+            if (assigned[i] || pcm.size() / kHop != length || samples + pcm.size() > kEncoderBatchSamples) continue;
+            assigned[i] = true;
+            samples += pcm.size();
+            batch.push_back(static_cast<int>(first + i));
+          }
+        }
+        const auto prepare = [&](const std::vector<int>& slots) {
+          std::vector<std::vector<float>> mels;
+          for (const int slot : slots) mels.push_back(features(joining[slot - first].pcm));
+          return mels;
+        };
+        auto following = prepare(encoder_batches.front());
+        for (size_t i = 0; i < encoder_batches.size(); ++i) {
+          const auto mels = std::move(following);
+          encode_batch(mels, encoder_batches[i], [&] {
+            if (i + 1 < encoder_batches.size()) following = prepare(encoder_batches[i + 1]);
+          });
+        }
+        joining.clear();
+        auto& prompt = group.rest;
+        const auto added = static_cast<int>(count - first);
+        if (prompt.chunks != added || prompt.first != static_cast<int>(first)) {
+          decoder_pass(prompt, static_cast<int>(first), added, kPromptTokens, rest_run_);
+        }
+        std::vector<int32_t> tokens;
+        for (const auto& ids : prompts) tokens.insert(tokens.end(), ids.begin(), ids.end());
+        if (take(predict(prompt, tokens, 0, true), first)) leave();
+      }
+      if (live.empty()) continue;
+      build_steps(static_cast<int>(live.size()), true);
+      std::vector<int32_t> newest;
+      std::vector<int> starts;
+      for (const auto& chunk : live) {
+        newest.push_back(chunk.ids.back());
+        starts.push_back(position(chunk));
+      }
+      if (take(predict(group_->steps[0], newest, starts, true), 0)) leave();
+    }
+  } catch (const std::exception& error) {
+    // A failed pass may have left unfinished or nonfinite rows in the memory, so the next batch places it again.
+    group_->memory.frames = 0;
+    group_->encoder.mel_frames.clear();
+    for (const auto& chunk : live) feed.failed(chunk.id, error.what());
+    for (const auto& chunk : joining) feed.failed(chunk.id, error.what());
+  }
 }
 
 // Beam search over the decoder, with the scoring and stopping rule of Transformers' default beam search, for the
@@ -2256,6 +2688,8 @@ std::vector<std::string> Transcriber::run_chunks(std::span<const std::span<const
   validate_options(language, mode);
   return model_->run_chunks(chunks, language, mode, cancelled, text, partial);
 }
+
+void Transcriber::run_batch(BatchFeed& feed) { model_->run_batch(feed); }
 
 std::string Transcriber::run(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams,
                              const std::function<bool()>& cancelled,

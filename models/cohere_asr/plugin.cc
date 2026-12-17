@@ -13,9 +13,12 @@
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <list>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -66,6 +69,56 @@ std::string timing_json(const mm_cohere_asr::Alignment& alignment, int offset) {
   }
   if (!alignment.warning.empty()) json += ",\"alignment_error\":" + vc::json::quote(alignment.warning);
   return json + '}';
+}
+
+// What a request has transcribed and published: each chunk's transcript and timed words, which chunks are done, and
+// the streamed text. A chunk's segment is published, in audio order, once it and the chunks before it are done. A
+// streaming request also gets the text as it is decoded, as deltas that add up to the joined segments: the earliest
+// unfinished chunk's text as it grows, and a later chunk's text once the chunks before it are done.
+struct Segments {
+  explicit Segments(size_t chunks, int64_t duration = 0)
+      : texts(chunks), timings(chunks), done(chunks, false), duration_ms(duration) {}
+  std::vector<std::string> texts;
+  std::vector<std::string> timings;  // each chunk's timed words, with word timestamps
+  std::vector<bool> done;
+  int64_t duration_ms;
+  size_t published = 0;  // the chunks whose segments are published
+  mm_cohere_asr::StreamText stream;
+
+  void publish(vc::EventSink* sink, const Request& job, const std::vector<mm_cohere_asr::Chunk>& chunks,
+               const std::function<bool()>& cancelled) {
+    for (; published < chunks.size() && !cancelled(); ++published) {
+      const auto i = published;
+      const auto start_ms = static_cast<int64_t>(chunks[i].begin) * 1000 / kSampleRate;
+      if (job.partial) {
+        vc::EventRecord delta;
+        delta.text = stream.update(texts[i], done[i]);
+        if (!delta.text.empty()) {
+          delta.kind = MM_EVENT_TRANSCRIPT;
+          delta.segment_index = static_cast<int32_t>(i);
+          delta.t0_ms = start_ms;
+          sink->publish(job.id, std::move(delta));
+        }
+      }
+      if (!done[i]) return;
+      vc::EventRecord transcript;
+      transcript.text = texts[i];
+      transcript.fields_json = timings[i];
+      transcript.kind = MM_EVENT_TRANSCRIPT;
+      transcript.segment_index = static_cast<int32_t>(i);
+      transcript.is_final = 1;
+      transcript.t0_ms = start_ms;
+      transcript.t1_ms = i + 1 == chunks.size() ? duration_ms
+                                                : static_cast<int64_t>(chunks[i].end) * 1000 / kSampleRate;
+      sink->publish(job.id, std::move(transcript));
+      stream.next_chunk();
+    }
+  }
+};
+
+// Greedy transcription without word timing runs in the model's shared batch, so concurrent requests decode together.
+bool batchable(const Request& job) {
+  return job.beams == 1 && job.timestamps != MM_TIMESTAMPS_WORD && job.align_text.empty();
 }
 
 class Instance final : public vc::ModelInstance {
@@ -151,6 +204,7 @@ class Instance final : public vc::ModelInstance {
     std::lock_guard lock(mutex_);
     if (active_ && active_->id == id) active_->cancellation = status;
     for (auto& job : queue_) if (job.id == id) job.cancellation = status;
+    for (auto& request : batch_) if (request.job.id == id) request.job.cancellation = status;
     return Status::Ok();
   }
 
@@ -161,6 +215,7 @@ class Instance final : public vc::ModelInstance {
       stopping_ = true;
       if (active_) active_->cancellation = MM_ERR_CANCELLED;
       for (auto& job : queue_) job.cancellation = MM_ERR_CANCELLED;
+      for (auto& request : batch_) request.job.cancellation = MM_ERR_CANCELLED;
     }
     ready_.notify_one();
     worker_.join();
@@ -172,6 +227,12 @@ class Instance final : public vc::ModelInstance {
       std::unique_lock lock(mutex_);
       ready_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
       if (queue_.empty()) return;
+      if (batchable(queue_.front())) {
+        lock.unlock();
+        Feed feed(*this);
+        model_.run_batch(feed);
+        continue;
+      }
       Request job = std::move(queue_.front());
       queue_.pop_front();
       active_ = &job;
@@ -182,12 +243,8 @@ class Instance final : public vc::ModelInstance {
         return job.cancellation != MM_OK || expired();
       };
 
-      // Long audio is cut into chunks. Greedy decoding transcribes them in groups of up to kBatchChunks whose decoder
-      // steps run together; a beam search transcribes them one by one. Each chunk's text is published as a segment,
-      // in audio order, once it and the chunks before it are done. A streaming request also gets the text as it is
-      // decoded, as deltas that add up to the joined segments: the earliest unfinished chunk's text as it grows, and a
-      // later chunk's text once the chunks before it are done. A streaming request transcribes its first chunk alone,
-      // so that chunk's text arrives token by token as soon as it would without the other chunks.
+      // A beam search, word timing or forced alignment runs alone. Long audio is cut into chunks, transcribed one by
+      // one, and each chunk's text is published as a segment.
       Status status = Status::Ok();
       try {
         const auto audio_end_ms = static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate;
@@ -198,46 +255,16 @@ class Instance final : public vc::ModelInstance {
         if (!job.align_text.empty()) {
           align(job, pcm, chunks, audio_end_ms, cancelled);
         }
-        mm_cohere_asr::StreamText stream;
-        std::vector<std::string> texts(chunks.size());
-        std::vector<std::string> timings(chunks.size());  // each chunk's timed words, with word timestamps
-        std::vector<bool> done(chunks.size(), false);
-        size_t published = 0;  // the chunks whose segments are published
-        const auto publish = [&] {
-          for (; published < chunks.size() && !cancelled(); ++published) {
-            const auto i = published;
-            const auto start_ms = static_cast<int64_t>(chunks[i].begin) * 1000 / kSampleRate;
-            if (job.partial) {
-              vc::EventRecord delta;
-              delta.text = stream.update(texts[i], done[i]);
-              if (!delta.text.empty()) {
-                delta.kind = MM_EVENT_TRANSCRIPT;
-                delta.segment_index = static_cast<int32_t>(i);
-                delta.t0_ms = start_ms;
-                sink_->publish(job.id, std::move(delta));
-              }
-            }
-            if (!done[i]) return;
-            vc::EventRecord transcript;
-            transcript.text = texts[i];
-            transcript.fields_json = timings[i];
-            transcript.kind = MM_EVENT_TRANSCRIPT;
-            transcript.segment_index = static_cast<int32_t>(i);
-            transcript.is_final = 1;
-            transcript.t0_ms = start_ms;
-            transcript.t1_ms = i + 1 == chunks.size() ? audio_end_ms
-                                                      : static_cast<int64_t>(chunks[i].end) * 1000 / kSampleRate;
-            sink_->publish(job.id, std::move(transcript));
-            stream.next_chunk();
-          }
-        };
+        Segments segments(chunks.size(), audio_end_ms);
+        auto& texts = segments.texts;
+        auto& timings = segments.timings;
+        auto& done = segments.done;
+        const auto publish = [&] { segments.publish(sink_, job, chunks, cancelled); };
         const auto part = [&](size_t i) {
           return std::span<const float>(pcm).subspan(chunks[i].begin, chunks[i].end - chunks[i].begin);
         };
-        // A beam search or word timing transcribes chunk by chunk. Word times count each chunk's whole 10 ms frames
-        // from the start, as the publisher's processor does.
-        const bool one_by_one = job.beams > 1 || words;
-        for (size_t i = 0, offset = 0; job.align_text.empty() && one_by_one && i < chunks.size() && !cancelled(); ++i) {
+        // Word times count each chunk's whole 10 ms frames from the start, as the publisher's processor does.
+        for (size_t i = 0, offset = 0; job.align_text.empty() && i < chunks.size() && !cancelled(); ++i) {
           std::function<void(std::string_view)> progress;
           if (job.partial) {
             progress = [&](std::string_view decoded) {
@@ -253,24 +280,6 @@ class Instance final : public vc::ModelInstance {
           }
           offset += part(i).size() / 160;
           done[i] = true;
-          publish();
-        }
-        constexpr auto group = mm_cohere_asr::Transcriber::kBatchChunks;
-        for (size_t first = 0, size = 0; job.align_text.empty() && !one_by_one && first < chunks.size() && !cancelled();
-             first += size) {
-          size = job.partial && first == 0 ? 1 : std::min(group, chunks.size() - first);
-          std::vector<std::span<const float>> parts;
-          for (size_t i = first; i < first + size; ++i) parts.push_back(part(i));
-          const auto text = [&](size_t chunk, std::string_view decoded, bool final) {
-            texts[first + chunk] = decoded;
-            done[first + chunk] = done[first + chunk] || final;
-            if (first + chunk == published) publish();
-          };
-          const auto finals = model_.run_chunks(parts, job.language, job.mode, cancelled, text, job.partial);
-          for (size_t i = 0; i < finals.size(); ++i) {
-            texts[first + i] = finals[i];
-            done[first + i] = true;
-          }
           publish();
         }
       } catch (const std::exception& error) {
@@ -292,6 +301,174 @@ class Instance final : public vc::ModelInstance {
       sink_->publish(job.id, std::move(done));
     }
   }
+
+  // A request in the shared batch: its 16 kHz audio and chunks, which chunks the batch has taken and which have left
+  // it, and what is published.
+  struct Batched {
+    Batched(Request request, uint64_t number)
+        : job(std::move(request)), serial(number), segments(0) {}
+    void prepare() {
+      const auto duration = static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate;
+      pcm = std::move(job.pcm);
+      if (job.rate != kSampleRate) pcm = vc::resample(pcm, job.rate, kSampleRate);
+      chunks = mm_cohere_asr::split_audio(pcm);
+      segments = Segments(chunks.size(), duration);
+      ended.resize(chunks.size());
+    }
+    Request job;
+    uint64_t serial;  // names the request in its chunks' IDs
+    std::vector<float> pcm;
+    std::vector<mm_cohere_asr::Chunk> chunks;
+    Segments segments;
+    std::vector<bool> ended;  // the chunks that left the batch, done or failed
+    size_t taken = 0;         // chunks given to the batch
+    size_t left = 0;          // chunks that left it
+    std::string error;        // why a chunk failed
+  };
+
+  // Gives the shared batch the chunks of the batchable requests at the head of the queue, in order, and publishes their
+  // transcripts. A request leaves the queue when the batch first takes chunks. A streaming request's later chunks wait
+  // until its first chunk is done, so that chunk's text arrives token by token as soon as it would alone. A request
+  // finishes once all its chunks are done, or, after one failed or it was cancelled, once none is in the batch.
+  class Feed final : public mm_cohere_asr::Transcriber::BatchFeed {
+   public:
+    explicit Feed(Instance& owner) : owner_(owner) {}
+
+    std::vector<mm_cohere_asr::Transcriber::BatchChunk> take(size_t room) override {
+      std::vector<mm_cohere_asr::Transcriber::BatchChunk> out;
+      for (auto it = owner_.batch_.begin(); it != owner_.batch_.end();) {
+        offer(*it, room, out);
+        it = settle(it);
+      }
+      while (out.size() < room) {
+        Entry it;
+        {
+          std::lock_guard lock(owner_.mutex_);
+          if (owner_.queue_.empty() || !batchable(owner_.queue_.front())) break;
+          it = owner_.batch_.emplace(owner_.batch_.end(), std::move(owner_.queue_.front()), owner_.batch_serial_++);
+          owner_.queue_.pop_front();
+        }
+        // The request is visible to cancel() while the worker prepares its audio.
+        if (!stopped(*it)) {
+          try {
+            it->prepare();
+          } catch (const std::exception& error) {
+            it->error = error.what();
+          }
+        }
+        owner_.batch_ids_[it->serial] = it;
+        offer(*it, room, out);
+        settle(it);
+      }
+      return out;
+    }
+
+    bool waiting() override {
+      for (const auto& request : owner_.batch_) {
+        if (request.taken < request.chunks.size() && (!request.job.partial || request.segments.done[0])) return true;
+      }
+      std::lock_guard lock(owner_.mutex_);
+      return !owner_.queue_.empty() && batchable(owner_.queue_.front());
+    }
+
+    void text(uint64_t id, std::string_view text, bool final) override {
+      const auto [entry, index] = find(id);
+      if (!entry) return;
+      const auto it = *entry;
+      auto& segments = it->segments;
+      if (it->ended[index]) return;
+      segments.texts[index] = text;
+      if (final) {
+        segments.done[index] = it->ended[index] = true;
+        ++it->left;
+      }
+      if (index == segments.published) {
+        segments.publish(owner_.sink_, it->job, it->chunks, [&] { return stopped(*it); });
+      }
+      if (final) settle(it);
+    }
+
+    void failed(uint64_t id, const std::string& error) override {
+      const auto [entry, index] = find(id);
+      if (!entry) return;
+      const auto it = *entry;
+      if (it->ended[index]) return;
+      it->ended[index] = true;
+      ++it->left;
+      if (it->error.empty()) it->error = error;
+      settle(it);
+    }
+
+    bool cancelled(uint64_t id) override {
+      const auto entry = find(id).first;
+      return !entry || stopped(**entry);
+    }
+
+   private:
+    using Entry = std::list<Batched>::iterator;
+
+    // A chunk's ID is its request's serial times kMaxChunks plus its index.
+    static constexpr uint64_t kMaxChunks = uint64_t{1} << 20;
+
+    // Adds the request's next chunks to out, up to room in all.
+    void offer(Batched& request, size_t room, std::vector<mm_cohere_asr::Transcriber::BatchChunk>& out) {
+      while (out.size() < room && request.taken < request.chunks.size() && !stopped(request) &&
+             (!request.job.partial || request.taken == 0 || request.segments.done[0])) {
+        const auto index = request.taken++;
+        const auto& [begin, end] = request.chunks[index];
+        out.push_back({request.serial * kMaxChunks + index, request.serial,
+                       std::span<const float>(request.pcm).subspan(begin, end - begin), request.job.language,
+                       request.job.mode, request.job.partial});
+      }
+    }
+
+    // The request and index of a chunk in the batch, or no request once the request has finished.
+    std::pair<std::optional<Entry>, size_t> find(uint64_t id) {
+      const auto found = owner_.batch_ids_.find(id / kMaxChunks);
+      if (found == owner_.batch_ids_.end()) return {std::nullopt, 0};
+      return {found->second, static_cast<size_t>(id % kMaxChunks)};
+    }
+
+    bool stopped(const Batched& request) const {
+      std::lock_guard lock(owner_.mutex_);
+      return !request.error.empty() || request.job.cancellation != MM_OK ||
+             (request.job.deadline > 0 && vc::monotonic_ns() >= request.job.deadline);
+    }
+
+    // Finishes the request if none of its chunks is in the batch and none will join it, and returns the next entry.
+    Entry settle(Entry it) {
+      auto& request = *it;
+      if (request.left < request.chunks.size() && !(request.left == request.taken && stopped(request))) {
+        return std::next(it);
+      }
+      Status status = Status::Ok();
+      const auto id = request.job.id;
+      Entry next;
+      {
+        std::lock_guard lock(owner_.mutex_);
+        if (request.job.cancellation != MM_OK) {
+          status = Status::Error(request.job.cancellation, "Cohere transcription cancelled");
+        } else if (request.job.deadline > 0 && vc::monotonic_ns() >= request.job.deadline) {
+          status = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "Cohere transcription deadline exceeded");
+        } else if (!request.error.empty()) {
+          status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, request.error);
+        }
+        owner_.batch_ids_.erase(request.serial);
+        next = owner_.batch_.erase(it);
+      }
+      vc::EventRecord done;
+      done.kind = MM_EVENT_DONE;
+      done.status = status.code;
+      if (!status.ok()) {
+        done.has_error = true;
+        vc::fill_error(status, &done.error);
+      }
+      owner_.sink_->publish(id, std::move(done));
+      return next;
+    }
+
+    Instance& owner_;
+  };
 
   // Forced alignment: the known transcript is split into CTC labels first, then each chunk is scored by the timing
   // heads and handed to the aligner, which keeps only the transcript's classes and releases settled chunks.
@@ -319,6 +496,10 @@ class Instance final : public vc::ModelInstance {
   std::condition_variable ready_;
   std::deque<Request> queue_;
   Request* active_ = nullptr;
+  // The requests in the shared batch, changed by the worker under mutex_, and the worker's index of them.
+  std::list<Batched> batch_;
+  std::unordered_map<uint64_t, std::list<Batched>::iterator> batch_ids_;
+  uint64_t batch_serial_ = 0;
   bool stopping_ = false;
   std::thread worker_;
 };
