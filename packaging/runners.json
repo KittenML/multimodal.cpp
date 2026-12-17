@@ -183,7 +183,7 @@
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;vieneu"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;vieneu", "-DMM_VIENEU_SHARED_CUBLAS=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
       "qwen-tts": {
