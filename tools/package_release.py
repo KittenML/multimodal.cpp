@@ -125,7 +125,7 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
     print(f"  {name:<14} building runner", flush=True)
     run(command(recipe["configure"]) + [
         f"-DMM_INSTALL_RUNNER={name}", "-DMM_BUILD_TESTS=OFF", "-DMM_BUILD_CLI=OFF",
-        "-DMM_INSTALL_SDK_DIRS=" + ";".join(command(sdk_dirs)),
+        "-DMM_INSTALL_SDK_DIRS=" + ";".join(Path(directory).as_posix() for directory in command(sdk_dirs)),
     ], env, log)
     run(command(recipe["build"]), env, log)
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
