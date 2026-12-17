@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 
 from iphone_tools import stage_iphone
-from package_runtime import bundle_release, prepare_runtimes
+from package_runtime import bundle_release, link_duplicate_ggml, prepare_runtimes
 
 
 def sha256_stream(stream):
@@ -105,7 +105,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     return prefix
 
 
-def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
+def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, ggml_profile):
     build = build_dir / name
     base = cache / name.removesuffix("-cpu")
     sdk = base / "sdk"
@@ -113,6 +113,9 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
     variables = dict(variables, build=build, sdk=sdk, downloads=downloads)
     log = build_dir / f"{name}.log"
     log.write_text("", encoding="utf-8")
+    if recipe.get("shared_ggml"):
+        variables["ggml"] = shared_ggml_sdk(
+            ggml_profile, cache, variables, env, build_dir / f"ggml-{variables['backend']}.log")
 
     def command(argv):
         return [expand(arg, variables) for arg in argv]
@@ -305,9 +308,12 @@ def stage_paths(stage):
 def write_runner_parts(stage, before, built, archive, key):
     """Archive everything the built runners installed or replaced in the stage, for --assemble."""
     server = "multimodal-server.exe" if os.name == "nt" else "multimodal-server"
-    for name, _, _ in built:
-        if not (stage / "libexec" / "multimodal" / name / server).is_file():
-            raise ValueError(f"{name} did not install {server}")
+    runner_dirs = [stage / "libexec" / "multimodal" / name for name, _, _ in built]
+    for directory in runner_dirs:
+        if not (directory / server).is_file():
+            raise ValueError(f"{directory.name} did not install {server}")
+    if os.name != "nt":
+        link_duplicate_ggml(runner_dirs)
     installed = sorted(path for path, status in stage_paths(stage).items() if before.get(path) != status)
     manifest = {"key": key, "commit": head_commit(), "runners": {name: backend for name, _, backend in built}}
     data = (json.dumps(manifest, indent=2) + "\n").encode()
@@ -485,6 +491,7 @@ def package(args):
             runner_variables = dict(variables, backend=backend, arch=arch.get(backend, ""))
             runner_cache = cache / "cpu" if args.backend != "cpu" and backend == "cpu" else cache
             runner_env = env
+            ggml_profile = manifest["ggml_sdk"][key if backend == args.backend else fallback]
             previous = build_dir / f"{name}.log"
             if jobs > 1 and previous.is_file() and KILLED.search("\n".join(previous.read_text(errors="replace").splitlines()[-16:])):
                 previous.replace(build_dir / f"{name}-killed.log")
@@ -493,19 +500,15 @@ def package(args):
                 runner_env = dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1")
             try:
                 try:
-                    if recipe.get("shared_ggml"):
-                        ggml_key = fallback if backend != args.backend else key
-                        runner_variables["ggml"] = shared_ggml_sdk(
-                            manifest["ggml_sdk"][ggml_key], runner_cache, runner_variables, runner_env,
-                            build_dir / f"ggml-{backend}.log")
-                    build_runner(name, recipe, build_dir, runner_cache, runner_variables, stage, runner_env, ffmpeg)
+                    build_runner(name, recipe, build_dir, runner_cache, runner_variables, stage, runner_env, ffmpeg,
+                                 ggml_profile)
                 except BuildKilled:
                     if runner_variables["jobs"] == 1:
                         raise
                     (build_dir / f"{name}.log").rename(build_dir / f"{name}-killed.log")
                     print(f"  {name:<14} compiler was killed. Retrying with one job.", flush=True)
                     build_runner(name, recipe, build_dir, runner_cache, dict(runner_variables, jobs=1), stage,
-                                 dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), ffmpeg)
+                                 dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), ffmpeg, ggml_profile)
             except (OSError, ValueError) as error:
                 failures.append(name)
                 print(f"error: {name} could not be packaged\n{error}", file=sys.stderr, flush=True)

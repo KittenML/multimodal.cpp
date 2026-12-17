@@ -391,6 +391,33 @@ def link_duplicate_vck(runner_dirs):
             link.unlink(missing_ok=True)
 
 
+def link_duplicate_ggml(runner_dirs):
+    """Store byte-identical ggml libraries once while keeping runner-relative loader paths."""
+    groups = {}
+    for directory in runner_dirs:
+        for library in sorted(directory.glob("libggml*")):
+            if library.is_symlink() or not library.is_file() or not shared_library(library):
+                continue
+            info = library.stat()
+            groups.setdefault((library.name, info.st_size, info.st_mode), []).append(library)
+    for libraries in groups.values():
+        if len(libraries) < 2:
+            continue
+        copies = {}
+        for library in libraries:
+            with library.open("rb") as stream:
+                digest = sha256_stream(stream)
+            first = copies.setdefault(digest, library)
+            if first == library or library.samefile(first):
+                continue
+            link = library.with_name(f".{library.name}.link")
+            try:
+                link.hardlink_to(first)
+                link.replace(library)
+            finally:
+                link.unlink(missing_ok=True)
+
+
 def bundle_release(stage, cache, backend, run, env, log):
     from package_runner import relocate_linux, relocate_macos
 
@@ -432,3 +459,5 @@ def bundle_release(stage, cache, backend, run, env, log):
         for directory in runner_dirs:
             relocate_macos(directory, binaries(directory))
         relocate_macos(common, binaries(bin_dir))
+    if system in ("Linux", "Darwin"):
+        link_duplicate_ggml(runner_dirs)
