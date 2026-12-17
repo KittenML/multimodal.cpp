@@ -106,12 +106,19 @@ function Install-CudaLibraries($Staged) {
 
 function Test-CudaRunners($Staged) {
     $root = Join-Path $Staged 'libexec\multimodal'
+    $stdout = Join-Path $work 'cuda-probe.out'
+    $stderr = Join-Path $work 'cuda-probe.err'
     foreach ($runner in Get-Content -LiteralPath (Join-Path $root 'runtime\cuda-runners.txt')) {
         if ($runner -cnotmatch '^[a-z0-9][a-z0-9-]*\z') { return $false }
         $binary = Join-Path (Join-Path $root $runner) 'multimodal-server.exe'
         if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { return $false }
-        try { $helpText = & $binary --help 2>&1 } catch { return $false }
-        if ($LASTEXITCODE -notin 0, 2 -or ($helpText -join "`n") -notmatch '(?m)^usage: multimodal-server ') { return $false }
+        try {
+            $process = Start-Process -FilePath $binary -ArgumentList '--help' -WorkingDirectory $root -NoNewWindow `
+                -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Wait -PassThru
+        } catch { return $false }
+        if ($process.ExitCode -notin 0, 2 -or -not (Select-String -LiteralPath $stdout, $stderr -Pattern '^usage: multimodal-server ' -Quiet)) {
+            return $false
+        }
     }
     return $true
 }
