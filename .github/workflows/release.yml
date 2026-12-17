@@ -348,18 +348,17 @@ jobs:
               # A recipe that points at ${downloads}/../../NAME/sdk reuses runner NAME's SDK, so it builds in NAME's job.
               return set(re.findall(r"\.\./\.\./([a-z0-9-]+)/sdk", json.dumps(recipe)))
 
-          for backend in ("cuda", "rocm"):
-              for runner, recipe in profiles[f"linux-x64-{backend}"].items():
-                  if shared_sdks(recipe):
-                      raise SystemExit(f"linux-x64-{backend} {runner} reuses another runner's SDK; group it like Windows")
-          jobs = [{"backend": backend, "runner": runner}
-                  for backend in ("cuda", "rocm") for runner in profiles[f"linux-x64-{backend}"]]
-          groups = {}
-          for runner, recipe in profiles["windows-x64-cuda"].items():
-              owners = shared_sdks(recipe) & set(profiles["windows-x64-cuda"])
-              owner = min(owners) if owners else runner
-              groups.setdefault(owner, []).append(runner)
-          windows = [{"runners": ",".join(group), "label": "+".join(group)} for group in groups.values()]
+          def build_groups(profile):
+              groups = {}
+              for runner, recipe in profile.items():
+                  owners = shared_sdks(recipe) & set(profile)
+                  owner = "@ggml" if recipe.get("shared_ggml") else min(owners) if owners else runner
+                  groups.setdefault(owner, []).append(runner)
+              return [{"runners": ",".join(group), "label": "+".join(group)} for group in groups.values()]
+
+          jobs = [dict(group, backend=backend) for backend in ("cuda", "rocm")
+                  for group in build_groups(profiles[f"linux-x64-{backend}"])]
+          windows = build_groups(profiles["windows-x64-cuda"])
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("runners=" + json.dumps(jobs), file=output)
               print("windows=" + json.dumps(windows), file=output)
@@ -367,8 +366,8 @@ jobs:
           print(json.dumps(windows, indent=1))
 
   gpu-runner:
-    # One job per CUDA or ROCm runner, each with its own 6-hour budget and compile cache.
-    name: linux-x64 ${{ matrix.backend }} · ${{ matrix.runner }}
+    # One job per CUDA or ROCm runner or group that shares an SDK.
+    name: linux-x64 ${{ matrix.backend }} · ${{ matrix.label }}
     needs: gpu-plan
     if: inputs.packages != 'windows-x64-cuda'
     runs-on: ubuntu-24.04
@@ -383,7 +382,8 @@ jobs:
       CARGO_BUILD_JOBS: 2
       MULTIMODAL_PLATFORM: linux-x64
       MULTIMODAL_BACKEND: ${{ matrix.backend }}
-      MULTIMODAL_RUNNER: ${{ matrix.runner }}
+      MULTIMODAL_RUNNERS: ${{ matrix.runners }}
+      MULTIMODAL_RUNNER_LABEL: ${{ matrix.label }}
       CCACHE_MAXSIZE: 5G
     steps:
       - name: Free disk before pulling the GPU build image
@@ -404,10 +404,12 @@ jobs:
           GPU_BUILD_IMAGE: ${{ matrix.backend == 'cuda' && env.CUDA_IMAGE || env.ROCM_IMAGE }}
         run: |
           recipe=$(python3 -c 'import hashlib, json, os, sys
-          profile = json.load(open("packaging/runners.json"))["platforms"]["linux-x64-" + os.environ["MULTIMODAL_BACKEND"]]
-          text = json.dumps(profile[os.environ["MULTIMODAL_RUNNER"]], sort_keys=True) + os.environ["GPU_BUILD_IMAGE"]
+          manifest = json.load(open("packaging/runners.json"))
+          key = "linux-x64-" + os.environ["MULTIMODAL_BACKEND"]
+          recipes = [manifest["platforms"][key][name] for name in os.environ["MULTIMODAL_RUNNERS"].split(",")]
+          text = json.dumps([manifest["ggml_sdk"][key], recipes], sort_keys=True) + os.environ["GPU_BUILD_IMAGE"]
           print(hashlib.sha256(text.encode()).hexdigest()[:16])')
-          prefix="ccache-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND-$MULTIMODAL_RUNNER"
+          prefix="ccache-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND-$MULTIMODAL_RUNNER_LABEL"
           printf 'prefix=%s\nrecipe=%s\n' "$prefix" "$recipe" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -438,8 +440,8 @@ jobs:
             --env CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" --env CCACHE_MAXSIZE \
             --env DEBIAN_FRONTEND=noninteractive \
             --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
-            "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" runner-parts --runners "$MULTIMODAL_RUNNER" "${options[@]}"
-          printf '%s %s %s: %s\n' "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" "$MULTIMODAL_RUNNER" \
+            "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" runner-parts --runners "$MULTIMODAL_RUNNERS" "${options[@]}"
+          printf '%s %s %s: %s\n' "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" "$MULTIMODAL_RUNNERS" \
             "$(cat build/release-memory.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Stop the build container
         if: always()
@@ -456,14 +458,14 @@ jobs:
           key: ${{ steps.cache-key.outputs.prefix }}-${{ steps.cache-key.outputs.recipe }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: runner-parts-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.runner }}
+          name: runner-parts-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.label }}
           path: runner-parts/runner-parts-*.tar
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: failure()
         with:
-          name: build-logs-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.runner }}
+          name: build-logs-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.label }}
           path: build/packaging/${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}/*.log
           if-no-files-found: ignore
 
