@@ -84,6 +84,8 @@ esac
 # Android has one archive per ABI, named without a backend.
 package=$platform-$backend
 if [ "$platform" = android-arm64 ]; then package=$platform; fi
+xz_available=0
+if command -v xz >/dev/null || tar --version 2>/dev/null | grep -q 'liblzma/'; then xz_available=1; fi
 
 case "$tag" in
     [!a-zA-Z0-9]*|*[!a-zA-Z0-9._+-]*) die 'invalid release tag' 'pass a published release tag' 3 ;;
@@ -98,7 +100,7 @@ github_get() {
 
 # Read release and asset fields at their JSON nesting levels, ignoring escaped text in notes.
 release_page() {
-    LC_ALL=C awk -v pin="$tag" -v package="$package" '
+    LC_ALL=C awk -v pin="$tag" -v package="$package" -v xz_available="$xz_available" '
         function asset_ids(base,    direct, asset, part, last, list, i, id) {
             direct = ids[base "\""]
             if (direct) return direct
@@ -135,11 +137,16 @@ release_page() {
                 if (depth == 2 && draft == "false" && (pin == "" || name == pin) &&
                     name ~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ && date ~ /^[0-9][0-9TZ:.-]*$/) {
                     base = "\"multimodal-" name "-" package
-                    archive = asset_ids(base ".tar.gz")
+                    format = "tar.gz"
+                    archive = asset_ids(base "." format)
+                    if (xz_available && (alternate = asset_ids(base ".tar.xz"))) {
+                        format = "tar.xz"
+                        archive = alternate
+                    }
                     sums = ids["\"SHA256SUMS\""]
                     if (archive && sums && date > newest) {
                         newest = date
-                        candidate = date " " name " " sums " " archive "|" asset_ids(base "-runtime.tar.gz")
+                        candidate = date " " name " " sums " " format " " archive "|" asset_ids(base "-runtime." format)
                     }
                 }
                 depth--
@@ -197,11 +204,11 @@ if [ -z "$candidates" ]; then
     printf 'No release with a %s package was found%s; build from source: docs/build.md\n' "$package" "${tag:+ for $tag}" >&2
     exit 3
 fi
-read -r published tag sums_id archives <<EOF
+read -r published tag sums_id format archives <<EOF
 $(printf '%s' "$candidates" | LC_ALL=C sort -r | head -n 1)
 EOF
 
-archive="multimodal-$tag-$package.tar.gz"
+archive="multimodal-$tag-$package.$format"
 tmp=$(mktemp -d) || die 'could not create a download directory' 'check the permissions and free space in TMPDIR' 3
 installed=
 trap 'rm -rf "$tmp"; if [ -n "$installed" ]; then rm -rf "$installed"; fi' 0
@@ -255,6 +262,13 @@ download_archive() (
 download_asset SHA256SUMS "$sums_id"
 download_archive "$archive" ${archives%%|*}
 
+extract_archive() {
+    case "$1" in
+        *.tar.gz) tar -xzf "$tmp/$1" -C "$installed" ;;
+        *.tar.xz) tar -xJf "$tmp/$1" -C "$installed" ;;
+    esac || die "could not extract $1" 'check the archive and available disk space' 3
+}
+
 bin="$prefix/bin"
 releases="$prefix/lib/multimodal/releases"
 mkdir -p "$bin" "$releases" || die "could not create directories under $prefix" 'check write permissions for the install prefix'
@@ -262,17 +276,16 @@ mkdir -p "$bin" "$releases" || die "could not create directories under $prefix" 
 installed=$(mktemp -d "$releases/$tag-$package.XXXXXX") ||
     die 'could not stage the installation' 'check the permissions and free space in the install prefix'
 stage installing "$prefix"
-tar -xzf "$tmp/$archive" -C "$installed" || die "could not extract $archive" 'check the archive and available disk space' 3
+extract_archive "$archive"
 [ -x "$installed/bin/multimodal" ] && [ -d "$installed/libexec/multimodal" ] ||
     die "incomplete release archive $archive" 'choose an archive containing the CLI and its runners' 3
 
 cuda_manifest="$installed/libexec/multimodal/runtime/cuda-libraries.txt"
 if [ "$backend" = cuda ] && [ -f "$cuda_manifest" ]; then
     if ! "$installed/bin/multimodal" --check-cuda-runtime; then
-        companion="multimodal-$tag-$package-runtime.tar.gz"
+        companion="multimodal-$tag-$package-runtime.$format"
         download_archive "$companion" ${archives#*|}
-        tar -xzf "$tmp/$companion" -C "$installed" ||
-            die "could not extract $companion" 'check the archive and available disk space' 3
+        extract_archive "$companion"
     fi
 fi
 
