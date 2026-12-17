@@ -114,7 +114,20 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     return prefix
 
 
-def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, ggml_profile):
+def build_vck_sdk(backend, arch, build_dir, prefix, env, jobs):
+    flags = [f"-DCMAKE_CUDA_ARCHITECTURES={arch}" if backend == "cuda" else f"-DCMAKE_HIP_ARCHITECTURES={arch}"]
+    build = build_dir / "vck-sdk"
+    log = build_dir / "vck-sdk.log"
+    run(["cmake", "--preset", backend, "-B", build, "-DMM_MODELS=stub", "-DMM_VCK_SDK_ONLY=ON",
+         "-DMM_BUILD_CLI=OFF", "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_TESTS=OFF",
+         "-DCMAKE_INSTALL_RPATH=$ORIGIN", *flags], env, log)
+    run(["cmake", "--build", build, "--target", "vck", "--parallel", str(jobs)], env, log)
+    run(["cmake", "--install", build, "--prefix", prefix, "--component", "VckSDK", "--strip"], env, log)
+    if not (prefix / "lib" / "libvck.so").is_file():
+        raise ValueError(f"the shared GPU kernel build did not install libvck.so under {prefix}")
+
+
+def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, ggml_profile, vck):
     build = build_dir / name
     base = cache / name.removesuffix("-cpu")
     sdk = base / "sdk"
@@ -183,10 +196,11 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
 
     print(f"  {name:<14} building runner", flush=True)
     cuda_arch = ([f"-DCMAKE_CUDA_ARCHITECTURES={variables['arch']}"] if variables["backend"] == "cuda" else [])
+    vck_option = [f"-DMM_VCK_ROOT={vck}"] if vck and variables["backend"] in ("cuda", "rocm") else []
     run(command(recipe["configure"]) + [
         f"-DMM_INSTALL_RUNNER={name}", "-DMM_BUILD_TESTS=OFF", "-DMM_BUILD_CLI=OFF",
         "-DMM_INSTALL_SDK_DIRS=" + ";".join(Path(directory).as_posix() for directory in command(sdk_dirs)),
-    ] + cuda_arch, env, log)
+    ] + cuda_arch + vck_option, env, log)
     run(command(recipe["build"]), env, log)
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
@@ -551,6 +565,12 @@ def package(args):
     args.android = None
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    linux_gpu = args.platform == "linux-x64" and args.backend in ("cuda", "rocm")
+    if (args.vck_only or args.vck_sdk) and not linux_gpu:
+        raise ValueError("the shared GPU kernel SDK is for Linux CUDA and ROCm release builds")
+    if args.vck_only:
+        build_vck_sdk(args.backend, variables["arch"], build_dir, out, env, jobs)
+        return
     runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
     fallback = manifest["cpu_fallbacks"].get(key)
     if fallback:
@@ -566,6 +586,15 @@ def package(args):
             raise ValueError(f"unknown runner {', '.join(unknown) or '(none)'} for {key}\n"
                              f"hint: choose from {', '.join(name for name, _, _ in runners)}")
         to_build = [runner for runner in runners if runner[0] in wanted]
+    vck = None
+    if linux_gpu and any(backend == args.backend for _, _, backend in to_build):
+        if args.vck_sdk:
+            vck = args.vck_sdk.resolve()
+            if not (vck / "lib" / "libvck.so").is_file():
+                raise ValueError(f"missing libvck.so under {vck}/lib")
+        else:
+            vck = cache / "vck-sdk"
+            build_vck_sdk(args.backend, variables["arch"], build_dir, vck, env, jobs)
     if args.assemble:
         print(f"Assembling {key} from runner parts in {args.assemble}", flush=True)
     elif args.runners is not None:
@@ -624,14 +653,14 @@ def package(args):
             try:
                 try:
                     build_runner(name, recipe, build_dir, runner_cache, runner_variables, stage, runner_env, ffmpeg,
-                                 ggml_profile)
+                                 ggml_profile, vck)
                 except BuildKilled:
                     if runner_variables["jobs"] == 1:
                         raise
                     (build_dir / f"{name}.log").rename(build_dir / f"{name}-killed.log")
                     print(f"  {name:<14} compiler was killed. Retrying with one job.", flush=True)
                     build_runner(name, recipe, build_dir, runner_cache, dict(runner_variables, jobs=1), stage,
-                                 dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), ffmpeg, ggml_profile)
+                                 dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), ffmpeg, ggml_profile, vck)
             except (OSError, ValueError) as error:
                 failures.append(name)
                 print(f"error: {name} could not be packaged\n{error}", file=sys.stderr, flush=True)
@@ -713,7 +742,9 @@ if __name__ == "__main__":
     parser.add_argument("backend")
     parser.add_argument("output", type=Path)
     parser.add_argument("--preview", action="store_true", help="allow a branch with only the runner sources")
+    parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--vck-only", action="store_true", help="build the shared Linux GPU kernel SDK")
     modes.add_argument("--runners", metavar="NAME,NAME",
                        help="build only these runners and write their installed files to "
                             "OUTPUT/runner-parts-PLATFORM-BACKEND-NAMES.tar instead of an archive")

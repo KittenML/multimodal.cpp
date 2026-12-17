@@ -340,10 +340,54 @@ jobs:
           print(json.dumps(jobs, indent=1))
           print(json.dumps(windows, indent=1))
 
+  gpu-vck:
+    name: linux-x64 ${{ matrix.backend }} shared GPU kernels
+    needs: gpu-plan
+    if: inputs.packages != 'windows-x64-cuda'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cuda, rocm]
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      MULTIMODAL_BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Build the shared GPU kernels
+        shell: bash
+        env:
+          GPU_BUILD_IMAGE: ${{ matrix.backend == 'cuda' && env.CUDA_IMAGE || env.ROCM_IMAGE }}
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          docker image prune --all --force
+          docker run --rm --init \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE" \
+            --workdir "$GITHUB_WORKSPACE" \
+            --env CMAKE_BUILD_PARALLEL_LEVEL --env MULTIMODAL_BACKEND \
+            --env DEBIAN_FRONTEND=noninteractive \
+            --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
+            "${GITHUB_SHA:0:12}" linux-x64 "$MULTIMODAL_BACKEND" dist-vck --vck-only
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vck-sdk-linux-x64-${{ matrix.backend }}
+          path: dist-vck/lib/libvck.so
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-vck-linux-x64-${{ matrix.backend }}
+          path: build/packaging/linux-x64-${{ matrix.backend }}/vck-sdk.log
+          if-no-files-found: ignore
+
   gpu-runner:
     # One job per CUDA or ROCm runner or group that shares an SDK.
     name: linux-x64 ${{ matrix.backend }} · ${{ matrix.label }}
-    needs: gpu-plan
+    needs: [gpu-plan, gpu-vck]
     if: inputs.packages != 'windows-x64-cuda'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -372,6 +416,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: vck-sdk-linux-x64-${{ matrix.backend }}
+          path: vck-sdk/lib
       - id: cache-key
         name: Compute the compile cache key
         shell: bash
@@ -415,7 +463,8 @@ jobs:
             --env CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" --env CCACHE_MAXSIZE \
             --env DEBIAN_FRONTEND=noninteractive \
             --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
-            "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" runner-parts --runners "$MULTIMODAL_RUNNERS" "${options[@]}"
+            "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" runner-parts \
+            --runners "$MULTIMODAL_RUNNERS" --vck-sdk vck-sdk "${options[@]}"
           printf '%s %s %s: %s\n' "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" "$MULTIMODAL_RUNNERS" \
             "$(cat build/release-memory.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Stop the build container
