@@ -259,8 +259,9 @@ try {
             $manifest = Join-Path $staged 'libexec\multimodal\runtime\cuda-libraries.txt'
             $bundled = -not (Test-Path -LiteralPath $manifest -PathType Leaf)
             if (-not $bundled) {
-                & (Join-Path $staged 'bin\multimodal.exe') --check-cuda-runtime
-                $bundled = $LASTEXITCODE -ne 0 -or -not (Test-CudaRunners $staged)
+                $probe = Start-Process -FilePath (Join-Path $staged 'bin\multimodal.exe') `
+                    -ArgumentList '--check-cuda-runtime' -WorkingDirectory $staged -NoNewWindow -Wait -PassThru
+                $bundled = $probe.ExitCode -ne 0 -or -not (Test-CudaRunners $staged)
                 if ($bundled) { Expand-VerifiedArchive "multimodal-$Version-$platform-$backend-runtime.zip" $staged }
             }
             if ($bundled) { Install-CudaLibraries $staged }
