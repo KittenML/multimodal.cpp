@@ -658,7 +658,7 @@ def package(args):
         if os.name == "nt":
             bundle_windows_ggml(runtime, runners)
             bundle_duplicate_windows_dlls(runtime, runners)
-        if windows_cuda:
+        if args.backend == "cuda":
             gpu_runners = [name for name, _, backend in runners if backend == "cuda"]
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
         if not android:  # phone binaries cannot run here; FFmpeg's LGPL configuration was checked when it was built

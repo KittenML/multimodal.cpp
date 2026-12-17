@@ -104,6 +104,18 @@ function Install-CudaLibraries($Staged) {
     }
 }
 
+function Test-CudaRunners($Staged) {
+    $root = Join-Path $Staged 'libexec\multimodal'
+    foreach ($runner in Get-Content -LiteralPath (Join-Path $root 'runtime\cuda-runners.txt')) {
+        if ($runner -cnotmatch '^[a-z0-9][a-z0-9-]*\z') { return $false }
+        $binary = Join-Path (Join-Path $root $runner) 'multimodal-server.exe'
+        if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { return $false }
+        try { $helpText = & $binary --help 2>&1 } catch { return $false }
+        if ($LASTEXITCODE -notin 0, 2 -or ($helpText -join "`n") -notmatch '(?m)^usage: multimodal-server ') { return $false }
+    }
+    return $true
+}
+
 function Install-GgmlLibraries($Staged) {
     $root = Join-Path $Staged 'libexec\multimodal'
     foreach ($backend in 'cpu', 'cuda') {
@@ -229,13 +241,19 @@ try {
         -not (Test-Path -LiteralPath (Join-Path $staged 'libexec\multimodal') -PathType Container)) {
         Stop-Install "incomplete release archive $archive" 'choose an archive containing the CLI and its runners' 3
     }
+    try {
+        Install-GgmlLibraries $staged
+        Install-SharedLibraries $staged
+    } catch {
+        Stop-Install "could not prepare shared libraries in $archive" $_.Exception.Message 3
+    }
     if ($backend -eq 'cuda') {
         try {
             $manifest = Join-Path $staged 'libexec\multimodal\runtime\cuda-libraries.txt'
             $bundled = -not (Test-Path -LiteralPath $manifest -PathType Leaf)
             if (-not $bundled) {
                 & (Join-Path $staged 'bin\multimodal.exe') --check-cuda-runtime
-                $bundled = $LASTEXITCODE -ne 0
+                $bundled = $LASTEXITCODE -ne 0 -or -not (Test-CudaRunners $staged)
                 if ($bundled) { Expand-VerifiedArchive "multimodal-$Version-$platform-$backend-runtime.zip" $staged }
             }
             if ($bundled) { Install-CudaLibraries $staged }
@@ -243,13 +261,6 @@ try {
             Stop-Install "could not prepare CUDA libraries in $archive" $_.Exception.Message 3
         }
     }
-    try {
-        Install-GgmlLibraries $staged
-        Install-SharedLibraries $staged
-    } catch {
-        Stop-Install "could not prepare shared libraries in $archive" $_.Exception.Message 3
-    }
-
     Show-Stage installing $prefix
     $lock = [IO.File]::Open("$prefix.install.lock", 'OpenOrCreate', 'ReadWrite', 'None')
     if (Test-Path -LiteralPath $prefix) {
