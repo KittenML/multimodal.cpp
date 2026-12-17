@@ -970,10 +970,19 @@
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "windows-cohere-cpu", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}"],
+        "configure": ["cmake", "--preset", "windows-cohere-cpu", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "shared_ggml": true,
-        "sdk_dirs": ["${ggml}"]
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/cohere-ggml"],
+          ["git", "-C", "${downloads}/cohere-ggml", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
+          ["git", "-C", "${downloads}/cohere-ggml", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
+          ["cmake", "-S", "${downloads}/cohere-ggml", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DGGML_OPENMP_FETCH=ON", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DGGML_NATIVE=OFF", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"],
+          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml", "${sdk}/share/licenses/llvm-openmp"],
+          ["cmake", "-E", "copy", "${downloads}/cohere-ggml/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"],
+          ["cmake", "-E", "copy", "${sdk}/bin/LICENSE-LLVM-OpenMP", "${sdk}/share/licenses/llvm-openmp/LICENSE"]
+        ]
       }
     },
     "windows-x64-cuda": {
