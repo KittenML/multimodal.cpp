@@ -26,6 +26,42 @@ function Download-Asset($Name, $Destination) {
     }
 }
 
+function Expand-VerifiedArchive($Name, $Destination) {
+    Show-Stage downloading $Name
+    $path = Join-Path $work $Name
+    if ($selectedAssets[$Name]) {
+        Download-Asset $Name $path
+    } else {
+        $pattern = '^' + [regex]::Escape($Name) + '\.part(?!000)[0-9]{3}\z'
+        $parts = @($selectedAssets.Keys -cmatch $pattern | Sort-Object)
+        if (-not $parts.Count) { throw "the release is missing $Name" }
+        $output = [IO.File]::Create($path)
+        try {
+            $number = 1
+            foreach ($part in $parts) {
+                $expectedPart = '{0}.part{1:D3}' -f $Name, $number
+                if ($part -cne $expectedPart) { throw "the release is missing $expectedPart" }
+                $partPath = Join-Path $work $part
+                Download-Asset $part $partPath
+                $inputStream = [IO.File]::OpenRead($partPath)
+                try { $inputStream.CopyTo($output) } finally { $inputStream.Dispose() }
+                Remove-Item -LiteralPath $partPath
+                $number++
+            }
+        } finally {
+            $output.Dispose()
+        }
+    }
+    Show-Stage verifying $Name
+    $entry = '^([a-fA-F0-9]{64})\s+\*?' + [regex]::Escape($Name) + '$'
+    $expected = @(Get-Content -LiteralPath $checksums | ForEach-Object {
+        if ($_ -cmatch $entry) { $Matches[1] }
+    })
+    $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    if ($expected.Count -ne 1 -or $expected[0] -ne $actual) { throw "checksum verification failed for $Name" }
+    Expand-Archive -LiteralPath $path -DestinationPath $Destination
+}
+
 function Install-RuntimeLibrary($Library, $Directory) {
     $destination = Join-Path $Directory $Library.Name
     if (Test-Path -LiteralPath $destination) { throw "the archive already has $($Library.Name) in $Directory" }
@@ -159,62 +195,19 @@ $archive = "multimodal-$Version-$platform-$backend.zip"
 $work = Join-Path $parent ('.multimodal-install-' + [guid]::NewGuid())
 $staged = Join-Path $work 'release'
 $previous = Join-Path $work 'previous'
-$archivePath = Join-Path $work $archive
 $checksums = Join-Path $work 'SHA256SUMS'
 $preserveWork = $false
 $lock = $null
 
 try {
     New-Item -Path $work -ItemType Directory -Force | Out-Null
-    Show-Stage downloading $archive
     try {
         if ([Console]::IsErrorRedirected) { $ProgressPreference = 'SilentlyContinue' }
         $headers.Accept = 'application/octet-stream'
-        if ($selectedAssets[$archive]) {
-            Download-Asset $archive $archivePath
-        } else {
-            $pattern = '^' + [regex]::Escape($archive) + '\.part(?!000)[0-9]{3}\z'
-            $parts = @($selectedAssets.Keys -cmatch $pattern | Sort-Object)
-            $output = [IO.File]::Create($archivePath)
-            try {
-                $number = 1
-                foreach ($part in $parts) {
-                    $expectedPart = '{0}.part{1:D3}' -f $archive, $number
-                    if ($part -cne $expectedPart) {
-                        Stop-Install "the release is missing $expectedPart" 'check the release assets and tag' 3
-                    }
-                    $partPath = Join-Path $work $part
-                    try {
-                        Download-Asset $part $partPath
-                    } catch {
-                        Stop-Install "could not download $part" 'check the release assets and GH_TOKEN access' 3
-                    }
-                    $inputStream = [IO.File]::OpenRead($partPath)
-                    try {
-                        $inputStream.CopyTo($output)
-                    } finally {
-                        $inputStream.Dispose()
-                    }
-                    Remove-Item -LiteralPath $partPath
-                    $number++
-                }
-            } finally {
-                $output.Dispose()
-            }
-        }
         Download-Asset 'SHA256SUMS' $checksums
-        Show-Stage verifying SHA256SUMS
-        $entry = '^([a-fA-F0-9]{64})\s+\*?' + [regex]::Escape($archive) + '$'
-        $expected = @(Get-Content -LiteralPath $checksums | ForEach-Object {
-            if ($_ -cmatch $entry) { $Matches[1] }
-        })
-        $actual = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
-        if ($expected.Count -ne 1 -or $expected[0] -ne $actual) {
-            Stop-Install "checksum verification failed for $archive" 'check SHA256SUMS on the release and retry' 3
-        }
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $staged
+        Expand-VerifiedArchive $archive $staged
     } catch {
-        Stop-Install "could not download, verify, or extract $archive" 'check the release assets, GH_TOKEN access, and available disk space' 3
+        Stop-Install "could not download, verify, or extract $archive" $_.Exception.Message 3
     }
     if (-not (Test-Path -LiteralPath (Join-Path $staged 'bin\multimodal.exe') -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $staged 'libexec\multimodal') -PathType Container)) {
@@ -222,7 +215,14 @@ try {
     }
     if ($backend -eq 'cuda') {
         try {
-            Install-CudaLibraries $staged
+            $manifest = Join-Path $staged 'libexec\multimodal\runtime\cuda-libraries.txt'
+            $bundled = -not (Test-Path -LiteralPath $manifest -PathType Leaf)
+            if (-not $bundled) {
+                & (Join-Path $staged 'bin\multimodal.exe') --check-cuda-runtime $manifest
+                $bundled = $LASTEXITCODE -ne 0
+                if ($bundled) { Expand-VerifiedArchive "multimodal-$Version-$platform-$backend-runtime.zip" $staged }
+            }
+            if ($bundled) { Install-CudaLibraries $staged }
         } catch {
             Stop-Install "could not prepare CUDA libraries in $archive" $_.Exception.Message 3
         }
