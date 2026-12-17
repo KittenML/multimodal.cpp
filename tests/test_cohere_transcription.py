@@ -75,13 +75,22 @@ def check_batches(url, model, samples, control):
     long_audio = repeated.getvalue()
     long_text = post(url, model, long_audio, language=language, control=control)["text"]
 
+    def disconnect():
+        stream_request = request(url, model, long_audio, stream="true", language=language, control=control)
+        with urllib.request.urlopen(stream_request, timeout=360) as response:
+            first = next((json.loads(line[5:]) for line in response if line.startswith(b"data:")), None)
+            if not first or first["type"] != "transcript.text.delta":
+                raise AssertionError(f"expected a transcript delta before disconnect, got {first!r}")
+
     # Interleave languages, a multi-file upload, and a streaming request on the same loaded model.
     names = [f"sample-{i}.wav" for i in range(4)]
     with ThreadPoolExecutor(max_workers=8) as pool:
         long_request = pool.submit(one, (language, long_audio, long_text))
+        cancelled_stream = pool.submit(disconnect)
         singles = [pool.submit(one, sample) for sample in samples * 4]
         upload = pool.submit(post, url, model, [(name, audio) for name in names], language=language, control=control)
         stream = pool.submit(post_stream, url, model, audio, language=language, control=control)
+        cancelled_stream.result()
         long_request.result()
         for future in singles:
             future.result()
