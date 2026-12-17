@@ -105,6 +105,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 Print the transcript while it is decoded instead of after the whole recording. Over HTTP, text arrives as `transcript.text.delta` events, then the whole transcript in `transcript.text.done`.
 
+For live audio, use the [transcription WebSocket](../server.md#websocket-speech-and-live-transcription). The model decodes complete audio windows as they arrive and flushes the last window when the input ends.
+
 ```sh
 multimodal run cohere-transcribe-2.0 speech.wav --stream
 ```
@@ -145,7 +147,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Beam search
 
-Set `beam_size` from 2 to 8 to keep that many candidate transcripts at each step. The default, 1, picks the most likely token at each step. With a beam, `length_penalty=1` divides each completed candidate's accumulated log probability by its token count. Set it to `0` to compare the accumulated scores directly.
+Set `beam_size` from 2 to 8 to keep that many candidate transcripts at each step. The default, 1, picks the most likely token at each step. With a beam, `length_penalty=1` divides each completed candidate's accumulated log probability by its token count. Set it to `0` to compare the accumulated scores directly. Use `max_tokens` to cap the generated tokens per chunk.
 
 ```sh
 multimodal run cohere-transcribe-2.0 speech.wav --set beam_size=4

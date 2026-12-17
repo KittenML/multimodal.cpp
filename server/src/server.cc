@@ -1766,6 +1766,22 @@ void WsSession::on_audio_frame() {
                   websocket::close_code::policy_error);
     p.language = cfg_.value("language", "");
     p.prompt = cfg_.value("prompt", "");
+    if (auto control = cfg_.find("control"); control != cfg_.end()) {
+      if (!control->is_object() || control->dump().size() > std::max<size_t>(4096, srv_.opt.max_input_chars)) {
+        return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_message",
+                                    "control must be a JSON object within the server input limit", "control"),
+                    websocket::close_code::bad_payload);
+      }
+      p.control = *control;
+    }
+    if (auto beam = cfg_.find("beam_size"); beam != cfg_.end()) {
+      if (!beam->is_number_integer() || *beam < 0 || *beam > 8) {
+        return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_message",
+                                    "beam_size must be an integer from 0 to 8", "beam_size"),
+                    websocket::close_code::bad_payload);
+      }
+      p.beam_size = beam->get<int>();
+    }
     p.segment_timestamps = false;
     if (auto timestamps = cfg_.find("timestamp_granularities"); timestamps != cfg_.end()) {
       if (!timestamps->is_array())

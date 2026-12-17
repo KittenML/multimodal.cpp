@@ -30,7 +30,7 @@ class Transcriber {
   std::string run(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams = 1,
                   const std::function<bool()>& cancelled = {},
                   const std::function<void(std::string_view)>& progress = {}, TimingScores* timing = nullptr,
-                  double length_penalty = 1.0);
+                  double length_penalty = 1.0, int max_tokens = 0);
   // Runs only the encoder blocks the timing heads read, then the heads, on one chunk (forced alignment).
   TimingScores score(std::span<const float> pcm, const std::function<bool()>& cancelled = {}, bool refine = true);
   // Times the words of `text`, the transcript of one chunk, with that chunk's timing scores.
@@ -44,7 +44,8 @@ class Transcriber {
   std::vector<std::string> run_chunks(std::span<const std::span<const float>> chunks, std::string_view language,
                                       std::string_view mode, const std::function<bool()>& cancelled = {},
                                       const ChunkText& text = {}, bool partial = false,
-                                      std::span<TimingScores> timing = {});
+                                      std::span<TimingScores> timing = {}, int max_tokens = 0);
+  static constexpr int kMaxGeneratedTokens = 4090;
   // How many chunks run_chunks takes at once. Each holds its own decoder memory, at most 50 MB.
   static constexpr size_t kBatchChunks = 8;
   static void validate_options(std::string_view language, std::string_view mode);

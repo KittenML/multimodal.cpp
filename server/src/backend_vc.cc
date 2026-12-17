@@ -734,8 +734,10 @@ class VcBackend final : public Backend {
         if (f.is_object()) {
           for (auto& [k, v] : f.items())
             if (k == "words") {
-              if (v.is_array())
+              if (v.is_array()) {
                 for (auto& w : v) r.words.push_back(w);
+                if (r.asr_stream && r.want_words) seg["words"] = std::move(v);
+              }
             } else if (k == "language" && v.is_string()) {
               r.language = v;
             } else if (k != "text" && k != "start" && k != "end" && k != "id") {
@@ -746,8 +748,13 @@ class VcBackend final : public Backend {
             !std::isspace(static_cast<unsigned char>(r.text.back())))
           r.text += ' ';
         r.text += t;
-        r.segments.push_back(seg);
-        if (!r.asr_stream) r.sink->on_event(json{{"type", "segment"}, {"segment", seg}});
+        if (r.asr_stream && seg.contains("words")) {
+          r.sink->on_event(json{{"type", "transcript.segment.done"}, {"segment", seg}});
+          seg.erase("words");  // final results carry the words once in their top-level array
+        } else if (!r.asr_stream) {
+          r.sink->on_event(json{{"type", "segment"}, {"segment", seg}});
+        }
+        r.segments.push_back(std::move(seg));
         break;
       }
       case MM_EVENT_METRICS: {

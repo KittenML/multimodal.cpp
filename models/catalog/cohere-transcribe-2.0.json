@@ -25,6 +25,7 @@
     },
     "beam_size": {"type": "int", "min": 1, "max": 8, "default": 1, "server": "beam_size"},
     "length_penalty": {"type": "float", "server": "control.length_penalty"},
+    "max_tokens": {"type": "int", "min": 1, "max": 4090, "server": "control.max_tokens"},
     "audio_chunk_mode": {"type": "enum", "values": ["auto", "quiet_energy", "fixed", "none"], "server": "control.audio_chunk_mode"},
     "audio_chunk_duration_sec": {"type": "float", "min": 0.04, "max": 35, "server": "control.audio_chunk_duration_sec"},
     "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"},

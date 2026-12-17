@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chunking.h"
+#include "transcribe.h"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +25,7 @@ struct RequestControls {
   ChunkMode chunk_mode = ChunkMode::quiet;
   size_t chunk_limit = kChunkSamples;
   double length_penalty = 1.0;
+  int max_tokens = 0;
   bool refine = true;
 };
 
@@ -60,6 +62,12 @@ inline std::string control_error(const char* json, RequestControls& options) {
         return "Cohere length_penalty must be a finite number";
       }
       options.length_penalty = value.num;
+    } else if (name == "max_tokens") {
+      if (!value.is_number() || !(value.num >= 1 && value.num <= Transcriber::kMaxGeneratedTokens) ||
+          std::trunc(value.num) != value.num) {
+        return "Cohere max_tokens must be an integer from 1 to " + std::to_string(Transcriber::kMaxGeneratedTokens);
+      }
+      options.max_tokens = static_cast<int>(value.num);
     } else if (name == "word_timestamp_resolution") {
       if (!value.is_number() || (value.num != 10 && value.num != 80)) {
         return "Cohere word_timestamp_resolution must be 10 or 80";
