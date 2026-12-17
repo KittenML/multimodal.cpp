@@ -127,9 +127,11 @@ def build_vck_sdk(backend, arch, build_dir, prefix, env, jobs):
         raise ValueError(f"the shared GPU kernel build did not install libvck.so under {prefix}")
 
 
-def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, ggml_profile, vck):
+def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env, ffmpeg, ggml_profile, vck):
     build = build_dir / name
-    base = cache / name.removesuffix("-cpu")
+    sdk_owner = recipe.get("sdk_owner", name.removesuffix("-cpu"))
+    sdk_recipe = profile[sdk_owner]
+    base = cache / sdk_owner
     sdk = base / "sdk"
     downloads = base / "downloads"
     variables = dict(variables, build=build, sdk=sdk, downloads=downloads)
@@ -156,17 +158,17 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
         # The local apt sysroot must not rewrite the absolute paths from the freshly built SDK.
         env.pop("PKG_CONFIG_SYSROOT_DIR", None)
     downloads.mkdir(parents=True, exist_ok=True)
-    sdk_dirs = recipe.get("sdk_dirs", ["${sdk}"] if recipe.get("sdk") else [])
+    sdk_dirs = recipe.get("sdk_dirs", ["${sdk}"] if sdk_recipe.get("sdk") else [])
     sdk_revision = ""
-    if recipe.get("sdk"):
-        fingerprint = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode())
+    if sdk_recipe.get("sdk"):
+        fingerprint = hashlib.sha256(json.dumps(sdk_recipe, sort_keys=True).encode())
         fingerprint.update(str(variables["arch"]).encode())
         if recipe.get("shared_ggml"):
             fingerprint.update((variables["ggml"] / ".release-sdk").read_bytes())
         for dependency in sorted((ROOT / "tools").glob("*")):
             if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
                 fingerprint.update(dependency.read_bytes())
-        if engine := KITTEN_ENGINES.get(name.removesuffix("-cpu")):  # SDKs built from the engines in models/
+        if engine := KITTEN_ENGINES.get(sdk_owner):  # SDKs built from the engines in models/
             for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
                 fingerprint.update(source.relative_to(ROOT).as_posix().encode())
                 fingerprint.update(source.read_bytes())
@@ -182,7 +184,7 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
             sdk.mkdir(parents=True)
             downloads.mkdir()
             print(f"  {name:<14} building SDK", flush=True)
-            for step in recipe["sdk"]:
+            for step in sdk_recipe["sdk"]:
                 run(command(step), env, log)
             stamp.write_text(sdk_revision)
 
@@ -221,7 +223,10 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
              "--component", "MultimodalHostRuntime"], env, log)
     print(f"  {name:<14} installed", flush=True)
     if env.get("GITHUB_ACTIONS") == "true" and os.name != "nt":
-        for directory in (build, build.with_name(build.name + "-dep"), base):
+        scratch = [build, build.with_name(build.name + "-dep")]
+        if not any(item.get("sdk_owner") == sdk_owner for item in profile.values()):
+            scratch.append(base)
+        for directory in scratch:
             if directory.exists():
                 shutil.rmtree(directory)
 
@@ -656,7 +661,9 @@ def package(args):
             runner_variables = dict(variables, backend=backend, arch=arch.get(backend, ""))
             runner_cache = cache / "cpu" if args.backend != "cpu" and backend == "cpu" else cache
             runner_env = env
-            ggml_profile = manifest["ggml_sdk"][key if backend == args.backend else fallback]
+            profile_key = key if backend == args.backend else fallback
+            runner_profile = profiles[profile_key]
+            ggml_profile = manifest["ggml_sdk"][profile_key]
             previous = build_dir / f"{name}.log"
             if jobs > 1 and previous.is_file() and KILLED.search("\n".join(previous.read_text(errors="replace").splitlines()[-16:])):
                 previous.replace(build_dir / f"{name}-killed.log")
@@ -665,14 +672,14 @@ def package(args):
                 runner_env = dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1")
             try:
                 try:
-                    build_runner(name, recipe, build_dir, runner_cache, runner_variables, stage, runner_env, ffmpeg,
-                                 ggml_profile, vck)
+                    build_runner(name, recipe, runner_profile, build_dir, runner_cache, runner_variables,
+                                 stage, runner_env, ffmpeg, ggml_profile, vck)
                 except BuildKilled:
                     if runner_variables["jobs"] == 1:
                         raise
                     (build_dir / f"{name}.log").rename(build_dir / f"{name}-killed.log")
                     print(f"  {name:<14} compiler was killed. Retrying with one job.", flush=True)
-                    build_runner(name, recipe, build_dir, runner_cache, dict(runner_variables, jobs=1), stage,
+                    build_runner(name, recipe, runner_profile, build_dir, runner_cache, dict(runner_variables, jobs=1), stage,
                                  dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), ffmpeg, ggml_profile, vck)
             except (OSError, ValueError) as error:
                 failures.append(name)
