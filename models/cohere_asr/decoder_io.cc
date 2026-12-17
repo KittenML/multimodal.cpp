@@ -25,8 +25,8 @@ ggml_tensor* embed_tokens(ggml_context* graph, ggml_tensor* weight, ggml_tensor*
 ggml_tensor* project_logits(ggml_context* graph, ggml_tensor* weight, ggml_tensor* hidden,
                             MatrixProduct multiply) {
   check_weight(weight);
-  if (!hidden || hidden->type != GGML_TYPE_BF16 || !ggml_is_matrix(hidden) ||
-      hidden->ne[0] != weight->ne[0]) {
+  // hidden is [width, tokens], or [width, tokens, chunks] for chunks decoded together.
+  if (!hidden || hidden->type != GGML_TYPE_BF16 || hidden->ne[3] != 1 || hidden->ne[0] != weight->ne[0]) {
     throw std::invalid_argument("Cohere decoder hidden states must match the embedding width and dtype");
   }
   // Transformers uses a tied, bias-free BF16 linear projection.

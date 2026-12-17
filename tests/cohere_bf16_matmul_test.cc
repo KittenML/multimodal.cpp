@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <random>
@@ -63,6 +64,46 @@ bool matches(ggml_backend_t backend, int64_t k, int64_t m, int64_t n, bool bf16_
   return true;
 }
 
+// Chunks decoded together pass x as [k, n, chunks]. Each chunk's columns must come out bit for bit as they do
+// when that chunk's [k, n] matrix is multiplied alone.
+bool batches_exactly(ggml_backend_t backend, int64_t k, int64_t m, int64_t n, int64_t chunks, std::mt19937& rng) {
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+      ggml_init({256 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true}), ggml_free);
+  auto* weight = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_BF16, k, m);
+  auto* x = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, k, n, chunks);
+  auto* together = mm_cohere_asr::bf16_matmul(ctx.get(), weight, x);
+  auto* graph = ggml_new_graph(ctx.get());
+  ggml_build_forward_expand(graph, together);
+  std::vector<ggml_tensor*> alone;
+  for (int64_t chunk = 0; chunk < chunks; ++chunk) {
+    auto* columns = ggml_view_2d(ctx.get(), x, k, n, x->nb[1], chunk * x->nb[2]);
+    alone.push_back(mm_cohere_asr::bf16_matmul(ctx.get(), weight, columns));
+    ggml_build_forward_expand(graph, alone.back());
+  }
+  const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
+      ggml_backend_alloc_ctx_tensors(ctx.get(), backend), ggml_backend_buffer_free);
+  if (!buffer) return false;
+  std::normal_distribution<float> normal;
+  std::vector<ggml_bf16_t> weights(k * m);
+  for (auto& value : weights) value = ggml_fp32_to_bf16(normal(rng));
+  ggml_backend_tensor_set(weight, weights.data(), 0, ggml_nbytes(weight));
+  std::vector<float> inputs(k * n * chunks);
+  for (auto& value : inputs) value = 4 * normal(rng);
+  ggml_backend_tensor_set(x, inputs.data(), 0, ggml_nbytes(x));
+  if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) return false;
+  std::vector<float> got(m * n * chunks), want(m * n);
+  ggml_backend_tensor_get(together, got.data(), 0, ggml_nbytes(together));
+  for (int64_t chunk = 0; chunk < chunks; ++chunk) {
+    ggml_backend_tensor_get(alone[chunk], want.data(), 0, ggml_nbytes(alone[chunk]));
+    if (std::memcmp(got.data() + chunk * m * n, want.data(), want.size() * sizeof(float)) != 0) {
+      std::cerr << "Cohere batched BF16 product differs k=" << k << " m=" << m << " n=" << n << " chunk " << chunk
+                << '\n';
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -80,5 +121,9 @@ int main() {
     }
   }
   if (!matches(backend.get(), 1024, 96, 5, true, rng)) return 1;
+  // A decoder step feeds one token per chunk and the prompt pass six.
+  for (const int64_t n : {1, 6}) {
+    if (!batches_exactly(backend.get(), 1024, 133, n, 7, rng)) return 1;
+  }
   return 0;
 }
