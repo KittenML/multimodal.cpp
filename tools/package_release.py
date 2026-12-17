@@ -16,15 +16,7 @@ import tarfile
 import tempfile
 
 from iphone_tools import stage_iphone
-from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes
-
-
-def sha256_stream(stream):
-    """SHA-256 of an open binary stream (hashlib.file_digest needs Python 3.11; macOS ships 3.9)."""
-    digest = hashlib.sha256()
-    for block in iter(lambda: stream.read(1 << 20), b""):
-        digest.update(block)
-    return digest.hexdigest()
+from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -384,15 +376,18 @@ def split_cuda_runtime(stage, companion, paths):
     (stage / licences).replace(companion / licences)
 
 
-def archive_release(output, name, stage, windows, jobs):
+def archive_release(output, name, stage, windows, backend, jobs):
     if windows:
         return [Path(shutil.make_archive(str(output / name), "zip", stage))]
     gzip = Path(shutil.make_archive(str(output / name), "gztar", stage))
     if not shutil.which("xz"):
         return [gzip, Path(shutil.make_archive(str(output / name), "xztar", stage))]
+    # Keep the build cost bounded for multi-gigabyte GPU archives. Small archives benefit from the larger dictionary.
+    gpu = backend in ("cuda", "rocm")
+    preset, threads = ("-3", jobs) if gpu else ("-9e", min(jobs, 2))
     xz = output / f"{name}.tar.xz"
     with xz.open("wb") as stream, subprocess.Popen(
-        ["xz", "-3", f"-T{jobs}"], stdin=subprocess.PIPE, stdout=stream,
+        ["xz", preset, f"-T{threads}"], stdin=subprocess.PIPE, stdout=stream,
     ) as compress:
         with tarfile.open(fileobj=compress.stdin, mode="w|") as archive:
             archive.add(stage, arcname=".")
@@ -742,7 +737,7 @@ def package(args):
                 split_cuda_runtime(stage, companion, cuda_files)
                 archives.append((basename + "-runtime", companion))
             pending = [file for name, root in archives
-                       for file in archive_release(temporary, name, root, os.name == "nt", jobs)]
+                       for file in archive_release(temporary, name, root, os.name == "nt", args.backend, jobs)]
             entries = []
             for archive in pending:
                 with archive.open("rb") as stream:
