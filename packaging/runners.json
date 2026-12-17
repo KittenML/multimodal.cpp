@@ -173,7 +173,7 @@
       },
       "kyutai": {
         "models": ["kyutai"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;kyutai"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;kyutai", "-DMM_KYUTAI_SHARED_CUBLAS=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
       "mithi": {
