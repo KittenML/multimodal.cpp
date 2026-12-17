@@ -8,6 +8,7 @@ names start with one of the prefixes. --tokenizer stores the file's text as toke
 """
 import argparse
 import json
+import secrets
 import struct
 from pathlib import Path
 
@@ -44,7 +45,8 @@ def main():
     kv = [("general.alignment", 4, struct.pack("<I", ALIGN))]
     if args.tokenizer:
         kv.append(("tokenizer.huggingface.json", 8, string(args.tokenizer.read_text(encoding="utf-8"))))
-    write_gguf(args.out, chosen, kv)
+    offset = write_gguf(args.out, chosen, kv)
+    print(f"{args.out}: {len(chosen)} tensors, {offset} data bytes")
 
 
 def validate_dtypes(chosen):
@@ -65,23 +67,35 @@ def write_gguf(output, chosen, kv):
         offset += -offset % ALIGN
     head = b"GGUF" + struct.pack("<IQQ", 3, len(chosen), len(kv))
     head += b"".join(string(k) + struct.pack("<I", t) + v for k, t, v in kv) + info
-    tmp = output.with_suffix(".part")
-    with tmp.open("wb") as out:
-        out.write(head + b"\0" * (-len(head) % ALIGN))
-        for name, spec, shard, base in chosen:
-            begin, end = spec["data_offsets"]
-            with shard.open("rb") as f:
-                f.seek(base + begin)
-                remaining = end - begin
-                while remaining:
-                    block = f.read(min(remaining, 64 << 20))
-                    if not block:
-                        raise SystemExit(f"{name}: truncated shard {shard}")
-                    out.write(block)
-                    remaining -= len(block)
-            out.write(b"\0" * (-(end - begin) % ALIGN))
-    tmp.replace(output)
-    print(f"{output}: {len(chosen)} tensors, {offset} data bytes")
+    # Exclusive creation applies the process umask to 0666 without changing it.
+    while True:
+        tmp = output.parent / f".gguf-{secrets.token_hex(8)}.part"
+        try:
+            temp = tmp.open("xb")
+        except FileExistsError:
+            continue
+        break
+    try:
+        with temp as out:
+            out.write(head + b"\0" * (-len(head) % ALIGN))
+            for name, spec, shard, base in chosen:
+                begin, end = spec["data_offsets"]
+                with shard.open("rb") as f:
+                    f.seek(base + begin)
+                    remaining = end - begin
+                    while remaining:
+                        block = f.read(min(remaining, 64 << 20))
+                        if not block:
+                            raise SystemExit(f"{name}: truncated shard {shard}")
+                        out.write(block)
+                        remaining -= len(block)
+                out.write(b"\0" * (-(end - begin) % ALIGN))
+        tmp.replace(output)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return offset
+
 
 
 if __name__ == "__main__":
