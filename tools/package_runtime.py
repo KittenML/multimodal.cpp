@@ -412,7 +412,7 @@ def link_duplicate_ggml(runner_dirs):
                 continue
             link = library.with_name(f".{library.name}.link")
             try:
-                link.hardlink_to(first)
+                os.link(first, link)
                 link.replace(library)
             finally:
                 link.unlink(missing_ok=True)
