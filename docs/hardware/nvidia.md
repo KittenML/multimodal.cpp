@@ -7,7 +7,7 @@
 - On WSL2, use the Windows NVIDIA driver. [CUDA on WSL2](https://docs.nvidia.com/cuda/wsl-user-guide/)
 - `curl`.
 
-The Linux CUDA download includes the CUDA runtime libraries and CPU support. It targets these GPU architectures.
+The Linux CUDA package includes CPU support. The installer downloads CUDA libraries when compatible versions are missing. The package targets these GPU architectures.
 
 | Compute capability | Example GPUs |
 |---|---|

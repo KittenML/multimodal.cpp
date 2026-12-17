@@ -70,8 +70,10 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     if variables["platform"] == "macos-arm64" and variables["backend"] == "cpu":
         patches.append(ROOT / "tools" / "speech_ggml_apple_sgemm.patch")
     flags = [expand(flag, variables) for flag in profile]
-    settings = [revision, *flags, *(env.get(key, "") for key in (
-        "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "MACOSX_DEPLOYMENT_TARGET", "ANDROID_NDK",
+    strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
+    settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
+        "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NVCC_PREPEND_FLAGS", "HIPFLAGS",
+        "MACOSX_DEPLOYMENT_TARGET", "ANDROID_NDK",
     ))]
     fingerprint = hashlib.sha256(json.dumps(settings).encode())
     for patch in patches:
@@ -98,7 +100,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
              "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", f"-DCMAKE_INSTALL_PREFIX={prefix}",
              *flags], env, log)
         run(["cmake", "--build", build, "--config", "Release", "--parallel", str(variables["jobs"])], env, log)
-        run(["cmake", "--install", build, "--config", "Release", "--prefix", staged], env, log)
+        run(["cmake", "--install", build, "--config", "Release", "--prefix", staged, *strip], env, log)
         license_dir = staged / "share" / "licenses" / "ggml"
         license_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / "LICENSE", license_dir)
@@ -184,8 +186,9 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
         "-DMM_INSTALL_SDK_DIRS=" + ";".join(Path(directory).as_posix() for directory in command(sdk_dirs)),
     ], env, log)
     run(command(recipe["build"]), env, log)
+    strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
-         "--component", "MultimodalRunner"], env, log)
+         "--component", "MultimodalRunner", *strip], env, log)
     if os.name == "nt" and name == "kokoro":
         run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
              "--component", "MultimodalHostRuntime"], env, log)
@@ -221,8 +224,9 @@ def build_cli(args, recipes, build_dir, stage, env):
          "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_CLI=ON", f"-DMM_MULTIMODAL_DEFAULT_BACKEND={args.backend}", *flags], env, log)
     run(["cmake", "--build", build, "--config", "Release", "--parallel",
          env["CMAKE_BUILD_PARALLEL_LEVEL"], "--target", "multimodal"], env, log)
+    strip = ["--strip"] if sys.platform.startswith("linux") and not args.android else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
-         "--component", "MultimodalCLI"], env, log)
+         "--component", "MultimodalCLI", *strip], env, log)
     print("  multimodal     installed", flush=True)
 
 
