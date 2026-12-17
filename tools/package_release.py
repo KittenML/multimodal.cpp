@@ -265,6 +265,33 @@ def bundle_windows_ggml(runtime, runners):
         (common / "runners.txt").write_text("\n".join(names) + "\n", encoding="ascii")
 
 
+def bundle_duplicate_windows_dlls(runtime, runners):
+    groups = {}
+    for name, _, _ in runners:
+        for dll in sorted((runtime.parent / name).glob("*.dll")):
+            groups.setdefault((dll.name.casefold(), dll.stat().st_size), []).append(dll)
+    manifests = {}
+    for files in groups.values():
+        if len(files) < 2:
+            continue
+        matches = {}
+        for dll in files:
+            with dll.open("rb") as stream:
+                matches.setdefault(sha256_stream(stream), []).append(dll)
+        for digest, copies in matches.items():
+            if len(copies) < 2:
+                continue
+            target = runtime / "dlls" / digest / copies[0].name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copies[0].replace(target)
+            for duplicate in copies[1:]:
+                duplicate.unlink()
+            for dll in copies:
+                manifests.setdefault(dll.parent, []).append(target.relative_to(runtime / "dlls").as_posix())
+    for directory, libraries in manifests.items():
+        (directory / "shared-dlls.txt").write_text("\n".join(sorted(libraries)) + "\n", encoding="ascii")
+
+
 def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime):
     ffmpeg_bin = stage / "bin" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     run([ffmpeg_bin, "-L"], clean_env, log)
@@ -283,6 +310,9 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
             paths.insert(0, str(runtime))
         if os.name == "nt" and recipe.get("shared_ggml"):
             paths.insert(0, str(runtime / "ggml" / backend))
+        shared = server.parent / "shared-dlls.txt"
+        if shared.is_file():
+            paths[:0] = [str((runtime / "dlls" / entry).parent) for entry in shared.read_text().splitlines()]
         runner_env["PATH"] = os.pathsep.join(paths)
         run([server, "--help"], runner_env, build_dir / f"{name}.log", runner_help=True)
         print(f"  {name:<14} passed installed --help", flush=True)
@@ -609,6 +639,7 @@ def package(args):
         windows_cuda = os.name == "nt" and args.backend == "cuda"
         if os.name == "nt":
             bundle_windows_ggml(runtime, runners)
+            bundle_duplicate_windows_dlls(runtime, runners)
         if windows_cuda:
             gpu_runners = [name for name, _, backend in runners if backend == "cuda"]
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
