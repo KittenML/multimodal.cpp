@@ -30,7 +30,7 @@
     "bf16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["cpu", "cuda", "rocm", "metal"],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf"],
       "memory_gb": 0,
@@ -46,7 +46,7 @@
     "q8_0": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf"],
       "memory_gb": 0,
@@ -62,7 +62,7 @@
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
+      "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"],
       "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q4_k.gguf"],
       "memory_gb": 0,

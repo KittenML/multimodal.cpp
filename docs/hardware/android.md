@@ -77,7 +77,7 @@ Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`ch
 | Kind | Models |
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
-| Transcription | IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Image | FLUX.3 Image Klein, MiniMax-H3-Image ‡, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
@@ -97,6 +97,12 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 
 | Model | Task | Galaxy S25 | Pixel 9 | Galaxy S24 | Galaxy A36 | Galaxy A16 |
 |---|---|---|---|---|---|---|
+| Cohere Transcribe 2.0 | transcribe (bf16) | 56.7 s | — | — | — | — |
+| Cohere Transcribe 2.0 | transcribe (q8_0) | 9.1 s | — | — | — | — |
+| Cohere Transcribe 2.0 | transcribe (q4_k) | 8.5 s | — | — | — | — |
+| Cohere Transcribe 2.0 Nano | transcribe (bf16) | 14.2 s | — | — | — | — |
+| Cohere Transcribe 2.0 Nano | transcribe (q8_0) | 2.5 s | — | — | — | — |
+| Cohere Transcribe 2.0 Nano | transcribe (q4_k) | 2.6 s | — | — | — | — |
 | IndicConformer 600M | transcribe (q4_k) | 2.7 s | 4.7 s | 3.5 s | 7.8 s | 40.8 s |
 | IndicConformer 600M NeMo Hindi CTC | transcribe (f32) | 2.9 s | 5.3 s | 6.3 s | 13.7 s | 29.0 s |
 | KittenASR Medium Enhanced | transcribe (bf16) | 92.3 s | 89.2 s | 311.2 s | 452.0 s | 582.3 s |

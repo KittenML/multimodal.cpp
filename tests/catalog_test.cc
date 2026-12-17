@@ -273,6 +273,15 @@ int main(int argc, char** argv) {
             "Mithi should keep the CPU on the desktop packages that build it");
     require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
+    // The Android package ships the Cohere runner, so every Cohere pack runs on the phone's CPU. The iPhone app does
+    // not carry it.
+    for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"}) {
+      for (const auto* tag : {"bf16", "q8_0", "q4_k"}) {
+        const auto pack = std::string(id) + ":" + tag;
+        require(cpu_here("android-arm64", id, tag), pack + " should run on the Android CPU");
+        require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
+      }
+    }
     // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships
     // only in the Linux packages.
     for (const auto* arm : {"android-arm64", "ios-arm64", "linux-arm64", "darwin-arm64"})
