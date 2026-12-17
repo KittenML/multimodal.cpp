@@ -228,6 +228,32 @@ def check_cli(stage, env, log):
         print("  multimodal     passed installed list", flush=True)
 
 
+def bundle_windows_ggml(runtime, runners):
+    """Store one set of ggml DLLs per backend in ZIP archives."""
+    root = runtime.parent
+    groups = {}
+    for name, recipe, backend in runners:
+        if not recipe.get("shared_ggml"):
+            continue
+        common = runtime / "ggml" / backend
+        common.mkdir(parents=True, exist_ok=True)
+        libraries = sorted((root / name).glob("ggml*.dll"))
+        if not any(path.name == "ggml.dll" for path in libraries):
+            raise ValueError(f"{name} did not install its ggml runtime")
+        for library in libraries:
+            target = common / library.name
+            if not target.exists():
+                library.replace(target)
+                continue
+            with library.open("rb") as candidate, target.open("rb") as shared:
+                if sha256_stream(candidate) != sha256_stream(shared):
+                    raise ValueError(f"{name} and {backend} use different {library.name} builds")
+            library.unlink()
+        groups.setdefault(common, []).append(name)
+    for common, names in groups.items():
+        (common / "runners.txt").write_text("\n".join(names) + "\n", encoding="ascii")
+
+
 def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime):
     ffmpeg_bin = stage / "bin" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     run([ffmpeg_bin, "-L"], clean_env, log)
@@ -238,11 +264,15 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
         raise ValueError("the packaged FFmpeg is missing the OpenH264 encoder\nhint: rebuild FFmpeg with libopenh264 enabled")
     if os.name != "nt":
         check_cli(stage, clean_env, build_dir / "frontend.log")
-    for name, _, backend in runners:
+    for name, recipe, backend in runners:
         server = stage / "libexec" / "multimodal" / name / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")
         runner_env = dict(clean_env)
+        paths = [runner_env["PATH"]]
         if windows_cuda and backend == "cuda":
-            runner_env["PATH"] = os.pathsep.join([str(runtime), runner_env["PATH"]])
+            paths.insert(0, str(runtime))
+        if os.name == "nt" and recipe.get("shared_ggml"):
+            paths.insert(0, str(runtime / "ggml" / backend))
+        runner_env["PATH"] = os.pathsep.join(paths)
         run([server, "--help"], runner_env, build_dir / f"{name}.log", runner_help=True)
         print(f"  {name:<14} passed installed --help", flush=True)
 
@@ -534,6 +564,8 @@ def package(args):
             bundle_release(stage, cache_home / "packaging", args.backend, run, env, log)
         runtime = stage / "libexec" / "multimodal" / "runtime"
         windows_cuda = os.name == "nt" and args.backend == "cuda"
+        if os.name == "nt":
+            bundle_windows_ggml(runtime, runners)
         if windows_cuda:
             gpu_runners = [name for name, _, backend in runners if backend == "cuda"]
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")

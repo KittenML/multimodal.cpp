@@ -108,6 +108,24 @@ std::string path_arg(const fs::path& path) {
     return {bytes.begin(), bytes.end()};
 }
 
+#if defined(_WIN32)
+void use_bundled_ggml(const fs::path& binary, RunOptions& options) {
+    const auto runner = binary.parent_path();
+    const auto runtime = runner.parent_path() / "runtime";
+    for (const auto backend : {"cpu", "cuda"}) {
+        const auto libraries = runtime / "ggml" / backend;
+        std::ifstream readers(libraries / "runners.txt");
+        for (std::string name; std::getline(readers, name);) {
+            if (runner.filename() != name) continue;
+            auto path = options.environment.find("PATH");
+            const auto previous = path == options.environment.end() ? path_arg(env_path("PATH")) : path->second;
+            options.environment["PATH"] = path_arg(libraries) + ";" + path_arg(runtime) + ";" + previous;
+            return;
+        }
+    }
+}
+#endif
+
 fs::path utf8_arg_path(const std::string& value) {
     return fs::path(std::u8string(value.begin(), value.end()));
 }
@@ -738,6 +756,9 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
     handle.process_ = std::make_unique<RunnerHandle::Process>();
     auto launch_options = options;
     use_bundled_runtimes(launch_options);
+#if defined(_WIN32)
+    use_bundled_ggml(binary, launch_options);
+#endif
     if (runner == "gguf-asr" && options.backend == "cuda") {
         launch_options.environment["GGML_CUDA_MMQ_PREC"] = "q8";
     }
