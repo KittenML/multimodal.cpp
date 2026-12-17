@@ -281,8 +281,16 @@ extract_archive "$archive"
     die "incomplete release archive $archive" 'choose an archive containing the CLI and its runners' 3
 
 cuda_manifest="$installed/libexec/multimodal/runtime/cuda-libraries.txt"
+cuda_runners_ready() {
+    runners="$installed/libexec/multimodal"
+    while IFS= read -r runner; do
+        case "$runner" in ''|*[!a-z0-9-]*) return 1 ;; esac
+        help=$("$runners/$runner/multimodal-server" --help 2>&1) || [ "$?" -eq 2 ] || return 1
+        case "$help" in *'usage: multimodal-server '*) ;; *) return 1 ;; esac
+    done < "$runners/runtime/cuda-runners.txt"
+}
 if [ "$backend" = cuda ] && [ -f "$cuda_manifest" ]; then
-    if ! "$installed/bin/multimodal" --check-cuda-runtime; then
+    if ! "$installed/bin/multimodal" --check-cuda-runtime || ! cuda_runners_ready; then
         companion="multimodal-$tag-$package-runtime.$format"
         download_archive "$companion" ${archives#*|}
         extract_archive "$companion"
