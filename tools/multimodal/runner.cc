@@ -116,7 +116,8 @@ void use_bundled_dlls(const fs::path& binary, RunOptions& options) {
     std::ifstream shared(runner / "shared-dlls.txt");
     for (std::string entry; std::getline(shared, entry);) {
         const auto slash = entry.find('/');
-        if (slash != 64 || entry.substr(0, slash).find_first_not_of("0123456789abcdef") != std::string::npos) continue;
+        if (slash == std::string::npos || slash == 0 || entry[0] == '0' ||
+            entry.substr(0, slash).find_first_not_of("0123456789") != std::string::npos) continue;
         bundled += path_arg(runtime / "dlls" / entry.substr(0, slash)) + ";";
     }
     for (const auto backend : {"cpu", "cuda"}) {
