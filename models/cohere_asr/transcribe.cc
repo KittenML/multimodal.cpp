@@ -1299,7 +1299,6 @@ void Transcriber::Model::place_memory(int64_t frames, int slots, bool masked, in
   memory = {};
   memory.ctx.reset(ggml_init({(4 * decoder_layers_ + 4) * ggml_tensor_overhead(), nullptr, true}));
   if (!memory.ctx) throw std::runtime_error("cannot allocate Cohere decoder memory context");
-  // On a GPU the keys and values are stored as F16. CUDA flash attention converts F32 ones to F16 at every call, so
   auto* m = memory.ctx.get();
   for (int layer = 0; layer < decoder_layers_; ++layer) {
     for (auto& rows : memory.cross[layer]) rows = ggml_new_tensor_2d(m, GGML_TYPE_F32, 128, frames * 8 * slots);
