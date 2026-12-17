@@ -306,6 +306,10 @@ const char* gpu_prefix(int32_t device_kind) {
 }
 
 Context open_model(const LoadContext& load, const Options& options, std::shared_ptr<Mapping>* mapping) {
+#ifdef MM_WHISPER_LOAD_GGML_BACKENDS
+  static std::once_flag backends;
+  std::call_once(backends, [] { ggml_backend_load_all(); });
+#endif
   std::filesystem::path model(load.desc->pack);
   if (std::filesystem::is_directory(model)) model /= "whisper-large-v3-turbo-f16.gguf";
   if (!std::filesystem::is_regular_file(model))

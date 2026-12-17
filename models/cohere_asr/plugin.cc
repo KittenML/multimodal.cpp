@@ -1,4 +1,5 @@
 #include "chunking.h"
+#include "cpu_backend.h"
 #include "language.h"
 #include "stream_text.h"
 #include "transcribe.h"
@@ -332,6 +333,7 @@ class Plugin final : public vc::ModelPlugin {
   bool supports_metal() const override { return true; }
 
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
+    mm_cohere_asr::load_backends();
     ggml_backend_dev_t device = nullptr;
     if (ctx.device_kind != MM_DEVICE_CPU) {
       const char* backend = nullptr;
