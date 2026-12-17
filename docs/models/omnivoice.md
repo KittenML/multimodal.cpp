@@ -73,4 +73,4 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 The pack uses `q8_0` weights under a [non-commercial licence](../licences.md). Peak memory varies by device.
 
-To transcribe a reference locally, use a [source build](../build.md#ggml-speech-runtime) with the Whisper plugin and set the model option `reference_transcriber_pack` to a Whisper GGUF.
+To transcribe a reference locally, use a [source build](../build.md#development-builds) with the Whisper plugin and set the model option `reference_transcriber_pack` to a Whisper GGUF.

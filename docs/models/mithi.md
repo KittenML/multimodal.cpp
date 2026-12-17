@@ -2,7 +2,7 @@
 
 ## Run it
 
-Mithi uses a Python text frontend on desktop. Build the runner using the [source setup](../build.md#mithi) and follow the instructions from `pull` to place the prepared pack.
+Mithi uses a Python text frontend on desktop. Build the runner using the [source setup](../build.md#model-builds) and follow the instructions from `pull` to place the prepared pack.
 
 ```sh
 multimodal pull mithi

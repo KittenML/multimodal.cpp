@@ -138,7 +138,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ## Precision and memory
 
-Q8_0 is the default on CPU, CUDA, and ROCm, with an estimated 30 GB memory budget. Q4_K used about 17 GB of device memory on ROCm. See `multimodal show ltx-2.5` for the precisions available on your device. See [Build from source](../build.md#video-runtime) for development builds.
+Q8_0 is the default on CPU, CUDA, and ROCm, with an estimated 30 GB memory budget. Q4_K used about 17 GB of device memory on ROCm. See `multimodal show ltx-2.5` for the precisions available on your device. See [Build from source](../build.md#development-builds) for development builds.
 
 On Apple silicon with 16 GB of memory, use `ltx-2.5:q4_k` with its default offload settings. It is the only Metal precision and uses about 7.7 GB of peak process memory.
 

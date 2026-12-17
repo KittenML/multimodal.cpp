@@ -2,7 +2,7 @@
 
 ## Run it
 
-Build the image runner using the [source setup](../build.md#minimax-h3-image) and follow the instructions from `pull` to place the converted pack.
+Build the image runner using the [source setup](../build.md#model-builds) and follow the instructions from `pull` to place the converted pack.
 
 ```sh
 multimodal pull minimax-h3-image

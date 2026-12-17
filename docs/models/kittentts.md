@@ -152,4 +152,4 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 `kitten-tts-2-gguf` downloads 3.3 GB and peaked at about 8 GB of memory on an Apple silicon Mac (5.5 GB with `--device cpu`). `kitten-tts-2-gguf:ternary` downloads 2.0 GB and reserves about 13.5 GB of GPU memory on a 24 GB card; on a GPU with less free memory it switches to a smaller profile that needs about 4.3 GB. `kitten-tts-nano-0.8` and `kitten-tts-2-mini:int4` each used under 250 MB on CPU, so use them on 8 GB machines.
 
-Send up to 8,192 UTF-8 bytes per request to compact packs. [Build from source](../build.md#kittentts)
+Send up to 8,192 UTF-8 bytes per request to compact packs. [Build from source](../build.md#development-builds)

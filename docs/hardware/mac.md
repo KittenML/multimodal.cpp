@@ -5,7 +5,7 @@
 - A Mac with Apple silicon and macOS 15 or later.
 - `curl`.
 
-No driver is needed. One download contains Metal and CPU support. For a source build, see [Build from source](../build.md#cpu).
+No driver is needed. One download contains Metal and CPU support. For a source build, see [Build from source](../build.md#metal).
 
 ## Install
 
