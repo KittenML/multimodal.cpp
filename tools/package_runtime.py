@@ -391,7 +391,7 @@ def link_duplicate_vck(runner_dirs):
             link.unlink(missing_ok=True)
 
 
-def link_duplicate_ggml(runner_dirs):
+def link_duplicate_ggml(runner_dirs, *, symbolic=False):
     """Store byte-identical ggml libraries once while keeping runner-relative loader paths."""
     groups = {}
     for directory in runner_dirs:
@@ -412,7 +412,10 @@ def link_duplicate_ggml(runner_dirs):
                 continue
             link = library.with_name(f".{library.name}.link")
             try:
-                os.link(first, link)
+                if symbolic:
+                    link.symlink_to(os.path.relpath(first, library.parent))
+                else:
+                    os.link(first, link)
                 link.replace(library)
             finally:
                 link.unlink(missing_ok=True)
