@@ -63,9 +63,6 @@ def expand(value, variables):
 
 def shared_ggml_sdk(profile, cache, variables, env, log):
     """Build the ggml SDK once per package backend and reuse it for each runner."""
-    prefix = cache / "ggml"
-    source = cache / "ggml-source"
-    build = cache / "ggml-build"
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / name for name in ("ggml_cpu_type_traits.patch", "ggml_kasr_weights.patch")]
     if variables["backend"] == "rocm":
@@ -74,38 +71,44 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
         patches.append(ROOT / "tools" / "speech_ggml_apple_sgemm.patch")
     flags = [expand(flag, variables) for flag in profile]
     settings = [revision, *flags, *(env.get(key, "") for key in (
-        "CC", "CXX", "CUDACXX", "MACOSX_DEPLOYMENT_TARGET", "ANDROID_NDK",
+        "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "MACOSX_DEPLOYMENT_TARGET", "ANDROID_NDK",
     ))]
     fingerprint = hashlib.sha256(json.dumps(settings).encode())
     for patch in patches:
         fingerprint.update(patch.read_bytes())
-    stamp = prefix / ".release-sdk"
     version = fingerprint.hexdigest()
+    prefix = cache / f"ggml-{version[:16]}"
+    stamp = prefix / ".release-sdk"
     if stamp.is_file() and stamp.read_text() == version:
         return prefix
 
-    for directory in (prefix, source, build):
-        if directory.exists():
-            shutil.rmtree(directory)
+    cache.mkdir(parents=True, exist_ok=True)
     print("  ggml           building shared SDK", flush=True)
-    run(["git", "init", "-q", source], env, log)
-    run(["git", "-C", source, "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", revision], env, log)
-    run(["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"], env, log)
-    for patch in patches:
-        run(["git", "-C", source, "apply", patch], env, log)
-    run(["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
-         "-DGGML_NATIVE=OFF", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF",
-         "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", f"-DCMAKE_INSTALL_PREFIX={prefix}",
-         *flags], env, log)
-    run(["cmake", "--build", build, "--config", "Release", "--parallel", str(variables["jobs"])], env, log)
-    run(["cmake", "--install", build, "--config", "Release"], env, log)
-    license_dir = prefix / "share" / "licenses" / "ggml"
-    license_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source / "LICENSE", license_dir)
-    stamp.write_text(version)
-    if env.get("GITHUB_ACTIONS") == "true":
-        shutil.rmtree(build)
-        shutil.rmtree(source)
+    with tempfile.TemporaryDirectory(prefix="ggml-", dir=cache) as working:
+        source = Path(working) / "src"
+        build = Path(working) / "bld"
+        staged = Path(working) / "install"
+        run(["git", "init", "-q", source], env, log)
+        run(["git", "-C", source, "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", revision], env, log)
+        run(["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"], env, log)
+        for patch in patches:
+            run(["git", "-C", source, "apply", patch], env, log)
+        run(["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
+             "-DGGML_NATIVE=OFF", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF",
+             "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", f"-DCMAKE_INSTALL_PREFIX={prefix}",
+             *flags], env, log)
+        run(["cmake", "--build", build, "--config", "Release", "--parallel", str(variables["jobs"])], env, log)
+        run(["cmake", "--install", build, "--config", "Release", "--prefix", staged], env, log)
+        license_dir = staged / "share" / "licenses" / "ggml"
+        license_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / "LICENSE", license_dir)
+        (staged / stamp.name).write_text(version)
+        try:
+            staged.rename(prefix)
+        except OSError:
+            # Another build may have published this configuration while we compiled.
+            if not stamp.is_file() or stamp.read_text() != version:
+                raise
     return prefix
 
 
