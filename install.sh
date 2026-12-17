@@ -283,6 +283,7 @@ extract_archive "$archive"
 cuda_manifest="$installed/libexec/multimodal/runtime/cuda-libraries.txt"
 cuda_runners_ready() {
     runners="$installed/libexec/multimodal"
+    [ -s "$runners/runtime/cuda-runners.txt" ] || return 1
     while IFS= read -r runner; do
         case "$runner" in ''|*[!a-z0-9-]*) return 1 ;; esac
         help=$("$runners/$runner/multimodal-server" --help 2>&1) || [ "$?" -eq 2 ] || return 1
@@ -294,6 +295,7 @@ if [ "$backend" = cuda ] && [ -f "$cuda_manifest" ]; then
         companion="multimodal-$tag-$package-runtime.$format"
         download_archive "$companion" ${archives#*|}
         extract_archive "$companion"
+        cuda_runners_ready || die 'bundled CUDA libraries did not load' 'check the CUDA package and driver' 3
     fi
 fi
 
