@@ -7,7 +7,7 @@
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
+#include "ggml_cpu_backend.h"
 
 #include <algorithm>
 #include <array>
@@ -232,7 +232,7 @@ struct FluxImage3Pipeline::Model {
       // same matmul route as the denoiser graph this projection came from
       if (activation_planes > 1) flux_image_3_activation_planes(text_operations.get(), hidden, activation_planes, backend);
       if (float32_compute) {
-        if (ggml_backend_is_cpu(backend)) flux_image_3_cpu_q8_matmuls(text_operations.get(), hidden);
+        if (is_cpu_backend(backend)) flux_image_3_cpu_q8_matmuls(text_operations.get(), hidden);
         flux_image_3_float32_weights(text_operations.get(), hidden, blas);
       } else if (float16_activations) {
         flux_image_3_float32_weights(text_operations.get(), hidden);
@@ -263,7 +263,7 @@ struct FluxImage3Pipeline::Model {
     auto* next = ggml_add(operations.get(), streams[0].tokens, ggml_mul(operations.get(), velocity, delta));
     if (activation_planes > 1) flux_image_3_activation_planes(operations.get(), next, activation_planes, backend);
     if (float32_compute) {
-      if (ggml_backend_is_cpu(backend)) flux_image_3_cpu_q8_matmuls(operations.get(), next);
+      if (is_cpu_backend(backend)) flux_image_3_cpu_q8_matmuls(operations.get(), next);
       flux_image_3_float32_weights(operations.get(), next, blas);
     }
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);

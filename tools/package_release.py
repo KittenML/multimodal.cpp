@@ -61,6 +61,50 @@ def expand(value, variables):
     return re.sub(r"\$\{([a-z]+)\}", lambda match: str(variables[match[1]]), value)
 
 
+def shared_ggml_sdk(profile, cache, variables, env, log):
+    """Build the ggml SDK once per package backend and reuse it for each runner."""
+    prefix = cache / "ggml"
+    source = cache / "ggml-source"
+    build = cache / "ggml-build"
+    revision = "4b326040f9303c302abf1ab9703261be2286b167"
+    patch = ROOT / "tools" / "flux_q8f16_ggml.patch"
+    flags = [expand(flag, variables) for flag in profile]
+    settings = [revision, *flags, *(env.get(key, "") for key in (
+        "CC", "CXX", "CUDACXX", "MACOSX_DEPLOYMENT_TARGET", "ANDROID_NDK",
+    ))]
+    fingerprint = hashlib.sha256(json.dumps(settings).encode())
+    if variables["backend"] == "rocm":
+        fingerprint.update(patch.read_bytes())
+    stamp = prefix / ".release-sdk"
+    version = fingerprint.hexdigest()
+    if stamp.is_file() and stamp.read_text() == version:
+        return prefix
+
+    for directory in (prefix, source, build):
+        if directory.exists():
+            shutil.rmtree(directory)
+    print("  ggml           building shared SDK", flush=True)
+    run(["git", "init", "-q", source], env, log)
+    run(["git", "-C", source, "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", revision], env, log)
+    run(["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"], env, log)
+    if variables["backend"] == "rocm":
+        run(["git", "-C", source, "apply", patch], env, log)
+    run(["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
+         "-DGGML_NATIVE=OFF", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF",
+         "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", f"-DCMAKE_INSTALL_PREFIX={prefix}",
+         *flags], env, log)
+    run(["cmake", "--build", build, "--config", "Release", "--parallel", str(variables["jobs"])], env, log)
+    run(["cmake", "--install", build, "--config", "Release"], env, log)
+    license_dir = prefix / "share" / "licenses" / "ggml"
+    license_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source / "LICENSE", license_dir)
+    stamp.write_text(version)
+    if env.get("GITHUB_ACTIONS") == "true":
+        shutil.rmtree(build)
+        shutil.rmtree(source)
+    return prefix
+
+
 def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
     build = build_dir / name
     base = cache / name.removesuffix("-cpu")
@@ -91,6 +135,8 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
     if recipe.get("sdk"):
         fingerprint = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode())
         fingerprint.update(str(variables["arch"]).encode())
+        if recipe.get("shared_ggml"):
+            fingerprint.update((variables["ggml"] / ".release-sdk").read_bytes())
         for dependency in sorted((ROOT / "tools").glob("*")):
             if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
                 fingerprint.update(dependency.read_bytes())
@@ -447,6 +493,11 @@ def package(args):
                 runner_env = dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1")
             try:
                 try:
+                    if recipe.get("shared_ggml"):
+                        ggml_key = fallback if backend != args.backend else key
+                        runner_variables["ggml"] = shared_ggml_sdk(
+                            manifest["ggml_sdk"][ggml_key], runner_cache, runner_variables, runner_env,
+                            build_dir / f"ggml-{backend}.log")
                     build_runner(name, recipe, build_dir, runner_cache, runner_variables, stage, runner_env, ffmpeg)
                 except BuildKilled:
                     if runner_variables["jobs"] == 1:

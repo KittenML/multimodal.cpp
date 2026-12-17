@@ -11,7 +11,7 @@
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
+#include "ggml_cpu_backend.h"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -39,14 +39,17 @@ class CpuGraphCancellation {
  public:
   CpuGraphCancellation(ggml_backend_t backend, const std::function<void()>& check_cancel)
       : backend_(backend), check_cancel_(check_cancel) {
-    if (backend_) ggml_backend_cpu_set_abort_callback(backend_, abort, this);
+    if (backend_) {
+      set_abort_ = cpu_abort_callback(backend_);
+      set_abort_(backend_, abort, this);
+    }
   }
 
   CpuGraphCancellation(const CpuGraphCancellation&) = delete;
   CpuGraphCancellation& operator=(const CpuGraphCancellation&) = delete;
 
   ~CpuGraphCancellation() {
-    if (backend_) ggml_backend_cpu_set_abort_callback(backend_, nullptr, nullptr);
+    if (set_abort_) set_abort_(backend_, nullptr, nullptr);
   }
 
  private:
@@ -60,6 +63,7 @@ class CpuGraphCancellation {
   }
 
   ggml_backend_t backend_;
+  ggml_backend_set_abort_callback_t set_abort_ = nullptr;
   const std::function<void()>& check_cancel_;
 };
 
@@ -133,7 +137,7 @@ Backend cpu_backend(int threads) {
   ggml_backend_load_all();
   Backend backend(ggml_backend_init_by_name("CPU", nullptr), &ggml_backend_free);
   if (!backend) throw std::runtime_error("Qwen Image GGML CPU backend is unavailable");
-  ggml_backend_cpu_set_n_threads(backend.get(), threads);
+  set_cpu_threads(backend.get(), threads);
   return backend;
 }
 
@@ -226,7 +230,7 @@ class TextEncoder {
         discard_converted_pages_(discard_converted_pages), stream_device_(stream_device), vision_device_(vision_device),
         stream_weights_(stream_weights) {
     if (stream_device_ == backend_) throw std::invalid_argument("Qwen Image edit text streaming requires an accelerator");
-    direct_ = stream_weights_ && !stream_device_ && ggml_backend_is_cpu(backend_) && qwen_image_21_cpu_gemm_available();
+    direct_ = stream_weights_ && !stream_device_ && is_cpu_backend(backend_) && qwen_image_21_cpu_gemm_available();
     if (embedding_.type != GGML_TYPE_BF16 || embedding_.shape[0] != 4096)
       throw std::runtime_error("unexpected Qwen Image text embedding weights");
     constexpr std::array names{
@@ -281,7 +285,7 @@ class TextEncoder {
       auto* tensor = weights_.tensor(weights.context.get(), key, GGML_TYPE_F32);
       weights.tensors.emplace(key, tensor);
       return tensor;
-    }, false, ggml_backend_is_cpu(device));
+    }, false, is_cpu_backend(device));
     if (loading) {
       weights.buffer = allocate(weights.context.get(), device);
       ggml_backend_buffer_set_usage(weights.buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -537,7 +541,7 @@ struct QwenImage21Pipeline::Model {
   // CPU graph workspaces live across requests: a fresh multi-GB workspace per request paid ~0.5-4 s of page faults
   // (VAE decode, first denoising step). Graphs run one at a time (generate holds the mutex); GPUs keep per-call ones.
   Workspace workspace_for(Workspace& slot, ggml_cgraph* graph) const {
-    if (!ggml_backend_is_cpu(backend)) return allocate_graph(backend, graph);
+    if (!is_cpu_backend(backend)) return allocate_graph(backend, graph);
     if (!slot) slot.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
     if (!slot || !ggml_gallocr_alloc_graph(slot.get(), graph)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
     return Workspace(nullptr, &ggml_gallocr_free);
