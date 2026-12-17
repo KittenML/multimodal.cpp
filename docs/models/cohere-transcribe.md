@@ -1,7 +1,5 @@
 # Cohere Transcribe 2.0
 
-Experimental.
-
 ## Run it
 
 Save a recording as `speech.wav` or download this sample.

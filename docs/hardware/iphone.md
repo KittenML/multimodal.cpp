@@ -57,7 +57,7 @@ export MULTIMODAL_IPHONE_APP="$PWD/build/ios-app/MultimodalRunner.ipa"
 
 ## Cohere Transcribe 2.0
 
-Cohere Transcribe 2.0 support on iPhone is experimental. The runner app in the archives does not include it yet. On a Mac with Xcode, run the build commands of the [Cohere source setup](../build.md#cohere-transcribe) for Apple silicon, through its `export` line. Then build a runner app with the `cohere-asr` runner in the same shell. Source builds also need go-ios.
+The runner app in the archives does not include Cohere Transcribe 2.0 yet. On a Mac with Xcode, run the build commands of the [Cohere source setup](../build.md#cohere-transcribe) for Apple silicon, through its `export` line. Then build a runner app with the `cohere-asr` runner in the same shell. Source builds also need go-ios.
 
 ```sh
 brew install bash boost nlohmann-json
