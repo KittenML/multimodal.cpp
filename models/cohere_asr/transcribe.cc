@@ -1705,10 +1705,9 @@ void Transcriber::Model::encode_batch(std::span<const std::vector<float>> featur
 }
 
 // The decoder for the pass's count tokens per chunk, chunk after chunk, in the chunks of slots first to
-// first + chunks - 1. The hidden states are [1024, count * chunks], so each matrix product reads its weights once for
-// all chunks, and attention runs per chunk over its slot's memory. Returns each chunk's scores for its next token, or
-// for a beam step each hypothesis's. Cross-attention treats a beam's hypotheses as tokens of one sequence, since they
-// all read the same audio.
+// first + chunks - 1. The hidden states are [1024, count * chunks], and attention runs per chunk over its slot's
+// memory. Returns scores for each chunk's next token, or for each hypothesis in a beam step. Cross-attention treats a
+// beam's hypotheses as tokens of one sequence since they all read the same audio.
 Tensor* Transcriber::Model::decoder(ggml_context* g, DecoderPass& pass, int chunks, const DecoderMemory& memory) {
   auto* embedding = weight(kEmbedding, {1024, 16384});
   auto* x = ggml_cast(g, embed_tokens(g, embedding, pass.tokens), GGML_TYPE_F32);
