@@ -20,9 +20,9 @@
 
 // The BF16 matrix instructions (Armv8.6 FEAT_BF16) are built into separate functions for that target, while
 // the rest of the runner keeps the base Arm target, and are used only when the CPU reports them at run time.
-// MSVC has no per-function target, so Windows on Arm keeps the widening kernel.
-#if defined(__aarch64__) && (defined(__clang__) || defined(__GNUC__)) && (defined(__linux__) || defined(__APPLE__))
-#define MM_COHERE_BF16_MMLA 1
+// Clang and GCC can enable the instructions for individual functions.
+#if defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__)) && (defined(__clang__) || defined(__GNUC__))
+#define MM_COHERE_ARM_BF16 1
 #if defined(__clang__)
 #define MM_COHERE_BF16_TARGET __attribute__((target("bf16")))
 #else
@@ -31,6 +31,7 @@
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
 #else
+#include <asm/hwcap.h>
 #include <sys/auxv.h>
 #endif
 #endif
@@ -472,7 +473,40 @@ MM_COHERE_AMX_INT8_TARGET void multiply_q8_tiles(ggml_tensor* dst, int ith, int 
 
 #endif
 
-#if defined(MM_COHERE_BF16_MMLA)
+#if defined(MM_COHERE_ARM_BF16)
+
+// A single input column is a matrix-vector product. BFDOT consumes eight BF16 terms without pairing
+// the weights or reserving a second, unused column. Read the input once for four independent output rows.
+MM_COHERE_BF16_TARGET void dot_multiply(ggml_tensor* dst, int ith, int nth, void*) {
+  const ggml_tensor* weight = dst->src[0];
+  const auto* x = static_cast<const uint16_t*>(dst->src[1]->data);
+  const auto* weights = static_cast<const uint16_t*>(weight->data);
+  auto* out = static_cast<float*>(dst->data);
+  const int64_t k = weight->ne[0];
+  const int64_t m = weight->ne[1];
+  const int64_t tiles = (m + kTile - 1) / kTile;
+  const int64_t begin = std::min(m, tiles * ith / nth * kTile);
+  const int64_t end = std::min(m, tiles * (ith + 1) / nth * kTile);
+  for (int64_t first = begin; first < end; first += kTile) {
+    const int64_t rows = std::min(kTile, end - first);
+    const uint16_t* row[kTile];
+    float32x4_t sum[kTile];
+    for (int r = 0; r < kTile; ++r) {
+      row[r] = weights + (first + std::min<int64_t>(r, rows - 1)) * k;
+      sum[r] = vdupq_n_f32(0.f);
+    }
+    for (int64_t i = 0; i < k; i += 8) {
+      const bfloat16x8_t values = vreinterpretq_bf16_u16(vld1q_u16(x + i));
+#pragma GCC unroll 4
+      for (int r = 0; r < kTile; ++r) {
+        sum[r] = vbfdotq_f32(sum[r], vreinterpretq_bf16_u16(vld1q_u16(row[r] + i)), values);
+      }
+    }
+    for (int64_t r = 0; r < rows; ++r) out[first + r] = vaddvq_f32(sum[r]);
+  }
+}
+
+#if !defined(__APPLE__)
 
 // BFMMLA multiplies a 2 x 4 block of BF16 by a 4 x 2 block and adds the 2 x 2 result to four F32 sums. Both
 // operands hold two rows of four consecutive values along k: two weight rows, or two columns of x.
@@ -481,11 +515,15 @@ MM_COHERE_AMX_INT8_TARGET void multiply_q8_tiles(ggml_tensor* dst, int ith, int 
 // from the first column is followed by the same four from the second, so one 16-byte load is one operand.
 // Weight rows are paired while the product runs, from two plain loads of eight values per row.
 
-// Rounds four F32 values to BF16, to nearest even as ggml does, so the products match ggml_mul_mat's.
+// Match ggml's round-to-nearest-even conversion, quieting NaNs before narrowing.
 inline uint16x4_t round_bf16(float32x4_t values) {
   const uint32x4_t bits = vreinterpretq_u32_f32(values);
   const uint32x4_t odd = vandq_u32(vshrq_n_u32(bits, 16), vdupq_n_u32(1));
-  return vshrn_n_u32(vaddq_u32(bits, vaddq_u32(odd, vdupq_n_u32(0x7fff))), 16);
+  const uint32x4_t rounded = vshrq_n_u32(vaddq_u32(bits, vaddq_u32(odd, vdupq_n_u32(0x7fff))), 16);
+  const uint32x4_t magnitude = vandq_u32(bits, vdupq_n_u32(0x7fffffff));
+  const uint32x4_t nan = vcgtq_u32(magnitude, vdupq_n_u32(0x7f800000));
+  const uint32x4_t quiet = vorrq_u32(vshrq_n_u32(bits, 16), vdupq_n_u32(0x40));
+  return vmovn_u32(vbslq_u32(nan, quiet, rounded));
 }
 
 inline uint16x4_t four_bf16(const float* column, int64_t i) { return round_bf16(vld1q_f32(column + i)); }
@@ -631,11 +669,11 @@ MM_COHERE_BF16_TARGET void mmla_multiply(ggml_tensor* dst, int ith, int nth, voi
           case 1: mmla_rows<1>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k, tile_out, out_stride,
                                rows_valid, columns_valid);
             break;
-          case 2: mmla_rows<std::min(2, kRowPairs)>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k,
-                                                    tile_out, out_stride, rows_valid, columns_valid);
+          case 2: mmla_rows<2>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k, tile_out, out_stride,
+                               rows_valid, columns_valid);
             break;
-          case 3: mmla_rows<std::min(3, kRowPairs)>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k,
-                                                    tile_out, out_stride, rows_valid, columns_valid);
+          case 3: mmla_rows<3>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k, tile_out, out_stride,
+                               rows_valid, columns_valid);
             break;
           default: mmla_rows<kRowPairs>(column_pairs, rows, pairs + p * pair_stride, pair_stride, k, tile_out,
                                         out_stride, rows_valid, columns_valid);
@@ -645,21 +683,27 @@ MM_COHERE_BF16_TARGET void mmla_multiply(ggml_tensor* dst, int ith, int nth, voi
   }
 }
 
+#endif
+
 bool cpu_has_bf16() {
 #if defined(__APPLE__)
   int value = 0;
   size_t size = sizeof(value);
   return sysctlbyname("hw.optional.arm.FEAT_BF16", &value, &size, nullptr, 0) == 0 && value != 0;
 #else
-  constexpr unsigned long kHwcap2Bf16 = 1UL << 14;  // HWCAP2_BF16 in the Linux and Android kernel headers
-  return (getauxval(AT_HWCAP2) & kHwcap2Bf16) != 0;
+#if defined(HWCAP2_BF16)
+  constexpr unsigned long kBf16 = HWCAP2_BF16;
+#else
+  constexpr unsigned long kBf16 = 1UL << 14;  // Also build with older Linux and Android headers.
+#endif
+  return (getauxval(AT_HWCAP2) & kBf16) != 0;
 #endif
 }
 
 #endif
 
-bool use_bf16_mmla() {
-#if defined(MM_COHERE_BF16_MMLA)
+bool use_arm_bf16() {
+#if defined(MM_COHERE_ARM_BF16)
   static const bool available = cpu_has_bf16();
   return available;
 #else
@@ -679,15 +723,22 @@ bool has_cpu_matmul_kernel() {
 #endif
 }
 
-bool has_bf16_mmla_kernel() { return use_bf16_mmla(); }
+bool has_arm_bf16_instructions() { return use_arm_bf16(); }
 
 ggml_tensor* cpu_matmul(ggml_context* graph, ggml_tensor* weight, ggml_tensor* x) {
 #if defined(__aarch64__)
   if (weight->type == GGML_TYPE_BF16 && ggml_is_matrix(weight) && ggml_is_contiguous(weight) &&
       weight->ne[0] % 8 == 0 && ggml_is_matrix(x) && x->ne[0] == weight->ne[0] &&
       (x->type == GGML_TYPE_F32 || x->type == GGML_TYPE_BF16)) {
-#if defined(MM_COHERE_BF16_MMLA)
-    if (use_bf16_mmla() && x->nb[0] == ggml_type_size(x->type)) {
+#if defined(MM_COHERE_ARM_BF16)
+    if (use_arm_bf16() && x->nb[0] == ggml_type_size(x->type)) {
+      if (x->ne[1] == 1) {
+        if (x->type == GGML_TYPE_F32) x = ggml_cast(graph, x, GGML_TYPE_BF16);
+        ggml_tensor* args[] = {weight, x};
+        return ggml_custom_4d(graph, GGML_TYPE_F32, weight->ne[1], 1, 1, 1, args, 2, dot_multiply,
+                              GGML_N_TASKS_MAX, nullptr);
+      }
+#if !defined(__APPLE__)
       // Round x to BF16 as ggml_mul_mat does for a BF16 weight, in the paired layout the instruction reads.
       ggml_tensor* source[] = {x};
       auto* paired = ggml_custom_4d(graph, GGML_TYPE_BF16, 2 * x->ne[0], (x->ne[1] + 1) / 2, 1, 1, source, 1,
@@ -695,8 +746,10 @@ ggml_tensor* cpu_matmul(ggml_context* graph, ggml_tensor* weight, ggml_tensor* x
       ggml_tensor* args[] = {weight, paired};
       return ggml_custom_4d(graph, GGML_TYPE_F32, weight->ne[1], x->ne[1], 1, 1, args, 2, mmla_multiply,
                             GGML_N_TASKS_MAX, nullptr);
+#endif
     }
 #endif
+    // Apple Silicon uses the widening kernel for multiple columns.
     // Round x to BF16 as ggml_mul_mat does for a BF16 weight, then hand the kernel exact F32 copies.
     if (x->type == GGML_TYPE_F32) x = ggml_cast(graph, x, GGML_TYPE_BF16);
     x = ggml_cast(graph, x, GGML_TYPE_F32);
