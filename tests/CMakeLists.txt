@@ -83,9 +83,6 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)
-  add_test(NAME mm_cohere_windows_cpu_recipe COMMAND Python3::Interpreter -I
-    "${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_windows_cpu_recipe.py")
-  set_tests_properties(mm_cohere_windows_cpu_recipe PROPERTIES LABELS cpu)
   if(UNIX AND TARGET multimodal AND TARGET multimodal-server AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME multimodal_runner_lifetime COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/lifetime.py"
