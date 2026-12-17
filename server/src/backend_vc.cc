@@ -441,7 +441,9 @@ class VcBackend final : public Backend {
 
   Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
     if (stopping_) return unavailable_error("model is shutting down");
-    if (plugin_ != "whisper-turbo" && (p.beam_size != 0 || p.vad))
+    // Whisper and Cohere Transcribe decode with a beam; only Whisper filters speech with VAD.
+    const bool beam = plugin_ == "whisper-turbo" || plugin_.starts_with("cohere-transcribe-");
+    if ((plugin_ != "whisper-turbo" && p.vad) || (!beam && p.beam_size != 0))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", p.vad ? "vad" : "beam_size");
     if (p.vad) p.control["vad"] = *p.vad;
@@ -468,6 +470,7 @@ class VcBackend final : public Backend {
                                            : MM_TIMESTAMPS_NONE;
     ap.temperature = a.temperature;
     ap.beam_size = a.beam_size;
+    if (a.partial_text) ap.flags |= MM_REQ_PARTIAL_TEXT;
     ap.request_id = a.request_id.empty() ? nullptr : a.request_id.c_str();
     ap.deadline_ns = a.deadline_ns;
     const std::string control = a.control.is_object() && !a.control.empty() ? a.control.dump() : std::string();
@@ -718,7 +721,7 @@ class VcBackend final : public Backend {
         break;
       case MM_EVENT_TRANSCRIPT: {
         if (!ev.is_final) {
-          if (r.asr_stream && ev.text && *ev.text)
+          if ((r.asr_stream || r.asr.partial_text) && ev.text && *ev.text)
             r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", ev.text}});
           break;
         }

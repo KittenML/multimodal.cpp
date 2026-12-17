@@ -500,10 +500,8 @@ void encode_on_host(ForwardRequest& forward, const Model& model, const httplib::
 
 // The iPhone runner app has no ffmpeg either for uploads: decode non-WAV audio to 16 kHz WAV (the rate speech
 // recognition uses) on this computer.
-void wav_upload_for_phone(httplib::MultipartFormDataItems& form) {
-    const auto file = std::find_if(form.begin(), form.end(), [](const auto& field) { return field.name == "file"; });
-    if (file == form.end()) return;
-    const std::string_view bytes = file->content;
+void wav_file_for_phone(httplib::MultipartFormData& file) {
+    const std::string_view bytes = file.content;
     if (bytes.size() >= 12 && bytes.substr(0, 4) == "RIFF" && bytes.substr(8, 4) == "WAVE") return;
     static thread_local std::mt19937_64 rng(std::random_device{}());
     const auto stem = fs::temp_directory_path() / ("multimodal-upload-" + std::to_string(rng()));
@@ -526,13 +524,21 @@ void wav_upload_for_phone(httplib::MultipartFormDataItems& form) {
         throw ServeError{400, "could not decode the audio upload" + (detail.empty() ? std::string() : ": " + detail),
                          "send WAV, or audio that ffmpeg on this computer can read", "invalid_audio"};
     }
-    file->content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    if (file->content.size() > ((iphone::max_body_mb - 1) << 20))
-        throw ServeError{413, "the audio is too long for the iPhone (" + std::to_string(file->content.size() >> 20) +
+    file.content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (file.content.size() > ((iphone::max_body_mb - 1) << 20))
+        throw ServeError{413, "the audio is too long for the iPhone (" + std::to_string(file.content.size() >> 20) +
                                   " MiB as 16 kHz WAV; the limit is " + std::to_string(iphone::max_body_mb - 1) + " MiB, about 34 minutes)",
                          "send a shorter recording or split it", "request_too_large"};
-    file->filename = "audio.wav";
-    file->content_type = "audio/wav";
+    // Keeps the upload's name, which labels its transcript when a request has several files.
+    file.filename = file.filename.empty() ? "audio.wav" : file.filename.substr(0, file.filename.rfind('.')) + ".wav";
+    file.content_type = "audio/wav";
+}
+
+// Each audio upload of a transcription request, decoded to WAV for the iPhone.
+void wav_upload_for_phone(httplib::MultipartFormDataItems& form) {
+    for (auto& field : form) {
+        if (field.name == "file") wav_file_for_phone(field);
+    }
 }
 
 json proxy_json(const httplib::Request& request) {

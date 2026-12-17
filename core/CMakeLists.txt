@@ -89,3 +89,7 @@ if(WIN32 AND TARGET mm_model_kitten_tts AND "kitten" IN_LIST MM_KITTEN_TTS_PLUGI
 endif()
 install(TARGETS multimodal_core LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES include/multimodal.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT Development)
+
+if(TARGET mm_model_cohere_asr)
+  set_property(SOURCE src/registry/lanes.cc APPEND PROPERTY COMPILE_DEFINITIONS MM_HAVE_MODEL_COHERE_ASR)
+endif()

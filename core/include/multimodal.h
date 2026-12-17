@@ -480,7 +480,8 @@ enum mm_request_flags {
   MM_REQ_TIMELINE = 1u << 0,      /* emit MM_EVENT_TIMELINE (needs MM_CFG_TIMELINE_ALLOWED) */
   MM_REQ_SEED = 1u << 1,          /* use `seed` (paired, reproducible runs) */
   MM_REQ_NORMALIZE_OFF = 1u << 4, /* raw text, no text normalisation (bit 4 as kt2n) */
-  MM_REQ_METRICS = 1u << 5        /* emit MM_EVENT_METRICS at the end */
+  MM_REQ_METRICS = 1u << 5,       /* emit MM_EVENT_METRICS at the end */
+  MM_REQ_PARTIAL_TEXT = 1u << 6   /* mm_asr_submit: also emit nonfinal TRANSCRIPT deltas while decoding, if supported */
 };
 
 typedef struct mm_tts_params {
@@ -619,7 +620,7 @@ typedef enum mm_audio_input {
 
 typedef struct mm_asr_params {
   uint32_t struct_size;
-  uint32_t flags;           /* mm_request_flags (SEED, TIMELINE, METRICS) */
+  uint32_t flags;           /* mm_request_flags (SEED, TIMELINE, METRICS, PARTIAL_TEXT) */
   mm_model_id model;
   const void* audio;        /* the whole input for mm_asr_submit; NULL for mm_asr_stream_open */
   size_t audio_len;         /* bytes */
@@ -642,7 +643,9 @@ typedef struct mm_asr_params {
   const char* control_json; /* model-specific (e.g. Indic decoder "ctc" | "rnnt"); unknown keys fail closed */
 } mm_asr_params;
 
-/* Offline transcription of a complete input: TRANSCRIPT events (one per final segment) then DONE. */
+/* Offline transcription of a complete input: TRANSCRIPT events (one per final segment) then DONE. With
+ * MM_REQ_PARTIAL_TEXT, a model may also emit nonfinal TRANSCRIPT events with append-only text as it decodes. They then
+ * carry all of each segment's text, with any space that joins it to the previous one, before that segment. */
 MM_API int32_t mm_asr_submit(mm_engine* engine, const mm_asr_params* params, mm_request_id* out, mm_error* err);
 /* Streaming input: open (params.audio ignored), feed chunks, finalize. Models may emit nonfinal TRANSCRIPT
  * deltas while input arrives. On success, final transcript segments are followed by DONE. */

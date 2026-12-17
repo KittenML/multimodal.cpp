@@ -3,6 +3,8 @@
 // every other tensor and every metadata key unchanged. See gguf_quantize.h for the exact rule.
 #include "gguf_quantize.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -18,7 +20,10 @@ int main(int argc, char** argv) {
   ggml_type type = GGML_TYPE_COUNT;
   for (int t = 0; t < GGML_TYPE_COUNT; ++t) {
     const char* name = ggml_type_name(ggml_type(t));
-    if (name && strcasecmp(name, argv[3]) == 0) type = ggml_type(t);
+    // Case-insensitive match without POSIX strcasecmp, which MSVC lacks.
+    if (name && std::equal(name, name + std::strlen(name), argv[3], argv[3] + std::strlen(argv[3]),
+                           [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); }))
+      type = ggml_type(t);
   }
   if (type == GGML_TYPE_COUNT) {
     std::fprintf(stderr, "unknown GGML type %s\n", argv[3]);

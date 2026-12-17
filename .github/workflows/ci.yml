@@ -74,6 +74,116 @@ jobs:
       - run: cmake --build --preset windows-cpu --parallel 2
       - run: ctest --preset windows-cpu
 
+  cohere:
+    # Cohere Transcribe 2.0 (docs/build.md): the runner, multimodal-cli and vc-gguf-quantize against the shared ggml SDK on
+    # every CPU platform with a published lane, then the tests that need no weights. The CPU, Windows and GPU jobs above
+    # build other model sets, so a platform-only compile break in this runner reaches main without this job.
+    name: cohere (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+            jobs: 4
+            ggml_options: -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_LLAMAFILE=ON
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            jobs: 4
+            # GCC 13 rejects the +sme CPU variant.
+            ggml_options: >-
+              -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_LLAMAFILE=ON
+              -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
+          - name: macos-arm64
+            runner: macos-15
+            jobs: 3
+            ggml_options: -DGGML_METAL=ON -DGGML_LLAMAFILE=ON
+            cohere_options: -DCMAKE_OSX_ARCHITECTURES=arm64 -DMM_CPU_ISA=NEON
+          - name: windows-x64
+            runner: windows-2022
+            jobs: 4
+            ggml_options: -G "Visual Studio 17 2022" -A x64 -DBUILD_SHARED_LIBS=ON -DGGML_LLAMAFILE=ON
+            cohere_options: -DCMAKE_TOOLCHAIN_FILE="$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"
+    env:
+      GGML_REVISION: 4b326040f9303c302abf1ab9703261be2286b167
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev
+          if [[ ${{ matrix.name }} == linux-arm64 ]]; then sudo apt-get install -y gcc-14 g++-14; fi
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install ninja boost nlohmann-json
+      - id: vcpkg-key
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # vcpkg checks each binary's ABI itself; a new runner image has a new compiler, so it gets its own entry.
+        run: '"key=vcpkg-cohere-windows-x64-2026.10.16-boost-asio-boost-beast-nlohmann-json-$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+      - id: vcpkg-restore
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .vcpkg-binary
+          key: ${{ steps.vcpkg-key.outputs.key }}
+      - name: Install Windows build dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = New-Item -ItemType Directory -Force .vcpkg-binary
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$($binary.FullName),readwrite"
+          git clone --depth 1 --branch 2026.10.16 https://github.com/microsoft/vcpkg.git build/vcpkg
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & ./build/vcpkg/bootstrap-vcpkg.bat -disableMetrics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            & ./build/vcpkg/vcpkg.exe install boost-asio boost-beast nlohmann-json --triplet x64-windows
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { exit $LASTEXITCODE }
+            Start-Sleep 10
+          }
+      - name: Save the vcpkg binary cache
+        if: runner.os == 'Windows' && steps.vcpkg-restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .vcpkg-binary
+          key: ${{ steps.vcpkg-key.outputs.key }}
+      - name: Build the shared ggml SDK
+        run: |
+          git init -q build/ggml-source
+          git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git "$GGML_REVISION"
+          git -C build/ggml-source checkout --detach FETCH_HEAD
+          config=() generator=()
+          if [[ $RUNNER_OS == Windows ]]; then config=(--config Release); else generator=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON); fi
+          cmake -S build/ggml-source -B build/ggml-build "${generator[@]}" ${{ matrix.ggml_options }} \
+            -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+          cmake --build build/ggml-build "${config[@]}" --parallel ${{ matrix.jobs }}
+          cmake --install build/ggml-build "${config[@]}" --prefix "$PWD/build/ggml-sdk"
+      - name: Configure and build the Cohere runner
+        run: |
+          if [[ $RUNNER_OS == Windows ]]; then preset=windows-cpu; config=(--config Release); else preset=cpu; config=(); fi
+          cmake --preset "$preset" -B build/cohere -DMM_MODELS='stub;cohere_asr' -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
+            ${{ matrix.cohere_options }}
+          cmake --build build/cohere "${config[@]}" --parallel ${{ matrix.jobs }}
+      - name: Run the tests that need no model files
+        run: |
+          config=()
+          if [[ $RUNNER_OS == Windows ]]; then
+            config=(-C Release)
+            export PATH="$PWD/build/ggml-sdk/bin:$PATH"
+          fi
+          ctest --test-dir build/cohere "${config[@]}" -R cohere --no-tests=error --output-on-failure
+
   gpu-compile:
     runs-on: ubuntu-24.04
     strategy:

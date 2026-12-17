@@ -208,9 +208,17 @@ std::string transcript_field(const json& value) {
     return value.is_string() ? value.get<std::string>() : value.dump();
 }
 
-void set_multipart(httplib::Request& request, const json& fields, const std::string& audio) {
+// audio is one path, or an array of paths for a model that transcribes several files in one request.
+void set_multipart(httplib::Request& request, const json& fields, const json& audio) {
     httplib::MultipartFormDataItems form;
-    form.push_back({"file", read_input_file(audio), "audio", "application/octet-stream"});
+    for (const auto& path : audio.is_array() ? audio : json::array({audio})) {
+        // The upload name labels each transcript of a several-file request; multipart headers cannot carry quotes,
+        // backslashes or line breaks.
+        auto name = path.get<std::string>();
+        name.erase(0, name.find_last_of("/\\") + 1);
+        std::replace_if(name.begin(), name.end(), [](char c) { return c == '"' || c == '\r' || c == '\n'; }, '_');
+        form.push_back({"file", read_input_file(path.get<std::string>()), name, "application/octet-stream"});
+    }
     json control = fields.value("control", json::object());
     for (const auto& [key, value] : fields.items()) {
         if (key == "control") continue;
@@ -245,10 +253,12 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     if (model.kind == "transcription") {
         if (task == "translate" || task == "translation") request.path = "/v1/audio/translations";
         if (main.empty()) throw std::runtime_error("an audio input file is required");
+        if (stream && inputs.at(main).is_array() && inputs.at(main).size() > 1)
+            throw std::runtime_error("--stream takes one recording; drop --stream to transcribe several");
         fields["response_format"] = format;
         fields["stream"] = stream;
         if (!prompt.empty()) fields["prompt"] = prompt;
-        set_multipart(request, fields, inputs.at(main).get<std::string>());
+        set_multipart(request, fields, inputs.at(main));
         return request;
     }
 
@@ -541,6 +551,11 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 const auto body = json::parse(buffered, nullptr, false);
                 if (!body.is_object()) throw std::runtime_error("runner returned invalid transcription JSON");
                 result.text = body.value("text", "");
+                // Several files: one transcript per line, in input order.
+                for (const auto& transcript : body.value("transcripts", json::array())) {
+                    result.text += transcript.value("text", "") + "\n";
+                }
+                if (body.contains("transcripts") && !result.text.empty()) result.text.pop_back();
             } else if (text_stdout) {
                 result.text = std::move(buffered);
             } else {

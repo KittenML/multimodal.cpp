@@ -17,6 +17,30 @@ mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static L
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LABELS cpu)
+mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LABELS cpu)
+
+if(TARGET mm_model_cohere_asr)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_cohere_decoder_io_test
+    SOURCES cohere_decoder_io_test.cc ../models/cohere_asr/decoder_io.cc
+    LIBS ggml::ggml mm_core_iface LABELS cpu)
+  mm_add_test(mm_cohere_bf16_matmul_test
+    SOURCES cohere_bf16_matmul_test.cc ../models/cohere_asr/bf16_matmul.cc
+    LIBS ggml::ggml mm_core_iface LABELS cpu)
+  mm_add_test(mm_cohere_pack_file_test
+    SOURCES cohere_pack_file_test.cc ../models/cohere_asr/pack_file.cc
+    LIBS ggml::ggml ggml::ggml-base mm_core_iface LABELS cpu)
+  if(GGML_BACKEND_DL)
+    target_compile_definitions(mm_cohere_decoder_io_test PRIVATE MM_COHERE_GGML_DISPATCH)
+    target_compile_definitions(mm_cohere_bf16_matmul_test PRIVATE MM_COHERE_GGML_DISPATCH)
+    target_compile_definitions(mm_cohere_pack_file_test PRIVATE MM_COHERE_GGML_DISPATCH)
+  endif()
+  find_package(nlohmann_json 3.10 REQUIRED)
+  mm_add_test(mm_cohere_word_timing_test
+    SOURCES cohere_word_timing_test.cc ../models/cohere_asr/word_timing.cc
+    LIBS nlohmann_json::nlohmann_json LABELS cpu)
+endif()
 # The C ABI header compiles as C11 and links against the shared library.
 add_executable(mm_header_c_test core/multimodal_h_test.c)
 target_link_libraries(mm_header_c_test PRIVATE multimodal_core)
@@ -30,6 +54,22 @@ set_tests_properties(mm_header_c_test PROPERTIES LABELS cpu)
 # Kernel registration lint (kernels/*/*/kernels.def), the X-macro rule of vc/kernel_registry.h.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+  if(TARGET mm_model_cohere_asr)
+    find_package(nlohmann_json 3.10 REQUIRED)
+    add_executable(mm_cohere_embedding_probe cohere_embedding_probe.cc ../models/cohere_asr/gguf_pack.cc)
+    target_include_directories(mm_cohere_embedding_probe PRIVATE ../models/cohere_asr)
+    target_link_libraries(mm_cohere_embedding_probe PRIVATE ggml::ggml-base nlohmann_json::nlohmann_json)
+    mm_target(mm_cohere_embedding_probe)
+    add_test(NAME mm_cohere_embedding_fixture COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_cohere_embedding.py" "$<TARGET_FILE:mm_cohere_embedding_probe>")
+    set_tests_properties(mm_cohere_embedding_fixture PROPERTIES LABELS cpu TIMEOUT 30)
+    add_test(NAME mm_cohere_converter_cli COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_safetensors_to_gguf_cli.py")
+    set_tests_properties(mm_cohere_converter_cli PROPERTIES LABELS cpu TIMEOUT 30)
+  endif()
+  add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
+    "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
+  set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)
   add_test(NAME mm_xmacro_lint COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/lint_xmacro.py" "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_xmacro_lint PROPERTIES LABELS cpu)
   add_test(NAME mm_asr_thread_default COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/test_usable_cpus.py")
@@ -37,6 +77,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_catalog_manifest_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_catalog_manifest_test PROPERTIES LABELS cpu)
+  add_test(NAME mm_model_docs_test COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_model_docs.py" --root "${PROJECT_SOURCE_DIR}")
+  set_tests_properties(mm_model_docs_test PROPERTIES LABELS cpu)
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)

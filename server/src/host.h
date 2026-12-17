@@ -78,6 +78,7 @@ struct AsrParams {
   // the model for no timestamps (Whisper then decodes without timestamp tokens: faster, the OpenAI-reference contract).
   bool segment_timestamps = true;
   bool translate = false;         // /v1/audio/translations
+  bool partial_text = false;      // stream=true: ask the model for text deltas while it decodes (MM_REQ_PARTIAL_TEXT)
   json control = json::object();  // model-specific (e.g. Indic decoder), mm_asr_params.control_json
   std::vector<float> pcm;  // mono float32
   int sample_rate = 16000;

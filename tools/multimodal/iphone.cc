@@ -960,6 +960,9 @@ class PhoneRunner final : public RemoteRunner {
 
   int local_port() const { return forward_->port(); }
 
+  // The app is gone without a final status: iOS stopped it (at its memory limit, or after a crash).
+  void mark_stopped_silently() { stopped_silently_ = true; }
+
   json status() {
     const auto local = scratch_ / "status.json";
     return session_.pull("Documents/logs/status.json", local) ? read_json(local) : json::object();
@@ -994,6 +997,10 @@ class PhoneRunner final : public RemoteRunner {
         // iOS stops an app at its memory limit without a message: a failure with the peak at the limit is that.
         if (const double limit = state.value("memory_limit_mib", 0.0); limit > 0 && peak >= 0.95 * limit)
           target << "{\"level\":\"error\",\"error\":\"iOS stopped the runner app at its memory limit (out of memory)\"}\n";
+        // The status is written once a second, so it can miss the allocation that crossed the limit.
+        else if (stopped_silently_)
+          target << "{\"level\":\"error\",\"error\":\"iOS stopped the runner app while it was loading "
+                    "(out of memory or a crash)\"}\n";
         target << "{\"event\":\"iphone_memory\",\"footprint_peak_mib\":" << peak;
         if (const double limit = state.value("memory_limit_mib", 0.0); limit > 0) target << ",\"memory_limit_mib\":" << limit;
         target << "}\n";
@@ -1027,6 +1034,7 @@ class PhoneRunner final : public RemoteRunner {
   fs::path scratch_;
   std::unique_ptr<Forwarder> forward_;
   bool stopped_ = false;
+  bool stopped_silently_ = false;
 };
 
 std::mutex active_mutex;
@@ -1105,6 +1113,11 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
   if (options.verbose) say("runner app started; forwarding 127.0.0.1:" + std::to_string(port) + " to the iPhone");
   const auto deadline = Clock::now() + options.load_timeout;
   auto next_status = Clock::now() + 3s;
+  // The app rewrites its status every second with a new "beat". A beat that stops changing, or a new process for the
+  // same job, means iOS stopped the app without a message; apps without a beat are waited for until the timeout.
+  std::string beat;
+  auto beat_changed = Clock::now();
+  int app_pid = 0;
   httplib::Client health("127.0.0.1", port);
   health.set_connection_timeout(1s);
   health.set_read_timeout(2s);
@@ -1123,6 +1136,20 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
         const auto detail = remote->collect_log(log);
         remote->stop();
         throw runner_failure(log, options.model.empty() ? runner : options.model, true, detail);
+      }
+      if (state.value("job_id", "") == job_id && state.contains("beat")) {
+        const int pid = state.value("pid", 0);
+        if (state["beat"].dump() != beat || state.value("background", false)) {
+          beat = state["beat"].dump();
+          beat_changed = Clock::now();
+        }
+        if ((app_pid != 0 && pid != app_pid) || Clock::now() - beat_changed > 15s) {
+          remote->mark_stopped_silently();
+          const auto detail = remote->collect_log(log);
+          remote->stop();
+          throw runner_failure(log, options.model.empty() ? runner : options.model, true, detail);
+        }
+        if (app_pid == 0) app_pid = pid;
       }
     }
     std::this_thread::sleep_for(200ms);

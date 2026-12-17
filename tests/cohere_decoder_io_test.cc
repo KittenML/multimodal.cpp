@@ -1,0 +1,60 @@
+#include "../models/cohere_asr/decoder_io.h"
+
+#include "../models/cohere_asr/cpu_backend.h"
+
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+
+int main() {
+  using namespace mm_cohere_asr;
+  constexpr int width = 32;
+  constexpr int vocab = 3;
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+      ggml_init({1 << 20, nullptr, true}), ggml_free);
+  const std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(
+      init_cpu_backend(), ggml_backend_free);
+  if (!ctx || !backend) return 1;
+
+  auto* weights = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_BF16, width, vocab);
+  auto* ids = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, 2);
+  std::array<ggml_bf16_t, width * vocab> rows{};
+  rows[0] = ggml_fp32_to_bf16(1);
+  rows[1] = ggml_fp32_to_bf16(2);
+  rows[width] = ggml_fp32_to_bf16(-1);
+  rows[width + 1] = ggml_fp32_to_bf16(3);
+  rows[2 * width + 1] = ggml_fp32_to_bf16(-2);
+  const std::array<int32_t, 2> prompt = {2, 0};
+
+  auto* hidden = embed_tokens(ctx.get(), weights, ids);
+  auto* logits = project_logits(ctx.get(), weights, hidden);
+  auto* graph = ggml_new_graph(ctx.get());
+  ggml_build_forward_expand(graph, logits);
+  const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
+      ggml_backend_alloc_ctx_tensors(ctx.get(), backend.get()), ggml_backend_buffer_free);
+  if (!buffer) return 1;
+  ggml_backend_tensor_set(weights, rows.data(), 0, sizeof(rows));
+  ggml_backend_tensor_set(ids, prompt.data(), 0, sizeof(prompt));
+  if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS) return 1;
+
+  std::array<ggml_bf16_t, 2 * vocab> output{};
+  ggml_backend_tensor_get(logits, output.data(), 0, sizeof(output));
+  // Dot products for the selected rows, in prompt order and then vocabulary order.
+  const std::array<float, 2 * vocab> expected = {-4, -6, 4, 5, 5, -4};
+  for (size_t i = 0; i < expected.size(); ++i) {
+    if (ggml_bf16_to_fp32(output[i]) != expected[i]) {
+      std::cerr << "Cohere logit mismatch at " << i << '\n';
+      return 1;
+    }
+  }
+
+  try {
+    project_logits(ctx.get(), weights, ids);
+  } catch (const std::invalid_argument&) {
+    return 0;
+  }
+  std::cerr << "Cohere projection accepted invalid hidden states\n";
+  return 1;
+}

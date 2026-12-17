@@ -319,6 +319,69 @@ MULTIMODAL_RUNNER_DIR="$PWD/build/kitten-asr/bin" \
 
 Choose `kitten-asr-small-enhanced` or `kitten-asr-medium-enhanced` for the Enhanced checkpoints. For GPU builds, pass `cuda 89` or `rocm gfx1100` to the SDK script with the architecture for your GPU. On Apple silicon, pass `metal` to the SDK script and add `-DCMAKE_OSX_ARCHITECTURES=arm64 -DMM_CPU_ISA=NEON` to the CMake configure command.
 
+### Cohere Transcribe
+
+Cohere Transcribe 2.0 support, including Nano and the quantized packs, lives in `models/cohere_asr` and runs on a shared ggml build. On Linux, build ggml with every x86-64 or Arm CPU variant, then the CLI and runner. Run the model page commands in the same shell.
+
+```sh
+git init -q build/ggml-source
+git -C build/ggml-source fetch --depth 1 https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167
+git -C build/ggml-source checkout --detach FETCH_HEAD
+cmake -S build/ggml-source -B build/ggml-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGGML_LLAMAFILE=ON \
+  -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF
+cmake --build build/ggml-build --parallel 2
+cmake --install build/ggml-build --prefix "$PWD/build/ggml-sdk"
+cmake --preset cpu -B build/cohere -DMM_MODELS='stub;cohere_asr' -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk"
+cmake --build build/cohere --parallel 2 --target multimodal multimodal-server
+export PATH="$PWD/build/cohere/bin:$PATH" MULTIMODAL_RUNNER_DIR="$PWD/build/cohere/bin"
+multimodal pull cohere-transcribe-2.0
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+multimodal run cohere-transcribe-2.0 speech.wav
+```
+
+For an NVIDIA GPU, replace `-DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON` in the ggml configure command with `-DGGML_CUDA=ON -DGGML_CUDA_GRAPHS=ON -DCMAKE_CUDA_ARCHITECTURES=89 '-DCMAKE_INSTALL_RPATH=$ORIGIN'`, using your GPU's compute capability, and configure with `--preset cuda`. For an AMD GPU, use `-DGGML_HIP=ON -DGPU_TARGETS=gfx1100 '-DCMAKE_INSTALL_RPATH=$ORIGIN'` with the `gfx` target of your GPU, and configure with `--preset rocm -DCMAKE_HIP_ARCHITECTURES=gfx1100`. On WSL2, follow the [ROCm driver setup](hardware/amd.md#wsl2) first. On Apple silicon, install the dependencies with `brew install cmake ninja boost nlohmann-json` and replace the same three options with `-DGGML_METAL=ON -DGGML_OPENMP=OFF`. On Linux Arm64, install `gcc-14` and `g++-14` and add `-DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14` to the ggml configure command, because GCC 13 rejects the `+sme` CPU variant. On Windows, complete the [Windows setup](#windows) and use Git Bash. Configure ggml with `-G "Visual Studio 17 2022" -A x64 -DBUILD_SHARED_LIBS=ON -DGGML_LLAMAFILE=ON -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF`, so the runner picks the fastest CPU variant for the machine it runs on, add `--config Release` to its build and install, and configure with `--preset windows-cpu "-DCMAKE_TOOLCHAIN_FILE=$PWD/build/vcpkg/scripts/buildsystems/vcpkg.cmake"`. Build all targets with `cmake --build build/cohere --config Release --parallel 2`, run `cmake --install build/cohere --config Release --prefix "$PWD/build/cohere-install"` to place the ggml DLLs, including the `ggml-cpu-*.dll` variants, beside the executables, and use `build/cohere-install/bin` for `PATH` and `MULTIMODAL_RUNNER_DIR`.
+
+For Android, build the Android package on a Linux x86-64 host. It holds the `multimodal` CLI with the Cohere runner and every other Android runner. Install [rustup](https://rustup.rs) first. The build runs 3 compile jobs by default; set `CMAKE_BUILD_PARALLEL_LEVEL` to change that.
+
+```sh
+bash tools/release_linux_deps.sh
+curl -fsSL --create-dirs https://dl.google.com/android/repository/android-ndk-r27c-linux.zip -o build/ndk.zip
+unzip -q build/ndk.zip -d build
+export ANDROID_NDK="$PWD/build/android-ndk-r27c"
+rustup target add aarch64-linux-android
+bash tools/package_release.sh dev android-arm64 cpu dist
+```
+
+Then, in `dist`, follow the [Android guide](hardware/android.md#install-with-adb) from its `adb push` command and run the model page commands on the phone.
+
+To build the pack yourself, convert the publisher checkpoint with [`uv`](https://docs.astral.sh/uv/) and Python 3.11 or later. The conversion needs about 8.5 GB of free disk.
+
+```sh
+uvx --from huggingface_hub hf download CohereLabs/cohere-transcribe-2.0 \
+  --revision e7a14c47621a0b2f905fe22e42f601ac0e218201 --local-dir build/cohere-checkpoint
+python3 tools/convert_cohere_transcribe_gguf.py build/cohere-checkpoint cohere-transcribe-2.0-bf16.gguf
+```
+
+The converter checks the checkpoint digest and prints the SHA-256 of the 4.3 GB BF16 pack, which matches the file that `multimodal pull` downloads.
+
+For Cohere Transcribe 2.0 Nano, download and convert the Nano checkpoint. Build `multimodal-cli` and `vc-gguf-quantize` with `cmake --build build/cohere --parallel 2 --target multimodal-cli vc-gguf-quantize`, then run Nano with `multimodal-cli --model cohere-transcribe-2.0-nano --device-kind cpu --pack cohere-transcribe-2.0-nano-bf16.gguf --audio speech.wav`.
+
+```sh
+uvx --from huggingface_hub hf download CohereLabs/cohere-transcribe-2.0-nano \
+  --revision d99838e261282b5198596c33d7a106ca66230ff0 --local-dir build/cohere-nano-checkpoint
+python3 tools/convert_cohere_transcribe_gguf.py --model cohere-transcribe-2.0-nano \
+  build/cohere-nano-checkpoint cohere-transcribe-2.0-nano-bf16.gguf
+```
+
+To make a Q8_0 or Q4_K pack from either BF16 pack, quantize it and keep the decoder token embedding and the boundary head's `sub` table in BF16. Load a quantized pack with the model name of its BF16 source.
+
+```sh
+vc-gguf-quantize cohere-transcribe-2.0-bf16.gguf cohere-transcribe-2.0-q8_0.gguf q8_0 \
+  --keep token_embedding --keep boundary_head.sub --threads 8
+vc-gguf-quantize cohere-transcribe-2.0-bf16.gguf cohere-transcribe-2.0-q4_k.gguf q4_k \
+  --keep token_embedding --keep boundary_head.sub --threads 8
+```
+
 ## Image runtime
 
 On Ubuntu, install `pkg-config`, `libpng-dev`, `libicu-dev`, `libopenblas-dev` and `jq`. Select CPU (default), CUDA or ROCm in Bash. Set `MM_IMAGE_BACKEND` to `cuda` or `rocm`. The GPU targets default to RTX 4090 (sm89) and RX 7900 XTX (gfx1100). For another GPU, export `CUDAARCHS` (for example `75` for T4, `86` for RTX 30 series, `90` for H100, `100` for B200, `120` for RTX 5090) or `HIPARCHS` with the `gfx` name that `rocminfo` lists (for example `gfx1201` for RX 9070 XT or `gfx942` for MI300X). Install the corresponding GPU dependencies above.
