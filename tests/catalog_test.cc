@@ -273,14 +273,25 @@ int main(int argc, char** argv) {
             "Mithi should keep the CPU on the desktop packages that build it");
     require(mm::render_show(find(catalog, "kyutai")).find("linux-x86_64, windows only") != std::string::npos,
             "Kyutai show should name its CPU platforms");
-    // The Android package ships the Cohere runner, so every Cohere pack runs on the phone's CPU. The iPhone app does
-    // not carry it.
+    // The Android package and the iPhone runner app ship the Cohere runner. Every Cohere pack runs on the Android
+    // CPU; on the iPhone, the 4.3 GB 2.0 bf16 pack is above the app's memory limit, so only the other packs are offered.
     for (const auto* id : {"cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"}) {
       for (const auto* tag : {"bf16", "q8_0", "q4_k"}) {
         const auto pack = std::string(id) + ":" + tag;
         require(cpu_here("android-arm64", id, tag), pack + " should run on the Android CPU");
-        require(!cpu_here("ios-arm64", id, tag), pack + " should be refused on the iPhone CPU");
+        const bool fits_iphone = std::string(id) != "cohere-transcribe-2.0" || std::string(tag) != "bf16";
+        require(cpu_here("ios-arm64", id, tag) == fits_iphone,
+                pack + (fits_iphone ? " should run on the iPhone CPU" : " should be refused on the iPhone CPU"));
       }
+    }
+    // Both CUDA archives (Linux and Windows) carry a CUDA build of the Cohere runner.
+    for (const auto* platform : {"linux-x86_64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      const auto& backends = find(there, "cohere-transcribe-2.0").precisions.at("bf16").backends;
+      require(std::find(backends.begin(), backends.end(), "cuda") != backends.end(),
+              std::string("Cohere Transcribe should be offered on CUDA on ") + platform);
     }
     // The published VieNeu CPU pack is the x86 one; the Arm64 backend needs a source-built pack. The GPU runner ships
     // only in the Linux packages.
