@@ -830,16 +830,28 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
     const std::string name = "encoder.pre_encode.conv." + std::to_string(index);
     auto* w = half_weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
     const int padding = kernel / 2;
-    // On the device a direct depthwise kernel replaces im2col plus a batched product of 3 x 3 patches.
-    auto* y = !depthwise ? ggml_conv_2d(g, w, input, stride, stride, padding, padding, 1, 1)
-              : direct_cuda_ ? ggml_conv_2d_dw_direct(g, w, input, stride, stride, padding, padding, 1, 1)
-                             : ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1);
+    Tensor* y = nullptr;
+    if (depthwise) {
+      // On the device a direct depthwise kernel replaces im2col plus a batched product of 3 x 3 patches.
+      y = direct_cuda_ ? ggml_conv_2d_dw_direct(g, w, input, stride, stride, padding, padding, 1, 1)
+                       : ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1);
+    } else {
+      // ggml_conv_2d's product for one input already lies in [width, height, channels] order; ggml_conv_2d then
+      // copies it only to move the batch axis of size 1.
+      auto* columns = ggml_im2col(g, w, input, stride, stride, padding, padding, 1, 1, true, w->type);
+      y = ggml_mul_mat(g, ggml_reshape_2d(g, columns, columns->ne[0], ggml_nelements(columns) / columns->ne[0]),
+                       ggml_reshape_2d(g, w, w->ne[0] * w->ne[1] * w->ne[2], w->ne[3]));
+      y = ggml_reshape_3d(g, y, columns->ne[1], columns->ne[2], w->ne[3]);
+    }
     auto* b = vector_weight(name + ".bias", channels);
-    return ggml_add(g, y, ggml_reshape_3d(g, b, 1, 1, channels));
+    return ggml_add_inplace(g, y, ggml_reshape_3d(g, b, 1, 1, channels));
   };
-  x = ggml_silu(g, conv(x, 0, 3, 2, false));
-  x = ggml_silu(g, conv(conv(x, 2, 3, 2, true), 3, 1, 1, false));
-  x = ggml_silu(g, conv(conv(x, 5, 3, 2, true), 6, 1, 1, false));
+  // The bias and activation write over each product in place. The first product is the largest tensor in the
+  // encoder (115 MB for a 35 s chunk); with a separate sum the allocator held it twice beside the next convolution's
+  // columns, which set the size of the whole encoder buffer.
+  x = ggml_silu_inplace(g, conv(x, 0, 3, 2, false));
+  x = ggml_silu_inplace(g, conv(conv(x, 2, 3, 2, true), 3, 1, 1, false));
+  x = ggml_silu_inplace(g, conv(conv(x, 5, 3, 2, true), 6, 1, 1, false));
   const auto frames = x->ne[1];
   x = ggml_cont(g, ggml_permute(g, x, 0, 2, 1, 3));
   return linear(g, ggml_reshape_2d(g, x, 16 * channels, frames), "encoder.pre_encode.out", encoder_width_, true);
