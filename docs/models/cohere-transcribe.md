@@ -10,7 +10,7 @@ Save a recording as `speech.wav` or download this sample.
 curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
 ```
 
-Build the runner using the [source setup](../build.md#cohere-transcribe), which also sets `MULTIMODAL_RUNNER_DIR` to the directory containing the built server. Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
 ```sh
 multimodal pull cohere-transcribe-2.0

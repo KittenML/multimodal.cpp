@@ -74,9 +74,10 @@ jobs:
           # vendored sources (e.g. pcre2 for Mithi) still declare cmake_minimum_required < 3.5, which CMake 4 rejects
           CMAKE_POLICY_VERSION_MINIMUM: "3.5"
         run: |
-          # Every macOS runner (Metal and CPU-only ones): the phone runs what a Mac runs.
+          # Every macOS runner (Metal and CPU-only ones): the phone runs what a Mac runs. Recipes with "iphone": false
+          # are desktop only.
           runners="${{ inputs.ios_runners }}"
-          [[ -n $runners ]] || runners=$(python3 -c "import json; p = json.load(open('packaging/runners.json'))['platforms']; print(' '.join(dict.fromkeys([*p['macos-arm64-metal'], *p['macos-arm64-cpu']])))")
+          [[ -n $runners ]] || runners=$(python3 -c "import json; p = json.load(open('packaging/runners.json'))['platforms']; mac = [p['macos-arm64-metal'], p['macos-arm64-cpu']]; print(' '.join(name for name in dict.fromkeys([*mac[0], *mac[1]]) if all(r.get(name, {}).get('iphone', True) for r in mac)))")
           echo "runners: $runners"
           # CFBundleVersion must be numbers: date and run number. The CLI reinstalls when it differs from the phone's.
           MM_IOS_APP_VERSION="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}" \
