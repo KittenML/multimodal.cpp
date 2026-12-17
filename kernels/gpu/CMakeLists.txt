@@ -2,13 +2,32 @@
 # Build flags use C++17 and -O3, with FMA contraction and fast math disabled.
 # The conv family is split per tap count (conv/vck_conv1d_k<K>.cu instantiate the tile kernels for one K each) so
 # the slowest translation unit compiles in parallel with the others.
+if(MM_VCK_ROOT)
+  add_library(vck SHARED IMPORTED GLOBAL)
+  set_target_properties(vck PROPERTIES
+    IMPORTED_LOCATION "${MM_VCK_ROOT}/lib/libvck.so"
+    IMPORTED_SONAME "libvck.so"
+    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  if(MM_GPU STREQUAL "CUDA")
+    target_link_libraries(vck INTERFACE CUDA::cudart_static)
+  else()
+    target_compile_definitions(vck INTERFACE VCK_HIP=1)
+  endif()
+  add_library(multimodal::vck ALIAS vck)
+  install(IMPORTED_RUNTIME_ARTIFACTS vck LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  return()
+endif()
+
 set(_vck_src conv/vck_conv1d.cu conv/vck_conv1d_k1.cu conv/vck_conv1d_k2.cu conv/vck_conv1d_k3.cu
   conv/vck_conv1d_k5.cu conv/vck_conv1d_k7.cu conv/vck_conv1d_k11.cu rnn/vck_lstm.cu norm/vck_norm.cu)
 list(TRANSFORM _vck_src PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 add_library(vck SHARED ${_vck_src})
 target_compile_definitions(vck PRIVATE VCK_BUILDING_LIBRARY)
-install(TARGETS vck LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(MM_VCK_SDK_ONLY)
+  install(TARGETS vck LIBRARY DESTINATION lib COMPONENT VckSDK)
+else()
+  install(TARGETS vck LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 target_include_directories(vck PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 if(MM_GPU STREQUAL "CUDA")
   # The shared kernels are supported on CUDA architectures sm_70 and newer.
