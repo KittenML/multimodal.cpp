@@ -537,6 +537,7 @@ class Transcriber::Model {
   std::array<Tensor*, 2> cross_keys_values(ggml_context* g, Tensor* encoded, int layer);
   Tensor* convolution(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* subsample(ggml_context* g, Tensor* x);
+  Tensor* subsample_convolutions(ggml_context* g, Tensor* x);
   Tensor* encoder(ggml_context* g, Tensor* audio, Tensor** positions, int depth, std::array<Tensor*, 2>* taps);
   Tensor* temporal_conv(ggml_context* g, Tensor* x, const std::string& name, int kernel, int dilation, int out);
   Tensor* pointwise(ggml_context* g, Tensor* x, const std::string& name, int out);
@@ -1120,7 +1121,7 @@ std::array<Tensor*, 2> Transcriber::Model::cross_keys_values(ggml_context* g, Te
           attention_projection(g, linear(g, encoded, name + ".v_proj", 1024), 128, "", nullptr)};
 }
 
-Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
+Tensor* Transcriber::Model::subsample_convolutions(ggml_context* g, Tensor* x) {
   constexpr int channels = 256;
   auto conv = [&](Tensor* input, int index, int kernel, int stride, bool depthwise) {
     const std::string name = "encoder.pre_encode.conv." + std::to_string(index);
@@ -1156,7 +1157,32 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
   x = ggml_silu_inplace(g, conv(conv(x, 5, 3, 2, true), 6, 1, 1, false));
   const auto frames = x->ne[1];
   x = ggml_cont(g, ggml_permute(g, x, 0, 2, 1, 3));
-  return linear(g, ggml_reshape_2d(g, x, 16 * channels, frames), "encoder.pre_encode.out", encoder_width_, true);
+  return ggml_reshape_2d(g, x, 16 * channels, frames);
+}
+
+Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
+  constexpr int64_t stride = 8;
+  constexpr int64_t tile = 64;
+  const auto frames = encoder_frames(x->ne[1]);
+  Tensor* features = nullptr;
+  if (direct_cuda_ && frames > tile) {
+    // The three stride-two convolutions see seven mel frames on either side of an output frame. Keep one extra
+    // output frame on the left of interior tiles and include the right halo in the last stride of each tile.
+    // The allocator can then reuse the large intermediate convolution activations between tiles.
+    for (int64_t begin = 0; begin < frames; begin += tile) {
+      const auto end = std::min(frames, begin + tile);
+      const auto start = std::max<int64_t>(0, begin - 1);
+      const auto first_mel = start * stride;
+      const auto last_mel = std::min(x->ne[1], end * stride);
+      auto* audio = ggml_view_2d(g, x, x->ne[0], last_mel - first_mel, x->nb[1], first_mel * x->nb[1]);
+      auto* part = subsample_convolutions(g, audio);
+      part = ggml_view_2d(g, part, part->ne[0], end - begin, part->nb[1], (begin - start) * part->nb[1]);
+      features = features ? ggml_concat(g, features, part, 1) : part;
+    }
+  } else {
+    features = subsample_convolutions(g, x);
+  }
+  return linear(g, features, "encoder.pre_encode.out", encoder_width_, true);
 }
 
 Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::string& name) {
