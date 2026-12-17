@@ -752,8 +752,10 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
     const std::string name = "encoder.pre_encode.conv." + std::to_string(index);
     auto* w = half_weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
     const int padding = kernel / 2;
-    auto* y = depthwise ? ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1)
-                        : ggml_conv_2d(g, w, input, stride, stride, padding, padding, 1, 1);
+    // On the device a direct depthwise kernel replaces im2col plus a batched product of 3 x 3 patches.
+    auto* y = !depthwise ? ggml_conv_2d(g, w, input, stride, stride, padding, padding, 1, 1)
+              : direct_cuda_ ? ggml_conv_2d_dw_direct(g, w, input, stride, stride, padding, padding, 1, 1)
+                             : ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1);
     auto* b = vector_weight(name + ".bias", channels);
     return ggml_add(g, y, ggml_reshape_3d(g, b, 1, 1, channels));
   };
@@ -778,10 +780,22 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
   auto* a = ggml_view_2d(g, x, width, frames, x->nb[1], 0);
   auto* b = ggml_view_2d(g, x, width, frames, x->nb[1], width * x->nb[0]);
   x = ggml_mul(g, a, ggml_sigmoid(g, b));
-  x = ggml_cont(g, ggml_transpose(g, x));
-  auto* w = ggml_reshape_4d(g, half_weight(name + ".depthwise_conv.weight", {9, 1, width}), 9, 1, 1, width);
-  x = ggml_conv_2d_dw(g, w, ggml_reshape_4d(g, x, frames, 1, width, 1), 1, 1, 4, 0, 1, 1);
-  x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
+  auto* w = half_weight(name + ".depthwise_conv.weight", {9, 1, width});
+  if (direct_cuda_) {
+    // The direct depthwise kernel reads channel-interleaved data, so x stays [width, frames], viewed as
+    // frames x 1 x width with the channel stride smallest; its output has the same layout. In that
+    // layout the kernel also reads the weights tap-major, [9][width], so the kernel is transposed.
+    auto* taps = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, w, 9, width)));
+    auto* kernel = ggml_permute(g, ggml_reshape_4d(g, taps, width, 9, 1, 1), 3, 0, 1, 2);
+    auto* view = ggml_permute(g, ggml_reshape_4d(g, x, width, frames, 1, 1), 2, 0, 1, 3);
+    x = ggml_conv_2d_dw_direct(g, kernel, view, 1, 1, 4, 0, 1, 1);
+    x = ggml_reshape_2d(g, ggml_permute(g, x, 1, 2, 0, 3), width, frames);
+  } else {
+    x = ggml_cont(g, ggml_transpose(g, x));
+    auto* kernel = ggml_reshape_4d(g, w, 9, 1, 1, width);
+    x = ggml_conv_2d_dw(g, kernel, ggml_reshape_4d(g, x, frames, 1, width, 1), 1, 1, 4, 0, 1, 1);
+    x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
+  }
   auto channel = [&](const char* suffix) { return vector_weight(name + suffix, width); };
   x = ggml_add(g, x, channel(".depthwise_conv.bias"));
   x = ggml_sub(g, x, channel(".batch_norm.running_mean"));
