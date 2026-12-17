@@ -18,6 +18,7 @@
 #include <cmath>
 #include <complex>
 #include <future>
+#include <iterator>
 #include <numbers>
 #include <numeric>
 #include <random>
@@ -537,6 +538,7 @@ class Transcriber::Model {
   std::array<Tensor*, 2> cross_keys_values(ggml_context* g, Tensor* encoded, int layer);
   Tensor* convolution(ggml_context* g, Tensor* x, const std::string& name);
   Tensor* subsample(ggml_context* g, Tensor* x);
+  Tensor* subsample_convolutions(ggml_context* g, Tensor* x);
   Tensor* encoder(ggml_context* g, Tensor* audio, Tensor** positions, int depth, std::array<Tensor*, 2>* taps);
   Tensor* temporal_conv(ggml_context* g, Tensor* x, const std::string& name, int kernel, int dilation, int out);
   Tensor* pointwise(ggml_context* g, Tensor* x, const std::string& name, int out);
@@ -548,6 +550,7 @@ class Transcriber::Model {
   void guarded(const std::function<bool()>& cancelled, const std::function<void()>& work);
   void set_cross_masks(std::span<const int64_t> frames);
   void build_encoder(int64_t mel_frames, Pass pass);
+  void load_timing_weights();
   void read_timing(const TimingTensors& heads, TimingScores& timing) const;
   std::vector<float> features(std::span<const float> pcm);
   void encode(const std::vector<float>& features, int slot, const std::function<void()>& while_running = {},
@@ -600,6 +603,10 @@ class Transcriber::Model {
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> vector_buffer_{
       nullptr, ggml_backend_buffer_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer_{
+      nullptr, ggml_backend_buffer_free};
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> timing_weights_{nullptr, ggml_free};
+  std::vector<PackTensor> pending_timing_weights_;
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> timing_buffer_{
       nullptr, ggml_backend_buffer_free};
   // Kept across chunks and requests: the decoder memory buffer, which grows to the largest group, and the executors
   // with their compute buffers.
@@ -772,9 +779,29 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       throw std::runtime_error("Cohere GGUF requires BF16 or ggml block-quantized tensors");
     }
   }
+  const auto is_timing_weight = [](std::string_view name) { return name.starts_with("aux_ctc."); };
   auto* context = weights_.get();
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> pack_tensors{nullptr, ggml_free};
+  if (direct_cuda_) {
+    size_t timing_count = 0;
+    for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
+      timing_count += is_timing_weight(tensor->name);
+    }
+    // Separate the tensor headers as ggml allocates a device buffer for every tensor in a context.
+    pack_tensors = std::move(weights_);
+    const auto total = static_cast<size_t>(last + 1);
+    const auto overhead = ggml_tensor_overhead();
+    weights_.reset(ggml_init({(total - timing_count) * overhead, nullptr, true}));
+    timing_weights_.reset(ggml_init({timing_count * overhead, nullptr, true}));
+    if (!weights_ || !timing_weights_) throw std::runtime_error("cannot allocate Cohere weight contexts");
+  }
   for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
-    by_name_.emplace(tensor->name, tensor);
+    auto* weight = tensor;
+    if (timing_weights_) {
+      weight = ggml_dup_tensor(is_timing_weight(tensor->name) ? timing_weights_.get() : weights_.get(), tensor);
+      ggml_set_name(weight, tensor->name);
+    }
+    by_name_.emplace(weight->name, weight);
   }
   vector_ctx_.reset(ggml_init({2 * ggml_tensor_overhead() * by_name_.size(), nullptr, true}));
   for (const auto& [name, tensor] : by_name_) {
@@ -819,7 +846,16 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     if (!group_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
     ggml_backend_buffer_set_usage(group_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   }
-  buffer_.reset(place_weights(*pack_file_, placed, weights_.get(), device));
+  if (timing_weights_) {
+    std::vector<PackTensor> text_weights;
+    text_weights.reserve(placed.size());
+    std::partition_copy(placed.begin(), placed.end(), std::back_inserter(pending_timing_weights_),
+                        std::back_inserter(text_weights),
+                        [&](const PackTensor& entry) { return is_timing_weight(entry.tensor->name); });
+    buffer_.reset(place_weights(*pack_file_, text_weights, weights_.get(), device));
+  } else {
+    buffer_.reset(place_weights(*pack_file_, placed, weights_.get(), device));
+  }
   vector_buffer_.reset(ggml_backend_alloc_ctx_tensors(vector_ctx_.get(), device));
   if (!vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -1120,7 +1156,7 @@ std::array<Tensor*, 2> Transcriber::Model::cross_keys_values(ggml_context* g, Te
           attention_projection(g, linear(g, encoded, name + ".v_proj", 1024), 128, "", nullptr)};
 }
 
-Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
+Tensor* Transcriber::Model::subsample_convolutions(ggml_context* g, Tensor* x) {
   constexpr int channels = 256;
   auto conv = [&](Tensor* input, int index, int kernel, int stride, bool depthwise) {
     const std::string name = "encoder.pre_encode.conv." + std::to_string(index);
@@ -1156,7 +1192,32 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
   x = ggml_silu_inplace(g, conv(conv(x, 5, 3, 2, true), 6, 1, 1, false));
   const auto frames = x->ne[1];
   x = ggml_cont(g, ggml_permute(g, x, 0, 2, 1, 3));
-  return linear(g, ggml_reshape_2d(g, x, 16 * channels, frames), "encoder.pre_encode.out", encoder_width_, true);
+  return ggml_reshape_2d(g, x, 16 * channels, frames);
+}
+
+Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
+  constexpr int64_t stride = 8;
+  constexpr int64_t tile = 64;
+  const auto frames = encoder_frames(x->ne[1]);
+  Tensor* features = nullptr;
+  if (direct_cuda_ && frames > tile) {
+    // The three stride-two convolutions see seven mel frames on either side of an output frame. Keep one extra
+    // output frame on the left of interior tiles and include the right halo in the last stride of each tile.
+    // The allocator can then reuse the large intermediate convolution activations between tiles.
+    for (int64_t begin = 0; begin < frames; begin += tile) {
+      const auto end = std::min(frames, begin + tile);
+      const auto start = std::max<int64_t>(0, begin - 1);
+      const auto first_mel = start * stride;
+      const auto last_mel = std::min(x->ne[1], end * stride);
+      auto* audio = ggml_view_2d(g, x, x->ne[0], last_mel - first_mel, x->nb[1], first_mel * x->nb[1]);
+      auto* part = subsample_convolutions(g, audio);
+      part = ggml_view_2d(g, part, part->ne[0], end - begin, part->nb[1], (begin - start) * part->nb[1]);
+      features = features ? ggml_concat(g, features, part, 1) : part;
+    }
+  } else {
+    features = subsample_convolutions(g, x);
+  }
+  return linear(g, features, "encoder.pre_encode.out", encoder_width_, true);
 }
 
 Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::string& name) {
@@ -1381,6 +1442,7 @@ void Transcriber::Model::build_encoder(int64_t mel_frames, Pass pass) {
   // Marked unbuilt until the rebuild completes.
   graph.mel_frames = 0;
   graph.pass = pass;
+  if (pass != Pass::kText) load_timing_weights();
   graph.build.clear();
   auto* g = graph.build.ctx.get();
   graph.audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, mel_frames);
@@ -1415,6 +1477,23 @@ void Transcriber::Model::build_encoder(int64_t mel_frames, Pass pass) {
   }
   encoder_run_.prepare(graph.build.graph, accelerator_.get(), backend_.get(), direct_cuda_);
   graph.mel_frames = mel_frames;
+}
+
+void Transcriber::Model::load_timing_weights() {
+  if (pending_timing_weights_.empty()) return;
+  try {
+    timing_buffer_.reset(
+        place_weights(*pack_file_, pending_timing_weights_, timing_weights_.get(), accelerator_.get()));
+  } catch (...) {
+    // The temporary buffer may have been released after a partial upload. A later request can retry.
+    for (const auto& entry : pending_timing_weights_) {
+      entry.tensor->buffer = nullptr;
+      entry.tensor->data = nullptr;
+    }
+    throw;
+  }
+  ggml_backend_buffer_set_usage(timing_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  pending_timing_weights_.clear();
 }
 
 // Copies the timing heads' scores of a finished encoder run to the host.
