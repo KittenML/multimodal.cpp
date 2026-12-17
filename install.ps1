@@ -26,6 +26,16 @@ function Download-Asset($Name, $Destination) {
     }
 }
 
+function Install-RuntimeLibrary($Library, $Directory) {
+    $destination = Join-Path $Directory $Library.Name
+    if (Test-Path -LiteralPath $destination) { throw "the archive already has $($Library.Name) in $Directory" }
+    try {
+        New-Item -ItemType HardLink -Path $destination -Value $Library.FullName | Out-Null
+    } catch {
+        Copy-Item -LiteralPath $Library.FullName -Destination $destination
+    }
+}
+
 function Install-CudaLibraries($Staged) {
     $runnersRoot = Join-Path $Staged 'libexec\multimodal'
     $runtime = Join-Path $runnersRoot 'runtime'
@@ -53,12 +63,27 @@ function Install-CudaLibraries($Staged) {
             throw "the archive is missing the CUDA runner $runner"
         }
         foreach ($library in $libraries) {
-            $destination = Join-Path $directory $library.Name
-            if (Test-Path -LiteralPath $destination) { throw "the archive already has $($library.Name) in $runner" }
-            try {
-                New-Item -ItemType HardLink -Path $destination -Value $library.FullName | Out-Null
-            } catch {
-                Copy-Item -LiteralPath $library.FullName -Destination $destination
+            Install-RuntimeLibrary $library $directory
+        }
+    }
+}
+
+function Install-GgmlLibraries($Staged) {
+    $root = Join-Path $Staged 'libexec\multimodal'
+    foreach ($backend in 'cpu', 'cuda') {
+        $runtime = Join-Path $root "runtime\ggml\$backend"
+        $manifest = Join-Path $runtime 'runners.txt'
+        if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) { continue }
+        $libraries = @(Get-ChildItem -LiteralPath $runtime -File -Filter 'ggml*.dll')
+        if ('ggml.dll' -notin $libraries.Name) { throw "the archive is missing the $backend ggml library" }
+        foreach ($runner in Get-Content -LiteralPath $manifest) {
+            if ($runner -cnotmatch '^[a-z0-9][a-z0-9-]*\z') { throw 'the ggml manifest contains an invalid runner name' }
+            $directory = Join-Path $root $runner
+            if (-not (Test-Path -LiteralPath (Join-Path $directory 'multimodal-server.exe') -PathType Leaf)) {
+                throw "the archive is missing the ggml runner $runner"
+            }
+            foreach ($library in $libraries) {
+                Install-RuntimeLibrary $library $directory
             }
         }
     }
@@ -201,6 +226,11 @@ try {
         } catch {
             Stop-Install "could not prepare CUDA libraries in $archive" $_.Exception.Message 3
         }
+    }
+    try {
+        Install-GgmlLibraries $staged
+    } catch {
+        Stop-Install "could not prepare ggml libraries in $archive" $_.Exception.Message 3
     }
 
     Show-Stage installing $prefix
