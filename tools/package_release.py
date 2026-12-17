@@ -71,8 +71,6 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     patches = [ROOT / "tools" / "ggml_cpu_type_traits.patch"]
     if variables["backend"] == "rocm":
         patches.append(ROOT / "tools" / "flux_q8f16_ggml.patch")
-    if variables["platform"] == "macos-arm64" and variables["backend"] == "cpu":
-        patches.append(ROOT / "tools" / "speech_ggml_apple_sgemm.patch")
     flags = [expand(flag, variables) for flag in profile]
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (

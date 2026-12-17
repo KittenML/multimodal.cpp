@@ -1,12 +1,12 @@
 """Verify the runner packaging step installs and checks required license files."""
 
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from build_shared_speech_sdk import build as build_speech_sdk
 from package_runner import ROOT, install_sdk
 
 
@@ -18,25 +18,29 @@ with TemporaryDirectory(prefix="mm-runner-notices-") as tmp:
     asr = root / "gguf-asr"
     asr.mkdir()
     sdk = root / "speech"
-    speech_source = root / "speech-source"
-    speech_build = root / "speech-build"
-    (speech_source / "include").mkdir(parents=True)
-    (speech_source / "include/speech.h").touch()
-    (speech_source / "LICENSE").write_text("Fixture for speech.cpp/LICENSE")
-    speech_build.mkdir()
-    (speech_build / "libspeech.so").touch()
-    with patch("build_shared_speech_sdk.subprocess.run"):
-        build_speech_sdk(sdk, root / "ggml", speech_source, speech_build, "linux-x64", "cpu", "1", None)
+    sdk.mkdir()
+    licenses = (
+        ("speech.cpp", "LICENSE", "libspeech.so"),
+    )
+    recipe = json.loads((ROOT / "packaging/runners.json").read_text())["platforms"]["linux-x64-cpu"]["gguf-asr"]
+    outputs = {step[-1].removeprefix("${sdk}/speech/share/licenses/") for step in recipe["sdk"]}
     with patch("package_runner.platform.system", return_value="Linux"), patch("package_runner.relocate_linux"):
         install_sdk(kokoro, root, [])
         assert (kokoro / "licenses/audio.cpp/LICENSE").read_bytes() == (
             ROOT / "models/kokoro/frontend/third_party/audiocpp/LICENSE"
         ).read_bytes()
+        for component, name, library in licenses:
+            notice = f"{component}/{name}"
+            assert notice in outputs, f"the release recipe does not stage {notice}"
+            (asr / library).touch()
+            source = sdk / "share/licenses" / notice
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(f"Fixture for {notice}")
         install_sdk(asr, root, [sdk])
-        notice = asr / "licenses/speech.cpp/LICENSE"
-        assert (asr / "libspeech.so").is_file()
-        assert notice.read_bytes() == (speech_source / "LICENSE").read_bytes()
-        notice.unlink()
+        for component, name, _ in licenses:
+            notice = Path(component) / name
+            assert (asr / "licenses" / notice).read_bytes() == (sdk / "share/licenses" / notice).read_bytes()
+        (asr / "licenses/speech.cpp/LICENSE").unlink()
         try:
             install_sdk(asr, root, [])
         except ValueError as error:
