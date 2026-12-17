@@ -321,6 +321,50 @@ void gated_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
   }
 }
 
+// A depthwise 2D convolution with stride 2 and padding 1 for CPU-only graphs, as in the subsampling stack.
+// src[0] is [width, height, channels] F32, src[1] the [kernel width, kernel height, 1, channels] F16 weights.
+// It rounds as ggml_conv_2d_dw on the CPU backend does, the inputs to F16 and each output's taps summed in double,
+// but reads the input row by row instead of through the im2col matrix, which held nine F16 copies of the input.
+// Its results are not bit-identical to that operation's.
+void strided_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
+  constexpr int64_t stride = 2, pad = 1;
+  const auto* input = dst->src[0];
+  const auto* weight = dst->src[1];
+  const int64_t width = input->ne[0], height = input->ne[1], channels = input->ne[2];
+  const int64_t out_width = dst->ne[0], out_height = dst->ne[1];
+  const int64_t kernel_width = weight->ne[0], kernel_height = weight->ne[1];
+  std::vector<float> rows(static_cast<size_t>(kernel_height * width)), kernel(static_cast<size_t>(kernel_width * kernel_height));
+  std::vector<ggml_fp16_t> half(static_cast<size_t>(width));
+  for (int64_t c = channels * ith / nth; c < channels * (ith + 1) / nth; ++c) {
+    const auto* source = static_cast<const char*>(input->data) + c * input->nb[2];
+    ggml_fp16_to_fp32_row(static_cast<const ggml_fp16_t*>(weight->data) + c * kernel.size(), kernel.data(),
+                          static_cast<int64_t>(kernel.size()));
+    auto* out = reinterpret_cast<float*>(static_cast<char*>(dst->data) + c * dst->nb[2]);
+    for (int64_t oy = 0; oy < out_height; ++oy) {
+      // The input rows under this output row, rounded to F16 values.
+      for (int64_t ky = 0; ky < kernel_height; ++ky) {
+        const int64_t y = oy * stride + ky - pad;
+        if (y < 0 || y >= height) continue;
+        ggml_fp32_to_fp16_row(reinterpret_cast<const float*>(source + y * input->nb[1]), half.data(), width);
+        ggml_fp16_to_fp32_row(half.data(), rows.data() + ky * width, width);
+      }
+      for (int64_t ox = 0; ox < out_width; ++ox) {
+        double sum = 0;
+        for (int64_t ky = 0; ky < kernel_height; ++ky) {
+          const int64_t y = oy * stride + ky - pad;
+          if (y < 0 || y >= height) continue;
+          for (int64_t kx = 0; kx < kernel_width; ++kx) {
+            const int64_t x = ox * stride + kx - pad;
+            if (x < 0 || x >= width) continue;
+            sum += static_cast<double>(kernel[ky * kernel_width + kx] * rows[ky * width + x]);
+          }
+        }
+        out[oy * out_width + ox] = static_cast<float>(sum);
+      }
+    }
+  }
+}
+
 // The values of a decoder pass's inputs besides its tokens, for count tokens at positions position, position + 1,
 // ...: the positions, the same positions as 64-bit cache rows, and the mask over the cache rows each token sees.
 struct StepInputs {
@@ -942,7 +986,11 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
     auto* w = half_weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
     const int padding = kernel / 2;
     Tensor* y = nullptr;
-    if (depthwise) {
+    if (depthwise && !accelerator_ && stride == 2 && padding == 1) {
+      Tensor* args[] = {input, w};
+      y = ggml_custom_4d(g, GGML_TYPE_F32, (input->ne[0] - 1) / 2 + 1, (input->ne[1] - 1) / 2 + 1, channels, 1,
+                         args, 2, strided_depthwise, GGML_N_TASKS_MAX, nullptr);
+    } else if (depthwise) {
       // On the device a direct depthwise kernel replaces im2col plus a batched product of 3 x 3 patches.
       y = direct_cuda_ ? ggml_conv_2d_dw_direct(g, w, input, stride, stride, padding, padding, 1, 1)
                        : ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1);
