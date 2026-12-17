@@ -657,7 +657,8 @@ Tensor* Transcriber::Model::norm(ggml_context* g, Tensor* x, const std::string& 
 
 Tensor* Transcriber::Model::mlp(ggml_context* g, Tensor* x, const std::string& name, int width, bool bias) {
   const auto gate_up = projections(g, x, {{name + ".gate_proj", width}, {name + ".up_proj", width}}, bias);
-  // One kernel applies SiLU to the gate and multiplies by up, with the arithmetic of the two separate ops.
+  // One kernel applies SiLU to the gate and multiplies by up. Its results can differ from the two separate ops in
+  // the last bits, for example where a backend computes exp differently in each kernel.
   return linear(g, ggml_swiglu_split(g, gate_up[0], gate_up[1]), name + ".down_proj", static_cast<int>(x->ne[0]),
                 bias);
 }
