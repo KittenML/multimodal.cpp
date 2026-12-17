@@ -17,7 +17,8 @@ namespace mm_cohere_asr {
 // shares the page cache, so the pack must not be rewritten in place while it is open.
 class PackFile {
  public:
-  explicit PackFile(const std::filesystem::path& path);
+  // map false reads the file through the descriptor only, as on systems without a mapping.
+  explicit PackFile(const std::filesystem::path& path, bool map = true);
   ~PackFile();
   PackFile(const PackFile&) = delete;
   PackFile& operator=(const PackFile&) = delete;

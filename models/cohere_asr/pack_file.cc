@@ -258,7 +258,7 @@ void stream_to_device(const PackFile& pack, std::span<const PackTensor> tensors,
 
 }  // namespace
 
-PackFile::PackFile(const std::filesystem::path& path) {
+PackFile::PackFile(const std::filesystem::path& path, bool map) {
 #ifdef _WIN32
   const HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -270,6 +270,7 @@ PackFile::PackFile(const std::filesystem::path& path) {
     fail("cannot open Cohere GGUF");
   }
   size_ = static_cast<uint64_t>(length.QuadPart);
+  (void)map;
 #else
   const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
   struct stat status {};
@@ -281,7 +282,7 @@ PackFile::PackFile(const std::filesystem::path& path) {
   }
   size_ = static_cast<uint64_t>(status.st_size);
   // A failed mapping is not an error: every device can still be filled through read.
-  void* mapping = ::mmap(nullptr, size_, PROT_READ, MAP_SHARED, fd, 0);
+  void* mapping = map ? ::mmap(nullptr, size_, PROT_READ, MAP_SHARED, fd, 0) : MAP_FAILED;
   if (mapping != MAP_FAILED) mapped_ = static_cast<const uint8_t*>(mapping);
 #endif
 }
