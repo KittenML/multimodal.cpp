@@ -32,7 +32,7 @@ env:
 
 jobs:
   ios-app:
-    # The iPhone runner app that `multimodal --device iphone` installs. Every desktop archive carries it.
+    # Build the iPhone runner app once for the release and read its metadata in each desktop package.
     name: iPhone runner app
     runs-on: macos-15
     timeout-minutes: 300
@@ -533,7 +533,7 @@ jobs:
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE" \
             --workdir "$GITHUB_WORKSPACE" \
             --env GITHUB_ACTIONS --env CMAKE_BUILD_PARALLEL_LEVEL --env MULTIMODAL_BACKEND \
-            --env MULTIMODAL_IOS_APP_DIR \
+            --env MULTIMODAL_IOS_APP_DIR --env GITHUB_REF_TYPE \
             --env DEBIAN_FRONTEND=noninteractive \
             --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
             "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist --assemble runner-parts "${options[@]}"
@@ -686,6 +686,10 @@ jobs:
         with:
           pattern: multimodal-*
           path: packages
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-runner-app
+          path: ios
       - name: Verify and publish archives
         env:
           GH_TOKEN: ${{ github.token }}
@@ -699,6 +703,7 @@ jobs:
           test "$(find . -maxdepth 1 -type f | wc -l)" -eq 10
           test -f "multimodal-$GITHUB_REF_NAME-linux-x64-cuda-runtime.tar.gz"
           test -f "multimodal-$GITHUB_REF_NAME-windows-x64-cuda-runtime.zip"
+          cp ../ios/MultimodalRunner.ipa "multimodal-$GITHUB_REF_NAME-ios-arm64.ipa"
           sha256sum multimodal-* > SHA256SUMS
           for archive in multimodal-*; do
             size=$(stat -c %s -- "$archive")

@@ -1,12 +1,12 @@
 """Stage what `multimodal --device iphone` needs into a desktop release archive.
 
 - go-ios 1.3.2 (MIT): libexec/multimodal/tools/ios[.exe], licence in share/licenses/go-ios.
-- The iPhone runner app: share/multimodal/ios/MultimodalRunner.{ipa,json}, from MULTIMODAL_IOS_APP_DIR (the release
-  workflow builds it once on macOS). A preview without it still packages; the CLI then explains that the app is missing.
+- The iPhone runner app is built once on macOS. The desktop release carries its metadata and download checksum.
 plumesign is not staged: one of its dependencies has no licence, so the CLI fetches it from upstream on first use.
 """
 import hashlib
 import io
+import json
 import os
 import shutil
 import urllib.request
@@ -34,7 +34,7 @@ def fetch(url, cache):
     return path
 
 
-def stage_iphone(stage, platform, cache):
+def stage_iphone(stage, platform, cache, app_url):
     zip_name, sha256, member = GO_IOS_ASSETS[platform]
     archive = fetch(GO_IOS + zip_name, cache)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -58,13 +58,20 @@ def stage_iphone(stage, platform, cache):
     app = Path(app)
     ios = stage / "share" / "multimodal" / "ios"
     ios.mkdir(parents=True, exist_ok=True)
-    for name in ("MultimodalRunner.ipa", "MultimodalRunner.json"):
-        if not (app / name).is_file():
-            raise ValueError(f"{app / name} is missing\nhint: build it with packaging/ios/build_ios.sh app")
-        shutil.copy2(app / name, ios / name)
+    ipa = app / "MultimodalRunner.ipa"
+    metadata = app / "MultimodalRunner.json"
+    for path in (ipa, metadata):
+        if not path.is_file():
+            raise ValueError(f"{path} is missing\nhint: build it with packaging/ios/build_ios.sh app")
+    if app_url:
+        info = json.loads(metadata.read_text(encoding="utf-8"))
+        info["download"] = {"url": app_url, "sha256": hashlib.sha256(ipa.read_bytes()).hexdigest()}
+        (ios / metadata.name).write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    else:
+        shutil.copy2(metadata, ios / metadata.name)
+        shutil.copy2(ipa, ios / ipa.name)
     for notice in ("espeak-ng-COPYING",):
         if (app / notice).is_file():
             (stage / "share" / "licenses" / "iphone-runner").mkdir(parents=True, exist_ok=True)
             shutil.copy2(app / notice, stage / "share" / "licenses" / "iphone-runner" / notice)
-    print(f"  iphone         go-ios and the runner app staged ({(ios / 'MultimodalRunner.ipa').stat().st_size:,} bytes)",
-          flush=True)
+    print(f"  iphone         go-ios and runner app {'metadata' if app_url else 'staged'}", flush=True)
