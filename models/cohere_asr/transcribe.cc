@@ -189,24 +189,35 @@ std::array<float, kFft / 2 + 1> power_spectrum(std::array<std::complex<float>, k
   return power;
 }
 
-// Frames are independent, so threads split them. Each frame is computed exactly as on one thread.
-std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16_t> mel, int threads) {
-  constexpr int window_size = 400;
-  const int frames = static_cast<int>(pcm.size()) / kHop;
-  std::array<float, window_size> hann{};
-  for (int i = 0; i < window_size; ++i) {
-    hann[i] = 0.5f - 0.5f * std::cos(2.f * std::numbers::pi_v<float> * i / (window_size - 1));
+constexpr int kWindow = 400;
+
+std::array<float, kWindow> hann_window() {
+  std::array<float, kWindow> hann{};
+  for (int i = 0; i < kWindow; ++i) {
+    hann[i] = 0.5f - 0.5f * std::cos(2.f * std::numbers::pi_v<float> * i / (kWindow - 1));
   }
+  return hann;
+}
+
+void preemphasize(std::span<const float> pcm, std::span<float> samples) {
   // Match the publisher's noise magnitude and length-based seed with the standard library RNG.
   std::mt19937 rng(static_cast<uint32_t>(pcm.size()));
   std::normal_distribution<float> gaussian;
-  std::vector<float> samples(pcm.size());
   float previous = 0;
   for (size_t i = 0; i < pcm.size(); ++i) {
     const float sample = pcm[i] + 1e-5f * gaussian(rng);
     samples[i] = sample - 0.97f * previous;
     previous = sample;
   }
+}
+
+// Frames are independent, so threads split them. Each frame is computed exactly as on one thread.
+std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16_t> mel, int threads) {
+  constexpr int window_size = kWindow;
+  const int frames = static_cast<int>(pcm.size()) / kHop;
+  const auto hann = hann_window();
+  std::vector<float> samples(pcm.size());
+  preemphasize(pcm, samples);
   std::vector<float> filters(mel.size());
   ggml_bf16_to_fp32_row(mel.data(), filters.data(), static_cast<int64_t>(mel.size()));
   // Each triangular filter is nonzero over a few spectrum bins. Products with its zero weights add exact zeros
@@ -498,6 +509,8 @@ class Transcriber::Model {
   Tensor* self_cache(ggml_context* g, int beams = 1) const;
   std::array<Tensor*, 2> cross_keys_values(ggml_context* g, Tensor* encoded, int layer);
   Tensor* convolution(ggml_context* g, Tensor* x, const std::string& name);
+  Tensor* spectrogram(ggml_context* g, Tensor* samples, int64_t frames);
+  void prepare_spectrogram();
   Tensor* subsample(ggml_context* g, Tensor* x);
   Tensor* encoder(ggml_context* g, Tensor* audio, Tensor** positions, int depth, std::array<Tensor*, 2>* taps);
   Tensor* temporal_conv(ggml_context* g, Tensor* x, const std::string& name, int kernel, int dilation, int out);
@@ -563,6 +576,8 @@ class Transcriber::Model {
   // Whether decoder steps are queued on the accelerator one ahead of the host, with the device choosing each step's
   // token and the host checking it: for a device that shares memory with the host and has events.
   bool queue_steps_ = false;
+  Tensor* stft_basis_ = nullptr;
+  Tensor* mel_weights_ = nullptr;
   Json vocab_;
   std::vector<std::string> tokens_;
   std::vector<bool> special_;
@@ -732,6 +747,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   }
   std::sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
   const auto props = device_props.get();
+  if (direct_cuda_) prepare_spectrogram();
   // A device that can use host memory as its buffers shares the host's memory, so setting a pass's inputs and
   // reading its scores are plain copies that do not wait for the device's queue, and the host can do them while
   // another pass runs.
@@ -747,6 +763,20 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   if (!vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   ggml_backend_buffer_set_usage(vector_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  if (stft_basis_) {
+    // Row k is bin k's windowed cosine, row kFft / 2 + 1 + k its windowed sine, so one product gives both parts.
+    const auto hann = hann_window();
+    constexpr int bins = kFft / 2 + 1;
+    std::vector<float> basis(static_cast<size_t>(kWindow) * 2 * bins);
+    for (int k = 0; k < bins; ++k) {
+      for (int i = 0; i < kWindow; ++i) {
+        const double phase = 2 * std::numbers::pi * static_cast<double>((static_cast<int64_t>(k) * i) % kFft) / kFft;
+        basis[static_cast<size_t>(k) * kWindow + i] = static_cast<float>(hann[i] * std::cos(phase));
+        basis[static_cast<size_t>(bins + k) * kWindow + i] = static_cast<float>(hann[i] * std::sin(phase));
+      }
+    }
+    ggml_backend_tensor_set(stft_basis_, basis.data(), 0, basis.size() * sizeof(float));
+  }
   // The F32 vector and F16 kernel copies are converted from the BF16 bytes in the pack: the weights themselves may
   // be on a device the host cannot read.
   std::vector<ggml_bf16_t> bf16;
@@ -755,7 +785,8 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   for (const auto& [tensor, offset] : placed) {
     const auto vector = vectors_.find(tensor->name);
     const auto kernel = halves_.find(tensor->name);
-    if (vector == vectors_.end() && kernel == halves_.end()) continue;
+    const bool mel_filter = mel_weights_ && std::string_view(tensor->name) == "preprocessor.featurizer.fb";
+    if (vector == vectors_.end() && kernel == halves_.end() && !mel_filter) continue;
     if (tensor->type != GGML_TYPE_BF16) {
       throw std::runtime_error(std::string("Cohere tensor is not BF16: ") + tensor->name);
     }
@@ -766,6 +797,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       throw std::runtime_error(std::string("cannot read Cohere tensor ") + tensor->name);
     }
     ggml_bf16_to_fp32_row(bf16.data(), converted.data(), count);
+    if (mel_filter) ggml_backend_tensor_set(mel_weights_, converted.data(), 0, ggml_nbytes(mel_weights_));
     if (vector != vectors_.end()) {
       ggml_backend_tensor_set(vector->second, converted.data(), 0, ggml_nbytes(vector->second));
     }
@@ -1025,6 +1057,39 @@ std::array<Tensor*, 2> Transcriber::Model::cross_keys_values(ggml_context* g, Te
           attention_projection(g, linear(g, encoded, name + ".v_proj", 1024), 128, "", nullptr)};
 }
 
+void Transcriber::Model::prepare_spectrogram() {
+  // Check the shared backend's support before replacing the CPU front end.
+  if (weight("preprocessor.featurizer.fb", {kFft / 2 + 1, kBins})->type != GGML_TYPE_BF16) return;
+  stft_basis_ = ggml_new_tensor_2d(vector_ctx_.get(), GGML_TYPE_F32, kWindow, 2 * (kFft / 2 + 1));
+  mel_weights_ = ggml_new_tensor_2d(vector_ctx_.get(), GGML_TYPE_F32, kFft / 2 + 1, kBins);
+  Graph probe;
+  constexpr int frames = 64;
+  auto* samples = ggml_new_tensor_1d(probe.ctx.get(), GGML_TYPE_F32, frames * kHop + kWindow);
+  probe.add_output(spectrogram(probe.ctx.get(), samples, frames));
+  for (int i = 0; i < ggml_graph_n_nodes(probe.graph); ++i) {
+    if (!ggml_backend_supports_op(accelerator_.get(), ggml_graph_node(probe.graph, i))) {
+      stft_basis_ = mel_weights_ = nullptr;
+      return;
+    }
+  }
+}
+
+// The normalized log-mel features, [kBins, frames], of padded samples: frame f reads samples f * kHop to
+// f * kHop + kWindow - 1. Each bin is normalized over the frames with its mean and sample standard deviation.
+Tensor* Transcriber::Model::spectrogram(ggml_context* g, Tensor* samples, int64_t frames) {
+  constexpr int bins = kFft / 2 + 1;
+  auto* windows = ggml_cont(g, ggml_view_2d(g, samples, kWindow, frames, kHop * sizeof(float), 0));
+  auto* parts = ggml_sqr(g, ggml_mul_mat(g, stft_basis_, windows));
+  auto* power = ggml_add(g, ggml_view_2d(g, parts, bins, frames, parts->nb[1], 0),
+                         ggml_view_2d(g, parts, bins, frames, parts->nb[1], bins * parts->nb[0]));
+  auto* logs = ggml_log(g, ggml_scale_bias(g, ggml_mul_mat(g, mel_weights_, power), 1.f, 0x1p-24f));
+  auto* by_bin = ggml_cont(g, ggml_transpose(g, logs));
+  auto* centered = ggml_sub(g, by_bin, ggml_mean(g, by_bin));
+  auto* variance = ggml_scale(g, ggml_sum_rows(g, ggml_sqr(g, centered)), 1.f / static_cast<float>(frames - 1));
+  auto* normalized = ggml_div(g, centered, ggml_scale_bias(g, ggml_sqrt(g, variance), 1.f, 1e-5f));
+  return ggml_cont(g, ggml_transpose(g, normalized));
+}
+
 Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
   constexpr int channels = 256;
   auto conv = [&](Tensor* input, int index, int kernel, int stride, bool depthwise) {
@@ -1197,18 +1262,20 @@ void Transcriber::Model::build_encoder(LengthGraphs& graphs, int64_t mel_frames,
   graphs.pass = pass;
   graphs.encoder.clear();
   auto* g = graphs.encoder.ctx.get();
-  graphs.audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, mel_frames);
+  graphs.audio = stft_basis_ ? ggml_new_tensor_1d(g, GGML_TYPE_F32, mel_frames * kHop + kWindow)
+                              : ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, mel_frames);
   ggml_set_input(graphs.audio);
+  auto* features = stft_basis_ ? spectrogram(g, graphs.audio, mel_frames) : graphs.audio;
   std::array<Tensor*, 2> taps{};
   // Forced alignment needs only the encoder blocks up to the last one the timing heads read.
   const int depth = pass == Pass::kTiming ? std::max(ctc_block_, boundary_block_) + 1 : encoder_layers_;
-  auto* x = encoder(g, graphs.audio, &graphs.positions, depth, pass == Pass::kText ? nullptr : &taps);
+  auto* x = encoder(g, features, &graphs.positions, depth, pass == Pass::kText ? nullptr : &taps);
   const auto frames = x->ne[1];
   graphs.frame_indices.resize(frames);
   std::iota(graphs.frame_indices.begin(), graphs.frame_indices.end(), 0);
   graphs.heads = {};
   if (pass != Pass::kText) {
-    graphs.heads = timing_heads(g, graphs.audio, taps);
+    graphs.heads = timing_heads(g, features, taps);
     for (auto* output : {graphs.heads.ctc, graphs.heads.log_total, graphs.heads.boundary}) {
       graphs.encoder.add_output(output);
     }
@@ -1278,18 +1345,24 @@ void Transcriber::Model::build_encoder(LengthGraphs& graphs, int64_t mel_frames,
 // built while the encoder runs. Every pass but kText copies the timing heads' scores into timing once the encoder has
 // finished.
 LengthGraphs& Transcriber::Model::encode(std::span<const float> pcm, int beams, Pass pass, TimingScores* timing) {
-  const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
-  std::vector<ggml_bf16_t> mel_filters(257 * 128);
-  ggml_backend_tensor_get(filters, mel_filters.data(), 0, ggml_nbytes(filters));
-  const auto features = log_mel(pcm, mel_filters, threads_);
-  const auto mel_frames = static_cast<int64_t>(features.size() / kBins);
+  const auto mel_frames = static_cast<int64_t>(pcm.size()) / kHop;
   if (!length_graphs_) length_graphs_ = std::make_unique<LengthGraphs>();
   auto& graphs = *length_graphs_;
   const bool build = graphs.mel_frames != mel_frames || graphs.beams != beams || graphs.pass != pass;
   if (build) build_encoder(graphs, mel_frames, beams, pass);
+  std::vector<float> input;
+  if (stft_basis_) {
+    input.resize(mel_frames * kHop + kWindow);
+    preemphasize(pcm, std::span(input).subspan(kWindow / 2, pcm.size()));
+  } else {
+    const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
+    std::vector<ggml_bf16_t> mel_filters(257 * 128);
+    ggml_backend_tensor_get(filters, mel_filters.data(), 0, ggml_nbytes(filters));
+    input = log_mel(pcm, mel_filters, threads_);
+  }
+  ggml_backend_tensor_set(graphs.audio, input.data(), 0, input.size() * sizeof(float));
   ggml_backend_tensor_set(graphs.positions, graphs.frame_indices.data(), 0,
                           graphs.frame_indices.size() * sizeof(int32_t));
-  ggml_backend_tensor_set(graphs.audio, features.data(), 0, features.size() * sizeof(float));
   encoder_run_.start(graphs.encoder.graph);
   {
     struct Finish {
