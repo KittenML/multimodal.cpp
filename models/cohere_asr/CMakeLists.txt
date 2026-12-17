@@ -1,6 +1,7 @@
 find_package(ggml 1.2 CONFIG REQUIRED)
 find_package(nlohmann_json 3.10 REQUIRED)
-add_library(mm_model_cohere_asr OBJECT plugin.cc transcribe.cc decoder_io.cc chunking.cc bf16_matmul.cc stream_text.cc)
+add_library(mm_model_cohere_asr OBJECT plugin.cc transcribe.cc decoder_io.cc chunking.cc bf16_matmul.cc stream_text.cc
+  pack_file.cc)
 target_link_libraries(mm_model_cohere_asr PUBLIC mm_core_iface ggml::ggml
   PRIVATE nlohmann_json::nlohmann_json)
 mm_target(mm_model_cohere_asr)

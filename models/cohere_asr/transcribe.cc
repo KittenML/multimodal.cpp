@@ -4,6 +4,7 @@
 #include "bf16_matmul.h"
 #include "decoder_io.h"
 #include "cpu_backend.h"
+#include "pack_file.h"
 #include <ggml-alloc.h>
 #ifdef MM_COHERE_CUDA
 #include <ggml-cuda.h>
@@ -15,7 +16,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
-#include <fstream>
+#include <future>
 #include <numbers>
 #include <numeric>
 #include <random>
@@ -31,13 +32,6 @@ namespace {
 using Tensor = ggml_tensor;
 using Json = nlohmann::json;
 using SetAbortCallback = void (*)(ggml_backend_t, ggml_abort_callback, void*);
-
-size_t read_at(void* source, void* output, uint64_t offset, size_t length) {
-  auto& file = *static_cast<std::ifstream*>(source);
-  file.seekg(static_cast<std::streamoff>(offset));
-  file.read(static_cast<char*>(output), static_cast<std::streamsize>(length));
-  return static_cast<size_t>(file.gcount());
-}
 
 constexpr int kGraphSize = 16384;
 constexpr int kMaxDecoderLayers = 8;
@@ -402,6 +396,8 @@ class Transcriber::Model {
   // their F32 biases are views of these rows. Keyed by the first name of each group.
   std::unordered_map<std::string_view, Tensor*> groups_;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> group_ctx_{nullptr, ggml_free};
+  // The open pack. Declared before the buffers because on the CPU and Metal the weights buffer is its mapping.
+  std::unique_ptr<PackFile> pack_file_;
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> group_buffer_{
       nullptr, ggml_backend_buffer_free};
   std::unique_ptr<ggml_context, decltype(&ggml_free)> vector_ctx_{nullptr, ggml_free};
@@ -444,20 +440,20 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   // ggml's ROCm backend is its CUDA backend built with HIP, so this also holds on AMD GPUs.
   direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
 #endif
-  if (accelerator_) {
-    // A device that can use host memory as its buffers shares the host's memory, so setting a pass's inputs and
-    // reading its scores are plain copies that do not wait for the device's queue, and the host can do them while
-    // another pass runs.
+  auto* device = accelerator_ ? accelerator_.get() : backend_.get();
+  // The first query of a device creates its context, about 0.1 s on CUDA, so it runs while the pack is checked.
+  auto device_props = std::async(std::launch::async | std::launch::deferred, [device] {
     ggml_backend_dev_props props{};
-    ggml_backend_dev_get_props(ggml_backend_get_device(accelerator_.get()), &props);
-    queue_steps_ = props.caps.events && props.caps.buffer_from_host_ptr;
-  }
-  std::ifstream file(path, std::ios::binary | std::ios::ate);
-  const auto length = file.tellg();
-  if (length <= 0) throw std::runtime_error("cannot open Cohere GGUF");
+    ggml_backend_dev_get_props(ggml_backend_get_device(device), &props);
+    return props;
+  });
+  pack_file_ = std::make_unique<PackFile>(path);
+  const auto read_pack = [](void* source, void* output, uint64_t offset, size_t length) {
+    return static_cast<const PackFile*>(source)->read(offset, output, length);
+  };
   ggml_context* tensors = nullptr;
   const std::unique_ptr<gguf_context, decltype(&gguf_free)> pack(
-      gguf_init_from_callback(read_at, &file, 1 << 20, static_cast<uint64_t>(length), {true, &tensors}),
+      gguf_init_from_callback(read_pack, pack_file_.get(), 1 << 20, pack_file_->size(), {true, &tensors}),
       gguf_free);
   weights_.reset(tensors);
   if (!pack || !weights_ || gguf_get_version(pack.get()) != 3 || gguf_get_alignment(pack.get()) != 32) {
@@ -495,7 +491,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   const auto start = gguf_get_data_offset(pack.get());
   const auto last = gguf_get_n_tensors(pack.get()) - 1;
   const auto tail = gguf_get_tensor_size(pack.get(), last);
-  const auto file_size = static_cast<uint64_t>(length);
+  const auto file_size = pack_file_->size();
   const auto last_offset = gguf_get_tensor_offset(pack.get(), last);
   const auto padding = (32 - tail % 32) % 32;
   if (start > file_size || last_offset > file_size - start ||
@@ -558,44 +554,54 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     group_rows({attention + "q_proj", attention + "k_proj", attention + "v_proj"}, false);
   }
   check_tensors();
-  auto* device = accelerator_ ? accelerator_.get() : backend_.get();
-  // The groups are allocated first: allocating the weights and vectors sets their views into them.
+  std::vector<PackTensor> placed;
+  placed.reserve(by_name_.size());
+  for (int64_t i = 0; i <= last; ++i) {
+    placed.push_back({by_name_.at(gguf_get_tensor_name(pack.get(), i)), start + gguf_get_tensor_offset(pack.get(), i)});
+  }
+  std::sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
+  const auto props = device_props.get();
+  // A device that can use host memory as its buffers shares the host's memory, so setting a pass's inputs and
+  // reading its scores are plain copies that do not wait for the device's queue, and the host can do them while
+  // another pass runs.
+  if (accelerator_) queue_steps_ = props.caps.events && props.caps.buffer_from_host_ptr;
+  // The groups are allocated first: placing the weights and allocating the vectors set their views into them.
   if (!groups_.empty()) {
     group_buffer_.reset(ggml_backend_alloc_ctx_tensors(group_ctx_.get(), device));
     if (!group_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
     ggml_backend_buffer_set_usage(group_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   }
-  buffer_.reset(ggml_backend_alloc_ctx_tensors(weights_.get(), device));
+  buffer_.reset(place_weights(*pack_file_, placed, weights_.get(), device));
   vector_buffer_.reset(ggml_backend_alloc_ctx_tensors(vector_ctx_.get(), device));
-  if (!buffer_ || !vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
+  if (!vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   ggml_backend_buffer_set_usage(vector_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  std::vector<char> staging;
+  // The F32 vector and F16 kernel copies are converted from the BF16 bytes in the pack: the weights themselves may
+  // be on a device the host cannot read.
+  std::vector<ggml_bf16_t> bf16;
   std::vector<float> converted;
-  for (int64_t i = 0; i <= last; ++i) {
-    auto* tensor = by_name_.at(gguf_get_tensor_name(pack.get(), i));
-    const auto size = ggml_nbytes(tensor);
-    void* target = tensor->data;
-    if (accelerator_) {
-      staging.resize(size);
-      target = staging.data();
+  std::vector<ggml_fp16_t> half;
+  for (const auto& [tensor, offset] : placed) {
+    const auto vector = vectors_.find(tensor->name);
+    const auto kernel = halves_.find(tensor->name);
+    if (vector == vectors_.end() && kernel == halves_.end()) continue;
+    if (tensor->type != GGML_TYPE_BF16) {
+      throw std::runtime_error(std::string("Cohere tensor is not BF16: ") + tensor->name);
     }
-    if (read_at(&file, target, start + gguf_get_tensor_offset(pack.get(), i), size) != size) {
+    const auto count = ggml_nelements(tensor);
+    bf16.resize(count);
+    converted.resize(count);
+    if (pack_file_->read(offset, bf16.data(), ggml_nbytes(tensor)) != ggml_nbytes(tensor)) {
       throw std::runtime_error(std::string("cannot read Cohere tensor ") + tensor->name);
     }
-    if (accelerator_) ggml_backend_tensor_set(tensor, staging.data(), 0, size);
-    if (const auto copy = vectors_.find(tensor->name); copy != vectors_.end()) {
-      converted.resize(tensor->ne[0]);
-      ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(target), converted.data(), tensor->ne[0]);
-      ggml_backend_tensor_set(copy->second, converted.data(), 0, ggml_nbytes(copy->second));
+    ggml_bf16_to_fp32_row(bf16.data(), converted.data(), count);
+    if (vector != vectors_.end()) {
+      ggml_backend_tensor_set(vector->second, converted.data(), 0, ggml_nbytes(vector->second));
     }
-    if (const auto copy = halves_.find(tensor->name); copy != halves_.end()) {
-      const auto count = ggml_nelements(tensor);
-      converted.resize(count);
-      std::vector<ggml_fp16_t> half(count);
-      ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(target), converted.data(), count);
+    if (kernel != halves_.end()) {
+      half.resize(count);
       ggml_fp32_to_fp16_row(converted.data(), half.data(), count);
-      ggml_backend_tensor_set(copy->second, half.data(), 0, ggml_nbytes(copy->second));
+      ggml_backend_tensor_set(kernel->second, half.data(), 0, ggml_nbytes(kernel->second));
     }
   }
 }
