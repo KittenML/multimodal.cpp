@@ -277,10 +277,6 @@ def routing(router):
     transcribed = expect_ok(router.request(ASR, multipart, "multipart/form-data; boundary=serve-test"))
     assert transcribed["route"] == ASR and transcribed["multipart"], transcribed
     assert RUNNERS["whisper"] in transcribed["contents"] and "RIFF\x00sample" in transcribed["contents"], transcribed
-    file_part = multipart[multipart.index(b'--serve-test\r\nContent-Disposition: form-data; name="file"'):]
-    duplicate_file = multipart.replace(b"--serve-test--\r\n", file_part)
-    error = expect_error(router.request(ASR, duplicate_file, "multipart/form-data; boundary=serve-test"), 400)
-    assert "exactly one file" in error["message"], error
     router.pull_fixture("ltx")
     video = expect_ok(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}))
     assert video["route"] == CLIPS and video["request"]["model"] == RUNNERS["ltx"], video

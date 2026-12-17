@@ -1019,8 +1019,6 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
             invalid_proxy_input("transcription requires multipart/form-data", "send model and file as form fields");
         if (const auto file = request.files.find("file"); file == request.files.end() || file->second.content.empty())
             invalid_proxy_input("an audio file is required", "send the audio upload in the file form field");
-        if (request.files.count("file") > 1)
-            invalid_proxy_input("send exactly one file per request", "send each audio upload in a separate request");
         httplib::MultipartFormDataItems form;
         for (const auto& [key, field] : request.files) {
             form.push_back(field);
