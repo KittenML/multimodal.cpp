@@ -156,7 +156,8 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
             for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
                 fingerprint.update(source.relative_to(ROOT).as_posix().encode())
                 fingerprint.update(source.read_bytes())
-        for key in ("CUDAARCHS", "HIPARCHS", "MACOSX_DEPLOYMENT_TARGET", "CC", "CXX", "ANDROID_NDK"):
+        for key in ("CUDAARCHS", "HIPARCHS", "NVCC_PREPEND_FLAGS", "HIPFLAGS", "MACOSX_DEPLOYMENT_TARGET",
+                    "CC", "CXX", "ANDROID_NDK"):
             fingerprint.update(env.get(key, "").encode())
         stamp = sdk / ".release-sdk"
         revision = fingerprint.hexdigest()
@@ -181,10 +182,11 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
         env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [*library_dirs, env.get("LD_LIBRARY_PATH")]))
 
     print(f"  {name:<14} building runner", flush=True)
+    cuda_arch = ([f"-DCMAKE_CUDA_ARCHITECTURES={variables['arch']}"] if variables["backend"] == "cuda" else [])
     run(command(recipe["configure"]) + [
         f"-DMM_INSTALL_RUNNER={name}", "-DMM_BUILD_TESTS=OFF", "-DMM_BUILD_CLI=OFF",
         "-DMM_INSTALL_SDK_DIRS=" + ";".join(Path(directory).as_posix() for directory in command(sdk_dirs)),
-    ], env, log)
+    ] + cuda_arch, env, log)
     run(command(recipe["build"]), env, log)
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
@@ -290,7 +292,8 @@ def runtime_notes(backend, host, arch):
     notes = []
     if backend == "cuda":
         cuda = "13.0" if host == "windows-x64" else "12.8"
-        notes.append(f"CUDA requires an NVIDIA driver compatible with CUDA {cuda}. SDK builds target sm_{arch.replace(';', ', sm_')}.")
+        targets = [a.removesuffix("-real") for a in arch.split(";") if not a.endswith("-virtual")]
+        notes.append(f"CUDA requires an NVIDIA driver compatible with CUDA {cuda}. SDK builds target sm_{', sm_'.join(targets)}.")
         notes.append("For a manually extracted archive, extract its CUDA runtime archive to the same directory "
                      "if the compatible CUDA libraries are unavailable on the system.")
         if host == "windows-x64":
@@ -481,10 +484,20 @@ def package(args):
     env["CMAKE_BUILD_PARALLEL_LEVEL"] = str(jobs)
     if args.platform == "linux-x64":
         portable_compilers(env, build_dir / "portable-cc")
-    cuda_arch = "89" if args.platform == "windows-x64" else "75;80;86;89;90;100;120"
+    # Retain shipped machine code and one PTX target that can also JIT on parts between sm_100 and sm_120.
+    cuda_arch = "89" if args.platform == "windows-x64" else "75-real;80-real;86-real;89-real;90-real;100-real;120-real;100-virtual"
+    if args.backend == "cuda":
+        # Keep CUDA 12's default fatbinary codec so older compatible drivers can load the kernels.
+        compress = "-Xfatbin=-compress-all"
+        if args.platform == "windows-x64":
+            compress += " --compress-mode=size"
+        env["NVCC_PREPEND_FLAGS"] = f'{env.get("NVCC_PREPEND_FLAGS", "")} {compress}'.strip()
+        env.setdefault("CUDAARCHS", cuda_arch)
     presets = json.loads((ROOT / "CMakePresets.json").read_text())["configurePresets"]
     rocm_preset = next(preset for preset in presets if preset["name"] == "rocm")
     rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
+    if args.backend == "rocm":
+        env["HIPFLAGS"] = f'{env.get("HIPFLAGS", "")} --offload-compress'.strip()
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
     variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs)
     args.android = None
