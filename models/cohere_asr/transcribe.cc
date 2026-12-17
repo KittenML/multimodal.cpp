@@ -57,15 +57,11 @@ constexpr const char* kEmbedding = "transf_decoder._decoder.embedding.token_embe
 
 // The tensors and nodes of one graph, built on the host. An Executor places and runs it.
 struct Graph {
-  std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx{
-      ggml_init({ggml_tensor_overhead() * (kGraphSize + 128) +
-                     ggml_graph_overhead_custom(kGraphSize, false), nullptr, true}), ggml_free};
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx{nullptr, ggml_free};
   ggml_cgraph* graph = nullptr;
+  int capacity = 0;
 
-  Graph() {
-    if (!ctx) throw std::runtime_error("Cohere graph context allocation failed");
-    graph = ggml_new_graph_custom(ctx.get(), kGraphSize, false);
-  }
+  Graph() { clear(); }
 
   void add_output(Tensor* output) {
     ggml_set_output(output);
@@ -75,9 +71,17 @@ struct Graph {
   // Empties the graph for a rebuild. The context keeps its memory, so a graph built again in the same order
   // has its nodes at the same addresses, and ggml-cuda, which keys captured CUDA graphs by the first node,
   // updates its capture instead of keeping a stale one.
-  void clear() {
-    ggml_reset(ctx.get());
-    graph = ggml_new_graph_custom(ctx.get(), kGraphSize, false);
+  void clear(int required = kGraphSize) {
+    if (required > capacity) {
+      auto* resized = ggml_init({ggml_tensor_overhead() * (required + 128) +
+                                    ggml_graph_overhead_custom(required, false), nullptr, true});
+      if (!resized) throw std::runtime_error("Cohere graph context allocation failed");
+      ctx.reset(resized);
+      capacity = required;
+    } else {
+      ggml_reset(ctx.get());
+    }
+    graph = ggml_new_graph_custom(ctx.get(), capacity, false);
   }
 };
 
@@ -104,10 +108,12 @@ class Executor {
       }
       return;
     }
-    if (!scheduler_) {
+    const int capacity = ggml_graph_size(graph);
+    if (!scheduler_ || capacity > scheduler_capacity_) {
       ggml_backend_t backends[] = {accelerator, cpu};
-      scheduler_.reset(ggml_backend_sched_new(backends, nullptr, 2, kGraphSize, false, true));
+      scheduler_.reset(ggml_backend_sched_new(backends, nullptr, 2, capacity, false, true));
       if (!scheduler_) throw std::runtime_error("Cohere scheduler allocation failed");
+      scheduler_capacity_ = capacity;
     }
     ggml_backend_sched_reset(scheduler_.get());
     if (!ggml_backend_sched_alloc_graph(scheduler_.get(), graph)) {
@@ -150,6 +156,7 @@ class Executor {
 
  private:
   ggml_backend_t backend_ = nullptr;
+  int scheduler_capacity_ = 0;
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> alloc_{nullptr, ggml_gallocr_free};
   std::unique_ptr<ggml_backend_sched, decltype(&ggml_backend_sched_free)> scheduler_{nullptr, ggml_backend_sched_free};
 };
@@ -1588,7 +1595,12 @@ void Transcriber::Model::build_encoder(std::span<const int64_t> mel_frames, Pass
   // Marked unbuilt until the rebuild completes.
   graph.mel_frames.clear();
   graph.pass = pass;
-  graph.build.clear();
+  // Each recording adds projection slices, attention (including the unfused path) and depthwise
+  // convolution in every encoder block. Reserve their metadata before ggml builds the graph.
+  const int chunks = static_cast<int>(mel_frames.size());
+  const int depth = pass == Pass::kTiming ? std::max(ctc_block_, boundary_block_) + 1 : encoder_layers_;
+  const int capacity = 1024 + 256 * chunks + depth * (64 + 96 * chunks);
+  graph.build.clear(std::max(kGraphSize, capacity));
   auto* g = graph.build.ctx.get();
   graph.audio.clear();
   for (const auto frames : mel_frames) {
@@ -1598,7 +1610,6 @@ void Transcriber::Model::build_encoder(std::span<const int64_t> mel_frames, Pass
   }
   std::array<Tensor*, 2> taps{};
   // Forced alignment needs only the encoder blocks up to the last one the timing heads read.
-  const int depth = pass == Pass::kTiming ? std::max(ctc_block_, boundary_block_) + 1 : encoder_layers_;
   auto* x = encoder(g, graph.audio, &graph.positions, depth, pass == Pass::kText ? nullptr : &taps);
   const auto frames = x->ne[1];
   graph.frame_indices.clear();
