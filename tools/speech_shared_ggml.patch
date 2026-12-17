@@ -1,0 +1,136 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 93d8701..ee1aa75 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -88,2 +88,5 @@ target_include_directories(speechcommon PUBLIC src/common)
+ target_link_libraries(speechcommon PUBLIC ggml::ggml)
++if (SPEECH_INSTALLED_GGML AND GGML_BACKEND_DL)
++    target_compile_definitions(speechcommon PRIVATE SPEECH_DYNAMIC_GGML)
++endif()
+ # A file of a newer layout is refused naming the release that reads it and this one.
+@@ -114,3 +117,4 @@ if (EMSCRIPTEN)
+ else()
+-    set(SPEECH_FAMILIES ${SPEECH_ALL_FAMILIES})
++    set(SPEECH_NATIVE_FAMILIES "${SPEECH_ALL_FAMILIES}" CACHE STRING "Speech model families built into this SDK")
++    set(SPEECH_FAMILIES ${SPEECH_NATIVE_FAMILIES})
+ endif()
+diff --git a/src/common/backend.cpp b/src/common/backend.cpp
+index bf2370b..36a649d 100644
+--- a/src/common/backend.cpp
++++ b/src/common/backend.cpp
+@@ -76,3 +76,7 @@ void start_ggml() {
+     static std::once_flag once;
++#ifdef SPEECH_DYNAMIC_GGML
++    std::call_once(once, ggml_backend_load_all);
++#else
+     std::call_once(once, [] { ggml_backend_dev_count(); });
++#endif
+ }
+@@ -121,3 +125,9 @@ ggml_backend_t start_device(ggml_backend_dev_t device, int threads) {
+     if (!backend) throw Error(Fault::Device, std::string("cannot start the device ") + ggml_backend_dev_name(device), "device");
+-    if (ggml_backend_is_cpu(backend)) ggml_backend_cpu_set_n_threads(backend, threads);
++    if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++        const auto reg = ggml_backend_dev_backend_reg(device);
++        const auto set = reinterpret_cast<ggml_backend_set_n_threads_t>(
++            ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads"));
++        if (!set) throw Error(Fault::Device, "ggml CPU backend does not expose thread configuration", "device");
++        set(backend, threads);
++    }
+     return backend;
+@@ -201 +211,20 @@ std::string device_kind(ggml_backend_t backend) {
+ }
++
++static void * cpu_proc(const char * name) {
++    const auto reg = ggml_backend_reg_by_name("CPU");
++    const auto proc = reg ? ggml_backend_reg_get_proc_address(reg, name) : nullptr;
++    if (!proc) throw Error(Fault::Device, "ggml CPU backend is missing " + std::string(name), "device");
++    return proc;
++}
++
++ggml_threadpool_t cpu_pool_create(ggml_threadpool_params * params) {
++    return reinterpret_cast<decltype(&ggml_threadpool_new)>(cpu_proc("ggml_threadpool_new"))(params);
++}
++
++void cpu_pool_release(ggml_threadpool_t pool) {
++    reinterpret_cast<decltype(&ggml_threadpool_free)>(cpu_proc("ggml_threadpool_free"))(pool);
++}
++
++void cpu_pool_set(ggml_backend_t backend, ggml_threadpool_t pool) {
++    reinterpret_cast<decltype(&ggml_backend_cpu_set_threadpool)>(cpu_proc("ggml_backend_cpu_set_threadpool"))(backend, pool);
++}
+diff --git a/src/common/backend.h b/src/common/backend.h
+index b08336b..e70d7ac 100644
+--- a/src/common/backend.h
++++ b/src/common/backend.h
+@@ -6,4 +6,9 @@
+ #include "ggml-backend.h"
+-
++#include "ggml-cpu.h"
++
++ggml_threadpool_t cpu_pool_create(ggml_threadpool_params * params);
++void cpu_pool_release(ggml_threadpool_t pool);
++void cpu_pool_set(ggml_backend_t backend, ggml_threadpool_t pool);
++
+ /**
+  * Sets ggml up for this process once, its messages going through log.h. Every function here calls it before it touches
+diff --git a/src/common/expert-placement.cpp b/src/common/expert-placement.cpp
+index 2d45514..9d5950c 100644
+--- a/src/common/expert-placement.cpp
++++ b/src/common/expert-placement.cpp
+@@ -53,3 +53,3 @@ ExpertPlacement::ExpertPlacement(const ModelFile & m, int layers, uint64_t worki
+                                  const std::function<bool(const std::string & name)> & loads)
+-    : layers_(layers), held_(layers), cpu_(nullptr, ggml_backend_free), pool_(nullptr, ggml_threadpool_free) {
++    : layers_(layers), held_(layers), cpu_(nullptr, ggml_backend_free), pool_(nullptr, cpu_pool_release) {
+     ggml_backend_dev_t device = ggml_backend_get_device(backend);
+@@ -74,5 +74,5 @@ ExpertPlacement::ExpertPlacement(const ModelFile & m, int layers, uint64_t worki
+     ggml_threadpool_params params = ggml_threadpool_params_default(threads);
+-    pool_.reset(ggml_threadpool_new(&params));
++    pool_.reset(cpu_pool_create(&params));
+     if (!pool_) throw Error(Fault::OutOfMemory, "cannot start the CPU's threads for the experts");
+-    ggml_backend_cpu_set_threadpool(cpu_.get(), pool_.get());
++    cpu_pool_set(cpu_.get(), pool_.get());
+ }
+diff --git a/src/common/expert-placement.h b/src/common/expert-placement.h
+index 1032c58..b812fb4 100644
+--- a/src/common/expert-placement.h
++++ b/src/common/expert-placement.h
+@@ -8,3 +8,3 @@
+ #include "ggml-backend.h"
+-#include "ggml-cpu.h"
++#include "backend.h"
+ #include "model-file.h"
+@@ -63,3 +63,3 @@ private:
+     std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> cpu_;
+-    std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)> pool_;
++    std::unique_ptr<ggml_threadpool, decltype(&cpu_pool_release)> pool_;
+ };
+diff --git a/src/families/fastconformer/recognizer.cpp b/src/families/fastconformer/recognizer.cpp
+index 7ff1416..4ba8614 100644
+--- a/src/families/fastconformer/recognizer.cpp
++++ b/src/families/fastconformer/recognizer.cpp
+@@ -22,3 +22,3 @@ const Decoder & Recognizer::Transducer::decoder(const std::string & name) const
+ Recognizer::OnCpu::OnCpu(const ModelFile & device, int threads, const std::vector<std::string> & names)
+-    : pool(nullptr, ggml_threadpool_free),
++    : pool(nullptr, cpu_pool_release),
+       backend(start_device(find_device("cpu"), threads), ggml_backend_free),
+@@ -27,5 +27,5 @@ Recognizer::OnCpu::OnCpu(const ModelFile & device, int threads, const std::vecto
+     ggml_threadpool_params params = ggml_threadpool_params_default(threads);
+-    pool.reset(ggml_threadpool_new(&params));
++    pool.reset(cpu_pool_create(&params));
+     if (!pool) throw Error(Fault::OutOfMemory, "cannot start the CPU's threads for the decoding");
+-    ggml_backend_cpu_set_threadpool(backend.get(), pool.get());
++    cpu_pool_set(backend.get(), pool.get());
+ }
+diff --git a/src/families/fastconformer/recognizer.h b/src/families/fastconformer/recognizer.h
+index 169e707..2559302 100644
+--- a/src/families/fastconformer/recognizer.h
++++ b/src/families/fastconformer/recognizer.h
+@@ -11,3 +11,3 @@
+ #include "nemo-frontend.h"
+-#include "ggml-cpu.h"
++#include "backend.h"
+ #include "model-file.h"
+@@ -133,2 +133,2 @@ private:
+-        std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)> pool;
++        std::unique_ptr<ggml_threadpool, decltype(&cpu_pool_release)> pool;
+         std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend;
