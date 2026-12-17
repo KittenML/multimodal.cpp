@@ -67,7 +67,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     source = cache / "ggml-source"
     build = cache / "ggml-build"
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
-    patches = [ROOT / "tools" / "ggml_cpu_type_traits.patch"]
+    patches = [ROOT / "tools" / name for name in ("ggml_cpu_type_traits.patch", "ggml_kasr_weights.patch")]
     if variables["backend"] == "rocm":
         patches.append(ROOT / "tools" / "flux_q8f16_ggml.patch")
     if variables["platform"] == "macos-arm64" and variables["backend"] == "cpu":
