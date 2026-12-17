@@ -867,6 +867,8 @@ void HttpSession::transcriptions() {
   std::string err;
   if (!vc::parse_multipart(std::string(ct->value()), req_.body(), &parts, &err))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", err));
+  // Each part owns its data. Release the original upload before decoding the files.
+  std::string{}.swap(req_.body());
   vc::AsrParams p;
   std::vector<const vc::Part*> files;
   files_.clear();

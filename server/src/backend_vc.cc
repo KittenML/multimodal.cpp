@@ -442,7 +442,8 @@ class VcBackend final : public Backend {
   Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
     if (stopping_) return unavailable_error("model is shutting down");
     // Whisper and Cohere Transcribe decode with a beam; only Whisper filters speech with VAD.
-    const bool beam = plugin_ == "whisper-turbo" || plugin_.starts_with("cohere-transcribe-");
+    const bool cohere = plugin_.starts_with("cohere-transcribe-");
+    const bool beam = plugin_ == "whisper-turbo" || cohere;
     if ((plugin_ != "whisper-turbo" && p.vad) || (!beam && p.beam_size != 0))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", p.vad ? "vad" : "beam_size");
@@ -452,14 +453,18 @@ class VcBackend final : public Backend {
     req->sink = std::move(sink);
     req->tts = false;
     req->asr_stream = stream;
-    req->asr = std::move(p);  // the PCM stays alive until DONE (the plugin may read it asynchronously)
+    req->input_samples = p.pcm.size();
+    // Cohere copies the PCM in asr_submit. Other plugins may read it asynchronously.
+    std::vector<float> submitted_pcm;
+    if (cohere) submitted_pcm.swap(p.pcm);
+    req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;
     const AsrParams& a = req->asr;
     mm_asr_params ap{};
     ap.struct_size = sizeof(ap);
     ap.model = model_;
-    ap.audio = a.pcm.data();
-    ap.audio_len = a.pcm.size() * sizeof(float);
+    ap.audio = cohere ? submitted_pcm.data() : a.pcm.data();
+    ap.audio_len = req->input_samples * sizeof(float);
     ap.input = MM_AUDIO_IN_PCM_F32;
     ap.sample_rate = a.sample_rate;
     ap.language = a.language.empty() ? nullptr : a.language.c_str();
@@ -588,6 +593,7 @@ class VcBackend final : public Backend {
     int rate = 24000;
     std::atomic<size_t> chars{0};  // sessions append from the server thread
     std::atomic<size_t> bytes_in{0};
+    size_t input_samples = 0;
     int64_t samples = 0, bytes = 0;
     std::string format;
     json headers, metrics, effective;
@@ -766,7 +772,7 @@ class VcBackend final : public Backend {
             r.sink->on_done(MM_OK, std::move(out));
           } else {
             size_t a = r.text.find_first_not_of(' ');
-            const size_t samples = r.asr_stream ? r.bytes_in.load() / sizeof(float) : r.asr.pcm.size();
+            const size_t samples = r.asr_stream ? r.bytes_in.load() / sizeof(float) : r.input_samples;
             const double duration = double(samples) / double(std::max(1, r.asr.sample_rate));
             json out = {{"text", a == std::string::npos ? std::string() : r.text.substr(a)},
                         {"segments", r.segments},
