@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -208,17 +209,16 @@ std::string transcript_field(const json& value) {
     return value.is_string() ? value.get<std::string>() : value.dump();
 }
 
-// audio is one path, or an array of paths for a model that transcribes several files in one request.
-void set_multipart(httplib::Request& request, const json& fields, const json& audio) {
-    httplib::MultipartFormDataItems form;
-    for (const auto& path : audio.is_array() ? audio : json::array({audio})) {
-        // The upload name labels each transcript of a several-file request; multipart headers cannot carry quotes,
-        // backslashes or line breaks.
-        auto name = path.get<std::string>();
-        name.erase(0, name.find_last_of("/\\") + 1);
-        std::replace_if(name.begin(), name.end(), [](char c) { return c == '"' || c == '\r' || c == '\n'; }, '_');
-        form.push_back({"file", read_input_file(path.get<std::string>()), name, "application/octet-stream"});
-    }
+std::string upload_name(std::string name) {
+    name.erase(0, name.find_last_of("/\\") + 1);
+    std::replace_if(name.begin(), name.end(), [](char c) { return c == '"' || c == '\r' || c == '\n'; }, '_');
+    return name;
+}
+
+void set_multipart(httplib::Request& request, const json& fields, const std::string& audio) {
+    httplib::MultipartFormDataItems form = {
+        {"file", read_input_file(audio), upload_name(audio), "application/octet-stream"},
+    };
     json control = fields.value("control", json::object());
     for (const auto& [key, value] : fields.items()) {
         if (key == "control") continue;
@@ -253,12 +253,10 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     if (model.kind == "transcription") {
         if (task == "translate" || task == "translation") request.path = "/v1/audio/translations";
         if (main.empty()) throw std::runtime_error("an audio input file is required");
-        if (stream && inputs.at(main).is_array() && inputs.at(main).size() > 1)
-            throw std::runtime_error("--stream takes one recording; drop --stream to transcribe several");
         fields["response_format"] = format;
         fields["stream"] = stream;
         if (!prompt.empty()) fields["prompt"] = prompt;
-        set_multipart(request, fields, inputs.at(main));
+        set_multipart(request, fields, inputs.at(main).get_ref<const std::string&>());
         return request;
     }
 
@@ -396,6 +394,59 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     const auto format = output_format(model, precision, output, stream);
     const bool speech = model.kind == "speech";
     const bool asr = model.kind == "transcription";
+    const auto role = asr ? main_input(model, inputs) : std::string{};
+    const auto audio = inputs.find(role);
+    if (audio != inputs.end() && audio->is_array()) {
+        if (audio->size() == 1) {
+            json single = inputs;
+            single[role] = audio->front();
+            return generate(model, precision, port, params, single, prompt, task, std::move(output), stream,
+                            json_output, verbose, progress, interrupted, audio_tap);
+        }
+        const auto fields = server_params(model, params);
+        if (stream || (format != "json" && format != "text") ||
+            fields.contains("timestamp_granularities") || fields.contains("timestamp_granularities[]"))
+            throw RunnerResponseError(400, "several files need JSON or text output without streaming or timestamps", "");
+
+        const auto start = Clock::now();
+        std::vector<std::future<std::string>> requests;
+        requests.reserve(audio->size());
+        for (const auto& path : *audio) {
+            json single = inputs;
+            single[role] = path;
+            const bool show_progress = progress && requests.empty();
+            requests.push_back(std::async(std::launch::async, [&, single = std::move(single), show_progress] {
+                return generate(model, precision, port, params, single, prompt, task, "", false,
+                                false, verbose, show_progress, interrupted, audio_tap).text;
+            }));
+        }
+
+        GenerationResult batch;
+        batch.output_path = output;
+        json transcripts = json::array();
+        for (size_t i = 0; i < requests.size(); ++i) {
+            const auto transcript = requests[i].get();
+            if (format == "json")
+                transcripts.push_back({{"file", upload_name(audio->at(i).get<std::string>())}, {"text", transcript}});
+            if (output.empty() || output == "-" || format == "text") {
+                if (i) batch.text += '\n';
+                batch.text += transcript;
+            }
+        }
+        batch.first_output_s = seconds_since(start);
+        if (!output.empty() && output != "-") {
+            Output destination(output);
+            if (format == "json") {
+                destination.write(json{{"transcripts", transcripts}}.dump());
+            } else {
+                destination.write(batch.text);
+                destination.write("\n");
+            }
+            destination.finish();
+            batch.text.clear();
+        }
+        return batch;
+    }
     if (output.empty() && !asr) output = model.id + "." + format;
     if (output == "-" && !asr && json_output)
         throw std::runtime_error("binary output to stdout cannot be combined with --json");
@@ -551,11 +602,6 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 const auto body = json::parse(buffered, nullptr, false);
                 if (!body.is_object()) throw std::runtime_error("runner returned invalid transcription JSON");
                 result.text = body.value("text", "");
-                // Several files: one transcript per line, in input order.
-                for (const auto& transcript : body.value("transcripts", json::array())) {
-                    result.text += transcript.value("text", "") + "\n";
-                }
-                if (body.contains("transcripts") && !result.text.empty()) result.text.pop_back();
             } else if (text_stdout) {
                 result.text = std::move(buffered);
             } else {

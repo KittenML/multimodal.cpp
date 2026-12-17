@@ -105,6 +105,8 @@ class Runner(BaseHTTPRequestHandler):
     def transcribe(self, body):
         mime = ("Content-Type: " + self.headers["Content-Type"] + "\r\n\r\n").encode()
         form = BytesParser(policy=policy.default).parsebytes(mime + body)
+        uploads = [part for part in form.iter_parts() if part.get_param("name", header="content-disposition") == "file"]
+        assert len(uploads) == 1, len(uploads)
         parts = {}
         for part in form.iter_parts():
             parts[part.get_param("name", header="content-disposition")] = part.get_payload(decode=True)
@@ -112,6 +114,9 @@ class Runner(BaseHTTPRequestHandler):
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
             self.reply(b"1\n00:00:00,000 --> 00:00:01,000\nhello\n", "text/plain")
+        elif parts["stream"] == b"false":
+            assert parts["response_format"] == b"text", parts
+            self.reply(uploads[0].get_filename().encode(), "text/plain")
         else:
             assert parts["stream"] == b"true" and parts["response_format"] == b"text", parts
             delta = b'data: {"type":"transcript.text.delta","delta":"hello"}\n\n'
@@ -166,7 +171,8 @@ def fixtures(root):
              {"text": text, "ref_audio": dict(audio, tasks=["clone"]), "ref_text": dict(types=["txt"], tasks=["clone"])},
              {"voice": dict(type="string", flag="--voice"), "speed": dict(type="float")}, ["wav", "pcm"], True)
     manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
-             {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text", "srt"], True)
+             {"audio": dict(audio, main=True, max_items=2)}, {"language": dict(type="string", flag="--language")},
+             ["text", "srt", "json"], True)
     manifest(catalog, "image", "image", "/v1/images/generations", ["t2i", "i2i"],
              {"prompt": text, "image": dict(image, tasks=["i2i"])},
              {"seed": dict(type="int", flag="--seed")}, ["png"])
@@ -176,6 +182,7 @@ def fixtures(root):
     (root / "input.txt").write_text("read this from café", encoding="utf-8")
     (root / "ref.txt").write_text("reference transcript", encoding="utf-8")
     (root / "ref.wav").write_bytes(wav_bytes())
+    (root / "second.wav").write_bytes(wav_bytes())
     (root / "ref.png").write_bytes(PNG)
     runner = root / "multimodal-server"
     runner.write_bytes(b"#!/usr/bin/env python3\n" + Path(__file__).read_bytes())
@@ -243,6 +250,14 @@ def test(executable, root):
     payload = json.loads(result.stdout)
     assert payload["text"] == "hello world" and payload["timings"]["first_output"] > 0
     print("PASS multipart translation and streamed transcription JSON")
+
+    batch = ("whisper", "--in", "audio=second.wav", "--in", "audio=ref.wav")
+    assert cli(*batch).stdout == b"second.wav\nref.wav\n"
+    cli(*batch, "-o", "batch.json")
+    assert json.loads((root / "batch.json").read_text()) == {"transcripts": [
+        {"file": "second.wav", "text": "second.wav"}, {"file": "ref.wav", "text": "ref.wav"},
+    ]}
+    print("PASS multiple inputs use one file per request and preserve output order")
 
     cli("image", "a kite", "--seed", "42", "-o", "generated.png")
     cli("image", "a kite", "--task", "i2i", "--in", "image=ref.png", "--seed", "42", "-o", "edited.png")

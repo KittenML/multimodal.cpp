@@ -239,16 +239,6 @@ async def asr_checks(s):
         c16 = await asyncio.gather(*[asr_retry() for _ in range(16)])
         eq = sum(1 for st, b in c16 if st == 200 and json.loads(b)["text"] == texts[0])
         rec("c1_vs_c16_text", "PASS" if eq == 16 else "FAIL", identical=eq, of=16)
-        fd = aiohttp.FormData()
-        fd.add_field("model", a.model)
-        for i in range(3):
-            fd.add_field("file", wavb, filename=f"clip{i}.wav", content_type="audio/wav")
-        async with cs.post(URL + "/v1/audio/transcriptions", data=fd) as r:
-            st, b = r.status, await r.read()
-        listed = json.loads(b).get("transcripts", []) if st == 200 else []
-        ok = [t.get("file") for t in listed] == ["clip0.wav", "clip1.wav", "clip2.wav"] and \
-            all(t.get("text") == texts[0] for t in listed)
-        rec("several_files", "PASS" if ok else "FAIL", status=st, files=len(listed))
         got = []
         for name, kw, want in [("bad_format", {"response_format": "xml"}, 400)]:
             st, _ = await post_asr(cs, wavb, **kw)
@@ -259,6 +249,10 @@ async def asr_checks(s):
         fd.add_field("model", a.model)
         async with cs.post(URL + "/v1/audio/transcriptions", data=fd) as r:
             got.append({"case": "no_file", "status": r.status, "pass": r.status == 400})
+        fd = asr_form(wavb)
+        fd.add_field("file", wavb, filename="duplicate.wav", content_type="audio/wav")
+        async with cs.post(URL + "/v1/audio/transcriptions", data=fd) as r:
+            got.append({"case": "duplicate_file", "status": r.status, "pass": r.status == 400})
         rec("validation", "PASS" if all(g["pass"] for g in got) else "FAIL", cases=got)
     long_wav = wav_long(wavb)
     await cancel_check(s, lambda: long_wav, tts=False)

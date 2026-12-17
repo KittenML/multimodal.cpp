@@ -45,16 +45,18 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Batch transcription
 
-Give Cohere Transcribe up to 16 recordings at once, such as `speech.wav` and `talk.wav`. It returns one transcript per recording, in the order given.
+Pass up to 16 recordings to the CLI. It returns one transcript per recording, in input order.
 
 ```sh
 multimodal run cohere-transcribe-2.0 --in audio=speech.wav --in audio=talk.wav
 ```
 
 ```sh
-curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
-  -F model=cohere-transcribe-2.0 -F file=@speech.wav -F file=@talk.wav \
-  -F response_format=text
+curl --parallel \
+  -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav -F response_format=text -o speech.txt \
+  --next -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@talk.wav -F response_format=text -o talk.txt
 ```
 
 ### Nano
@@ -176,6 +178,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano` default to `bf16`. Each also accepts `q8_0` and `q4_k`. The `cohere-transcribe-2.0` packs download 4.3, 2.5 and 1.6 GB, and the Nano packs 0.9, 0.6 and 0.4 GB. Every pack runs on CPU, CUDA, ROCm and Metal. On an iPhone, use Nano or a `q8_0` or `q4_k` pack. The weights are Apache-2.0. [Licences](../licences.md)
+`cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano` default to `bf16`. Each also accepts `q8_0` and `q4_k`. The `cohere-transcribe-2.0` packs download 4.3, 2.5 and 1.6 GB, and the Nano packs 0.9, 0.6 and 0.4 GB. Every pack runs on CPU, CUDA, ROCm and Metal. The weights are Apache-2.0. [Licences](../licences.md)
 
-[Build from source](../build.md) · [iPhone setup](../hardware/iphone.md#cohere-transcribe-20)
+[Build from source](../build.md) · [iPhone setup](../hardware/iphone.md)
