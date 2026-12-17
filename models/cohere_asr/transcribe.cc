@@ -10,6 +10,9 @@
 #ifdef MM_COHERE_CUDA
 #include <ggml-cuda.h>
 #endif
+#ifdef MM_COHERE_HIP
+#include <hip/hip_runtime_api.h>
+#endif
 #include <gguf.h>
 #include <nlohmann/json.hpp>
 
@@ -668,6 +671,7 @@ class Transcriber::Model {
   Backend accelerator_;
   // The whole graph runs on one CUDA or ROCm device, without the scheduler or CPU fallbacks.
   bool direct_cuda_ = false;
+  bool hip_batched_projections_ = false;
   int threads_ = 1;
   bool bf16_kernel_ = false;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
@@ -904,6 +908,15 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   }
   std::sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
   const auto props = device_props.get();
+#ifdef MM_COHERE_HIP
+  // Keep the projection choice on the selected accelerator, including systems with multiple GPUs.
+  int hip_device = -1;
+  hipDeviceProp_t hip_props{};
+  if (direct_cuda_ && props.device_id && hipDeviceGetByPCIBusId(&hip_device, props.device_id) == hipSuccess &&
+      hipGetDeviceProperties(&hip_props, hip_device) == hipSuccess) {
+    hip_batched_projections_ = std::string_view(hip_props.gcnArchName).starts_with("gfx94");
+  }
+#endif
   // A device that can use host memory as its buffers shares the host's memory, so setting a pass's inputs and
   // reading its scores are plain copies that do not wait for the device's queue, and the host can do them while
   // another pass runs.
@@ -997,7 +1010,17 @@ Tensor* Transcriber::Model::half_weight(const std::string& name, std::initialize
 }
 
 Tensor* Transcriber::Model::matmul(ggml_context* g, Tensor* weight, Tensor* x) const {
-  return project_chunks(g, x, projection_columns_, [&](Tensor* input) {
+  const auto columns = projection_columns_;
+  if (hip_batched_projections_ && weight->type == GGML_TYPE_BF16 &&
+      columns > 0 && x->ne[1] > columns && x->ne[1] % columns == 0 &&
+      ggml_is_matrix(x) && ggml_is_contiguous(x)) {
+    // Separate groups along the batch dimension so each projection keeps its original column count.
+    // The projected rows are contiguous in chunk order, with no concatenation between groups.
+    auto* groups = ggml_reshape_3d(g, x, x->ne[0], columns, x->ne[1] / columns);
+    auto* projected = ggml_mul_mat(g, weight, groups);
+    return ggml_reshape_2d(g, projected, projected->ne[0], x->ne[1]);
+  }
+  return project_chunks(g, x, columns, [&](Tensor* input) {
     return bf16_kernel_ && weight->type == GGML_TYPE_BF16 ? bf16_matmul(g, weight, input) : ggml_mul_mat(g, weight, input);
   });
 }
