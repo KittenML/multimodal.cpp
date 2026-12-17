@@ -190,11 +190,13 @@ class Instance final : public vc::ModelInstance {
       // so that chunk's text arrives token by token as soon as it would without the other chunks.
       Status status = Status::Ok();
       try {
-        const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
+        const auto audio_end_ms = static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate;
+        auto pcm = std::move(job.pcm);
+        if (job.rate != kSampleRate) pcm = vc::resample(pcm, job.rate, kSampleRate);
         const auto chunks = mm_cohere_asr::split_audio(pcm);
         const bool words = job.timestamps == MM_TIMESTAMPS_WORD;
         if (!job.align_text.empty()) {
-          align(job, pcm, chunks, cancelled);
+          align(job, pcm, chunks, audio_end_ms, cancelled);
         }
         mm_cohere_asr::StreamText stream;
         std::vector<std::string> texts(chunks.size());
@@ -223,7 +225,7 @@ class Instance final : public vc::ModelInstance {
             transcript.segment_index = static_cast<int32_t>(i);
             transcript.is_final = 1;
             transcript.t0_ms = start_ms;
-            transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
+            transcript.t1_ms = i + 1 == chunks.size() ? audio_end_ms
                                                       : static_cast<int64_t>(chunks[i].end) * 1000 / kSampleRate;
             sink_->publish(job.id, std::move(transcript));
             stream.next_chunk();
@@ -293,12 +295,12 @@ class Instance final : public vc::ModelInstance {
 
   // Forced alignment: the known transcript is split into CTC labels first, then each chunk is scored by the timing
   // heads and handed to the aligner, which keeps only the transcript's classes and releases settled chunks.
-  void align(const Request& job, const std::vector<float>& pcm, const std::vector<mm_cohere_asr::Chunk>& chunks,
-             const std::function<bool()>& cancelled) {
+  void align(const Request& job, std::span<const float> pcm, const std::vector<mm_cohere_asr::Chunk>& chunks,
+             int64_t audio_end_ms, const std::function<bool()>& cancelled) {
     auto aligner = model_.aligner(job.align_text, job.language, static_cast<int>(chunks.size()));
     for (const auto& [begin, end] : chunks) {
       if (cancelled()) return;
-      aligner->add(model_.score(std::span(pcm).subspan(begin, end - begin), cancelled));
+      aligner->add(model_.score(pcm.subspan(begin, end - begin), cancelled));
     }
     vc::EventRecord transcript;
     transcript.fields_json = timing_json(aligner->finish(), 0);
@@ -307,7 +309,7 @@ class Instance final : public vc::ModelInstance {
     transcript.segment_index = 0;
     transcript.is_final = 1;
     transcript.t0_ms = 0;
-    transcript.t1_ms = static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate;
+    transcript.t1_ms = audio_end_ms;
     if (!cancelled()) sink_->publish(job.id, std::move(transcript));
   }
 
