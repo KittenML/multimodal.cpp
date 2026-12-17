@@ -36,6 +36,10 @@ if(TARGET mm_model_cohere_asr)
     target_compile_definitions(mm_cohere_bf16_matmul_test PRIVATE MM_COHERE_GGML_DISPATCH)
     target_compile_definitions(mm_cohere_pack_file_test PRIVATE MM_COHERE_GGML_DISPATCH)
   endif()
+  find_package(nlohmann_json 3.10 REQUIRED)
+  mm_add_test(mm_cohere_word_timing_test
+    SOURCES cohere_word_timing_test.cc ../models/cohere_asr/word_timing.cc
+    LIBS nlohmann_json::nlohmann_json LABELS cpu)
 endif()
 # The C ABI header compiles as C11 and links against the shared library.
 add_executable(mm_header_c_test core/multimodal_h_test.c)
@@ -63,6 +67,9 @@ if(Python3_Interpreter_FOUND)
       "${CMAKE_CURRENT_SOURCE_DIR}/test_safetensors_to_gguf_cli.py")
     set_tests_properties(mm_cohere_converter_cli PROPERTIES LABELS cpu TIMEOUT 30)
   endif()
+  add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
+    "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
+  set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)
   add_test(NAME mm_xmacro_lint COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/lint_xmacro.py" "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_xmacro_lint PROPERTIES LABELS cpu)
   add_test(NAME mm_asr_thread_default COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/test_usable_cpus.py")

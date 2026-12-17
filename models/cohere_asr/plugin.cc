@@ -10,6 +10,7 @@
 #include "vc/registry.h"
 
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <mutex>
 #include <stdexcept>
@@ -20,7 +21,7 @@ namespace {
 
 using vc::Status;
 constexpr int kSampleRate = 16000;
-constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_LANGUAGE_DETECT;
+constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_LANGUAGE_DETECT | MM_CAP_WORD_TIMESTAMPS | MM_CAP_SEGMENT_TIMESTAMPS;
 
 struct Request {
   uint64_t id;
@@ -29,10 +30,41 @@ struct Request {
   std::string language;
   std::string mode;
   int beams = 1;
+  std::string align_text;  // a known transcript to time instead of transcribing
+  int32_t timestamps = MM_TIMESTAMPS_NONE;
   std::vector<float> pcm;
   bool partial = false;  // MM_REQ_PARTIAL_TEXT: publish text deltas while decoding
   int32_t cancellation = MM_OK;
 };
+
+// Seconds with the 10 ms resolution of the timing heads.
+std::string seconds(int frames) {
+  char text[32];
+  std::snprintf(text, sizeof(text), "%.2f", frames / 100.0);
+  return text;
+}
+
+// The transcript event's fields for timed words (OpenAI verbose_json words), shifted by `offset` spectrogram frames,
+// with any words that could not be timed and the reason.
+std::string timing_json(const mm_cohere_asr::Alignment& alignment, int offset) {
+  std::string json = "{\"words\":[";
+  for (size_t i = 0; i < alignment.timed.size(); ++i) {
+    const auto& word = alignment.timed[i];
+    if (i) json += ',';
+    json += "{\"word\":" + vc::json::quote(word.text) + ",\"start\":" + seconds(offset + word.start) +
+            ",\"end\":" + seconds(offset + word.end) + '}';
+  }
+  json += ']';
+  if (!alignment.untimed.empty()) {
+    json += ",\"unaligned_words\":[";
+    for (size_t i = 0; i < alignment.untimed.size(); ++i) {
+      json += (i ? "," : "") + vc::json::quote(alignment.untimed[i]);
+    }
+    json += ']';
+  }
+  if (!alignment.warning.empty()) json += ",\"alignment_error\":" + vc::json::quote(alignment.warning);
+  return json + '}';
+}
 
 class Instance final : public vc::ModelInstance {
  public:
@@ -48,15 +80,15 @@ class Instance final : public vc::ModelInstance {
   }
 
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& params) override {
-    if (params.task != MM_ASR_TRANSCRIBE || params.timestamps != MM_TIMESTAMPS_NONE ||
-        params.temperature != 0 || (params.prompt && *params.prompt)) {
-      return unsupported("Cohere options beyond buffered transcription without timestamps or initial text");
+    if (params.task != MM_ASR_TRANSCRIBE || params.temperature != 0 || (params.prompt && *params.prompt) ||
+        params.timestamps < MM_TIMESTAMPS_NONE || params.timestamps > MM_TIMESTAMPS_WORD) {
+      return unsupported("Cohere options beyond buffered transcription without initial text");
     }
     if (params.beam_size < 0 || params.beam_size > 8) {
       return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere beam_size must be 0 (default, greedy) or 1 to 8", "beam_size");
     }
     Request job{handle.id, params.deadline_ns, params.sample_rate, params.language ? params.language : "", "",
-                std::max(1, params.beam_size), {}};
+                std::max(1, params.beam_size), "", params.timestamps, {}};
     job.partial = (params.flags & MM_REQ_PARTIAL_TEXT) != 0;
     if (params.input == MM_AUDIO_IN_ENCODED) {
       std::string error;
@@ -84,8 +116,18 @@ class Instance final : public vc::ModelInstance {
     if (job.rate < 8000 || job.rate > 48000 || job.pcm.size() * 50 < static_cast<size_t>(job.rate)) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "Cohere expects at least 20 milliseconds at 8 to 48 kHz", "audio");
     }
-    if (const auto error = mm_cohere_asr::control_error(params.control_json, &job.mode); !error.empty()) {
+    if (const auto error = mm_cohere_asr::control_error(params.control_json, &job.mode, &job.align_text);
+        !error.empty()) {
       return Status::Error(MM_ERR_INVALID_REQUEST, error, "control");
+    }
+    if (!job.align_text.empty() && job.timestamps != MM_TIMESTAMPS_WORD) {
+      return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere align_text returns word timestamps; request them",
+                           "timestamp_granularities");
+    }
+    // A streamed response carries only the transcript text, so the timing heads would run for nothing.
+    if (job.partial && job.timestamps == MM_TIMESTAMPS_WORD) {
+      return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere returns word timestamps only without stream=true",
+                           "stream");
     }
     try {
       mm_cohere_asr::Transcriber::validate_options(job.language, "");
@@ -140,13 +182,19 @@ class Instance final : public vc::ModelInstance {
 
       // Long audio is transcribed chunk by chunk, and each chunk's text is published as a segment when it is ready.
       // A streaming request also gets the text as it is decoded, as deltas that add up to the joined segments.
+      // Word times count each chunk's whole 10 ms frames from the start, as the publisher's processor does.
       Status status = Status::Ok();
       try {
         const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
         const auto chunks = mm_cohere_asr::split_audio(pcm);
+        const bool words = job.timestamps == MM_TIMESTAMPS_WORD;
+        if (!job.align_text.empty()) {
+          align(job, pcm, chunks, cancelled);
+        }
         mm_cohere_asr::StreamText stream;
-        for (size_t i = 0; i < chunks.size() && !cancelled(); ++i) {
+        for (size_t i = 0, offset = 0; job.align_text.empty() && i < chunks.size() && !cancelled(); ++i) {
           const auto [begin, end] = chunks[i];
+          const auto chunk = std::span(pcm).subspan(begin, end - begin);
           const auto start_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
           stream.next_chunk();
           const auto publish_delta = [&](std::string_view decoded, bool final) {
@@ -160,10 +208,16 @@ class Instance final : public vc::ModelInstance {
           };
           std::function<void(std::string_view)> progress;
           if (job.partial) progress = [&](std::string_view decoded) { publish_delta(decoded, false); };
+          mm_cohere_asr::TimingScores scores;
           vc::EventRecord transcript;
-          transcript.text = model_.run(std::span(pcm).subspan(begin, end - begin), job.language, job.mode, job.beams,
-                                       cancelled, progress);
+          transcript.text = model_.run(chunk, job.language, job.mode, job.beams, cancelled, progress,
+                                       words ? &scores : nullptr);
           if (job.partial) publish_delta(transcript.text, true);
+          if (words) {
+            transcript.fields_json = timing_json(model_.time_words(transcript.text, job.language, scores),
+                                                 static_cast<int>(offset));
+          }
+          offset += chunk.size() / 160;
           transcript.kind = MM_EVENT_TRANSCRIPT;
           transcript.segment_index = static_cast<int32_t>(i);
           transcript.is_final = 1;
@@ -190,6 +244,26 @@ class Instance final : public vc::ModelInstance {
       }
       sink_->publish(job.id, std::move(done));
     }
+  }
+
+  // Forced alignment: the known transcript is split into CTC labels first, then each chunk is scored by the timing
+  // heads and handed to the aligner, which keeps only the transcript's classes and releases settled chunks.
+  void align(const Request& job, const std::vector<float>& pcm, const std::vector<mm_cohere_asr::Chunk>& chunks,
+             const std::function<bool()>& cancelled) {
+    auto aligner = model_.aligner(job.align_text, job.language, static_cast<int>(chunks.size()));
+    for (const auto& [begin, end] : chunks) {
+      if (cancelled()) return;
+      aligner->add(model_.score(std::span(pcm).subspan(begin, end - begin), cancelled));
+    }
+    vc::EventRecord transcript;
+    transcript.fields_json = timing_json(aligner->finish(), 0);
+    transcript.text = job.align_text;
+    transcript.kind = MM_EVENT_TRANSCRIPT;
+    transcript.segment_index = 0;
+    transcript.is_final = 1;
+    transcript.t0_ms = 0;
+    transcript.t1_ms = static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate;
+    if (!cancelled()) sink_->publish(job.id, std::move(transcript));
   }
 
   vc::EventSink* sink_;
