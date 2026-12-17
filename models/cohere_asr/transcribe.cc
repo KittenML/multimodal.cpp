@@ -7,9 +7,6 @@
 #include "pack_file.h"
 #include "word_timing.h"
 #include <ggml-alloc.h>
-#ifdef MM_COHERE_CUDA
-#include <ggml-cuda.h>
-#endif
 #include <gguf.h>
 #include <nlohmann/json.hpp>
 
@@ -671,10 +668,11 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       }
     }
   }
-#ifdef MM_COHERE_CUDA
-  // ggml's ROCm backend is its CUDA backend built with HIP, so this also holds on AMD GPUs.
-  direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
-#endif
+  if (accelerator_) {
+    const auto registry = ggml_backend_dev_backend_reg(ggml_backend_get_device(accelerator_.get()));
+    const std::string_view name = ggml_backend_reg_name(registry);
+    direct_cuda_ = name == "CUDA" || name == "ROCm";
+  }
   auto* device = accelerator_ ? accelerator_.get() : backend_.get();
   // The first query of a device creates its context, about 0.1 s on CUDA, so it runs while the pack is checked.
   auto device_props = std::async(std::launch::async | std::launch::deferred, [device] {
