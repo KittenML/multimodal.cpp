@@ -55,6 +55,24 @@ IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)" \
 export MULTIMODAL_IPHONE_APP="$PWD/build/ios-app/MultimodalRunner.ipa"
 ```
 
+## Cohere Transcribe 2.0
+
+Cohere Transcribe 2.0 support on iPhone is experimental. The runner app in the archives does not include it yet. On a Mac with Xcode, run the build commands of the [Cohere source setup](../build.md#cohere-transcribe) for Apple silicon, through its `export` line. Then build a runner app with the `cohere-asr` runner in the same shell. Source builds also need go-ios.
+
+```sh
+brew install bash boost nlohmann-json
+IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)" IOS_BOOST_INCLUDE="$(brew --prefix boost)/include" \
+  IOS_JSON_INCLUDE="$(brew --prefix nlohmann-json)/include" \
+  "$(brew --prefix)/bin/bash" packaging/ios/build_ios.sh app build/ios-cohere cohere-asr
+curl -fL https://github.com/danielpaulus/go-ios/releases/download/v1.3.2/go-ios-mac.zip -o build/go-ios-mac.zip
+unzip -o build/go-ios-mac.zip ios -d build/go-ios
+export MULTIMODAL_IPHONE_APP="$PWD/build/ios-cohere/MultimodalRunner.ipa" MULTIMODAL_GO_IOS="$PWD/build/go-ios/ios"
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+multimodal run cohere-transcribe-2.0-nano:q4_k speech.wav --device iphone
+```
+
+Cohere Transcribe runs on the iPhone's GPU with Metal. Use Nano, or the `q8_0` or `q4_k` pack of either model. The 4.3 GB `bf16` pack of `cohere-transcribe-2.0` does not fit the default app memory limit, about 3.3 GB on an iPhone 17 Pro.
+
 ## Benchmark app without the CLI
 
 The benchmark route runs one model in a standalone app and writes JSONL results. It needs a Mac with Xcode and a development provisioning profile.
