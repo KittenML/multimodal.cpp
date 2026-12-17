@@ -27,6 +27,14 @@ elseif(MM_GPU STREQUAL "CUDA")
   target_link_libraries(mm_model_cohere_asr PUBLIC ggml::ggml-cuda)
   target_compile_definitions(mm_model_cohere_asr PRIVATE MM_COHERE_CUDA)
   set(cohere_ggml_libraries ggml ggml-base ggml-cpu ggml-cuda)
+elseif(MM_GPU STREQUAL "HIP")
+  # ggml's ROCm backend is its CUDA backend built with HIP, so it takes the same single-device path.
+  if(NOT TARGET ggml::ggml-hip)
+    message(FATAL_ERROR "Cohere ROCm requires the shared ggml SDK built with GGML_HIP=ON")
+  endif()
+  target_link_libraries(mm_model_cohere_asr PUBLIC ggml::ggml-hip)
+  target_compile_definitions(mm_model_cohere_asr PRIVATE MM_COHERE_CUDA)
+  set(cohere_ggml_libraries ggml ggml-base ggml-cpu ggml-hip)
 endif()
 
 # Install the linked ggml runtime beside the server: shared libraries in lib, Windows DLLs in bin.

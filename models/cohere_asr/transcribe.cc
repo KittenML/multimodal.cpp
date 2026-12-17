@@ -333,6 +333,7 @@ class Transcriber::Model {
   Backend backend_{init_cpu_backend(), ggml_backend_free};
   SetAbortCallback set_abort_callback_ = nullptr;
   Backend accelerator_;
+  // The whole graph runs on one CUDA or ROCm device, without the scheduler or CPU fallbacks.
   bool direct_cuda_ = false;
   int threads_ = 1;
   bool bf16_kernel_ = false;
@@ -385,6 +386,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   if (!set_threads || !set_abort_callback_) throw std::runtime_error("incompatible Cohere ggml CPU backend");
   set_threads(backend_.get(), threads_);
 #ifdef MM_COHERE_CUDA
+  // ggml's ROCm backend is its CUDA backend built with HIP, so this also holds on AMD GPUs.
   direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
 #endif
   if (accelerator_) {
