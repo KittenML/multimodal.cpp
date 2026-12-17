@@ -12,6 +12,10 @@ apt=("${elevate[@]}" apt-get)
   libsentencepiece-dev libmp3lame-dev libopus-dev nasm \
   libopenblas-dev libpng-dev libicu-dev patchelf
 "${apt[@]}" clean
+if [[ $(uname -m) == aarch64 ]]; then
+  # The Cohere runner's ggml builds every Arm CPU variant; GCC 13 rejects the +sme one.
+  "${apt[@]}" install -y --no-install-recommends gcc-14 g++-14
+fi
 
 case "${MULTIMODAL_BACKEND:-cpu}" in
   rocm)

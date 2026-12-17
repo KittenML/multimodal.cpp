@@ -42,6 +42,14 @@
       }
     },
     {
+      "name": "windows-cohere-cpu",
+      "inherits": "windows-cpu",
+      "displayName": "Windows x64 Cohere Transcribe CPU",
+      "cacheVariables": {
+        "MM_MODELS": "stub;cohere_asr"
+      }
+    },
+    {
       "name": "windows-cuda",
       "inherits": "windows-cpu",
       "displayName": "Windows x64 CUDA (MSVC)",
@@ -152,6 +160,11 @@
       "configuration": "Release"
     },
     {
+      "name": "windows-cohere-cpu",
+      "configurePreset": "windows-cohere-cpu",
+      "configuration": "Release"
+    },
+    {
       "name": "windows-cuda",
       "configurePreset": "windows-cuda",
       "configuration": "Release"
@@ -223,6 +236,19 @@
       "filter": {
         "include": {
           "label": "cpu"
+        }
+      }
+    },
+    {
+      "name": "windows-cohere-cpu",
+      "configurePreset": "windows-cohere-cpu",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "name": "cohere"
         }
       }
     },

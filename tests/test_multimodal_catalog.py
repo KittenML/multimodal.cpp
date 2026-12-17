@@ -23,8 +23,14 @@ def read_json(path):
 def check_manifests(manifests, checksums, runners_path):
     names = set()
     if runners_path.is_file():
-        runners = {name for platform_runners in read_json(runners_path)["platforms"].values()
-                   for name in platform_runners}
+        packaging = read_json(runners_path)
+        runners = {name for platform_runners in packaging["platforms"].values() for name in platform_runners}
+        # Runners that are built from source (docs/build.md) and not yet in a release package.
+        source_builds = packaging.get("source_builds", {})
+        for name, recipe in source_builds.items():
+            if name in runners or not (runners_path.parents[1] / recipe["docs"].partition("#")[0]).is_file():
+                raise ValueError(f"source build {name!r} must be unpackaged and name its build guide")
+        runners |= set(source_builds)
     else:
         print("Skipping runner-name check until packaging/runners.json is available.")
         runners = None
@@ -200,7 +206,11 @@ def main():
         manifests = {path: read_json(path) for path in sorted((root / "models/catalog").glob("*.json"))}
         if not manifests:
             raise ValueError("models/catalog contains no manifests")
-        checksums = read_json(root / "tools/gguf-release.json")["sha256"]
+        release = read_json(root / "tools/gguf-release.json")
+        checksums = release["sha256"]
+        for file, revision in release.get("file_revisions", {}).items():
+            if file not in checksums or not re.fullmatch(r"[0-9a-f]{40}", revision):
+                raise ValueError(f"tools/gguf-release.json: file revision for {file} needs a pinned SHA-256 and a commit")
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
         else:
