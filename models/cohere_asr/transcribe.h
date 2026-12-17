@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mm_cohere_asr {
 
@@ -22,6 +23,13 @@ class Transcriber {
   std::string run(std::span<const float> pcm, std::string_view language,
                   std::string_view mode, const std::function<bool()>& cancelled = {},
                   const std::function<void(std::string_view)>& progress = {});
+  // Transcribes up to batch_size() chunks of one recording, each at most 35 seconds, and returns one text per chunk.
+  // On the CPU their decoder steps run together, so each step reads the decoder weights once for all of them.
+  std::vector<std::string> run_chunks(std::span<const std::span<const float>> chunks, std::string_view language,
+                                      std::string_view mode, const std::function<bool()>& cancelled = {});
+  // How many chunks run_chunks takes at once: kBatchChunks for a CPU-only model, 1 with an accelerator.
+  size_t batch_size() const;
+  static constexpr size_t kBatchChunks = 8;
   static void validate_options(std::string_view language, std::string_view mode);
 
  private:

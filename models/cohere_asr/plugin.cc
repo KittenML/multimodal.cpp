@@ -9,12 +9,14 @@
 #include "vc/platform.h"
 #include "vc/registry.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -135,12 +137,37 @@ class Instance final : public vc::ModelInstance {
 
       // Long audio is transcribed chunk by chunk, and each chunk's text is published as a segment when it is ready.
       // A streaming request also gets the text as it is decoded, as deltas that add up to the joined segments.
+      // Other requests on the CPU decode up to batch_size() chunks together, so each decoder step reads the weights
+      // once for all of them, and publish the group's segments when it is done.
       Status status = Status::Ok();
       try {
         const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
         const auto chunks = mm_cohere_asr::split_audio(pcm);
+        const auto publish_segment = [&](size_t i, std::string text) {
+          const auto [begin, end] = chunks[i];
+          vc::EventRecord transcript;
+          transcript.text = std::move(text);
+          transcript.kind = MM_EVENT_TRANSCRIPT;
+          transcript.segment_index = static_cast<int32_t>(i);
+          transcript.is_final = 1;
+          transcript.t0_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
+          transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
+                                                    : static_cast<int64_t>(end) * 1000 / kSampleRate;
+          if (!cancelled()) sink_->publish(job.id, std::move(transcript));
+        };
+        const size_t group = job.partial ? 1 : model_.batch_size();
         mm_cohere_asr::StreamText stream;
-        for (size_t i = 0; i < chunks.size() && !cancelled(); ++i) {
+        for (size_t i = 0; i < chunks.size() && !cancelled();) {
+          if (const auto count = std::min(group, chunks.size() - i); count > 1) {
+            std::vector<std::span<const float>> parts;
+            for (size_t j = i; j < i + count; ++j) {
+              parts.push_back(std::span<const float>(pcm).subspan(chunks[j].begin, chunks[j].end - chunks[j].begin));
+            }
+            auto texts = model_.run_chunks(parts, job.language, job.mode, cancelled);
+            for (size_t j = 0; j < count; ++j) publish_segment(i + j, std::move(texts[j]));
+            i += count;
+            continue;
+          }
           const auto [begin, end] = chunks[i];
           const auto start_ms = static_cast<int64_t>(begin) * 1000 / kSampleRate;
           stream.next_chunk();
@@ -155,17 +182,11 @@ class Instance final : public vc::ModelInstance {
           };
           std::function<void(std::string_view)> progress;
           if (job.partial) progress = [&](std::string_view decoded) { publish_delta(decoded, false); };
-          vc::EventRecord transcript;
-          transcript.text = model_.run(std::span(pcm).subspan(begin, end - begin), job.language, job.mode, cancelled,
-                                       progress);
-          if (job.partial) publish_delta(transcript.text, true);
-          transcript.kind = MM_EVENT_TRANSCRIPT;
-          transcript.segment_index = static_cast<int32_t>(i);
-          transcript.is_final = 1;
-          transcript.t0_ms = start_ms;
-          transcript.t1_ms = i + 1 == chunks.size() ? static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate
-                                                    : static_cast<int64_t>(end) * 1000 / kSampleRate;
-          if (!cancelled()) sink_->publish(job.id, std::move(transcript));
+          auto text = model_.run(std::span(pcm).subspan(begin, end - begin), job.language, job.mode, cancelled,
+                                 progress);
+          if (job.partial) publish_delta(text, true);
+          publish_segment(i, std::move(text));
+          ++i;
         }
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());

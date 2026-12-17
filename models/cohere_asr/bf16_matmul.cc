@@ -137,14 +137,18 @@ bool has_bf16_matmul_kernel() {
 ggml_tensor* bf16_matmul(ggml_context* graph, ggml_tensor* weight, ggml_tensor* x) {
 #if defined(__aarch64__)
   if (weight->type == GGML_TYPE_BF16 && ggml_is_matrix(weight) && ggml_is_contiguous(weight) &&
-      weight->ne[0] % 8 == 0 && ggml_is_matrix(x) && x->ne[0] == weight->ne[0] &&
+      weight->ne[0] % 8 == 0 && x->ne[3] == 1 && x->ne[0] == weight->ne[0] &&
       (x->type == GGML_TYPE_F32 || x->type == GGML_TYPE_BF16)) {
     // Round x to BF16 as ggml_mul_mat does for a BF16 weight, then hand the kernel exact F32 copies.
     if (x->type == GGML_TYPE_F32) x = ggml_cast(graph, x, GGML_TYPE_BF16);
     x = ggml_cast(graph, x, GGML_TYPE_F32);
+    // The kernel computes each column on its own, so the matrices of a 3D x run as the columns of one matrix.
+    const int64_t columns = x->ne[1], matrices = x->ne[2];
+    if (matrices > 1) x = ggml_reshape_2d(graph, x, x->ne[0], columns * matrices);
     ggml_tensor* args[] = {weight, x};
-    return ggml_custom_4d(graph, GGML_TYPE_F32, weight->ne[1], x->ne[1], 1, 1, args, 2, multiply,
-                          GGML_N_TASKS_MAX, nullptr);
+    auto* y = ggml_custom_4d(graph, GGML_TYPE_F32, weight->ne[1], x->ne[1], 1, 1, args, 2, multiply,
+                             GGML_N_TASKS_MAX, nullptr);
+    return matrices > 1 ? ggml_reshape_3d(graph, y, weight->ne[1], columns, matrices) : y;
   }
 #endif
   return ggml_mul_mat(graph, weight, x);
