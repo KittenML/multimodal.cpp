@@ -373,13 +373,13 @@ python3 tools/convert_cohere_transcribe_gguf.py --model cohere-transcribe-2.0-na
   build/cohere-nano-checkpoint cohere-transcribe-2.0-nano-bf16.gguf
 ```
 
-To make a Q8_0 or Q4_K pack from either BF16 pack, quantize it and keep the decoder token embedding and the boundary head's `sub` table in BF16. Load a quantized pack with the model name of its BF16 source.
+To make a quantized pack from either BF16 pack, keep the decoder token embedding in BF16. Keep the timing heads in BF16 for Q4_K. Load a quantized pack with the model name of its BF16 source.
 
 ```sh
 vc-gguf-quantize cohere-transcribe-2.0-bf16.gguf cohere-transcribe-2.0-q8_0.gguf q8_0 \
   --keep token_embedding --keep boundary_head.sub --threads 8
 vc-gguf-quantize cohere-transcribe-2.0-bf16.gguf cohere-transcribe-2.0-q4_k.gguf q4_k \
-  --keep token_embedding --keep boundary_head.sub --threads 8
+  --keep token_embedding --keep aux_ctc. --threads 8
 ```
 
 ## Image runtime
