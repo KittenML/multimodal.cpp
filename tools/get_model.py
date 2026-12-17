@@ -918,8 +918,9 @@ def download_native_x64_cpu(model, destination):
     options = None
     voice = "0a67" if model == "kyutai" else None
     if model == "mithi":
+        # The spaCy frontend imports curated-transformers, which still requires torch.jit.script.
         python = env_python(destination.parents[1] / ".setup", "mithi-cpu-runtime",
-                            *MITHI_FRONTEND_REQUIREMENTS, torch_backend="cpu")
+                            "torch==2.8.0", *MITHI_FRONTEND_REQUIREMENTS, torch_backend="cpu")
         options = {"assets": str(destination / "frontend/assets"), "helper_python": str(python)}
         voice = "charvi"
     with tempfile.TemporaryDirectory(prefix=f".{model}-", dir=destination.parent) as staging:
