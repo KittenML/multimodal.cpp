@@ -51,7 +51,7 @@ The installer picks CUDA when `nvidia-smi -L` finds a GPU and CPU otherwise. It 
 
 On Android, run the Linux installer in Termux, or copy the Android archive over adb. See the [Android guide](hardware/android.md).
 
-For iPhone, install Multimodal.cpp on your computer and run with `--device iphone`. The desktop package includes the runner app. See the [iPhone guide](hardware/iphone.md).
+For iPhone, install Multimodal.cpp on your computer and run with `--device iphone`. Multimodal downloads the runner app on first use. See the [iPhone guide](hardware/iphone.md).
 
 ## What's included
 

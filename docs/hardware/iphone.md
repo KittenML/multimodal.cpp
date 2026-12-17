@@ -47,7 +47,7 @@ iOS limits how much memory one app may use, below the iPhone's total memory. A m
 
 ## Build the runner app
 
-The desktop archives include the runner app. For a custom app, follow [Build from source](../build.md#iphone), then set `MULTIMODAL_IPHONE_APP` to the resulting IPA.
+For a custom app, follow [Build from source](../build.md#iphone), then set `MULTIMODAL_IPHONE_APP` to the resulting IPA.
 
 ```sh
 export MULTIMODAL_IPHONE_APP="$PWD/build/ios-app/MultimodalRunner.ipa"
