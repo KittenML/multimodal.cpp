@@ -1130,7 +1130,7 @@
           ["git", "init", "-q", "${downloads}/cohere-ggml"],
           ["git", "-C", "${downloads}/cohere-ggml", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
           ["git", "-C", "${downloads}/cohere-ggml", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/cohere-ggml", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DGGML_NATIVE=OFF"],
+          ["cmake", "-S", "${downloads}/cohere-ggml", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DGGML_NATIVE=OFF", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--config", "Release"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
