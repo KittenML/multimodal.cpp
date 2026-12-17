@@ -274,6 +274,97 @@ constexpr int cache_row(int position, int slot, int beams) {
   return position < kPromptTokens ? position : kPromptTokens + (position - kPromptTokens) * beams + slot;
 }
 
+// The conformer convolution module's gate and depthwise convolution over frames, as one CPU operation.
+// src[0] is the first pointwise convolution's output, [2 * channels, frames]: the first half of each frame is
+// gated by the sigmoid of the second half. src[1] holds the F16 weights, taps per channel. dst is
+// [channels, frames], the layout the next operations read.
+// It rounds as the CPU backend's sigmoid, multiply and ggml_conv_2d_dw graph does: the gated values to F16, as for
+// that graph's im2col matrix, and each output's taps summed from first to last in double. Its results are not
+// bit-identical to that graph's, so a few borderline tokens can change.
+// The 2B encoder spent a quarter of its time in that im2col matrix, one 9-element dot product per output
+// and the transposes around them.
+void gated_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
+  const auto* input = dst->src[0];
+  const auto* weight = dst->src[1];
+  const int64_t channels = dst->ne[0], frames = dst->ne[1], taps = weight->ne[0], pad = taps / 2;
+  const int64_t begin = frames * ith / nth, end = frames * (ith + 1) / nth;
+  if (begin == end) return;
+  const int64_t first = std::max<int64_t>(0, begin - pad), last = std::min(frames, end + pad);
+  thread_local std::vector<float> gated, taps_by_channel;
+  thread_local std::vector<ggml_fp16_t> half;
+  thread_local std::vector<double> sums;
+  gated.resize(static_cast<size_t>((last - first) * channels));
+  half.resize(gated.size());
+  taps_by_channel.resize(static_cast<size_t>(taps * channels));
+  sums.resize(static_cast<size_t>(channels));
+  for (int64_t frame = first; frame < last; ++frame) {
+    const auto* row = reinterpret_cast<const float*>(static_cast<const char*>(input->data) + frame * input->nb[1]);
+    auto* out = gated.data() + (frame - first) * channels;
+    for (int64_t c = 0; c < channels; ++c) out[c] = row[c] * (1.f / (1.f + std::exp(-row[channels + c])));
+  }
+  ggml_fp32_to_fp16_row(gated.data(), half.data(), static_cast<int64_t>(half.size()));
+  ggml_fp16_to_fp32_row(half.data(), gated.data(), static_cast<int64_t>(gated.size()));
+  const auto* kernel = static_cast<const ggml_fp16_t*>(weight->data);
+  for (int64_t c = 0; c < channels; ++c) {
+    for (int64_t k = 0; k < taps; ++k) taps_by_channel[k * channels + c] = ggml_fp16_to_fp32(kernel[c * taps + k]);
+  }
+  for (int64_t frame = begin; frame < end; ++frame) {
+    std::fill(sums.begin(), sums.end(), 0.0);
+    // Taps that fall in the zero padding add exact zeros, so they are skipped.
+    for (int64_t k = std::max<int64_t>(0, pad - frame); k < std::min(taps, frames + pad - frame); ++k) {
+      const auto* x = gated.data() + (frame + k - pad - first) * channels;
+      const auto* w = taps_by_channel.data() + k * channels;
+      for (int64_t c = 0; c < channels; ++c) sums[c] += static_cast<double>(w[c] * x[c]);
+    }
+    auto* out = reinterpret_cast<float*>(static_cast<char*>(dst->data) + frame * dst->nb[1]);
+    for (int64_t c = 0; c < channels; ++c) out[c] = static_cast<float>(sums[c]);
+  }
+}
+
+// A depthwise 2D convolution with stride 2 and padding 1 for CPU-only graphs, as in the subsampling stack.
+// src[0] is [width, height, channels] F32, src[1] the [kernel width, kernel height, 1, channels] F16 weights.
+// It rounds as ggml_conv_2d_dw on the CPU backend does, the inputs to F16 and each output's taps summed in double,
+// but reads the input row by row instead of through the im2col matrix, which held nine F16 copies of the input.
+// Its results are not bit-identical to that operation's.
+void strided_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
+  constexpr int64_t stride = 2, pad = 1;
+  const auto* input = dst->src[0];
+  const auto* weight = dst->src[1];
+  const int64_t width = input->ne[0], height = input->ne[1], channels = input->ne[2];
+  const int64_t out_width = dst->ne[0], out_height = dst->ne[1];
+  const int64_t kernel_width = weight->ne[0], kernel_height = weight->ne[1];
+  std::vector<float> rows(static_cast<size_t>(kernel_height * width)), kernel(static_cast<size_t>(kernel_width * kernel_height));
+  std::vector<ggml_fp16_t> half(static_cast<size_t>(width));
+  for (int64_t c = channels * ith / nth; c < channels * (ith + 1) / nth; ++c) {
+    const auto* source = static_cast<const char*>(input->data) + c * input->nb[2];
+    ggml_fp16_to_fp32_row(static_cast<const ggml_fp16_t*>(weight->data) + c * kernel.size(), kernel.data(),
+                          static_cast<int64_t>(kernel.size()));
+    auto* out = reinterpret_cast<float*>(static_cast<char*>(dst->data) + c * dst->nb[2]);
+    for (int64_t oy = 0; oy < out_height; ++oy) {
+      // The input rows under this output row, rounded to F16 values.
+      for (int64_t ky = 0; ky < kernel_height; ++ky) {
+        const int64_t y = oy * stride + ky - pad;
+        if (y < 0 || y >= height) continue;
+        ggml_fp32_to_fp16_row(reinterpret_cast<const float*>(source + y * input->nb[1]), half.data(), width);
+        ggml_fp16_to_fp32_row(half.data(), rows.data() + ky * width, width);
+      }
+      for (int64_t ox = 0; ox < out_width; ++ox) {
+        double sum = 0;
+        for (int64_t ky = 0; ky < kernel_height; ++ky) {
+          const int64_t y = oy * stride + ky - pad;
+          if (y < 0 || y >= height) continue;
+          for (int64_t kx = 0; kx < kernel_width; ++kx) {
+            const int64_t x = ox * stride + kx - pad;
+            if (x < 0 || x >= width) continue;
+            sum += static_cast<double>(kernel[ky * kernel_width + kx] * rows[ky * width + x]);
+          }
+        }
+        out[oy * out_width + ox] = static_cast<float>(sum);
+      }
+    }
+  }
+}
+
 // The values of a decoder pass's inputs besides its tokens, for count tokens at positions position, position + 1,
 // ...: the positions, the same positions as 64-bit cache rows, and the mask over the cache rows each token sees.
 struct StepInputs {
@@ -895,7 +986,11 @@ Tensor* Transcriber::Model::subsample(ggml_context* g, Tensor* x) {
     auto* w = half_weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
     const int padding = kernel / 2;
     Tensor* y = nullptr;
-    if (depthwise) {
+    if (depthwise && !accelerator_ && stride == 2 && padding == 1) {
+      Tensor* args[] = {input, w};
+      y = ggml_custom_4d(g, GGML_TYPE_F32, (input->ne[0] - 1) / 2 + 1, (input->ne[1] - 1) / 2 + 1, channels, 1,
+                         args, 2, strided_depthwise, GGML_N_TASKS_MAX, nullptr);
+    } else if (depthwise) {
       // On the device a direct depthwise kernel replaces im2col plus a batched product of 3 x 3 patches.
       y = direct_cuda_ ? ggml_conv_2d_dw_direct(g, w, input, stride, stride, padding, padding, 1, 1)
                        : ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1);
@@ -931,24 +1026,29 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
     return ggml_add(g, y, vector_weight(prefix + ".bias", out));
   };
   x = pointwise(x, 1, 2 * width);
-  auto* a = ggml_view_2d(g, x, width, frames, x->nb[1], 0);
-  auto* b = ggml_view_2d(g, x, width, frames, x->nb[1], width * x->nb[0]);
-  x = ggml_mul(g, a, ggml_sigmoid(g, b));
   auto* w = half_weight(name + ".depthwise_conv.weight", {9, 1, width});
-  if (direct_cuda_) {
-    // The direct depthwise kernel reads channel-interleaved data, so x stays [width, frames], viewed as
-    // frames x 1 x width with the channel stride smallest; its output has the same layout. In that
-    // layout the kernel also reads the weights tap-major, [9][width], so the kernel is transposed.
-    auto* taps = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, w, 9, width)));
-    auto* kernel = ggml_permute(g, ggml_reshape_4d(g, taps, width, 9, 1, 1), 3, 0, 1, 2);
-    auto* view = ggml_permute(g, ggml_reshape_4d(g, x, width, frames, 1, 1), 2, 0, 1, 3);
-    x = ggml_conv_2d_dw_direct(g, kernel, view, 1, 1, 4, 0, 1, 1);
-    x = ggml_reshape_2d(g, ggml_permute(g, x, 1, 2, 0, 3), width, frames);
+  if (!accelerator_) {
+    Tensor* args[] = {x, ggml_reshape_4d(g, w, 9, 1, 1, width)};
+    x = ggml_custom_4d(g, GGML_TYPE_F32, width, frames, 1, 1, args, 2, gated_depthwise, GGML_N_TASKS_MAX, nullptr);
   } else {
-    x = ggml_cont(g, ggml_transpose(g, x));
-    auto* kernel = ggml_reshape_4d(g, w, 9, 1, 1, width);
-    x = ggml_conv_2d_dw(g, kernel, ggml_reshape_4d(g, x, frames, 1, width, 1), 1, 1, 4, 0, 1, 1);
-    x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
+    auto* a = ggml_view_2d(g, x, width, frames, x->nb[1], 0);
+    auto* b = ggml_view_2d(g, x, width, frames, x->nb[1], width * x->nb[0]);
+    x = ggml_mul(g, a, ggml_sigmoid(g, b));
+    if (direct_cuda_) {
+      // The direct depthwise kernel reads channel-interleaved data, so x stays [width, frames], viewed as
+      // frames x 1 x width with the channel stride smallest; its output has the same layout. In that
+      // layout the kernel also reads the weights tap-major, [9][width], so the kernel is transposed.
+      auto* taps = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, w, 9, width)));
+      auto* kernel = ggml_permute(g, ggml_reshape_4d(g, taps, width, 9, 1, 1), 3, 0, 1, 2);
+      auto* view = ggml_permute(g, ggml_reshape_4d(g, x, width, frames, 1, 1), 2, 0, 1, 3);
+      x = ggml_conv_2d_dw_direct(g, kernel, view, 1, 1, 4, 0, 1, 1);
+      x = ggml_reshape_2d(g, ggml_permute(g, x, 1, 2, 0, 3), width, frames);
+    } else {
+      x = ggml_cont(g, ggml_transpose(g, x));
+      auto* kernel = ggml_reshape_4d(g, w, 9, 1, 1, width);
+      x = ggml_conv_2d_dw(g, kernel, ggml_reshape_4d(g, x, frames, 1, width, 1), 1, 1, 4, 0, 1, 1);
+      x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
+    }
   }
   auto channel = [&](const char* suffix) { return vector_weight(name + suffix, width); };
   x = ggml_add(g, x, channel(".depthwise_conv.bias"));
