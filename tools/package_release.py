@@ -10,6 +10,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -51,6 +52,17 @@ def run(command, env, log, runner_help=False, cwd=ROOT, retry=None):
 
 def expand(value, variables):
     return re.sub(r"\$\{([a-z]+)\}", lambda match: str(variables[match[1]]), value)
+
+
+def remove_sdk_cache(directory):
+    def retry_read_only(remove, filename, error):
+        if not isinstance(error[1], PermissionError):
+            raise error[1]
+        # Git marks pack files read-only when cloning on Windows.
+        os.chmod(filename, stat.S_IREAD | stat.S_IWRITE)
+        remove(filename)
+
+    shutil.rmtree(directory, onerror=retry_read_only if os.name == "nt" else None)
 
 
 def shared_ggml_sdk(profile, cache, variables, env, log):
@@ -172,7 +184,7 @@ def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env,
         if not stamp.is_file() or stamp.read_text() != sdk_revision:
             for directory in (sdk, downloads, build.with_name(build.name + "-dep")):
                 if directory.exists():
-                    shutil.rmtree(directory)
+                    remove_sdk_cache(directory)
             sdk.mkdir(parents=True)
             downloads.mkdir()
             print(f"  {name:<14} building SDK", flush=True)
