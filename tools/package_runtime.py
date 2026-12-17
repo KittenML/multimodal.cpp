@@ -240,8 +240,9 @@ def gpu_runtime(stage, common, backend, run, env, log):
             directory = Path(env.get("CUDA_PATH", "/usr/local/cuda")) / "lib64"
             directories = [directory]
             required = ["libcudart.so.*", "libcublas.so.*", "libcublasLt.so.*"]
+            # NVRTC loads the builtins from its own distribution. Ship the standard pair.
             optional = [str(directory / name) for name in (
-                "libcufft.so.*", "libcurand.so.*", "libnvrtc*.so.*", "libnvJitLink.so.*"
+                "libcufft.so.*", "libcurand.so.*", "libnvrtc.so.*", "libnvrtc-builtins.so.*", "libnvJitLink.so.*"
             )] + ["/usr/lib/x86_64-linux-gnu/libcudnn*.so.9"]
         for pattern in required:
             matches = [p for directory in directories for p in directory.glob(pattern) if p.is_file()]
