@@ -137,8 +137,8 @@ void multiply(ggml_tensor* dst, int ith, int nth, void*) {
 #if defined(MM_COHERE_AMX)
 
 // Intel AMX holds eight tile registers of up to 16 rows of 64 bytes. One instruction multiplies a tile of 16 rows of
-// 32 BF16 values by a tile of 16 rows of 16 BF16 pairs and adds the 16 x 16 F32 result to a third tile, 16 times the
-// work of an AVX-512 BF16 instruction. A weight matrix is row-major, so 16 of its rows and 32 depths load as a left
+// 32 BF16 values by a tile of 16 rows of 16 BF16 pairs and adds the 16 x 16 F32 result to a third tile.
+// A weight matrix is row-major, so 16 of its rows and 32 depths load as a left
 // tile straight from the pack. The right tile must hold, in each row, one pair of depths for 16 columns of x, so x
 // is repacked once per product into that order. The result tile then holds 16 weight rows by 16 columns of x and is
 // transposed on the way out, since ggml stores each column of the result contiguously.
@@ -153,7 +153,7 @@ constexpr int64_t kQ8Values = 32;
 constexpr int64_t kQ8Vectors = kQ8Values / sizeof(int32_t);
 #define MM_COHERE_AMX_INT8_TARGET __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx512bf16,f16c,amx-tile,amx-int8")))
 
-// The 64-byte operand of LDTILECFG: palette 1, then the bytes per row and the rows of each of the 16 tiles.
+// Palette 1 uses the first eight entries in each dimension array. The remaining entries are reserved.
 struct alignas(64) TileConfig {
   uint8_t palette = 1;
   uint8_t start_row = 0;
