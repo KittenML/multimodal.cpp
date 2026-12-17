@@ -392,6 +392,10 @@ struct StepInputs {
       }
     }
   }
+
+  // Every chunk starts at the same position.
+  StepInputs(int position, int count, int first, int chunks)
+      : StepInputs(std::vector<int>(static_cast<size_t>(chunks), position), count, first, false) {}
 };
 
 // The encoder frames of mel_frames log-mel frames: each of the subsampling's three 3 x 3 convolutions of stride 2
