@@ -578,7 +578,7 @@ class Transcriber::Model {
   // The whole graph runs on one CUDA or ROCm device, without the scheduler or CPU fallbacks.
   bool direct_cuda_ = false;
   int threads_ = 1;
-  bool bf16_kernel_ = false;
+  bool cpu_matmul_kernel_ = false;
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
   // Graph builds look up hundreds of weights by name; ggml_get_tensor scans the whole context for each.
   std::unordered_map<std::string_view, Tensor*> by_name_;
@@ -783,8 +783,8 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     ggml_set_name(copy, tensor->name);
     vectors_.emplace(name, copy);
   }
-  // The CPU backend multiplies BF16 weights with the runner's kernel where the build has one.
-  bf16_kernel_ = !accelerator_ && has_bf16_matmul_kernel();
+  // The CPU backend uses the runner's matrix kernels where the build and CPU support them.
+  cpu_matmul_kernel_ = !accelerator_ && has_cpu_matmul_kernel();
   const auto groups = static_cast<size_t>(3 * encoder_layers_ + 2 * decoder_layers_);
   group_ctx_.reset(ggml_init({2 * groups * ggml_tensor_overhead(), nullptr, true}));
   for (int layer = 0; layer < encoder_layers_; ++layer) {
@@ -889,7 +889,7 @@ Tensor* Transcriber::Model::half_weight(const std::string& name, std::initialize
 }
 
 Tensor* Transcriber::Model::matmul(ggml_context* g, Tensor* weight, Tensor* x) const {
-  return bf16_kernel_ && weight->type == GGML_TYPE_BF16 ? bf16_matmul(g, weight, x) : ggml_mul_mat(g, weight, x);
+  return cpu_matmul_kernel_ ? cpu_matmul(g, weight, x) : ggml_mul_mat(g, weight, x);
 }
 
 // Makes the named weights, and their biases when bias is set, views of the consecutive rows of one new matrix, when
@@ -1504,7 +1504,7 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, DecoderPass& pass, int chun
   // Each chunk's last token; every hypothesis of a beam step.
   if (!pass.kv_rows) x = ggml_view_2d(g, x, 1024, chunks, count * x->nb[1], (count - 1) * x->nb[1]);
   return ggml_cast(g, project_logits(g, embedding, ggml_cast(g, x, GGML_TYPE_BF16),
-                                     bf16_kernel_ ? bf16_matmul : ggml_mul_mat), GGML_TYPE_F32);
+                                     cpu_matmul_kernel_ ? cpu_matmul : ggml_mul_mat), GGML_TYPE_F32);
 }
 
 // Builds the graphs from tensor metadata only, so a pack with a missing or misshapen tensor fails
