@@ -226,9 +226,10 @@ class Instance final : public vc::ModelInstance {
   void work() {
     for (;;) {
       std::unique_lock lock(mutex_);
-      ready_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
-      if (queue_.empty()) return;
-      if (batchable(queue_.front())) {
+      ready_.wait(lock, [this] { return stopping_ || !batch_.empty() || !queue_.empty(); });
+      if (batch_.empty() && queue_.empty()) return;
+      // A failed decoder pass can leave a request waiting for its next chunk.
+      if (!batch_.empty() || batchable(queue_.front())) {
         lock.unlock();
         Feed feed(*this);
         model_.run_batch(feed);
