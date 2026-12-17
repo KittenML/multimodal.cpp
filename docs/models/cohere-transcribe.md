@@ -117,6 +117,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'control={"transcript_mode":"clean"}' -F response_format=text
 ```
 
+### Beam search
+
+Set `beam_size` from 2 to 8 to weigh that many candidate transcripts at each step and return the most likely one. The default, 1, picks the most likely token at each step.
+
+```sh
+multimodal run cohere-transcribe-2.0 speech.wav --set beam_size=4
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav \
+  -F beam_size=4 -F response_format=text
+```
+
 ## Precisions and memory
 
 `cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano` default to `bf16`. Each also accepts `q8_0` and `q4_k`. The `cohere-transcribe-2.0` packs download 4.3, 2.5 and 1.6 GB, and the Nano packs 0.9, 0.6 and 0.4 GB. Every pack runs on CPU, CUDA, ROCm and Metal. On an iPhone, use Nano or a `q8_0` or `q4_k` pack. The weights are Apache-2.0. [Licences](../licences.md)
