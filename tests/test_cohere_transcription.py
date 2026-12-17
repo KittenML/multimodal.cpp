@@ -2,12 +2,14 @@
 
 import argparse
 import hashlib
+import io
 import json
 import re
 import subprocess
 import time
 import urllib.error
 import urllib.request
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -62,13 +64,25 @@ def check_batches(url, model, samples, control):
         if got != expected:
             raise AssertionError(f"{language} concurrent request: expected {expected!r}, got {got!r}")
 
-    # Interleave languages, a multi-file upload, and a streaming request on the same loaded model.
+    # Include a recording that splits into chunks with different audio cache widths.
     language, audio, expected = samples[0]
+    repeated = io.BytesIO()
+    with wave.open(io.BytesIO(audio), "rb") as source, wave.open(repeated, "wb") as target:
+        target.setparams(source.getparams())
+        frames = source.getnframes()
+        repetitions = (40 * source.getframerate() + frames - 1) // frames
+        target.writeframes(source.readframes(frames) * repetitions)
+    long_audio = repeated.getvalue()
+    long_text = post(url, model, long_audio, language=language, control=control)["text"]
+
+    # Interleave languages, a multi-file upload, and a streaming request on the same loaded model.
     names = [f"sample-{i}.wav" for i in range(4)]
     with ThreadPoolExecutor(max_workers=8) as pool:
+        long_request = pool.submit(one, (language, long_audio, long_text))
         singles = [pool.submit(one, sample) for sample in samples * 4]
         upload = pool.submit(post, url, model, [(name, audio) for name in names], language=language, control=control)
         stream = pool.submit(post_stream, url, model, audio, language=language, control=control)
+        long_request.result()
         for future in singles:
             future.result()
         transcripts = upload.result()["transcripts"]
