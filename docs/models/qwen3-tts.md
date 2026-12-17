@@ -152,4 +152,4 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision.
 
-[Build from source](../build.md#qwen3-tts).
+[Build from source](../build.md#development-builds).

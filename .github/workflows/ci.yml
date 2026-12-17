@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev
-      - name: KittenTTS (docs/build.md)
+      - name: Build the KittenTTS runner
         run: |
           mkdir -p build
           curl -fL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz -o build/ort.tgz
@@ -46,7 +46,7 @@ jobs:
           cmake --preset cpu -B build/compact -DMM_MODELS='stub;kitten_tts' -DMM_BUILD_TESTS=OFF \
             -DMM_KITTEN_NATIVE_ROOT="$sdk" -DMM_KITTEN_ORT_ROOT="$PWD/build/onnxruntime-linux-x64-1.23.2"
           cmake --build build/compact --target multimodal-server --parallel 2
-      - name: KittenASR (docs/build.md)
+      - name: Build the KittenASR runner
         run: |
           tools/build_kitten_asr_sdk.sh "$PWD/build/kitten-asr-sdk" cpu
           cmake --preset cpu -B build/kitten-asr -DMM_MODELS='stub;kitten_asr' -DMM_BUILD_TESTS=OFF \
@@ -75,7 +75,7 @@ jobs:
       - run: ctest --preset windows-cpu
 
   cohere:
-    # Cohere Transcribe 2.0 (docs/build.md): the runner, multimodal-cli and vc-gguf-quantize against the shared ggml SDK on
+    # Cohere Transcribe 2.0: the runner, multimodal-cli and vc-gguf-quantize against the shared ggml SDK on
     # every CPU platform with a published lane, then the tests that need no weights. The CPU, Windows and GPU jobs above
     # build other model sets, so a platform-only compile break in this runner reaches main without this job.
     name: cohere (${{ matrix.name }})

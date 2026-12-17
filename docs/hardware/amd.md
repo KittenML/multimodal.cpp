@@ -59,7 +59,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
-† Requires [source setup](../build.md#model-builds). On the GPU, VieNeu V3 Turbo needs gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200 or gfx1201. KittenTTS 2 GGUF defaults to the `ternary` precision on gfx1100, gfx1101, gfx1102, gfx1200 and gfx1201. Run `multimodal show <model>` for the precisions available on ROCm.
+† Requires [local model setup](../build.md#model-builds). On the GPU, VieNeu V3 Turbo needs gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200 or gfx1201. KittenTTS 2 GGUF defaults to the `ternary` precision on gfx1100, gfx1101, gfx1102, gfx1200 and gfx1201. Run `multimodal show <model>` for the precisions available on ROCm.
 
 ## Benchmarks
 

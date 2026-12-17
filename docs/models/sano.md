@@ -73,4 +73,4 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 The Amy pack uses `f32` weights. Peak memory depends on the backend and text length.
 
-Sano is a [GPL-3.0 build](../licences.md). See [build from source](../build.md#kokoro-sano-kyutai-and-vieneu).
+Sano is a [GPL-3.0 build](../licences.md). See [build from source](../build.md#development-builds).

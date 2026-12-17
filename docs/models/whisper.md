@@ -128,7 +128,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Word timestamps
 
-Start the [standalone Whisper server](../build.md#whisper) with `"word_timestamps": true` and `"flash_attention": false` in the model's `server.json` options. Word timestamps remain unverified on ROCm.
+Start the [standalone Whisper server](../build.md#development-builds) with `"word_timestamps": true` and `"flash_attention": false` in the model's `server.json` options. Word timestamps remain unverified on ROCm.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \

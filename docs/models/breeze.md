@@ -103,4 +103,4 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 `q8_0` is the default. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `breeze:q4_k`. On CPU, allow about 4.5 GB of host memory for `q8_0` or 3.9 GB for `q4_k`.
 
-For live PCM on a standalone server, [build from source](../build.md#ggml-speech-runtime) with `MM_GGML_TTS_STREAMING=ON` and set `"streaming":true` in the model options.
+For live PCM on a standalone server, [build from source](../build.md#development-builds) with `MM_GGML_TTS_STREAMING=ON` and set `"streaming":true` in the model options.

@@ -58,4 +58,4 @@ base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt 
 
 The Small pack uses `iq3_xxs`. Peak memory varies by device.
 
-On Android, enable disk-backed experts. See [Android setup](../hardware/android.md) and [build from source](../build.md#ggml-speech-runtime).
+On Android, enable disk-backed experts. See [Android setup](../hardware/android.md) and [build from source](../build.md#development-builds).

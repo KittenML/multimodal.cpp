@@ -73,4 +73,4 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 The pack stores `bf16` weights. CPU inference computes in FP32. Peak memory depends on text length.
 
-[Build from source](../build.md#kokoro-sano-kyutai-and-vieneu).
+[Build from source](../build.md#development-builds).

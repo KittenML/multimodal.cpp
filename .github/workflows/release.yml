@@ -47,41 +47,16 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          # bash 5: the build scripts use empty arrays under `set -u`, which macOS's bash 3.2 rejects.
           brew install bash ninja llvm@19 lld@19 boost nlohmann-json
-          # build_ios.sh names the LLVM 19 tools with a -19 suffix (as on Linux) for the routes it scripts by hand.
-          shims="$RUNNER_TEMP/llvm19"; mkdir -p "$shims"
-          for tool in clang clang++ llvm-ar llvm-nm llvm-ranlib llvm-strip llvm-libtool-darwin llvm-install-name-tool; do
-            ln -sf "$(brew --prefix llvm@19)/bin/$tool" "$shims/$tool-19"
-          done
-          ln -sf "$(brew --prefix lld@19)/bin/ld64.lld" "$shims/ld64.lld"
-          echo "$shims" >> "$GITHUB_PATH"
-          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-          resource="$("$(brew --prefix llvm@19)/bin/clang" -print-resource-dir)"
-          mkdir -p "$resource/lib/darwin"
-          cp "$(xcrun --sdk iphoneos clang -print-resource-dir)/lib/darwin/libclang_rt.ios.a" "$resource/lib/darwin/"
-          headers="$RUNNER_TEMP/hdr"; mkdir -p "$headers/boost/include" "$headers/json/include"
-          cp -R "$(brew --prefix boost)/include/boost" "$headers/boost/include/"
-          cp -R "$(brew --prefix nlohmann-json)/include/nlohmann" "$headers/json/include/"
-          {
-            echo "IOS_SDK=$sdk"
-            echo "IOS_BOOST_INCLUDE=$headers/boost/include"
-            echo "IOS_JSON_INCLUDE=$headers/json/include"
-          } >> "$GITHUB_ENV"
       - name: Build MultimodalRunner.ipa
         shell: bash
         env:
-          # vendored sources (e.g. pcre2 for Mithi) still declare cmake_minimum_required < 3.5, which CMake 4 rejects
-          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+          IOS_RUNNERS: ${{ inputs.ios_runners }}
         run: |
-          # Every macOS runner (Metal and CPU-only ones): the phone runs what a Mac runs. Recipes with "iphone": false
-          # are desktop only.
-          runners="${{ inputs.ios_runners }}"
-          [[ -n $runners ]] || runners=$(python3 -c "import json; p = json.load(open('packaging/runners.json'))['platforms']; mac = [p['macos-arm64-metal'], p['macos-arm64-cpu']]; print(' '.join(name for name in dict.fromkeys([*mac[0], *mac[1]]) if all(r.get(name, {}).get('iphone', True) for r in mac)))")
-          echo "runners: $runners"
-          # CFBundleVersion must be numbers: date and run number. The CLI reinstalls when it differs from the phone's.
+          read -r -a runners <<< "$IOS_RUNNERS"
+          # CFBundleVersion controls when the CLI reinstalls the runner app.
           MM_IOS_APP_VERSION="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}" \
-            "$(brew --prefix)/bin/bash" packaging/ios/build_ios.sh app dist-ios $runners
+            "$(brew --prefix)/bin/bash" tools/package_ios_release.sh dist-ios "${runners[@]}"
           ls -la dist-ios/MultimodalRunner.ipa dist-ios/MultimodalRunner.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
