@@ -108,7 +108,9 @@ function Test-CudaRunners($Staged) {
     $root = Join-Path $Staged 'libexec\multimodal'
     $stdout = Join-Path $work 'cuda-probe.out'
     $stderr = Join-Path $work 'cuda-probe.err'
-    foreach ($runner in Get-Content -LiteralPath (Join-Path $root 'runtime\cuda-runners.txt')) {
+    $runners = @(Get-Content -LiteralPath (Join-Path $root 'runtime\cuda-runners.txt') -ErrorAction SilentlyContinue)
+    if (-not $runners.Count) { return $false }
+    foreach ($runner in $runners) {
         if ($runner -cnotmatch '^[a-z0-9][a-z0-9-]*\z') { return $false }
         $binary = Join-Path (Join-Path $root $runner) 'multimodal-server.exe'
         if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { return $false }
@@ -265,6 +267,9 @@ try {
                 if ($bundled) { Expand-VerifiedArchive "multimodal-$Version-$platform-$backend-runtime.zip" $staged }
             }
             if ($bundled) { Install-CudaLibraries $staged }
+            if ($bundled -and (Test-Path -LiteralPath $manifest -PathType Leaf) -and -not (Test-CudaRunners $staged)) {
+                throw 'the bundled CUDA libraries did not load'
+            }
         } catch {
             Stop-Install "could not prepare CUDA libraries in $archive" $_.Exception.Message 3
         }
