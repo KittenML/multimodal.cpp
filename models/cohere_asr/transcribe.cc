@@ -570,6 +570,8 @@ class Transcriber::Model {
   std::vector<int32_t> prompt_tokens(std::string_view language, std::string_view mode) const;
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
+  // Keep the pool alive until the backend that borrows it has been destroyed.
+  std::unique_ptr<ggml_threadpool, void (*)(ggml_threadpool_t)> cpu_pool_{nullptr, nullptr};
   Backend backend_{init_cpu_backend(), ggml_backend_free};
   SetAbortCallback set_abort_callback_ = nullptr;
   Backend accelerator_;
@@ -641,6 +643,33 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       ggml_backend_reg_get_proc_address(registry, "ggml_backend_set_abort_callback"));
   if (!set_threads || !set_abort_callback_) throw std::runtime_error("incompatible Cohere ggml CPU backend");
   set_threads(backend_.get(), threads_);
+  if (!accelerator_) {
+    const auto get_features = reinterpret_cast<ggml_backend_get_features_t>(
+        ggml_backend_reg_get_proc_address(registry, "ggml_backend_get_features"));
+    const auto* feature = get_features ? get_features(registry) : nullptr;
+    // Query the loaded backend because its OpenMP setting can differ from the runner's.
+    bool use_pool = feature != nullptr;
+    for (; feature && feature->name; ++feature) {
+      if (std::string_view(feature->name) == "OPENMP") {
+        use_pool = false;
+        break;
+      }
+    }
+    if (use_pool) {
+      const auto new_pool = reinterpret_cast<ggml_threadpool_t (*)(ggml_threadpool_params*)>(
+          ggml_backend_reg_get_proc_address(registry, "ggml_threadpool_new"));
+      const auto free_pool = reinterpret_cast<void (*)(ggml_threadpool_t)>(
+          ggml_backend_reg_get_proc_address(registry, "ggml_threadpool_free"));
+      const auto set_pool = reinterpret_cast<void (*)(ggml_backend_t, ggml_threadpool_t)>(
+          ggml_backend_reg_get_proc_address(registry, "ggml_backend_cpu_set_threadpool"));
+      if (new_pool && free_pool && set_pool) {
+        // The request worker runs graphs serially. Reuse its workers across the encoder and decoder steps.
+        auto params = ggml_threadpool_params_default(threads_);
+        cpu_pool_ = decltype(cpu_pool_)(new_pool(&params), free_pool);
+        if (cpu_pool_) set_pool(backend_.get(), cpu_pool_.get());
+      }
+    }
+  }
 #ifdef MM_COHERE_CUDA
   // ggml's ROCm backend is its CUDA backend built with HIP, so this also holds on AMD GPUs.
   direct_cuda_ = accelerator_ && ggml_backend_is_cuda(accelerator_.get());
