@@ -672,7 +672,7 @@ jobs:
           mkdir release
           for package in packages/multimodal-*; do
             (cd "$package" && sha256sum --check SHA256SUMS)
-            cp -- "$package"/multimodal-* release/
+            mv -- "$package"/multimodal-* release/
           done
           cd release
           test "$(find . -maxdepth 1 -type f | wc -l)" -eq 17
