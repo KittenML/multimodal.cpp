@@ -1318,6 +1318,8 @@ void HttpSession::deliver_done(int status, json info) {
       if (sse_) {
         if (!headers_sent_) begin_stream("text/event-stream");
         json event = {{"type", "transcript.text.done"}, {"text", text}};
+        // Word timestamps arrive with the whole transcript, as on the realtime WebSocket route.
+        if (want_words_ && info.contains("words")) event["words"] = info["words"];
         if (info.contains("effective")) event["effective"] = info["effective"];
         enqueue(chunk("data: " + event.dump() + "\n\n"));
         enqueue("0\r\n\r\n");
@@ -1327,13 +1329,15 @@ void HttpSession::deliver_done(int status, json info) {
         return;
       }
       json segs = info.contains("segments") ? info["segments"] : asr_segments_;
+      // The timed words, when they were asked for: every JSON format keeps them, and subtitles get one cue per word.
+      const bool words = want_words_ && info.contains("words") && info["words"].is_array();
       if (asr_format_ == "text") {
         ctype = "text/plain; charset=utf-8";
         body = text + "\n";
       } else if (asr_format_ == "verbose_json") {
         json out = {{"task", "transcribe"}, {"language", info.value("language", "")},
                     {"duration", info.value("duration", audio_s_)}, {"text", text}, {"segments", segs}};
-        if (want_words_ && info.contains("words")) out["words"] = info["words"];
+        if (words) out["words"] = info["words"];
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = out.dump();
       } else if (asr_format_ == "srt" || asr_format_ == "vtt") {
@@ -1341,13 +1345,15 @@ void HttpSession::deliver_done(int status, json info) {
         const bool vtt = asr_format_ == "vtt";
         if (vtt) body = "WEBVTT\n\n";
         int i = 1;
-        for (auto& s : segs) {
+        for (const auto& s : words ? info["words"] : segs) {
           if (!vtt) body += std::to_string(i++) + "\n";
           body += vc::fmt_ts(s.value("start", 0.0), vtt ? '.' : ',') + " --> " +
-                  vc::fmt_ts(s.value("end", 0.0), vtt ? '.' : ',') + "\n" + s.value("text", "") + "\n\n";
+                  vc::fmt_ts(s.value("end", 0.0), vtt ? '.' : ',') + "\n" + s.value(words ? "word" : "text", "") +
+                  "\n\n";
         }
       } else {
         json out = {{"text", text}};
+        if (words) out["words"] = info["words"];
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = out.dump();
       }

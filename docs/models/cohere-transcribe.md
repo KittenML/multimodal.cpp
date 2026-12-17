@@ -145,7 +145,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Word timestamps
 
-Ask for word timestamps to get each word's start and end in seconds. Chinese and Japanese words are the model's text pieces.
+Ask for word timestamps to get each word's start and end in seconds. Chinese and Japanese words are the model's text pieces. The words come back with `verbose_json` and `json` output, and with the final `transcript.text.done` event of a stream.
 
 ```sh
 multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word -o words.verbose_json
@@ -155,6 +155,20 @@ multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word -o words.v
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=cohere-transcribe-2.0 -F file=@speech.wav \
   -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
+```
+
+### Subtitles
+
+Write SRT subtitles with one cue per word. Use `.vtt` and `response_format=vtt` for WebVTT.
+
+```sh
+multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word -o speech.srt
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav \
+  -F 'timestamp_granularities[]=word' -F response_format=srt -o speech.srt
 ```
 
 ### Forced alignment
