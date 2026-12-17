@@ -28,12 +28,12 @@ inline void load_backends() {
 #else
     ggml_backend_load_all();
 #endif
+  });
+#endif
 }
 
 inline ggml_backend_t init_cpu_backend() {
   load_backends();
-  });
-#endif
   return ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
 }
 
