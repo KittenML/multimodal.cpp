@@ -22,7 +22,8 @@
       "type": "enum",
       "values": ["verbatim", "clean"],
       "server": "control.transcript_mode"
-    }
+    },
+    "beam_size": {"type": "int", "min": 1, "max": 8, "default": 1, "server": "beam_size"}
   },
   "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": true},
   "route": "/v1/audio/transcriptions",
@@ -82,7 +83,7 @@
     "language_detection": "now",
     "transcript_mode": "now",
     "long_audio": "now",
-    "beam_size": "planned",
+    "beam_size": "now",
     "timestamps": "planned",
     "alignment": "planned",
     "stream": "now",

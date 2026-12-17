@@ -28,6 +28,7 @@ struct Request {
   int rate;
   std::string language;
   std::string mode;
+  int beams = 1;
   std::vector<float> pcm;
   bool partial = false;  // MM_REQ_PARTIAL_TEXT: publish text deltas while decoding
   int32_t cancellation = MM_OK;
@@ -48,10 +49,14 @@ class Instance final : public vc::ModelInstance {
 
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& params) override {
     if (params.task != MM_ASR_TRANSCRIBE || params.timestamps != MM_TIMESTAMPS_NONE ||
-        params.beam_size > 1 || params.temperature != 0 || (params.prompt && *params.prompt)) {
-      return unsupported("Cohere options beyond buffered greedy transcription without timestamps or initial text");
+        params.temperature != 0 || (params.prompt && *params.prompt)) {
+      return unsupported("Cohere options beyond buffered transcription without timestamps or initial text");
     }
-    Request job{handle.id, params.deadline_ns, params.sample_rate, params.language ? params.language : "", "", {}};
+    if (params.beam_size < 0 || params.beam_size > 8) {
+      return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere beam_size must be 0 (default, greedy) or 1 to 8", "beam_size");
+    }
+    Request job{handle.id, params.deadline_ns, params.sample_rate, params.language ? params.language : "", "",
+                std::max(1, params.beam_size), {}};
     job.partial = (params.flags & MM_REQ_PARTIAL_TEXT) != 0;
     if (params.input == MM_AUDIO_IN_ENCODED) {
       std::string error;
@@ -156,8 +161,8 @@ class Instance final : public vc::ModelInstance {
           std::function<void(std::string_view)> progress;
           if (job.partial) progress = [&](std::string_view decoded) { publish_delta(decoded, false); };
           vc::EventRecord transcript;
-          transcript.text = model_.run(std::span(pcm).subspan(begin, end - begin), job.language, job.mode, cancelled,
-                                       progress);
+          transcript.text = model_.run(std::span(pcm).subspan(begin, end - begin), job.language, job.mode, job.beams,
+                                       cancelled, progress);
           if (job.partial) publish_delta(transcript.text, true);
           transcript.kind = MM_EVENT_TRANSCRIPT;
           transcript.segment_index = static_cast<int32_t>(i);
