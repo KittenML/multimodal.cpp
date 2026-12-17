@@ -81,8 +81,10 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_asr", "-DMM_KITTEN_ASR_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cpu"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cpu", "", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "video": {
         "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
@@ -232,8 +234,10 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_asr", "-DMM_KITTEN_ASR_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cuda", "${arch}"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cuda", "${arch}", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten-tts": {
         "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
@@ -376,8 +380,10 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_asr", "-DMM_KITTEN_ASR_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "rocm", "${arch}"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "rocm", "${arch}", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "video": {
         "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
@@ -494,8 +500,10 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_asr", "-DMM_KITTEN_ASR_ROOT=${sdk}", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cpu"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cpu", "", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "video": {
         "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
@@ -623,8 +631,10 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_asr", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_KITTEN_ASR_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "metal"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "metal", "", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "video": {
         "models": ["wan2.2-ti2v-5b"],
@@ -730,8 +740,10 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_asr", "-DMM_KITTEN_ASR_ROOT=${sdk}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cpu"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "cpu", "", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "video": {
         "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
@@ -934,10 +946,12 @@
           ["git", "-C", "${downloads}/llama.cpp", "fetch", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", "9048bad8d6e3a0f9f1726e238e451181c7e02613"],
           ["git", "-C", "${downloads}/llama.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama.cpp.patch"],
-          ["cmake", "-S", "${root}/models/kitten_asr/kasr", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKASR_LLAMA_DIR=${downloads}/llama.cpp", "-DGGML_HIP=OFF", "-DGGML_METAL=OFF", "-DGGML_VULKAN=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_asr/kasr", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKASR_LLAMA_DIR=${downloads}/llama.cpp", "-DGGML_HIP=OFF", "-DGGML_METAL=OFF", "-DGGML_VULKAN=OFF", "-DKASR_GGML_SDK=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kasr"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "sdk", "--prefix", "${sdk}"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
@@ -1038,10 +1052,12 @@
           ["git", "-C", "${downloads}/llama.cpp", "fetch", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", "9048bad8d6e3a0f9f1726e238e451181c7e02613"],
           ["git", "-C", "${downloads}/llama.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama.cpp.patch"],
-          ["cmake", "-S", "${root}/models/kitten_asr/kasr", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKASR_LLAMA_DIR=${downloads}/llama.cpp", "-DGGML_HIP=OFF", "-DGGML_METAL=OFF", "-DGGML_VULKAN=OFF", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+          ["cmake", "-S", "${root}/models/kitten_asr/kasr", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKASR_LLAMA_DIR=${downloads}/llama.cpp", "-DGGML_HIP=OFF", "-DGGML_METAL=OFF", "-DGGML_VULKAN=OFF", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DKASR_GGML_SDK=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kasr"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "sdk", "--prefix", "${sdk}"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
@@ -1108,8 +1124,10 @@
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;kitten_asr", "-DMM_KITTEN_ASR_ROOT=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "android"]
-        ]
+          ["bash", "tools/build_kitten_asr_sdk.sh", "${sdk}", "android", "", "${ggml}"]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "video": {
         "models": ["wan2.2-ti2v-5b", "ltx-2.5-dev"],
