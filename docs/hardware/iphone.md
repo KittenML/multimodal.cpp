@@ -131,17 +131,18 @@ cat "$ios_tag.jsonl"
 
 ## Models
 
-`packaging/ios/build_ios.sh` builds one app per route.
+The runner app includes these frameworks. Use the benchmark route to build a standalone benchmark app for a model.
 
-| Route | Models |
-|---|---|
-| `ggml-tts` | Chatterbox Turbo, Qwen3-TTS, BreezeTTS 2 and Kokoro |
-| `qwen-native` | Qwen3-TTS Base and CustomVoice |
-| `speech` | Qwen3-ASR and Parakeet TDT |
-| `whisper` | Whisper large-v3-turbo |
-| `indic` | IndicConformer 600M |
-| `kitten-asr` | KittenASR Tiny, Small Enhanced and Medium Enhanced |
-| `wan` | Wan2.2 TI2V-5B |
+| Runner framework | Models | Benchmark route |
+|---|---|---|
+| `turbo`, `ggml-tts`, `kokoro` | Chatterbox Turbo, BreezeTTS 2 and Kokoro | `ggml-tts` |
+| `qwen-tts` | Qwen3-TTS Base and CustomVoice | `qwen-native`, `ggml-tts` |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano | — |
+| `gguf-asr` | Qwen3-ASR and Parakeet TDT | `speech` |
+| `whisper` | Whisper large-v3-turbo | `whisper` |
+| `indic` | IndicConformer 600M | `indic` |
+| `kitten-asr` | KittenASR Tiny, Small Enhanced and Medium Enhanced | `kitten-asr` |
+| `video` | Wan2.2 TI2V-5B | `wan` |
 
 ## Benchmarks
 

@@ -80,14 +80,11 @@ See the [Android guide](hardware/android.md) to run the package or build the And
 
 ## iPhone
 
-Use a Mac with Xcode and Homebrew. Pass the runner framework names from [the iPhone build script](../packaging/ios/build_ios.sh) to include them in the app.
+Use a Mac with Xcode and Homebrew. The build includes all iPhone runner frameworks from the release recipes.
 
 ```sh
-brew install bash ninja boost nlohmann-json
-export PATH="$(brew --prefix)/bin:$PATH"
-IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)" IOS_BOOST_INCLUDE="$(brew --prefix boost)/include" \
-  IOS_JSON_INCLUDE="$(brew --prefix nlohmann-json)/include" \
-  bash packaging/ios/build_ios.sh app build/ios-app kokoro whisper
+brew install bash cmake ninja llvm@19 lld@19 boost nlohmann-json
+bash tools/package_ios_release.sh build/ios-app
 ```
 
 See the [iPhone guide](hardware/iphone.md#build-the-runner-app) to install and use the app.

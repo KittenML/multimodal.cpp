@@ -15,7 +15,7 @@
 #   kitten-asr   KittenASR Tiny, Small Enhanced and Medium Enhanced  (native KittenASR SDK)
 # Runner frameworks use the desktop runner names (packaging/runners.json) and these routes:
 #   kokoro, turbo, ggml-tts -> ggml-tts; qwen-tts -> qwen-native; gguf-asr -> speech; whisper; indic; kitten-asr;
-#   cohere-asr (Cohere Transcribe 2.0 and Nano, experimental; framework only: models/cohere_asr on ggml 4b32604)
+#   cohere-asr (Cohere Transcribe 2.0 and Nano, runner framework: models/cohere_asr on ggml 4b32604)
 # Needs: cmake >= 3.28, ninja, git, an iPhoneOS SDK (IOS_SDK), clang (Linux: LLVM 19 + lld; macOS: Xcode), rcodesign or codesign.
 # The runner frameworks also need header-only Boost >= 1.74 and nlohmann/json in their own prefixes (IOS_BOOST_INCLUDE,
 # IOS_JSON_INCLUDE): never point an iPhone build at the host's /usr/include.
@@ -315,7 +315,7 @@ sano|vieneu|mithi)
       [ -d "$repo/models/mithi/phone/third_party/sources" ] || bash "$repo/models/mithi/phone/third_party/fetch.sh" ;;
   esac ;;
 cohere-asr)
-  # Cohere Transcribe 2.0 and Nano: the plugin's shared ggml revision (docs/build.md#cohere-transcribe) as static iOS
+  # Cohere Transcribe 2.0 and Nano: the plugin's shared ggml revision as static iOS
   # libraries with Metal, the Arm CPU backend and Accelerate. models/cohere_asr links them through find_package(ggml).
   [[ -n $framework ]] || { echo "cohere-asr is a runner framework: use $0 app OUT cohere-asr" >&2; exit 2; }
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
