@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true, "max_items": 16}},
   "params": {
     "language": {
       "type": "enum",
@@ -89,7 +89,7 @@
     "timestamps": "now",
     "alignment": "now",
     "stream": "now",
-    "batch": "planned",
+    "batch": "now",
     "quantized_precisions": "now"
   }
 }

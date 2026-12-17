@@ -45,6 +45,20 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+### Batch transcription
+
+Give Cohere Transcribe up to 16 recordings at once, such as `speech.wav` and `talk.wav`. It returns one transcript per recording, in the order given.
+
+```sh
+multimodal run cohere-transcribe-2.0 --in audio=speech.wav --in audio=talk.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav -F file=@talk.wav \
+  -F response_format=text
+```
+
 ### Nano
 
 Cohere Transcribe 2.0 Nano is a smaller model with the same options. Use `cohere-transcribe-2.0-nano` in place of `cohere-transcribe-2.0` in any command on this page.

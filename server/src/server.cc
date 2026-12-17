@@ -1,6 +1,7 @@
 // multimodal-server: OpenAI-compatible speech and transcription API over vc::Host.
 //   POST /v1/audio/speech          (stream_format audio: chunked bytes; sse: speech.audio.delta/done events)
-//   POST /v1/audio/transcriptions  (multipart; json | text | verbose_json | srt | vtt; stream=true -> SSE)
+//   POST /v1/audio/transcriptions  (multipart; json | text | verbose_json | srt | vtt; stream=true -> SSE;
+//                                   several file fields -> one transcript per file, json or text)
 //   POST /v1/audio/translations    (the same, task translate-to-English, for models that support it)
 //   GET  /v1/audio/speech/stream   (WebSocket: incremental text in, PCM frames out)
 //   GET  /v1/audio/transcriptions/stream (WebSocket: PCM frames in, transcript events out)
@@ -125,6 +126,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   void deliver_audio(std::string&& b, bool fin);
   void deliver_event(const json& ev);
   void deliver_done(int status, json info);
+  void deliver_file_done(uint64_t batch, size_t index, int status, json info);
 
  private:
   void do_read();
@@ -136,6 +138,9 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool authorized();
   void speech();
   void transcriptions();
+  void transcribe_files(vc::AsrParams p, const std::vector<const vc::Part*>& files);
+  vc::Error decode_upload(const vc::Part& file, std::vector<float>* pcm, double* source_s);
+  void cancel_backend(int reason);
 #ifdef MM_GGML_MEDIA
   void generate_media(std::string_view task, bool requires_reference);
 #endif
@@ -170,6 +175,14 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   std::string asr_format_;
   json asr_segments_ = json::array();
   bool want_words_ = false, want_segments_ = false;
+  // A transcription request with several files runs one backend request per file.
+  struct FileRequest {
+    uint64_t id = 0;
+    std::string name, text;
+  };
+  std::vector<FileRequest> files_;
+  size_t files_left_ = 0;
+  uint64_t file_batch_ = 0;  // numbers each several-file request, so late events of an earlier one are ignored
   uint64_t id_ = 0;
   int64_t t0_ = 0, t_first_ = 0, bytes_ = 0, chars_ = 0;
   double audio_s_ = 0;
@@ -218,6 +231,24 @@ struct HttpSink final : vc::Sink {
   void on_done(int status, json info) override {
     net::post(ex, [w = s, status, info = std::move(info)]() mutable {
       if (auto p = w.lock()) p->deliver_done(status, std::move(info));
+    });
+  }
+};
+
+// The sink of one file in a several-file transcription. Only the final text is used.
+struct FileSink final : vc::Sink {
+  std::weak_ptr<HttpSession> s;
+  net::any_io_executor ex;
+  uint64_t batch;
+  size_t index;
+  FileSink(std::weak_ptr<HttpSession> w, net::any_io_executor e, uint64_t b, size_t i)
+      : s(std::move(w)), ex(std::move(e)), batch(b), index(i) {}
+  void on_headers(const json&) override {}
+  void on_audio(std::string&&, bool, int64_t) override {}
+  void on_event(const json&) override {}
+  void on_done(int status, json info) override {
+    net::post(ex, [w = s, b = batch, i = index, status, info = std::move(info)]() mutable {
+      if (auto p = w.lock()) p->deliver_file_done(b, i, status, std::move(info));
     });
   }
 };
@@ -446,7 +477,7 @@ HttpSession::HttpSession(tcp::socket&& s, Server& srv)
 HttpSession::~HttpSession() {
   srv_.m.connections.fetch_sub(1);
   if (counted_) srv_.m.active_http_audio.fetch_sub(1);
-  if (active_ && !done_ && id_) srv_.host->cancel(id_, 0);  // last-resort: never leave engine work behind
+  if (active_ && !done_ && id_) cancel_backend(0);  // last-resort: never leave engine work behind
   vc::reap_child(enc_.pid, true);
 }
 
@@ -837,13 +868,14 @@ void HttpSession::transcriptions() {
   if (!vc::parse_multipart(std::string(ct->value()), req_.body(), &parts, &err))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", err));
   vc::AsrParams p;
-  const vc::Part* file = nullptr;
+  std::vector<const vc::Part*> files;
+  files_.clear();
   asr_format_ = "json";
   asr_stream_ = false;
   want_words_ = false;
   want_segments_ = false;
   for (auto& part : parts) {
-    if (part.name == "file") file = &part;
+    if (part.name == "file") files.push_back(&part);
     else if (part.name == "model") p.model = part.data;
     else if (part.name == "language") p.language = part.data;
     else if (part.name == "prompt") p.prompt = part.data;
@@ -887,7 +919,7 @@ void HttpSession::transcriptions() {
   p.translate = route_ == "translations";
   if (p.model.empty()) return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "model is required", "model"));
   model_ = p.model;
-  if (!file || file->data.empty())
+  if (files.empty() || std::any_of(files.begin(), files.end(), [](const vc::Part* f) { return f->data.empty(); }))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", "file is required", "file"));
   static const std::set<std::string> kFormats = {"json", "text", "verbose_json", "srt", "vtt"};
   if (!kFormats.count(asr_format_))
@@ -895,29 +927,9 @@ void HttpSession::transcriptions() {
                                       "response_format must be json, text, verbose_json, srt or vtt", "response_format"));
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
-  int rate = 0;
-  std::vector<float> pcm;
-  const bool is_wav = vc::decode_wav(file->data, &pcm, &rate, &err);
-  if (is_wav && !err.empty())
-    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", err, "file"));
-  if (is_wav) p.source_duration_s = double(pcm.size()) / rate;
-  if (!is_wav || rate != 16000) {
-    // Non-WAV containers and resampling go through ffmpeg in a child process (time-limited).
-    std::vector<float> dec;
-    std::string ferr;
-    if (vc::ffmpeg_decode(srv_.opt.ffmpeg, file->data, 16000, &dec, &ferr)) {
-      pcm.swap(dec);
-    } else if (is_wav) {
-      pcm = vc::resample(pcm, rate, 16000);
-    } else {
-      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", ferr, "file"));
-    }
-    rate = 16000;
-  }
-  if (pcm.empty()) return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no audio samples", "file"));
-  p.pcm = std::move(pcm);
-  p.sample_rate = rate;
-  if (!is_wav) p.source_duration_s = double(p.pcm.size()) / rate;
+  if (files.size() > 1) return transcribe_files(std::move(p), files);
+  if (vc::Error e = decode_upload(*files.front(), &p.pcm, &p.source_duration_s)) return send_error(e);
+  p.sample_rate = 16000;
   p.request_id = rid_;
   p.word_timestamps = want_words_;
   p.segment_timestamps = want_words_ || want_segments_ || asr_format_ == "verbose_json" || asr_format_ == "srt" ||
@@ -925,7 +937,7 @@ void HttpSession::transcriptions() {
   p.partial_text = asr_stream_;
   const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
   p.deadline_ns = deadline_ns;
-  audio_s_ = double(p.pcm.size()) / rate;
+  audio_s_ = double(p.pcm.size()) / p.sample_rate;
   asr_ = true;
   benchmark_rate_ = 0;
   sse_ = asr_stream_;
@@ -945,6 +957,119 @@ void HttpSession::transcriptions() {
   start_deadline(deadline_ns);
 }
 
+// Decodes an uploaded file to 16 kHz mono samples. source_s is the upload's own duration.
+vc::Error HttpSession::decode_upload(const vc::Part& file, std::vector<float>* pcm, double* source_s) {
+  int rate = 0;
+  std::string err;
+  const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err);
+  if (is_wav && !err.empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", err, "file");
+  if (is_wav) *source_s = double(pcm->size()) / rate;
+  if (!is_wav || rate != 16000) {
+    // Non-WAV containers and resampling go through ffmpeg in a child process (time-limited).
+    std::vector<float> dec;
+    std::string ferr;
+    if (vc::ffmpeg_decode(srv_.opt.ffmpeg, file.data, 16000, &dec, &ferr)) {
+      pcm->swap(dec);
+    } else if (is_wav) {
+      *pcm = vc::resample(*pcm, rate, 16000);
+    } else {
+      return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", ferr, "file");
+    }
+  }
+  if (pcm->empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no audio samples", "file");
+  if (!is_wav) *source_s = double(pcm->size()) / 16000;
+  return {};
+}
+
+// Several files in one request. Each runs as its own backend request, so they share the model like
+// concurrent requests do and a model that batches decodes them together. The response lists the
+// transcripts in upload order: {"transcripts": [{"file": ..., "text": ...}, ...]} for json, one line each
+// for text.
+void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::Part*>& files) {
+  if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                      "several files need response_format json or text, without stream or timestamps",
+                                      "file"));
+  // The same as a model's default number of requests in flight, so one request's files run together.
+  constexpr size_t kMaxFiles = 16;
+  if (files.size() > kMaxFiles)
+    return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                      "send at most " + std::to_string(kMaxFiles) + " files in one request", "file"));
+  std::vector<vc::AsrParams> requests(files.size(), p);
+  double seconds = 0;
+  for (size_t i = 0; i < files.size(); ++i) {
+    if (vc::Error e = decode_upload(*files[i], &requests[i].pcm, &requests[i].source_duration_s)) {
+      // Names the upload that failed, so a client can tell which of its files to fix.
+      const std::string name = files[i]->filename.empty() ? "" : " (" + files[i]->filename + ")";
+      e.message = "file " + std::to_string(i + 1) + name + ": " + e.message;
+      return send_error(e);
+    }
+    seconds += double(requests[i].pcm.size()) / 16000;
+  }
+  const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
+  audio_s_ = seconds;
+  asr_ = true;
+  benchmark_rate_ = 0;
+  sse_ = false;
+  asr_segments_ = json::array();
+  active_ = true;
+  done_ = headers_sent_ = finish_after_write_ = false;
+  bytes_ = 0;
+  t_first_ = 0;
+  ++file_batch_;
+  files_.assign(files.size(), {});
+  files_left_ = files.size();
+  for (size_t i = 0; i < files.size(); ++i) {
+    auto& request = requests[i];
+    files_[i].name = files[i]->filename;
+    request.sample_rate = 16000;
+    request.request_id = rid_ + "." + std::to_string(i);
+    request.word_timestamps = request.segment_timestamps = false;
+    request.deadline_ns = deadline_ns;
+    auto sink = std::make_shared<FileSink>(weak_from_this(), stream_.get_executor(), file_batch_, i);
+    if (vc::Error e = srv_.host->submit_asr(std::move(request), sink, &files_[i].id)) {
+      files_.resize(i);
+      if (i) cancel_backend(0);
+      files_.clear();
+      active_ = false;
+      return send_error(e);
+    }
+  }
+  id_ = files_.front().id;
+  start_watch();
+  start_deadline(deadline_ns);
+}
+
+void HttpSession::deliver_file_done(uint64_t batch, size_t index, int status, json info) {
+  if (batch != file_batch_ || files_.empty() || done_ || closed_ || !active_) return;
+  if (status != MM_OK) {
+    cancel_backend(0);
+    files_.clear();
+    return deliver_done(status, std::move(info));
+  }
+  files_[index].text = info.value("text", "");
+  if (--files_left_) return;
+  json transcripts = json::array();
+  std::string lines;
+  for (const auto& file : files_) {
+    transcripts.push_back({{"file", file.name}, {"text", file.text}});
+    lines += file.text + "\n";
+  }
+  files_.clear();
+  done_ = true;
+  deadline_.cancel();
+  active_ = false;
+  log_done(200, "ok");
+  if (asr_format_ == "text") return send_simple(http::status::ok, "text/plain; charset=utf-8", std::move(lines));
+  send_simple(http::status::ok, "application/json", json{{"transcripts", transcripts}}.dump());
+}
+
+// Cancels the backend work of the current request: one request, or one per file.
+void HttpSession::cancel_backend(int reason) {
+  if (files_.empty()) return srv_.host->cancel(id_, reason);
+  for (const auto& file : files_) srv_.host->cancel(file.id, reason);
+}
+
 void HttpSession::start_deadline(int64_t deadline_ns) {
   deadline_.expires_after(std::chrono::nanoseconds(std::max<int64_t>(0, deadline_ns - vc::now_ns())));
   deadline_.async_wait([w = weak_from_this(), id = id_](beast::error_code ec) {
@@ -953,7 +1078,7 @@ void HttpSession::start_deadline(int64_t deadline_ns) {
     if (!self || self->closed_ || !self->active_ || self->done_ || self->id_ != id) return;
     // Close after the deadline response because the backend can still post events for this request.
     self->keep_alive_ = false;
-    self->srv_.host->cancel(id, 1);
+    self->cancel_backend(1);
     const auto error = vc::Error::make(MM_ERR_DEADLINE_EXCEEDED, 504, "deadline_exceeded", "request deadline exceeded");
     self->deliver_done(error.status, error.to_json());
   });
@@ -973,7 +1098,7 @@ void HttpSession::start_watch() {
         if (ec) {  // client went away
           if (self->active_ && !self->done_) {
             self->srv_.m.cancels.at(vc::lbl({{"reason", "client_disconnect"}})).fetch_add(1);
-            self->srv_.host->cancel(self->id_, 0);
+            self->cancel_backend(0);
             self->log_done(499, "client_disconnect");
             self->done_ = true;  // a write failing on the same socket later must not log/count it again
           }
@@ -1015,7 +1140,7 @@ void HttpSession::deliver_headers(const json& h) {
   if (done_ || closed_ || !active_ || headers_sent_ || asr_) return;
   if (benchmark_rate_ != 0) {
     if (h.value("sample_rate", 0) != benchmark_rate_) {
-      srv_.host->cancel(id_, 0);
+      cancel_backend(0);
       return deliver_done(MM_ERR_INTERNAL, vc::Error::make(MM_ERR_INTERNAL, 500, "pcm_rate_mismatch",
                                                            "backend PCM rate changed").to_json());
     }
@@ -1028,7 +1153,7 @@ void HttpSession::deliver_headers(const json& h) {
   encode_ = h.value("encode", "");
   if (!encode_.empty() && !start_encoder(h)) {
     // No encoder: fail the request before any byte is sent (the engine work is cancelled).
-    srv_.host->cancel(id_, 0);
+    cancel_backend(0);
     done_ = true;
     active_ = false;
     log_done(500, "error", json{{"code", "encoder_unavailable"}});
@@ -1118,7 +1243,7 @@ void HttpSession::deliver_audio(std::string&& b, bool) {
     enc_q_.push_back(std::move(b));
     if (enc_q_bytes_ > srv_.opt.max_buffered) {  // the encoder stopped reading: same rule as a slow client
       srv_.m.cancels.at(vc::lbl({{"reason", "slow_encoder"}})).fetch_add(1);
-      srv_.host->cancel(id_, 0);
+      cancel_backend(0);
       log_done(500, "slow_encoder");
       done_ = true;
       stop_encoder(true);
@@ -1132,7 +1257,7 @@ void HttpSession::deliver_audio(std::string&& b, bool) {
 void HttpSession::emit_audio(std::string&& b) {
   if (b.empty() || closed_) return;
   if (benchmark_rate_ != 0 && (!headers_sent_ || b.size() % 2 != 0)) {
-    srv_.host->cancel(id_, 0);
+    cancel_backend(0);
     return deliver_done(MM_ERR_INTERNAL, vc::Error::make(MM_ERR_INTERNAL, 500, "invalid_pcm",
                                                          "backend PCM framing is invalid").to_json());
   }
@@ -1150,7 +1275,7 @@ void HttpSession::emit_audio(std::string&& b) {
     enqueue(chunk(b));
   if (outq_bytes_ > srv_.opt.max_buffered) {  // slow reader: stop the engine work, drop the connection
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
-    srv_.host->cancel(id_, 0);
+    cancel_backend(0);
     log_done(499, "slow_reader");
     done_ = true;
     abort_connection();
@@ -1336,7 +1461,7 @@ void HttpSession::write_next() {
     if (ec) return;
     if (auto self = w.lock(); self && self->writing_) {  // a single write stalled: the reader stopped reading
       self->srv_.m.cancels.at(vc::lbl({{"reason", "write_stall"}})).fetch_add(1);
-      if (self->active_ && !self->done_) self->srv_.host->cancel(self->id_, 0);
+      if (self->active_ && !self->done_) self->cancel_backend(0);
       self->abort_connection();
     }
   });
@@ -1346,7 +1471,7 @@ void HttpSession::write_next() {
     if (ec) {
       if (self->active_ && !self->done_) {
         self->srv_.m.cancels.at(vc::lbl({{"reason", "client_disconnect"}})).fetch_add(1);
-        self->srv_.host->cancel(self->id_, 0);
+        self->cancel_backend(0);
         self->log_done(499, "client_disconnect");
         self->done_ = true;
       }
@@ -1385,7 +1510,7 @@ void HttpSession::abort_connection() {
   if (closed_) return;
   closed_ = true;
   if (active_ && !done_ && id_) {
-    srv_.host->cancel(id_, 0);
+    cancel_backend(0);
     done_ = true;
   }
   stall_.cancel();
