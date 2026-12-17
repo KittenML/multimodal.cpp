@@ -157,6 +157,7 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
         env.pop("PKG_CONFIG_SYSROOT_DIR", None)
     downloads.mkdir(parents=True, exist_ok=True)
     sdk_dirs = recipe.get("sdk_dirs", ["${sdk}"] if recipe.get("sdk") else [])
+    sdk_revision = ""
     if recipe.get("sdk"):
         fingerprint = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode())
         fingerprint.update(str(variables["arch"]).encode())
@@ -173,8 +174,8 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
                     "CC", "CXX", "ANDROID_NDK"):
             fingerprint.update(env.get(key, "").encode())
         stamp = sdk / ".release-sdk"
-        revision = fingerprint.hexdigest()
-        if not stamp.is_file() or stamp.read_text() != revision:
+        sdk_revision = fingerprint.hexdigest()
+        if not stamp.is_file() or stamp.read_text() != sdk_revision:
             for directory in (sdk, downloads, build.with_name(build.name + "-dep")):
                 if directory.exists():
                     shutil.rmtree(directory)
@@ -183,7 +184,7 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
             print(f"  {name:<14} building SDK", flush=True)
             for step in recipe["sdk"]:
                 run(command(step), env, log)
-            stamp.write_text(revision)
+            stamp.write_text(sdk_revision)
 
     if sys.platform.startswith("linux") and sdk_dirs:
         library_dirs = [
@@ -197,10 +198,20 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg, 
     print(f"  {name:<14} building runner", flush=True)
     cuda_arch = ([f"-DCMAKE_CUDA_ARCHITECTURES={variables['arch']}"] if variables["backend"] == "cuda" else [])
     vck_option = [f"-DMM_VCK_ROOT={vck}"] if vck and variables["backend"] in ("cuda", "rocm") else []
-    run(command(recipe["configure"]) + [
+    configure = command(recipe["configure"]) + [
         f"-DMM_INSTALL_RUNNER={name}", "-DMM_BUILD_TESTS=OFF", "-DMM_BUILD_CLI=OFF",
         "-DMM_INSTALL_SDK_DIRS=" + ";".join(Path(directory).as_posix() for directory in command(sdk_dirs)),
-    ] + cuda_arch + vck_option, env, log)
+    ] + cuda_arch + vck_option
+    # CMake caches paths from find_library and find_package. Reset those when the release changes its SDKs.
+    settings = [sdk_revision, *configure, *(env.get(key, "") for key in (
+        "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NVCC_PREPEND_FLAGS", "HIPFLAGS",
+    ))]
+    signature = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
+    configuration = build / ".release-config"
+    if (build / "CMakeCache.txt").is_file() and (not configuration.is_file() or configuration.read_text() != signature):
+        configure.append("--fresh")
+    run(configure, env, log)
+    configuration.write_text(signature)
     run(command(recipe["build"]), env, log)
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
