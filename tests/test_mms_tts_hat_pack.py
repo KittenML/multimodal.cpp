@@ -17,6 +17,15 @@ from safetensors_to_gguf import write_gguf
 
 
 class MmsTtsHatPackTest(unittest.TestCase):
+    def test_conversion_instructions_are_in_model_builds(self):
+        root = TOOLS.parent
+        page = root / "docs/models/mms-tts-hat.md"
+        if page.exists():
+            self.assertNotIn("tools/convert_mms_tts_hat_gguf.py", page.read_text(encoding="utf-8"))
+        builds = (root / "docs/build.md").read_text(encoding="utf-8")
+        self.assertIn("python3 tools/convert_mms_tts_hat_gguf.py mms-tts-hat mms-tts-hat-f32.gguf",
+                      builds.split("## Model builds", 1)[1])
+
     @unittest.skipUnless(os.name == "posix", "requires POSIX umask and filename permissions")
     def test_cli_permissions_long_name_and_concurrent_replacement(self):
         with tempfile.TemporaryDirectory() as directory:

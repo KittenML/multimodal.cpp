@@ -107,6 +107,16 @@ Use the [Android](hardware/android.md) and [iPhone](hardware/iphone.md) guides f
 
 MiniMax-H3 and Mithi use source setup. The other models are available through `multimodal pull`. The recipes here can also prepare files for a standalone `multimodal-server` build. Install `uv` when a recipe needs a Python environment. Set `HF_TOKEN` for gated publisher files. Launch the server using the generated `server.json` and use the request fields in the [HTTP reference](server.md).
 
+### Haitian Creole MMS-TTS
+
+Local FP32 conversion is available for the [pinned Meta checkpoint](https://huggingface.co/facebook/mms-tts-hat/tree/0ea3b8deddbce7014e3b830517c36b538c33df12). Model weights are CC BY-NC 4.0. This guide shows how to create a local FP32 GGUF.
+
+From a source checkout with Python 3.11 or later, download `model.safetensors`, `config.json`, `tokenizer_config.json`, `special_tokens_map.json` and `vocab.json` from that revision into a directory named `mms-tts-hat`. Run
+
+```sh
+python3 tools/convert_mms_tts_hat_gguf.py mms-tts-hat mms-tts-hat-f32.gguf
+```
+
 ### Kokoro, Sano, Kyutai and VieNeu
 
 The built-in CPU models use the matching name in `MM_MODELS`. Sano needs `MM_GPL=ON`. VieNeu also needs Rust, Cargo and `libsoxr-dev`. These commands build a standalone Sano server.
