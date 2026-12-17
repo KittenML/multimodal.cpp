@@ -10,6 +10,7 @@
 #include "vc/registry.h"
 
 #include <algorithm>
+#include <array>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -126,11 +127,6 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere align_text returns word timestamps; request them",
                            "timestamp_granularities");
     }
-    // A streamed response carries only the transcript text, so the timing heads would run for nothing.
-    if (job.partial && job.timestamps == MM_TIMESTAMPS_WORD) {
-      return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere returns word timestamps only without stream=true",
-                           "stream");
-    }
     try {
       mm_cohere_asr::Transcriber::validate_options(job.language, "");
     } catch (const std::invalid_argument& error) {
@@ -184,10 +180,7 @@ class Instance final : public vc::ModelInstance {
 
       // Long audio is cut into chunks. Greedy decoding transcribes them in groups of up to kBatchChunks whose decoder
       // steps run together; a beam search transcribes them one by one. Each chunk's text is published as a segment,
-      // in audio order, once it and the chunks before it are done. A streaming request also gets the text as it is
-      // decoded, as deltas that add up to the joined segments: the earliest unfinished chunk's text as it grows, and a
-      // later chunk's text once the chunks before it are done. A streaming request transcribes its first chunk alone,
-      // so that chunk's text arrives token by token as soon as it would without the other chunks.
+      // in audio order. A streaming request also gets the earliest unfinished chunk's text as it grows.
       Status status = Status::Ok();
       try {
         const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
@@ -232,10 +225,10 @@ class Instance final : public vc::ModelInstance {
         const auto part = [&](size_t i) {
           return std::span<const float>(pcm).subspan(chunks[i].begin, chunks[i].end - chunks[i].begin);
         };
-        // A beam search or word timing transcribes chunk by chunk. Word times count each chunk's whole 10 ms frames
-        // from the start, as the publisher's processor does.
-        const bool one_by_one = job.beams > 1 || words;
-        for (size_t i = 0, offset = 0; job.align_text.empty() && one_by_one && i < chunks.size() && !cancelled(); ++i) {
+        // Beam search uses separate decoder memory for each hypothesis and runs one chunk at a time.
+        const bool one_by_one = job.beams > 1;
+        int offset = 0;  // cumulative whole 10 ms frames, as in the publisher's processor
+        for (size_t i = 0; job.align_text.empty() && one_by_one && i < chunks.size() && !cancelled(); ++i) {
           std::function<void(std::string_view)> progress;
           if (job.partial) {
             progress = [&](std::string_view decoded) {
@@ -247,29 +240,35 @@ class Instance final : public vc::ModelInstance {
           texts[i] = model_.run(part(i), job.language, job.mode, job.beams, cancelled, progress,
                                 words ? &scores : nullptr);
           if (words) {
-            timings[i] = timing_json(model_.time_words(texts[i], job.language, scores), static_cast<int>(offset));
+            timings[i] = timing_json(model_.time_words(texts[i], job.language, scores), offset);
           }
           offset += part(i).size() / 160;
           done[i] = true;
           publish();
         }
         constexpr auto group = mm_cohere_asr::Transcriber::kBatchChunks;
+        std::array<mm_cohere_asr::TimingScores, group> scores;
         for (size_t first = 0, size = 0; job.align_text.empty() && !one_by_one && first < chunks.size() && !cancelled();
              first += size) {
           size = job.partial && first == 0 ? 1 : std::min(group, chunks.size() - first);
+          std::array<int, group> offsets;
           std::vector<std::span<const float>> parts;
-          for (size_t i = first; i < first + size; ++i) parts.push_back(part(i));
-          const auto text = [&](size_t chunk, std::string_view decoded, bool final) {
-            texts[first + chunk] = decoded;
-            done[first + chunk] = done[first + chunk] || final;
-            if (first + chunk == published) publish();
-          };
-          const auto finals = model_.run_chunks(parts, job.language, job.mode, cancelled, text, job.partial);
-          for (size_t i = 0; i < finals.size(); ++i) {
-            texts[first + i] = finals[i];
-            done[first + i] = true;
+          for (size_t chunk = 0; chunk < size; ++chunk) {
+            parts.push_back(part(first + chunk));
+            offsets[chunk] = offset;
+            offset += parts.back().size() / 160;
           }
-          publish();
+          const auto text = [&](size_t chunk, std::string_view decoded, bool final) {
+            const auto i = first + chunk;
+            texts[i] = decoded;
+            if (final && words) {
+              timings[i] = timing_json(model_.time_words(decoded, job.language, scores[chunk]), offsets[chunk]);
+            }
+            done[i] = final;
+            if (i == published) publish();
+          };
+          model_.run_chunks(parts, job.language, job.mode, cancelled, text, job.partial,
+                            std::span(scores).first(words ? size : 0));
         }
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());

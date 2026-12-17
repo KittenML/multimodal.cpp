@@ -39,9 +39,11 @@ class Transcriber {
   std::unique_ptr<TextAligner> aligner(std::string_view text, std::string_view language, int chunks);
   // Transcribes up to kBatchChunks chunks of one recording, each 0.02 to 35 seconds long, and returns one text per
   // chunk. Their decoder steps run together, so each step reads the decoder weights once for all unfinished chunks.
+  // When timing scores are requested, one destination per chunk is filled before its first text callback.
   std::vector<std::string> run_chunks(std::span<const std::span<const float>> chunks, std::string_view language,
                                       std::string_view mode, const std::function<bool()>& cancelled = {},
-                                      const ChunkText& text = {}, bool partial = false);
+                                      const ChunkText& text = {}, bool partial = false,
+                                      std::span<TimingScores> timing = {});
   // How many chunks run_chunks takes at once. Each holds its own decoder memory, at most 50 MB.
   static constexpr size_t kBatchChunks = 8;
   static void validate_options(std::string_view language, std::string_view mode);

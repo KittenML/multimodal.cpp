@@ -498,6 +498,10 @@ struct GroupGraphs {
   std::array<DecoderPass, 2> steps;
   // A beam search's step, built instead of the steps when the memory is laid out for a beam.
   DecoderPass beam_step;
+  // A streaming group's steps before its chunks step together: one token of the first chunk after each of the other
+  // chunks' encodes (lead), then one token of each other chunk until they reach the first chunk's position (catch_up).
+  DecoderPass lead;
+  DecoderPass catch_up;
 };
 
 class Transcriber::Model {
@@ -506,7 +510,7 @@ class Transcriber::Model {
   std::vector<std::string> run_chunks(std::span<const std::span<const float>> chunks, std::string_view language,
                                       std::string_view mode, const std::function<bool()>& cancelled,
                                       const Transcriber::ChunkText& text, bool partial,
-                                      TimingScores* timing = nullptr);
+                                      std::span<TimingScores> timing);
   std::string run_beam(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams,
                        const std::function<bool()>& cancelled, const std::function<void(std::string_view)>& progress,
                        TimingScores* timing);
@@ -566,7 +570,7 @@ class Transcriber::Model {
                                    const std::function<void(std::string_view)>& progress);
   std::vector<std::string> transcribe(std::span<const std::span<const float>> chunks, std::span<const int64_t> frames,
                                       const std::vector<int32_t>& prompt, const std::function<bool()>& cancelled,
-                                      const Transcriber::ChunkText& text, bool partial, TimingScores* timing);
+                                      const Transcriber::ChunkText& text, bool partial, std::span<TimingScores> timing);
   std::vector<int32_t> prompt_tokens(std::string_view language, std::string_view mode) const;
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
@@ -605,7 +609,7 @@ class Transcriber::Model {
   // with their compute buffers.
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> memory_buffer_{
       nullptr, ggml_backend_buffer_free};
-  Executor encoder_run_, first_run_, rest_run_, step_run_, queued_step_run_, beam_step_run_;
+  Executor encoder_run_, first_run_, rest_run_, step_run_, queued_step_run_, beam_step_run_, lead_run_, catch_up_run_;
   // The memory and graphs of the latest group shape and chunk length. Holding one at a time keeps the compute
   // buffers at the size of the largest.
   std::unique_ptr<GroupGraphs> group_;
@@ -1297,6 +1301,8 @@ void Transcriber::Model::place_memory(int64_t frames, int slots, bool masked, in
   group.rest.chunks = 0;
   for (auto& step : group.steps) step.chunks = 0;
   group.beam_step.chunks = 0;
+  group.lead.chunks = 0;
+  group.catch_up.chunks = 0;
   memory = {};
   memory.ctx.reset(ggml_init({(4 * decoder_layers_ + 4) * ggml_tensor_overhead(), nullptr, true}));
   if (!memory.ctx) throw std::runtime_error("cannot allocate Cohere decoder memory context");
@@ -1731,9 +1737,10 @@ std::vector<std::string> Transcriber::Model::run_chunks(std::span<const std::spa
                                                         std::string_view language, std::string_view mode,
                                                         const std::function<bool()>& cancelled,
                                                         const Transcriber::ChunkText& text, bool partial,
-                                                        TimingScores* timing) {
-  if (chunks.empty() || chunks.size() > Transcriber::kBatchChunks || (timing && chunks.size() != 1)) {
-    throw std::logic_error("Cohere transcribes 1 to 8 chunks at once, and times one");
+                                                        std::span<TimingScores> timing) {
+  if (chunks.empty() || chunks.size() > Transcriber::kBatchChunks ||
+      (!timing.empty() && timing.size() != chunks.size())) {
+    throw std::logic_error("Cohere transcribes 1 to 8 chunks at once, with one timing result per chunk if requested");
   }
   std::vector<int64_t> frames;
   for (const auto& pcm : chunks) {
@@ -1828,7 +1835,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
                                                         const std::vector<int32_t>& prompt,
                                                         const std::function<bool()>& cancelled,
                                                         const Transcriber::ChunkText& text, bool partial,
-                                                        TimingScores* timing) {
+                                                        std::span<TimingScores> timing) {
   const auto limit = [] {
     return std::runtime_error("Cohere transcription reached its token limit before end of transcript");
   };
@@ -1850,6 +1857,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
     bool any = false;
     for (size_t i = 0; i < next.size(); ++i) {
       const auto chunk = held[first + i];
+      if (ended[chunk]) continue;  // a catch-up step still feeds a chunk that ended during it
       if (next[i] == kEndOfText) {
         ended[chunk] = any = true;
         if (text) text(chunk, decode(ids[chunk], kPromptTokens), true);
@@ -1883,11 +1891,15 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
 
   // The first chunk is encoded and its prompt decoded alone, so its text starts as soon as it would alone. The other
   // decoder graphs are built while the second chunk is encoded, and each later chunk's features are computed while
-  // the chunk before it is encoded.
+  // the chunk before it is encoded. When its text streams, the first chunk also decodes one token alone after each of
+  // the other chunks' encodes, so its text keeps coming while they are encoded; once their prompts are decoded, the
+  // other chunks take as many steps alone to reach its position.
+  const bool lead = partial && count > 1;
+  int ahead = 0;  // the first chunk's tokens decoded alone past its prompt
   encode(features(chunks[0]), 0, [&] {
     if (group.first.chunks == 0) decoder_pass(group.first, 0, 1, kPromptTokens, first_run_);
     if (count == 1) build_steps(1);
-  }, timing);
+  }, timing.empty() ? nullptr : &timing[0]);
   check_cancelled();
   take(predict(group.first, prompt, 0), 0);
   if (count > 1) {
@@ -1899,17 +1911,31 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
         if (chunk == 1) {
           if (group.rest.chunks != count - 1) decoder_pass(group.rest, 1, count - 1, kPromptTokens, rest_run_);
           build_steps(count);
+          if (lead && group.lead.chunks == 0) decoder_pass(group.lead, 0, 1, 1, lead_run_);
+          if (lead && group.catch_up.chunks != count - 1) decoder_pass(group.catch_up, 1, count - 1, 1, catch_up_run_);
         }
         if (chunk + 1 < count) following = features(chunks[chunk + 1]);
-      });
+      }, timing.empty() ? nullptr : &timing[chunk]);
+      if (lead && !ended[0]) {
+        check_cancelled();
+        const std::array<int32_t, 1> newest{ids[0].back()};
+        take(predict(group.lead, newest, kPromptTokens + ahead), 0);
+        ++ahead;
+      }
     }
     check_cancelled();
     std::vector<int32_t> prompts;
     for (int chunk = 1; chunk < count; ++chunk) prompts.insert(prompts.end(), prompt.begin(), prompt.end());
     take(predict(group.rest, prompts, 0), 1);
+    for (int step = 0; !ended[0] && step < ahead; ++step) {
+      check_cancelled();
+      std::vector<int32_t> newest;
+      for (int chunk = 1; chunk < count; ++chunk) newest.push_back(ids[chunk].back());
+      take(predict(group.catch_up, newest, kPromptTokens + step), 1);
+    }
   }
   // Every unfinished chunk holds the same number of tokens, so each step feeds all their newest at one position.
-  int position = kPromptTokens;
+  int position = kPromptTokens + (ended[0] ? 0 : ahead);
   drop_ended(position);
   const auto newest = [&] {
     std::vector<int32_t> tokens;
@@ -2231,9 +2257,9 @@ void Transcriber::validate_options(std::string_view lang, std::string_view mode)
 std::vector<std::string> Transcriber::run_chunks(std::span<const std::span<const float>> chunks,
                                                  std::string_view language, std::string_view mode,
                                                  const std::function<bool()>& cancelled, const ChunkText& text,
-                                                 bool partial) {
+                                                 bool partial, std::span<TimingScores> timing) {
   validate_options(language, mode);
-  return model_->run_chunks(chunks, language, mode, cancelled, text, partial);
+  return model_->run_chunks(chunks, language, mode, cancelled, text, partial, timing);
 }
 
 std::string Transcriber::run(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams,
@@ -2249,7 +2275,8 @@ std::string Transcriber::run(std::span<const float> pcm, std::string_view langua
       if (!final) progress(decoded);
     };
   }
-  return model_->run_chunks(chunk, language, mode, cancelled, text, static_cast<bool>(progress), timing).front();
+  return model_->run_chunks(chunk, language, mode, cancelled, text, static_cast<bool>(progress),
+                            {timing, timing ? 1u : 0u}).front();
 }
 
 TimingScores Transcriber::score(std::span<const float> pcm, const std::function<bool()>& cancelled) {
