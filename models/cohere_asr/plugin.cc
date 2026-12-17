@@ -31,9 +31,8 @@ struct Request {
   int64_t deadline;
   int rate;
   std::string language;
-  std::string mode;
+  mm_cohere_asr::RequestControls controls;
   int beams = 1;
-  std::string align_text;  // a known transcript to time instead of transcribing
   int32_t timestamps = MM_TIMESTAMPS_NONE;
   std::vector<float> pcm;
   bool partial = false;  // MM_REQ_PARTIAL_TEXT: publish text deltas while decoding
@@ -90,8 +89,8 @@ class Instance final : public vc::ModelInstance {
     if (params.beam_size < 0 || params.beam_size > 8) {
       return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere beam_size must be 0 (default, greedy) or 1 to 8", "beam_size");
     }
-    Request job{handle.id, params.deadline_ns, params.sample_rate, params.language ? params.language : "", "",
-                std::max(1, params.beam_size), "", params.timestamps, {}};
+    Request job{handle.id, params.deadline_ns, params.sample_rate, params.language ? params.language : "", {},
+                std::max(1, params.beam_size), params.timestamps, {}};
     job.partial = (params.flags & MM_REQ_PARTIAL_TEXT) != 0;
     if (params.input == MM_AUDIO_IN_ENCODED) {
       std::string error;
@@ -119,13 +118,16 @@ class Instance final : public vc::ModelInstance {
     if (job.rate < 8000 || job.rate > 48000 || job.pcm.size() * 50 < static_cast<size_t>(job.rate)) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "Cohere expects at least 20 milliseconds at 8 to 48 kHz", "audio");
     }
-    if (const auto error = mm_cohere_asr::control_error(params.control_json, &job.mode, &job.align_text);
-        !error.empty()) {
+    if (const auto error = mm_cohere_asr::control_error(params.control_json, job.controls); !error.empty()) {
       return Status::Error(MM_ERR_INVALID_REQUEST, error, "control");
     }
-    if (!job.align_text.empty() && job.timestamps != MM_TIMESTAMPS_WORD) {
+    if (!job.controls.align_text.empty() && job.timestamps != MM_TIMESTAMPS_WORD) {
       return Status::Error(MM_ERR_INVALID_REQUEST, "Cohere align_text returns word timestamps; request them",
                            "timestamp_granularities");
+    }
+    if (job.controls.chunk_mode == mm_cohere_asr::ChunkMode::none &&
+        job.pcm.size() * kSampleRate > job.controls.chunk_limit * static_cast<size_t>(job.rate)) {
+      return Status::Error(MM_ERR_INVALID_AUDIO, "Cohere audio exceeds the requested unchunked duration", "audio");
     }
     try {
       mm_cohere_asr::Transcriber::validate_options(job.language, "");
@@ -184,9 +186,10 @@ class Instance final : public vc::ModelInstance {
       Status status = Status::Ok();
       try {
         const auto pcm = vc::resample(job.pcm, job.rate, kSampleRate);
-        const auto chunks = mm_cohere_asr::split_audio(pcm);
+        const auto& controls = job.controls;
+        const auto chunks = mm_cohere_asr::split_audio(pcm, controls.chunk_mode, controls.chunk_limit);
         const bool words = job.timestamps == MM_TIMESTAMPS_WORD;
-        if (!job.align_text.empty()) {
+        if (!controls.align_text.empty()) {
           align(job, pcm, chunks, cancelled);
         }
         mm_cohere_asr::StreamText stream;
@@ -228,7 +231,7 @@ class Instance final : public vc::ModelInstance {
         // Beam search uses separate decoder memory for each hypothesis and runs one chunk at a time.
         const bool one_by_one = job.beams > 1;
         int offset = 0;  // cumulative whole 10 ms frames, as in the publisher's processor
-        for (size_t i = 0; job.align_text.empty() && one_by_one && i < chunks.size() && !cancelled(); ++i) {
+        for (size_t i = 0; controls.align_text.empty() && one_by_one && i < chunks.size() && !cancelled(); ++i) {
           std::function<void(std::string_view)> progress;
           if (job.partial) {
             progress = [&](std::string_view decoded) {
@@ -237,8 +240,9 @@ class Instance final : public vc::ModelInstance {
             };
           }
           mm_cohere_asr::TimingScores scores;
-          texts[i] = model_.run(part(i), job.language, job.mode, job.beams, cancelled, progress,
-                                words ? &scores : nullptr);
+          scores.refine = controls.refine;
+          texts[i] = model_.run(part(i), job.language, controls.mode, job.beams, cancelled, progress,
+                                words ? &scores : nullptr, controls.length_penalty);
           if (words) {
             timings[i] = timing_json(model_.time_words(texts[i], job.language, scores), offset);
           }
@@ -248,13 +252,14 @@ class Instance final : public vc::ModelInstance {
         }
         constexpr auto group = mm_cohere_asr::Transcriber::kBatchChunks;
         std::array<mm_cohere_asr::TimingScores, group> scores;
-        for (size_t first = 0, size = 0; job.align_text.empty() && !one_by_one && first < chunks.size() && !cancelled();
+        for (size_t first = 0, size = 0; controls.align_text.empty() && !one_by_one && first < chunks.size() && !cancelled();
              first += size) {
           size = job.partial && first == 0 ? 1 : std::min(group, chunks.size() - first);
           std::array<int, group> offsets;
           std::vector<std::span<const float>> parts;
           for (size_t chunk = 0; chunk < size; ++chunk) {
             parts.push_back(part(first + chunk));
+            scores[chunk].refine = controls.refine;
             offsets[chunk] = offset;
             offset += parts.back().size() / 160;
           }
@@ -267,7 +272,7 @@ class Instance final : public vc::ModelInstance {
             done[i] = final;
             if (i == published) publish();
           };
-          model_.run_chunks(parts, job.language, job.mode, cancelled, text, job.partial,
+          model_.run_chunks(parts, job.language, controls.mode, cancelled, text, job.partial,
                             std::span(scores).first(words ? size : 0));
         }
       } catch (const std::exception& error) {
@@ -294,14 +299,14 @@ class Instance final : public vc::ModelInstance {
   // heads and handed to the aligner, which keeps only the transcript's classes and releases settled chunks.
   void align(const Request& job, const std::vector<float>& pcm, const std::vector<mm_cohere_asr::Chunk>& chunks,
              const std::function<bool()>& cancelled) {
-    auto aligner = model_.aligner(job.align_text, job.language, static_cast<int>(chunks.size()));
+    auto aligner = model_.aligner(job.controls.align_text, job.language, static_cast<int>(chunks.size()));
     for (const auto& [begin, end] : chunks) {
       if (cancelled()) return;
-      aligner->add(model_.score(std::span(pcm).subspan(begin, end - begin), cancelled));
+      aligner->add(model_.score(std::span(pcm).subspan(begin, end - begin), cancelled, job.controls.refine));
     }
     vc::EventRecord transcript;
     transcript.fields_json = timing_json(aligner->finish(), 0);
-    transcript.text = job.align_text;
+    transcript.text = job.controls.align_text;
     transcript.kind = MM_EVENT_TRANSCRIPT;
     transcript.segment_index = 0;
     transcript.is_final = 1;

@@ -760,10 +760,12 @@ TextAligner::TextAligner(const WordTimer& timer, std::string_view text, std::str
 }
 
 void TextAligner::add(const TimingScores& chunk) {
-  labels_->add(chunk);
-  if (chunk.boundary.size() != 2 * static_cast<size_t>(chunk.spectrogram_frames)) {
+  if (chunk.refine && chunk.boundary.size() != 2 * static_cast<size_t>(chunk.spectrogram_frames)) {
     throw std::invalid_argument("Cohere boundary scores do not match the chunk");
   }
+  labels_->add(chunk);
+  recording_frames_ += chunk.spectrogram_frames;
+  if (!chunk.refine) return;
   for (int frame = 0; frame < chunk.spectrogram_frames; ++frame) {
     // log(sigmoid(x)), evaluated in single precision as torch evaluates it; the placement works in double precision.
     const auto log_sigmoid = [](float x) { return std::min(x, 0.f) - std::log1p(std::exp(-std::abs(x))); };
@@ -776,7 +778,7 @@ Alignment TextAligner::finish() {
   Alignment result;
   std::string problem;
   const auto spans = labels_->finish(&problem);
-  const int recording = static_cast<int>(starts_.size());
+  const int recording = recording_frames_;
   // A word is timed when all of its labels were placed, from its first label's start to its last label's end. Words
   // without labels (punctuation) are neither timed nor untimed.
   std::vector<std::pair<int, int>> anchors;
@@ -797,11 +799,17 @@ Alignment TextAligner::finish() {
                      " words of the text were reached, so they are untimed; check that the text matches the recording";
   }
   if (anchors.empty()) return result;
-  // The last word may end one frame past the audio.
-  starts_.push_back(starts_.back());
-  ends_.push_back(ends_.back());
-  const auto placed = place_boundaries(starts_, ends_, anchors, edges_);
-  if (placed.empty()) {
+  std::vector<std::pair<int, int>> placed;
+  if (!starts_.empty()) {
+    if (starts_.size() != static_cast<size_t>(recording)) {
+      throw std::logic_error("Cohere boundary refinement must use the same resolution for all chunks");
+    }
+    // Also score a word ending immediately after the final frame.
+    starts_.push_back(starts_.back());
+    ends_.push_back(ends_.back());
+    placed = place_boundaries(starts_, ends_, anchors, edges_);
+  }
+  if (!starts_.empty() && placed.empty()) {
     const auto note = "word edges kept their 80 ms CTC times: no edge placement fits " +
                       std::to_string(anchors.size()) + " words of at least " + std::to_string(edges_.shortest) +
                       " frames into " + std::to_string(recording) + " frames of 10 ms";

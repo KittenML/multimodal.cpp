@@ -178,7 +178,8 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   // A transcription request with several files runs one backend request per file.
   struct FileRequest {
     uint64_t id = 0;
-    std::string name, text;
+    std::string name;
+    json result;
   };
   std::vector<FileRequest> files_;
   size_t files_left_ = 0;
@@ -986,9 +987,11 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, std::vector<float>* p
 // transcripts in upload order: {"transcripts": [{"file": ..., "text": ...}, ...]} for json, one line each
 // for text.
 void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::Part*>& files) {
-  if (asr_stream_ || want_words_ || want_segments_ || (asr_format_ != "json" && asr_format_ != "text"))
+  const bool verbose = asr_format_ == "verbose_json";
+  if (asr_stream_ || (!verbose && asr_format_ != "json" && asr_format_ != "text") ||
+      (asr_format_ == "text" && (want_words_ || want_segments_)))
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
-                                      "several files need response_format json or text, without stream or timestamps",
+                                      "several files need buffered json, verbose_json or text. Use JSON for timestamps",
                                       "file"));
   // The same as a model's default number of requests in flight, so one request's files run together.
   constexpr size_t kMaxFiles = 16;
@@ -1024,7 +1027,8 @@ void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::
     files_[i].name = files[i]->filename;
     request.sample_rate = 16000;
     request.request_id = rid_ + "." + std::to_string(i);
-    request.word_timestamps = request.segment_timestamps = false;
+    request.word_timestamps = want_words_;
+    request.segment_timestamps = verbose || want_words_ || want_segments_;
     request.deadline_ns = deadline_ns;
     auto sink = std::make_shared<FileSink>(weak_from_this(), stream_.get_executor(), file_batch_, i);
     if (vc::Error e = srv_.host->submit_asr(std::move(request), sink, &files_[i].id)) {
@@ -1047,13 +1051,22 @@ void HttpSession::deliver_file_done(uint64_t batch, size_t index, int status, js
     files_.clear();
     return deliver_done(status, std::move(info));
   }
-  files_[index].text = info.value("text", "");
+  auto& file = files_[index];
+  file.result = {{"file", file.name}, {"text", info.value("text", "")}};
+  if (want_words_ && info.contains("words")) file.result["words"] = std::move(info["words"]);
+  if ((want_segments_ || asr_format_ == "verbose_json") && info.contains("segments")) {
+    file.result["segments"] = std::move(info["segments"]);
+  }
+  if (asr_format_ == "verbose_json") {
+    file.result["language"] = info.value("language", "");
+    file.result["duration"] = info.value("duration", 0.0);
+  }
   if (--files_left_) return;
   json transcripts = json::array();
   std::string lines;
-  for (const auto& file : files_) {
-    transcripts.push_back({{"file", file.name}, {"text", file.text}});
-    lines += file.text + "\n";
+  for (auto& completed : files_) {
+    if (asr_format_ == "text") lines += completed.result.at("text").get_ref<const std::string&>() + "\n";
+    else transcripts.push_back(std::move(completed.result));
   }
   files_.clear();
   done_ = true;

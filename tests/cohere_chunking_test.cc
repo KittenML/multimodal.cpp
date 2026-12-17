@@ -10,8 +10,10 @@ namespace {
 constexpr size_t kSecond = 16000;
 int failures = 0;
 
-void expect(const std::vector<float>& pcm, const std::vector<mm_cohere_asr::Chunk>& expected, const char* name) {
-  const auto chunks = mm_cohere_asr::split_audio(pcm);
+void expect(const std::vector<float>& pcm, const std::vector<mm_cohere_asr::Chunk>& expected, const char* name,
+            mm_cohere_asr::ChunkMode mode = mm_cohere_asr::ChunkMode::quiet,
+            size_t limit = mm_cohere_asr::kChunkSamples) {
+  const auto chunks = mm_cohere_asr::split_audio(pcm, mode, limit);
   bool same = chunks.size() == expected.size();
   for (size_t i = 0; same && i < chunks.size(); ++i) {
     same = chunks[i].begin == expected[i].begin && chunks[i].end == expected[i].end;
@@ -34,6 +36,11 @@ int main() {
 
   // Equal energy everywhere: the first window of the search, 30 seconds in, wins.
   expect(std::vector<float>(35 * kSecond + 1, 0.5f), {{0, 30 * kSecond}, {30 * kSecond, 35 * kSecond + 1}}, "flat");
+
+  const size_t limit = kSecond;
+  const size_t almost_full = limit - 320;
+  expect(std::vector<float>(limit + 1, 0.5f), {{0, almost_full}, {almost_full, limit + 1}}, "fixed tiny tail",
+         mm_cohere_asr::ChunkMode::fixed, limit);
 
   // The quietest scored window wins. Windows are 100 ms from the start of the search, and the last one is not scored.
   std::vector<float> pcm(100 * kSecond, 0.5f);

@@ -29,9 +29,10 @@ class Transcriber {
   // part every candidate transcript shares. With `timing`, also returns the timing heads' scores for the chunk.
   std::string run(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams = 1,
                   const std::function<bool()>& cancelled = {},
-                  const std::function<void(std::string_view)>& progress = {}, TimingScores* timing = nullptr);
+                  const std::function<void(std::string_view)>& progress = {}, TimingScores* timing = nullptr,
+                  double length_penalty = 1.0);
   // Runs only the encoder blocks the timing heads read, then the heads, on one chunk (forced alignment).
-  TimingScores score(std::span<const float> pcm, const std::function<bool()>& cancelled = {});
+  TimingScores score(std::span<const float> pcm, const std::function<bool()>& cancelled = {}, bool refine = true);
   // Times the words of `text`, the transcript of one chunk, with that chunk's timing scores.
   Alignment time_words(std::string_view text, std::string_view language, const TimingScores& chunk);
   // Prepares forced alignment of `text` to a recording split into `chunks` chunks; each chunk's scores are then

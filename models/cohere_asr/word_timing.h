@@ -13,6 +13,7 @@ namespace mm_cohere_asr {
 
 // Raw outputs of the checkpoint's two timing heads for one chunk of audio.
 struct TimingScores {
+  bool refine = true;            // also run the boundary head for 10 ms timing
   int spectrogram_frames = 0;    // 10 ms log-mel frames of the chunk
   int frames = 0;                // CTC frames, 8 spectrogram frames each
   int classes = 0;               // CTC classes, the blank last
@@ -102,6 +103,7 @@ class TextAligner {
   std::vector<Word> words_;
   std::unique_ptr<LabelAligner> labels_;
   std::vector<double> starts_, ends_;  // log-sigmoid boundary scores per 10 ms frame of the recording
+  int recording_frames_ = 0;
   EdgeSettings edges_;
 };
 

@@ -43,9 +43,23 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+### Chunking
+
+By default, Cohere Transcribe cuts at quiet points and limits each chunk to 35 seconds. Use `fixed` for equal-length windows up to that limit, or `none` for an input that fits in one chunk.
+
+```sh
+multimodal run cohere-transcribe-2.0 talk.wav --set audio_chunk_mode=fixed --set audio_chunk_duration_sec=15
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@talk.wav \
+  -F 'control={"audio_chunk_mode":"fixed","audio_chunk_duration_sec":15}' -F response_format=text
+```
+
 ### Batch transcription
 
-Give Cohere Transcribe up to 16 recordings at once, such as `speech.wav` and `talk.wav`. It returns one transcript per recording, in the order given.
+Give Cohere Transcribe up to 16 recordings at once, such as `speech.wav` and `talk.wav`. It returns one transcript per recording, in the order given. JSON formats can include timestamps for each recording.
 
 ```sh
 multimodal run cohere-transcribe-2.0 --in audio=speech.wav --in audio=talk.wav
@@ -131,7 +145,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Beam search
 
-Set `beam_size` from 2 to 8 to weigh that many candidate transcripts at each step and return the most likely one. The default, 1, picks the most likely token at each step.
+Set `beam_size` from 2 to 8 to keep that many candidate transcripts at each step. The default, 1, picks the most likely token at each step. With a beam, `length_penalty=1` divides each completed candidate's accumulated log probability by its token count. Set it to `0` to compare the accumulated scores directly.
 
 ```sh
 multimodal run cohere-transcribe-2.0 speech.wav --set beam_size=4
@@ -155,6 +169,20 @@ multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word -o words.v
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=cohere-transcribe-2.0 -F file=@speech.wav \
   -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
+```
+
+### Coarse word timestamps
+
+Set `word_timestamp_resolution=80` to use the model's CTC timestamps without the 10 ms boundary refinement.
+
+```sh
+multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word --set word_timestamp_resolution=80 -o words.json
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav -F 'timestamp_granularities[]=word' \
+  -F 'control={"word_timestamp_resolution":80}' -F response_format=json -o words.json
 ```
 
 ### Subtitles

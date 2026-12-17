@@ -41,9 +41,6 @@ constexpr int kContext = 512;
 constexpr int kPromptTokens = 6;
 constexpr int kEndOfText = 3;
 constexpr int kMaxBeams = 8;
-// Beam scores divide a hypothesis's log-probability by its generated length to this power, as Transformers does by
-// default, so longer transcripts are not penalized for their extra tokens.
-constexpr double kLengthPenalty = 1.0;
 constexpr int kHop = 160;
 constexpr int kFft = 512;
 constexpr int kBins = 128;
@@ -474,6 +471,7 @@ struct TimingTensors {
 struct EncoderGraph {
   int64_t mel_frames = 0;  // 0 until built
   Pass pass = Pass::kText;
+  bool refine = false;
   Graph build;
   Tensor* audio = nullptr;
   // encode() uploads every input before every run, because ggml-alloc can place later nodes in the bytes of an
@@ -513,8 +511,8 @@ class Transcriber::Model {
                                       std::span<TimingScores> timing);
   std::string run_beam(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams,
                        const std::function<bool()>& cancelled, const std::function<void(std::string_view)>& progress,
-                       TimingScores* timing);
-  TimingScores score(std::span<const float> pcm, const std::function<bool()>& cancelled);
+                       TimingScores* timing, double length_penalty);
+  TimingScores score(std::span<const float> pcm, const std::function<bool()>& cancelled, bool refine);
   const WordTimer& timer();
 
  private:
@@ -544,15 +542,15 @@ class Transcriber::Model {
   Tensor* encoder(ggml_context* g, Tensor* audio, Tensor** positions, int depth, std::array<Tensor*, 2>* taps);
   Tensor* temporal_conv(ggml_context* g, Tensor* x, const std::string& name, int kernel, int dilation, int out);
   Tensor* pointwise(ggml_context* g, Tensor* x, const std::string& name, int out);
-  TimingTensors timing_heads(ggml_context* g, Tensor* features, const std::array<Tensor*, 2>& taps);
+  TimingTensors timing_heads(ggml_context* g, Tensor* features, const std::array<Tensor*, 2>& taps, bool refine);
   Tensor* decoder(ggml_context* g, DecoderPass& pass, int chunks, const DecoderMemory& memory);
   void check_tensors();
   void place_memory(int64_t frames, int slots, bool masked, int beams = 1);
   void place_chunks(std::span<const int64_t> frames, int beams);
   void guarded(const std::function<bool()>& cancelled, const std::function<void()>& work);
   void set_cross_masks(std::span<const int64_t> frames);
-  void build_encoder(int64_t mel_frames, Pass pass);
-  void read_timing(const TimingTensors& heads, TimingScores& timing) const;
+  void build_encoder(int64_t mel_frames, Pass pass, bool refine);
+  void read_timing(const EncoderGraph& graph, TimingScores& timing) const;
   std::vector<float> features(std::span<const float> pcm);
   void encode(const std::vector<float>& features, int slot, const std::function<void()>& while_running = {},
               TimingScores* timing = nullptr);
@@ -565,7 +563,7 @@ class Transcriber::Model {
   std::vector<int32_t> greedy_tokens(std::span<const float> scores) const;
   std::vector<int32_t> predict(DecoderPass& pass, std::span<const int32_t> tokens, int position);
   void move_chunk(int from, int to, int rows);
-  std::vector<int32_t> beam_search(int beams, const std::vector<int32_t>& prompt,
+  std::vector<int32_t> beam_search(int beams, const std::vector<int32_t>& prompt, double length_penalty,
                                    const std::function<bool()>& cancelled,
                                    const std::function<void(std::string_view)>& progress);
   std::vector<std::string> transcribe(std::span<const std::span<const float>> chunks, std::span<const int64_t> frames,
@@ -1254,7 +1252,8 @@ Tensor* Transcriber::Model::pointwise(ggml_context* g, Tensor* x, const std::str
 // 80 ms encoder frame; the boundary head scores each 10 ms log-mel frame as a word start or end, from the
 // projected states of its encoder block (one learned offset per spectrogram frame within an encoder frame) plus a
 // convolution of the log-mel features, through dilated residual convolution blocks.
-TimingTensors Transcriber::Model::timing_heads(ggml_context* g, Tensor* features, const std::array<Tensor*, 2>& taps) {
+TimingTensors Transcriber::Model::timing_heads(ggml_context* g, Tensor* features,
+                                              const std::array<Tensor*, 2>& taps, bool refine) {
   TimingTensors out;
   const auto head = "aux_ctc.heads." + std::to_string(ctc_block_) + ".net.1";
   auto* w = weight(head + ".weight", {1, encoder_width_, ctc_classes_});
@@ -1264,6 +1263,7 @@ TimingTensors Transcriber::Model::timing_heads(ggml_context* g, Tensor* features
   // largest logit (a max pool over the whole row) to keep exp finite.
   auto* top = ggml_pool_2d(g, out.ctc, GGML_OP_POOL_MAX, ctc_classes_, 1, ctc_classes_, 1, 0, 0);
   out.log_total = ggml_add(g, top, ggml_log(g, ggml_sum_rows(g, ggml_exp(g, ggml_sub(g, out.ctc, top)))));
+  if (!refine) return out;
 
   const std::string name = "aux_ctc.boundary_head.";
   const int width = boundary_width_;
@@ -1381,19 +1381,21 @@ void Transcriber::Model::set_cross_masks(std::span<const int64_t> frames) {
 // Builds the encoder graph of one pass for chunks of mel_frames frames in its kept context, and places it. kText and
 // kTextAndTiming write the chunk's cross keys and values into the placed decoder memory. kTiming runs only the encoder
 // blocks the timing heads read and writes no decoder memory. Every pass but kText adds the heads' outputs to the graph.
-void Transcriber::Model::build_encoder(int64_t mel_frames, Pass pass) {
+void Transcriber::Model::build_encoder(int64_t mel_frames, Pass pass, bool refine) {
   auto& group = *group_;
   auto& graph = group.encoder;
   // Marked unbuilt until the rebuild completes.
   graph.mel_frames = 0;
   graph.pass = pass;
+  graph.refine = refine;
   graph.build.clear();
   auto* g = graph.build.ctx.get();
   graph.audio = ggml_new_tensor_2d(g, GGML_TYPE_F32, kBins, mel_frames);
   ggml_set_input(graph.audio);
   std::array<Tensor*, 2> taps{};
   // Forced alignment needs only the encoder blocks up to the last one the timing heads read.
-  const int depth = pass == Pass::kTiming ? std::max(ctc_block_, boundary_block_) + 1 : encoder_layers_;
+  const int last_timing_block = refine ? std::max(ctc_block_, boundary_block_) : ctc_block_;
+  const int depth = pass == Pass::kTiming ? last_timing_block + 1 : encoder_layers_;
   auto* x = encoder(g, graph.audio, &graph.positions, depth, pass == Pass::kText ? nullptr : &taps);
   const auto frames = x->ne[1];
   if (frames != encoder_frames(mel_frames) || (pass != Pass::kTiming && frames > group.memory.frames)) {
@@ -1403,8 +1405,10 @@ void Transcriber::Model::build_encoder(int64_t mel_frames, Pass pass) {
   std::iota(graph.frame_indices.begin(), graph.frame_indices.end(), 0);
   graph.heads = {};
   if (pass != Pass::kText) {
-    graph.heads = timing_heads(g, graph.audio, taps);
-    for (auto* output : {graph.heads.ctc, graph.heads.log_total, graph.heads.boundary}) graph.build.add_output(output);
+    graph.heads = timing_heads(g, graph.audio, taps, refine);
+    graph.build.add_output(graph.heads.ctc);
+    graph.build.add_output(graph.heads.log_total);
+    if (graph.heads.boundary) graph.build.add_output(graph.heads.boundary);
   }
   graph.rows = nullptr;
   if (pass != Pass::kTiming) {
@@ -1424,16 +1428,21 @@ void Transcriber::Model::build_encoder(int64_t mel_frames, Pass pass) {
 }
 
 // Copies the timing heads' scores of a finished encoder run to the host.
-void Transcriber::Model::read_timing(const TimingTensors& heads, TimingScores& timing) const {
+void Transcriber::Model::read_timing(const EncoderGraph& graph, TimingScores& timing) const {
+  const auto& heads = graph.heads;
   timing.frames = static_cast<int>(heads.ctc->ne[1]);
   timing.classes = ctc_classes_;
-  timing.spectrogram_frames = static_cast<int>(heads.boundary->ne[1]);
+  timing.spectrogram_frames = static_cast<int>(graph.mel_frames);
   timing.ctc.resize(ggml_nelements(heads.ctc));
   timing.log_total.resize(timing.frames);
-  timing.boundary.resize(ggml_nelements(heads.boundary));
   ggml_backend_tensor_get(heads.ctc, timing.ctc.data(), 0, ggml_nbytes(heads.ctc));
   ggml_backend_tensor_get(heads.log_total, timing.log_total.data(), 0, ggml_nbytes(heads.log_total));
-  ggml_backend_tensor_get(heads.boundary, timing.boundary.data(), 0, ggml_nbytes(heads.boundary));
+  if (heads.boundary) {
+    timing.boundary.resize(ggml_nelements(heads.boundary));
+    ggml_backend_tensor_get(heads.boundary, timing.boundary.data(), 0, ggml_nbytes(heads.boundary));
+  } else {
+    timing.boundary.clear();
+  }
   for (const float total : timing.log_total) {
     if (!std::isfinite(total)) throw std::runtime_error("nonfinite Cohere CTC logits");
   }
@@ -1458,9 +1467,12 @@ void Transcriber::Model::encode(const std::vector<float>& features, int slot,
                                 const std::function<void()>& while_running, TimingScores* timing) {
   const auto mel_frames = static_cast<int64_t>(features.size() / kBins);
   const auto pass = !timing ? Pass::kText : slot < 0 ? Pass::kTiming : Pass::kTextAndTiming;
+  const bool refine = timing && timing->refine;
   auto& group = *group_;
   auto& graph = group.encoder;
-  if (graph.mel_frames != mel_frames || graph.pass != pass) build_encoder(mel_frames, pass);
+  if (graph.mel_frames != mel_frames || graph.pass != pass || graph.refine != refine) {
+    build_encoder(mel_frames, pass, refine);
+  }
   ggml_backend_tensor_set(graph.positions, graph.frame_indices.data(), 0,
                           graph.frame_indices.size() * sizeof(int32_t));
   if (graph.rows) {
@@ -1482,7 +1494,7 @@ void Transcriber::Model::encode(const std::vector<float>& features, int slot,
     } encoded{encoder_run_};
     if (while_running) while_running();
   }
-  if (timing) read_timing(graph.heads, *timing);
+  if (timing) read_timing(graph, *timing);
 }
 
 // The decoder for the pass's count tokens per chunk, chunk after chunk, in the chunks of slots first to
@@ -1530,7 +1542,7 @@ void Transcriber::Model::check_tensors() {
   Tensor* positions = nullptr;
   std::array<Tensor*, 2> taps{};
   auto* encoded = encoder(e, audio, &positions, encoder_layers_, &taps);
-  timing_heads(e, audio, taps);
+  timing_heads(e, audio, taps, true);
   Graph decoder_graph;
   auto* g = decoder_graph.ctx.get();
   DecoderMemory memory;
@@ -1759,7 +1771,7 @@ std::vector<std::string> Transcriber::Model::run_chunks(std::span<const std::spa
 std::string Transcriber::Model::run_beam(std::span<const float> pcm, std::string_view language,
                                          std::string_view mode, int beams, const std::function<bool()>& cancelled,
                                          const std::function<void(std::string_view)>& progress,
-                                         TimingScores* timing) {
+                                         TimingScores* timing, double length_penalty) {
   if (beams < 2 || beams > kMaxBeams) throw std::invalid_argument("Cohere beam size must be 1 to 8");
   if (pcm.size() < 2 * kHop || pcm.size() > kMaxSamples ||
       !std::all_of(pcm.begin(), pcm.end(), [](float sample) { return std::isfinite(sample); })) {
@@ -1775,17 +1787,18 @@ std::string Transcriber::Model::run_beam(std::span<const float> pcm, std::string
       if (group.first.chunks == 0) decoder_pass(group.first, 0, 1, kPromptTokens, first_run_);
       if (group.beam_step.chunks == 0) beam_pass(group.beam_step, beams, beam_step_run_);
     }, timing);
-    text = decode(beam_search(beams, prompt, cancelled, progress), 0);
+    text = decode(beam_search(beams, prompt, length_penalty, cancelled, progress), 0);
   });
   return text;
 }
 
-TimingScores Transcriber::Model::score(std::span<const float> pcm, const std::function<bool()>& cancelled) {
+TimingScores Transcriber::Model::score(std::span<const float> pcm, const std::function<bool()>& cancelled, bool refine) {
   if (pcm.size() < 2 * kHop || pcm.size() > kMaxSamples ||
       !std::all_of(pcm.begin(), pcm.end(), [](float sample) { return std::isfinite(sample); })) {
     throw std::invalid_argument("Cohere requires finite 16 kHz audio lasting 0.02 to 35 seconds");
   }
   TimingScores scores;
+  scores.refine = refine;
   guarded(cancelled, [&] {
     if (!group_) group_ = std::make_unique<GroupGraphs>();
     encode(features(pcm), -1, {}, &scores);
@@ -2057,7 +2070,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
 // current length, can beat the worst of beams finished ones, and returns the best finished hypothesis's tokens. At the
 // context limit the running hypotheses are dropped, as greedy decoding fails there too: with none finished, the
 // transcription fails.
-std::vector<int32_t> Transcriber::Model::beam_search(int beams, const std::vector<int32_t>& prompt,
+std::vector<int32_t> Transcriber::Model::beam_search(int beams, const std::vector<int32_t>& prompt, double length_penalty,
                                                      const std::function<bool()>& cancelled,
                                                      const std::function<void(std::string_view)>& progress) {
   struct Hypothesis {
@@ -2067,7 +2080,12 @@ std::vector<int32_t> Transcriber::Model::beam_search(int beams, const std::vecto
   };
   struct Finished {
     std::vector<int32_t> tokens;
-    double score;
+    long double score;
+  };
+  // Rank by log-probability divided by length to the given power. Compare the same ordering in log space
+  // so an explicit penalty does not overflow while raising the length to that power.
+  const auto score = [length_penalty](double log_prob, int generated) -> long double {
+    return static_cast<long double>(length_penalty) * std::log(generated) - std::log(-log_prob);
   };
   struct Extension {
     double log_prob;
@@ -2155,7 +2173,7 @@ std::vector<int32_t> Transcriber::Model::beam_search(int beams, const std::vecto
       const auto& parent = live[extension.parent];
       if (extension.token == kEndOfText) {
         // An end among the first beams ranks finishes a hypothesis. Later ranks only keep the beam full.
-        if (rank < beams) finished.push_back({parent.tokens, extension.log_prob / std::pow(generated, kLengthPenalty)});
+        if (rank < beams) finished.push_back({parent.tokens, score(extension.log_prob, generated)});
       } else if (static_cast<int>(next.size()) < beams) {
         auto& child = next.emplace_back(Hypothesis{parent.tokens, parent.cache_rows, extension.log_prob});
         child.tokens.push_back(extension.token);
@@ -2183,7 +2201,7 @@ std::vector<int32_t> Transcriber::Model::beam_search(int beams, const std::vecto
     }
     const int position = kPromptTokens + generated - 1;
     const bool settled = static_cast<int>(finished.size()) == beams &&
-                         next.front().log_prob / std::pow(generated, kLengthPenalty) <= finished.back().score;
+                         score(next.front().log_prob, generated) <= finished.back().score;
     if (settled || position + 1 >= kContext) break;
     if (cancelled && cancelled()) throw std::runtime_error("Cohere transcription cancelled");
 
@@ -2264,10 +2282,11 @@ std::vector<std::string> Transcriber::run_chunks(std::span<const std::span<const
 
 std::string Transcriber::run(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams,
                              const std::function<bool()>& cancelled,
-                             const std::function<void(std::string_view)>& progress, TimingScores* timing) {
+                             const std::function<void(std::string_view)>& progress, TimingScores* timing,
+                             double length_penalty) {
   validate_options(language, mode);
   if (beams < 1 || beams > kMaxBeams) throw std::invalid_argument("Cohere beam size must be 1 to 8");
-  if (beams > 1) return model_->run_beam(pcm, language, mode, beams, cancelled, progress, timing);
+  if (beams > 1) return model_->run_beam(pcm, language, mode, beams, cancelled, progress, timing, length_penalty);
   const std::array<std::span<const float>, 1> chunk{pcm};
   ChunkText text;
   if (progress) {
@@ -2279,8 +2298,8 @@ std::string Transcriber::run(std::span<const float> pcm, std::string_view langua
                             {timing, timing ? 1u : 0u}).front();
 }
 
-TimingScores Transcriber::score(std::span<const float> pcm, const std::function<bool()>& cancelled) {
-  return model_->score(pcm, cancelled);
+TimingScores Transcriber::score(std::span<const float> pcm, const std::function<bool()>& cancelled, bool refine) {
+  return model_->score(pcm, cancelled, refine);
 }
 
 Alignment Transcriber::time_words(std::string_view text, std::string_view language, const TimingScores& chunk) {
