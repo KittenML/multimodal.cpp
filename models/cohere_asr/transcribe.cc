@@ -297,6 +297,9 @@ struct DecoderMemory {
   std::array<std::array<Tensor*, 2>, kMaxDecoderLayers> self{};
   // Two one-token slots on the device: a queued pass writes its greedy token into one and the next pass reads it.
   std::array<Tensor*, 2> next{};
+  // Hides the zero rows that pad the encoder frames in cross, one row of the mask per prompt token. Null
+  // when cross is not padded.
+  Tensor* padding_mask = nullptr;
 };
 
 // A decoder graph for a fixed number of new tokens. It is built and allocated once per chunk length and run
@@ -911,18 +914,25 @@ void Transcriber::Model::build_encoder(LengthGraphs& graphs, int64_t mel_frames)
   std::iota(graphs.frame_indices.begin(), graphs.frame_indices.end(), 0);
   auto& memory = graphs.memory;
   memory = {};
-  memory.ctx.reset(ggml_init({(4 * decoder_layers_ + 2) * ggml_tensor_overhead(), nullptr, true}));
+  memory.ctx.reset(ggml_init({(4 * decoder_layers_ + 3) * ggml_tensor_overhead(), nullptr, true}));
   if (!memory.ctx) throw std::runtime_error("cannot allocate Cohere decoder memory context");
   // CUDA flash attention converts F32 keys and values to F16 at every call, so on CUDA they are stored as F16,
   // the same values, converted once.
   const auto type = direct_cuda_ ? GGML_TYPE_F16 : GGML_TYPE_F32;
   auto* m = memory.ctx.get();
+  // ggml-cuda's single-query attention kernel takes keys in blocks of 256 rows, so on CUDA and ROCm the
+  // encoder frames are padded to whole blocks with zero rows that a mask hides.
+  const auto padded = direct_cuda_ ? GGML_PAD(frames, 256) : frames;
+  if (padded != frames) memory.padding_mask = ggml_new_tensor_2d(m, GGML_TYPE_F16, padded, kPromptTokens);
   for (int layer = 0; layer < decoder_layers_; ++layer) {
     const auto cross = cross_keys_values(g, x, layer);
     auto& cache = memory.cross[layer];
-    cache = {ggml_new_tensor(m, type, 4, cross[0]->ne), ggml_new_tensor(m, type, 4, cross[1]->ne)};
-    graphs.encoder.add_output(ggml_cpy(g, cross[0], cache[0]));
-    graphs.encoder.add_output(ggml_cpy(g, cross[1], cache[1]));
+    for (int i = 0; i < 2; ++i) {
+      cache[i] = ggml_new_tensor_3d(m, type, cross[i]->ne[0], padded, cross[i]->ne[2]);
+      auto* rows = ggml_view_3d(g, cache[i], cross[i]->ne[0], frames, cross[i]->ne[2], cache[i]->nb[1],
+                                cache[i]->nb[2], 0);
+      graphs.encoder.add_output(ggml_cpy(g, cross[i], rows));
+    }
     for (auto& rows : memory.self[layer]) rows = self_cache(m);
   }
   if (queue_steps_) {
@@ -949,6 +959,13 @@ void Transcriber::Model::build_encoder(LengthGraphs& graphs, int64_t mel_frames)
   // Attention weights masked rows by zero, so unused cache rows must hold finite values. Rows left by an earlier
   // chunk of this length are finite too, so a reused cache needs no clearing.
   ggml_backend_buffer_clear(memory_buffer_.get(), 0);
+  if (memory.padding_mask) {
+    std::vector<ggml_fp16_t> mask(static_cast<size_t>(padded) * kPromptTokens, ggml_fp32_to_fp16(-INFINITY));
+    for (int q = 0; q < kPromptTokens; ++q) {
+      std::fill_n(mask.begin() + static_cast<size_t>(q) * padded, frames, ggml_fp32_to_fp16(0.f));
+    }
+    ggml_backend_tensor_set(memory.padding_mask, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+  }
   encoder_run_.prepare(graphs.encoder.graph, accelerator_.get(), backend_.get(), direct_cuda_);
 }
 
@@ -991,12 +1008,17 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, Tensor* input, Tensor* posi
                                     const DecoderMemory& memory) {
   auto* embedding = weight(kEmbedding, {1024, 16384});
   auto* x = ggml_cast(g, embed_tokens(g, embedding, input), GGML_TYPE_F32);
+  // One row of the padding mask per new token.
+  auto* padding_mask = memory.padding_mask;
+  if (padding_mask) {
+    padding_mask = ggml_view_2d(g, padding_mask, padding_mask->ne[0], input->ne[0], padding_mask->nb[1], 0);
+  }
   for (int layer = 0; layer < decoder_layers_; ++layer) {
     const auto name = std::string(kDecoder) + "layers." + std::to_string(layer);
     x = ggml_add(g, x, self_attention(g, norm(g, x, name + ".self_norm"), name + ".self_attention",
                                       positions, rows, mask, memory.self[layer]));
     auto* y = attention(g, norm(g, x, name + ".cross_norm"), name + ".cross_attention",
-                        8, nullptr, nullptr, false, memory.cross[layer]);
+                        8, nullptr, padding_mask, false, memory.cross[layer]);
     x = ggml_add(g, x, y);
     x = ggml_add(g, x, mlp(g, norm(g, x, name + ".ffn_norm"), name + ".ffn", 3072, false));
   }
