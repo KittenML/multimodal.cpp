@@ -287,12 +287,32 @@ def runtime_notes(backend, host, arch):
     if backend == "cuda":
         cuda = "13.0" if host == "windows-x64" else "12.8"
         notes.append(f"CUDA requires an NVIDIA driver compatible with CUDA {cuda}. SDK builds target sm_{arch.replace(';', ', sm_')}.")
+        notes.append("For a manually extracted archive, extract its CUDA runtime archive to the same directory "
+                     "if the compatible CUDA libraries are unavailable on the system.")
         if host == "windows-x64":
             notes.append(r"For a manually extracted archive, add its libexec\multimodal\runtime directory to PATH.")
     if backend == "rocm":
         notes.append(f"ROCm targets {arch.replace(';', ', ')} and requires the AMDGPU driver and access to /dev/kfd. "
                      "On WSL2 install ROCDXG and set HSA_ENABLE_DXG_DETECTION=1.")
     return "\n".join(notes) + "\n" if notes else ""
+
+
+def split_cuda_runtime(stage, companion, paths):
+    """Move the vendor files into an overlay with the same installed paths."""
+    common = paths[0].parent
+    names = {path.name if os.name == "nt" else
+             subprocess.check_output(["patchelf", "--print-soname", path], text=True).strip() or path.name
+             for path in paths if not path.is_symlink()}
+    # Check the runtime's toolkit version in addition to the library names. A CUDA major alone is too broad.
+    version = "13000" if os.name == "nt" else "12080"
+    (common / "cuda-libraries.txt").write_text("\n".join([version, *sorted(names)]) + "\n", encoding="ascii")
+    destination = companion / common.relative_to(stage)
+    destination.mkdir(parents=True)
+    for path in paths:
+        path.replace(destination / path.name)
+    licences = Path("share/licenses/nvidia")
+    (companion / licences.parent).mkdir(parents=True)
+    (stage / licences).replace(companion / licences)
 
 
 PORTABLE_CC = """#!/bin/sh
@@ -492,6 +512,7 @@ def package(args):
         log = build_dir / "runtime.log"
         log.write_text("", encoding="utf-8")
         runtime_sources = cache_home / "packaging" / "runtime-sources"
+        cuda_files = []
         if android:
             import package_android
 
@@ -566,7 +587,7 @@ def package(args):
             # Phone binaries cannot run on the build host: check every NEEDED library resolves inside the package.
             package_android.bundle_release(stage, Path(env["ANDROID_NDK"]), run, env, log)
         else:
-            bundle_release(stage, cache_home / "packaging", args.backend, run, env, log)
+            cuda_files = bundle_release(stage, cache_home / "packaging", args.backend, run, env, log)
         runtime = stage / "libexec" / "multimodal" / "runtime"
         windows_cuda = os.name == "nt" and args.backend == "cuda"
         if os.name == "nt":
@@ -598,14 +619,23 @@ def package(args):
         archive_format = "zip" if args.platform == "windows-x64" else "gztar"
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
-            pending = Path(shutil.make_archive(str(temporary / basename), archive_format, stage))
-            with pending.open("rb") as stream:
-                digest = sha256_stream(stream)
+            archives = [(basename, stage)]
+            if cuda_files:
+                companion = temporary / "cuda"
+                split_cuda_runtime(stage, companion, cuda_files)
+                archives.append((basename + "-runtime", companion))
+            pending = [Path(shutil.make_archive(str(temporary / name), archive_format, root))
+                       for name, root in archives]
+            entries = []
+            for archive in pending:
+                with archive.open("rb") as stream:
+                    entries.append(f"{sha256_stream(stream)}  {archive.name}\n")
             checksums = temporary / "SHA256SUMS"
-            checksums.write_text(f"{digest}  {pending.name}\n", encoding="ascii")
-            archive = pending.replace(out / pending.name)
+            checksums.write_text("".join(entries), encoding="ascii")
+            for archive in pending:
+                archive = archive.replace(out / archive.name)
+                print(f"Wrote {archive.name} ({archive.stat().st_size:,} bytes)", flush=True)
             checksums.replace(out / checksums.name)
-    print(f"Wrote {archive.name} ({archive.stat().st_size:,} bytes) and SHA256SUMS", flush=True)
 
 
 if __name__ == "__main__":

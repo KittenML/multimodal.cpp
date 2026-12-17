@@ -98,7 +98,23 @@ github_get() {
 
 # Read release and asset fields at their JSON nesting levels, ignoring escaped text in notes.
 release_page() {
-    LC_ALL=C awk -v pin="$tag" -v suffix="$package.tar.gz" '
+    LC_ALL=C awk -v pin="$tag" -v package="$package" '
+        function asset_ids(base,    direct, asset, part, last, list, i, id) {
+            direct = ids[base "\""]
+            if (direct) return direct
+            if (!ids[base ".part001\""]) return ""
+            for (asset in ids) {
+                if (index(asset, base ".part") != 1) continue
+                part = substr(asset, length(base ".part") + 1)
+                if (part ~ /^[0-9][0-9][0-9]"$/ && part + 0 > last) last = part + 0
+            }
+            list = "0"
+            for (i = 1; i <= last; i++) {
+                id = ids[base sprintf(".part%03d\"", i)]
+                list = list " " (id ? id : "0")
+            }
+            return list
+        }
         function field(t) {
             if (!depth && t != "[") exit 1
             if (t == "[" || t == "{") {
@@ -118,24 +134,12 @@ release_page() {
                 if (depth == 3) assets = 0
                 if (depth == 2 && draft == "false" && (pin == "" || name == pin) &&
                     name ~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/ && date ~ /^[0-9][0-9TZ:.-]*$/) {
-                    base = "\"multimodal-" name "-" suffix
-                    archive = ids[base "\""]
+                    base = "\"multimodal-" name "-" package
+                    archive = asset_ids(base ".tar.gz")
                     sums = ids["\"SHA256SUMS\""]
-                    if ((archive || ids[base ".part001\""]) && sums && date > newest) {
+                    if (archive && sums && date > newest) {
                         newest = date
-                        candidate = date " " name " " (archive ? archive : "0") " " sums
-                        if (!archive) {
-                            last = 1
-                            for (asset in ids) {
-                                if (index(asset, base ".part") != 1) continue
-                                part = substr(asset, length(base ".part") + 1)
-                                if (part ~ /^[0-9][0-9][0-9]"$/ && part + 0 > last) last = part + 0
-                            }
-                            for (i = 1; i <= last; i++) {
-                                id = ids[base sprintf(".part%03d\"", i)]
-                                candidate = candidate " " (id ? id : "0")
-                            }
-                        }
+                        candidate = date " " name " " sums " " archive "|" asset_ids(base "-runtime.tar.gz")
                     }
                 }
                 depth--
@@ -193,7 +197,7 @@ if [ -z "$candidates" ]; then
     printf 'No release with a %s package was found%s; build from source: docs/build.md\n' "$package" "${tag:+ for $tag}" >&2
     exit 3
 fi
-read -r published tag archive_id sums_id part_ids <<EOF
+read -r published tag sums_id archives <<EOF
 $(printf '%s' "$candidates" | LC_ALL=C sort -r | head -n 1)
 EOF
 
@@ -216,36 +220,40 @@ download_asset() {
     fi
 }
 
-stage downloading "$archive"
-if [ "$archive_id" != 0 ]; then
-    download_asset "$archive" "$archive_id"
-else
-    number=1
-    for part_id in $part_ids; do
-        part=$(printf '%s.part%03d' "$archive" "$number")
-        [ "$part_id" != 0 ] || die "the release is missing $part" 'check the release assets and tag' 3
-        download_asset "$part" "$part_id"
-        cat "$tmp/$part" >> "$tmp/$archive" ||
-            die "could not append $part to $archive" 'check available disk space' 3
-        rm -f "$tmp/$part"
-        number=$((number + 1))
-    done
-fi
-download_asset SHA256SUMS "$sums_id"
+download_archive() (
+    archive=$1; shift
+    [ "$#" -gt 0 ] || die "the release is missing $archive" 'check the release assets and tag' 3
+    stage downloading "$archive"
+    if [ "$1" != 0 ]; then
+        download_asset "$archive" "$1"
+    else
+        shift
+        number=1
+        for part_id do
+            part=$(printf '%s.part%03d' "$archive" "$number")
+            [ "$part_id" != 0 ] || die "the release is missing $part" 'check the release assets and tag' 3
+            download_asset "$part" "$part_id"
+            cat "$tmp/$part" >> "$tmp/$archive" ||
+                die "could not append $part to $archive" 'check available disk space' 3
+            rm -f "$tmp/$part"
+            number=$((number + 1))
+        done
+    fi
+    stage verifying "$archive"
+    expected=$(awk -v file="$archive" '{ sub(/\r$/, ""); if ($2 == file || $2 == "*" file) print $1 }' "$tmp/SHA256SUMS")
+    if command -v sha256sum >/dev/null; then
+        actual=$(sha256sum < "$tmp/$archive")
+    elif command -v shasum >/dev/null; then
+        actual=$(shasum -a 256 < "$tmp/$archive")
+    else
+        die 'no SHA256 utility found' 'install sha256sum or shasum' 3
+    fi
+    [ "${#expected}" = 64 ] && [ "$(printf '%s' "$expected" | tr A-F a-f)" = "${actual%% *}" ] ||
+        die "checksum verification failed for $archive" 'check SHA256SUMS on the release and retry' 3
+)
 
-stage verifying SHA256SUMS
-[ -f "$tmp/$archive" ] && [ -f "$tmp/SHA256SUMS" ] ||
-    die 'the release is missing an archive or its checksums' 'check the release assets and tag' 3
-expected=$(awk -v file="$archive" '{ sub(/\r$/, ""); if ($2 == file || $2 == "*" file) print $1 }' "$tmp/SHA256SUMS")
-if command -v sha256sum >/dev/null; then
-    actual=$(sha256sum < "$tmp/$archive")
-elif command -v shasum >/dev/null; then
-    actual=$(shasum -a 256 < "$tmp/$archive")
-else
-    die 'no SHA256 utility found' 'install sha256sum or shasum' 3
-fi
-[ "${#expected}" = 64 ] && [ "$(printf '%s' "$expected" | tr A-F a-f)" = "${actual%% *}" ] ||
-    die "checksum verification failed for $archive" 'check SHA256SUMS on the release and retry' 3
+download_asset SHA256SUMS "$sums_id"
+download_archive "$archive" ${archives%%|*}
 
 bin="$prefix/bin"
 releases="$prefix/lib/multimodal/releases"
@@ -257,6 +265,16 @@ stage installing "$prefix"
 tar -xzf "$tmp/$archive" -C "$installed" || die "could not extract $archive" 'check the archive and available disk space' 3
 [ -x "$installed/bin/multimodal" ] && [ -d "$installed/libexec/multimodal" ] ||
     die "incomplete release archive $archive" 'choose an archive containing the CLI and its runners' 3
+
+cuda_manifest="$installed/libexec/multimodal/runtime/cuda-libraries.txt"
+if [ "$backend" = cuda ] && [ -f "$cuda_manifest" ]; then
+    if ! "$installed/bin/multimodal" --check-cuda-runtime "$cuda_manifest"; then
+        companion="multimodal-$tag-$package-runtime.tar.gz"
+        download_archive "$companion" ${archives#*|}
+        tar -xzf "$tmp/$companion" -C "$installed" ||
+            die "could not extract $companion" 'check the archive and available disk space' 3
+    fi
+fi
 
 # The CLI resolves its executable path to find the runners in the same release.
 trap '' INT TERM
