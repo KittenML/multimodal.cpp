@@ -1410,7 +1410,7 @@
           ["git", "init", "-q", "${downloads}/cohere-ggml"],
           ["git", "-C", "${downloads}/cohere-ggml", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
           ["git", "-C", "${downloads}/cohere-ggml", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/cohere-ggml", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"],
+          ["cmake", "-S", "${downloads}/cohere-ggml", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DGGML_LLAMAFILE=ON", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
