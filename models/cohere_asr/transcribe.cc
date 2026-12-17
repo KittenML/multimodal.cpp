@@ -1108,10 +1108,9 @@ Tensor* Transcriber::Model::cross_attention(ggml_context* g, Tensor* x, const st
 }
 
 // One layer's self-attention keys or values: rows of every head's 128 values, kContext per slot or cache_rows for a
-// beam. Accelerators store them as F16: CUDA flash attention converts F32 ones to F16 at every call, Metal reads a
-// beam's row lists only from F16, and F16 halves what every decoder step reads.
+// beam. Keep the projected values in F32 in memory. The attention backend chooses its own arithmetic.
 Tensor* Transcriber::Model::self_cache(ggml_context* g, int64_t rows) const {
-  return ggml_new_tensor_2d(g, accelerator_ ? GGML_TYPE_F16 : GGML_TYPE_F32, 128 * 4, rows);
+  return ggml_new_tensor_2d(g, GGML_TYPE_F32, 128 * 4, rows);
 }
 
 std::array<Tensor*, 2> Transcriber::Model::cross_keys_values(ggml_context* g, Tensor* encoded, int layer) {
@@ -1300,13 +1299,9 @@ void Transcriber::Model::place_memory(int64_t frames, int slots, bool masked, in
   memory = {};
   memory.ctx.reset(ggml_init({(4 * decoder_layers_ + 4) * ggml_tensor_overhead(), nullptr, true}));
   if (!memory.ctx) throw std::runtime_error("cannot allocate Cohere decoder memory context");
-  // On a GPU the keys and values are stored as F16. CUDA flash attention converts F32 ones to F16 at every call, so
-  // on CUDA and ROCm these are the same values, converted once; on Metal F16 halves each chunk's slot and what every
-  // decoder step reads.
-  const auto type = accelerator_ ? GGML_TYPE_F16 : GGML_TYPE_F32;
   auto* m = memory.ctx.get();
   for (int layer = 0; layer < decoder_layers_; ++layer) {
-    for (auto& rows : memory.cross[layer]) rows = ggml_new_tensor_2d(m, type, 128, frames * 8 * slots);
+    for (auto& rows : memory.cross[layer]) rows = ggml_new_tensor_2d(m, GGML_TYPE_F32, 128, frames * 8 * slots);
     for (auto& rows : memory.self[layer]) {
       rows = self_cache(m, beams > 1 ? cache_rows(beams) : static_cast<int64_t>(kContext) * slots);
     }
