@@ -24,7 +24,7 @@
       "server": "control.transcript_mode"
     }
   },
-  "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
+  "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": true},
   "route": "/v1/audio/transcriptions",
   "precisions": {
     "bf16": {
@@ -85,7 +85,7 @@
     "beam_size": "planned",
     "timestamps": "planned",
     "alignment": "planned",
-    "stream": "planned",
+    "stream": "now",
     "batch": "planned",
     "quantized_precisions": "now"
   }
