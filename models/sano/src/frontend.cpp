@@ -767,23 +767,23 @@ struct EspeakRuntime {
 
     void open(const std::string & lib, const std::string & data) {
 #if defined(_WIN32)
-        const auto lib_path = std::filesystem::absolute(std::filesystem::u8path(lib));
-        library = LoadLibraryExW(lib_path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        auto load = [](const char * path) {
+            const auto absolute = std::filesystem::absolute(std::filesystem::u8path(path));
+            return LoadLibraryExW(absolute.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        };
         auto symbol = [&](const char * name) { return GetProcAddress(static_cast<HMODULE>(library), name); };
 #else
-        library = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+        auto load = [](const char * path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); };
         auto symbol = [&](const char * name) { return dlsym(library, name); };
 #endif
+        library = load(lib.c_str());
         std::string data_dir = data;
-#if !defined(_WIN32)
-        // The weights ship one eSpeak build (x86-64 Linux). Elsewhere (ARM64, Android) use the eSpeak the multimodal
-        // package bundles for this machine, with its own data, which the CLI passes to every runner.
+        // The published pack carries a Linux x86-64 eSpeak library. The CLI provides the package's native runtime.
         const char * own = std::getenv("AUDIOCPP_ESPEAK_LIBRARY");
-        if (!library && own && *own && (library = dlopen(own, RTLD_NOW | RTLD_LOCAL))) {
+        if (!library && own && *own && (library = load(own))) {
             const char * own_data = std::getenv("AUDIOCPP_ESPEAK_DATA");
             if (own_data && *own_data) data_dir = own_data;
         }
-#endif
         if (!library) throw std::runtime_error("could not load eSpeak-ng: " + lib);
         initialize = reinterpret_cast<decltype(initialize)>(symbol("espeak_Initialize"));
         set_voice = reinterpret_cast<decltype(set_voice)>(symbol("espeak_SetVoiceByName"));
