@@ -22,6 +22,7 @@ These charts compare Multimodal.cpp with two other engines for each model: audio
 - **Peak memory**: the most memory the engine used. That is graphics-card memory on NVIDIA and AMD cards, the app's memory on iPhone and Mac GPU, and RAM on CPUs, Android and Mac CPU.
 - **Real-time users**: the most users an engine served at once while staying real time, over two five-minute tests. Real time means audio and video finish faster than they play, or images finish within a set time limit, with at least 99% of results valid. "16 or more" means it passed the highest level we tested. 0 means it wasn't real time even for one user.
 - **Quality**: speech engines must pass a transcript check (their speech is transcribed back to the right words), speech-recognition engines must produce matching transcripts, and images and videos must pass a visual check against the original.
+- **Cold and warm start** measure from process launch to model readiness with the model files evicted from or present in the operating system’s page cache, respectively.
 
 ## Image and video in short
 
@@ -107,6 +108,8 @@ Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few step
 | IndicConformer 600M | iPhone 17 Pro | Multimodal.cpp **116.1 ms**<br>IndicConformer.cpp 194.5 ms<br>original — no phone version | Multimodal.cpp **1,489 MiB**<br>IndicConformer.cpp 3,028 MiB<br>original — no phone version | Multimodal.cpp **96**<br>IndicConformer.cpp 64<br>original — no phone version | IndicConformer.cpp stands in for audio.cpp for this model. The original has no phone version. |
 | IndicConformer 600M | Apple M6 Mac, CPU | Multimodal.cpp **291 ms**<br>IndicConformer.cpp 2,475 ms<br>PyTorch 618 ms | Multimodal.cpp **2,524 MiB**<br>IndicConformer.cpp 2,599 MiB<br>PyTorch 3,876 MiB | Multimodal.cpp **16**<br>IndicConformer.cpp 2<br>PyTorch 8 | IndicConformer.cpp stands in for audio.cpp for this model. Like-for-like. |
 | IndicConformer 600M | Apple M6 Mac, GPU | Multimodal.cpp **63.883 ms**<br>IndicConformer.cpp 138.803 ms<br>NeMo 182.023 ms | Multimodal.cpp **2,429 MiB**<br>IndicConformer.cpp 4,941 MiB<br>NeMo 6,092 MiB | Multimodal.cpp 16 or more<br>IndicConformer.cpp 16 or more<br>NeMo 16 or more | IndicConformer.cpp stands in for audio.cpp for this model. Like-for-like. |
+| Cohere Transcribe 2.0 | NVIDIA RTX 4090 | Multimodal.cpp 104.6 ms p95 (57.4 ms p50)<br>audio.cpp 143.0 ms p95 (82.3 ms p50) †<br>PyTorch 546.1 ms p95 (273.4 ms p50) † | Multimodal.cpp 4,661.0 MiB<br>audio.cpp 5,001.0 MiB †<br>PyTorch 5,179.0 MiB † | Multimodal.cpp — not run<br>audio.cpp — not run<br>PyTorch 221 or more † | BF16 packs. † Baseline default precision. The engines use different arithmetic for some operations. Cold/warm start Multimodal.cpp 0.97 s / 0.71 s, audio.cpp 2.22 s / 1.51 s, PyTorch 5.15 s / 4.35 s. |
+| Cohere Transcribe 2.0 Nano | NVIDIA RTX 4090 | Multimodal.cpp 59.6 ms p95 (33.3 ms p50)<br>audio.cpp 82.9 ms p95 (45.7 ms p50) †<br>PyTorch 289.1 ms p95 (159.0 ms p50) † | Multimodal.cpp 1,401.0 MiB<br>audio.cpp 1,649.0 MiB †<br>PyTorch 1,737.0 MiB † | Multimodal.cpp — not run<br>audio.cpp 272 or more †<br>PyTorch — not run | BF16 packs. † Baseline default precision. The engines use different arithmetic for some operations. Cold/warm start Multimodal.cpp 0.51 s / 0.40 s, audio.cpp 0.81 s / 0.61 s, PyTorch 3.44 s / 3.15 s. |
 
 ### Image
 
