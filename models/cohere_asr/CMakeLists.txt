@@ -9,8 +9,8 @@ set_target_properties(mm_model_cohere_asr PROPERTIES CXX_VISIBILITY_PRESET hidde
 
 set(cohere_ggml_libraries ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
 if(GGML_BACKEND_DL)
-  if((NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT WIN32) OR NOT MM_GPU STREQUAL "OFF")
-    message(FATAL_ERROR "Cohere dynamic ggml packaging currently supports Linux and Windows CPU builds")
+  if((NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND NOT WIN32) OR NOT MM_GPU STREQUAL "OFF")
+    message(FATAL_ERROR "Cohere dynamic ggml packaging currently supports Linux, Android and Windows CPU builds")
   endif()
   target_compile_definitions(mm_model_cohere_asr PUBLIC MM_COHERE_GGML_DISPATCH)
   set(cohere_ggml_libraries ggml ggml-base)
