@@ -183,6 +183,7 @@ def fixtures(root):
     (root / "ref.txt").write_text("reference transcript", encoding="utf-8")
     (root / "ref.wav").write_bytes(wav_bytes())
     (root / "second.wav").write_bytes(wav_bytes())
+    (root / "bad.wav").write_bytes(b"invalid")
     (root / "ref.png").write_bytes(PNG)
     runner = root / "multimodal-server"
     runner.write_bytes(b"#!/usr/bin/env python3\n" + Path(__file__).read_bytes())
@@ -254,9 +255,14 @@ def test(executable, root):
     batch = ("whisper", "--in", "audio=second.wav", "--in", "audio=ref.wav")
     assert cli(*batch).stdout == b"second.wav\nref.wav\n"
     cli(*batch, "-o", "batch.json")
-    assert json.loads((root / "batch.json").read_text()) == {"transcripts": [
+    batch_path = root / "batch.json"
+    batch_output = batch_path.read_text()
+    assert json.loads(batch_output) == {"transcripts": [
         {"file": "second.wav", "text": "second.wav"}, {"file": "ref.wav", "text": "ref.wav"},
     ]}
+    rejected = cli("whisper", "--in", "audio=second.wav", "--in", "audio=bad.wav", "-o", "batch.json", code=1)
+    assert b"fixture rejected" in rejected.stderr, rejected.stderr
+    assert batch_path.read_text() == batch_output
     print("PASS multiple inputs use one file per request and preserve output order")
 
     cli("image", "a kite", "--seed", "42", "-o", "generated.png")

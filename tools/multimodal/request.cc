@@ -9,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <fstream>
 #include <future>
 #include <iomanip>
@@ -409,16 +410,32 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             throw RunnerResponseError(400, "several files need JSON or text output without streaming or timestamps", "");
 
         const auto start = Clock::now();
+        std::atomic<bool> stop_batch{false};
+        std::mutex failure_mutex;
+        std::exception_ptr failure;
+        const auto batch_interrupted = [&] { return stop_batch.load() || (interrupted && interrupted()); };
         std::vector<std::future<std::string>> requests;
         requests.reserve(audio->size());
-        for (const auto& path : *audio) {
-            json single = inputs;
-            single[role] = path;
-            const bool show_progress = progress && requests.empty();
-            requests.push_back(std::async(std::launch::async, [&, single = std::move(single), show_progress] {
-                return generate(model, precision, port, params, single, prompt, task, "", false,
-                                false, verbose, show_progress, interrupted, audio_tap).text;
-            }));
+        try {
+            for (const auto& path : *audio) {
+                json single = inputs;
+                single[role] = path;
+                const bool show_progress = progress && requests.empty();
+                requests.push_back(std::async(std::launch::async, [&, single = std::move(single), show_progress] {
+                    try {
+                        return generate(model, precision, port, params, single, prompt, task, "", false,
+                                        false, verbose, show_progress, batch_interrupted, audio_tap).text;
+                    } catch (...) {
+                        std::lock_guard lock(failure_mutex);
+                        if (!failure) failure = std::current_exception();
+                        stop_batch = true;
+                        return std::string{};
+                    }
+                }));
+            }
+        } catch (...) {
+            stop_batch = true;
+            throw;
         }
 
         GenerationResult batch;
@@ -433,6 +450,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 batch.text += transcript;
             }
         }
+        if (failure) std::rethrow_exception(failure);
         batch.first_output_s = seconds_since(start);
         if (!output.empty() && output != "-") {
             Output destination(output);
