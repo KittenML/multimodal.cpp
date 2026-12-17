@@ -376,7 +376,7 @@ def macos_dependencies(files, common, stage, origin=None):
             macos_dependencies([common / path.name], common, stage, resolved.parent)
 
 
-def link_duplicate_libraries(directories):
+def link_duplicate_libraries(directories, *, symbolic=False):
     """Store byte-identical shared libraries once while keeping each loader path."""
     groups = {}
     for directory in directories:
@@ -397,7 +397,10 @@ def link_duplicate_libraries(directories):
                 continue
             link = library.with_name(f".{library.name}.link")
             try:
-                os.link(first, link)
+                if symbolic:
+                    link.symlink_to(os.path.relpath(first, library.parent))
+                else:
+                    os.link(first, link)
                 link.replace(library)
             finally:
                 link.unlink(missing_ok=True)
