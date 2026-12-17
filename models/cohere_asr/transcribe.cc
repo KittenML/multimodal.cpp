@@ -1060,8 +1060,10 @@ TimingTensors Transcriber::Model::timing_heads(ggml_context* g, Tensor* features
   auto* w = weight(head + ".weight", {1, encoder_width_, ctc_classes_});
   out.ctc = matmul(g, ggml_reshape_2d(g, w, encoder_width_, ctc_classes_), taps[0]);
   out.ctc = ggml_add(g, out.ctc, vector_weight(head + ".bias", ctc_classes_));
-  // log(sum(exp(logit))) per frame; the host recomputes a frame whose sum overflows.
-  out.log_total = ggml_log(g, ggml_sum_rows(g, ggml_exp(g, out.ctc)));
+  // log(sum(exp(logit))) per frame. The head's logits reach the thousands, so each frame is first shifted by its
+  // largest logit (a max pool over the whole row) to keep exp finite.
+  auto* top = ggml_pool_2d(g, out.ctc, GGML_OP_POOL_MAX, ctc_classes_, 1, ctc_classes_, 1, 0, 0);
+  out.log_total = ggml_add(g, top, ggml_log(g, ggml_sum_rows(g, ggml_exp(g, ggml_sub(g, out.ctc, top)))));
 
   const std::string name = "aux_ctc.boundary_head.";
   const int width = boundary_width_;
@@ -1229,15 +1231,8 @@ void Transcriber::Model::read_timing(const TimingTensors& heads, TimingScores& t
   ggml_backend_tensor_get(heads.ctc, timing.ctc.data(), 0, ggml_nbytes(heads.ctc));
   ggml_backend_tensor_get(heads.log_total, timing.log_total.data(), 0, ggml_nbytes(heads.log_total));
   ggml_backend_tensor_get(heads.boundary, timing.boundary.data(), 0, ggml_nbytes(heads.boundary));
-  for (int frame = 0; frame < timing.frames; ++frame) {
-    if (std::isfinite(timing.log_total[frame])) continue;
-    // The device sum overflowed or underflowed: recompute this frame's log-sum-exp from its maximum.
-    const auto* row = timing.ctc.data() + static_cast<size_t>(frame) * timing.classes;
-    const float top = *std::max_element(row, row + timing.classes);
-    double sum = 0;
-    for (int c = 0; c < timing.classes; ++c) sum += std::exp(static_cast<double>(row[c]) - top);
-    timing.log_total[frame] = top + static_cast<float>(std::log(sum));
-    if (!std::isfinite(timing.log_total[frame])) throw std::runtime_error("nonfinite Cohere CTC logits");
+  for (const float total : timing.log_total) {
+    if (!std::isfinite(total)) throw std::runtime_error("nonfinite Cohere CTC logits");
   }
 }
 
