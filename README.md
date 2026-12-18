@@ -87,7 +87,7 @@ Each guide lists what you need, the install command, an example run, the models 
 
 ![Single-user latency against audio.cpp or stable-diffusion.cpp and the publisher reference on each device](docs/benchmark-latency.png)
 
-The chart shows warm single-user latency: buffered p95 at concurrency 1 (C1) on the same device for each pair.
+The chart shows warm single-user latency, measured as buffered p95 at concurrency 1 (C1) on the same device for each pair, with the median used for LTX-2.5 on EPYC.
 
 See also the [memory chart](docs/benchmark-memory.png), the [sustained load chart](docs/benchmark-load.png) and the [full results](docs/benchmarks.md) with exact devices, settings and quality checks.
 
