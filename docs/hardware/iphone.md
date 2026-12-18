@@ -146,7 +146,7 @@ The runner app includes these frameworks. Use the benchmark route to build a sta
 
 ## Benchmarks
 
-Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row.
+Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row, except for failed or incomplete quality checks.
 
 | Model | Hardware | Multimodal.cpp | Baselines |
 |---|---|---|---|
@@ -156,7 +156,7 @@ Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benc
 | Whisper large-v3-turbo | iPhone 17 Pro · Metal | **1,074.4 ms** | audio.cpp 1,131.0 ms |
 | IndicConformer 600M | iPhone 17 Pro · Metal | **116.1 ms** | IndicConformer.cpp 194.5 ms |
 | Parakeet TDT 0.6B v3 | iPhone 17 Pro · Metal | **165.2 ms** | audio.cpp 168.5 ms |
-| Wan2.2 TI2V-5B | iPhone 17 Pro · Metal | **104,343 ms** T2V (Q4, deployment, broken quality ×) | stable-diffusion.cpp (Q4, deployment, broken quality ×) 548,745 ms T2V |
+| Wan2.2 TI2V-5B | iPhone 17 Pro · Metal | 104,343 ms T2V (Q4, deployment, broken quality ×) | stable-diffusion.cpp (Q4, deployment, broken quality ×) 548,745 ms T2V |
 
 × Every Wan2.2 clip from both engines failed the visual fixture. Text placement, VAE tiling and arithmetic were not matched.
 

@@ -142,7 +142,7 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 
 ## Benchmarks
 
-Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row.
+Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row, except for failed or incomplete quality checks.
 
 | Model | Hardware | Multimodal.cpp | Baselines |
 |---|---|---|---|
@@ -152,7 +152,7 @@ Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benc
 | Parakeet TDT 0.6B v3 | Galaxy S25 · Android CPU | **6,337.4 ms** | audio.cpp 6,432.2 ms |
 | IndicConformer 600M | Galaxy S25 · Android CPU | **1,086.9 ms** | IndicConformer.cpp 1,704.6 ms · Publisher ONNX 1,212.8 ms |
 | Whisper large-v3-turbo | Galaxy S25 · Android CPU | 17.582 s | audio.cpp **17.518 s** |
-| Wan2.2 TI2V-5B | Galaxy S25 · Android CPU | **47,641.8 ms** T2V (Q4_K_S) | stable-diffusion.cpp (Q4_K_S) 151,698.3 ms T2V |
+| Wan2.2 TI2V-5B | Galaxy S25 · Android CPU | 47,641.8 ms T2V (Q4_K_S, prompt check incomplete) | stable-diffusion.cpp (Q4_K_S) 151,698.3 ms T2V |
 
 Rows labelled `Galaxy S25` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.
 
