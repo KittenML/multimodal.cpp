@@ -17,7 +17,7 @@ multimodal run whisper-turbo hello.wav --device iphone -o hello.txt
 
 On the first run, multimodal does the following:
 
-1. Downloads plumesign and asks for your Apple ID, password and the six-digit code from your Apple device. Apple keeps the sign-in in `~/.config/PlumeImpactor`, or `%APPDATA%\PlumeImpactor` on Windows. Your password goes only to Apple.
+1. Downloads the runner app and plumesign, then asks for your Apple ID, password and the six-digit code from your Apple device. Apple keeps the sign-in in `~/.config/PlumeImpactor`, or `%APPDATA%\PlumeImpactor` on Windows. Your password goes only to Apple.
 2. Signs and installs the runner app. On the iPhone, open **Settings > General > VPN & Device Management**, tap your Apple ID and tap **Trust**.
 3. Turns on Developer Mode if it is off. The iPhone restarts. Tap **Turn On**, enter the passcode and run the command again.
 4. Copies the model weights to the app. Later runs reuse them.
@@ -47,7 +47,7 @@ iOS limits how much memory one app may use, below the iPhone's total memory. A m
 
 ## Build the runner app
 
-The desktop archives include the runner app. For a custom app, follow [Build from source](../build.md#iphone), then set `MULTIMODAL_IPHONE_APP` to the resulting IPA.
+The CLI downloads the release runner app on first use. For a custom app, follow [Build from source](../build.md#iphone), then set `MULTIMODAL_IPHONE_APP` to the resulting IPA.
 
 ```sh
 export MULTIMODAL_IPHONE_APP="$PWD/build/ios-app/MultimodalRunner.ipa"
