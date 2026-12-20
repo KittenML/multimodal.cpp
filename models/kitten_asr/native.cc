@@ -116,16 +116,24 @@ bool stream_option(const json::Value& options, const char* key, const char* env_
   return value ? std::strcmp(value, "1") == 0 : fallback;
 }
 
-bool has_stream_diagnostic_override() {
+bool has_stream_diagnostic_override(int32_t device_kind) {
   for (const char* name : {"KITTEN_ASR_STREAM_SCHED", "KITTEN_ASR_STREAM_PREEMPT",
                           "KITTEN_ASR_STREAM_RESULT_CACHE", "KITTEN_ASR_STREAM_DRAFT",
                           "KITTEN_ASR_STREAM_CACHE", "KITTEN_ASR_RESYNC",
-                          "KITTEN_ASR_GPU_THREAD_CAP", "KITTEN_ASR_GPU_DEMAND_DECODER",
-                          "KITTEN_ASR_GPU_UBATCH", "KITTEN_ASR_GPU_DIRECT_LOAD",
-                          "KITTEN_ASR_GPU_ADAPTIVE_CTX", "KITTEN_ASR_GPU_CTX_STEP",
-                          "KITTEN_ASR_CONV_GROUP_CHUNKS", "KITTEN_ASR_CONV_LAYOUT",
-                          "KITTEN_ASR_DEMAND_ENCODER", "KITTEN_ASR_REPACK_RELEASE"}) {
+                          "KITTEN_ASR_CONV_GROUP_CHUNKS", "KITTEN_ASR_DEMAND_ENCODER"}) {
     if (std::getenv(name)) return true;
+  }
+  if (device_kind == MM_DEVICE_CPU) {
+    for (const char* name : {"KITTEN_ASR_REPACK_RELEASE", "KITTEN_ASR_THREADPOOL", "KITTEN_ASR_POOL_PAUSE"}) {
+      if (std::getenv(name)) return true;
+    }
+  } else {
+    for (const char* name : {"KITTEN_ASR_GPU_THREAD_CAP", "KITTEN_ASR_GPU_DEMAND_DECODER",
+                            "KITTEN_ASR_GPU_UBATCH", "KITTEN_ASR_GPU_DIRECT_LOAD",
+                            "KITTEN_ASR_GPU_ADAPTIVE_CTX", "KITTEN_ASR_GPU_CTX_STEP",
+                            "KITTEN_ASR_CONV_LAYOUT"}) {
+      if (std::getenv(name)) return true;
+    }
   }
   return false;
 }
@@ -266,7 +274,7 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   // flags independent. The provisional normal pair is selected only without
   // stream overrides or a separate context/memory experiment.
   const bool explicit_stream = options.get("stream_sched") || options.get("stream_preempt") ||
-      options.get("native_tuning") || has_stream_diagnostic_override();
+      options.get("native_tuning") || has_stream_diagnostic_override(device_kind);
   const bool normal = !explicit_stream && normal_stream_policy(model, device_kind, packed, *checkpoint, resolved);
   prioritize_final_ = stream_option(options, "stream_sched", "KITTEN_ASR_STREAM_SCHED", normal);
   preempt_snapshot_ = stream_option(options, "stream_preempt", "KITTEN_ASR_STREAM_PREEMPT", normal);
