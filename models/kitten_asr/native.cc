@@ -116,11 +116,26 @@ bool stream_option(const json::Value& options, const char* key, const char* env_
   return value ? std::strcmp(value, "1") == 0 : fallback;
 }
 
+bool has_stream_diagnostic_override() {
+  for (const char* name : {"KITTEN_ASR_STREAM_SCHED", "KITTEN_ASR_STREAM_PREEMPT",
+                          "KITTEN_ASR_STREAM_RESULT_CACHE", "KITTEN_ASR_STREAM_DRAFT",
+                          "KITTEN_ASR_STREAM_CACHE", "KITTEN_ASR_RESYNC",
+                          "KITTEN_ASR_GPU_THREAD_CAP", "KITTEN_ASR_GPU_DEMAND_DECODER",
+                          "KITTEN_ASR_GPU_UBATCH", "KITTEN_ASR_GPU_DIRECT_LOAD",
+                          "KITTEN_ASR_GPU_ADAPTIVE_CTX", "KITTEN_ASR_GPU_CTX_STEP",
+                          "KITTEN_ASR_CONV_GROUP_CHUNKS", "KITTEN_ASR_CONV_LAYOUT",
+                          "KITTEN_ASR_DEMAND_ENCODER", "KITTEN_ASR_REPACK_RELEASE"}) {
+    if (std::getenv(name)) return true;
+  }
+  return false;
+}
+
 // Provisional normal selection for the measured legacy storage classes and
 // actual resolved worker geometry. Other model/backend routes remain opt-in.
 bool normal_stream_policy(std::string_view model, int32_t device_kind, bool packed,
                           const json::Value& checkpoint, const json::Value& resolved) {
-  if (packed || checkpoint.string_or("quantization", "") != "none") return false;
+  if (packed || checkpoint.string_or("quantization", "") != "none" ||
+      !resolved.bool_or("stream_cache_on", false)) return false;
   const auto decoder = resolved.string_or("decoder_type", "");
   if (device_kind == MM_DEVICE_CPU && model == "kitten-asr-tiny") {
     return checkpoint.string_or("revision", "") == "bbb155ad3bc52af15d9b27fc89ed9065878d52d3" &&
@@ -134,7 +149,10 @@ bool normal_stream_policy(std::string_view model, int32_t device_kind, bool pack
         resolved.number_or("gpu_implicit_thread_cap", 0) == 8 &&
         resolved.bool_or("decoder_demand_outputs_requested", false) &&
         resolved.number_or("n_threads", 0) == 8 && resolved.number_or("n_threads_batch", 0) == 8 &&
-        resolved.number_or("encoder_threads", 0) == 8 && resolved.number_or("adaptive_ctx", -1) == 0;
+        resolved.number_or("encoder_threads", 0) == 8 && resolved.number_or("adaptive_ctx", -1) == 0 &&
+        resolved.number_or("n_ctx_limit", 0) == 2048 && resolved.number_or("n_batch", 0) == 512 &&
+        resolved.number_or("gpu_ubatch", 0) == 512 && resolved.number_or("conv_group_chunks", 0) == -1 &&
+        !resolved.bool_or("demand_encoder", true) && !resolved.bool_or("gpu_direct_load", true);
   }
   return false;
 }
@@ -247,12 +265,8 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   // An explicitly configured stream control keeps the individual diagnostic
   // flags independent. The provisional normal pair is selected only without
   // stream overrides or a separate context/memory experiment.
-  const char* result_cache = std::getenv("KITTEN_ASR_STREAM_RESULT_CACHE");
   const bool explicit_stream = options.get("stream_sched") || options.get("stream_preempt") ||
-      options.get("native_tuning") || std::getenv("KITTEN_ASR_STREAM_SCHED") ||
-      std::getenv("KITTEN_ASR_STREAM_PREEMPT") ||
-      (result_cache && std::strcmp(result_cache, "1") == 0) || std::getenv("KITTEN_ASR_STREAM_DRAFT") ||
-      std::getenv("KITTEN_ASR_GPU_THREAD_CAP") || std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
+      options.get("native_tuning") || has_stream_diagnostic_override();
   const bool normal = !explicit_stream && normal_stream_policy(model, device_kind, packed, *checkpoint, resolved);
   prioritize_final_ = stream_option(options, "stream_sched", "KITTEN_ASR_STREAM_SCHED", normal);
   preempt_snapshot_ = stream_option(options, "stream_preempt", "KITTEN_ASR_STREAM_PREEMPT", normal);

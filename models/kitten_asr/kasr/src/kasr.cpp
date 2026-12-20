@@ -1833,6 +1833,7 @@ const char * kasr_info(kasr_ctx * c) {
         o += ", \"n_ctx_limit\": " + std::to_string(c->params.n_ctx);
         o += ", \"adaptive_ctx\": " + std::to_string(c->adaptive_ctx ? 1 : 0);
         o += ", \"adaptive_stream_ctx\": " + std::to_string(c->adaptive_stream_ctx ? 1 : 0);
+        o += ", \"stream_cache_on\": " + std::string(c->stream_cache_on ? "true" : "false");
         o += ", \"stream_prompt_progress\": " + std::to_string(c->stream_prompt_progress);
         o += ", \"adaptive_initial_ctx\": " + std::to_string(c->adaptive_initial_ctx);
         o += ", \"adaptive_ctx_step\": " + std::to_string(c->adaptive_ctx_step);
