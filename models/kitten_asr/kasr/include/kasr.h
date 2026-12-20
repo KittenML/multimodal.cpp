@@ -82,6 +82,16 @@ KASR_API int32_t      kasr_transcribe(kasr_ctx * ctx, const float * pcm, int32_t
                                       const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
                                       kasr_result * out);
 
+/* Optional progress callback while greedily decoding a whole or growing window. The token array is borrowed
+ * for the callback only; return zero to stop. draft has the same verified-prefix behavior as kasr_transcribe.
+ * stream_id = 0 uses ordinary whole-window decoding. */
+typedef int32_t (*kasr_progress_callback)(const int32_t * tokens, int32_t n_tokens, void * user_data);
+KASR_API int32_t      kasr_transcribe_progress(kasr_ctx * ctx, const float * pcm, int32_t n_samples,
+                                              const char * head, const char * tail,
+                                              const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
+                                              int64_t stream_id, kasr_progress_callback progress, void * user_data,
+                                              kasr_result * out);
+
 /* Transcribes n windows of 16 kHz mono float audio with greedy decoding, decoding up to n_slots of them together:
  * one decode step advances every window in flight by one token, so the decoder's weights are read once per step
  * for all of them. A window enters a slot as soon as one is free. Same prompt (head + <audio> + tail) for every

@@ -1,0 +1,580 @@
+diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
+--- a/ggml/src/ggml-metal/kernels/dequantize.h
++++ b/ggml/src/ggml-metal/kernels/dequantize.h
+@@ -342,6 +342,105 @@
+     const float d = xb->d;
+ 
+     reg = (type4) (float4(qs[il]) * d);
++}
++
++template <typename type4x4>
++void dequantize_kasr_q4(device const block_kasr_q4 * xb, short il, thread type4x4 & reg) {
++    device const uint16_t * qs = ((device const uint16_t *)xb + 2);
++    const float d1 = float(xb->d) * (il ? 0.0625f : 1.f);
++    const float d2 = d1 / 256.f;
++    const float m = -float(xb->d) * float(xb->zero);
++    const ushort mask0 = il ? 0x00F0 : 0x000F;
++    const ushort mask1 = mask0 << 8;
++
++    float4x4 reg_f;
++
++    for (int i = 0; i < 8; i++) {
++        reg_f[i/2][2*(i%2) + 0] = ((qs[i] & mask0) * d1) + m;
++        reg_f[i/2][2*(i%2) + 1] = ((qs[i] & mask1) * d2) + m;
++    }
++
++    reg = (type4x4) reg_f;
++}
++
++template <typename type4>
++void dequantize_kasr_q4_t4(device const block_kasr_q4 * xb, short il, thread type4 & reg) {
++    device const uint16_t * qs = ((device const uint16_t *)xb + 2);
++    const float d1 = float(xb->d) * ((il/4) ? 0.0625f : 1.f);
++    const float d2 = d1 / 256.f;
++    const float m = -float(xb->d) * float(xb->zero);
++    const ushort mask0 = (il/4) ? 0x00F0 : 0x000F;
++    const ushort mask1 = mask0 << 8;
++
++    for (int i = 0; i < 2; i++) {
++        reg[2*i + 0] = d1 * (qs[2*(il%4) + i] & mask0) + m;
++        reg[2*i + 1] = d2 * (qs[2*(il%4) + i] & mask1) + m;
++    }
++}
++
++template <typename type4x4>
++void dequantize_kasr_q8(device const block_kasr_q8 *xb, short il, thread type4x4 & reg) {
++    device const packed_char4 * qs = (device const packed_char4 *) xb->qs;
++    const float d = xb->d;
++    const float offset = 128.f - float(xb->zero);
++
++    float4x4 reg_f;
++
++    for (int i = 0; i < 4; ++i) {
++        reg_f[i] = (float4(qs[4*il + i]) + offset) * d;
++    }
++
++    reg = (type4x4) reg_f;
++}
++
++template <typename type4>
++void dequantize_kasr_q8_t4(device const block_kasr_q8 *xb, short il, thread type4 & reg) {
++    device const packed_char4 * qs = (device const packed_char4 *) xb->qs;
++    const float d = xb->d;
++    const float offset = 128.f - float(xb->zero);
++
++    reg = (type4) ((float4(qs[il]) + offset) * d);
++}
++
++// KASR codebooks are versioned with the packed weights. The inverse
++// normalized Walsh-Hadamard transform is used when a row is materialized
++// (for example, token embeddings). The matrix kernel rotates activations
++// instead and reads the original compact codes.
++constant float kasr_cq2_book[4] = GGML_KASR_CQ2_VALUES;
++constant float kasr_cq4_book[16] = GGML_KASR_CQ4_VALUES;
++
++inline float kasr_cq_value(device const block_kasr_iq2 * xb, int i) {
++    return kasr_cq2_book[(xb->qs[i / 4] >> (6 - 2*(i % 4))) & 3];
++}
++
++inline float kasr_cq_value(device const block_kasr_iq4 * xb, int i) {
++    return kasr_cq4_book[(xb->qs[i / 2] >> (4 - 4*(i % 2))) & 15];
++}
++
++template <typename block_t, typename type4x4>
++void dequantize_kasr_cq(device const block_t * xb, short il, thread type4x4 & reg) {
++    float4x4 values;
++    const float d = xb->d;
++    for (short i = 0; i < 16; ++i) {
++        const uint row = uint(il*16 + i);
++        float sum = 0.f;
++        for (uint j = 0; j < QK_KASR_CQ; ++j) {
++            const float coeff = kasr_cq_value(xb, j) * d;
++            sum += (popcount(row & j) & 1) ? -coeff : coeff;
++        }
++        values[i / 4][i % 4] = sum * 0.08838834764831845f;
++    }
++    reg = (type4x4) values;
++}
++
++template <typename type4x4>
++void dequantize_kasr_iq2(device const block_kasr_iq2 * xb, short il, thread type4x4 & reg) {
++    dequantize_kasr_cq(xb, il, reg);
++}
++
++template <typename type4x4>
++void dequantize_kasr_iq4(device const block_kasr_iq4 * xb, short il, thread type4x4 & reg) {
++    dequantize_kasr_cq(xb, il, reg);
+ }
+ 
+ template <typename type4x4>
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -902,9 +902,11 @@
+ template [[host_name("kernel_mul_mm_q2_0_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q2_0,    4,     dequantize_q2_0,    float,  float4x4,  float, float2x4>;
+ template [[host_name("kernel_mul_mm_q4_0_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q4_0,    2,     dequantize_q4_0,    float,  float4x4,  float, float2x4>;
+ template [[host_name("kernel_mul_mm_q4_1_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q4_1,    2,     dequantize_q4_1,    float,  float4x4,  float, float2x4>;
++template [[host_name("kernel_mul_mm_kasr_q4_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_kasr_q4,    2,     dequantize_kasr_q4,    float,  float4x4,  float, float2x4>;
+ template [[host_name("kernel_mul_mm_q5_0_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q5_0,    2,     dequantize_q5_0,    float,  float4x4,  float, float2x4>;
+ template [[host_name("kernel_mul_mm_q5_1_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q5_1,    2,     dequantize_q5_1,    float,  float4x4,  float, float2x4>;
+ template [[host_name("kernel_mul_mm_q8_0_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q8_0,    2,     dequantize_q8_0,    float,  float4x4,  float, float2x4>;
++template [[host_name("kernel_mul_mm_kasr_q8_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_kasr_q8,    2,     dequantize_kasr_q8,    float,  float4x4,  float, float2x4>;
+ template [[host_name("kernel_mul_mm_mxfp4_f32")]]   kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_mxfp4,   2,     dequantize_mxfp4,   float,  float4x4,  float, float2x4>;
+ template [[host_name("kernel_mul_mm_q2_K_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q2_K,    QK_NL, dequantize_q2_K,    float,  float4x4,  float, float2x4>;
+ template [[host_name("kernel_mul_mm_q3_K_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q3_K,    QK_NL, dequantize_q3_K,    float,  float4x4,  float, float2x4>;
+@@ -928,9 +930,11 @@
+ template [[host_name("kernel_mul_mm_q2_0_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q2_0,    4,     dequantize_q2_0,    float,  float4x4,  half, half2x4>;
+ template [[host_name("kernel_mul_mm_q4_0_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q4_0,    2,     dequantize_q4_0,    float,  float4x4,  half, half2x4>;
+ template [[host_name("kernel_mul_mm_q4_1_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q4_1,    2,     dequantize_q4_1,    float,  float4x4,  half, half2x4>;
++template [[host_name("kernel_mul_mm_kasr_q4_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_kasr_q4,    2,     dequantize_kasr_q4,    float,  float4x4,  half, half2x4>;
+ template [[host_name("kernel_mul_mm_q5_0_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q5_0,    2,     dequantize_q5_0,    float,  float4x4,  half, half2x4>;
+ template [[host_name("kernel_mul_mm_q5_1_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q5_1,    2,     dequantize_q5_1,    float,  float4x4,  half, half2x4>;
+ template [[host_name("kernel_mul_mm_q8_0_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q8_0,    2,     dequantize_q8_0,    float,  float4x4,  half, half2x4>;
++template [[host_name("kernel_mul_mm_kasr_q8_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_kasr_q8,    2,     dequantize_kasr_q8,    float,  float4x4,  half, half2x4>;
+ template [[host_name("kernel_mul_mm_mxfp4_f16")]]   kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_mxfp4,   2,     dequantize_mxfp4,   float,  float4x4,  half, half2x4>;
+ template [[host_name("kernel_mul_mm_q2_K_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q2_K,    QK_NL, dequantize_q2_K,    float,  float4x4,  half, half2x4>;
+ template [[host_name("kernel_mul_mm_q3_K_f16")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q3_K,    QK_NL, dequantize_q3_K,    float,  float4x4,  half, half2x4>;
+diff --git a/ggml/src/ggml-metal/kernels/quantize.metal b/ggml/src/ggml-metal/kernels/quantize.metal
+--- a/ggml/src/ggml-metal/kernels/quantize.metal
++++ b/ggml/src/ggml-metal/kernels/quantize.metal
+@@ -143,9 +143,13 @@
+ template [[host_name("kernel_cpy_q2_0_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_q2_0, 4, dequantize_q2_0>;
+ template [[host_name("kernel_cpy_q4_0_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_q4_0, 2, dequantize_q4_0>;
+ template [[host_name("kernel_cpy_q4_1_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_q4_1, 2, dequantize_q4_1>;
++template [[host_name("kernel_cpy_kasr_q4_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_kasr_q4, 2, dequantize_kasr_q4>;
+ template [[host_name("kernel_cpy_q5_0_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_q5_0, 2, dequantize_q5_0>;
+ template [[host_name("kernel_cpy_q5_1_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_q5_1, 2, dequantize_q5_1>;
+ template [[host_name("kernel_cpy_q8_0_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_q8_0, 2, dequantize_q8_0>;
++template [[host_name("kernel_cpy_kasr_iq2_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_kasr_iq2, 8, dequantize_kasr_iq2>;
++template [[host_name("kernel_cpy_kasr_iq4_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_kasr_iq4, 8, dequantize_kasr_iq4>;
++template [[host_name("kernel_cpy_kasr_q8_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_kasr_q8, 2, dequantize_kasr_q8>;
+ 
+ template [[host_name("kernel_cpy_tq2_0_f32")]] kernel cpy_q_f_t kernel_cpy_q_f32<float4x4, block_tq2_0, QK_NL, dequantize_tq2_0>;
+ 
+@@ -153,9 +157,13 @@
+ template [[host_name("kernel_cpy_q2_0_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_q2_0, 4, dequantize_q2_0>;
+ template [[host_name("kernel_cpy_q4_0_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_q4_0, 2, dequantize_q4_0>;
+ template [[host_name("kernel_cpy_q4_1_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_q4_1, 2, dequantize_q4_1>;
++template [[host_name("kernel_cpy_kasr_q4_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_kasr_q4, 2, dequantize_kasr_q4>;
+ template [[host_name("kernel_cpy_q5_0_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_q5_0, 2, dequantize_q5_0>;
+ template [[host_name("kernel_cpy_q5_1_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_q5_1, 2, dequantize_q5_1>;
+ template [[host_name("kernel_cpy_q8_0_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_q8_0, 2, dequantize_q8_0>;
++template [[host_name("kernel_cpy_kasr_iq2_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_kasr_iq2, 8, dequantize_kasr_iq2>;
++template [[host_name("kernel_cpy_kasr_iq4_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_kasr_iq4, 8, dequantize_kasr_iq4>;
++template [[host_name("kernel_cpy_kasr_q8_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_kasr_q8, 2, dequantize_kasr_q8>;
+ 
+ template [[host_name("kernel_cpy_tq2_0_f16")]] kernel cpy_q_f_t kernel_cpy_q_f32<half4x4, block_tq2_0, QK_NL, dequantize_tq2_0>;
+ 
+@@ -337,9 +345,13 @@
+ template [[host_name("kernel_get_rows_q2_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_q2_0,    4, dequantize_q2_0>;
+ template [[host_name("kernel_get_rows_q4_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_q4_0,    2, dequantize_q4_0>;
+ template [[host_name("kernel_get_rows_q4_1")]]    kernel get_rows_q_t kernel_get_rows_q<block_q4_1,    2, dequantize_q4_1>;
++template [[host_name("kernel_get_rows_kasr_q4")]]    kernel get_rows_q_t kernel_get_rows_q<block_kasr_q4,    2, dequantize_kasr_q4>;
+ template [[host_name("kernel_get_rows_q5_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_q5_0,    2, dequantize_q5_0>;
+ template [[host_name("kernel_get_rows_q5_1")]]    kernel get_rows_q_t kernel_get_rows_q<block_q5_1,    2, dequantize_q5_1>;
+ template [[host_name("kernel_get_rows_q8_0")]]    kernel get_rows_q_t kernel_get_rows_q<block_q8_0,    2, dequantize_q8_0>;
++template [[host_name("kernel_get_rows_kasr_iq2")]]    kernel get_rows_q_t kernel_get_rows_q<block_kasr_iq2,    8, dequantize_kasr_iq2>;
++template [[host_name("kernel_get_rows_kasr_iq4")]]    kernel get_rows_q_t kernel_get_rows_q<block_kasr_iq4,    8, dequantize_kasr_iq4>;
++template [[host_name("kernel_get_rows_kasr_q8")]]    kernel get_rows_q_t kernel_get_rows_q<block_kasr_q8,    2, dequantize_kasr_q8>;
+ template [[host_name("kernel_get_rows_mxfp4")]]   kernel get_rows_q_t kernel_get_rows_q<block_mxfp4,   2, dequantize_mxfp4>;
+ template [[host_name("kernel_get_rows_q2_K")]]    kernel get_rows_q_t kernel_get_rows_q<block_q2_K,    QK_NL, dequantize_q2_K>;
+ template [[host_name("kernel_get_rows_q3_K")]]    kernel get_rows_q_t kernel_get_rows_q<block_q3_K,    QK_NL, dequantize_q3_K>;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -121,6 +121,24 @@
+     return d * (acc[0] + acc[1] + acc[2] + acc[3]) + sumy * m;
+ }
+ 
++inline float block_q_n_dot_y(device const block_kasr_q4 * qb_curr, float sumy, thread float * yl, int il) {
++    float d = qb_curr->d;
++    float m = -float(qb_curr->zero) * d;
++
++    float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
++
++    device const uint16_t * qs = ((device const uint16_t *) qb_curr + 2 + il/2);
++
++    for (int i = 0; i < 8; i+=2) {
++        acc[0] += yl[i + 0] * (qs[i / 2] & 0x000F);
++        acc[1] += yl[i + 1] * (qs[i / 2] & 0x0F00);
++        acc[2] += yl[i + 8] * (qs[i / 2] & 0x00F0);
++        acc[3] += yl[i + 9] * (qs[i / 2] & 0xF000);
++    }
++
++    return d * (acc[0] + acc[1] + acc[2] + acc[3]) + sumy * m;
++}
++
+ // function for calculate inner product between half a q5_0 block and 16 floats (yl), sumy is SUM(yl[i])
+ // il indicates where the q5 quants begin (0 or QK5_0/4)
+ // we assume that the yl's have been multiplied with the appropriate scale factor
+@@ -249,7 +267,7 @@
+     // pointers to src0 rows
+     device const block_q_type * ax[NR0];
+     FOR_UNROLL (int row = 0; row < NR0; ++row) {
+-        const uint64_t offset0 = (r0 + row)*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++        const uint64_t offset0 = min(r0 + row, args.ne01 - 1)*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
+ 
+         ax[row] = (device const block_q_type *) ((device char *) src0 + offset0);
+     }
+@@ -486,6 +504,18 @@
+      mul_vec_q_n_f32_impl<block_q4_1, N_R0_Q4_1, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
+ }
+ 
++kernel void kernel_mul_mv_kasr_q4_f32(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++     mul_vec_q_n_f32_impl<block_kasr_q4, N_R0_Q4_1, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
++}
++
+ kernel void kernel_mul_mv_q5_0_f32(
+         constant ggml_metal_kargs_mul_mv & args,
+         device const char * src0,
+@@ -595,6 +625,205 @@
+         ushort tiisg[[thread_index_in_simdgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+     kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
++}
++
++template<short NR0, typename args_t>
++void kernel_mul_mv_kasr_q8_f32_impl(
++        args_t args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr short NW = N_SIMDWIDTH;
++    constexpr short NQ = 8;
++
++    const int nb = args.ne00/QK8_0;
++
++    const int r0 = tgpig.x*NR0;
++    const int r1 = tgpig.y;
++    const int im = tgpig.z;
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++  //const uint64_t offset0 = r0*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++    const uint64_t offset1 = r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
++
++  //device const block_kasr_q8 * x = (device const block_kasr_q8 *) (src0 + offset0);
++    device const float      * y = (device const float      *) (src1 + offset1);
++
++    // pointers to src0 rows
++    device const block_kasr_q8 * ax[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; ++row) {
++        const uint64_t offset0 = min(r0 + row, args.ne01 - 1)*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++
++        ax[row] = (device const block_kasr_q8 *) ((device char *) src0 + offset0);
++    }
++
++    float sumf[NR0] = { 0.f };
++
++    const short ix = tiisg/(NW/NQ);
++    const short il = tiisg%(NW/NQ);
++
++    const int ib0 = sgitg*NQ + ix;
++
++    float yl[NQ];
++
++    device const float * yb = y + ib0*QK8_0 + il*NQ;
++
++    // each thread in a SIMD group deals with NQ quants at a time
++    for (int ib = ib0; ib < nb; ib += NSG*NQ) {
++        for (short i = 0; i < NQ; ++i) {
++            yl[i] = yb[i];
++        }
++
++        for (short row = 0; row < NR0; row++) {
++            device const int8_t * qs = ax[row][ib].qs + il*NQ;
++
++            float sumq = 0.f;
++            const float offset = 128.f - float(ax[row][ib].zero);
++            FOR_UNROLL (short i = 0; i < NQ; ++i) {
++                sumq += (float(qs[i]) + offset) * yl[i];
++            }
++
++            sumf[row] += sumq*ax[row][ib].d;
++        }
++
++        yb += NSG*NQ*QK8_0;
++    }
++
++    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
++
++    helper_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
++}
++
++[[host_name("kernel_mul_mv_kasr_q8_f32")]]
++kernel void kernel_mul_mv_kasr_q8_f32(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_kasr_q8_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
++}
++
++template <typename Block, typename T, short NR0>
++void kernel_mul_mv_kasr_cq_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device char * dst,
++        uint3 tgpig,
++        ushort lane,
++        ushort group) {
++    const int first_row = (tgpig.x * FC_mul_mv_nsg + group) * NR0;
++    const int r1 = tgpig.y;
++    const int im = tgpig.z;
++    const uint i12 = im % FC_mul_mv_ne12;
++    const uint i13 = im / FC_mul_mv_ne12;
++    const uint64_t offset1 = r1*args.nb11 + i12*args.nb12 + i13*args.nb13;
++    device const T * y = (device const T *)(src1 + offset1);
++    device const Block * rows[NR0];
++    for (short row = 0; row < NR0; ++row) {
++        // Clamp padded output rows so no thread reads beyond the buffer.
++        const int i0 = min(first_row + row, args.ne01 - 1);
++        const uint64_t offset0 = i0*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++        rows[row] = (device const Block *)(src0 + offset0);
++    }
++    float sums[NR0] = {0.f};
++    const int nblocks = args.ne00 / QK_KASR_CQ;
++    for (int block = 0; block < nblocks; ++block) {
++        const int ix = lane * 4;
++        device const T * v = y + block * QK_KASR_CQ + ix;
++        const float a = float(v[0]);
++        const float b = float(v[1]);
++        const float c = float(v[2]);
++        const float d = float(v[3]);
++        float4 x = float4(a+b, a-b, c+d, c-d);
++        x = float4(x[0]+x[2], x[1]+x[3], x[0]-x[2], x[1]-x[3]);
++        for (ushort stride = 1; stride < 32; stride *= 2) {
++            float4 other;
++            for (short i = 0; i < 4; ++i) {
++                other[i] = simd_shuffle_xor(x[i], stride);
++            }
++            x = (lane & stride) ? other - x : x + other;
++        }
++        for (short row = 0; row < NR0; ++row) {
++            device const Block * w = rows[row] + block;
++            float dotp = 0.f;
++            for (short i = 0; i < 4; ++i) {
++                dotp += x[i] * kasr_cq_value(w, ix+i);
++            }
++            sums[row] += dotp * float(w->d) * 0.08838834764831845f;
++        }
++    }
++    device float * out = (device float *)dst + (uint64_t)im * args.ne0 * args.ne1 + (uint64_t)r1 * args.ne0;
++    for (short row = 0; row < NR0; ++row) {
++        const float sum = simd_sum(sums[row]);
++        if (lane == 0 && first_row + row < args.ne01) {
++            out[first_row + row] = sum;
++        }
++    }
++}
++
++[[host_name("kernel_mul_mv_kasr_iq2_f32")]]
++kernel void kernel_mul_mv_kasr_iq2_f32(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device char * dst,
++        threadgroup char * shmem [[threadgroup(0)]],
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort group [[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_kasr_cq_impl<block_kasr_iq2, float, 4>(args, src0, src1, dst, tgpig, lane, group);
++}
++
++[[host_name("kernel_mul_mv_kasr_iq2_f16")]]
++kernel void kernel_mul_mv_kasr_iq2_f16(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device char * dst,
++        threadgroup char * shmem [[threadgroup(0)]],
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort group [[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_kasr_cq_impl<block_kasr_iq2, half, 4>(args, src0, src1, dst, tgpig, lane, group);
++}
++
++[[host_name("kernel_mul_mv_kasr_iq4_f32")]]
++kernel void kernel_mul_mv_kasr_iq4_f32(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device char * dst,
++        threadgroup char * shmem [[threadgroup(0)]],
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort group [[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_kasr_cq_impl<block_kasr_iq4, float, 4>(args, src0, src1, dst, tgpig, lane, group);
++}
++
++[[host_name("kernel_mul_mv_kasr_iq4_f16")]]
++kernel void kernel_mul_mv_kasr_iq4_f16(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device char * dst,
++        threadgroup char * shmem [[threadgroup(0)]],
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort group [[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_kasr_cq_impl<block_kasr_iq4, half, 4>(args, src0, src1, dst, tgpig, lane, group);
+ }
+ 
+ // mat-vec kernel processing in chunks of float4
+@@ -870,9 +1099,13 @@
+ template [[host_name("kernel_mul_mv_ext_q4_0_f32_r1_5")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<5, block_q4_0,   32, dequantize_q4_0_t4>;
+ 
+ template [[host_name("kernel_mul_mv_ext_q4_1_f32_r1_2")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_q4_1,   32, dequantize_q4_1_t4>;
++template [[host_name("kernel_mul_mv_ext_kasr_q4_f32_r1_2")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_kasr_q4,   32, dequantize_kasr_q4_t4>;
+ template [[host_name("kernel_mul_mv_ext_q4_1_f32_r1_3")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<3, block_q4_1,   32, dequantize_q4_1_t4>;
++template [[host_name("kernel_mul_mv_ext_kasr_q4_f32_r1_3")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<3, block_kasr_q4,   32, dequantize_kasr_q4_t4>;
+ template [[host_name("kernel_mul_mv_ext_q4_1_f32_r1_4")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<4, block_q4_1,   32, dequantize_q4_1_t4>;
++template [[host_name("kernel_mul_mv_ext_kasr_q4_f32_r1_4")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<4, block_kasr_q4,   32, dequantize_kasr_q4_t4>;
+ template [[host_name("kernel_mul_mv_ext_q4_1_f32_r1_5")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<5, block_q4_1,   32, dequantize_q4_1_t4>;
++template [[host_name("kernel_mul_mv_ext_kasr_q4_f32_r1_5")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<5, block_kasr_q4,   32, dequantize_kasr_q4_t4>;
+ 
+ template [[host_name("kernel_mul_mv_ext_q5_0_f32_r1_2")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_q5_0,   32, dequantize_q5_0_t4>;
+ template [[host_name("kernel_mul_mv_ext_q5_0_f32_r1_3")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<3, block_q5_0,   32, dequantize_q5_0_t4>;
+@@ -885,9 +1118,13 @@
+ template [[host_name("kernel_mul_mv_ext_q5_1_f32_r1_5")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<5, block_q5_1,   32, dequantize_q5_1_t4>;
+ 
+ template [[host_name("kernel_mul_mv_ext_q8_0_f32_r1_2")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_q8_0,   32, dequantize_q8_0_t4>;
++template [[host_name("kernel_mul_mv_ext_kasr_q8_f32_r1_2")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_kasr_q8,   32, dequantize_kasr_q8_t4>;
+ template [[host_name("kernel_mul_mv_ext_q8_0_f32_r1_3")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<3, block_q8_0,   32, dequantize_q8_0_t4>;
++template [[host_name("kernel_mul_mv_ext_kasr_q8_f32_r1_3")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<3, block_kasr_q8,   32, dequantize_kasr_q8_t4>;
+ template [[host_name("kernel_mul_mv_ext_q8_0_f32_r1_4")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<4, block_q8_0,   32, dequantize_q8_0_t4>;
++template [[host_name("kernel_mul_mv_ext_kasr_q8_f32_r1_4")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<4, block_kasr_q8,   32, dequantize_kasr_q8_t4>;
+ template [[host_name("kernel_mul_mv_ext_q8_0_f32_r1_5")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<5, block_q8_0,   32, dequantize_q8_0_t4>;
++template [[host_name("kernel_mul_mv_ext_kasr_q8_f32_r1_5")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<5, block_kasr_q8,   32, dequantize_kasr_q8_t4>;
+ 
+ template [[host_name("kernel_mul_mv_ext_mxfp4_f32_r1_2")]]  kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_mxfp4,  32, dequantize_mxfp4_t4>;
+ template [[host_name("kernel_mul_mv_ext_mxfp4_f32_r1_3")]]  kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<3, block_mxfp4,  32, dequantize_mxfp4_t4>;
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1907,6 +1907,19 @@
+         case GGML_OP_SOLVE_TRI:
+             return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32;
+         case GGML_OP_MUL_MAT:
++            if (op->src[0]->type == GGML_TYPE_KASR_IQ2 || op->src[0]->type == GGML_TYPE_KASR_IQ4) {
++                return has_simdgroup_reduction &&
++                    ggml_is_contiguous_rows(op->src[0]) && ggml_is_contiguous_rows(op->src[1]) &&
++                    (op->src[1]->type == GGML_TYPE_F32 || op->src[1]->type == GGML_TYPE_F16) &&
++                    op->type == GGML_TYPE_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16;
++            }
++            if (op->src[0]->type == GGML_TYPE_KASR_Q4 || op->src[0]->type == GGML_TYPE_KASR_Q8) {
++                if (!ggml_is_contiguous_rows(op->src[0]) || !ggml_is_contiguous_rows(op->src[1]) ||
++                    (op->src[1]->type != GGML_TYPE_F32 && op->src[1]->type != GGML_TYPE_F16) ||
++                    ggml_prec_get_src(op, 1) == GGML_PREC_BF16) {
++                    return false;
++                }
++            }
+             if (!ggml_metal_supports_mul_mat_src1_prec(op, dev->props.has_tensor)) {
+                 return false;
+             }
+@@ -1920,6 +1933,10 @@
+                     has_simdgroup_reduction, op, true,
+                     ggml_metal_op_mul_mat_use_mm(op, has_simdgroup_mm));
+         case GGML_OP_MUL_MAT_ID:
++            if (op->src[0]->type == GGML_TYPE_KASR_Q4 || op->src[0]->type == GGML_TYPE_KASR_Q8 ||
++                op->src[0]->type == GGML_TYPE_KASR_IQ2 || op->src[0]->type == GGML_TYPE_KASR_IQ4) {
++                return false;
++            }
+             if (!ggml_metal_supports_mul_mat_src1_prec(op, dev->props.has_tensor)) {
+                 return false;
+             }
+@@ -1974,6 +1991,10 @@
+                     case GGML_TYPE_Q5_0:
+                     case GGML_TYPE_Q5_1:
+                     case GGML_TYPE_Q8_0:
++                    case GGML_TYPE_KASR_Q4:
++                    case GGML_TYPE_KASR_Q8:
++                    case GGML_TYPE_KASR_IQ2:
++                    case GGML_TYPE_KASR_IQ4:
+                     case GGML_TYPE_TQ2_0:
+                         switch (op->type) {
+                             case GGML_TYPE_F32:
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1079,6 +1079,7 @@
+                 nr0 = N_R0_Q4_0;
+             } break;
+         case GGML_TYPE_Q4_1:
++        case GGML_TYPE_KASR_Q4:
+             {
+                 nsg = N_SG_Q4_1;
+                 nr0 = N_R0_Q4_1;
+@@ -1094,10 +1095,17 @@
+                 nr0 = N_R0_Q5_1;
+             } break;
+         case GGML_TYPE_Q8_0:
++        case GGML_TYPE_KASR_Q8:
+             {
+                 nsg = N_SG_Q8_0;
+                 nr0 = N_R0_Q8_0;
+                 smem = 32*sizeof(float)*N_R0_Q8_0;
++            } break;
++        case GGML_TYPE_KASR_IQ2:
++        case GGML_TYPE_KASR_IQ4:
++            {
++                nsg = 4;
++                nr0 = 4;
+             } break;
+         case GGML_TYPE_MXFP4:
+             {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2718,7 +2718,8 @@
+     if (op->src[0]->type == GGML_TYPE_F32 ||
+         op->src[0]->type == GGML_TYPE_F16 ||
+         op->src[0]->type == GGML_TYPE_BF16 ||
+-        op->src[0]->type == GGML_TYPE_Q8_0) {
++        op->src[0]->type == GGML_TYPE_Q8_0 ||
++        op->src[0]->type == GGML_TYPE_KASR_Q8) {
+         ggml_metal_encoder_dispatch_threadgroups(enc, ((ne01 + nr0 - 1)/(nr0)), ((ne11 + nr1 - 1)/nr1), ne12*ne13, 32, nsg, 1);
+     } else {
+         ggml_metal_encoder_dispatch_threadgroups(enc, ((ne01 + nr0*nsg - 1)/(nr0*nsg)), ((ne11 + nr1 - 1)/nr1), ne12*ne13, 32, nsg, 1);
+@@ -2737,6 +2738,12 @@
+ 
+     if (ggml_metal_op_mul_mat_use_fwht(op, props_dev->max_theadgroup_memory_size)) {
+         return ggml_metal_op_fwht(ctx, idx);
++    }
++
++    // The codebook dot rotates each activation group in registers instead of
++    // dequantizing a dense weight. Use it for both decode and prompt ingestion.
++    if (op->src[0]->type == GGML_TYPE_KASR_IQ2 || op->src[0]->type == GGML_TYPE_KASR_IQ4) {
++        return ggml_metal_op_mul_mat_mv(ctx, idx);
+     }
+ 
+     if (props_dev->has_simdgroup_mm && ggml_metal_op_mul_mat_use_mma(op)) {
+@@ -2774,6 +2781,8 @@
+            op->src[0]->type == GGML_TYPE_Q5_0 ||
+            op->src[0]->type == GGML_TYPE_Q5_1 ||
+            op->src[0]->type == GGML_TYPE_Q8_0 ||
++           op->src[0]->type == GGML_TYPE_KASR_Q4 ||
++           op->src[0]->type == GGML_TYPE_KASR_Q8 ||
+            op->src[0]->type == GGML_TYPE_MXFP4 ||
+            op->src[0]->type == GGML_TYPE_IQ4_NL ||
+            false) && (ne11 >= 2 && ne11 <= 8)

@@ -1,10 +1,15 @@
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "runtime.h"
@@ -17,7 +22,9 @@ using vc::Status;
 constexpr int kSampleRate = 16000;
 constexpr int kMaxDuration = 60;
 constexpr int kMaxChunkedDuration = 600;
-constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_LANGUAGE_DETECT;
+constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_LANGUAGE_DETECT | MM_CAP_AUDIO_STREAM_IN;
+constexpr size_t kFirstSnapshotSamples = kSampleRate / 2;
+constexpr size_t kSnapshotIntervalSamples = kSampleRate;
 
 struct Job {
   uint64_t id;
@@ -28,6 +35,16 @@ struct Job {
   double max_chunk_sec;
   std::vector<float> pcm;
   int32_t cancellation = MM_OK;
+  bool partial = false;  // upload SSE asks for partial transcript text
+  bool streaming = false;
+  bool closed = false;
+  bool queued = false;
+  bool finished = false;
+  bool has_snapshot = false;
+  size_t last_started = 0;
+  bool reuse_draft = false;
+  std::vector<int32_t> draft;
+  bool prioritize_final = false;
 };
 
 class Instance final : public vc::ModelInstance {
@@ -43,10 +60,7 @@ class Instance final : public vc::ModelInstance {
   }
 
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& req) override {
-    if (req.task != MM_ASR_TRANSCRIBE || req.timestamps > MM_TIMESTAMPS_SEGMENT ||
-        req.temperature != 0 || req.beam_size > 1)
-      return unsupported("KittenASR options other than greedy transcription and segment timestamps");
-    if (req.input != MM_AUDIO_IN_PCM_F32) return unsupported("KittenASR input other than mono float32 PCM");
+    if (const auto status = validate_request(req); !status.ok()) return status;
     if (!req.audio || !req.audio_len || req.audio_len % sizeof(float) ||
         req.sample_rate < 8000 || req.sample_rate > 48000)
       return Status::Error(MM_ERR_INVALID_AUDIO, "expected mono float32 PCM at 8–48 kHz", "audio");
@@ -67,16 +81,95 @@ class Instance final : public vc::ModelInstance {
     const int limit = max_chunk_sec > 0 ? kMaxChunkedDuration : kMaxDuration;
     if (samples > size_t(limit) * req.sample_rate)
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "maximum duration is " + std::to_string(limit) + " seconds", "audio");
-    Job job{handle.id, req.deadline_ns, req.sample_rate, req.language ? req.language : "",
-            req.prompt ? req.prompt : "", max_chunk_sec, std::vector<float>(samples)};
-    std::memcpy(job.pcm.data(), req.audio, req.audio_len);
-    for (float sample : job.pcm) {
+    auto job = std::make_shared<Job>(Job{handle.id, req.deadline_ns, req.sample_rate,
+        req.language ? req.language : "", req.prompt ? req.prompt : "", max_chunk_sec,
+        std::vector<float>(samples)});
+    job->partial = (req.flags & MM_REQ_PARTIAL_TEXT) != 0;
+    std::memcpy(job->pcm.data(), req.audio, req.audio_len);
+    for (float sample : job->pcm) {
       if (!std::isfinite(sample)) return Status::Error(MM_ERR_INVALID_AUDIO, "nonfinite audio sample", "audio");
     }
     std::lock_guard lock(mutex_);
     if (stopping_) return Status::Error(MM_ERR_NOT_READY, "KittenASR is shutting down");
-    queue_.push_back(std::move(job));
-    ready_.notify_one();
+    enqueue(job);
+    return Status::Ok();
+  }
+
+  Status asr_stream_open(const vc::RequestHandle& handle, const mm_asr_params& req) override {
+    if (const auto status = validate_request(req); !status.ok()) return status;
+    if (req.sample_rate != kSampleRate)
+      return Status::Error(MM_ERR_INVALID_AUDIO, "KittenASR stream requires 16 kHz mono float32 PCM", "audio");
+    if (req.control_json) return unsupported("KittenASR stream controls");
+    if (req.deadline_ns > 0 && vc::monotonic_ns() >= req.deadline_ns)
+      return Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
+    auto job = std::make_shared<Job>(Job{handle.id, req.deadline_ns, req.sample_rate,
+        req.language ? req.language : "", req.prompt ? req.prompt : "", 0, {}});
+    job->streaming = true;
+    const char* draft = std::getenv("KITTEN_ASR_STREAM_DRAFT");
+    job->reuse_draft = draft && std::strcmp(draft, "1") == 0;
+    const char* schedule = std::getenv("KITTEN_ASR_STREAM_SCHED");
+    job->prioritize_final = schedule && std::strcmp(schedule, "1") == 0;
+    std::lock_guard lock(mutex_);
+    if (stopping_) return Status::Error(MM_ERR_NOT_READY, "KittenASR is shutting down");
+    streams_.emplace(handle.id, std::move(job));
+    ready_.notify_one(); // an idle stream still has a deadline
+    return Status::Ok();
+  }
+
+  Status asr_stream_feed(uint64_t id, const void* audio, size_t bytes) override {
+    std::lock_guard lock(mutex_);
+    const auto it = streams_.find(id);
+    if (it == streams_.end()) return Status::Error(MM_ERR_INVALID_HANDLE, "unknown KittenASR stream");
+    const auto& job = it->second;
+    if (job->closed || job->cancellation != MM_OK)
+      return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already closed", "audio");
+    if (job->deadline > 0 && vc::monotonic_ns() >= job->deadline) {
+      job->cancellation = MM_ERR_DEADLINE_EXCEEDED;
+      enqueue(job);
+      return Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
+    }
+    if (bytes % sizeof(float) || (!audio && bytes))
+      return Status::Error(MM_ERR_INVALID_AUDIO, "expected complete float32 samples", "audio");
+    if (!bytes) return Status::Ok();
+    const size_t old_size = job->pcm.size();
+    const size_t samples = bytes / sizeof(float);
+    if (samples > size_t(kMaxDuration) * kSampleRate - old_size)
+      return Status::Error(MM_ERR_AUDIO_TOO_LONG, "maximum stream duration is 60 seconds", "audio");
+    job->pcm.resize(old_size + samples);
+    std::memcpy(job->pcm.data() + old_size, audio, bytes);
+    for (size_t i = old_size; i < job->pcm.size(); ++i) {
+      if (!std::isfinite(job->pcm[i])) {
+        job->pcm.resize(old_size);
+        return Status::Error(MM_ERR_INVALID_AUDIO, "nonfinite audio sample", "audio");
+      }
+    }
+    const size_t interval = job->last_started ? kSnapshotIntervalSamples : kFirstSnapshotSamples;
+    if (job->pcm.size() - job->last_started >= interval)
+      enqueue(job);
+    return Status::Ok();
+  }
+
+  Status asr_stream_finalize(uint64_t id) override {
+    std::lock_guard lock(mutex_);
+    const auto it = streams_.find(id);
+    if (it == streams_.end()) return Status::Error(MM_ERR_INVALID_HANDLE, "unknown KittenASR stream");
+    const auto& job = it->second;
+    if (job->closed || job->cancellation != MM_OK)
+      return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already closed", "audio");
+    if (job->deadline > 0 && vc::monotonic_ns() >= job->deadline) {
+      job->cancellation = MM_ERR_DEADLINE_EXCEEDED;
+      enqueue(job);
+      return Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
+    }
+    if (job->pcm.empty()) return Status::Error(MM_ERR_INVALID_AUDIO, "the stream carried no audio", "audio");
+    job->closed = true;
+    try {
+      if (job->prioritize_final) enqueue_final(job);
+      else enqueue(job);
+    } catch (...) {
+      job->closed = false;
+      throw;
+    }
     return Status::Ok();
   }
 
@@ -84,7 +177,17 @@ class Instance final : public vc::ModelInstance {
     const int32_t status = reason == MM_CANCEL_DEADLINE ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED;
     std::lock_guard lock(mutex_);
     if (active_ && active_->id == id) active_->cancellation = status;
-    for (auto& job : queue_) if (job.id == id) job.cancellation = status;
+    for (const auto& job : queue_) {
+      if (job->id != id) continue;
+      job->cancellation = status;
+      // A queued request that never started has no reader of its PCM.
+      if (job != active_) std::vector<float>().swap(job->pcm);
+    }
+    if (const auto it = streams_.find(id); it != streams_.end()) {
+      it->second->cancellation = status;
+      if (it->second != active_) std::vector<float>().swap(it->second->pcm);
+      enqueue(it->second);
+    }
     return Status::Ok();
   }
 
@@ -94,18 +197,81 @@ class Instance final : public vc::ModelInstance {
       if (stopping_) return;
       stopping_ = true;
       if (active_) active_->cancellation = MM_ERR_CANCELLED;
-      for (auto& job : queue_) job.cancellation = MM_ERR_CANCELLED;
+      for (const auto& job : queue_) job->cancellation = MM_ERR_CANCELLED;
+      for (const auto& [id, job] : streams_) {
+        job->cancellation = MM_ERR_CANCELLED;
+        enqueue(job);
+      }
     }
     ready_.notify_one();
     worker_.join();
   }
 
  private:
-  Status transcribe(const Job& job, vc::EventRecord* transcript) {
-    const auto result = runtime_->transcribe(job.pcm, job.rate, job.language, job.prompt, job.max_chunk_sec, [&] {
+  Status validate_request(const mm_asr_params& req) const {
+    if (req.task != MM_ASR_TRANSCRIBE || req.timestamps > MM_TIMESTAMPS_SEGMENT ||
+        req.temperature != 0 || req.beam_size > 1)
+      return unsupported("KittenASR options other than greedy transcription and segment timestamps");
+    if (req.input != MM_AUDIO_IN_PCM_F32) return unsupported("KittenASR input other than mono float32 PCM");
+    return Status::Ok();
+  }
+
+  // All callers hold mutex_. Coalesce pending updates; the worker takes the newest audio snapshot.
+  void enqueue(const std::shared_ptr<Job>& job) {
+    if (job->queued || job->finished) return;
+    queue_.push_back(job);
+    job->queued = true;
+    ready_.notify_one();
+  }
+
+  // Committed audio supersedes speculative snapshots. Keep complete uploads and earlier commits in their order.
+  void enqueue_final(const std::shared_ptr<Job>& job) {
+    if (job->queued) {
+      const auto current = std::find(queue_.begin(), queue_.end(), job);
+      if (current == queue_.end()) throw std::logic_error("queued KittenASR stream missing from queue");
+      std::rotate(current, std::next(current), queue_.end());
+    } else {
+      queue_.push_back(job);
+      job->queued = true;
+    }
+    const auto speculative = [](const auto& pending) {
+      return pending->streaming && !pending->closed && pending->cancellation == MM_OK;
+    };
+    // Stable, in-place partition avoids allocating another queue or losing a queued stream on allocation failure.
+    auto first_snapshot = std::find_if(queue_.begin(), queue_.end(), speculative);
+    for (auto it = first_snapshot; it != queue_.end(); ++it) {
+      if (speculative(*it)) continue;
+      std::rotate(first_snapshot, it, std::next(it));
+      ++first_snapshot;
+    }
+    ready_.notify_one();
+  }
+
+  Status transcribe(Job& job, const std::vector<float>& pcm, bool final, vc::EventRecord* transcript,
+                    bool* superseded) {
+    std::string emitted;
+    const auto append = [&](const std::string& text) {
+      if (!text.starts_with(emitted) || text.size() == emitted.size()) return;
+      vc::EventRecord delta;
+      delta.kind = MM_EVENT_TRANSCRIPT;
+      delta.text = text.substr(emitted.size());
+      delta.segment_index = 0;
+      delta.is_final = 0;
+      sink_->publish(job.id, std::move(delta));
+      emitted = text;
+    };
+    std::function<void(const std::string&)> partial;
+    if (job.partial) partial = append;
+    auto result = runtime_->transcribe(pcm, job.rate, job.language, job.prompt, job.max_chunk_sec, [&] {
       std::lock_guard lock(mutex_);
-      return job.cancellation != MM_OK || (job.deadline > 0 && vc::monotonic_ns() >= job.deadline);
-    });
+      if (job.cancellation != MM_OK || (job.deadline > 0 && vc::monotonic_ns() >= job.deadline)) return true;
+      // Finishing a stale speculative decode is unnecessary once the complete, strictly larger window is queued.
+      if (job.prioritize_final && !final && job.closed && job.pcm.size() != pcm.size()) {
+        *superseded = true;
+        return true;
+      }
+      return false;
+    }, job.streaming ? static_cast<int64_t>(job.id) : 0, partial, job.reuse_draft ? &job.draft : nullptr);
     if (const auto* error = result.get("error"); error && error->is_string()) {
       if (result.bool_or("invalid_language", false))
         return Status::Error(MM_ERR_INVALID_LANGUAGE, error->str, "language");
@@ -113,12 +279,29 @@ class Instance final : public vc::ModelInstance {
     }
     const auto* text = result.get("text");
     if (!text || !text->is_string()) throw std::runtime_error("KittenASR runtime returned no transcript field");
+    if (job.partial && !emitted.empty()) {
+      if (text->str.starts_with(emitted)) {
+        append(text->str);
+      } else {
+        // Final normalization of a pathological repetition can revise an earlier hypothesis.
+        // A correction is replacement text, never an append-only delta.
+        vc::EventRecord correction;
+        correction.kind = MM_EVENT_TRANSCRIPT;
+        correction.is_final = 0;
+        correction.t1_ms = static_cast<int64_t>(pcm.size()) * 1000 / job.rate;
+        vc::json::Value fields;
+        fields.type = vc::json::Value::Type::Object;
+        fields.obj.push_back({"partial_snapshot", result});
+        correction.fields_json = vc::json::dump(fields);
+        sink_->publish(job.id, std::move(correction));
+      }
+    }
     transcript->kind = MM_EVENT_TRANSCRIPT;
     transcript->text = text->str;
-    transcript->is_final = 1;
+    transcript->is_final = final;
     transcript->segment_index = 0;
     transcript->t0_ms = 0;
-    transcript->t1_ms = static_cast<int64_t>(job.pcm.size()) * 1000 / job.rate;
+    transcript->t1_ms = static_cast<int64_t>(pcm.size()) * 1000 / job.rate;
     transcript->fields_json = vc::json::dump(result);
     return Status::Ok();
   }
@@ -126,32 +309,84 @@ class Instance final : public vc::ModelInstance {
   void work() {
     for (;;) {
       std::unique_lock lock(mutex_);
-      ready_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+      while (!stopping_) {
+        const int64_t now = vc::monotonic_ns();
+        int64_t next = 0;
+        for (const auto& [id, stream] : streams_) {
+          if (stream->deadline <= 0 || stream->cancellation != MM_OK) continue;
+          if (stream->deadline <= now) {
+            stream->cancellation = MM_ERR_DEADLINE_EXCEEDED;
+            enqueue(stream);
+          } else if (!next || stream->deadline < next) {
+            next = stream->deadline;
+          }
+        }
+        if (!queue_.empty()) break;
+        if (next) ready_.wait_for(lock, std::chrono::nanoseconds(next - now));
+        else ready_.wait(lock);
+      }
       if (queue_.empty()) return;
-      Job job = std::move(queue_.front());
+      auto job = std::move(queue_.front());
       queue_.pop_front();
-      active_ = &job;
-      const auto expired = [&] { return job.deadline > 0 && vc::monotonic_ns() >= job.deadline; };
-      const bool run = job.cancellation == MM_OK && !expired();
+      job->queued = false;
+      if (job->finished) continue;
+      active_ = job;
+      const auto expired = [&] { return job->deadline > 0 && vc::monotonic_ns() >= job->deadline; };
+      const bool run = job->cancellation == MM_OK && !expired();
+      bool final = !job->streaming || job->closed;
+      bool superseded = false;
       Status status = Status::Ok();
-      lock.unlock();
-
       vc::EventRecord transcript;
-      if (run) {
+      std::vector<float> snapshot;
+      if (run && job->streaming) {
         try {
-          status = transcribe(job, &transcript);
+          snapshot = final ? std::move(job->pcm) : job->pcm;
+          job->last_started = snapshot.size();
+        } catch (const std::exception& error) {
+          status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
+        }
+      }
+      lock.unlock();
+      if (run && status.ok()) {
+        try {
+          status = transcribe(*job, job->streaming ? snapshot : job->pcm, final, &transcript, &superseded);
         } catch (const std::exception& error) {
           status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
         }
       }
 
       lock.lock();
-      const int32_t cancelled = job.cancellation;
-      active_ = nullptr;
-      lock.unlock();
-      if (cancelled) status = Status::Error(cancelled, "transcription cancelled");
+      active_.reset();
+      if (job->cancellation != MM_OK) status = Status::Error(job->cancellation, "transcription cancelled");
       else if (expired()) status = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
-      if (status.ok()) sink_->publish(job.id, std::move(transcript));
+      else if (superseded) continue;  // finalize() already queued the complete window
+
+      if (job->prioritize_final && !final && status.ok() && job->closed && snapshot.size() == job->pcm.size()) {
+        // Audio is append-only and the closed stream has exactly the samples we just decoded. Publish that
+        // authoritative result instead of decoding an identical window again.
+        final = true;
+        transcript.is_final = 1;
+        std::vector<float>().swap(job->pcm);
+      }
+
+      if (!final && status.ok()) {
+        // Growing audio may revise earlier words. Publish replacement snapshots separately from
+        // append-only text deltas. A commit queued during inference supersedes this partial.
+        if (!job->closed && (!transcript.text.empty() || job->has_snapshot)) {
+          job->has_snapshot = true;
+          transcript.text.clear();
+          transcript.fields_json = "{\"partial_snapshot\":" + transcript.fields_json + "}";
+          sink_->publish(job->id, std::move(transcript));
+        }
+        continue;
+      }
+
+      job->finished = true;
+      if (job->streaming) {
+        runtime_->release_stream(static_cast<int64_t>(job->id));
+        streams_.erase(job->id);
+      }
+      if (status.ok()) sink_->publish(job->id, std::move(transcript));
       vc::EventRecord done;
       done.kind = MM_EVENT_DONE;
       done.status = status.code;
@@ -159,7 +394,7 @@ class Instance final : public vc::ModelInstance {
         done.has_error = true;
         vc::fill_error(status, &done.error);
       }
-      sink_->publish(job.id, std::move(done));
+      sink_->publish(job->id, std::move(done));
     }
   }
 
@@ -167,8 +402,9 @@ class Instance final : public vc::ModelInstance {
   std::unique_ptr<vc::kitten_asr::Runtime> runtime_;
   std::mutex mutex_;
   std::condition_variable ready_;
-  std::deque<Job> queue_;
-  Job* active_ = nullptr;
+  std::deque<std::shared_ptr<Job>> queue_;
+  std::unordered_map<uint64_t, std::shared_ptr<Job>> streams_;
+  std::shared_ptr<Job> active_;
   bool stopping_ = false;
   std::thread worker_;
 };

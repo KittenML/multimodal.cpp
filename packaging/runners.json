@@ -1095,6 +1095,8 @@
           ["git", "-C", "${downloads}/llama.cpp", "fetch", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", "9048bad8d6e3a0f9f1726e238e451181c7e02613"],
           ["git", "-C", "${downloads}/llama.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama.cpp.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama-audio-groups.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama-arm-packed.patch"],
           ["cmake", "-S", "${root}/models/kitten_asr/kasr", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKASR_LLAMA_DIR=${downloads}/llama.cpp", "-DGGML_HIP=OFF", "-DGGML_METAL=OFF", "-DGGML_VULKAN=OFF"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kasr"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "sdk", "--prefix", "${sdk}"]
@@ -1218,6 +1220,9 @@
           ["git", "-C", "${downloads}/llama.cpp", "fetch", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", "9048bad8d6e3a0f9f1726e238e451181c7e02613"],
           ["git", "-C", "${downloads}/llama.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama.cpp.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama-audio-groups.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama-arm-packed.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama.cpp-cuda-packed.patch"],
           ["cmake", "-S", "${root}/models/kitten_asr/kasr", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKASR_LLAMA_DIR=${downloads}/llama.cpp", "-DGGML_HIP=OFF", "-DGGML_METAL=OFF", "-DGGML_VULKAN=OFF", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kasr"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "sdk", "--prefix", "${sdk}"]

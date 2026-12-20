@@ -68,6 +68,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_subdirectory("${KASR_LLAMA_DIR}" llama.cpp)
 
+# Explicit math fixture target. Does not add a binary to ordinary SDK builds/install.
+add_executable(kasr-packed-math-test EXCLUDE_FROM_ALL tests/packed_math.cpp)
+target_compile_features(kasr-packed-math-test PRIVATE cxx_std_17)
+target_link_libraries(kasr-packed-math-test PRIVATE ggml ggml-cpu)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_library(kasr STATIC src/kasr.cpp)
 else()

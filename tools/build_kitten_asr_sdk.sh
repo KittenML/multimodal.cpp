@@ -65,6 +65,16 @@ else
 fi
 git -C "$llama" apply --check "$engine/llama.cpp.patch"
 git -C "$llama" apply "$engine/llama.cpp.patch"
+# The architecture kernels reference types and activation packing added by the common patch.
+patches=("$engine/llama-audio-groups.patch" "$engine/llama-arm-packed.patch")
+case "$backend" in
+  cuda|rocm) patches+=("$engine/llama.cpp-cuda-packed.patch") ;;
+  metal|ios) patches+=("$engine/llama-metal-packed.patch") ;;
+esac
+for patch in "${patches[@]}"; do
+  git -C "$llama" apply --check "$patch"
+  git -C "$llama" apply "$patch"
+done
 
 mkdir -p "$destination"
 prefix=$(cd "$destination" && pwd)

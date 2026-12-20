@@ -21,7 +21,12 @@ class Runtime {
 
   json::Value transcribe(const std::vector<float>& pcm, int32_t rate, const std::string& language,
                          const std::string& prompt, double max_chunk_sec,
-                         const std::function<bool()>& cancelled) const;
+                         const std::function<bool()>& cancelled, int64_t stream_id = 0,
+                         const std::function<void(const std::string&)>& partial = {},
+                         std::vector<int32_t>* stream_draft = nullptr) const;
+
+  // Called on the same worker as transcribe; the SDK keeps at most one stream's decoder prefix.
+  void release_stream(int64_t stream_id) const;
 
  private:
   std::unique_ptr<kasr_ctx, decltype(&kasr_free)> engine_{nullptr, kasr_free};

@@ -19,8 +19,10 @@
 #include <cstring>
 #include <cctype>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -31,6 +33,11 @@
 #else
 #include <dlfcn.h>
 #endif
+
+// The SDK links the pinned llama.cpp implementation statically. Reuse its
+// existing internal tensor-map accessor to report the actual loaded tensor
+// types without opening the GGUF again or parsing a model description.
+const std::vector<std::pair<std::string, ggml_tensor *>> & llama_internal_get_tensor_map(const llama_model * model);
 
 namespace {
 
@@ -61,6 +68,46 @@ void log_cb(ggml_log_level level, const char * text, void *) {
 
 double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// Metadata-only check of the backend's advertised support. No tensor storage or
+// compute graph is allocated on the device. Keep the SDK usable before all the
+// packed types have been compiled in; unused GGUF type IDs must not be queried.
+std::string packed_device_types(ggml_backend_dev_t device) {
+    std::string result = "[";
+    static const char * names[] = {"kasr_q8", "kasr_q4", "kasr_iq2", "kasr_iq4"};
+    for (int id : {44, 45, 46, 47}) {
+        if (id >= GGML_TYPE_COUNT) {
+            continue;
+        }
+        const auto type = static_cast<ggml_type>(id);
+        const auto * traits = ggml_get_type_traits(type);
+        if (!traits->type_name || std::strcmp(traits->type_name, names[id - 44]) != 0 ||
+            !traits->is_quantized || !traits->to_float || traits->blck_size <= 0 ||
+            1024 % traits->blck_size != 0) {
+            continue;
+        }
+        if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU &&
+            !ggml_get_type_traits_cpu(type)->vec_dot) {
+            continue;
+        }
+        struct ggml_context * ctx = ggml_init({16 * ggml_tensor_overhead(), nullptr, true});
+        if (!ctx) {
+            continue;
+        }
+        auto * weights = ggml_new_tensor_2d(ctx, type, 1024, 1024);
+        auto * vector = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1024, 1);
+        auto * batch = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1024, 16);
+        auto * index = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+        const bool supported = ggml_backend_dev_supports_op(device, ggml_mul_mat(ctx, weights, vector)) &&
+            ggml_backend_dev_supports_op(device, ggml_mul_mat(ctx, weights, batch)) &&
+            ggml_backend_dev_supports_op(device, ggml_get_rows(ctx, weights, index));
+        ggml_free(ctx);
+        if (supported) {
+            result += (result.size() == 1 ? "" : ", ") + std::to_string(id);
+        }
+    }
+    return result + "]";
 }
 
 std::string json_escape(const std::string & s) {
@@ -185,6 +232,8 @@ struct kasr_ctx {
     kasr_params params{};
     int32_t n_vocab = 0;
     int32_t n_ctx = 0;
+    bool adaptive_ctx = false;
+    bool adaptive_stream_ctx = false;
     std::vector<int32_t> tokens;
     std::string text;
     std::string info;
@@ -208,10 +257,42 @@ struct kasr_ctx {
     } sc;
     bool stream_cache_on = true;                    // KITTEN_ASR_STREAM_CACHE=0 turns it off (A/B only)
     bool resync_on = true;                          // KITTEN_ASR_RESYNC=0 turns draft resync off (A/B only)
+    bool gpu_direct_load = false;
+    bool demand_encoder = false;
+    int32_t gpu_ubatch = 0;
     // Callers waiting for this context (kasr_batch_yield): while above 0, kasr_transcribe_batch starts no new window
     // after its first, finishes the windows in flight and returns, marking the rest not started (finish -1).
     std::atomic<int32_t> yield_req{0};
 };
+
+static constexpr int32_t kAdaptiveInitialCtx = 1024;
+
+static llama_context * make_context(kasr_ctx * c, int32_t n_ctx) {
+    const auto & p = c->params;
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) n_ctx;
+    cp.n_batch = (uint32_t) p.n_batch;
+    cp.n_ubatch = (uint32_t) c->gpu_ubatch;
+    cp.n_seq_max = 1;
+    cp.n_threads = p.n_threads;
+    cp.n_threads_batch = p.n_threads_batch;
+    cp.flash_attn_type = (llama_flash_attn_type) p.flash_attn;
+    cp.no_perf = true;
+    cp.op_offload = p.use_gpu != 0;
+    if (p.kv_type > 0) {
+        cp.type_k = (ggml_type) p.kv_type;
+        cp.type_v = (ggml_type) p.kv_type;
+    }
+    if (c->prof_dec.acc) {
+        cp.cb_eval = profile_cb;
+        cp.cb_eval_user_data = &c->prof_dec;
+    }
+    llama_context * ctx = llama_init_from_model(c->model, cp);
+    if (ctx && c->tp) {
+        llama_attach_threadpool(ctx, c->tp, c->tp_batch ? c->tp_batch : c->tp);
+    }
+    return ctx;
+}
 
 extern "C" {
 
@@ -299,7 +380,8 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
     if (p.n_batch <= 0) {
         p.n_batch = 512;
     }
-    if (p.use_gpu && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) == nullptr) {
+    if (p.use_gpu && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) == nullptr &&
+        ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU) == nullptr) {
         p.use_gpu = 0;   // no GPU backend in this build or no GPU on this machine: plain CPU, with the thread pools
     }
     if (p.use_gpu) {
@@ -310,10 +392,35 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
     }
     auto * c = new kasr_ctx();
     c->params = p;
+    c->gpu_ubatch = p.n_batch;
+    const char * demand = std::getenv("KITTEN_ASR_DEMAND_ENCODER");
+    c->demand_encoder = demand && std::strcmp(demand, "1") == 0;
+    if (p.use_gpu) {
+        // Experimental GPU memory configuration. Each setting can be screened independently.
+        const char * direct = std::getenv("KITTEN_ASR_GPU_DIRECT_LOAD");
+        c->gpu_direct_load = direct && std::strcmp(direct, "1") == 0;
+        const char * ubatch = std::getenv("KITTEN_ASR_GPU_UBATCH");
+        if (ubatch && *ubatch) {
+            char * end = nullptr;
+            const long value = std::strtol(ubatch, &end, 10);
+            if (*end || value < 1 || value > p.n_batch) {
+                kasr_free(c);
+                set_error("KITTEN_ASR_GPU_UBATCH must be an integer from 1 through n_batch");
+                return nullptr;
+            }
+            c->gpu_ubatch = static_cast<int32_t>(value);
+        }
+    }
 
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = p.use_gpu ? -1 : 0;
     mp.use_extra_bufts = p.repack != 0;
+    if (c->gpu_direct_load) {
+        // Use the integrated loader's bounded pinned staging path where supported.
+        // This avoids mapping the entire offloaded decoder in the host address space.
+        mp.load_mode = LLAMA_LOAD_MODE_NONE;
+        mp.lazy_mode = LLAMA_LAZY_MODE_OFF;
+    }
     c->model = llama_model_load_from_file(decoder_gguf, mp);
     if (!c->model) {
         set_error(std::string("could not load the decoder ") + decoder_gguf + ": " + g_error);
@@ -323,20 +430,6 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
     c->vocab = llama_model_get_vocab(c->model);
     c->n_vocab = llama_vocab_n_tokens(c->vocab);
 
-    llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = (uint32_t) p.n_ctx;
-    cp.n_batch = (uint32_t) p.n_batch;
-    cp.n_ubatch = (uint32_t) p.n_batch;
-    cp.n_seq_max = 1;
-    cp.n_threads = p.n_threads;
-    cp.n_threads_batch = p.n_threads_batch;
-    cp.flash_attn_type = (llama_flash_attn_type) p.flash_attn;
-    cp.no_perf = true;
-    cp.op_offload = p.use_gpu != 0;
-    if (p.kv_type > 0) {
-        cp.type_k = (ggml_type) p.kv_type;
-        cp.type_v = (ggml_type) p.kv_type;
-    }
     const char * pe = std::getenv("KITTEN_ASR_PROFILE");
     const bool profile = pe && *pe && std::strcmp(pe, "0") != 0;
     if (profile) {
@@ -344,10 +437,14 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
         c->prof_dec.acc = &c->prof_acc;
         c->prof_enc.phase = "encoder";
         c->prof_enc.acc = &c->prof_acc;
-        cp.cb_eval = profile_cb;
-        cp.cb_eval_user_data = &c->prof_dec;
     }
-    c->lctx = llama_init_from_model(c->model, cp);
+    const char * adaptive = std::getenv("KITTEN_ASR_ADAPTIVE_CTX");
+    // CPU-only experiment. The stream variant can grow a live context too, rebuilding its prefix on growth.
+    const bool adaptive_stream = adaptive && std::strcmp(adaptive, "stream") == 0;
+    c->adaptive_ctx = adaptive && (std::strcmp(adaptive, "1") == 0 || adaptive_stream) &&
+                      p.n_ctx == 2048 && p.n_batch <= kAdaptiveInitialCtx && !p.use_gpu;
+    c->adaptive_stream_ctx = c->adaptive_ctx && adaptive_stream;
+    c->lctx = make_context(c, c->adaptive_ctx ? kAdaptiveInitialCtx : p.n_ctx);
     if (!c->lctx) {
         set_error("could not create the decoder context: " + g_error);
         kasr_free(c);
@@ -388,7 +485,10 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
     mp2.print_timings = false;
     mp2.n_threads = p.n_threads_batch;
     mp2.flash_attn_type = (llama_flash_attn_type) p.flash_attn;
-    mp2.warmup = p.warmup != 0;
+    // The actual one-second kasr_transcribe warmup below still executes. With the
+    // demand-sized option the encoder reserves its initial workspace for that
+    // real input rather than the maximum synthetic warmup shape.
+    mp2.warmup = p.warmup != 0 && !c->demand_encoder;
     if (profile) {
         mp2.cb_eval = profile_cb;
         mp2.cb_eval_user_data = &c->prof_enc;
@@ -458,7 +558,9 @@ int32_t kasr_set_threads(kasr_ctx * c, int32_t n_threads, int32_t n_threads_batc
     if (n_threads_batch <= 0) {
         n_threads_batch = n_threads;
     }
-    llama_set_n_threads(c->lctx, n_threads, n_threads_batch);
+    if (c->lctx) {
+        llama_set_n_threads(c->lctx, n_threads, n_threads_batch);
+    }
     if (c->lctx_b) {
         llama_set_n_threads(c->lctx_b, n_threads, n_threads_batch);
     }
@@ -524,14 +626,17 @@ static bool decode_tokens(kasr_ctx * c, llama_batch_ext * batch, const int32_t *
 
 static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samples, const char * head,
                                  const char * tail, const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
-                                 int64_t stream_id, kasr_stream_result * sout, kasr_result * out);
+                                 int64_t stream_id, kasr_stream_result * sout, kasr_result * out,
+                                 kasr_progress_callback progress, void * progress_user);
 
 // A failed call leaves no stream state behind: the kept prompt head and audio blocks may name decoder positions that
 // were never written, and a retry with the same stream id would reuse them and give wrong text without an error.
 static int32_t transcribe_impl(kasr_ctx * c, const float * pcm, int32_t n_samples, const char * head,
                                const char * tail, const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
-                               int64_t stream_id, kasr_stream_result * sout, kasr_result * out) {
-    int32_t ok = transcribe_window(c, pcm, n_samples, head, tail, draft, n_draft, max_new_tokens, stream_id, sout, out);
+                               int64_t stream_id, kasr_stream_result * sout, kasr_result * out,
+                               kasr_progress_callback progress = nullptr, void * progress_user = nullptr) {
+    int32_t ok = transcribe_window(c, pcm, n_samples, head, tail, draft, n_draft, max_new_tokens, stream_id, sout, out,
+                                   progress, progress_user);
     if (!ok && c) {
         c->sc = kasr_ctx::stream_cache{};
         if (c->lctx) {
@@ -543,7 +648,8 @@ static int32_t transcribe_impl(kasr_ctx * c, const float * pcm, int32_t n_sample
 
 static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samples, const char * head,
                                  const char * tail, const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
-                                 int64_t stream_id, kasr_stream_result * sout, kasr_result * out) {
+                                 int64_t stream_id, kasr_stream_result * sout, kasr_result * out,
+                                 kasr_progress_callback progress, void * progress_user) {
     g_error.clear();
     if (!c || !out || !pcm || n_samples <= 0) {
         set_error("kasr_transcribe: empty audio or no context");
@@ -579,6 +685,41 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
         return 0;
     }
     const size_t n_chunks = mtmd_input_chunks_size(chunks);
+    if (c->adaptive_ctx && c->n_ctx < c->params.n_ctx) {
+        // Bound both the positions used by the prompt and the actual prompt KV rows, preserving the entire generation budget.
+        const int64_t prompt_rows = std::max<int64_t>(mtmd_helper_get_n_tokens(chunks), mtmd_helper_get_n_pos(chunks));
+        const int64_t need = prompt_rows + std::max(0, max_new_tokens) + 1;
+        const int32_t capacity = (stream_id != 0 && !c->adaptive_stream_ctx) || need > kAdaptiveInitialCtx
+                                   ? c->params.n_ctx : kAdaptiveInitialCtx;
+        if (capacity > c->n_ctx || !c->lctx) {
+            const int32_t previous_capacity = c->n_ctx;
+            // Release the small KV cache first so growth doesn't require room for both allocations. A stream's
+            // saved prefix names rows in the old context, so clear it before reusing this stream ID.
+            sc = kasr_ctx::stream_cache{};
+            sc.id = stream_id;
+            if (c->lctx) {
+                llama_free(c->lctx);
+                c->lctx = nullptr;
+            }
+            c->n_ctx = 0;
+            c->lctx = make_context(c, capacity);
+            if (!c->lctx) {
+                const std::string error = g_error;
+                // Keep the previous capacity available if possible. When both allocations fail, the next request
+                // retries the required capacity; it must never decode using a null context.
+                if (previous_capacity > 0) {
+                    c->lctx = make_context(c, previous_capacity);
+                    if (c->lctx) {
+                        c->n_ctx = (int32_t) llama_n_ctx(c->lctx);
+                    }
+                }
+                mtmd_input_chunks_free(chunks);
+                set_error("could not allocate the decoder context: " + error);
+                return 0;
+            }
+            c->n_ctx = (int32_t) llama_n_ctx(c->lctx);
+        }
+    }
 
     // Which leading chunks this stream's kept decoder state already holds: the first text chunk if its tokens are
     // the same, then each complete audio block whose encoder input is bit-for-bit the same (the window only grew).
@@ -728,6 +869,12 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
 
     auto td = std::chrono::steady_clock::now();
     while (true) {
+        if (progress && !progress(c->tokens.data(), static_cast<int32_t>(c->tokens.size()), progress_user)) {
+            llama_batch_ext_free(batch);
+            pause_pools(c);
+            set_error("transcription cancelled during decoding");
+            return 0;
+        }
         if (llama_vocab_is_eog(c->vocab, cur)) {
             finish = 0;
             break;
@@ -829,6 +976,15 @@ int32_t kasr_transcribe_stream(kasr_ctx * c, const float * pcm, int32_t n_sample
     return transcribe_impl(c, pcm, n_samples, head, tail, draft, n_draft, max_new_tokens, stream_id, sout, out);
 }
 
+int32_t kasr_transcribe_progress(kasr_ctx * c, const float * pcm, int32_t n_samples,
+                                 const char * head, const char * tail,
+                                 const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
+                                 int64_t stream_id, kasr_progress_callback progress, void * progress_user,
+                                 kasr_result * out) {
+    return transcribe_impl(c, pcm, n_samples, head, tail, draft, n_draft, max_new_tokens, stream_id, nullptr, out,
+                           progress, progress_user);
+}
+
 int32_t kasr_batch_yield(kasr_ctx * c, int32_t delta) {
     return c ? c->yield_req.fetch_add(delta) + delta : 0;
 }
@@ -855,7 +1011,7 @@ static llama_context * make_batch_ctx(kasr_ctx * c, int32_t n_slots, int32_t ctx
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = (uint32_t) ((n_slots + 1) * ctx_seq);
     cp.n_batch = (uint32_t) c->params.n_batch;
-    cp.n_ubatch = (uint32_t) c->params.n_batch;
+    cp.n_ubatch = (uint32_t) c->gpu_ubatch;
     cp.n_seq_max = (uint32_t) (n_slots + 1);   // + the padding row's sequence (see kasr_transcribe_batch)
     cp.kv_unified = false;              // one KV stream per slot: attention only reads that window's cells
     cp.n_threads = c->params.n_threads;
@@ -990,7 +1146,7 @@ int32_t kasr_transcribe_batch(kasr_ctx * c, int32_t n, const float * const * pcm
     }
     // at least a 30 s window's (the longest KittenASR makes), so the context is made once, not per call
     need = std::max(need, (int32_t) (30 * kBatchAudioTokPerS) + kBatchTextTokens + 64 + 16 * 30 + 1);
-    int32_t ctx_seq = std::min((need + 255) / 256 * 256, std::max(256, c->n_ctx));
+    int32_t ctx_seq = std::min((need + 255) / 256 * 256, std::max(256, c->adaptive_ctx ? c->params.n_ctx : c->n_ctx));
     n_slots = std::max(n_slots, c->b_slots);    // a context made for more slots is kept (a slot costs only memory)
     if (!c->lctx_b || c->b_slots != n_slots || c->b_ctx_seq < ctx_seq) {
         if (c->lctx_b) {
@@ -1156,8 +1312,14 @@ const char * kasr_info(kasr_ctx * c) {
     o += ", \"devices\": [";
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        const auto device_type = ggml_backend_dev_type(d);
+        const bool is_gpu = device_type == GGML_BACKEND_DEVICE_TYPE_GPU ||
+                            device_type == GGML_BACKEND_DEVICE_TYPE_IGPU;
         o += std::string(i ? ", " : "") + "{\"name\": \"" + json_escape(ggml_backend_dev_name(d)) +
-             "\", \"description\": \"" + json_escape(ggml_backend_dev_description(d)) + "\"}";
+             "\", \"description\": \"" + json_escape(ggml_backend_dev_description(d)) +
+             "\", \"is_gpu\": " + (is_gpu ? "true" : "false") +
+             ", \"is_cpu\": " + (device_type == GGML_BACKEND_DEVICE_TYPE_CPU ? "true" : "false") +
+             ", \"packed_types\": " + packed_device_types(d) + "}";
     }
     o += "], \"cpu_features\": {";
     ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
@@ -1177,16 +1339,67 @@ const char * kasr_info(kasr_ctx * c) {
         char desc[256] = {0};
         llama_model_desc(c->model, desc, sizeof desc);
         std::string d = desc;
-        size_t a = d.find(' '), b = d.rfind(' ');
+        size_t a = d.find(' ');
         o += ", \"decoder_arch\": \"" + json_escape(d.substr(0, a)) + "\"";
-        o += ", \"decoder_type\": \"" + json_escape(b == std::string::npos ? d : d.substr(b + 1)) + "\"";
+        struct tensor_storage {
+            uint64_t tensors = 0;
+            uint64_t elements = 0;
+            uint64_t bytes = 0;
+        };
+        std::map<ggml_type, tensor_storage> storage;
+        std::set<std::string> seen;
+        for (const auto & entry : llama_internal_get_tensor_map(c->model)) {
+            const auto * tensor = entry.second;
+            // A tied or mirrored tensor can occur in more than one backend
+            // context. Count a named decoder weight once in the logical
+            // tensor inventory. This is stored tensor size, not residency.
+            if (!tensor || !seen.insert(entry.first).second) {
+                continue;
+            }
+            auto & stat = storage[tensor->type];
+            ++stat.tensors;
+            stat.elements += static_cast<uint64_t>(ggml_nelements(tensor));
+            stat.bytes += static_cast<uint64_t>(ggml_nbytes(tensor));
+        }
+        const char * dominant = "unknown";
+        uint64_t largest = 0;
+        for (const auto & entry : storage) {
+            if (entry.second.elements > largest) {
+                largest = entry.second.elements;
+                dominant = ggml_type_name(entry.first);
+            }
+        }
+        // Preserve the original string field, with the predominant stored
+        // tensor type by element count. The inventory describes mixed packs.
+        o += ", \"decoder_type\": \"" + json_escape(dominant) + "\"";
+        o += ", \"decoder_tensor_types\": {";
+        bool first_type = true;
+        for (const auto & entry : storage) {
+            if (!first_type) {
+                o += ", ";
+            }
+            first_type = false;
+            const auto & stat = entry.second;
+            o += "\"" + json_escape(ggml_type_name(entry.first)) + "\": {"
+                + "\"type_id\": " + std::to_string(static_cast<int>(entry.first))
+                + ", \"tensors\": " + std::to_string(stat.tensors)
+                + ", \"elements\": " + std::to_string(stat.elements)
+                + ", \"bytes\": " + std::to_string(stat.bytes) + "}";
+        }
+        o += "}";
         o += ", \"decoder_params\": " + std::to_string(llama_model_n_params(c->model));
         o += ", \"decoder_bytes\": " + std::to_string(llama_model_size(c->model));
-        o += ", \"n_threads\": " + std::to_string(llama_n_threads(c->lctx));
-        o += ", \"n_threads_batch\": " + std::to_string(llama_n_threads_batch(c->lctx));
+        o += ", \"n_threads\": " + std::to_string(c->lctx ? llama_n_threads(c->lctx) : c->params.n_threads);
+        o += ", \"n_threads_batch\": " + std::to_string(c->lctx ? llama_n_threads_batch(c->lctx) : c->params.n_threads_batch);
         o += ", \"encoder_threads\": " + std::to_string(c->params.n_threads_batch);
         o += ", \"n_ctx\": " + std::to_string(c->n_ctx);
+        o += ", \"n_ctx_limit\": " + std::to_string(c->params.n_ctx);
+        o += ", \"adaptive_ctx\": " + std::to_string(c->adaptive_ctx ? 1 : 0);
+        o += ", \"adaptive_stream_ctx\": " + std::to_string(c->adaptive_stream_ctx ? 1 : 0);
         o += ", \"n_batch\": " + std::to_string(c->params.n_batch);
+        o += ", \"gpu_ubatch\": " + std::to_string(c->gpu_ubatch);
+        o += ", \"gpu_direct_load\": " + std::string(c->gpu_direct_load ? "true" : "false");
+        o += ", \"demand_encoder\": " + std::string(c->demand_encoder ? "true" : "false");
         o += ", \"flash_attn\": " + std::to_string(c->params.flash_attn);
         o += ", \"kv_type\": " + std::to_string(c->params.kv_type);
         o += ", \"repack\": " + std::to_string(c->params.repack);

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -40,22 +41,51 @@ json::Value read_manifest(const std::filesystem::path& pack) {
   return parse_object(std::string(std::istreambuf_iterator<char>(input), {}), "manifest");
 }
 
+bool matches_device(const json::Value& device, int32_t kind) {
+  auto description = device.string_or("name", "") + " " + device.string_or("description", "");
+  for (char& c : description) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  if (kind == MM_DEVICE_CPU) return device.bool_or("is_cpu", description.starts_with("cpu"));
+  if (!device.bool_or("is_gpu", true)) return false;
+  if (kind == MM_DEVICE_METAL) return description.starts_with("mtl") ||
+                                       description.find("metal") != std::string::npos;
+  if (kind == MM_DEVICE_CUDA) return description.starts_with("cuda") ||
+                                     description.find("nvidia") != std::string::npos;
+  if (kind == MM_DEVICE_HIP) return description.starts_with("rocm") ||
+                                    description.find("radeon") != std::string::npos;
+  return kind == MM_DEVICE_VULKAN && description.starts_with("vulkan");
+}
+
 bool has_device(const json::Value& info, int32_t kind) {
   if (kind == MM_DEVICE_CPU) return true;
   const auto* devices = info.get("devices");
+  return devices && devices->is_array() &&
+      std::any_of(devices->arr.begin(), devices->arr.end(), [kind](const auto& device) {
+        return matches_device(device, kind);
+      });
+}
+
+bool supports_packed_types(const json::Value& info, const json::Value* types, int32_t kind) {
+  if (!kasr_has_packed_weights()) return false;
+  // Old converter manifests only promised packed CPU operation. Never interpret
+  // a missing per-type declaration as proof of accelerator compatibility.
+  if (!types) return kind == MM_DEVICE_CPU;
+  if (!types->is_array() || types->arr.empty()) return false;
+  const auto* devices = info.get("devices");
   if (!devices || !devices->is_array()) return false;
+  bool found = false;
   for (const auto& device : devices->arr) {
-    auto description = device.string_or("name", "") + " " + device.string_or("description", "");
-    for (char& c : description) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (kind == MM_DEVICE_METAL && (description.starts_with("mtl") ||
-                                    description.find("metal") != std::string::npos)) return true;
-    if (kind == MM_DEVICE_CUDA && (description.starts_with("cuda") ||
-                                   description.find("nvidia") != std::string::npos)) return true;
-    if (kind == MM_DEVICE_HIP && (description.starts_with("rocm") ||
-                                  description.find("radeon") != std::string::npos)) return true;
-    if (kind == MM_DEVICE_VULKAN && description.starts_with("vulkan")) return true;
+    if (!matches_device(device, kind)) continue;
+    found = true;
+    const auto* supported = device.get("packed_types");
+    if (!supported || !supported->is_array()) return false;
+    for (const auto& type : types->arr) {
+      if (!type.is_number() || type.num < 44 || type.num > 47 || std::floor(type.num) != type.num ||
+          std::none_of(supported->arr.begin(), supported->arr.end(), [&type](const auto& value) {
+            return value.is_number() && value.num == type.num;
+          })) return false;
+    }
   }
-  return false;
+  return found;
 }
 
 json::Value info(kasr_ctx* engine) {
@@ -113,18 +143,27 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   if (checkpoint->string_or("model", "") != "KittenML/" + std::string(model) ||
       (desc.revision && *desc.revision && checkpoint->string_or("revision", "") != desc.revision))
     throw std::runtime_error("KittenASR checkpoint does not match the requested model or revision");
+  if (const auto* quantization = options.get("checkpoint_quantization")) {
+    if (!quantization->is_string() ||
+        (quantization->str != "none" && quantization->str != "int2" &&
+         quantization->str != "int4" && quantization->str != "int8"))
+      throw std::invalid_argument("Invalid KittenASR checkpoint_quantization");
+    if (checkpoint->string_or("quantization", "") != quantization->str)
+      throw std::runtime_error("KittenASR checkpoint does not match the requested quantization");
+  }
   const auto* converter = manifest.get("converter");
   const bool packed = converter && converter->bool_or("packed", false);
-  if (packed && (device_kind != MM_DEVICE_CPU || !kasr_has_packed_weights()))
-    throw std::runtime_error("Prepare the KittenASR pack for the requested backend; this SDK cannot load packed weights there");
   const auto decoder = pack / "decoder.gguf";
   const auto encoder = pack / "encoder.gguf";
   if (!std::filesystem::is_regular_file(decoder) || !std::filesystem::is_regular_file(encoder))
     throw std::runtime_error("Expected decoder.gguf and encoder.gguf in the native KittenASR pack");
 
   if (!kasr_backend_init(nullptr, nullptr)) throw kasr_error("Initialize KittenASR backends");
-  if (!has_device(info(nullptr), device_kind))
+  const auto available = info(nullptr);
+  if (!has_device(available, device_kind))
     throw std::runtime_error("KittenASR native SDK did not register the requested accelerator");
+  if (packed && !supports_packed_types(available, converter->get("packed_types"), device_kind))
+    throw std::runtime_error("Prepare the KittenASR pack for the requested backend; this SDK cannot load its packed weight types there");
   auto params = kasr_default_params();
   if (const auto count = thread_count(options)) params.n_threads = params.n_threads_batch = count;
   params.use_gpu = device_kind != MM_DEVICE_CPU;
@@ -144,7 +183,11 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
 
 json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, const std::string& hint,
                                 const std::string& prompt, double max_chunk_sec,
-                                const std::function<bool()>& cancelled) const {
+                                const std::function<bool()>& cancelled, int64_t stream_id,
+                                const std::function<void(const std::string&)>& partial,
+                                std::vector<int32_t>* stream_draft) const {
+  if (stream_id != 0 && max_chunk_sec > 0)
+    throw std::invalid_argument("KittenASR streaming does not support chunking");
   const auto language = canonical_language(hint);
   if (!language) return decode_error("Unsupported KittenASR language: " + hint, true);
 
@@ -172,6 +215,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
   std::string tail = "<|im_end|>\n<|im_start|>assistant\n";
   if (!language->empty()) tail += "language " + *language + "<asr_text>";
   std::vector<float> padded;
+  std::string stitched, detected, previous_language;
   const auto infer = [&](size_t start, size_t end) {
     if (cancelled()) throw std::runtime_error("KittenASR request cancelled between chunks");
     const float* samples = input->data() + start;
@@ -183,16 +227,69 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
       count = padded.size();
     }
     kasr_result result{};
-    if (!kasr_transcribe(engine_.get(), samples, static_cast<int32_t>(count), head.c_str(), tail.c_str(),
-                         nullptr, 0, kMaxNewTokens, &result))
-      throw kasr_error("Transcribe with native KittenASR");
+    struct Progress {
+      kasr_ctx* engine;
+      const std::function<bool()>& cancelled;
+      std::function<void(const int32_t*, int32_t)> emit;
+      std::exception_ptr error;
+      int32_t last = 0;
+    } progress{engine_.get(), cancelled, {}, {}, 0};
+    if (partial) {
+      progress.emit = [&](const int32_t* tokens, int32_t count) {
+        const char* output = kasr_detokenize(progress.engine, tokens, count);
+        if (!output) return;
+        std::string raw(output);
+        // Token pieces can split a UTF-8 character. Wait for the remaining bytes before publishing.
+        if (!raw.empty()) {
+          size_t lead = raw.size() - 1;
+          while (lead > 0 && (static_cast<unsigned char>(raw[lead]) & 0xc0) == 0x80) --lead;
+          const auto byte = static_cast<unsigned char>(raw[lead]);
+          const size_t width = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+          if (raw.size() - lead < width) raw.resize(lead);
+        }
+        // Automatic language detection starts with a metadata prefix. An unfinished tag isn't text.
+        if (language->empty() && raw.find("<asr_text>") == std::string::npos) return;
+        if (enriched_) {
+          const size_t open = raw.rfind('[');
+          if (open != std::string::npos && raw.find(']', open) == std::string::npos) raw.resize(open);
+        }
+        const auto part = decode_result(raw, *language, prompt, enriched_);
+        const auto text = stitched + part.string_or(enriched_ ? "enrich_text" : "text", "");
+        const auto current = transcription_result(text, detected, prompt, enriched_);
+        partial(current.string_or("text", ""));
+      };
+    }
+    const auto callback = [](const int32_t* tokens, int32_t count, void* user) -> int32_t {
+      auto& state = *static_cast<Progress*>(user);
+      try {
+        if (state.cancelled()) return 0;
+        // The decoder checks cancellation each step. Format only periodic transcript updates.
+        if (state.emit && count > 0 && (state.last == 0 || count - state.last >= 3)) {
+          state.last = count;
+          state.emit(tokens, count);
+        }
+        return 1;
+      } catch (...) {
+        state.error = std::current_exception();
+        return 0;
+      }
+    };
+    const auto decoded = kasr_transcribe_progress(engine_.get(), samples, static_cast<int32_t>(count),
+        head.c_str(), tail.c_str(), stream_draft ? stream_draft->data() : nullptr,
+        stream_draft ? static_cast<int32_t>(stream_draft->size()) : 0, kMaxNewTokens,
+        stream_id, callback, &progress, &result);
+    if (progress.error) std::rethrow_exception(progress.error);
+    if (!decoded) throw kasr_error("Transcribe with native KittenASR");
     if (result.finish == 2) return decode_error("KittenASR decoder context exhausted");
+    if (stream_draft) {
+      if (result.n_tokens > 0) stream_draft->assign(result.tokens, result.tokens + result.n_tokens);
+      else stream_draft->clear();
+    }
     return decode_result(result.text ? result.text : "", *language, prompt, enriched_);
   };
 
   const size_t chunk_size = max_chunk_sec > 0 ? size_t(max_chunk_sec * kSampleRate) : input->size();
   if (input->size() <= chunk_size) return infer(0, input->size());
-  std::string stitched, detected, previous_language;
   for (size_t start = 0; start < input->size();) {
     const size_t remaining = input->size() - start;
     const size_t end = remaining <= chunk_size ? input->size() : quiet_boundary(*input, start, start + chunk_size);
@@ -208,6 +305,10 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
     start = end;
   }
   return transcription_result(stitched, detected, prompt, enriched_);
+}
+
+void Runtime::release_stream(int64_t stream_id) const {
+  kasr_stream_release(engine_.get(), stream_id);
 }
 
 }  // namespace vc::kitten_asr
