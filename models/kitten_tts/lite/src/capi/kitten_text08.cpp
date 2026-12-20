@@ -60,13 +60,13 @@ kt08_status too_long() {
     return set_error(KT08_ERR_TOO_LONG, "text has more than 1000 characters without a space; split it or remove that part");
 }
 
-std::vector<std::u32string> chunk_list(const std::u32string& text) {
-    return kt08fe::Normalizer08::chunks(normalizer().normalize(text));
+std::vector<std::u32string> chunk_list(const std::u32string& text, bool lowercase = true) {
+    return kt08fe::Normalizer08::chunks(normalizer().normalize(text, lowercase));
 }
 
-std::string chunks_joined(const std::u32string& text) {
+std::string chunks_joined(const std::u32string& text, bool lowercase = true) {
     std::string out;
-    for (const auto& c : chunk_list(text)) {
+    for (const auto& c : chunk_list(text, lowercase)) {
         if (!out.empty()) out.push_back('\n');
         out += kt08fe::u32_to_utf8(c);
     }
@@ -85,6 +85,16 @@ kt08_status guarded(F&& f) {
         return set_error(KT08_ERR_RUNTIME, "text front end: unknown error");
     }
 }
+kt08_status text_chunks(const char* text, char* out, size_t capacity, size_t* out_size, bool lowercase) {
+    if (!text || !out_size) return set_error(KT08_ERR_ARGUMENT, "text_utf8 and out_size are required");
+    return guarded([&] {
+        std::u32string u;
+        if (!to_u32(text, u)) return set_error(KT08_ERR_ARGUMENT, "text_utf8 is not valid UTF-8");
+        if (has_long_run(u)) return too_long();
+        return give(chunks_joined(u, lowercase), out, capacity, out_size);
+    });
+}
+
 }  // namespace
 
 extern "C" {
@@ -109,13 +119,11 @@ kt08_status kt08_phonemizer_load(const char* en_rules_path, const char* en_list_
 void kt08_phonemizer_free(kt08_phonemizer* ph) { delete ph; }
 
 kt08_status kt08_text_chunks(const char* text, char* out, size_t capacity, size_t* out_size) {
-    if (!text || !out_size) return set_error(KT08_ERR_ARGUMENT, "text_utf8 and out_size are required");
-    return guarded([&] {
-        std::u32string u;
-        if (!to_u32(text, u)) return set_error(KT08_ERR_ARGUMENT, "text_utf8 is not valid UTF-8");
-        if (has_long_run(u)) return too_long();
-        return give(chunks_joined(u), out, capacity, out_size);
-    });
+    return text_chunks(text, out, capacity, out_size, true);
+}
+
+kt08_status kt08_legacy_text_chunks_preserve_case(const char* text, char* out, size_t capacity, size_t* out_size) {
+    return text_chunks(text, out, capacity, out_size, false);
 }
 
 kt08_status kt08_chunk_to_phonemes(kt08_phonemizer* ph, const char* chunk, char* out, size_t capacity,

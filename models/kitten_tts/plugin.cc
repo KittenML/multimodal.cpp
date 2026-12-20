@@ -151,9 +151,9 @@ struct Chunk {
 class TextFrontend {
  public:
   TextFrontend(const Pack& pack, const fs::path& root, const fs::path& g2p_dir, const fs::path& data,
-               bool legacy_native_parity, const std::string& legacy_espeak_helper,
+               bool legacy_native_parity, bool legacy_preserve_text_case, const std::string& legacy_espeak_helper,
                const std::string& legacy_espeak_data)
-      : legacy_native_parity_(legacy_native_parity) {
+      : legacy_native_parity_(legacy_native_parity), legacy_preserve_text_case_(legacy_preserve_text_case) {
     if (pack.tiny) {
       const auto g2p = g2p_dir.string();
       const auto rules = data.string();
@@ -192,7 +192,7 @@ class TextFrontend {
       }
     } else {
       const auto normalized = read_string([&](char* out, size_t capacity, size_t* size) {
-        return kt08_text_chunks(text.c_str(), out, capacity, size);
+        return legacy_text_chunks(text, out, capacity, size);
       });
       for (const auto& line : lines(normalized)) {
         if (stopped()) return {};
@@ -243,6 +243,13 @@ class TextFrontend {
     return text;
   }
 
+  kt08_status legacy_text_chunks(const std::string& text, char* out, size_t capacity, size_t* size) const {
+#ifdef KT08_LEGACY_TEXT_PRESERVE_CASE_API
+    if (legacy_preserve_text_case_) return kt08_legacy_text_chunks_preserve_case(text.c_str(), out, capacity, size);
+#endif
+    return kt08_text_chunks(text.c_str(), out, capacity, size);
+  }
+
   static std::vector<std::string> lines(std::string_view value) {
     std::vector<std::string> result;
     while (!value.empty()) {
@@ -258,6 +265,7 @@ class TextFrontend {
   std::unique_ptr<kt08_phonemizer, decltype(&kt08_phonemizer_free)> legacy_{nullptr, &kt08_phonemizer_free};
   std::unique_ptr<mm_kitten::LegacyEspeakHelper> legacy_espeak_;
   bool legacy_native_parity_ = false;
+  bool legacy_preserve_text_case_ = false;
   std::timed_mutex mutex_;
 };
 #endif
@@ -389,12 +397,21 @@ class Instance final : public vc::ModelInstance {
         throw std::invalid_argument("legacy_native_parity requires native Mini 0.8 text input");
 #endif
     }
+    const bool legacy_preserve_text_case = options.bool_or("legacy_preserve_text_case", false);
+    if (legacy_preserve_text_case) {
+#if !defined(MM_KITTEN_NATIVE) || !defined(KT08_LEGACY_TEXT_PRESERVE_CASE_API)
+      throw std::invalid_argument("legacy_preserve_text_case requires a native SDK with the legacy text case API");
+#else
+      if (!legacy_native_parity_ || pack_.tiny || input != "text")
+        throw std::invalid_argument("legacy_preserve_text_case requires native Mini 0.8 legacy_native_parity text input");
+#endif
+    }
     if (!legacy_espeak_helper.empty() && !legacy_native_parity_)
       throw std::invalid_argument("legacy_espeak_helper requires native Mini 0.8 legacy_native_parity text input");
     if (input == "text") {
 #ifdef MM_KITTEN_TEXT
       frontend_ = std::make_unique<TextFrontend>(pack_, root, g2p_dir, data_dir, legacy_native_parity_,
-                                                legacy_espeak_helper, legacy_espeak_data);
+                                                legacy_preserve_text_case, legacy_espeak_helper, legacy_espeak_data);
 #else
       throw std::invalid_argument("KittenTTS text requires the Kitten Inference Lite SDK");
 #endif

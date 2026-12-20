@@ -320,6 +320,12 @@ KT08_API void kt08_phonemizer_free(kt08_phonemizer* phonemizer);
  * (the Python default of generate()) is not supported: its phonemes were not validated against the package. */
 KT08_API kt08_status kt08_text_chunks(const char* text_utf8, char* out, size_t capacity, size_t* out_size);
 
+/* Explicit hosted legacy text mode: same normalization, chunking and bounds,
+ * preserving original case for phonemizer context. Existing text APIs remain unchanged. */
+#define KT08_LEGACY_TEXT_PRESERVE_CASE_API 1
+KT08_API kt08_status kt08_legacy_text_chunks_preserve_case(const char* text_utf8, char* out,
+                                                           size_t capacity, size_t* out_size);
+
 /* Phonemes of one chunk from kt08_text_chunks (the chunk is not normalised again; pass only such chunks). */
 KT08_API kt08_status kt08_chunk_to_phonemes(kt08_phonemizer* phonemizer, const char* chunk_utf8, char* out,
                                             size_t capacity, size_t* out_size);

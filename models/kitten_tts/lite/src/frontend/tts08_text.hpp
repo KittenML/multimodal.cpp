@@ -21,6 +21,8 @@ public:
     Normalizer08();
     // Normalised text (lower case, numbers/currency/times... in words, one space between words).
     std::u32string normalize(const std::u32string& text) const;
+    // Explicitly preserve case for hosted legacy text. Existing callers retain lowercase normalization.
+    std::u32string normalize(const std::u32string& text, bool lowercase) const;
     // chunk_text(text, max_len=400): sentence chunks, each ending in . ! ? , ; or :
     static std::vector<std::u32string> chunks(const std::u32string& normalized, size_t max_len = 400);
 

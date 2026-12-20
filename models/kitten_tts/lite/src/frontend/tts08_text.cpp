@@ -497,13 +497,19 @@ Normalizer08::Normalizer08() {
 }
 
 U Normalizer08::normalize(const U& in) const {
+    return normalize(in, true);
+}
+
+U Normalizer08::normalize(const U& in, bool lowercase) const {
     U text = in;  // normalize_unicode (NFC): not applied, see the file comment
     U tmp;
     for (const Rule& r : rules_) {
         if (sub(r.re, r.fn, text, tmp)) text.swap(tmp);
         if (r.strip_after) strip_in_place(text);
     }
-    for (auto& c : text) c = cp_lower(c);  // to_lowercase
+    if (lowercase) {
+        for (auto& c : text) c = cp_lower(c);  // to_lowercase
+    }
     // remove_extra_whitespace: \s+ -> " ", strip
     U out;
     out.reserve(text.size());

@@ -11,6 +11,16 @@ void require(bool value, const char* message) {
   if (!value) throw std::runtime_error(message);
 }
 
+using TextChunks = kt08_status (*)(const char*, char*, size_t, size_t*);
+std::string text_chunks(TextChunks fn, const char* text) {
+  size_t size = 0;
+  require(fn(text, nullptr, 0, &size) == KT08_OK && size > 0, "chunk size query failed");
+  std::vector<char> output(size);
+  require(fn(text, output.data(), output.size(), &size) == KT08_OK, "chunk normalization failed");
+  require(size == output.size(), "chunk size changed");
+  return output.data();
+}
+
 using Tokenize = kt08_status (*)(const char*, int32_t*, size_t, size_t*);
 
 std::vector<int32_t> tokenize(Tokenize fn, const char* text) {
@@ -25,6 +35,22 @@ std::vector<int32_t> tokenize(Tokenize fn, const char* text) {
 
 int main() {
   try {
+    // Explicit case-preserving hosted option leaves the established phone path intact.
+    const char* dialogue = "Welcome back! How can I help you today?";
+    require(text_chunks(kt08_text_chunks, dialogue) == "welcome back!\nhow can i help you today?",
+            "existing lowercase text semantics changed");
+#ifdef KT08_LEGACY_TEXT_PRESERVE_CASE_API
+    require(text_chunks(kt08_legacy_text_chunks_preserve_case, dialogue) == "Welcome back!\nHow can I help you today?",
+            "hosted legacy text lost case");
+    require(text_chunks(kt08_legacy_text_chunks_preserve_case, "No, THANK YOU. I can wait.") == "No, THANK YOU.\nI can wait.",
+            "general case preservation or sentence boundary changed");
+    size_t text_capacity = 0;
+    require(kt08_legacy_text_chunks_preserve_case("\xff", nullptr, 0, &text_capacity) == KT08_ERR_ARGUMENT,
+            "malformed UTF-8 accepted");
+    const std::string too_long(1001, 'A');
+    require(kt08_legacy_text_chunks_preserve_case(too_long.c_str(), nullptr, 0, &text_capacity) == KT08_ERR_TOO_LONG,
+            "existing unbroken-run bounds changed");
+#endif
     // Pinned original source inserts a pad at both ends. The existing
     // ONNX-style path also inserts its ellipsis token, which remains valid.
     const char* hello = "h\xc9\x99l\xcb\x88o\xca\x8a";
