@@ -23,6 +23,8 @@ if(TARGET mm_kitten_lite_sdk)
   mm_add_test(mm_kitten_legacy_native_api_test SOURCES kitten_legacy_native_api_test.cc
     LIBS mm_kitten_lite_sdk LABELS cpu)
 endif()
+mm_add_test(mm_kitten_legacy_espeak_helper_test SOURCES kitten_legacy_espeak_helper_test.cc
+  LIBS mm_core_static LABELS cpu)
 
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)

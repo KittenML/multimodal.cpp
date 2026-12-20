@@ -189,11 +189,13 @@ std::vector<U32> restore(std::vector<U32> text, std::vector<Mark> marks) {
 
 // ---------------------------------------------------------------- EspeakWrapper.text_to_phonemes + _postprocess_line
 bool g_remove_flags = true;
+bool g_legacy_kitten_tts08 = false;
 
 U32 text_to_phonemes(const U32& chunk) {
   std::string s = enc(chunk);
   const void* p = s.c_str();
-  const int mode = 0x02 | (0x01 << 7) | (0x0361 << 8);  // IPA, tie U+0361 inside multi-letter phonemes
+  // Legacy Kitten uses the phonemizer default no-tie IPA mode. Mithi keeps its original tie mode.
+  const int mode = g_legacy_kitten_tts08 ? (0x02 | ('_' << 8)) : (0x02 | (0x01 << 7) | (0x0361 << 8));
   std::vector<std::string> res;
   while (p != nullptr) {
     const char* r = espeak_TextToPhonemes(&p, espeakCHARS_UTF8, mode);
@@ -236,7 +238,7 @@ U32 postprocess_line(U32 line) {
   for (;;) {  // line.split(' ')
     size_t j = line.find(U' ', i);
     U32 w = pstrip(line.substr(i, j == U32::npos ? U32::npos : j - i));
-    w = rep(w, U"͡", U"^");
+    w = g_legacy_kitten_tts08 ? rep(w, U"_", U"") : rep(w, U"͡", U"^");
     out += w + U" ";
     if (j == U32::npos) break;
     i = j + 1;
@@ -370,10 +372,14 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[k], "--data") && k + 1 < argc) data = argv[++k];
     else if (!std::strcmp(argv[k], "--voice") && k + 1 < argc) voice = argv[++k];
     else if (!std::strcmp(argv[k], "--keep-flags")) g_remove_flags = false;
+    else if (!std::strcmp(argv[k], "--legacy-kitten-tts08")) {
+      g_legacy_kitten_tts08 = true;
+      g_remove_flags = false;  // phonemizer 3.3 default language-switch policy
+    }
     else if (!std::strcmp(argv[k], "--text")) selftest = true;
   }
   if (!data || !voice) {
-    std::fprintf(stderr, "usage: multimodal-gpl-g2p --data DIR --voice CODE [--keep-flags] [--text  (stdin lines)]\n");
+    std::fprintf(stderr, "usage: multimodal-gpl-g2p --data DIR --voice CODE [--keep-flags] [--legacy-kitten-tts08] [--text  (stdin lines)]\n");
     return 2;
   }
   if (espeak_Initialize(AUDIO_OUTPUT_SYNCHRONOUS, 0, data, 0) <= 0) {
@@ -398,6 +404,12 @@ int main(int argc, char** argv) {
       std::printf("%s\n", lines.empty() ? "" : enc(lines[0]).c_str());
     }
     return 0;
+  }
+  if (g_legacy_kitten_tts08) {
+    const char* data_path = nullptr;
+    const char* version = espeak_Info(&data_path);
+    write_frame("{\"ready\": true, \"mode\": \"legacy-kitten-tts08\", \"version\": " +
+                jstr(version ? version : "") + "}");
   }
   std::string f;
   while (read_frame(&f)) {

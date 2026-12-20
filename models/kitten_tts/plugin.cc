@@ -21,6 +21,9 @@
 #if defined(MM_KITTEN_TEXT) || defined(MM_KITTEN_NATIVE)
 #include <kitten_tts08.h>
 #endif
+#ifdef MM_KITTEN_TEXT
+#include "legacy_espeak_helper.h"
+#endif
 #ifndef MM_KITTEN_NATIVE
 #include <onnxruntime_cxx_api.h>
 #endif
@@ -148,7 +151,8 @@ struct Chunk {
 class TextFrontend {
  public:
   TextFrontend(const Pack& pack, const fs::path& root, const fs::path& g2p_dir, const fs::path& data,
-               bool legacy_native_parity)
+               bool legacy_native_parity, const std::string& legacy_espeak_helper,
+               const std::string& legacy_espeak_data)
       : legacy_native_parity_(legacy_native_parity) {
     if (pack.tiny) {
       const auto g2p = g2p_dir.string();
@@ -158,6 +162,8 @@ class TextFrontend {
               pack.language == "en" ? g2p.c_str() : nullptr,
               pack.language == "en" ? nullptr : rules.c_str(), &frontend));
       tiny_.reset(frontend);
+    } else if (!legacy_espeak_helper.empty()) {
+      legacy_espeak_ = std::make_unique<mm_kitten::LegacyEspeakHelper>(legacy_espeak_helper, legacy_espeak_data);
     } else {
       kt08_phonemizer* frontend = nullptr;
       require(kt08_phonemizer_load((data / "en_rules").string().c_str(), (data / "en_list").string().c_str(),
@@ -190,9 +196,16 @@ class TextFrontend {
       });
       for (const auto& line : lines(normalized)) {
         if (stopped()) return {};
-        const auto phonemes = read_string([&](char* out, size_t capacity, size_t* size) {
-          return kt08_chunk_to_phonemes(legacy_.get(), line.c_str(), out, capacity, size);
-        });
+        std::string phonemes;
+        if (legacy_espeak_) {
+          auto output = legacy_espeak_->phonemize(line, stopped);
+          if (!output) return {};
+          phonemes = std::move(*output);
+        } else {
+          phonemes = read_string([&](char* out, size_t capacity, size_t* size) {
+            return kt08_chunk_to_phonemes(legacy_.get(), line.c_str(), out, capacity, size);
+          });
+        }
         std::array<int32_t, kMaxTokens> ids{};
         size_t count = 0;
 #ifdef KT08_LEGACY_NATIVE_PARITY_API
@@ -243,6 +256,7 @@ class TextFrontend {
 
   std::unique_ptr<kt08_tiny_frontend, decltype(&kt08_tiny_frontend_free)> tiny_{nullptr, &kt08_tiny_frontend_free};
   std::unique_ptr<kt08_phonemizer, decltype(&kt08_phonemizer_free)> legacy_{nullptr, &kt08_phonemizer_free};
+  std::unique_ptr<mm_kitten::LegacyEspeakHelper> legacy_espeak_;
   bool legacy_native_parity_ = false;
   std::timed_mutex mutex_;
 };
@@ -346,6 +360,10 @@ class Instance final : public vc::ModelInstance {
       throw std::runtime_error("unexpected KittenTTS graph signature");
 #endif
     const auto options = object(ctx.options_json);
+    const auto legacy_espeak_helper = options.string_or("legacy_espeak_helper", "");
+    const auto legacy_espeak_data = options.string_or("legacy_espeak_data", "");
+    if (legacy_espeak_helper.empty() != legacy_espeak_data.empty())
+      throw std::invalid_argument("legacy_espeak_helper and legacy_espeak_data must be configured together");
 #ifdef MM_KITTEN_TEXT
     // "g2p" (tiny English) / "phonemizer_data" (0.8 and non-English): a directory or .tar, default inside the pack.
     const fs::path root(vc::resolve_data_dir(ctx.desc->pack));
@@ -356,7 +374,7 @@ class Instance final : public vc::ModelInstance {
     };
     const fs::path g2p_dir = tiny_english ? text_dir("g2p", "g2p") : root / "g2p";
     const fs::path data_dir = tiny_english ? root / "phonemizer-data" : text_dir("phonemizer_data", "phonemizer-data");
-    const auto has_text_data = fs::exists(tiny_english ? g2p_dir : data_dir);
+    const auto has_text_data = !legacy_espeak_helper.empty() || fs::exists(tiny_english ? g2p_dir : data_dir);
 #else
     constexpr bool has_text_data = false;
 #endif
@@ -371,9 +389,12 @@ class Instance final : public vc::ModelInstance {
         throw std::invalid_argument("legacy_native_parity requires native Mini 0.8 text input");
 #endif
     }
+    if (!legacy_espeak_helper.empty() && !legacy_native_parity_)
+      throw std::invalid_argument("legacy_espeak_helper requires native Mini 0.8 legacy_native_parity text input");
     if (input == "text") {
 #ifdef MM_KITTEN_TEXT
-      frontend_ = std::make_unique<TextFrontend>(pack_, root, g2p_dir, data_dir, legacy_native_parity_);
+      frontend_ = std::make_unique<TextFrontend>(pack_, root, g2p_dir, data_dir, legacy_native_parity_,
+                                                legacy_espeak_helper, legacy_espeak_data);
 #else
       throw std::invalid_argument("KittenTTS text requires the Kitten Inference Lite SDK");
 #endif
