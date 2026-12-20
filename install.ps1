@@ -131,8 +131,10 @@ $parent = Join-Path $env:LOCALAPPDATA 'Programs'
 $prefix = Join-Path $parent 'Multimodal.cpp'
 $bin = Join-Path $prefix 'bin'
 $archive = "multimodal-$Version-$platform-$backend.zip"
-$work = Join-Path $parent ('.multimodal-install-' + [guid]::NewGuid())
-$staged = Join-Path $work 'release'
+# Keep the fresh staging directory short for the Windows PowerShell ZIP API.
+# It stays beside the installation for the existing same-volume move and rollback.
+$work = Join-Path $parent ('.mm-' + [guid]::NewGuid().ToString('N'))
+$staged = Join-Path $work 'r'
 $previous = Join-Path $work 'previous'
 $archivePath = Join-Path $work $archive
 $checksums = Join-Path $work 'SHA256SUMS'
