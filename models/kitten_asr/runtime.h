@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 #include "../../core/src/registry/json_lite.h"
 #include "multimodal.h"
@@ -25,7 +26,12 @@ class Runtime {
                          const std::function<void(const std::string&)>& partial = {},
                          std::vector<int32_t>* stream_draft = nullptr) const;
 
-  // Called on the same worker as transcribe; the SDK keeps at most one stream's decoder prefix.
+  // Configured before threads start. Upload preparation is separate, while
+  // every SDK call and borrowed result copy stays on the original owner.
+  using UploadDispatch = std::function<void(std::function<void()>)>;
+  void set_upload_dispatch(UploadDispatch dispatch) { upload_dispatch_ = std::move(dispatch); }
+
+  // Called on the original SDK-owning worker; the SDK keeps at most one stream's decoder prefix.
   void release_stream(int64_t stream_id) const;
   bool prioritize_final() const { return prioritize_final_; }
   bool preempt_snapshot() const { return preempt_snapshot_; }
@@ -36,6 +42,7 @@ class Runtime {
   bool prioritize_final_ = false;
   bool preempt_snapshot_ = false;
   int32_t upload_batch_slots_ = 1;
+  UploadDispatch upload_dispatch_;
 };
 
 }  // namespace vc::kitten_asr

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
+#include <utility>
 
 #include "native_result.h"
 #include "vc/audio.h"
@@ -332,6 +333,11 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
   const std::string head = "<|im_start|>system\n" + context + "<|im_end|>\n<|im_start|>user\n";
   std::string tail = "<|im_end|>\n<|im_start|>assistant\n";
   if (!language->empty()) tail += "language " + *language + "<asr_text>";
+  const bool cooperative = stream_id == 0 && bool(upload_dispatch_);
+  const auto sdk_call = [&](auto&& call) {
+    if (cooperative) upload_dispatch_(std::forward<decltype(call)>(call));
+    else call();
+  };
   std::vector<float> padded;
   std::string stitched, detected, previous_language;
   const auto infer = [&](size_t start, size_t end) {
@@ -344,66 +350,74 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
       samples = padded.data();
       count = padded.size();
     }
-    kasr_result result{};
-    struct Progress {
-      kasr_ctx* engine;
-      const std::function<bool()>& cancelled;
-      std::function<void(const int32_t*, int32_t)> emit;
-      std::exception_ptr error;
-      int32_t last = 0;
-    } progress{engine_.get(), cancelled, {}, {}, 0};
-    if (partial) {
-      progress.emit = [&](const int32_t* tokens, int32_t count) {
-        const char* output = kasr_detokenize(progress.engine, tokens, count);
-        if (!output) return;
-        std::string raw(output);
-        // Token pieces can split a UTF-8 character. Wait for the remaining bytes before publishing.
-        if (!raw.empty()) {
-          size_t lead = raw.size() - 1;
-          while (lead > 0 && (static_cast<unsigned char>(raw[lead]) & 0xc0) == 0x80) --lead;
-          const auto byte = static_cast<unsigned char>(raw[lead]);
-          const size_t width = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
-          if (raw.size() - lead < width) raw.resize(lead);
-        }
-        // Automatic language detection starts with a metadata prefix. An unfinished tag isn't text.
-        if (language->empty() && raw.find("<asr_text>") == std::string::npos) return;
-        if (enriched_) {
-          const size_t open = raw.rfind('[');
-          if (open != std::string::npos && raw.find(']', open) == std::string::npos) raw.resize(open);
-        }
-        const auto part = decode_result(raw, *language, prompt, enriched_);
-        const auto text = stitched + part.string_or(enriched_ ? "enrich_text" : "text", "");
-        const auto current = transcription_result(text, detected, prompt, enriched_);
-        partial(current.string_or("text", ""));
-      };
-    }
-    const auto callback = [](const int32_t* tokens, int32_t count, void* user) -> int32_t {
-      auto& state = *static_cast<Progress*>(user);
-      try {
-        if (state.cancelled()) return 0;
-        // The decoder checks cancellation each step. Format only periodic transcript updates.
-        if (state.emit && count > 0 && (state.last == 0 || count - state.last >= 3)) {
-          state.last = count;
-          state.emit(tokens, count);
-        }
-        return 1;
-      } catch (...) {
-        state.error = std::current_exception();
-        return 0;
+    json::Value output;
+    sdk_call([&] {
+      if (cooperative && cancelled()) throw std::runtime_error("KittenASR request cancelled before SDK call");
+      kasr_result result{};
+      struct Progress {
+        kasr_ctx* engine;
+        const std::function<bool()>& cancelled;
+        std::function<void(const int32_t*, int32_t)> emit;
+        std::exception_ptr error;
+        int32_t last = 0;
+      } progress{engine_.get(), cancelled, {}, {}, 0};
+      if (partial) {
+        progress.emit = [&](const int32_t* tokens, int32_t count) {
+          const char* output = kasr_detokenize(progress.engine, tokens, count);
+          if (!output) return;
+          std::string raw(output);
+          // Token pieces can split a UTF-8 character. Wait for the remaining bytes before publishing.
+          if (!raw.empty()) {
+            size_t lead = raw.size() - 1;
+            while (lead > 0 && (static_cast<unsigned char>(raw[lead]) & 0xc0) == 0x80) --lead;
+            const auto byte = static_cast<unsigned char>(raw[lead]);
+            const size_t width = byte < 0x80 ? 1 : byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+            if (raw.size() - lead < width) raw.resize(lead);
+          }
+          // Automatic language detection starts with a metadata prefix. An unfinished tag isn't text.
+          if (language->empty() && raw.find("<asr_text>") == std::string::npos) return;
+          if (enriched_) {
+            const size_t open = raw.rfind('[');
+            if (open != std::string::npos && raw.find(']', open) == std::string::npos) raw.resize(open);
+          }
+          const auto part = decode_result(raw, *language, prompt, enriched_);
+          const auto text = stitched + part.string_or(enriched_ ? "enrich_text" : "text", "");
+          const auto current = transcription_result(text, detected, prompt, enriched_);
+          partial(current.string_or("text", ""));
+        };
       }
-    };
-    const auto decoded = kasr_transcribe_progress(engine_.get(), samples, static_cast<int32_t>(count),
-        head.c_str(), tail.c_str(), stream_draft ? stream_draft->data() : nullptr,
-        stream_draft ? static_cast<int32_t>(stream_draft->size()) : 0, kMaxNewTokens,
-        stream_id, callback, &progress, &result);
-    if (progress.error) std::rethrow_exception(progress.error);
-    if (!decoded) throw kasr_error("Transcribe with native KittenASR");
-    if (result.finish == 2) return decode_error("KittenASR decoder context exhausted");
-    if (stream_draft) {
-      if (result.n_tokens > 0) stream_draft->assign(result.tokens, result.tokens + result.n_tokens);
-      else stream_draft->clear();
-    }
-    return decode_result(result.text ? result.text : "", *language, prompt, enriched_);
+      const auto callback = [](const int32_t* tokens, int32_t count, void* user) -> int32_t {
+        auto& state = *static_cast<Progress*>(user);
+        try {
+          if (state.cancelled()) return 0;
+          // The decoder checks cancellation each step. Format only periodic transcript updates.
+          if (state.emit && count > 0 && (state.last == 0 || count - state.last >= 3)) {
+            state.last = count;
+            state.emit(tokens, count);
+          }
+          return 1;
+        } catch (...) {
+          state.error = std::current_exception();
+          return 0;
+        }
+      };
+      const auto decoded = kasr_transcribe_progress(engine_.get(), samples, static_cast<int32_t>(count),
+          head.c_str(), tail.c_str(), stream_draft ? stream_draft->data() : nullptr,
+          stream_draft ? static_cast<int32_t>(stream_draft->size()) : 0, kMaxNewTokens,
+          stream_id, callback, &progress, &result);
+      if (progress.error) std::rethrow_exception(progress.error);
+      if (!decoded) throw kasr_error("Transcribe with native KittenASR");
+      if (result.finish == 2) {
+        output = decode_error("KittenASR decoder context exhausted");
+        return;
+      }
+      if (stream_draft) {
+        if (result.n_tokens > 0) stream_draft->assign(result.tokens, result.tokens + result.n_tokens);
+        else stream_draft->clear();
+      }
+      output = decode_result(result.text ? result.text : "", *language, prompt, enriched_);
+    });
+    return output;
   };
 
   const size_t chunk_size = max_chunk_sec > 0 ? size_t(max_chunk_sec * kSampleRate) : input->size();
@@ -451,15 +465,21 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
           lengths[i] = static_cast<int32_t>(length);
         }
         const auto n = static_cast<int32_t>(count);
-        if (!kasr_transcribe_batch(engine_.get(), n, waveforms.data(), lengths.data(), head.c_str(), tail.c_str(),
-                                   budgets.data(), n, results.data()))
-          throw kasr_error("Transcribe KittenASR upload batch");
-        if (cancelled()) throw std::runtime_error("KittenASR request cancelled after upload group");
+        std::vector<std::optional<json::Value>> copied;
+        sdk_call([&] {
+          if (cooperative && cancelled()) throw std::runtime_error("KittenASR request cancelled before SDK batch");
+          if (!kasr_transcribe_batch(engine_.get(), n, waveforms.data(), lengths.data(), head.c_str(), tail.c_str(),
+                                     budgets.data(), n, results.data()))
+            throw kasr_error("Transcribe KittenASR upload batch");
+          if (cancelled()) throw std::runtime_error("KittenASR request cancelled after upload group");
+          copied = materialize_upload_results(results, [&](const kasr_result& result) {
+            return result.finish == 2 ? decode_error("KittenASR decoder context exhausted")
+                : decode_result(result.text ? result.text : "", *language, prompt, enriched_);
+          });
+        });
+        // Unstarted fallback may dispatch its own SDK task from this CPU worker.
         json::Value failure;
-        const bool complete = consume_upload_results(results, [&](const kasr_result& result) {
-          return result.finish == 2 ? decode_error("KittenASR decoder context exhausted")
-              : decode_result(result.text ? result.text : "", *language, prompt, enriched_);
-        }, [&](size_t i) {
+        const bool complete = consume_owned_upload_results(std::move(copied), [&](size_t i) {
           return infer(windows[i].start, windows[i].end);
         }, [&](json::Value part) {
           if (part.get("error")) {

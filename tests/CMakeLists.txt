@@ -17,6 +17,7 @@ mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static L
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_kitten_upload_dispatch_test SOURCES kitten_upload_dispatch_test.cc LIBS Threads::Threads LABELS cpu)
 mm_add_test(mm_kitten_asr_upload_windows_test SOURCES kitten_asr_upload_windows_test.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LABELS cpu)
 mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LABELS cpu)

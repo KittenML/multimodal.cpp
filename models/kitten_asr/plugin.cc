@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "runtime.h"
+#include "upload_dispatch.h"
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/registry.h"
@@ -54,8 +55,24 @@ struct Job {
 
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, std::unique_ptr<vc::kitten_asr::Runtime> runtime)
-      : sink_(sink), runtime_(std::move(runtime)), worker_([this] { work(); }) {}
+  Instance(vc::EventSink* sink, std::unique_ptr<vc::kitten_asr::Runtime> runtime, bool cooperative_upload)
+      : sink_(sink), runtime_(std::move(runtime)), cooperative_upload_(cooperative_upload) {
+    if (cooperative_upload_)
+      runtime_->set_upload_dispatch([this](std::function<void()> call) { dispatch_upload(std::move(call)); });
+    try {
+      worker_ = std::thread([this] { work(false); });
+      if (cooperative_upload_) upload_worker_ = std::thread([this] { work(true); });
+    } catch (...) {
+      {
+        std::lock_guard lock(mutex_);
+        stopping_ = true;
+      }
+      ready_.notify_all();
+      if (worker_.joinable()) worker_.join();
+      if (upload_worker_.joinable()) upload_worker_.join();
+      throw;
+    }
+  }
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -119,7 +136,7 @@ class Instance final : public vc::ModelInstance {
     std::lock_guard lock(mutex_);
     if (stopping_) return Status::Error(MM_ERR_NOT_READY, "KittenASR is shutting down");
     streams_.emplace(handle.id, std::move(job));
-    ready_.notify_one(); // an idle stream still has a deadline
+    wake(); // an idle stream still has a deadline
     return Status::Ok();
   }
 
@@ -184,11 +201,17 @@ class Instance final : public vc::ModelInstance {
     const int32_t status = reason == MM_CANCEL_DEADLINE ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED;
     std::lock_guard lock(mutex_);
     if (active_ && active_->id == id) active_->cancellation = status;
+    if (active_upload_ && active_upload_->id == id) active_upload_->cancellation = status;
     for (const auto& job : queue_) {
       if (job->id != id) continue;
       job->cancellation = status;
       // A queued request that never started has no reader of its PCM.
       if (job != active_) std::vector<float>().swap(job->pcm);
+    }
+    for (const auto& job : upload_queue_) {
+      if (job->id != id) continue;
+      job->cancellation = status;
+      if (job != active_upload_) std::vector<float>().swap(job->pcm);
     }
     if (const auto it = streams_.find(id); it != streams_.end()) {
       it->second->cancellation = status;
@@ -204,14 +227,17 @@ class Instance final : public vc::ModelInstance {
       if (stopping_) return;
       stopping_ = true;
       if (active_) active_->cancellation = MM_ERR_CANCELLED;
+      if (active_upload_) active_upload_->cancellation = MM_ERR_CANCELLED;
       for (const auto& job : queue_) job->cancellation = MM_ERR_CANCELLED;
+      for (const auto& job : upload_queue_) job->cancellation = MM_ERR_CANCELLED;
       for (const auto& [id, job] : streams_) {
         job->cancellation = MM_ERR_CANCELLED;
         enqueue(job);
       }
     }
-    ready_.notify_one();
+    ready_.notify_all();
     worker_.join();
+    if (upload_worker_.joinable()) upload_worker_.join();
   }
 
  private:
@@ -223,12 +249,28 @@ class Instance final : public vc::ModelInstance {
     return Status::Ok();
   }
 
+  void wake() {
+    if (cooperative_upload_) ready_.notify_all();
+    else ready_.notify_one();
+  }
+
+  void dispatch_upload(std::function<void()> call) {
+    std::future<void> complete;
+    {
+      std::lock_guard lock(mutex_);
+      complete = sdk_commands_.submit(std::move(call), stopping_);
+    }
+    wake();
+    complete.get();
+  }
+
   // All callers hold mutex_. Coalesce pending updates; the worker takes the newest audio snapshot.
   void enqueue(const std::shared_ptr<Job>& job) {
     if (job->queued || job->finished) return;
-    queue_.push_back(job);
+    auto& queue = cooperative_upload_ && !job->streaming ? upload_queue_ : queue_;
+    queue.push_back(job);
     job->queued = true;
-    ready_.notify_one();
+    wake();
   }
 
   // Committed audio supersedes speculative snapshots. Keep complete uploads and earlier commits in their order.
@@ -251,7 +293,7 @@ class Instance final : public vc::ModelInstance {
       std::rotate(first_snapshot, it, std::next(it));
       ++first_snapshot;
     }
-    ready_.notify_one();
+    wake();
   }
 
   Status transcribe(Job& job, const std::vector<float>& pcm, bool final, vc::EventRecord* transcript,
@@ -280,9 +322,10 @@ class Instance final : public vc::ModelInstance {
       // Give queued complete work a chance at the next safe inference boundary. A new stream
       // must receive its first partial before it can yield; a closed stream can finish normally.
       if (job.preempt_snapshot && !final && !job.closed && job.has_snapshot &&
-          std::any_of(queue_.begin(), queue_.end(), [](const auto& waiting) {
-            return !waiting->finished && waiting->cancellation == MM_OK && (!waiting->streaming || waiting->closed);
-          })) {
+          ((cooperative_upload_ && (!upload_queue_.empty() || !sdk_commands_.empty())) ||
+           std::any_of(queue_.begin(), queue_.end(), [](const auto& waiting) {
+             return !waiting->finished && waiting->cancellation == MM_OK && (!waiting->streaming || waiting->closed);
+           }))) {
         *yielded = true;
         return true;
       }
@@ -322,31 +365,46 @@ class Instance final : public vc::ModelInstance {
     return Status::Ok();
   }
 
-  void work() {
+  void work(bool upload) {
+    auto& queue = upload ? upload_queue_ : queue_;
+    auto& active = upload ? active_upload_ : active_;
     for (;;) {
       std::unique_lock lock(mutex_);
-      while (!stopping_) {
-        const int64_t now = vc::monotonic_ns();
-        int64_t next = 0;
-        for (const auto& [id, stream] : streams_) {
-          if (stream->deadline <= 0 || stream->cancellation != MM_OK) continue;
-          if (stream->deadline <= now) {
-            stream->cancellation = MM_ERR_DEADLINE_EXCEEDED;
-            enqueue(stream);
-          } else if (!next || stream->deadline < next) {
-            next = stream->deadline;
+      if (upload) {
+        ready_.wait(lock, [&] { return stopping_ || !queue.empty(); });
+      } else {
+        while (!stopping_) {
+          const int64_t now = vc::monotonic_ns();
+          int64_t next = 0;
+          for (const auto& [id, stream] : streams_) {
+            if (stream->deadline <= 0 || stream->cancellation != MM_OK) continue;
+            if (stream->deadline <= now) {
+              stream->cancellation = MM_ERR_DEADLINE_EXCEEDED;
+              enqueue(stream);
+            } else if (!next || stream->deadline < next) {
+              next = stream->deadline;
+            }
           }
+          if (!queue.empty() || !sdk_commands_.empty()) break;
+          if (next) ready_.wait_for(lock, std::chrono::nanoseconds(next - now));
+          else ready_.wait(lock);
         }
-        if (!queue_.empty()) break;
-        if (next) ready_.wait_for(lock, std::chrono::nanoseconds(next - now));
-        else ready_.wait(lock);
       }
-      if (queue_.empty()) return;
-      auto job = std::move(queue_.front());
-      queue_.pop_front();
+      const bool terminal_ready = !queue.empty() && (queue.front()->closed || queue.front()->cancellation != MM_OK ||
+          (queue.front()->deadline > 0 && vc::monotonic_ns() >= queue.front()->deadline));
+      if (!upload && sdk_commands_.should_run(!queue.empty(), terminal_ready)) {
+        auto command = sdk_commands_.take();
+        lock.unlock();
+        command();
+        continue;
+      }
+      if (queue.empty()) return;
+      auto job = std::move(queue.front());
+      queue.pop_front();
       job->queued = false;
       if (job->finished) continue;
-      active_ = job;
+      if (!upload) sdk_commands_.took_realtime(terminal_ready);
+      active = job;
       const auto expired = [&] { return job->deadline > 0 && vc::monotonic_ns() >= job->deadline; };
       const bool run = job->cancellation == MM_OK && !expired();
       bool final = !job->streaming || job->closed;
@@ -381,7 +439,7 @@ class Instance final : public vc::ModelInstance {
       }
 
       lock.lock();
-      active_.reset();
+      active.reset();
       if (job->cancellation != MM_OK) status = Status::Error(job->cancellation, "transcription cancelled");
       else if (expired()) status = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
       else if (superseded) continue;  // finalize() already queued the complete window
@@ -446,13 +504,18 @@ class Instance final : public vc::ModelInstance {
 
   vc::EventSink* sink_;
   std::unique_ptr<vc::kitten_asr::Runtime> runtime_;
+  const bool cooperative_upload_;
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<std::shared_ptr<Job>> queue_;
+  std::deque<std::shared_ptr<Job>> upload_queue_;
+  vc::kitten_asr::UploadCommands sdk_commands_;
   std::unordered_map<uint64_t, std::shared_ptr<Job>> streams_;
   std::shared_ptr<Job> active_;
+  std::shared_ptr<Job> active_upload_;
   bool stopping_ = false;
   std::thread worker_;
+  std::thread upload_worker_;
 };
 
 class Plugin final : public vc::ModelPlugin {
@@ -479,9 +542,16 @@ class Plugin final : public vc::ModelPlugin {
       return Status::Error(MM_ERR_UNSUPPORTED, "Native KittenASR requires CPU, Metal, CUDA, ROCm or Vulkan");
     if (ctx.device_kind != MM_DEVICE_CPU && ctx.device != 0)
       return Status::Error(MM_ERR_UNSUPPORTED, "The KittenASR native SDK uses accelerator device 0");
+    bool cooperative_upload = false;
+    if (const auto* option = options.get("upload_cooperative")) {
+      if (std::string_view(name_) != "kitten-asr-medium-enhanced" || !option->is_bool())
+        return Status::Error(MM_ERR_INVALID_ARGUMENT,
+                             "upload_cooperative requires Medium Enhanced and a boolean", "options");
+      cooperative_upload = option->b;
+    }
     try {
       auto runtime = std::make_unique<vc::kitten_asr::Runtime>(*ctx.desc, name_, ctx.device_kind, enriched_, options);
-      *out = std::make_unique<Instance>(ctx.sink, std::move(runtime));
+      *out = std::make_unique<Instance>(ctx.sink, std::move(runtime), cooperative_upload);
     } catch (const std::invalid_argument& e) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, e.what(), "options");
     } catch (const std::exception& e) {
