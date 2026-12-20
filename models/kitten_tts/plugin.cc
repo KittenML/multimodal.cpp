@@ -23,6 +23,7 @@
 #endif
 #ifndef MM_KITTEN_NATIVE
 #include <onnxruntime_cxx_api.h>
+#include "ort_audio_trim.h"
 #endif
 
 #include "../../core/src/registry/json_lite.h"
@@ -535,16 +536,9 @@ class Instance final : public vc::ModelInstance {
         if (durations[i] < 0 || durations[i] > static_cast<int64_t>(size)) throw std::runtime_error("invalid KittenTTS duration");
         total += durations[i];
       }
-      const size_t samples_per_frame = std::max(1L, std::lround(double(size) / std::max<int64_t>(total, 1)));
-      const size_t tail = size_t(std::max<int64_t>(durations[chunk.ids.size() - 1] - 1, 0)) * samples_per_frame;
-      if (tail + samples_per_frame < count) count -= tail;
-      if (!first) {
-        const size_t lead = size_t(durations[0]) * samples_per_frame;
-        if (lead < count) {
-          wave += lead;
-          count -= lead;
-        }
-      }
+      const auto trim = kitten_ort::trim(size, total, durations[0], durations[chunk.ids.size() - 1], first);
+      wave += trim.begin;
+      count = trim.count;
     } else {
       constexpr size_t legacy_tail = 5000;
       if (count <= legacy_tail) throw std::runtime_error("KittenTTS 0.8 waveform is shorter than its output trim");
