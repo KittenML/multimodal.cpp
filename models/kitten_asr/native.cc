@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "upload_windows.h"
 
 #include <algorithm>
 #include <cctype>
@@ -222,6 +223,16 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   if (checkpoint->string_or("model", "") != "KittenML/" + std::string(model) ||
       (desc.revision && *desc.revision && checkpoint->string_or("revision", "") != desc.revision))
     throw std::runtime_error("KittenASR checkpoint does not match the requested model or revision");
+  if (const auto* slots = options.get("upload_batch_slots")) {
+    if (model != "kitten-asr-medium-enhanced" || !slots->is_number() || !std::isfinite(slots->num) ||
+        std::floor(slots->num) != slots->num || slots->num < 1 || slots->num > 255)
+      throw std::invalid_argument("upload_batch_slots requires Medium Enhanced and an integer from 1 through 255");
+    upload_batch_slots_ = static_cast<int32_t>(slots->num);
+#ifndef MM_KITTEN_ASR_HAS_BATCH
+    if (upload_batch_slots_ > 1)
+      throw std::invalid_argument("The selected KittenASR SDK has no kasr_transcribe_batch capability");
+#endif
+  }
   if (const auto* quantization = options.get("checkpoint_quantization")) {
     if (!quantization->is_string() ||
         (quantization->str != "none" && quantization->str != "int2" &&
@@ -397,11 +408,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
 
   const size_t chunk_size = max_chunk_sec > 0 ? size_t(max_chunk_sec * kSampleRate) : input->size();
   if (input->size() <= chunk_size) return infer(0, input->size());
-  for (size_t start = 0; start < input->size();) {
-    const size_t remaining = input->size() - start;
-    const size_t end = remaining <= chunk_size ? input->size() : quiet_boundary(*input, start, start + chunk_size);
-    auto part = infer(start, end);
-    if (part.get("error")) return part;
+  const auto append_window = [&](const json::Value& part) {
     stitched += part.string_or(enriched_ ? "enrich_text" : "text", "");
     const auto current_language = part.string_or("language", "");
     if (!current_language.empty() && current_language != previous_language) {
@@ -409,6 +416,72 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
       detected += current_language;
       previous_language = current_language;
     }
+  };
+#ifdef MM_KITTEN_ASR_HAS_BATCH
+  // Preserve periodic token updates when a progress callback is requested.
+  // Only complete, independent upload windows without such callbacks are grouped.
+  if (upload_batch_slots_ > 1 && stream_id == 0 && !partial && !stream_draft) {
+    for (size_t start = 0; start < input->size();) {
+      const auto windows = next_upload_group(start, input->size(), chunk_size,
+          static_cast<size_t>(upload_batch_slots_), [&](size_t from, size_t target) {
+            return quiet_boundary(*input, from, target);
+          });
+      if (cancelled()) throw std::runtime_error("KittenASR request cancelled between upload groups");
+      if (windows.size() == 1) {
+        auto part = infer(windows[0].start, windows[0].end);
+        if (part.get("error")) return part;
+        append_window(part);
+      } else {
+        const size_t count = windows.size();
+        std::vector<const float*> waveforms(count);
+        std::vector<int32_t> lengths(count), budgets(count, kMaxNewTokens);
+        std::vector<std::vector<float>> padding(count);
+        std::vector<kasr_result> results(count);
+        for (size_t i = 0; i < count; ++i) {
+          const auto& window = windows[i];
+          const float* samples = input->data() + window.start;
+          size_t length = window.end - window.start;
+          if (length < kMinimumSamples) {
+            padding[i].assign(samples, samples + length);
+            padding[i].resize(kMinimumSamples, 0.0f);
+            samples = padding[i].data();
+            length = padding[i].size();
+          }
+          waveforms[i] = samples;
+          lengths[i] = static_cast<int32_t>(length);
+        }
+        const auto n = static_cast<int32_t>(count);
+        if (!kasr_transcribe_batch(engine_.get(), n, waveforms.data(), lengths.data(), head.c_str(), tail.c_str(),
+                                   budgets.data(), n, results.data()))
+          throw kasr_error("Transcribe KittenASR upload batch");
+        if (cancelled()) throw std::runtime_error("KittenASR request cancelled after upload group");
+        json::Value failure;
+        const bool complete = consume_upload_results(results, [&](const kasr_result& result) {
+          return result.finish == 2 ? decode_error("KittenASR decoder context exhausted")
+              : decode_result(result.text ? result.text : "", *language, prompt, enriched_);
+        }, [&](size_t i) {
+          return infer(windows[i].start, windows[i].end);
+        }, [&](json::Value part) {
+          if (part.get("error")) {
+            failure = std::move(part);
+            return false;
+          }
+          append_window(part);
+          return true;
+        });
+        if (!complete) return failure;
+      }
+      start = windows.back().end;
+    }
+    return transcription_result(stitched, detected, prompt, enriched_);
+  }
+#endif
+  for (size_t start = 0; start < input->size();) {
+    const size_t remaining = input->size() - start;
+    const size_t end = remaining <= chunk_size ? input->size() : quiet_boundary(*input, start, start + chunk_size);
+    auto part = infer(start, end);
+    if (part.get("error")) return part;
+    append_window(part);
     start = end;
   }
   return transcription_result(stitched, detected, prompt, enriched_);

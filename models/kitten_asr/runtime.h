@@ -35,6 +35,7 @@ class Runtime {
   bool enriched_;
   bool prioritize_final_ = false;
   bool preempt_snapshot_ = false;
+  int32_t upload_batch_slots_ = 1;
 };
 
 }  // namespace vc::kitten_asr
