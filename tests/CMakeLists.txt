@@ -19,6 +19,10 @@ mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_st
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LABELS cpu)
 mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LABELS cpu)
+if(TARGET mm_kitten_lite_sdk)
+  mm_add_test(mm_kitten_legacy_native_api_test SOURCES kitten_legacy_native_api_test.cc
+    LIBS mm_kitten_lite_sdk LABELS cpu)
+endif()
 
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)

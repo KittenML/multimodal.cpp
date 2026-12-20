@@ -147,7 +147,9 @@ struct Chunk {
 #ifdef MM_KITTEN_TEXT
 class TextFrontend {
  public:
-  TextFrontend(const Pack& pack, const fs::path& root, const fs::path& g2p_dir, const fs::path& data) {
+  TextFrontend(const Pack& pack, const fs::path& root, const fs::path& g2p_dir, const fs::path& data,
+               bool legacy_native_parity)
+      : legacy_native_parity_(legacy_native_parity) {
     if (pack.tiny) {
       const auto g2p = g2p_dir.string();
       const auto rules = data.string();
@@ -193,6 +195,16 @@ class TextFrontend {
         });
         std::array<int32_t, kMaxTokens> ids{};
         size_t count = 0;
+#ifdef KT08_LEGACY_NATIVE_PARITY_API
+        if (legacy_native_parity_) {
+          require(kt08_legacy_native_phonemes_to_ids(phonemes.c_str(), ids.data(), ids.size(), &count));
+          if (count <= 2 || count > ids.size()) throw std::invalid_argument("KittenTTS text has no supported tokens");
+          // The native Mini 0.8 source indexes its style by token count,
+          // including the two pad tokens, rather than by text length.
+          result.push_back({{ids.begin(), ids.begin() + count}, style_rows ? std::min(count, style_rows - 1) : 0});
+          continue;
+        }
+#endif
         require(kt08_phonemes_to_ids(phonemes.c_str(), ids.data(), ids.size(), &count));
         if (count <= 3 || count > ids.size()) throw std::invalid_argument("KittenTTS text has no supported tokens");
         result.push_back({{ids.begin(), ids.begin() + count}, kt08_style_row_for_text(line.c_str(), style_rows)});
@@ -231,6 +243,7 @@ class TextFrontend {
 
   std::unique_ptr<kt08_tiny_frontend, decltype(&kt08_tiny_frontend_free)> tiny_{nullptr, &kt08_tiny_frontend_free};
   std::unique_ptr<kt08_phonemizer, decltype(&kt08_phonemizer_free)> legacy_{nullptr, &kt08_phonemizer_free};
+  bool legacy_native_parity_ = false;
   std::timed_mutex mutex_;
 };
 #endif
@@ -348,9 +361,19 @@ class Instance final : public vc::ModelInstance {
     constexpr bool has_text_data = false;
 #endif
     const auto input = options.string_or("input", has_text_data ? "text" : "phonemes");
+    legacy_native_parity_ = options.bool_or("legacy_native_parity", false);
+    if (legacy_native_parity_) {
+#if !defined(MM_KITTEN_NATIVE) || !defined(KT08_LEGACY_NATIVE_PARITY_API)
+      throw std::invalid_argument("legacy_native_parity requires a native SDK with the legacy parity API");
+#else
+      // The native pack loader permits only Mini 0.8 as a non-Tiny FP32 model.
+      if (pack_.tiny || input != "text")
+        throw std::invalid_argument("legacy_native_parity requires native Mini 0.8 text input");
+#endif
+    }
     if (input == "text") {
 #ifdef MM_KITTEN_TEXT
-      frontend_ = std::make_unique<TextFrontend>(pack_, root, g2p_dir, data_dir);
+      frontend_ = std::make_unique<TextFrontend>(pack_, root, g2p_dir, data_dir, legacy_native_parity_);
 #else
       throw std::invalid_argument("KittenTTS text requires the Kitten Inference Lite SDK");
 #endif
@@ -502,11 +525,19 @@ class Instance final : public vc::ModelInstance {
     std::vector<int32_t> ids(chunk.ids.begin(), chunk.ids.end());
     float* samples = nullptr;
     size_t count = 0;
-    const auto status = pack_.tiny
-        ? kt08_synthesize_tiny(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
-                               job.speed, first ? 1 : 0, &samples, &count)
-        : kt08_synthesize(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
-                          job.speed, &samples, &count);
+    kt08_status status;
+    if (pack_.tiny) {
+      status = kt08_synthesize_tiny(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                                    job.speed, first ? 1 : 0, &samples, &count);
+#ifdef KT08_LEGACY_NATIVE_PARITY_API
+    } else if (legacy_native_parity_) {
+      status = kt08_synthesize_legacy_raw(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                                          job.speed, &samples, &count);
+#endif
+    } else {
+      status = kt08_synthesize(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                               job.speed, &samples, &count);
+    }
     std::unique_ptr<float, decltype(&kt08_free)> wave(samples, &kt08_free);
     if (status != KT08_OK) throw std::runtime_error(kt08_last_error());
     return audio_event(job, wave.get(), count, false);
@@ -691,6 +722,7 @@ class Instance final : public vc::ModelInstance {
 
   vc::EventSink* sink_;
   Pack pack_;
+  bool legacy_native_parity_ = false;
 #ifdef MM_KITTEN_TEXT
   std::unique_ptr<TextFrontend> frontend_;
 #endif

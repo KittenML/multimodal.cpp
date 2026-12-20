@@ -115,6 +115,12 @@ KT08_API size_t kt08_model_max_tokens(const kt08_model* model);
 KT08_API kt08_status kt08_phonemes_to_ids(const char* phonemes_utf8, int32_t* ids, size_t capacity,
                                           size_t* out_count);
 
+/* Optional additive API for the native Mini 0.8 source convention. Its
+ * tokenizer has a pad at each end and no ONNX-only ellipsis token. */
+#define KT08_LEGACY_NATIVE_PARITY_API 1
+KT08_API kt08_status kt08_legacy_native_phonemes_to_ids(const char* phonemes_utf8, int32_t* ids,
+                                                        size_t capacity, size_t* out_count);
+
 /* Loads a voice file (raw little-endian float32, rows of KT08_STYLE_DIM floats, as the files in voices_kitten_80m/ on the
  * model's Hugging Face page). Free *out_voice with kt08_free. */
 KT08_API kt08_status kt08_voice_load(const char* path, float** out_voice, size_t* out_rows);
@@ -131,6 +137,12 @@ KT08_API size_t kt08_style_row_for_text(const char* chunk_text_utf8, size_t voic
 KT08_API kt08_status kt08_synthesize(kt08_model* model, const int32_t* ids, size_t n_ids, const float* voice,
                                      size_t voice_rows, size_t style_row, float speed, float** out_audio,
                                      size_t* out_samples);
+
+/* The native Mini 0.8 source returns the entire waveform. This opt-in
+ * entry point preserves that output; kt08_synthesize retains its existing crop. */
+KT08_API kt08_status kt08_synthesize_legacy_raw(kt08_model* model, const int32_t* ids, size_t n_ids,
+                                                const float* voice, size_t voice_rows, size_t style_row,
+                                                float speed, float** out_audio, size_t* out_samples);
 
 /* Frees memory returned by this library (audio, voices). NULL is ignored. */
 KT08_API void kt08_free(void* p);

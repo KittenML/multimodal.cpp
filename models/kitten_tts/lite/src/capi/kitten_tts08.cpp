@@ -156,8 +156,8 @@ bool decode_utf8(const char* s, std::vector<unsigned>& out) {
     return true;
 }
 
-// basic_english_tokenize (re.findall(r"\w+|[^\w\s]")), " ".join, TextCleaner, then 0 ... 10 0.
-std::vector<int32_t> phoneme_ids(const std::vector<unsigned>& cps) {
+// basic_english_tokenize (re.findall(r"\w+|[^\w\s]")), " ".join, TextCleaner.
+std::vector<int32_t> phoneme_ids(const std::vector<unsigned>& cps, bool append_ellipsis) {
     std::vector<unsigned> joined;
     joined.reserve(cps.size() * 2);
     size_t i = 0;
@@ -180,7 +180,7 @@ std::vector<int32_t> phoneme_ids(const std::vector<unsigned>& cps) {
         const int id = symbol_id(cp);
         if (id >= 0) ids.push_back(id);
     }
-    ids.push_back(kEndToken);
+    if (append_ellipsis) ids.push_back(kEndToken);
     ids.push_back(0);
     return ids;
 }
@@ -379,11 +379,12 @@ size_t kt08_model_max_tokens(const kt08_model* model) {
     return model ? model->max_tokens : 0;
 }
 
-kt08_status kt08_phonemes_to_ids(const char* phonemes_utf8, int32_t* ids, size_t capacity, size_t* out_count) {
+static kt08_status legacy_phoneme_ids(const char* phonemes_utf8, int32_t* ids, size_t capacity,
+                                     size_t* out_count, bool append_ellipsis) {
     if (!phonemes_utf8 || !out_count) return fail(KT08_ERR_ARGUMENT, "phonemes_utf8 and out_count are required");
     std::vector<unsigned> cps;
     if (!decode_utf8(phonemes_utf8, cps)) return fail(KT08_ERR_ARGUMENT, "phonemes_utf8 is not valid UTF-8");
-    const std::vector<int32_t> v = phoneme_ids(cps);
+    const std::vector<int32_t> v = phoneme_ids(cps, append_ellipsis);
     *out_count = v.size();
     if (v.size() > capacity) {
         if (capacity == 0 && !ids) return KT08_OK;  // size query
@@ -392,6 +393,15 @@ kt08_status kt08_phonemes_to_ids(const char* phonemes_utf8, int32_t* ids, size_t
     if (!ids) return fail(KT08_ERR_ARGUMENT, "ids is NULL");
     std::copy(v.begin(), v.end(), ids);
     return KT08_OK;
+}
+
+kt08_status kt08_phonemes_to_ids(const char* phonemes_utf8, int32_t* ids, size_t capacity, size_t* out_count) {
+    return legacy_phoneme_ids(phonemes_utf8, ids, capacity, out_count, true);
+}
+
+kt08_status kt08_legacy_native_phonemes_to_ids(const char* phonemes_utf8, int32_t* ids, size_t capacity,
+                                               size_t* out_count) {
+    return legacy_phoneme_ids(phonemes_utf8, ids, capacity, out_count, false);
 }
 
 kt08_status kt08_voice_load(const char* path, float** out_voice, size_t* out_rows) {
@@ -673,8 +683,9 @@ kt08_status kt08_synthesize_tiny(kt08_model* model, const int32_t* ids, size_t n
     }
 }
 
-kt08_status kt08_synthesize(kt08_model* model, const int32_t* ids, size_t n_ids, const float* voice, size_t voice_rows,
-                            size_t style_row, float speed, float** out_audio, size_t* out_samples) {
+static kt08_status synthesize_legacy(kt08_model* model, const int32_t* ids, size_t n_ids, const float* voice,
+                                     size_t voice_rows, size_t style_row, float speed, bool trim_tail,
+                                     float** out_audio, size_t* out_samples) {
     if (!out_audio || !out_samples) return fail(KT08_ERR_ARGUMENT, "out_audio and out_samples are required");
     *out_audio = nullptr;
     *out_samples = 0;
@@ -684,9 +695,11 @@ kt08_status kt08_synthesize(kt08_model* model, const int32_t* ids, size_t n_ids,
     if (!std::isfinite(speed) || speed <= 0.0f) return fail(KT08_ERR_ARGUMENT, "speed must be a positive finite value");
     // Kitten TTS 2 mini/nano/pico loaded here get the same speed range as kt08_synthesize_tiny.
     const std::vector<std::string>& outs = model->model->output_names();
-    if (std::find(outs.begin(), outs.end(), "t_dur") != outs.end() &&
-        !(speed >= KT08_TINY_SPEED_MIN && speed <= KT08_TINY_SPEED_MAX))
-        return fail(KT08_ERR_ARGUMENT, "speed must be from 0.25 to 4 (1.0 is normal)");
+    if (std::find(outs.begin(), outs.end(), "t_dur") != outs.end()) {
+        if (!trim_tail) return fail(KT08_ERR_ARGUMENT, "raw legacy synthesis requires a Mini 0.8 model");
+        if (!(speed >= KT08_TINY_SPEED_MIN && speed <= KT08_TINY_SPEED_MAX))
+            return fail(KT08_ERR_ARGUMENT, "speed must be from 0.25 to 4 (1.0 is normal)");
+    }
     if (model->max_tokens && n_ids > model->max_tokens)
         return fail(KT08_ERR_TOO_LONG, "this chunk has " + std::to_string(n_ids) + " phoneme tokens, more than the model's limit of " +
                                            std::to_string(model->max_tokens) + "; split the text into shorter chunks");
@@ -717,7 +730,7 @@ kt08_status kt08_synthesize(kt08_model* model, const int32_t* ids, size_t n_ids,
         if (it == outputs.end()) return fail(KT08_ERR_RUNTIME, "the model has no t_audio output");
         const ModelIOTensor& t = it->second;
         const size_t n = t.numel();
-        const size_t keep = n > kTailTrimSamples ? n - kTailTrimSamples : 0;
+        const size_t keep = trim_tail ? (n > kTailTrimSamples ? n - kTailTrimSamples : 0) : n;
         float* audio = static_cast<float*>(std::malloc(std::max<size_t>(keep, 1) * sizeof(float)));
         if (!audio) return fail(KT08_ERR_MEMORY, "out of memory for the audio");
         if (keep) std::memcpy(audio, t.begin(), keep * sizeof(float));
@@ -731,6 +744,17 @@ kt08_status kt08_synthesize(kt08_model* model, const int32_t* ids, size_t n_ids,
     } catch (...) {
         return fail(KT08_ERR_RUNTIME, "unknown error during synthesis");
     }
+}
+
+kt08_status kt08_synthesize(kt08_model* model, const int32_t* ids, size_t n_ids, const float* voice, size_t voice_rows,
+                            size_t style_row, float speed, float** out_audio, size_t* out_samples) {
+    return synthesize_legacy(model, ids, n_ids, voice, voice_rows, style_row, speed, true, out_audio, out_samples);
+}
+
+kt08_status kt08_synthesize_legacy_raw(kt08_model* model, const int32_t* ids, size_t n_ids,
+                                        const float* voice, size_t voice_rows, size_t style_row,
+                                        float speed, float** out_audio, size_t* out_samples) {
+    return synthesize_legacy(model, ids, n_ids, voice, voice_rows, style_row, speed, false, out_audio, out_samples);
 }
 
 void kt08_free(void* p) {
