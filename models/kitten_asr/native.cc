@@ -94,11 +94,11 @@ json::Value info(kasr_ctx* engine) {
   return parse_object(value, "device information");
 }
 
-int32_t thread_count(const json::Value& options) {
-  if (const auto* threads = options.get("threads")) {
+int32_t thread_count(const json::Value& options, const char* key) {
+  if (const auto* threads = options.get(key)) {
     if (!threads->is_number() || threads->num < 1 || threads->num > 256 ||
         std::floor(threads->num) != threads->num)
-      throw std::invalid_argument("KittenASR threads must be an integer from 1 to 256");
+      throw std::invalid_argument(std::string("KittenASR ") + key + " must be an integer from 1 to 256");
     return static_cast<int32_t>(threads->num);
   }
   return 0;
@@ -165,7 +165,14 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   if (packed && !supports_packed_types(available, converter->get("packed_types"), device_kind))
     throw std::runtime_error("Prepare the KittenASR pack for the requested backend; this SDK cannot load its packed weight types there");
   auto params = kasr_default_params();
-  if (const auto count = thread_count(options)) params.n_threads = params.n_threads_batch = count;
+  if (const auto count = thread_count(options, "threads")) {
+    params.n_threads = params.n_threads_batch = count;
+  } else if (device_kind == MM_DEVICE_CUDA || device_kind == MM_DEVICE_HIP) {
+    // No explicit user thread count. The SDK resolves its context-local
+    // automatic choice after the actual decoder has been placed.
+    params.n_threads = params.n_threads_batch = 0;
+  }
+  if (const auto count = thread_count(options, "threads_batch")) params.n_threads_batch = count;
   params.use_gpu = device_kind != MM_DEVICE_CPU;
   params.audio_window = 0;  // The pinned publisher uses whole-clip SDPA for one clip.
   const auto decoder_utf8 = decoder.u8string();

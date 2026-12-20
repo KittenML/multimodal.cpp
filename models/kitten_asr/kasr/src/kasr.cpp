@@ -12,7 +12,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <cstdio>
 #include <cstdlib>
@@ -21,9 +25,14 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifdef __linux__
+#include <sched.h>
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -258,6 +267,8 @@ struct kasr_ctx {
     bool stream_cache_on = true;                    // KITTEN_ASR_STREAM_CACHE=0 turns it off (A/B only)
     bool resync_on = true;                          // KITTEN_ASR_RESYNC=0 turns draft resync off (A/B only)
     bool gpu_direct_load = false;
+    bool decoder_demand_outputs = false;
+    int32_t gpu_implicit_thread_cap = 0;
     bool demand_encoder = false;
     int32_t gpu_ubatch = 0;
     // Callers waiting for this context (kasr_batch_yield): while above 0, kasr_transcribe_batch starts no new window
@@ -266,6 +277,89 @@ struct kasr_ctx {
 };
 
 static constexpr int32_t kAdaptiveInitialCtx = 1024;
+
+// Require the actual decoder layer buffers to be resident on one CUDA/ROCm
+// device. The supported fallback paths keep their existing settings.
+static bool kasr_resident_accelerator_decoder(const llama_model * model) {
+    char arch[32] = {};
+    if (llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch)) != 7 ||
+        std::strcmp(arch, "qwen3vl") != 0) {
+        return false;
+    }
+    ggml_backend_dev_t device = nullptr;
+    for (const auto & entry : llama_internal_get_tensor_map(model)) {
+        if (entry.first.compare(0, 4, "blk.") != 0) continue;
+        const auto * tensor = entry.second;
+        if (!tensor) return false;
+        const auto * storage = tensor->view_src ? tensor->view_src : tensor;
+        if (!storage->buffer || ggml_backend_buffer_is_host(storage->buffer)) return false;
+        const auto type = ggml_backend_buffer_get_type(storage->buffer);
+        const auto current = type ? ggml_backend_buft_get_device(type) : nullptr;
+        const auto reg = current ? ggml_backend_dev_backend_reg(current) : nullptr;
+        const char * name = reg ? ggml_backend_reg_name(reg) : nullptr;
+        if (!name || (std::strcmp(name, "CUDA") != 0 && std::strcmp(name, "ROCm") != 0)) return false;
+        if (device && device != current) return false;
+        device = current;
+    }
+    return device != nullptr;
+}
+
+static int32_t kasr_bounded_gpu_threads(int32_t preferred, int32_t cap) {
+    int32_t available = std::min(std::max(1, preferred), cap);
+#ifdef __linux__
+    cpu_set_t affinity;
+    CPU_ZERO(&affinity);
+    if (sched_getaffinity(0, sizeof(affinity), &affinity) == 0) {
+        available = std::min(available, std::max(1, CPU_COUNT(&affinity)));
+    }
+    const std::filesystem::path root = "/sys/fs/cgroup";
+    std::filesystem::path cgroup = root;
+    std::ifstream membership("/proc/self/cgroup");
+    std::string line;
+    while (std::getline(membership, line)) {
+        if (line.compare(0, 3, "0::") != 0) continue;
+        const auto relative = std::filesystem::path(line.substr(3)).relative_path().lexically_normal();
+        if (!relative.empty() && *relative.begin() != "..") {
+            auto candidate = (root / relative).lexically_normal();
+            if (candidate.filename().empty()) candidate = candidate.parent_path();
+            std::error_code error;
+            if (std::filesystem::is_regular_file(candidate / "cpu.max", error)) cgroup = candidate;
+        }
+        break;
+    }
+    for (;;) {
+        std::ifstream limit(cgroup / "cpu.max");
+        std::string quota;
+        uint64_t period = 0;
+        if (limit >> quota >> period && quota != "max" && period > 0) {
+            uint64_t time = 0;
+            const auto parsed = std::from_chars(quota.data(), quota.data() + quota.size(), time);
+            if (parsed.ec == std::errc{} && parsed.ptr == quota.data() + quota.size() && time > 0) {
+                const auto cpus = std::max<uint64_t>(1, time / period);
+                available = static_cast<int32_t>(std::min<uint64_t>(available, cpus));
+            }
+        }
+        if (cgroup == root) break;
+        const auto parent = cgroup.parent_path();
+        if (parent.empty() || parent == cgroup) break;
+        cgroup = parent;
+    }
+#endif
+    return available;
+}
+
+static bool kasr_gpu_thread_cap(int32_t & cap) {
+    cap = 8;
+    const char * value = std::getenv("KITTEN_ASR_GPU_THREAD_CAP");
+    if (!value || !*value) return true;
+    const char * end = value + std::strlen(value);
+    const auto parsed = std::from_chars(value, end, cap);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || cap < 0 || cap > 256) {
+        set_error("KITTEN_ASR_GPU_THREAD_CAP must be an integer from 0 through 256");
+        return false;
+    }
+    return true;
+}
 
 static llama_context * make_context(kasr_ctx * c, int32_t n_ctx) {
     const auto & p = c->params;
@@ -276,6 +370,7 @@ static llama_context * make_context(kasr_ctx * c, int32_t n_ctx) {
     cp.n_seq_max = 1;
     cp.n_threads = p.n_threads;
     cp.n_threads_batch = p.n_threads_batch;
+    cp.kitten_asr_demand_outputs = c->decoder_demand_outputs ? 1 : 0;
     cp.flash_attn_type = (llama_flash_attn_type) p.flash_attn;
     cp.no_perf = true;
     cp.op_offload = p.use_gpu != 0;
@@ -368,6 +463,8 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
         return nullptr;
     }
     kasr_params p = params ? *params : kasr_default_params();
+    const bool auto_threads = !params || params->n_threads <= 0;
+    const bool auto_batch_threads = !params || params->n_threads_batch <= 0;
     if (p.n_threads <= 0) {
         p.n_threads = kasr_default_params().n_threads;
     }
@@ -429,6 +526,29 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
     }
     c->vocab = llama_model_get_vocab(c->model);
     c->n_vocab = llama_vocab_n_tokens(c->vocab);
+
+    // Provisional normal CUDA/HIP selection. Explicit positive SDK thread counts
+    // remain authoritative; diagnostic environment overrides remain local to
+    // this loaded context. Automatic demand reservation is limited to the
+    // measured default context geometry and actual full accelerator placement.
+    const bool resident_accelerator = p.use_gpu && kasr_resident_accelerator_decoder(c->model);
+    const char * reserve = std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
+    c->decoder_demand_outputs = reserve ? std::strcmp(reserve, "1") == 0 :
+        resident_accelerator && p.n_ctx == 2048 && p.n_batch == 512 && c->gpu_ubatch == 512 && p.kv_type == 0 && p.flash_attn == -1;
+    if (resident_accelerator && auto_threads) {
+        int32_t cap;
+        if (!kasr_gpu_thread_cap(cap)) {
+            kasr_free(c);
+            return nullptr;
+        }
+        c->gpu_implicit_thread_cap = cap;
+        if (cap > 0) {
+            p.n_threads = kasr_bounded_gpu_threads(p.n_threads, cap);
+            if (auto_batch_threads) p.n_threads_batch = p.n_threads;
+            c->params = p;
+            std::fprintf(stderr, "KittenASR accelerator implicit threads=%d (cap=%d)\n", p.n_threads, cap);
+        }
+    }
 
     const char * pe = std::getenv("KITTEN_ASR_PROFILE");
     const bool profile = pe && *pe && std::strcmp(pe, "0") != 0;
@@ -1041,6 +1161,7 @@ static llama_context * make_batch_ctx(kasr_ctx * c, int32_t n_slots, int32_t ctx
     cp.kv_unified = false;              // one KV stream per slot: attention only reads that window's cells
     cp.n_threads = c->params.n_threads;
     cp.n_threads_batch = c->params.n_threads_batch;
+    cp.kitten_asr_demand_outputs = 0;
     cp.flash_attn_type = (llama_flash_attn_type) c->params.flash_attn;
     cp.no_perf = true;
     cp.op_offload = c->params.use_gpu != 0;
@@ -1424,6 +1545,8 @@ const char * kasr_info(kasr_ctx * c) {
         o += ", \"n_batch\": " + std::to_string(c->params.n_batch);
         o += ", \"gpu_ubatch\": " + std::to_string(c->gpu_ubatch);
         o += ", \"gpu_direct_load\": " + std::string(c->gpu_direct_load ? "true" : "false");
+        o += ", \"decoder_demand_outputs_requested\": " + std::string(c->decoder_demand_outputs ? "true" : "false");
+        o += ", \"gpu_implicit_thread_cap\": " + std::to_string(c->gpu_implicit_thread_cap);
         o += ", \"demand_encoder\": " + std::string(c->demand_encoder ? "true" : "false");
         o += ", \"flash_attn\": " + std::to_string(c->params.flash_attn);
         o += ", \"kv_type\": " + std::to_string(c->params.kv_type);

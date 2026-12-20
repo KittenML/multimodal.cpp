@@ -1253,7 +1253,7 @@ diff --git a/src/llama-context.cpp b/src/llama-context.cpp
  #include <cstring>
  #include <limits>
  #include <stdexcept>
-@@ -354,6 +355,17 @@
+@@ -354,6 +355,20 @@
      cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
      cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
              cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
@@ -1262,7 +1262,10 @@ diff --git a/src/llama-context.cpp b/src/llama-context.cpp
 +    // n_ubatch rows is unnecessarily large. This affects only reservation; the actual
 +    // n_outputs_max, graph construction, draft acceptance, and output buffer growth are unchanged.
 +    const char * demand_outputs = std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
-+    asr_demand_outputs = demand_outputs && std::strcmp(demand_outputs, "1") == 0 &&
++    const bool reserve_output = params.kitten_asr_demand_outputs < 0
++        ? demand_outputs && std::strcmp(demand_outputs, "1") == 0
++        : params.kitten_asr_demand_outputs != 0;
++    asr_demand_outputs = reserve_output &&
 +        model.arch == LLM_ARCH_QWEN3VL && model.n_gpu_layers() > 0 && !model.no_alloc() &&
 +        cparams.causal_attn && cparams.n_seq_max == 1 && params.n_samplers == 0;
 +    if (asr_demand_outputs) {
@@ -1271,7 +1274,7 @@ diff --git a/src/llama-context.cpp b/src/llama-context.cpp
  
      // Initialize backend samplers here so they are part of the sampling graph
      // before the reserve passes run later in this function. This avoids a later
-@@ -847,7 +859,9 @@
+@@ -847,7 +862,9 @@
      int n_inputs_tg        = -1;
      int n_input_tensors_tg = -1;
  
@@ -1282,7 +1285,7 @@ diff --git a/src/llama-context.cpp b/src/llama-context.cpp
  
      // reserve pp (prompt processing) graph first so that buffers are only allocated once
      {
-@@ -1077,7 +1091,9 @@
+@@ -1077,7 +1094,9 @@
          const uint32_t n_seqs = cparams.n_seq_max;
          const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.n_ubatch);
  
@@ -1293,3 +1296,17 @@ diff --git a/src/llama-context.cpp b/src/llama-context.cpp
  
          auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_max, mctx.get());
          if (!gf) {
+@@ -4456,2 +4475,3 @@
+         /*.ctx_other                   =*/ nullptr,
++        /*.kitten_asr_demand_outputs   =*/ -1,
+     };
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -438,2 +438,6 @@
+         struct llama_context * ctx_other;
++
++        // Private KittenASR vendored option: -1 inherit diagnostic environment,
++        // 0 full reserve, 1 reserve one output row when supported.
++        int32_t kitten_asr_demand_outputs;
+     };
