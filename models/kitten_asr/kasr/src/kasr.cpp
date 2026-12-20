@@ -275,6 +275,7 @@ struct kasr_ctx {
     bool gpu_direct_load = false;
     bool decoder_demand_outputs = false;
     int32_t gpu_implicit_thread_cap = 0;
+    int32_t gpu_implicit_thread_preferred = 0;
     bool demand_encoder = false;
     int32_t conv_group_chunks = -1;
     bool cpu_tiny_q4_group_policy = false;
@@ -400,28 +401,28 @@ static bool use_metal_adaptive_policy(const llama_model * model, const kasr_para
 
 // Require the actual decoder layer buffers to be resident on one CUDA/ROCm
 // device. The supported fallback paths keep their existing settings.
-static bool kasr_resident_accelerator_decoder(const llama_model * model) {
+static ggml_backend_dev_t kasr_resident_accelerator_decoder(const llama_model * model) {
     char arch[32] = {};
     if (llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch)) != 7 ||
         std::strcmp(arch, "qwen3vl") != 0) {
-        return false;
+        return nullptr;
     }
     ggml_backend_dev_t device = nullptr;
     for (const auto & entry : llama_internal_get_tensor_map(model)) {
         if (entry.first.compare(0, 4, "blk.") != 0) continue;
         const auto * tensor = entry.second;
-        if (!tensor) return false;
+        if (!tensor) return nullptr;
         const auto * storage = tensor->view_src ? tensor->view_src : tensor;
-        if (!storage->buffer || ggml_backend_buffer_is_host(storage->buffer)) return false;
+        if (!storage->buffer || ggml_backend_buffer_is_host(storage->buffer)) return nullptr;
         const auto type = ggml_backend_buffer_get_type(storage->buffer);
         const auto current = type ? ggml_backend_buft_get_device(type) : nullptr;
         const auto reg = current ? ggml_backend_dev_backend_reg(current) : nullptr;
         const char * name = reg ? ggml_backend_reg_name(reg) : nullptr;
-        if (!name || (std::strcmp(name, "CUDA") != 0 && std::strcmp(name, "ROCm") != 0)) return false;
-        if (device && device != current) return false;
+        if (!name || (std::strcmp(name, "CUDA") != 0 && std::strcmp(name, "ROCm") != 0)) return nullptr;
+        if (device && device != current) return nullptr;
         device = current;
     }
-    return device != nullptr;
+    return device;
 }
 
 static int32_t kasr_bounded_gpu_threads(int32_t preferred, int32_t cap) {
@@ -468,8 +469,8 @@ static int32_t kasr_bounded_gpu_threads(int32_t preferred, int32_t cap) {
     return available;
 }
 
-static bool kasr_gpu_thread_cap(int32_t & cap) {
-    cap = 8;
+static bool kasr_gpu_thread_cap(int32_t default_cap, int32_t & cap) {
+    cap = default_cap;
     const char * value = std::getenv("KITTEN_ASR_GPU_THREAD_CAP");
     if (!value || !*value) return true;
     const char * end = value + std::strlen(value);
@@ -794,13 +795,21 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     // remain authoritative; diagnostic environment overrides remain local to
     // this loaded context. Automatic demand reservation is limited to the
     // measured default context geometry and actual full accelerator placement.
-    const bool resident_accelerator = p.use_gpu && kasr_resident_accelerator_decoder(c->model);
+    const auto resident_accelerator = p.use_gpu ? kasr_resident_accelerator_decoder(c->model) : nullptr;
     const char * reserve = std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
     c->decoder_demand_outputs = reserve ? std::strcmp(reserve, "1") == 0 :
         resident_accelerator && !c->adaptive_ctx && p.n_ctx == 2048 && p.n_batch == 512 && c->gpu_ubatch == 512 && p.kv_type == 0 && p.flash_attn == -1;
     if (resident_accelerator && auto_threads) {
+        // Large implicit CUDA host pools had worse queue/worker latency at cap8
+        // than cap16 under load. Lower preferred counts and ROCm retain cap8.
+        // Apply the actual affinity/quota bound below, then preserve explicit options.
+        const auto reg = ggml_backend_dev_backend_reg(resident_accelerator);
+        const char * name = reg ? ggml_backend_reg_name(reg) : nullptr;
+        const bool cuda = name && std::strcmp(name, "CUDA") == 0;
+        c->gpu_implicit_thread_preferred = p.n_threads;
+        const int32_t default_cap = cuda && p.n_threads >= 64 ? 16 : 8;
         int32_t cap;
-        if (!kasr_gpu_thread_cap(cap)) {
+        if (!kasr_gpu_thread_cap(default_cap, cap)) {
             kasr_free(c);
             return nullptr;
         }
@@ -1846,6 +1855,7 @@ const char * kasr_info(kasr_ctx * c) {
         o += ", \"gpu_direct_load\": " + std::string(c->gpu_direct_load ? "true" : "false");
         o += ", \"decoder_demand_outputs_requested\": " + std::string(c->decoder_demand_outputs ? "true" : "false");
         o += ", \"gpu_implicit_thread_cap\": " + std::to_string(c->gpu_implicit_thread_cap);
+        o += ", \"gpu_implicit_thread_preferred\": " + std::to_string(c->gpu_implicit_thread_preferred);
         o += ", \"demand_encoder\": " + std::string(c->demand_encoder ? "true" : "false");
         o += ", \"flash_attn\": " + std::to_string(c->params.flash_attn);
         o += ", \"kv_type\": " + std::to_string(c->params.kv_type);
