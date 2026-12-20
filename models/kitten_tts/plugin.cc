@@ -71,10 +71,12 @@ struct Pack {
     phonemizer = cfg.string_or("phonemizer", cfg.string_or("model", "") == "kitten-tts-2-mini" ? "v2" : "v1");
 #ifdef MM_KITTEN_NATIVE
     const auto model = cfg.string_or("model", "");
-    if (!tiny || cfg.string_or("runtime", "") != "kitten_native" ||
-        (model != "kitten-tts-2-mini" && model != "kitten-tts-2-nano" && model != "kitten-tts-2-pico") ||
+    if (cfg.string_or("runtime", "") != "kitten_native" ||
+        (tiny ?
+        (model != "kitten-tts-2-mini" && model != "kitten-tts-2-nano" && model != "kitten-tts-2-pico")
+              : model != "kitten-tts-mini-0.8") ||
         cfg.string_or("precision", "") != "fp32")
-      throw std::runtime_error("Kitten native requires an explicit Mini, Nano or Pico FP32 pack");
+      throw std::runtime_error("Kitten native requires a Mini 0.8, Mini, Nano or Pico FP32 pack");
 #endif
     const auto vocab = read_object(root / "vocab.json");
     for (const auto& item : vocab.obj) {
@@ -500,8 +502,11 @@ class Instance final : public vc::ModelInstance {
     std::vector<int32_t> ids(chunk.ids.begin(), chunk.ids.end());
     float* samples = nullptr;
     size_t count = 0;
-    const auto status = kt08_synthesize_tiny(model_.get(), ids.data(), ids.size(), style.data(),
-                                             rows, row_index, job.speed, first ? 1 : 0, &samples, &count);
+    const auto status = pack_.tiny
+        ? kt08_synthesize_tiny(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                               job.speed, first ? 1 : 0, &samples, &count)
+        : kt08_synthesize(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                          job.speed, &samples, &count);
     std::unique_ptr<float, decltype(&kt08_free)> wave(samples, &kt08_free);
     if (status != KT08_OK) throw std::runtime_error(kt08_last_error());
     return audio_event(job, wave.get(), count, false);
