@@ -41,6 +41,7 @@ class Front final : public TextFront {
     const auto planned = tp::plan_segments(tp::from_utf8(prepared_text), wfst, emphasis, abbreviations_);
     for (const auto& s : planned) {
       p.raw_segments.push_back(tp::to_utf8(s));
+      p.segment_chars.push_back(s.size());
     }
     return p;
   }

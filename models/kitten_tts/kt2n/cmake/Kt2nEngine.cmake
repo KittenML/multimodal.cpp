@@ -4,7 +4,7 @@
 #   libkt2n_engine.so    shared: the C ABI
 # Included at the end of the top-level CMakeLists.txt (every component target exists by then).
 
-if(KT2N_BUILD_TESTS)
+if(KT2N_BUILD_TESTS OR KT2N_BUILD_BILLING_TESTS)
   enable_testing()  # this file is included before the top-level enable_testing()
 endif()
 
@@ -68,8 +68,10 @@ if(KT2N_HAVE_CUDA)
   kt2n_set_warnings(kt2n_engine_rt)
 
   add_library(kt2n_engine SHARED ${_kt2n_engine_sources})
-  if(KT2N_BUILD_TESTS)
+  if(KT2N_BUILD_TESTS OR KT2N_BUILD_BILLING_TESTS)
     target_compile_definitions(kt2n_engine_rt PRIVATE KT2N_ALLOW_TEST_STUBS=1)
+  endif()
+  if(KT2N_BUILD_TESTS)
     target_compile_definitions(kt2n_engine PRIVATE KT2N_ALLOW_TEST_STUBS=1)
   endif()
   target_include_directories(kt2n_engine PUBLIC "${PROJECT_SOURCE_DIR}/include"
@@ -126,6 +128,16 @@ if(KT2N_HAVE_CUDA)
       # LINKER_LANGUAGE CUDA leaves out the console subsystem, and main() comes from gtest_main.lib.
       target_link_options(test_engine_runtime PRIVATE /SUBSYSTEM:CONSOLE)
       target_link_options(test_voice_cache_engine PRIVATE /SUBSYSTEM:CONSOLE)
+    endif()
+  endif()
+  if(KT2N_BUILD_TESTS OR KT2N_BUILD_BILLING_TESTS)
+    # Character progress and per-segment stop reasons on the CPU stubs.
+    add_executable(test_engine_billing "${PROJECT_SOURCE_DIR}/tests/engine/billing_test.cc")
+    target_link_libraries(test_engine_billing PRIVATE kt2n_engine_rt GTest::gtest_main)
+    set_target_properties(test_engine_billing PROPERTIES LINKER_LANGUAGE ${KT2N_GPU_LANG})
+    gtest_discover_tests(test_engine_billing DISCOVERY_MODE PRE_TEST PROPERTIES LABELS cpu)
+    if(MSVC)
+      target_link_options(test_engine_billing PRIVATE /SUBSYSTEM:CONSOLE)
     endif()
   endif()
 endif()

@@ -373,6 +373,11 @@ struct Request {
   bool normalizing = false;
   bool sealed = false;             // every planned segment normalized
   int total_chunks = 0;            // the request's demo chunk count
+  // Character progress: per planned segment, whether any of its audio exists; billed code points
+  // (conductor writes, kt2n_billing_get reads); planned code points (set with the plan, under e->mu).
+  std::vector<bool> seg_started;
+  std::atomic<int64_t> billed{0};
+  std::atomic<int64_t> planned_chars{0};
   int text_status = 0;
   std::string text_error;
 
@@ -951,6 +956,29 @@ void timeline(Engine* e, Request* q, const char* name, const std::string& fields
   emit(e, q, r);
 }
 
+// Character progress: one KT2N_EVENT_BILLING (engine.h kt2n_billing_span). The progress snapshot
+// numbers ride on every event; a finished segment also carries its stop reason (event status too).
+void emit_billing(Engine* e, Request* q, int ordinal, int32_t phase, int64_t span_begin, int64_t span_end,
+                  int32_t stop_reason) {
+  kt2n_billing_span b{};
+  b.span_begin = span_begin;
+  b.span_end = span_end;
+  b.processed = q->billed.load();
+  b.planned = q->planned_chars.load();
+  b.phase = phase;
+  b.stop_reason = stop_reason;
+  EventRec* r = new_event(q, KT2N_EVENT_BILLING);
+  r->ev.segment_index = ordinal;
+  r->ev.status = stop_reason;
+  r->name = "billing";
+  r->data.assign(reinterpret_cast<const char*>(&b), sizeof b);
+  const char* stop = kt2n_stop_reason_name(stop_reason);
+  r->fields = "{\"phase\":" + std::to_string(phase) + ",\"span_begin\":" + std::to_string(b.span_begin) + ",\"span_end\":" + std::to_string(b.span_end) +
+              ",\"processed\":" + std::to_string(b.processed) + ",\"planned\":" + std::to_string(b.planned) +
+              ",\"stop_reason\":" + (stop_reason && stop ? "\"" + std::string(stop) + "\"" : std::string("null")) + "}";
+  emit(e, q, r);
+}
+
 // ------------------------------------------------------------------------------------- post
 void schedule_post(Engine* e, Request* q) {
   // q->mu held by the caller.
@@ -1496,6 +1524,10 @@ void plan_request(Engine* e, Request* q) {
       q->sealed = true;
     } else {
       q->plan = std::move(plan);
+      q->seg_started.assign(q->plan->raw_segments.size(), false);
+      int64_t planned = 0;
+      for (size_t n : q->plan->segment_chars) planned += int64_t(n);
+      q->planned_chars = planned;
       q->normalizing = true;
     }
   }
@@ -1562,6 +1594,17 @@ void publish_row(Engine* e, Row* row, std::vector<float> pcm, bool final) {
     {
       std::lock_guard<std::mutex> ck(q->clock_mu);
       q->clock.publish(now, int64_t(pcm.size()));
+    }
+    // Character progress: a planned segment counts once any of its audio exists.
+    const size_t seg = size_t(job->raw_segment);
+    if (seg < q->seg_started.size() && !q->seg_started[seg]) {
+      q->seg_started[seg] = true;
+      const auto& chars = q->plan->segment_chars;
+      int64_t begin = 0;
+      for (size_t s = 0; s < seg && s < chars.size(); ++s) begin += int64_t(chars[s]);
+      const int64_t span = seg < chars.size() ? int64_t(chars[seg]) : 0;
+      q->billed += span;
+      if (q->flags & KT2N_REQ_BILLING) emit_billing(e, q, job->ordinal, KT2N_BILLING_SEGMENT_AUDIO, begin, begin + span, 0);
     }
   }
   const bool last_job = q->c_sealed && size_t(job->ordinal) + 1 >= q->jobs.size();
@@ -2071,6 +2114,8 @@ void finalize_rows(Engine* e, const std::vector<Row*>& done, int decoded) {
                  ",\"finish_reason\":\"" + lm::finish_name(r->finish) + "\",\"audio_tokens\":" +
                  std::to_string(r->audio.size()),
              r->job);
+    if (r->req->flags & KT2N_REQ_BILLING)
+      emit_billing(e, r->req, r->job, KT2N_BILLING_SEGMENT_FINISHED, 0, 0, int32_t(r->finish));
     if (r->req->demo) {
       e->dw_queue.push_back({r->key, mono_s()});
       // Prefetch at language-model completion: acknowledge at LM end so the next chunk may be admitted.
@@ -5216,6 +5261,46 @@ KT2N_API int32_t kt2n_cancel(kt2n_engine* e, uint64_t id, int32_t reason) {
   return KT2N_OK;
 }
 
+
+// Character progress.
+KT2N_API const char* kt2n_stop_reason_name(int32_t reason) {
+  switch (reason) {
+    case KT2N_STOP_EOS: return "eos";
+    case KT2N_STOP_STOP: return "stop";
+    case KT2N_STOP_BUDGET: return "budget";
+    case KT2N_STOP_MAX_NEW_TOKENS: return "max_new_tokens";
+    case KT2N_STOP_CEILING: return "ceiling";
+    case KT2N_STOP_CANCELLED: return "cancelled";
+    default: return nullptr;
+  }
+}
+
+KT2N_API int32_t kt2n_billing_get(kt2n_engine* e, uint64_t id, kt2n_billing_progress* out) {
+  if (!e || !out) return KT2N_ERR_INVALID_ARGUMENT;
+  // Session release clears phrase_ids while holding sess_mu then mu.
+  // Keep the same lock order for a coherent session progress snapshot.
+  std::unique_lock<std::mutex> slk(e->sess_mu);
+  Session* session = session_of(e, id);
+  if (!session) slk.unlock();
+  std::lock_guard<std::mutex> lk(e->mu);
+  *out = kt2n_billing_progress{};
+  if (session) {
+    for (uint64_t pid : session->phrase_ids) {
+      auto pit = e->requests.find(pid);
+      if (pit == e->requests.end()) continue;
+      out->processed += pit->second->billed.load();
+      out->planned += pit->second->planned_chars.load();
+    }
+  } else {
+    auto it = e->requests.find(id);
+    if (it == e->requests.end()) return KT2N_ERR_INVALID_HANDLE;
+    out->processed = it->second->billed.load();
+    out->planned = it->second->planned_chars.load();
+  }
+  out->complete = out->planned > 0 && out->processed >= out->planned;
+  out->has_audio = out->processed > 0;
+  return KT2N_OK;
+}
 
 KT2N_API int32_t kt2n_release(kt2n_engine* e, uint64_t id) {
   if (!e) return KT2N_ERR_INVALID_ARGUMENT;

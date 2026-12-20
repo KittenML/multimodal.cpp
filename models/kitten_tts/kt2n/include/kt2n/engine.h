@@ -547,6 +547,7 @@ enum kt2n_request_flags {
   KT2N_REQ_TIMELINE = 1u << 0,   /* emit KT2N_EVENT_TIMELINE (benchmark trace; needs KT2N_CFG_TIMELINE_ALLOWED) */
   KT2N_REQ_SEED = 1u << 1,       /* use `seed` as the segment-seed base instead of the request-id salt (paired runs) */
   KT2N_REQ_DEMO_CHECK = 1u << 2, /* DEMO+CHECK retries (the reference demo-check header) */
+  KT2N_REQ_BILLING = 1u << 3,    /* emit KT2N_EVENT_BILLING (character progress + stop reasons) */
   KT2N_REQ_NORMALIZE_OFF = 1u << 4 /* raw text for requests / every phrase of a session */
 };
 
@@ -599,6 +600,51 @@ typedef enum kt2n_cancel_reason {
  * KT2N_ERR_CANCELLED / KT2N_ERR_DEADLINE_EXCEEDED). */
 KT2N_API int32_t kt2n_cancel(kt2n_engine* engine, uint64_t id, int32_t reason);
 
+/* Character progress for a request or session: processed and planned code points.
+ * Weights are the code points of the planned segments; a segment counts once ANY of its audio exists
+ * (an incremental chunk, a preview, or the finished segment). For a session: the sum over its phrases.
+ * Readable until kt2n_release. */
+typedef struct kt2n_billing_progress {
+  int64_t processed; /* code points */
+  int64_t planned;   /* code points */
+  int32_t complete;  /* 1 = every planned character processed */
+  int32_t has_audio;
+} kt2n_billing_progress;
+KT2N_API int32_t kt2n_billing_get(kt2n_engine* engine, uint64_t request_or_session, kt2n_billing_progress* out);
+
+/* Payload of a KT2N_EVENT_BILLING event. kt2n_event keeps its layout: the event's
+ * `data` points at one of these (data_len = sizeof), and `fields_json` carries the same values by name
+ * ({"phase": 1|2, "span_begin", "span_end", "processed", "planned", "stop_reason": "eos"|...|null}). Copy it (memcpy) before
+ * kt2n_events_release. Two phases per planned LM segment (event segment_index = the job ordinal):
+ *   KT2N_BILLING_SEGMENT_AUDIO     the segment's first audio: span = its code points in the planned text,
+ *                                  processed/planned = progress after it; event status 0.
+ *   KT2N_BILLING_SEGMENT_FINISHED  the segment's language model finished: stop_reason = kt2n_stop_reason,
+ *                                  also in event status; span = 0..0, processed/planned = progress now. */
+typedef enum kt2n_billing_phase {
+  KT2N_BILLING_SEGMENT_AUDIO = 1,
+  KT2N_BILLING_SEGMENT_FINISHED = 2
+} kt2n_billing_phase;
+/* Language-model segment stop reasons. */
+typedef enum kt2n_stop_reason {
+  KT2N_STOP_NONE = 0,
+  KT2N_STOP_EOS = 1,            /* "eos" */
+  KT2N_STOP_STOP = 2,           /* "stop" */
+  KT2N_STOP_BUDGET = 3,         /* "budget" */
+  KT2N_STOP_MAX_NEW_TOKENS = 4, /* "max_new_tokens" */
+  KT2N_STOP_CEILING = 5,        /* "ceiling" */
+  KT2N_STOP_CANCELLED = 6       /* "cancelled" */
+} kt2n_stop_reason;
+typedef struct kt2n_billing_span {
+  int64_t span_begin;  /* code-point span of the planned segment */
+  int64_t span_end;
+  int64_t processed;   /* progress after this event (code points) */
+  int64_t planned;
+  int32_t phase;       /* kt2n_billing_phase */
+  int32_t stop_reason; /* kt2n_stop_reason (SEGMENT_FINISHED), else 0 */
+} kt2n_billing_span;
+/* "eos", "stop", ... for a kt2n_stop_reason; NULL for an unknown value. Static storage. */
+KT2N_API const char* kt2n_stop_reason_name(int32_t reason);
+
 /* Frees a finished request / session / build id (after its terminal event).
  * Until then the id stays valid for kt2n_cancel. */
 KT2N_API int32_t kt2n_release(kt2n_engine* engine, uint64_t id);
@@ -641,6 +687,7 @@ KT2N_API int32_t kt2n_session_done(kt2n_engine* engine, kt2n_session_id session,
 typedef enum kt2n_event_kind {
   KT2N_EVENT_AUDIO = 1,        /* encoded audio bytes in the request's format */
   KT2N_EVENT_TIMELINE = 2,     /* one reference timeline point (name + JSON fields) */
+  KT2N_EVENT_BILLING = 3,      /* with KT2N_REQ_BILLING: kt2n_billing_span in data */
   KT2N_EVENT_METRICS = 4,      /* end-of-generation engine metrics (the reference metrics snapshot) */
   KT2N_EVENT_PHRASE_DONE = 5,  /* WS: one phrase finished (phrase_index) */
   KT2N_EVENT_DONE = 6,         /* terminal: request / session finished; status = OK or the failure */

@@ -20,6 +20,7 @@ struct PlannedRequest {
   std::string language;
   std::shared_ptr<void> prepared;          // the normaliser's PreparedText (opaque here)
   std::vector<std::string> raw_segments;   // planned segments (prepared text), UTF-8
+  std::vector<size_t> segment_chars;       // code points of each planned segment (progress weights)
 };
 
 class TextFront {

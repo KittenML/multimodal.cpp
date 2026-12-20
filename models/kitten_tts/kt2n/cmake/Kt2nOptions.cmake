@@ -2,6 +2,7 @@
 
 option(KT2N_WERROR "Treat compiler warnings as errors (the dev preset turns this on)" OFF)
 option(KT2N_BUILD_TESTS "Build the C++ tests (GoogleTest)" ${PROJECT_IS_TOP_LEVEL})
+option(KT2N_BUILD_BILLING_TESTS "Build only the native billing regressions" OFF)
 option(KT2N_BUILD_CLONING "Build on-demand voice cloning networks" OFF)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
