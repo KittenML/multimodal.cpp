@@ -116,55 +116,6 @@ bool stream_option(const json::Value& options, const char* key, const char* env_
   return value ? std::strcmp(value, "1") == 0 : fallback;
 }
 
-bool has_stream_diagnostic_override(int32_t device_kind) {
-  for (const char* name : {"KITTEN_ASR_STREAM_SCHED", "KITTEN_ASR_STREAM_PREEMPT",
-                          "KITTEN_ASR_STREAM_RESULT_CACHE", "KITTEN_ASR_STREAM_DRAFT",
-                          "KITTEN_ASR_STREAM_CACHE", "KITTEN_ASR_RESYNC",
-                          "KITTEN_ASR_CONV_GROUP_CHUNKS", "KITTEN_ASR_DEMAND_ENCODER"}) {
-    if (std::getenv(name)) return true;
-  }
-  if (device_kind == MM_DEVICE_CPU) {
-    for (const char* name : {"KITTEN_ASR_REPACK_RELEASE", "KITTEN_ASR_THREADPOOL", "KITTEN_ASR_POOL_PAUSE"}) {
-      if (std::getenv(name)) return true;
-    }
-  } else {
-    for (const char* name : {"KITTEN_ASR_GPU_THREAD_CAP", "KITTEN_ASR_GPU_DEMAND_DECODER",
-                            "KITTEN_ASR_GPU_UBATCH", "KITTEN_ASR_GPU_DIRECT_LOAD",
-                            "KITTEN_ASR_GPU_ADAPTIVE_CTX", "KITTEN_ASR_GPU_CTX_STEP",
-                            "KITTEN_ASR_CONV_LAYOUT"}) {
-      if (std::getenv(name)) return true;
-    }
-  }
-  return false;
-}
-
-// Provisional normal selection for the measured legacy storage classes and
-// actual resolved worker geometry. Other model/backend routes remain opt-in.
-bool normal_stream_policy(std::string_view model, int32_t device_kind, bool packed,
-                          const json::Value& checkpoint, const json::Value& resolved) {
-  if (packed || checkpoint.string_or("quantization", "") != "none" ||
-      !resolved.bool_or("stream_cache_on", false)) return false;
-  const auto decoder = resolved.string_or("decoder_type", "");
-  if (device_kind == MM_DEVICE_CPU && model == "kitten-asr-tiny") {
-    return checkpoint.string_or("revision", "") == "bbb155ad3bc52af15d9b27fc89ed9065878d52d3" &&
-        resolved.number_or("use_gpu", -1) == 0 && resolved.bool_or("cpu_tiny_q4_group_policy", false) &&
-        decoder == "q4_K" && resolved.number_or("n_threads", 0) == 4 &&
-        resolved.number_or("n_threads_batch", 0) == 4 && resolved.number_or("encoder_threads", 0) == 4;
-  }
-  if (device_kind == MM_DEVICE_HIP && model == "kitten-asr-medium-enhanced") {
-    return checkpoint.string_or("revision", "") == "f29a5f182e92c172315e1f306fdf29b2a615c3ce" &&
-        resolved.number_or("use_gpu", -1) == 1 && (decoder == "q4_K" || decoder == "q8_0") &&
-        resolved.number_or("gpu_implicit_thread_cap", 0) == 8 &&
-        resolved.bool_or("decoder_demand_outputs_requested", false) &&
-        resolved.number_or("n_threads", 0) == 8 && resolved.number_or("n_threads_batch", 0) == 8 &&
-        resolved.number_or("encoder_threads", 0) == 8 && resolved.number_or("adaptive_ctx", -1) == 0 &&
-        resolved.number_or("n_ctx_limit", 0) == 2048 && resolved.number_or("n_batch", 0) == 512 &&
-        resolved.number_or("gpu_ubatch", 0) == 512 && resolved.number_or("conv_group_chunks", 0) == -1 &&
-        !resolved.bool_or("demand_encoder", true) && !resolved.bool_or("gpu_direct_load", true);
-  }
-  return false;
-}
-
 kasr_load_tuning load_tuning(const json::Value& values) {
   auto tuning = kasr_default_load_tuning();
   if (!values.is_object()) throw std::invalid_argument("KittenASR native_tuning must be an object");
@@ -244,11 +195,11 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   if (packed && !supports_packed_types(available, converter->get("packed_types"), device_kind))
     throw std::runtime_error("Prepare the KittenASR pack for the requested backend; this SDK cannot load its packed weight types there");
   auto params = kasr_default_params();
+  const char* thread_cap = std::getenv("KITTEN_ASR_GPU_THREAD_CAP");
   if (const auto count = thread_count(options, "threads")) {
     params.n_threads = params.n_threads_batch = count;
-  } else if (device_kind == MM_DEVICE_CUDA || device_kind == MM_DEVICE_HIP) {
-    // No explicit user thread count. The SDK resolves its context-local
-    // automatic choice after the actual decoder has been placed.
+  } else if (thread_cap && *thread_cap && (device_kind == MM_DEVICE_CUDA || device_kind == MM_DEVICE_HIP)) {
+    // An explicit GPU cap may resolve the otherwise implicit worker count.
     params.n_threads = params.n_threads_batch = 0;
   }
   if (const auto count = thread_count(options, "threads_batch")) params.n_threads_batch = count;
@@ -270,14 +221,8 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
     throw std::runtime_error("KittenASR did not select the requested device for inference");
   if (resolved.number_or("audio_window", -1) != params.audio_window)
     throw std::runtime_error("KittenASR did not select whole-clip audio attention");
-  // An explicitly configured stream control keeps the individual diagnostic
-  // flags independent. The provisional normal pair is selected only without
-  // stream overrides or a separate context/memory experiment.
-  const bool explicit_stream = options.get("stream_sched") || options.get("stream_preempt") ||
-      options.get("native_tuning") || has_stream_diagnostic_override(device_kind);
-  const bool normal = !explicit_stream && normal_stream_policy(model, device_kind, packed, *checkpoint, resolved);
-  prioritize_final_ = stream_option(options, "stream_sched", "KITTEN_ASR_STREAM_SCHED", normal);
-  preempt_snapshot_ = stream_option(options, "stream_preempt", "KITTEN_ASR_STREAM_PREEMPT", normal);
+  prioritize_final_ = stream_option(options, "stream_sched", "KITTEN_ASR_STREAM_SCHED", false);
+  preempt_snapshot_ = stream_option(options, "stream_preempt", "KITTEN_ASR_STREAM_PREEMPT", false);
   if (!kasr_set_stream_preempt(engine_.get(), preempt_snapshot_ ? 1 : 0))
     throw kasr_error("Configure native KittenASR stream preemption");
   resolved = info(engine_.get());

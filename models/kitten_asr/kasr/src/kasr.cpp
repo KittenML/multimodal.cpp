@@ -278,8 +278,6 @@ struct kasr_ctx {
     int32_t gpu_implicit_thread_preferred = 0;
     bool demand_encoder = false;
     int32_t conv_group_chunks = -1;
-    bool cpu_tiny_q4_group_policy = false;
-    bool metal_adaptive_policy = false;
     int32_t gpu_ubatch = 0;
     // Callers waiting for this context (kasr_batch_yield): while above 0, kasr_transcribe_batch starts no new window
     // after its first, finishes the windows in flight and returns, marking the rest not started (finish -1).
@@ -308,95 +306,6 @@ static bool read_integer_option(const char * name, int32_t min, int32_t max, int
     }
     value = static_cast<int32_t>(parsed);
     return true;
-}
-
-// Private evaluation policy for the actual legacy Tiny Q4_K CPU shape. The selected
-// group was tested with unchanged threads. All other geometries and explicit tuning
-// retain the existing path; the new ordinary-default combination still needs native proof.
-static bool use_tiny_q4_cpu_policy(const llama_model * model, const kasr_params & p,
-                                   const kasr_load_tuning & config) {
-#if defined(__x86_64__) || defined(_M_X64)
-    if (p.use_gpu || p.n_ctx != 2048 || p.n_batch != 512 || p.kv_type != 0 || p.flash_attn != -1 ||
-        p.audio_window != 0 || !p.warmup || !p.repack || p.n_threads != p.n_threads_batch ||
-        config.conv_group_chunks != -1 || config.adaptive_ctx != -1 || config.initial_ctx != -1 ||
-        config.ctx_step != -1 || config.ubatch != -1 || config.demand_encoder != -1) {
-        return false;
-    }
-    for (const char * name : {"KITTEN_ASR_ADAPTIVE_CTX", "KITTEN_ASR_CPU_INITIAL_CTX", "KITTEN_ASR_CPU_CTX_STEP",
-                             "KITTEN_ASR_CPU_UBATCH", "KITTEN_ASR_CONV_GROUP_CHUNKS", "KITTEN_ASR_DEMAND_ENCODER"}) {
-        if (std::getenv(name)) return false;
-    }
-    if (llama_model_n_embd(model) != 512 || llama_model_n_layer(model) != 28) return false;
-    char value[64];
-    if (llama_model_meta_val_str(model, "general.architecture", value, sizeof value) != 7 ||
-        std::strcmp(value, "qwen3vl") != 0) return false;
-    if (llama_model_meta_val_str(model, "general.name", value, sizeof value) != 15 ||
-        std::strcmp(value, "kitten-asr-tiny") != 0) return false;
-    if (llama_model_meta_val_str(model, "general.file_type", value, sizeof value) != 2 ||
-        std::strcmp(value, "15") != 0) return false;
-    uint64_t q4_elements = 0;
-    uint64_t other_elements = 0;
-    for (const auto & entry : llama_internal_get_tensor_map(model)) {
-        const auto * tensor = entry.second;
-        if (!tensor) return false;
-        if (tensor->type == GGML_TYPE_Q4_K) q4_elements += (uint64_t) ggml_nelements(tensor);
-        else other_elements += (uint64_t) ggml_nelements(tensor);
-    }
-    return q4_elements > other_elements;
-#else
-    (void) model;
-    (void) p;
-    (void) config;
-    return false;
-#endif
-}
-
-// Private actual evaluation of rounded Metal KV growth on the three measured
-// storage/geometry classes. Only a fully resident decoder on one actual MTL
-// backend is eligible, with the unchanged generation budget and user options.
-static bool use_metal_adaptive_policy(const llama_model * model, const kasr_params & p,
-                                      const kasr_load_tuning & config) {
-    if (!p.use_gpu || p.n_ctx != 2048 || p.n_batch != 512 || p.kv_type != 0 || p.flash_attn != -1 ||
-        p.audio_window != 0 || !p.warmup || p.n_threads != p.n_threads_batch ||
-        config.conv_group_chunks != -1 || config.adaptive_ctx != -1 || config.initial_ctx != -1 ||
-        config.ctx_step != -1 || config.ubatch != -1 || config.demand_encoder != -1) {
-        return false;
-    }
-    for (const char * name : {"KITTEN_ASR_GPU_ADAPTIVE_CTX", "KITTEN_ASR_GPU_CTX_STEP", "KITTEN_ASR_GPU_UBATCH",
-                             "KITTEN_ASR_CONV_GROUP_CHUNKS", "KITTEN_ASR_DEMAND_ENCODER"}) {
-        if (std::getenv(name)) return false;
-    }
-    char value[64];
-    if (llama_model_meta_val_str(model, "general.architecture", value, sizeof value) != 7 ||
-        std::strcmp(value, "qwen3vl") != 0 || llama_model_n_layer(model) != 28) return false;
-    if (llama_model_meta_val_str(model, "general.name", value, sizeof value) < 0) return false;
-    const bool tiny = llama_model_n_embd(model) == 512 && std::strcmp(value, "kitten-asr-tiny") == 0;
-    const bool medium = llama_model_n_embd(model) == 2048 && std::strcmp(value, "kitten-asr-medium-enhanced") == 0;
-    if (!tiny && !medium) return false;
-    ggml_backend_dev_t device = nullptr;
-    uint64_t q4_elements = 0, iq2_elements = 0, bf16_elements = 0, total_elements = 0;
-    for (const auto & entry : llama_internal_get_tensor_map(model)) {
-        const auto * tensor = entry.second;
-        if (!tensor) return false;
-        const uint64_t elements = (uint64_t) ggml_nelements(tensor);
-        total_elements += elements;
-        if (tensor->type == GGML_TYPE_Q4_K) q4_elements += elements;
-        if (tensor->type == GGML_TYPE_KASR_IQ2) iq2_elements += elements;
-        if (tensor->type == GGML_TYPE_BF16) bf16_elements += elements;
-        if (entry.first.compare(0, 4, "blk.") != 0) continue;
-        const auto * storage = tensor->view_src ? tensor->view_src : tensor;
-        if (!storage->buffer || ggml_backend_buffer_is_host(storage->buffer)) return false;
-        const auto type = ggml_backend_buffer_get_type(storage->buffer);
-        const auto current = type ? ggml_backend_buft_get_device(type) : nullptr;
-        const auto reg = current ? ggml_backend_dev_backend_reg(current) : nullptr;
-        const char * name = reg ? ggml_backend_reg_name(reg) : nullptr;
-        if (!name || std::strcmp(name, "MTL") != 0 || ggml_backend_dev_type(current) != GGML_BACKEND_DEVICE_TYPE_GPU) return false;
-        if (device && device != current) return false;
-        device = current;
-    }
-    if (!device) return false;
-    if (tiny) return q4_elements > total_elements / 2 || iq2_elements > total_elements / 2;
-    return bf16_elements > total_elements / 2;
 }
 
 // Require the actual decoder layer buffers to be resident on one CUDA/ROCm
@@ -469,10 +378,8 @@ static int32_t kasr_bounded_gpu_threads(int32_t preferred, int32_t cap) {
     return available;
 }
 
-static bool kasr_gpu_thread_cap(int32_t default_cap, int32_t & cap) {
-    cap = default_cap;
-    const char * value = std::getenv("KITTEN_ASR_GPU_THREAD_CAP");
-    if (!value || !*value) return true;
+static bool kasr_gpu_thread_cap(const char * value, int32_t & cap) {
+    cap = 0;
     const char * end = value + std::strlen(value);
     const auto parsed = std::from_chars(value, end, cap);
     if (parsed.ec != std::errc{} || parsed.ptr != end || cap < 0 || cap > 256) {
@@ -648,8 +555,8 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     if (p.n_threads_batch <= 0) {
         p.n_threads_batch = p.n_threads;
     }
-    // Reject explicit positive counts before loading. An implicit GPU count can
-    // still be bounded after the actual accelerator placement is known.
+    // Reject explicit positive counts before loading. An explicitly requested
+    // GPU cap can still bound implicit counts after accelerator placement.
     if ((!auto_threads && p.n_threads > GGML_MAX_N_THREADS) ||
         (!auto_batch_threads && p.n_threads_batch > GGML_MAX_N_THREADS)) {
         set_error("decoder thread counts exceed the ggml maximum");
@@ -774,42 +681,17 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
         kasr_free(c);
         return nullptr;
     }
-    if (use_tiny_q4_cpu_policy(c->model, p, config)) {
-        c->cpu_tiny_q4_group_policy = true;
-        c->conv_group_chunks = 4;
-        c->adaptive_ctx = true;
-        c->adaptive_stream_ctx = true;
-        c->demand_encoder = true;
-    }
-    if (use_metal_adaptive_policy(c->model, p, config)) {
-        c->metal_adaptive_policy = true;
-        c->adaptive_ctx = true;
-        c->adaptive_stream_ctx = true;
-        c->adaptive_initial_ctx = 768;
-        c->adaptive_ctx_step = 256;
-    }
     c->vocab = llama_model_get_vocab(c->model);
     c->n_vocab = llama_vocab_n_tokens(c->vocab);
 
-    // Provisional normal CUDA/HIP selection. Explicit positive SDK thread counts
-    // remain authoritative; diagnostic environment overrides remain local to
-    // this loaded context. Automatic demand reservation is limited to the
-    // measured default context geometry and actual full accelerator placement.
-    const auto resident_accelerator = p.use_gpu ? kasr_resident_accelerator_decoder(c->model) : nullptr;
     const char * reserve = std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
-    c->decoder_demand_outputs = reserve ? std::strcmp(reserve, "1") == 0 :
-        resident_accelerator && !c->adaptive_ctx && p.n_ctx == 2048 && p.n_batch == 512 && c->gpu_ubatch == 512 && p.kv_type == 0 && p.flash_attn == -1;
-    if (resident_accelerator && auto_threads) {
-        // Large implicit CUDA host pools had worse queue/worker latency at cap8
-        // than cap16 under load. Lower preferred counts and ROCm retain cap8.
-        // Apply the actual affinity/quota bound below, then preserve explicit options.
-        const auto reg = ggml_backend_dev_backend_reg(resident_accelerator);
-        const char * name = reg ? ggml_backend_reg_name(reg) : nullptr;
-        const bool cuda = name && std::strcmp(name, "CUDA") == 0;
+    c->decoder_demand_outputs = reserve && std::strcmp(reserve, "1") == 0;
+    const char * thread_cap = std::getenv("KITTEN_ASR_GPU_THREAD_CAP");
+    if (p.use_gpu && auto_threads && thread_cap && *thread_cap && kasr_resident_accelerator_decoder(c->model)) {
+        // Explicit positive SDK thread counts remain authoritative.
         c->gpu_implicit_thread_preferred = p.n_threads;
-        const int32_t default_cap = cuda && p.n_threads >= 64 ? 16 : 8;
         int32_t cap;
-        if (!kasr_gpu_thread_cap(default_cap, cap)) {
+        if (!kasr_gpu_thread_cap(thread_cap, cap)) {
             kasr_free(c);
             return nullptr;
         }
@@ -1847,8 +1729,8 @@ const char * kasr_info(kasr_ctx * c) {
         o += ", \"adaptive_initial_ctx\": " + std::to_string(c->adaptive_initial_ctx);
         o += ", \"adaptive_ctx_step\": " + std::to_string(c->adaptive_ctx_step);
         o += ", \"conv_group_chunks\": " + std::to_string(c->conv_group_chunks);
-        o += ", \"cpu_tiny_q4_group_policy\": " + std::string(c->cpu_tiny_q4_group_policy ? "true" : "false");
-        o += ", \"metal_adaptive_policy\": " + std::string(c->metal_adaptive_policy ? "true" : "false");
+        o += ", \"cpu_tiny_q4_group_policy\": false";
+        o += ", \"metal_adaptive_policy\": false";
         o += ", \"n_ubatch\": " + std::to_string(c->gpu_ubatch);
         o += ", \"n_batch\": " + std::to_string(c->params.n_batch);
         o += ", \"gpu_ubatch\": " + std::to_string(c->gpu_ubatch);
