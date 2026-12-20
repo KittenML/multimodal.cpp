@@ -646,7 +646,10 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     if (p.n_threads_batch <= 0) {
         p.n_threads_batch = p.n_threads;
     }
-    if (p.n_threads > GGML_MAX_N_THREADS || p.n_threads_batch > GGML_MAX_N_THREADS) {
+    // Reject explicit positive counts before loading. An implicit GPU count can
+    // still be bounded after the actual accelerator placement is known.
+    if ((!auto_threads && p.n_threads > GGML_MAX_N_THREADS) ||
+        (!auto_batch_threads && p.n_threads_batch > GGML_MAX_N_THREADS)) {
         set_error("decoder thread counts exceed the ggml maximum");
         return nullptr;
     }
@@ -659,6 +662,10 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     if (p.use_gpu && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) == nullptr &&
         ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU) == nullptr) {
         p.use_gpu = 0;   // no GPU backend in this build or no GPU on this machine: plain CPU, with the thread pools
+    }
+    if (!p.use_gpu && (p.n_threads > GGML_MAX_N_THREADS || p.n_threads_batch > GGML_MAX_N_THREADS)) {
+        set_error("decoder thread counts exceed the ggml maximum");
+        return nullptr;
     }
     if (p.use_gpu) {
         // kitten: no CPU weight repacking on the GPU. With extra buffer types on, llama.cpp 9048bad put every q8_0
@@ -803,6 +810,12 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
             c->params = p;
             std::fprintf(stderr, "KittenASR accelerator implicit threads=%d (cap=%d)\n", p.n_threads, cap);
         }
+    }
+
+    if (p.n_threads > GGML_MAX_N_THREADS || p.n_threads_batch > GGML_MAX_N_THREADS) {
+        kasr_free(c);
+        set_error("resolved decoder thread counts exceed the ggml maximum");
+        return nullptr;
     }
 
     const char * pe = std::getenv("KITTEN_ASR_PROFILE");
