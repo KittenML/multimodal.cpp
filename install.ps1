@@ -187,7 +187,13 @@ try {
         if ($expected.Count -ne 1 -or $expected[0] -ne $actual) {
             Stop-Install "checksum verification failed for $archive" 'check SHA256SUMS on the release and retry' 3
         }
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $staged
+        # Extract the checksum-verified archive into the fresh staging directory.
+        # Use the framework ZIP API directly to avoid the PowerShell archive
+        # module's missing-path failure on the published Windows CPU package.
+        if (-not ('System.IO.Compression.ZipFile' -as [type])) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+        }
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $staged)
     } catch {
         Stop-Install "could not download, verify, or extract $archive" 'check the release assets, GH_TOKEN access, and available disk space' 3
     }
