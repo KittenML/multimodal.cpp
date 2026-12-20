@@ -82,8 +82,9 @@ KASR_API int32_t      kasr_transcribe(kasr_ctx * ctx, const float * pcm, int32_t
                                       const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
                                       kasr_result * out);
 
-/* Optional progress callback while greedily decoding a whole or growing window. The token array is borrowed
- * for the callback only; return zero to stop. draft has the same verified-prefix behavior as kasr_transcribe.
+/* Optional progress callback while processing a whole or growing window. The token array is borrowed
+ * for the callback only, and may be NULL with zero tokens before decoding; return zero to stop.
+ * draft has the same verified-prefix behavior as kasr_transcribe.
  * stream_id = 0 uses ordinary whole-window decoding. */
 typedef int32_t (*kasr_progress_callback)(const int32_t * tokens, int32_t n_tokens, void * user_data);
 KASR_API int32_t      kasr_transcribe_progress(kasr_ctx * ctx, const float * pcm, int32_t n_samples,

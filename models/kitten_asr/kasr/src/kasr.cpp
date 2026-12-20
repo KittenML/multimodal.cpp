@@ -671,6 +671,18 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
     }
     c->prof_dec.armed = c->prof_enc.armed = false;
 
+    // Live snapshots can yield before spending more work on an already superseded prefix.
+    // The progress callback sees an empty token sequence until the decoder generates tokens.
+    const char * preempt = std::getenv("KITTEN_ASR_STREAM_PREEMPT");
+    const bool prompt_progress = stream_id != 0 && progress && preempt && std::strcmp(preempt, "1") == 0;
+    const auto prompt_cancelled = [&] {
+        if (!prompt_progress || progress(nullptr, 0, progress_user)) return false;
+        pause_pools(c);
+        set_error("transcription cancelled during prompt processing");
+        return true;
+    };
+    if (prompt_cancelled()) return 0;
+
     auto t0 = std::chrono::steady_clock::now();
     std::string prompt = std::string(head ? head : "") + mtmd_default_marker() + (tail ? tail : "");
     mtmd_bitmap * bmp = mtmd_bitmap_init_from_audio((size_t) n_samples, pcm);
@@ -682,6 +694,10 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
     if (rc != 0) {
         mtmd_input_chunks_free(chunks);
         set_error("audio preprocessing failed (" + std::to_string(rc) + ")");
+        return 0;
+    }
+    if (prompt_cancelled()) {
+        mtmd_input_chunks_free(chunks);
         return 0;
     }
     const size_t n_chunks = mtmd_input_chunks_size(chunks);
@@ -769,6 +785,10 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
 
     bool keep_more = stream_id != 0;            // blocks are kept only while they follow each other from the start
     for (size_t i = n_keep; i < n_chunks; i++) {
+        if (prompt_cancelled()) {
+            mtmd_input_chunks_free(chunks);
+            return 0;
+        }
         const mtmd_input_chunk * ch = mtmd_input_chunks_get(chunks, i);
         const bool last = i + 1 == n_chunks;
         llama_pos new_past = n_past;
@@ -804,6 +824,10 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
             }
             out->encode_ms += ms_since(t);
             out->n_audio_tokens += (int32_t) mtmd_input_chunk_get_n_tokens(ch);
+            if (prompt_cancelled()) {
+                mtmd_input_chunks_free(chunks);
+                return 0;
+            }
             t = std::chrono::steady_clock::now();
             c->prof_dec.armed = false;
             pause_other_pool(c, true);
@@ -824,6 +848,7 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
     }
     mtmd_input_chunks_free(chunks);
     out->n_prompt = n_past;
+    if (prompt_cancelled()) return 0;
 
     int32_t cur = argmax(llama_get_logits_ith(c->lctx, -1), c->n_vocab);
     llama_batch_ext * batch = llama_batch_ext_init(c->lctx);

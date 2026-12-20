@@ -7,6 +7,7 @@
 #include <deque>
 #include <iterator>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
@@ -45,6 +46,10 @@ struct Job {
   bool reuse_draft = false;
   std::vector<int32_t> draft;
   bool prioritize_final = false;
+  bool preempt_snapshot = false;
+  bool cache_snapshot = false;
+  size_t last_completed = 0;
+  vc::EventRecord last_transcript;
 };
 
 class Instance final : public vc::ModelInstance {
@@ -109,6 +114,10 @@ class Instance final : public vc::ModelInstance {
     job->reuse_draft = draft && std::strcmp(draft, "1") == 0;
     const char* schedule = std::getenv("KITTEN_ASR_STREAM_SCHED");
     job->prioritize_final = schedule && std::strcmp(schedule, "1") == 0;
+    const char* preempt = std::getenv("KITTEN_ASR_STREAM_PREEMPT");
+    job->preempt_snapshot = preempt && std::strcmp(preempt, "1") == 0;
+    const char* cache = std::getenv("KITTEN_ASR_STREAM_RESULT_CACHE");
+    job->cache_snapshot = cache && std::strcmp(cache, "1") == 0;
     std::lock_guard lock(mutex_);
     if (stopping_) return Status::Error(MM_ERR_NOT_READY, "KittenASR is shutting down");
     streams_.emplace(handle.id, std::move(job));
@@ -248,7 +257,7 @@ class Instance final : public vc::ModelInstance {
   }
 
   Status transcribe(Job& job, const std::vector<float>& pcm, bool final, vc::EventRecord* transcript,
-                    bool* superseded) {
+                    bool* superseded, bool* yielded) {
     std::string emitted;
     const auto append = [&](const std::string& text) {
       if (!text.starts_with(emitted) || text.size() == emitted.size()) return;
@@ -268,6 +277,15 @@ class Instance final : public vc::ModelInstance {
       // Finishing a stale speculative decode is unnecessary once the complete, strictly larger window is queued.
       if (job.prioritize_final && !final && job.closed && job.pcm.size() != pcm.size()) {
         *superseded = true;
+        return true;
+      }
+      // Give queued complete work a chance at the next safe inference boundary. A new stream
+      // must receive its first partial before it can yield; a closed stream can finish normally.
+      if (job.preempt_snapshot && !final && !job.closed && job.has_snapshot &&
+          std::any_of(queue_.begin(), queue_.end(), [](const auto& waiting) {
+            return !waiting->finished && waiting->cancellation == MM_OK && (!waiting->streaming || waiting->closed);
+          })) {
+        *yielded = true;
         return true;
       }
       return false;
@@ -335,21 +353,30 @@ class Instance final : public vc::ModelInstance {
       const bool run = job->cancellation == MM_OK && !expired();
       bool final = !job->streaming || job->closed;
       bool superseded = false;
+      bool yielded = false;
       Status status = Status::Ok();
       vc::EventRecord transcript;
       std::vector<float> snapshot;
+      const bool cached_final = run && final && job->streaming && job->cache_snapshot &&
+          job->last_completed > 0 && job->last_completed == job->pcm.size();
       if (run && job->streaming) {
         try {
-          snapshot = final ? std::move(job->pcm) : job->pcm;
-          job->last_started = snapshot.size();
+          if (cached_final) {
+            transcript = std::move(job->last_transcript);
+            transcript.is_final = 1;
+            std::vector<float>().swap(job->pcm);
+          } else {
+            snapshot = final ? std::move(job->pcm) : job->pcm;
+            job->last_started = snapshot.size();
+          }
         } catch (const std::exception& error) {
           status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
         }
       }
       lock.unlock();
-      if (run && status.ok()) {
+      if (run && status.ok() && !cached_final) {
         try {
-          status = transcribe(*job, job->streaming ? snapshot : job->pcm, final, &transcript, &superseded);
+          status = transcribe(*job, job->streaming ? snapshot : job->pcm, final, &transcript, &superseded, &yielded);
         } catch (const std::exception& error) {
           status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
         }
@@ -360,8 +387,19 @@ class Instance final : public vc::ModelInstance {
       if (job->cancellation != MM_OK) status = Status::Error(job->cancellation, "transcription cancelled");
       else if (expired()) status = Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
       else if (superseded) continue;  // finalize() already queued the complete window
+      else if (yielded) {
+        // Feed/finalize may already have queued the newer work. Otherwise resume at the end of
+        // the queue after the committed request(s), taking the latest append-only PCM.
+        try {
+          enqueue_final(job);
+          continue;
+        } catch (const std::exception& error) {
+          status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
+        }
+      }
 
-      if (job->prioritize_final && !final && status.ok() && job->closed && snapshot.size() == job->pcm.size()) {
+      if ((job->prioritize_final || job->cache_snapshot) && !final && status.ok() && job->closed &&
+          snapshot.size() == job->pcm.size()) {
         // Audio is append-only and the closed stream has exactly the samples we just decoded. Publish that
         // authoritative result instead of decoding an identical window again.
         final = true;
@@ -370,6 +408,16 @@ class Instance final : public vc::ModelInstance {
       }
 
       if (!final && status.ok()) {
+        if (job->cache_snapshot) {
+          // Commit may arrive after a completed snapshot. Its PCM is append-only, making an
+          // equal-count snapshot authoritative without a second expensive whole-clip pass.
+          try {
+            job->last_transcript = transcript;
+            job->last_completed = snapshot.size();
+          } catch (const std::bad_alloc&) {
+            job->last_completed = 0;
+          }
+        }
         // Growing audio may revise earlier words. Publish replacement snapshots separately from
         // append-only text deltas. A commit queued during inference supersedes this partial.
         if (!job->closed && (!transcript.text.empty() || job->has_snapshot)) {
