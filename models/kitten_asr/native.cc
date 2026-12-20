@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -102,6 +104,39 @@ int32_t thread_count(const json::Value& options, const char* key) {
     return static_cast<int32_t>(threads->num);
   }
   return 0;
+}
+
+bool stream_option(const json::Value& options, const char* key, const char* env_name, bool fallback) {
+  if (const auto* value = options.get(key)) {
+    if (!value->is_bool())
+      throw std::invalid_argument(std::string("KittenASR ") + key + " must be a boolean");
+    return value->b;
+  }
+  const char* value = std::getenv(env_name);
+  return value ? std::strcmp(value, "1") == 0 : fallback;
+}
+
+// Provisional normal selection for the measured legacy storage classes and
+// actual resolved worker geometry. Other model/backend routes remain opt-in.
+bool normal_stream_policy(std::string_view model, int32_t device_kind, bool packed,
+                          const json::Value& checkpoint, const json::Value& resolved) {
+  if (packed || checkpoint.string_or("quantization", "") != "none") return false;
+  const auto decoder = resolved.string_or("decoder_type", "");
+  if (device_kind == MM_DEVICE_CPU && model == "kitten-asr-tiny") {
+    return checkpoint.string_or("revision", "") == "bbb155ad3bc52af15d9b27fc89ed9065878d52d3" &&
+        resolved.number_or("use_gpu", -1) == 0 && resolved.bool_or("cpu_tiny_q4_group_policy", false) &&
+        decoder == "q4_K" && resolved.number_or("n_threads", 0) == 4 &&
+        resolved.number_or("n_threads_batch", 0) == 4 && resolved.number_or("encoder_threads", 0) == 4;
+  }
+  if (device_kind == MM_DEVICE_HIP && model == "kitten-asr-medium-enhanced") {
+    return checkpoint.string_or("revision", "") == "f29a5f182e92c172315e1f306fdf29b2a615c3ce" &&
+        resolved.number_or("use_gpu", -1) == 1 && (decoder == "q4_K" || decoder == "q8_0") &&
+        resolved.number_or("gpu_implicit_thread_cap", 0) == 8 &&
+        resolved.bool_or("decoder_demand_outputs_requested", false) &&
+        resolved.number_or("n_threads", 0) == 8 && resolved.number_or("n_threads_batch", 0) == 8 &&
+        resolved.number_or("encoder_threads", 0) == 8 && resolved.number_or("adaptive_ctx", -1) == 0;
+  }
+  return false;
 }
 
 kasr_load_tuning load_tuning(const json::Value& values) {
@@ -204,11 +239,30 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
     engine_.reset(kasr_load(decoder_path, encoder_path, &params));
   }
   if (!engine_) throw kasr_error("Load native KittenASR");
-  const auto resolved = info(engine_.get());
+  auto resolved = info(engine_.get());
   if (resolved.number_or("use_gpu", -1) != params.use_gpu)
     throw std::runtime_error("KittenASR did not select the requested device for inference");
   if (resolved.number_or("audio_window", -1) != params.audio_window)
     throw std::runtime_error("KittenASR did not select whole-clip audio attention");
+  // An explicitly configured stream control keeps the individual diagnostic
+  // flags independent. The provisional normal pair is selected only without
+  // stream overrides or a separate context/memory experiment.
+  const char* result_cache = std::getenv("KITTEN_ASR_STREAM_RESULT_CACHE");
+  const bool explicit_stream = options.get("stream_sched") || options.get("stream_preempt") ||
+      options.get("native_tuning") || std::getenv("KITTEN_ASR_STREAM_SCHED") ||
+      std::getenv("KITTEN_ASR_STREAM_PREEMPT") ||
+      (result_cache && std::strcmp(result_cache, "1") == 0) || std::getenv("KITTEN_ASR_STREAM_DRAFT") ||
+      std::getenv("KITTEN_ASR_GPU_THREAD_CAP") || std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
+  const bool normal = !explicit_stream && normal_stream_policy(model, device_kind, packed, *checkpoint, resolved);
+  prioritize_final_ = stream_option(options, "stream_sched", "KITTEN_ASR_STREAM_SCHED", normal);
+  preempt_snapshot_ = stream_option(options, "stream_preempt", "KITTEN_ASR_STREAM_PREEMPT", normal);
+  if (!kasr_set_stream_preempt(engine_.get(), preempt_snapshot_ ? 1 : 0))
+    throw kasr_error("Configure native KittenASR stream preemption");
+  resolved = info(engine_.get());
+  json::Value scheduled;
+  scheduled.type = json::Value::Type::Bool;
+  scheduled.b = prioritize_final_;
+  resolved.obj.push_back({"stream_sched", scheduled});
   std::fprintf(stderr, "KittenASR native %s\n", json::dump(resolved).c_str());
 }
 

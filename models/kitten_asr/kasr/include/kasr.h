@@ -88,6 +88,9 @@ KASR_API void         kasr_free(kasr_ctx * ctx);
 /* Change decoder thread counts between calls. The caller serializes context operations.
  * Encoder threads remain fixed at load. A true change discards cached decoding state. */
 KASR_API int32_t      kasr_set_threads(kasr_ctx * ctx, int32_t n_threads, int32_t n_threads_batch);
+/* Select prompt-boundary cancellation callbacks for live progress calls on this context.
+ * -1 retains the legacy diagnostic environment, 0 disables, 1 enables. Set between calls. */
+KASR_API int32_t      kasr_set_stream_preempt(kasr_ctx * ctx, int32_t enabled);
 
 /* Transcribes one window of 16 kHz mono float audio with greedy decoding.
  * The prompt is head + <audio> + tail, where <audio> is the encoded audio between the model's audio start and end

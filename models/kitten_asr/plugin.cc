@@ -112,10 +112,8 @@ class Instance final : public vc::ModelInstance {
     job->streaming = true;
     const char* draft = std::getenv("KITTEN_ASR_STREAM_DRAFT");
     job->reuse_draft = draft && std::strcmp(draft, "1") == 0;
-    const char* schedule = std::getenv("KITTEN_ASR_STREAM_SCHED");
-    job->prioritize_final = schedule && std::strcmp(schedule, "1") == 0;
-    const char* preempt = std::getenv("KITTEN_ASR_STREAM_PREEMPT");
-    job->preempt_snapshot = preempt && std::strcmp(preempt, "1") == 0;
+    job->prioritize_final = runtime_->prioritize_final();
+    job->preempt_snapshot = runtime_->preempt_snapshot();
     const char* cache = std::getenv("KITTEN_ASR_STREAM_RESULT_CACHE");
     job->cache_snapshot = cache && std::strcmp(cache, "1") == 0;
     std::lock_guard lock(mutex_);

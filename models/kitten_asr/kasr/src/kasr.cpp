@@ -270,6 +270,7 @@ struct kasr_ctx {
         std::vector<llama_pos> n_pos;               // decoder positions of each kept block
     } sc;
     bool stream_cache_on = true;                    // KITTEN_ASR_STREAM_CACHE=0 turns it off (A/B only)
+    int32_t stream_prompt_progress = -1;           // -1 preserves the legacy diagnostic environment
     bool resync_on = true;                          // KITTEN_ASR_RESYNC=0 turns draft resync off (A/B only)
     bool gpu_direct_load = false;
     bool decoder_demand_outputs = false;
@@ -930,6 +931,15 @@ void kasr_free(kasr_ctx * c) {
     delete c;
 }
 
+int32_t kasr_set_stream_preempt(kasr_ctx * c, int32_t enabled) {
+    if (!c || enabled < -1 || enabled > 1) {
+        set_error("stream preempt must be -1, 0 or 1 with a loaded context");
+        return 0;
+    }
+    c->stream_prompt_progress = enabled;
+    return 1;
+}
+
 int32_t kasr_set_threads(kasr_ctx * c, int32_t n_threads, int32_t n_threads_batch) {
     if (!c || n_threads <= 0) {
         set_error("n_threads must be 1 or more");
@@ -1067,8 +1077,9 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
 
     // Live snapshots can yield before spending more work on an already superseded prefix.
     // The progress callback sees an empty token sequence until the decoder generates tokens.
-    const char * preempt = std::getenv("KITTEN_ASR_STREAM_PREEMPT");
-    const bool prompt_progress = stream_id != 0 && progress && preempt && std::strcmp(preempt, "1") == 0;
+    const char * preempt = c->stream_prompt_progress < 0 ? std::getenv("KITTEN_ASR_STREAM_PREEMPT") : nullptr;
+    const bool preempt_requested = c->stream_prompt_progress < 0 ? preempt && std::strcmp(preempt, "1") == 0 : c->stream_prompt_progress != 0;
+    const bool prompt_progress = stream_id != 0 && progress && preempt_requested;
     const auto prompt_cancelled = [&] {
         if (!prompt_progress || progress(nullptr, 0, progress_user)) return false;
         pause_pools(c);
@@ -1822,6 +1833,7 @@ const char * kasr_info(kasr_ctx * c) {
         o += ", \"n_ctx_limit\": " + std::to_string(c->params.n_ctx);
         o += ", \"adaptive_ctx\": " + std::to_string(c->adaptive_ctx ? 1 : 0);
         o += ", \"adaptive_stream_ctx\": " + std::to_string(c->adaptive_stream_ctx ? 1 : 0);
+        o += ", \"stream_prompt_progress\": " + std::to_string(c->stream_prompt_progress);
         o += ", \"adaptive_initial_ctx\": " + std::to_string(c->adaptive_initial_ctx);
         o += ", \"adaptive_ctx_step\": " + std::to_string(c->adaptive_ctx_step);
         o += ", \"conv_group_chunks\": " + std::to_string(c->conv_group_chunks);

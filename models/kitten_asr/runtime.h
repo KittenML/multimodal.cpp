@@ -27,10 +27,14 @@ class Runtime {
 
   // Called on the same worker as transcribe; the SDK keeps at most one stream's decoder prefix.
   void release_stream(int64_t stream_id) const;
+  bool prioritize_final() const { return prioritize_final_; }
+  bool preempt_snapshot() const { return preempt_snapshot_; }
 
  private:
   std::unique_ptr<kasr_ctx, decltype(&kasr_free)> engine_{nullptr, kasr_free};
   bool enriched_;
+  bool prioritize_final_ = false;
+  bool preempt_snapshot_ = false;
 };
 
 }  // namespace vc::kitten_asr
