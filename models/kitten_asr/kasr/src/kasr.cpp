@@ -789,7 +789,7 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     const bool resident_accelerator = p.use_gpu && kasr_resident_accelerator_decoder(c->model);
     const char * reserve = std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
     c->decoder_demand_outputs = reserve ? std::strcmp(reserve, "1") == 0 :
-        resident_accelerator && p.n_ctx == 2048 && p.n_batch == 512 && c->gpu_ubatch == 512 && p.kv_type == 0 && p.flash_attn == -1;
+        resident_accelerator && !c->adaptive_ctx && p.n_ctx == 2048 && p.n_batch == 512 && c->gpu_ubatch == 512 && p.kv_type == 0 && p.flash_attn == -1;
     if (resident_accelerator && auto_threads) {
         int32_t cap;
         if (!kasr_gpu_thread_cap(cap)) {
