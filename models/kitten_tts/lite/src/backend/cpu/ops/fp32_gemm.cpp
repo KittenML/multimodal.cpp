@@ -18,6 +18,9 @@
 #if defined(__AVX2__) || defined(__AVX512F__)
 #include <immintrin.h>
 #endif
+#if defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>
+#endif
 
 // ──────────────────────────────────────────────────────────────
 // FP32 GEMM kernels — weight packing + SGEMM + gemm_fp32.
@@ -170,9 +173,26 @@ static void sse_kfused_tiles(const float* A_base, int lda, const float* B, int k
     static const bool on = [] { const char* e = kt_dev_getenv("KITTEN_FP32_AVX2_H4"); return !(e && e[0] == '0'); }();
     return on;
 }
+// Decode CPUID.1:EAX independently of the reported CPU brand string.
+constexpr bool fp32_avx2_t3_milan(unsigned int eax) {
+    const unsigned int base_family = (eax >> 8) & 0xf;
+    const unsigned int family = base_family == 0xf ? base_family + ((eax >> 20) & 0xff) : base_family;
+    const unsigned int base_model = (eax >> 4) & 0xf;
+    const unsigned int model = base_family == 0x6 || base_family == 0xf
+        ? base_model | (((eax >> 16) & 0xf) << 4) : base_model;
+    return family == 0x19 && model == 0x01;
+}
+static_assert(fp32_avx2_t3_milan(0x00a00f10));
+static_assert(fp32_avx2_t3_milan(0x00a00f1f));  // stepping does not affect selection
+static_assert(!fp32_avx2_t3_milan(0x00a10f10)); // other family 19h model
+static_assert(!fp32_avx2_t3_milan(0x00830f10)); // family 17h; existing Zen 2 policy remains separate
+static_assert(!fp32_avx2_t3_milan(0x000906e0)); // family 6h
+
 // AVX2 K-fused conv / sgemm 4 x 24 triple tile (12 accumulators); read once. Default on (Zen 4 in AVX2
 // mode -3 to -6%, Raptor Lake medium -9%), but off on Zen 2: on an EPYC 7K62 it ran 5-10%
-// slower with it at 48 threads. KITTEN_FP32_AVX2_T3=0 / =1 forces it (only used with the 4-row halves). Values are the
+// slower with it at 48 threads; off on AMD family 19h, model 01h, where the pair tile also
+// ran faster in the exact resident Mini 0.8 FP32 test. KITTEN_FP32_AVX2_T3=0 / =1 forces it
+// (only used with the 4-row halves). Values are the
 // same either way.
 [[maybe_unused]] static bool fp32_avx2_t3_enabled() {
     static const bool on = [] {
@@ -181,7 +201,11 @@ static void sse_kfused_tiles(const float* A_base, int lda, const float* B, int k
         if (e && e[0] == '1') return true;
 #if defined(__x86_64__) || defined(__i386__)
         __builtin_cpu_init();
-        return __builtin_cpu_is("znver2") == 0;
+        if (__builtin_cpu_is("znver2")) return false;
+        unsigned int eax, ebx, ecx, edx;
+        if (__builtin_cpu_is("amd") && __get_cpuid(1, &eax, &ebx, &ecx, &edx) &&
+            fp32_avx2_t3_milan(eax)) return false;
+        return true;
 #else
         return true;
 #endif
