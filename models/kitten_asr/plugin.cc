@@ -218,7 +218,9 @@ MM_DECLARE_PLUGINS(kitten_asr) {
   static Plugin tiny("kitten-asr-tiny", false);
   static Plugin small("kitten-asr-small-enhanced", true);
   static Plugin medium("kitten-asr-medium-enhanced", true);
+  static Plugin pro("kitten-asr-pro-enhanced", true);
   registry.add(&tiny);
   registry.add(&small);
   registry.add(&medium);
+  registry.add(&pro);
 }

@@ -18,6 +18,9 @@ namespace {
 constexpr int kSampleRate = 16000;
 constexpr int kMinimumSamples = 8000;
 constexpr int kMaxNewTokens = 448;
+// GGML_TYPE_BF16 from the KASR SDK's ggml_type enum.
+constexpr int32_t kBf16KvType = 30;
+constexpr int32_t kProAudioWindow = 800;
 
 std::runtime_error kasr_error(std::string_view operation) {
   const char* error = kasr_last_error();
@@ -113,6 +116,9 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   if (checkpoint->string_or("model", "") != "KittenML/" + std::string(model) ||
       (desc.revision && *desc.revision && checkpoint->string_or("revision", "") != desc.revision))
     throw std::runtime_error("KittenASR checkpoint does not match the requested model or revision");
+  const bool pro = model == "kitten-asr-pro-enhanced";
+  if (pro && (!desc.revision || !*desc.revision))
+    throw std::runtime_error("KittenASR Pro requires an explicit checkpoint revision");
   const auto* converter = manifest.get("converter");
   const bool packed = converter && converter->bool_or("packed", false);
   if (packed && (device_kind != MM_DEVICE_CPU || !kasr_has_packed_weights()))
@@ -128,7 +134,9 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   auto params = kasr_default_params();
   if (const auto count = thread_count(options)) params.n_threads = params.n_threads_batch = count;
   params.use_gpu = device_kind != MM_DEVICE_CPU;
-  params.audio_window = 0;  // The pinned publisher uses whole-clip SDPA for one clip.
+  // Pro uses BF16 KV and independent eight-second encoder attention blocks.
+  params.audio_window = pro ? kProAudioWindow : 0;
+  if (pro) params.kv_type = kBf16KvType;
   const auto decoder_utf8 = decoder.u8string();
   const auto encoder_utf8 = encoder.u8string();
   engine_.reset(kasr_load(reinterpret_cast<const char*>(decoder_utf8.c_str()),
@@ -138,7 +146,9 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   if (resolved.number_or("use_gpu", -1) != params.use_gpu)
     throw std::runtime_error("KittenASR did not select the requested device for inference");
   if (resolved.number_or("audio_window", -1) != params.audio_window)
-    throw std::runtime_error("KittenASR did not select whole-clip audio attention");
+    throw std::runtime_error("KittenASR did not select the requested audio attention window");
+  if (pro && resolved.number_or("kv_type", -1) != params.kv_type)
+    throw std::runtime_error("KittenASR Pro did not select BF16 KV");
   std::fprintf(stderr, "KittenASR native %s\n", json::dump(resolved).c_str());
 }
 
