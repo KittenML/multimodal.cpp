@@ -1231,3 +1231,65 @@ diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
              }
          } else {
              const auto & file = files.at(weight->idx);
+diff --git a/src/llama-context.h b/src/llama-context.h
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -406,6 +406,7 @@
+     sched_params sched_params_cur;
+ 
+     bool sched_need_reserve = true;
++    bool asr_demand_outputs = false; // reserve one output per sequence; actual graph allocation can grow
+ 
+     // whether the reserve graph has a logits tensor, set in sched_reserve()
+     // true until then, because the first output_reserve() runs before any graph is reserved
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -17,6 +17,7 @@
+ #include <algorithm>
+ #include <cinttypes>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -354,6 +355,17 @@
+     cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
+     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
+             cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
++
++    // ASR prefill and greedy generation normally request a single logit row. Reserving
++    // n_ubatch rows is unnecessarily large. This affects only reservation; the actual
++    // n_outputs_max, graph construction, draft acceptance, and output buffer growth are unchanged.
++    const char * demand_outputs = std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
++    asr_demand_outputs = demand_outputs && std::strcmp(demand_outputs, "1") == 0 &&
++        model.arch == LLM_ARCH_QWEN3VL && model.n_gpu_layers() > 0 && !model.no_alloc() &&
++        cparams.causal_attn && cparams.n_seq_max == 1 && params.n_samplers == 0;
++    if (asr_demand_outputs) {
++        LLAMA_LOG_INFO("%s: KittenASR demand-sized decoder output reservation enabled\n", __func__);
++    }
+ 
+     // Initialize backend samplers here so they are part of the sampling graph
+     // before the reserve passes run later in this function. This avoids a later
+@@ -847,7 +859,9 @@
+     int n_inputs_tg        = -1;
+     int n_input_tensors_tg = -1;
+ 
+-    const uint32_t n_outputs_pp = std::min(n_tokens, cparams.n_outputs_max);
++    const bool demand_outputs = asr_demand_outputs && sampling.samplers.empty() &&
++        !cparams.training && !cparams.embeddings && !cparams.embeddings_nextn;
++    const uint32_t n_outputs_pp = std::min(n_tokens, demand_outputs ? n_seqs : cparams.n_outputs_max);
+ 
+     // reserve pp (prompt processing) graph first so that buffers are only allocated once
+     {
+@@ -1077,7 +1091,9 @@
+         const uint32_t n_seqs = cparams.n_seq_max;
+         const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.n_ubatch);
+ 
+-        const uint32_t n_outputs_max = std::min(n_tokens, cparams.n_outputs_max);
++        const bool demand_outputs = asr_demand_outputs && sampling.samplers.empty() &&
++            !cparams.training && !cparams.embeddings && !cparams.embeddings_nextn;
++        const uint32_t n_outputs_max = std::min(n_tokens, demand_outputs ? n_seqs : cparams.n_outputs_max);
+ 
+         auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_max, mctx.get());
+         if (!gf) {
