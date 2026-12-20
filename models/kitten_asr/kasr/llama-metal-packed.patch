@@ -235,7 +235,7 @@ diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kern
  kernel void kernel_mul_mv_q5_0_f32(
          constant ggml_metal_kargs_mul_mv & args,
          device const char * src0,
-@@ -595,6 +625,205 @@
+@@ -595,6 +625,229 @@
          ushort tiisg[[thread_index_in_simdgroup]],
          ushort sgitg[[simdgroup_index_in_threadgroup]]) {
      kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
@@ -440,8 +440,32 @@ diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kern
 +    kernel_mul_mv_kasr_cq_impl<block_kasr_iq4, half, 4>(args, src0, src1, dst, tgpig, lane, group);
  }
  
++template <typename Block, typename T, short NR0>
++kernel void kernel_mul_mv_kasr_cq_tiled(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device char * dst,
++        threadgroup char * shmem [[threadgroup(0)]],
++        uint3 tgpig [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort group [[simdgroup_index_in_threadgroup]]) {
++    kernel_mul_mv_kasr_cq_impl<Block, T, NR0>(args, src0, src1, dst, tgpig, lane, group);
++}
++
++typedef decltype(kernel_mul_mv_kasr_cq_tiled<block_kasr_iq2, float, 8>) mul_mv_kasr_cq_tiled_t;
++
++template [[host_name("kernel_mul_mv_kasr_iq2_f32_r8")]]  kernel mul_mv_kasr_cq_tiled_t kernel_mul_mv_kasr_cq_tiled<block_kasr_iq2, float, 8>;
++template [[host_name("kernel_mul_mv_kasr_iq2_f16_r8")]]  kernel mul_mv_kasr_cq_tiled_t kernel_mul_mv_kasr_cq_tiled<block_kasr_iq2, half,  8>;
++template [[host_name("kernel_mul_mv_kasr_iq4_f32_r8")]]  kernel mul_mv_kasr_cq_tiled_t kernel_mul_mv_kasr_cq_tiled<block_kasr_iq4, float, 8>;
++template [[host_name("kernel_mul_mv_kasr_iq4_f16_r8")]]  kernel mul_mv_kasr_cq_tiled_t kernel_mul_mv_kasr_cq_tiled<block_kasr_iq4, half,  8>;
++template [[host_name("kernel_mul_mv_kasr_iq2_f32_r16")]] kernel mul_mv_kasr_cq_tiled_t kernel_mul_mv_kasr_cq_tiled<block_kasr_iq2, float, 16>;
++template [[host_name("kernel_mul_mv_kasr_iq2_f16_r16")]] kernel mul_mv_kasr_cq_tiled_t kernel_mul_mv_kasr_cq_tiled<block_kasr_iq2, half,  16>;
++template [[host_name("kernel_mul_mv_kasr_iq4_f32_r16")]] kernel mul_mv_kasr_cq_tiled_t kernel_mul_mv_kasr_cq_tiled<block_kasr_iq4, float, 16>;
++template [[host_name("kernel_mul_mv_kasr_iq4_f16_r16")]] kernel mul_mv_kasr_cq_tiled_t kernel_mul_mv_kasr_cq_tiled<block_kasr_iq4, half,  16>;
++
  // mat-vec kernel processing in chunks of float4
-@@ -870,9 +1099,13 @@
+@@ -870,9 +1123,13 @@
  template [[host_name("kernel_mul_mv_ext_q4_0_f32_r1_5")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<5, block_q4_0,   32, dequantize_q4_0_t4>;
  
  template [[host_name("kernel_mul_mv_ext_q4_1_f32_r1_2")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_q4_1,   32, dequantize_q4_1_t4>;
@@ -455,7 +479,7 @@ diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kern
  
  template [[host_name("kernel_mul_mv_ext_q5_0_f32_r1_2")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_q5_0,   32, dequantize_q5_0_t4>;
  template [[host_name("kernel_mul_mv_ext_q5_0_f32_r1_3")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<3, block_q5_0,   32, dequantize_q5_0_t4>;
-@@ -885,9 +1118,13 @@
+@@ -885,9 +1142,13 @@
  template [[host_name("kernel_mul_mv_ext_q5_1_f32_r1_5")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<5, block_q5_1,   32, dequantize_q5_1_t4>;
  
  template [[host_name("kernel_mul_mv_ext_q8_0_f32_r1_2")]]   kernel mul_mv_ext_q4_f32_t kernel_mul_mv_ext_q4_f32_disp<2, block_q8_0,   32, dequantize_q8_0_t4>;
@@ -517,7 +541,13 @@ diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1079,6 +1079,7 @@
+@@ -9,3 +9,5 @@
+ #include <cassert>
++#include <cstdlib>
++#include <cstring>
+ #include <memory>
+ #include <string>
+@@ -1079,6 +1081,7 @@
                  nr0 = N_R0_Q4_0;
              } break;
          case GGML_TYPE_Q4_1:
@@ -525,7 +555,7 @@ diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggm
              {
                  nsg = N_SG_Q4_1;
                  nr0 = N_R0_Q4_1;
-@@ -1094,10 +1095,17 @@
+@@ -1094,10 +1097,27 @@
                  nr0 = N_R0_Q5_1;
              } break;
          case GGML_TYPE_Q8_0:
@@ -539,7 +569,17 @@ diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggm
 +        case GGML_TYPE_KASR_IQ4:
 +            {
 +                nsg = 4;
-+                nr0 = 4;
++                // The 8/16-row variants reuse the same register WHT across
++                // more output rows. Preserve the established 4-row default.
++                static const int cq_rows = [] {
++                    const char * value = std::getenv("KITTEN_ASR_METAL_CQ_ROWS");
++                    const int rows = value && std::strcmp(value, "8") == 0 ? 8 :
++                                     value && std::strcmp(value, "16") == 0 ? 16 : 4;
++                    GGML_LOG_INFO("KASR Metal CQ rows per simdgroup: %d\n", rows);
++                    return rows;
++                }();
++                nr0 = cq_rows;
++                suffix = nr0 == 8 ? "_r8" : nr0 == 16 ? "_r16" : "";
              } break;
          case GGML_TYPE_MXFP4:
              {

@@ -1176,7 +1176,7 @@ diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
  #include <regex>
  #include <unordered_set>
 +
-+#if defined(__linux__) && !defined(__ANDROID__)
++#if defined(__linux__)
 +#include <cstdlib>
 +#include <sys/mman.h>
 +#include <unistd.h>
@@ -1188,7 +1188,7 @@ diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
 
      // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
      // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
-+#if defined(__linux__) && !defined(__ANDROID__)
++#if defined(__linux__)
 +    // Experiment: discard mapped source pages only after a synchronous CPU repack into its own buffer.
 +    // llama_mmap uses PROT_READ with MAP_SHARED here. Dropping pages changes residency, not file contents.
 +    const char * discard = std::getenv("KITTEN_ASR_REPACK_RELEASE");
@@ -1212,7 +1212,7 @@ diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
                  mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
              } else {
                  ggml_backend_tensor_set(cur, data, 0, n_size);
-+#if defined(__linux__) && !defined(__ANDROID__)
++#if defined(__linux__)
 +                if (page_size > 0 && !buf_mmap && cur->buffer && cur->data != data && !lazy.has(cur) &&
 +                    std::strncmp(ggml_get_name(cur), "blk.", 4) == 0 &&
 +                    std::strcmp(ggml_backend_buffer_name(cur->buffer), "CPU_REPACK") == 0 &&
@@ -1296,7 +1296,21 @@ diff --git a/src/llama-context.cpp b/src/llama-context.cpp
  
          auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_max, mctx.get());
          if (!gf) {
-@@ -4456,2 +4475,3 @@
+@@ -1377,3 +1396,13 @@ void llama_context::detach_threadpool() {
++    // The CPU backend keeps its own pool pointer from the last graph. Clear
++    // it while the old pool is alive, before the caller may release that pool.
++    synchronize();
++    if (backend_cpu != nullptr) {
++        auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_cpu));
++        auto * set_threadpool_fn = reg ? (decltype(ggml_backend_cpu_set_threadpool) *) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool") : nullptr;
++        if (set_threadpool_fn) {
++            set_threadpool_fn(backend_cpu, nullptr);
++        }
++    }
+     this->threadpool       = nullptr;
+     this->threadpool_batch = nullptr;
+ }
+@@ -4456,2 +4485,3 @@
          /*.ctx_other                   =*/ nullptr,
 +        /*.kitten_asr_demand_outputs   =*/ -1,
      };

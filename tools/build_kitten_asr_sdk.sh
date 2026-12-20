@@ -67,6 +67,10 @@ git -C "$llama" apply --check "$engine/llama.cpp.patch"
 git -C "$llama" apply "$engine/llama.cpp.patch"
 # The architecture kernels reference types and activation packing added by the common patch.
 patches=("$engine/llama-audio-groups.patch" "$engine/llama-arm-packed.patch")
+# The independent BF16 diagnostic uses the same ARM baseline and is opt-in at runtime.
+case "$backend" in
+  cpu|android|metal|ios) patches+=("$engine/llama-arm-bf16.patch") ;;
+esac
 case "$backend" in
   cuda|rocm) patches+=("$engine/llama.cpp-cuda-packed.patch") ;;
   metal|ios) patches+=("$engine/llama-metal-packed.patch") ;;

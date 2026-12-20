@@ -37,6 +37,19 @@ typedef struct kasr_params {
     int32_t repack;           /* 1: let ggml repack weights for this CPU (default), 0: keep the file layout */
 } kasr_params;
 
+/* Optional per-context load configuration. Existing kasr_params and kasr_load
+ * remain unchanged. Initialise each field through kasr_default_load_tuning;
+ * -1 inherits the existing process environment/default for that field. */
+typedef struct kasr_load_tuning {
+    uint32_t struct_size;
+    int32_t conv_group_chunks;  /* -1 inherit, 0 whole convolution group, 1..16 bounded group */
+    int32_t adaptive_ctx;       /* -1 inherit, 0 off, 1 file growth, 2 live and file growth */
+    int32_t initial_ctx;        /* -1 inherit, 512/768/1024 initial adaptive capacity */
+    int32_t ctx_step;           /* -1 inherit, 0 original full-tier growth, 256 bounded growth */
+    int32_t ubatch;             /* -1 inherit, 1 through n_batch physical prompt microbatch */
+    int32_t demand_encoder;     /* -1 inherit, 0 ordinary warmup, 1 demand-sized encoder */
+} kasr_load_tuning;
+
 typedef struct kasr_result {
     const int32_t * tokens;   /* generated token ids (owned by the context until the next call) */
     int32_t n_tokens;
@@ -68,7 +81,12 @@ KASR_API const char * kasr_info(kasr_ctx * ctx);
 
 KASR_API kasr_params  kasr_default_params(void);
 KASR_API kasr_ctx *   kasr_load(const char * decoder_gguf, const char * encoder_gguf, const kasr_params * params);
+KASR_API kasr_load_tuning kasr_default_load_tuning(void);
+KASR_API kasr_ctx *   kasr_load_with_tuning(const char * decoder_gguf, const char * encoder_gguf,
+                                            const kasr_params * params, const kasr_load_tuning * tuning);
 KASR_API void         kasr_free(kasr_ctx * ctx);
+/* Change decoder thread counts between calls. The caller serializes context operations.
+ * Encoder threads remain fixed at load. A true change discards cached decoding state. */
 KASR_API int32_t      kasr_set_threads(kasr_ctx * ctx, int32_t n_threads, int32_t n_threads_batch);
 
 /* Transcribes one window of 16 kHz mono float audio with greedy decoding.

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cerrno>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -229,6 +230,7 @@ bool profile_cb(ggml_tensor * t, bool ask, void * ud) {
 struct kasr_ctx {
     ggml_threadpool_t tp = nullptr;        // decode steps
     ggml_threadpool_t tp_batch = nullptr;  // prompt and draft batches
+    decltype(ggml_threadpool_new) * tp_new = nullptr;
     decltype(ggml_threadpool_free) * tp_free = nullptr;
     decltype(ggml_threadpool_pause) * tp_pause = nullptr;
     bool pause_ok = true;                  // KITTEN_ASR_POOL_PAUSE=0 keeps the pools polling (for A/B only)
@@ -239,10 +241,13 @@ struct kasr_ctx {
     mtmd_context * mctx = nullptr;
     const llama_vocab * vocab = nullptr;
     kasr_params params{};
+    int32_t encoder_threads = 0;
     int32_t n_vocab = 0;
     int32_t n_ctx = 0;
     bool adaptive_ctx = false;
     bool adaptive_stream_ctx = false;
+    int32_t adaptive_initial_ctx = 1024;
+    int32_t adaptive_ctx_step = 0;  // 0: retain the original two-tier growth policy
     std::vector<int32_t> tokens;
     std::string text;
     std::string info;
@@ -270,13 +275,127 @@ struct kasr_ctx {
     bool decoder_demand_outputs = false;
     int32_t gpu_implicit_thread_cap = 0;
     bool demand_encoder = false;
+    int32_t conv_group_chunks = -1;
+    bool cpu_tiny_q4_group_policy = false;
+    bool metal_adaptive_policy = false;
     int32_t gpu_ubatch = 0;
     // Callers waiting for this context (kasr_batch_yield): while above 0, kasr_transcribe_batch starts no new window
     // after its first, finishes the windows in flight and returns, marking the rest not started (finish -1).
     std::atomic<int32_t> yield_req{0};
 };
 
-static constexpr int32_t kAdaptiveInitialCtx = 1024;
+static bool read_integer_option(const char * name, int32_t min, int32_t max, int32_t & value, int32_t explicit_value = -1) {
+    if (explicit_value != -1) {
+        if (explicit_value < min || explicit_value > max) {
+            set_error(std::string(name) + " must be an integer from " + std::to_string(min) + " through " + std::to_string(max));
+            return false;
+        }
+        value = explicit_value;
+        return true;
+    }
+    const char * v = std::getenv(name);
+    if (!v || !*v) {
+        return true;
+    }
+    char * end = nullptr;
+    errno = 0;
+    const long parsed = std::strtol(v, &end, 10);
+    if (errno == ERANGE || end == v || *end || parsed < min || parsed > max) {
+        set_error(std::string(name) + " must be an integer from " + std::to_string(min) + " through " + std::to_string(max));
+        return false;
+    }
+    value = static_cast<int32_t>(parsed);
+    return true;
+}
+
+// Private evaluation policy for the actual legacy Tiny Q4_K CPU shape. The selected
+// group was tested with unchanged threads. All other geometries and explicit tuning
+// retain the existing path; the new ordinary-default combination still needs native proof.
+static bool use_tiny_q4_cpu_policy(const llama_model * model, const kasr_params & p,
+                                   const kasr_load_tuning & config) {
+#if defined(__x86_64__) || defined(_M_X64)
+    if (p.use_gpu || p.n_ctx != 2048 || p.n_batch != 512 || p.kv_type != 0 || p.flash_attn != -1 ||
+        p.audio_window != 0 || !p.warmup || !p.repack || p.n_threads != p.n_threads_batch ||
+        config.conv_group_chunks != -1 || config.adaptive_ctx != -1 || config.initial_ctx != -1 ||
+        config.ctx_step != -1 || config.ubatch != -1 || config.demand_encoder != -1) {
+        return false;
+    }
+    for (const char * name : {"KITTEN_ASR_ADAPTIVE_CTX", "KITTEN_ASR_CPU_INITIAL_CTX", "KITTEN_ASR_CPU_CTX_STEP",
+                             "KITTEN_ASR_CPU_UBATCH", "KITTEN_ASR_CONV_GROUP_CHUNKS", "KITTEN_ASR_DEMAND_ENCODER"}) {
+        if (std::getenv(name)) return false;
+    }
+    if (llama_model_n_embd(model) != 512 || llama_model_n_layer(model) != 28) return false;
+    char value[64];
+    if (llama_model_meta_val_str(model, "general.architecture", value, sizeof value) != 7 ||
+        std::strcmp(value, "qwen3vl") != 0) return false;
+    if (llama_model_meta_val_str(model, "general.name", value, sizeof value) != 15 ||
+        std::strcmp(value, "kitten-asr-tiny") != 0) return false;
+    if (llama_model_meta_val_str(model, "general.file_type", value, sizeof value) != 2 ||
+        std::strcmp(value, "15") != 0) return false;
+    uint64_t q4_elements = 0;
+    uint64_t other_elements = 0;
+    for (const auto & entry : llama_internal_get_tensor_map(model)) {
+        const auto * tensor = entry.second;
+        if (!tensor) return false;
+        if (tensor->type == GGML_TYPE_Q4_K) q4_elements += (uint64_t) ggml_nelements(tensor);
+        else other_elements += (uint64_t) ggml_nelements(tensor);
+    }
+    return q4_elements > other_elements;
+#else
+    (void) model;
+    (void) p;
+    (void) config;
+    return false;
+#endif
+}
+
+// Private actual evaluation of rounded Metal KV growth on the three measured
+// storage/geometry classes. Only a fully resident decoder on one actual MTL
+// backend is eligible, with the unchanged generation budget and user options.
+static bool use_metal_adaptive_policy(const llama_model * model, const kasr_params & p,
+                                      const kasr_load_tuning & config) {
+    if (!p.use_gpu || p.n_ctx != 2048 || p.n_batch != 512 || p.kv_type != 0 || p.flash_attn != -1 ||
+        p.audio_window != 0 || !p.warmup || p.n_threads != p.n_threads_batch ||
+        config.conv_group_chunks != -1 || config.adaptive_ctx != -1 || config.initial_ctx != -1 ||
+        config.ctx_step != -1 || config.ubatch != -1 || config.demand_encoder != -1) {
+        return false;
+    }
+    for (const char * name : {"KITTEN_ASR_GPU_ADAPTIVE_CTX", "KITTEN_ASR_GPU_CTX_STEP", "KITTEN_ASR_GPU_UBATCH",
+                             "KITTEN_ASR_CONV_GROUP_CHUNKS", "KITTEN_ASR_DEMAND_ENCODER"}) {
+        if (std::getenv(name)) return false;
+    }
+    char value[64];
+    if (llama_model_meta_val_str(model, "general.architecture", value, sizeof value) != 7 ||
+        std::strcmp(value, "qwen3vl") != 0 || llama_model_n_layer(model) != 28) return false;
+    if (llama_model_meta_val_str(model, "general.name", value, sizeof value) < 0) return false;
+    const bool tiny = llama_model_n_embd(model) == 512 && std::strcmp(value, "kitten-asr-tiny") == 0;
+    const bool medium = llama_model_n_embd(model) == 2048 && std::strcmp(value, "kitten-asr-medium-enhanced") == 0;
+    if (!tiny && !medium) return false;
+    ggml_backend_dev_t device = nullptr;
+    uint64_t q4_elements = 0, iq2_elements = 0, bf16_elements = 0, total_elements = 0;
+    for (const auto & entry : llama_internal_get_tensor_map(model)) {
+        const auto * tensor = entry.second;
+        if (!tensor) return false;
+        const uint64_t elements = (uint64_t) ggml_nelements(tensor);
+        total_elements += elements;
+        if (tensor->type == GGML_TYPE_Q4_K) q4_elements += elements;
+        if (tensor->type == GGML_TYPE_KASR_IQ2) iq2_elements += elements;
+        if (tensor->type == GGML_TYPE_BF16) bf16_elements += elements;
+        if (entry.first.compare(0, 4, "blk.") != 0) continue;
+        const auto * storage = tensor->view_src ? tensor->view_src : tensor;
+        if (!storage->buffer || ggml_backend_buffer_is_host(storage->buffer)) return false;
+        const auto type = ggml_backend_buffer_get_type(storage->buffer);
+        const auto current = type ? ggml_backend_buft_get_device(type) : nullptr;
+        const auto reg = current ? ggml_backend_dev_backend_reg(current) : nullptr;
+        const char * name = reg ? ggml_backend_reg_name(reg) : nullptr;
+        if (!name || std::strcmp(name, "MTL") != 0 || ggml_backend_dev_type(current) != GGML_BACKEND_DEVICE_TYPE_GPU) return false;
+        if (device && device != current) return false;
+        device = current;
+    }
+    if (!device) return false;
+    if (tiny) return q4_elements > total_elements / 2 || iq2_elements > total_elements / 2;
+    return bf16_elements > total_elements / 2;
+}
 
 // Require the actual decoder layer buffers to be resident on one CUDA/ROCm
 // device. The supported fallback paths keep their existing settings.
@@ -389,6 +508,40 @@ static llama_context * make_context(kasr_ctx * c, int32_t n_ctx) {
     return ctx;
 }
 
+// Called with no in-flight work on either decoder context. A different thread
+// count needs matching pool capacity; llama_set_n_threads alone can leave ggml
+// silently clamping to the old pool size. The automatic pool remains a usable
+// fallback when a backend cannot provide the explicit pools.
+static void reset_decoder_threadpools(kasr_ctx * c, int32_t n_threads, int32_t n_threads_batch) {
+    if (!c->tp_new || !c->tp_free) {
+        return;
+    }
+    if (c->tp || c->tp_batch) {
+        if (c->lctx) llama_detach_threadpool(c->lctx);
+        if (c->lctx_b) llama_detach_threadpool(c->lctx_b);
+    }
+    if (c->tp) c->tp_free(c->tp);
+    if (c->tp_batch) c->tp_free(c->tp_batch);
+    c->tp = nullptr;
+    c->tp_batch = nullptr;
+
+    ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
+    c->tp = c->tp_new(&tpp);
+    if (c->tp && n_threads_batch != n_threads) {
+        ggml_threadpool_params tpb = ggml_threadpool_params_default(n_threads_batch);
+        c->tp_batch = c->tp_new(&tpb);
+        if (!c->tp_batch) {
+            c->tp_free(c->tp);
+            c->tp = nullptr;
+        }
+    }
+    if (c->tp) {
+        auto batch_pool = c->tp_batch ? c->tp_batch : c->tp;
+        if (c->lctx) llama_attach_threadpool(c->lctx, c->tp, batch_pool);
+        if (c->lctx_b) llama_attach_threadpool(c->lctx_b, c->tp, batch_pool);
+    }
+}
+
 extern "C" {
 
 int32_t kasr_api_version(void) { return KASR_API_VERSION; }
@@ -457,8 +610,30 @@ kasr_params kasr_default_params(void) {
     return p;
 }
 
+kasr_load_tuning kasr_default_load_tuning(void) {
+    return kasr_load_tuning{static_cast<uint32_t>(sizeof(kasr_load_tuning)), -1, -1, -1, -1, -1, -1};
+}
+
 kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const kasr_params * params) {
+    return kasr_load_with_tuning(decoder_gguf, encoder_gguf, params, nullptr);
+}
+
+kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder_gguf, const kasr_params * params,
+                                 const kasr_load_tuning * tuning) {
     g_error.clear();
+    if (tuning && tuning->struct_size < sizeof(kasr_load_tuning)) {
+        set_error("unsupported kasr_load_tuning size");
+        return nullptr;
+    }
+    const kasr_load_tuning config = tuning ? *tuning : kasr_default_load_tuning();
+    if (config.conv_group_chunks < -1 || config.conv_group_chunks > 16 || config.adaptive_ctx < -1 || config.adaptive_ctx > 2 ||
+        config.demand_encoder < -1 || config.demand_encoder > 1 ||
+        (config.initial_ctx != -1 && config.initial_ctx != 512 && config.initial_ctx != 768 && config.initial_ctx != 1024) ||
+        (config.ctx_step != -1 && config.ctx_step != 0 && config.ctx_step != 256) ||
+        (config.adaptive_ctx == 0 && (config.initial_ctx != -1 || config.ctx_step > 0))) {
+        set_error("invalid explicit KittenASR load tuning configuration");
+        return nullptr;
+    }
     if (!kasr_backend_init(nullptr, nullptr)) {
         return nullptr;
     }
@@ -470,6 +645,10 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
     }
     if (p.n_threads_batch <= 0) {
         p.n_threads_batch = p.n_threads;
+    }
+    if (p.n_threads > GGML_MAX_N_THREADS || p.n_threads_batch > GGML_MAX_N_THREADS) {
+        set_error("decoder thread counts exceed the ggml maximum");
+        return nullptr;
     }
     if (p.n_ctx <= 0) {
         p.n_ctx = 2048;
@@ -491,24 +670,85 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
     c->params = p;
     c->gpu_ubatch = p.n_batch;
     const char * demand = std::getenv("KITTEN_ASR_DEMAND_ENCODER");
-    c->demand_encoder = demand && std::strcmp(demand, "1") == 0;
+    c->demand_encoder = config.demand_encoder >= 0 ? config.demand_encoder != 0 : demand && std::strcmp(demand, "1") == 0;
+    c->conv_group_chunks = config.conv_group_chunks;
     if (p.use_gpu) {
         // Experimental GPU memory configuration. Each setting can be screened independently.
         const char * direct = std::getenv("KITTEN_ASR_GPU_DIRECT_LOAD");
         c->gpu_direct_load = direct && std::strcmp(direct, "1") == 0;
-        const char * ubatch = std::getenv("KITTEN_ASR_GPU_UBATCH");
-        if (ubatch && *ubatch) {
-            char * end = nullptr;
-            const long value = std::strtol(ubatch, &end, 10);
-            if (*end || value < 1 || value > p.n_batch) {
+        int32_t gpu_initial_ctx = 0;
+        if (config.adaptive_ctx != -1) {
+            if (config.adaptive_ctx != 0) {
+                gpu_initial_ctx = config.initial_ctx != -1 ? config.initial_ctx : 1024;
+            }
+        } else if (!read_integer_option("KITTEN_ASR_GPU_ADAPTIVE_CTX", 0, 1024, gpu_initial_ctx)) {
+            kasr_free(c);
+            return nullptr;
+        }
+        if (gpu_initial_ctx != 0 && config.initial_ctx != -1) {
+            gpu_initial_ctx = config.initial_ctx;
+        }
+        if (gpu_initial_ctx != 0) {
+            if (gpu_initial_ctx < 512 || gpu_initial_ctx % 256 != 0 || p.n_ctx != 2048 || p.n_batch > gpu_initial_ctx) {
                 kasr_free(c);
-                set_error("KITTEN_ASR_GPU_UBATCH must be an integer from 1 through n_batch");
+                set_error("KITTEN_ASR_GPU_ADAPTIVE_CTX must be 512, 768 or 1024 with n_ctx=2048 and n_batch <= the initial tier");
                 return nullptr;
             }
-            c->gpu_ubatch = static_cast<int32_t>(value);
+            c->adaptive_initial_ctx = gpu_initial_ctx;
+            c->adaptive_ctx = true;
+            c->adaptive_stream_ctx = config.adaptive_ctx < 0 || config.adaptive_ctx == 2;
+        }
+        if (config.ctx_step >= 0) {
+            c->adaptive_ctx_step = config.ctx_step;
+        }
+        if (!c->adaptive_ctx && (config.initial_ctx != -1 || c->adaptive_ctx_step != 0)) {
+            kasr_free(c);
+            set_error("GPU context tiers require active adaptive context");
+            return nullptr;
+        }
+        if (!read_integer_option("KITTEN_ASR_GPU_UBATCH", 1, p.n_batch, c->gpu_ubatch, config.ubatch)) {
+            kasr_free(c);
+            return nullptr;
         }
     }
 
+    if (!p.use_gpu) {
+        const char * adaptive = std::getenv("KITTEN_ASR_ADAPTIVE_CTX");
+        const bool adaptive_stream = config.adaptive_ctx != -1 ? config.adaptive_ctx == 2 : adaptive && std::strcmp(adaptive, "stream") == 0;
+        const bool requested = config.adaptive_ctx != -1 ? config.adaptive_ctx != 0 : adaptive && (std::strcmp(adaptive, "1") == 0 || adaptive_stream);
+        // Explicitly disabling growth also disables its inherited tier/step settings.
+        const int32_t initial_ctx = config.adaptive_ctx == 0 ? 1024 : config.initial_ctx;
+        const int32_t ctx_step = config.adaptive_ctx == 0 ? 0 : config.ctx_step;
+        if (!read_integer_option("KITTEN_ASR_CPU_INITIAL_CTX", 512, 1024, c->adaptive_initial_ctx, initial_ctx) ||
+            !read_integer_option("KITTEN_ASR_CPU_CTX_STEP", 0, 256, c->adaptive_ctx_step, ctx_step) ||
+            !read_integer_option("KITTEN_ASR_CPU_UBATCH", 1, p.n_batch, c->gpu_ubatch, config.ubatch)) {
+            kasr_free(c);
+            return nullptr;
+        }
+        if (c->adaptive_initial_ctx % 256 != 0 || (c->adaptive_ctx_step != 0 && c->adaptive_ctx_step != 256)) {
+            kasr_free(c);
+            set_error("KITTEN_ASR_CPU_INITIAL_CTX must be 512, 768 or 1024; KITTEN_ASR_CPU_CTX_STEP must be 0 or 256");
+            return nullptr;
+        }
+        c->adaptive_ctx = requested && p.n_ctx == 2048 && p.n_batch <= c->adaptive_initial_ctx;
+        c->adaptive_stream_ctx = c->adaptive_ctx && adaptive_stream;
+        if ((c->adaptive_initial_ctx != 1024 || c->adaptive_ctx_step != 0 || config.adaptive_ctx > 0 || config.initial_ctx != -1) && !c->adaptive_ctx) {
+            kasr_free(c);
+            set_error("CPU context tiers require active KITTEN_ASR_ADAPTIVE_CTX with n_ctx=2048 and n_batch <= the initial tier");
+            return nullptr;
+        }
+    }
+
+    // Optional stage timing records attribute startup without enabling graph-op profiling.
+    const char * load_profile_env = std::getenv("KITTEN_ASR_LOAD_PROFILE");
+    const bool load_profile = load_profile_env && std::strcmp(load_profile_env, "1") == 0;
+    auto load_stage_start = std::chrono::steady_clock::now();
+    auto log_load_stage = [&](const char * stage) {
+        if (load_profile) {
+            std::fprintf(stderr, "kasr_load_profile: %s %.3f ms\n", stage, ms_since(load_stage_start));
+            load_stage_start = std::chrono::steady_clock::now();
+        }
+    };
     llama_model_params mp = llama_model_default_params();
     mp.n_gpu_layers = p.use_gpu ? -1 : 0;
     mp.use_extra_bufts = p.repack != 0;
@@ -519,10 +759,25 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
         mp.lazy_mode = LLAMA_LAZY_MODE_OFF;
     }
     c->model = llama_model_load_from_file(decoder_gguf, mp);
+    log_load_stage("decoder_model");
     if (!c->model) {
         set_error(std::string("could not load the decoder ") + decoder_gguf + ": " + g_error);
         kasr_free(c);
         return nullptr;
+    }
+    if (use_tiny_q4_cpu_policy(c->model, p, config)) {
+        c->cpu_tiny_q4_group_policy = true;
+        c->conv_group_chunks = 4;
+        c->adaptive_ctx = true;
+        c->adaptive_stream_ctx = true;
+        c->demand_encoder = true;
+    }
+    if (use_metal_adaptive_policy(c->model, p, config)) {
+        c->metal_adaptive_policy = true;
+        c->adaptive_ctx = true;
+        c->adaptive_stream_ctx = true;
+        c->adaptive_initial_ctx = 768;
+        c->adaptive_ctx_step = 256;
     }
     c->vocab = llama_model_get_vocab(c->model);
     c->n_vocab = llama_vocab_n_tokens(c->vocab);
@@ -558,13 +813,9 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
         c->prof_enc.phase = "encoder";
         c->prof_enc.acc = &c->prof_acc;
     }
-    const char * adaptive = std::getenv("KITTEN_ASR_ADAPTIVE_CTX");
-    // CPU-only experiment. The stream variant can grow a live context too, rebuilding its prefix on growth.
-    const bool adaptive_stream = adaptive && std::strcmp(adaptive, "stream") == 0;
-    c->adaptive_ctx = adaptive && (std::strcmp(adaptive, "1") == 0 || adaptive_stream) &&
-                      p.n_ctx == 2048 && p.n_batch <= kAdaptiveInitialCtx && !p.use_gpu;
-    c->adaptive_stream_ctx = c->adaptive_ctx && adaptive_stream;
-    c->lctx = make_context(c, c->adaptive_ctx ? kAdaptiveInitialCtx : p.n_ctx);
+    // The optional stream variant can grow a live context, rebuilding its prefix on growth.
+    c->lctx = make_context(c, c->adaptive_ctx ? c->adaptive_initial_ctx : p.n_ctx);
+    log_load_stage("decoder_context");
     if (!c->lctx) {
         set_error("could not create the decoder context: " + g_error);
         kasr_free(c);
@@ -584,36 +835,30 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
     if (!(tpe && std::strcmp(tpe, "0") == 0) && !p.use_gpu) {
         ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
         ggml_backend_reg_t reg = cpu ? ggml_backend_dev_backend_reg(cpu) : nullptr;
-        auto tp_new = reg ? (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new") : nullptr;
+        c->tp_new = reg ? (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new") : nullptr;
         c->tp_free = reg ? (decltype(ggml_threadpool_free) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free") : nullptr;
         c->tp_pause = reg ? (decltype(ggml_threadpool_pause) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_pause") : nullptr;
-        if (tp_new && c->tp_free) {   // without pause (older ggml), the pools still work; they just keep polling
-            ggml_threadpool_params tpp = ggml_threadpool_params_default(p.n_threads);
-            c->tp = tp_new(&tpp);
-            if (p.n_threads_batch != p.n_threads) {
-                ggml_threadpool_params tpb = ggml_threadpool_params_default(p.n_threads_batch);
-                c->tp_batch = tp_new(&tpb);
-            }
-            if (c->tp) {
-                llama_attach_threadpool(c->lctx, c->tp, c->tp_batch ? c->tp_batch : c->tp);
-            }
-        }
+        reset_decoder_threadpools(c, p.n_threads, p.n_threads_batch);
     }
 
+    log_load_stage("threadpool");
     mtmd_context_params mp2 = mtmd_context_params_default();
     mp2.use_gpu = p.use_gpu != 0;
     mp2.print_timings = false;
     mp2.n_threads = p.n_threads_batch;
+    c->encoder_threads = mp2.n_threads;
     mp2.flash_attn_type = (llama_flash_attn_type) p.flash_attn;
     // The actual one-second kasr_transcribe warmup below still executes. With the
     // demand-sized option the encoder reserves its initial workspace for that
     // real input rather than the maximum synthetic warmup shape.
     mp2.warmup = p.warmup != 0 && !c->demand_encoder;
+    mp2.kitten_conv_group_chunks = c->conv_group_chunks;
     if (profile) {
         mp2.cb_eval = profile_cb;
         mp2.cb_eval_user_data = &c->prof_enc;
     }
     c->mctx = mtmd_init_from_file(encoder_gguf, c->model, mp2);
+    log_load_stage("encoder_context");
     if (!c->mctx) {
         set_error(std::string("could not load the audio encoder ") + encoder_gguf + ": " + g_error);
         kasr_free(c);
@@ -634,12 +879,14 @@ kasr_ctx * kasr_load(const char * decoder_gguf, const char * encoder_gguf, const
         const char * head = "<|im_start|>system\n<|im_end|>\n<|im_start|>user\n";
         const char * tail = "<|im_end|>\n<|im_start|>assistant\n";
         if (!kasr_transcribe(c, silence.data(), (int32_t) silence.size(), head, tail, nullptr, 0, 4, &r)) {
+            log_load_stage("warmup_failed");
             std::string why = g_error;
             kasr_free(c);
             set_error("warm-up transcription failed: " + why);
             return nullptr;
         }
     }
+    log_load_stage("warmup");
     return c;
 }
 
@@ -678,15 +925,29 @@ int32_t kasr_set_threads(kasr_ctx * c, int32_t n_threads, int32_t n_threads_batc
     if (n_threads_batch <= 0) {
         n_threads_batch = n_threads;
     }
+    if (n_threads > GGML_MAX_N_THREADS || n_threads_batch > GGML_MAX_N_THREADS) {
+        set_error("decoder thread counts exceed the ggml maximum");
+        return 0;
+    }
+    if (n_threads == c->params.n_threads && n_threads_batch == c->params.n_threads_batch) {
+        return 1;
+    }
+    if (c->lctx) llama_synchronize(c->lctx);
+    if (c->lctx_b) llama_synchronize(c->lctx_b);
+    reset_decoder_threadpools(c, n_threads, n_threads_batch);
     if (c->lctx) {
         llama_set_n_threads(c->lctx, n_threads, n_threads_batch);
+        llama_memory_clear(llama_get_memory(c->lctx), true);
     }
     if (c->lctx_b) {
         llama_set_n_threads(c->lctx_b, n_threads, n_threads_batch);
+        llama_memory_clear(llama_get_memory(c->lctx_b), true);
     }
     c->params.n_threads = n_threads;
     c->params.n_threads_batch = n_threads_batch;
-    // mtmd's encoder threads are fixed at load (mtmd_context_params.n_threads)
+    // Arithmetic order may change with the thread count. Discard the previous decoder prefix.
+    c->sc = kasr_ctx::stream_cache{};
+    // mtmd's encoder threads are fixed at load (mtmd_context_params.n_threads).
     return 1;
 }
 
@@ -825,8 +1086,14 @@ static int32_t transcribe_window(kasr_ctx * c, const float * pcm, int32_t n_samp
         // Bound both the positions used by the prompt and the actual prompt KV rows, preserving the entire generation budget.
         const int64_t prompt_rows = std::max<int64_t>(mtmd_helper_get_n_tokens(chunks), mtmd_helper_get_n_pos(chunks));
         const int64_t need = prompt_rows + std::max(0, max_new_tokens) + 1;
-        const int32_t capacity = (stream_id != 0 && !c->adaptive_stream_ctx) || need > kAdaptiveInitialCtx
-                                   ? c->params.n_ctx : kAdaptiveInitialCtx;
+        int32_t capacity = c->adaptive_initial_ctx;
+        if (stream_id != 0 && !c->adaptive_stream_ctx) {
+            capacity = c->params.n_ctx;
+        } else if (need > capacity) {
+            const int64_t step = c->adaptive_ctx_step;
+            const int64_t rounded = step > 0 ? ((need + step - 1) / step) * step : c->params.n_ctx;
+            capacity = static_cast<int32_t>(std::min<int64_t>(rounded, c->params.n_ctx));
+        }
         if (capacity > c->n_ctx || !c->lctx) {
             const int32_t previous_capacity = c->n_ctx;
             // Release the small KV cache first so growth doesn't require room for both allocations. A stream's
@@ -1537,11 +1804,17 @@ const char * kasr_info(kasr_ctx * c) {
         o += ", \"decoder_bytes\": " + std::to_string(llama_model_size(c->model));
         o += ", \"n_threads\": " + std::to_string(c->lctx ? llama_n_threads(c->lctx) : c->params.n_threads);
         o += ", \"n_threads_batch\": " + std::to_string(c->lctx ? llama_n_threads_batch(c->lctx) : c->params.n_threads_batch);
-        o += ", \"encoder_threads\": " + std::to_string(c->params.n_threads_batch);
+        o += ", \"encoder_threads\": " + std::to_string(c->encoder_threads);
         o += ", \"n_ctx\": " + std::to_string(c->n_ctx);
         o += ", \"n_ctx_limit\": " + std::to_string(c->params.n_ctx);
         o += ", \"adaptive_ctx\": " + std::to_string(c->adaptive_ctx ? 1 : 0);
         o += ", \"adaptive_stream_ctx\": " + std::to_string(c->adaptive_stream_ctx ? 1 : 0);
+        o += ", \"adaptive_initial_ctx\": " + std::to_string(c->adaptive_initial_ctx);
+        o += ", \"adaptive_ctx_step\": " + std::to_string(c->adaptive_ctx_step);
+        o += ", \"conv_group_chunks\": " + std::to_string(c->conv_group_chunks);
+        o += ", \"cpu_tiny_q4_group_policy\": " + std::string(c->cpu_tiny_q4_group_policy ? "true" : "false");
+        o += ", \"metal_adaptive_policy\": " + std::string(c->metal_adaptive_policy ? "true" : "false");
+        o += ", \"n_ubatch\": " + std::to_string(c->gpu_ubatch);
         o += ", \"n_batch\": " + std::to_string(c->params.n_batch);
         o += ", \"gpu_ubatch\": " + std::to_string(c->gpu_ubatch);
         o += ", \"gpu_direct_load\": " + std::string(c->gpu_direct_load ? "true" : "false");

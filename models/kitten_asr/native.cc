@@ -104,6 +104,24 @@ int32_t thread_count(const json::Value& options, const char* key) {
   return 0;
 }
 
+kasr_load_tuning load_tuning(const json::Value& values) {
+  auto tuning = kasr_default_load_tuning();
+  if (!values.is_object()) throw std::invalid_argument("KittenASR native_tuning must be an object");
+  for (const auto& [name, value] : values.obj) {
+    if (!value.is_number() || !std::isfinite(value.num) || value.num < -1 || value.num > 2147483647 || std::floor(value.num) != value.num)
+      throw std::invalid_argument("KittenASR native_tuning." + name + " must be an integer");
+    const auto number = static_cast<int32_t>(value.num);
+    if (name == "conv_group_chunks") tuning.conv_group_chunks = number;
+    else if (name == "adaptive_ctx") tuning.adaptive_ctx = number;
+    else if (name == "initial_ctx") tuning.initial_ctx = number;
+    else if (name == "ctx_step") tuning.ctx_step = number;
+    else if (name == "ubatch") tuning.ubatch = number;
+    else if (name == "demand_encoder") tuning.demand_encoder = number;
+    else throw std::invalid_argument("Unknown KittenASR native_tuning option: " + name);
+  }
+  return tuning;
+}
+
 size_t quiet_boundary(const std::vector<float>& samples, size_t start, size_t target) {
   constexpr size_t radius = 5 * kSampleRate;
   constexpr size_t window = kSampleRate / 10;
@@ -177,8 +195,14 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   params.audio_window = 0;  // The pinned publisher uses whole-clip SDPA for one clip.
   const auto decoder_utf8 = decoder.u8string();
   const auto encoder_utf8 = encoder.u8string();
-  engine_.reset(kasr_load(reinterpret_cast<const char*>(decoder_utf8.c_str()),
-                          reinterpret_cast<const char*>(encoder_utf8.c_str()), &params));
+  const auto* decoder_path = reinterpret_cast<const char*>(decoder_utf8.c_str());
+  const auto* encoder_path = reinterpret_cast<const char*>(encoder_utf8.c_str());
+  if (const auto* tuning_options = options.get("native_tuning")) {
+    const auto tuning = load_tuning(*tuning_options);
+    engine_.reset(kasr_load_with_tuning(decoder_path, encoder_path, &params, &tuning));
+  } else {
+    engine_.reset(kasr_load(decoder_path, encoder_path, &params));
+  }
   if (!engine_) throw kasr_error("Load native KittenASR");
   const auto resolved = info(engine_.get());
   if (resolved.number_or("use_gpu", -1) != params.use_gpu)
