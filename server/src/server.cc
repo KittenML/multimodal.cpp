@@ -44,6 +44,7 @@
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <TargetConditionals.h>
 #endif
 
 #include "host.h"
@@ -2087,8 +2088,13 @@ int main(int argc, char** argv) {
 #endif
 #endif
     if (!fec && !exe.empty())
-      for (const char* rel : {"../share/multimodal/lanes.json", "../../../config/lanes.json", "../../config/lanes.json",
-                             "../../../../config/lanes.json"}) {
+      for (const char* rel : {
+#if defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
+               // The runner app embeds this resource beside its executable.
+               "lanes.json",
+#endif
+               "../share/multimodal/lanes.json", "../../../config/lanes.json", "../../config/lanes.json",
+               "../../../../config/lanes.json"}) {
         const auto p = exe.parent_path() / rel;
         if (std::filesystem::exists(p, fec)) {
           o.lanes_json = std::filesystem::weakly_canonical(p, fec).string();
