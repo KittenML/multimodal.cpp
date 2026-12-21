@@ -16,7 +16,7 @@ serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
 
 The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
 
-KittenASR keeps its working memory low by default. Set `KITTEN_ASR_CONV_GROUP_CHUNKS=0` to run the encoder convolutions over the whole clip and, on Linux CPU, `KITTEN_ASR_REPACK_RELEASE=0` to keep the mapped weight pages. On a GPU the decoder context starts at 1024 tokens and grows once to 2048 for long audio; `KITTEN_ASR_GPU_ADAPTIVE_CTX=0` and `KITTEN_ASR_GPU_DEMAND_DECODER=0` allocate everything up front.
+KittenASR keeps its working memory low by default. Set `KITTEN_ASR_CONV_GROUP_CHUNKS=0` to run the encoder convolutions over the whole clip and, on Linux CPU, `KITTEN_ASR_REPACK_RELEASE=0` to keep the mapped weight pages. On NVIDIA and Apple GPUs the decoder context starts at 1024 tokens and grows once to 2048 for long audio; `KITTEN_ASR_GPU_ADAPTIVE_CTX=0` and `KITTEN_ASR_GPU_DEMAND_DECODER=0` allocate everything up front.
 
 On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin. JSON routes require `Content-Type: application/json`.
 

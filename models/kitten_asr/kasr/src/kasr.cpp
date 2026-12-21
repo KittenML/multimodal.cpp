@@ -602,12 +602,14 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     const char * demand = std::getenv("KITTEN_ASR_DEMAND_ENCODER");
     c->demand_encoder = config.demand_encoder >= 0 ? config.demand_encoder != 0 : demand && std::strcmp(demand, "1") == 0;
     // Lower-memory defaults. A KITTEN_ASR_* variable or a kasr_load_tuning field still overrides each of them.
+    // On ROCm only the reservation below is on: grouping changed a BF16 transcript there, and growing the decoder
+    // context made the first long request slower.
+    const ggml_backend_dev_t gpu = p.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr;
+    const bool rocm = gpu && std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(gpu)), "ROCm") == 0;
     c->conv_group_chunks = config.conv_group_chunks;
     // The encoder's convolutions treat each 1 s block on its own; a few at a time give the same frames in less memory.
     if (config.conv_group_chunks < 0 && !std::getenv("KITTEN_ASR_CONV_GROUP_CHUNKS")) {
-        // -2 is the accelerator default, set per encoder. Not on ROCm: there grouping changed a BF16 transcript.
-        const ggml_backend_dev_t gpu = p.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr;
-        const bool rocm = gpu && std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(gpu)), "ROCm") == 0;
+        // -2: the accelerator default, set per encoder.
         c->conv_group_chunks = !p.use_gpu ? kDefaultCpuConvGroup : rocm ? 0 : -2;
     }
     if (p.use_gpu) {
@@ -616,7 +618,7 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
         c->gpu_direct_load = direct && std::strcmp(direct, "1") == 0;
         // A 1024-token decoder context that grows to 2048 when a request needs it. Not on the CPU: there the one-time
         // rebuild made the first long request slower, and saved nothing at peak once long audio had been seen.
-        int32_t gpu_initial_ctx = p.n_ctx == 2048 && p.n_batch <= 1024 ? 1024 : 0;
+        int32_t gpu_initial_ctx = !rocm && p.n_ctx == 2048 && p.n_batch <= 1024 ? 1024 : 0;
         if (config.adaptive_ctx != -1) {
             gpu_initial_ctx = 0;
             if (config.adaptive_ctx != 0) {
