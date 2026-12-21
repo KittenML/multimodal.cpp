@@ -34,7 +34,7 @@ Linux packages are built on Ubuntu 24.04. macOS packages need macOS 15 or later.
 On Linux x86-64, pass `--backend cpu`, `--backend cuda` or `--backend rocm` to override detection. This command installs the CPU build.
 
 ```sh
-sh install.sh --backend cpu
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --backend cpu
 ```
 
 ## Windows

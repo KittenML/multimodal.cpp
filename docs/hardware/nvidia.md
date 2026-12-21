@@ -31,7 +31,7 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 The installer picks CUDA when `nvidia-smi -L` finds a GPU. To choose CUDA explicitly, run this instead.
 
 ```sh
-sh install.sh --backend cuda
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --backend cuda
 ```
 
 ## Run

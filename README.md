@@ -137,7 +137,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 
 ## HTTP API
 
-Start the server, then pull each model before its first request.
+Start the server, then pull each model before its first request. The image and video examples use `jq`.
 
 ```sh
 multimodal serve
@@ -174,6 +174,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 Image:
 
 ```sh
+multimodal pull qwen-image-2.1
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","size":"128x128","steps":4,"seed":42}' \
@@ -183,6 +184,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 Video:
 
 ```bash
+multimodal pull wan2.2-ti2v-5b
 curl -fsS http://127.0.0.1:8000/v1/clips \
   -H 'Content-Type: application/json' \
   -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","size":"512x320","num_frames":9,"fps":24,"flow_shift":3,"steps":20,"seed":42}' \
