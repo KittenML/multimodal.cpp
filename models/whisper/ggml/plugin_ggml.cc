@@ -9,6 +9,7 @@
 #include <deque>
 #include <map>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
@@ -25,11 +26,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include "ggml-backend.h"
 #include "gguf.h"
 #include "../../../core/src/registry/json_lite.h"
 #include "whisper.h"
+#include "context_memory.h"
 #include "word_timing.h"
 
 namespace vc::whisper {
@@ -46,12 +51,19 @@ struct Options {
   bool flash_attention;
   bool short_audio_context;
   bool word_timestamps;  // load the DTW alignment at start (every request then runs it)
-  bool words_on_demand;  // option absent: load a second, aligning context at the first word request
+  bool words_on_demand;  // option absent, not a phone: load a second, aligning context at the first word request
   bool f32_weights;  // widen the GGUF's FP16 tensors to FP32 while loading (exact; faster on some CPUs)
   bool temperature_fallback;  // openai-whisper transcribe() fallback: retry at +0.2 when the thresholds fail
   std::string vad_model;  // whisper.cpp Silero VAD model; when set, only detected speech is decoded
   bool mmap;  // read the weights in place from the mmapped GGUF (whisper.cpp built with whisper_mapped_weights.patch)
 };
+
+// A phone has not been shown to fit a second copy of the model, so it still needs the load option.
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+constexpr bool kWordsOnDemand = false;
+#else
+constexpr bool kWordsOnDemand = true;
+#endif
 
 Options read_options(const std::string& text) {
   vc::json::Value value;
@@ -93,7 +105,8 @@ Options read_options(const std::string& text) {
   if (flash_attention && word_timestamps)
     throw std::invalid_argument("Whisper word_timestamps requires flash_attention=false");
   return {static_cast<int>(threads), static_cast<int>(beam), flash_attention,
-          value.bool_or("short_audio_context", false), word_timestamps, !value.get("word_timestamps"),
+          value.bool_or("short_audio_context", false), word_timestamps,
+          kWordsOnDemand && !value.get("word_timestamps"),
           weight_type == "f32",
           value.bool_or("temperature_fallback", false), value.string_or("vad_model", ""), value.bool_or("mmap", true)};
 }
@@ -313,9 +326,30 @@ struct ModelSource {
   int32_t device_kind, device;
 };
 
+std::filesystem::path model_file(const std::filesystem::path& pack) {
+  return std::filesystem::is_directory(pack) ? pack / "whisper-large-v3-turbo-f16.gguf" : pack;
+}
+
+// Free memory where this model's weights go. ggml reports all of host RAM as free on Linux.
+uint64_t free_memory_bytes(const ModelSource& source) {
+  const char* gpu = gpu_prefix(source.device_kind);
+#if defined(__linux__)
+  if (!gpu) {
+    std::ifstream meminfo("/proc/meminfo"), max("/sys/fs/cgroup/memory.max"),
+        current("/sys/fs/cgroup/memory.current"), stat("/sys/fs/cgroup/memory.stat");
+    return available_host_bytes(meminfo, max, current, stat);
+  }
+#endif
+  const auto device = gpu ? ggml_backend_dev_by_name((gpu + std::to_string(source.device)).c_str())
+                          : ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+  if (!device) return UINT64_MAX;
+  size_t free = 0, total = 0;
+  ggml_backend_dev_memory(device, &free, &total);
+  return free;
+}
+
 Context open_model(const ModelSource& load, const Options& options, std::shared_ptr<Mapping>* mapping) {
-  std::filesystem::path model(load.pack);
-  if (std::filesystem::is_directory(model)) model /= "whisper-large-v3-turbo-f16.gguf";
+  const std::filesystem::path model = model_file(load.pack);
   if (!std::filesystem::is_regular_file(model))
     throw std::invalid_argument("missing Whisper GGUF pack " + model.string());
   auto config = whisper_context_default_params();
@@ -497,8 +531,7 @@ class Instance final : public ModelInstance {
  private:
   Status admit(const RequestHandle& handle, const mm_asr_params& request, std::shared_ptr<Job>* out) {
     if (request.timestamps == MM_TIMESTAMPS_WORD && !options_.word_timestamps && !options_.words_on_demand)
-      return Status::Error(MM_ERR_UNSUPPORTED,
-                           "word timestamps are turned off by the Whisper load option word_timestamps=false",
+      return Status::Error(MM_ERR_UNSUPPORTED, "word timestamps require the Whisper load option word_timestamps=true",
                            "timestamp_granularities");
     if (request.task != MM_ASR_TRANSCRIBE && request.task != MM_ASR_TRANSLATE)
       return Status::Error(MM_ERR_INVALID_REQUEST, "unknown task", "task");
@@ -506,7 +539,8 @@ class Instance final : public ModelInstance {
       return Status::Error(MM_ERR_INVALID_REQUEST, "temperature must be between 0 and 1", "temperature");
     if (request.beam_size < 0 || request.beam_size > 8)
       return Status::Error(MM_ERR_INVALID_REQUEST, "beam_size must be 0 (default) or 1..8", "beam_size");
-    bool vad = !options_.vad_model.empty();
+    // whisper.cpp does not map DTW points back from the VAD time base, so words never default to VAD.
+    bool vad = !options_.vad_model.empty() && request.timestamps != MM_TIMESTAMPS_WORD;
     if (request.control_json && *request.control_json) {
       vc::json::Value control;
       std::string error;
@@ -522,9 +556,8 @@ class Instance final : public ModelInstance {
     if (vad && options_.vad_model.empty())
       return Status::Error(MM_ERR_INVALID_REQUEST,
                            "vad=true requires the Whisper model option vad_model to point to a Silero VAD model", "vad");
-    // whisper.cpp does not map DTW points back from the VAD time base.
-    if (vad && request.timestamps == MM_TIMESTAMPS_WORD && !options_.word_timestamps)
-      return unsupported("word timestamps with vad");
+    if (vad && request.timestamps == MM_TIMESTAMPS_WORD)
+      return Status::Error(MM_ERR_UNSUPPORTED, "word timestamps do not work with vad; send vad=false", "vad");
     if (request.input != MM_AUDIO_IN_PCM_F32 || request.sample_rate != kSampleRate)
       return unsupported("audio input other than 16 kHz mono float32 PCM");
     auto job = std::make_shared<Job>();
@@ -567,18 +600,35 @@ class Instance final : public ModelInstance {
   }
 
   // DTW needs full attention and runs after every decoded window, so requests without words keep their own context.
-  whisper_context* aligning_context() {
-    if (options_.word_timestamps) return context_.get();
-    if (!words_context_) {
+  // Either context is loaded here when missing, and only if it fits.
+  Status context_for(bool words, whisper_context** out) {
+    const bool separate = words && !options_.word_timestamps;
+    Context& context = separate ? words_context_ : context_;
+    if (!context) {
+      const uint64_t need = context_bytes(std::filesystem::file_size(model_file(source_.pack)), options_.f32_weights);
+      const uint64_t free = free_memory_bytes(source_);
+      if (free < need) {
+        const bool gpu = gpu_prefix(source_.device_kind) != nullptr;
+        return Status::Error(gpu ? MM_ERR_GPU_MEMORY_LIMIT : MM_ERR_NOT_READY,
+                             std::string("not enough free ") + (gpu ? "device" : "host") + " memory to load Whisper" +
+                                 (separate ? " for word timestamps" : "") + ": " + std::to_string(need >> 20) +
+                                 " MiB needed, " + std::to_string(free >> 20) + " MiB free");
+      }
       auto options = options_;
-      options.word_timestamps = true;
-      options.flash_attention = false;
-      words_context_ = open_model(source_, options, &words_mapping_);
+      if (separate) {
+        options.word_timestamps = true;
+        options.flash_attention = false;
+      }
+      context = open_model(source_, options, separate ? &words_mapping_ : &mapping_);
     }
-    return words_context_.get();
+    *out = context.get();
+    return Status::Ok();
   }
 
   Status transcribe(Job& job) {
+    const bool want_words = job.timestamps == MM_TIMESTAMPS_WORD;
+    whisper_context* context = nullptr;
+    if (Status status = context_for(want_words, &context); !status.ok()) return status;
     auto params = whisper_full_default_params(job.beam == 1 ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
     params.n_threads = options_.threads;
     params.language = job.language.c_str();
@@ -590,7 +640,7 @@ class Instance final : public ModelInstance {
     params.no_timestamps = job.timestamps == MM_TIMESTAMPS_NONE;
     if (options_.short_audio_context && !options_.word_timestamps && params.no_timestamps &&
         job.pcm.size() <= kShortAudioSamples &&
-        whisper_model_n_audio_ctx(context_.get()) > kShortAudioContext)
+        whisper_model_n_audio_ctx(context) > kShortAudioContext)
       params.audio_ctx = kShortAudioContext;
     params.print_progress = params.print_realtime = params.print_timestamps = false;
     // temperature 0 = deterministic, no fallback (benchmark default); > 0 = sampling at that temperature. With the
@@ -604,8 +654,6 @@ class Instance final : public ModelInstance {
     }
     params.abort_callback = [](void* value) { return static_cast<Job*>(value)->result() != MM_OK; };
     params.abort_callback_user_data = &job;
-    const bool want_words = job.timestamps == MM_TIMESTAMPS_WORD;
-    whisper_context* context = want_words ? aligning_context() : context_.get();
     // Segments are published as whisper.cpp finishes each one, so long inputs stream text (HTTP stream=true) before
     // the whole clip is decoded. Word timestamps are aligned after decoding and published at the end.
     struct Progress { Instance* self; Job* job; int published; } progress{this, &job, 0};
@@ -617,6 +665,9 @@ class Instance final : public ModelInstance {
       params.new_segment_callback_user_data = &progress;
     }
     const int rc = whisper_full(context, params, job.pcm.data(), static_cast<int>(job.pcm.size()));
+    // -7 = the beam KV cache could not be regrown: whisper.cpp has freed the context's state but kept the pointer, so
+    // using or freeing the context would touch freed memory. shortcut: its weights leak; the next request reloads.
+    if (rc == -7) (void)(context == words_context_.get() ? words_context_ : context_).release();
     if (const auto status = job.result(); status != MM_OK)
       return Status::Error(status, "Whisper transcription cancelled or expired");
     if (rc != 0) return Status::Error(MM_ERR_TRANSCRIPTION_FAILED, "whisper_full returned " + std::to_string(rc));

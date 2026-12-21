@@ -128,7 +128,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Word timestamps
 
-Request start and end times for each word in verbose JSON. The first such request loads a second copy of the model for alignment, so it takes longer and memory use roughly doubles; other requests are unaffected. Word timestamps remain unverified on ROCm.
+Request start and end times for each word in verbose JSON. The first such request loads a second copy of the model for alignment, which stays loaded. It needs free device memory (host memory on CPU) for the model file plus 1 GiB, about 2.6 GiB for F16, and `multimodal serve` does not count it when it plans memory for other models. If it does not fit, the request fails and other requests keep working. Word timestamps do not use VAD, and `vad=true` with them is refused. Android and iOS need the load option below. Word timestamps remain unverified on ROCm.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav --set timestamps=word -o words.verbose_json
@@ -140,7 +140,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
 ```
 
-On a [standalone server](../build.md#development-builds), the load option `"word_timestamps": true` loads the aligning model at start instead (one copy, but every request then runs the alignment), and `false` turns word timestamps off.
+On a [standalone server](../build.md#development-builds), the load option `"word_timestamps": true` loads the aligning model at start instead (one copy, but every request then runs the alignment), and `false` refuses word timestamps.
 
 ## Precisions and memory
 

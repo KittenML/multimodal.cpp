@@ -1,7 +1,9 @@
 #undef NDEBUG
 #include <cassert>
+#include <sstream>
 #include <stdexcept>
 
+#include "../models/whisper/ggml/context_memory.h"
 #include "../models/whisper/ggml/word_timing.h"
 
 int main() {
@@ -28,4 +30,17 @@ int main() {
     threw = true;
   }
   assert(threw);
+
+  // A second context is refused unless its weights and 1 GiB of working memory fit.
+  constexpr uint64_t gib = uint64_t{1} << 30;
+  assert(vc::whisper::context_bytes(2 * gib, false) == 3 * gib && vc::whisper::context_bytes(2 * gib, true) == 5 * gib);
+  const auto host = [](const char* meminfo, const char* max, const char* current, const char* stat) {
+    std::istringstream a(meminfo), b(max), c(current), d(stat);
+    return vc::whisper::available_host_bytes(a, b, c, d);
+  };
+  const char* meminfo = "MemTotal: 9000 kB\nMemAvailable:    4000 kB\n";
+  assert(host(meminfo, "max\n", "100", "") == 4000 * 1024);  // no cgroup limit
+  assert(host(meminfo, "3000000", "2500000", "anon 1\ninactive_file 400000\nactive_file 100000\n") == 1000000);
+  assert(host(meminfo, "100", "200", "") == 0);              // already over the limit
+  assert(host("", "", "", "") == UINT64_MAX);                // unknown: do not refuse
 }
