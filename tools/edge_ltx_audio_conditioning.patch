@@ -397,7 +397,7 @@ index dfdf8d3..582a301 100644
          sd::Tensor<float> audio_timestep = denoise_mask.empty()
                                                 ? sd::Tensor<float>()
 -                                               : sd::Tensor<float>::from_vector({base_timestep});
-+                                               : sd::Tensor<float>::from_vector({frozen_audio_ ? 0.f : base_timestep});
++                                               : sd::Tensor<float>::from_vector(frozen_audio_ ? std::vector<float>{0.f, base_timestep} : std::vector<float>{base_timestep});
          sd::Tensor<float> model_input = denoise_mask.empty()
                                              ? x
                                              : x * denoise_mask + init_latent * (1.f - denoise_mask);
