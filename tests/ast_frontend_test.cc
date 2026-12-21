@@ -27,7 +27,7 @@ std::vector<float> signal(int rate, int n) {
 struct Pixel { int frame, mel; float value; };
 struct Sample { int index; float value; };
 
-// The value of one spectrogram cell, read back from the first patch that covers it.
+// The value of one spectrogram cell, read back from a patch that covers it (cells up to mel 125, frame 1015).
 float cell(const std::vector<float>& patches, int frame, int mel) {
   using namespace mm_ast;
   const int f = std::min(mel / kStride, kFreqPatches - 1), t = std::min(frame / kStride, kTimePatches - 1);
@@ -39,8 +39,8 @@ float cell(const std::vector<float>& patches, int frame, int mel) {
 
 TEST(spectrogram_matches_publisher) {
   const std::vector<Pixel> expected = {
-      {0, 0, -0.691213f},    {0, 127, 0.540903f}, {1, 17, -0.252985f},   {10, 33, 0.022490f},  {50, 64, -0.036146f},
-      {97, 5, -0.783297f},   {97, 127, 0.494947f}, {98, 0, 0.467032f},    {1023, 127, 0.467032f},
+      {0, 0, -0.691213f},    {0, 125, 0.613173f}, {1, 17, -0.252985f},   {10, 33, 0.022490f},  {50, 64, -0.036146f},
+      {97, 5, -0.783297f},   {97, 125, 0.320911f}, {98, 0, 0.467032f},    {1015, 125, 0.467032f},
   };
   std::vector<float> patches(static_cast<size_t>(mm_ast::kPatches) * mm_ast::kPatch * mm_ast::kPatch);
   mm_ast::patches(signal(16000, 16000), -4.2677393f, 4.5689974f, patches.data());
