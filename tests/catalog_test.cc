@@ -112,9 +112,20 @@ int main(int argc, char** argv) {
     });
     require(mm::runner_environment(ltx_q4, "metal", path) == metal_env,
             "LTX Metal runner environment should include the tokenizer and paired context settings");
+    const auto& ltx_q8 = ltx.precisions.at("q8_0");
+    auto cuda_env = common_env;
+    cuda_env.insert({
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+        {"ED_LTX_COMPACT_MODULATION", "1"},
+    });
+    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env,
+            "LTX Q8_0 CUDA runner environment should keep the denoiser on the GPU between steps");
     require(mm::runner_environment(ltx_q4, "cuda", path) == common_env &&
-                mm::runner_environment(ltx.precisions.at("q8_0"), "cuda", path) == common_env,
-            "LTX CUDA runner environment should include only the tokenizer");
+                mm::runner_environment(ltx_q8, "rocm", path) == common_env &&
+                mm::runner_environment(ltx_q8, "cpu", path) == common_env,
+            "other LTX runner environments should include only the tokenizer");
     const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
                              {"vae_offload", true}, {"text_encoder_offload", true},
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};
