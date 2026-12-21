@@ -54,10 +54,16 @@ elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
   set(mm_build_backend metal)
 endif()
 set(MM_MULTIMODAL_DEFAULT_BACKEND "${mm_build_backend}" CACHE STRING "Default multimodal package backend")
+set(MM_PACKAGE_VERSION "" CACHE STRING "Release package version for --version; empty = the project version")
+set(mm_version "${PROJECT_VERSION}")
+if(MM_PACKAGE_VERSION)
+  set(mm_version "${MM_PACKAGE_VERSION}")
+endif()
 
 file(RELATIVE_PATH mm_prefix_from_bin "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_PREFIX}")
 target_compile_definitions(multimodal PRIVATE
   MM_BUILD_BACKEND="${MM_MULTIMODAL_DEFAULT_BACKEND}"
+  MM_VERSION="${mm_version}"
   MM_INSTALL_PREFIX_RELATIVE_DIR="${mm_prefix_from_bin}"
   MM_INSTALL_LIBEXEC_DIR="${CMAKE_INSTALL_LIBEXECDIR}"
   MM_CATALOG_INSTALL_PATH="${CMAKE_INSTALL_DATADIR}/multimodal/catalog"
@@ -66,6 +72,12 @@ target_compile_definitions(multimodal PRIVATE
 if(MM_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
   add_test(NAME multimodal_help COMMAND multimodal --help)
   set_tests_properties(multimodal_help PROPERTIES LABELS cpu PASS_REGULAR_EXPRESSION "Usage: multimodal")
+  # A missing catalog shows --version never loads it.
+  add_test(NAME multimodal_version COMMAND multimodal --version)
+  string(REPLACE "." "\\." mm_version_regex "${mm_version}")
+  set_tests_properties(multimodal_version PROPERTIES LABELS cpu
+    ENVIRONMENT "MULTIMODAL_CATALOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/no-catalog"
+    PASS_REGULAR_EXPRESSION "^multimodal ${mm_version_regex}\n$")
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

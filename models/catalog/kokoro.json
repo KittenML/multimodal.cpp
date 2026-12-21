@@ -1,7 +1,7 @@
 {
   "schema": "multimodal.model.v1",
   "id": "kokoro",
-  "aliases": ["kokoro-82m", "kokoro-ggml"],
+  "aliases": ["kokoro-82m", "kokoro-ggml", "tts-1"],
   "name": "Kokoro-82M",
   "kind": "speech",
   "runner": "kokoro",

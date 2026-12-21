@@ -1,4 +1,4 @@
-"""Kill each frontend during inference and verify the real runner exits."""
+"""The real runner exits when its frontend is killed, and when it fails to start."""
 
 import http.client
 import json
@@ -108,6 +108,18 @@ def main(cli, server, release_path):
                             os.killpg(int(pid_file.read_text()), signal.SIGKILL)
                         except ProcessLookupError:
                             pass
+
+        # A runner that fails to start must exit, so the frontend reports why instead of waiting.
+        lanes = root / "lanes.json"
+        lanes.write_text(json.dumps({"schema": "multimodal.lanes.v1", "entries": []}))
+        manifest["server_model"] = "stub-tts"
+        manifest["precisions"]["default"]["server_config"] = {
+            "$engine": {"lane": "cpu-missing", "lanes_json": str(lanes)}}
+        (catalog / "fixture.json").write_text(json.dumps(manifest))
+        result = subprocess.run([cli, "run", "fixture", "hello", "--device", "cpu"], env=env, cwd=home,
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode != 0, result.stderr
+        assert f"(stub-tts, cpu-missing, default) in {lanes}" in result.stderr, result.stderr
 
 
 if __name__ == "__main__":

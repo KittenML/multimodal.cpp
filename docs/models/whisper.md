@@ -17,7 +17,7 @@ multimodal serve
 
 ### Transcription
 
-Use a local audio recording to generate a plain-text transcript.
+Use a local audio recording to generate a plain-text transcript. The model also answers to `whisper-1`, the name OpenAI clients send.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav

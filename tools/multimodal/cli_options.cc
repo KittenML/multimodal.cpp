@@ -286,6 +286,10 @@ CliOptions parse_cli(int argc, char** argv) {
     options.help = true;
     return options;
   }
+  if (options.command == "--version") {
+    if (argc > 2) usage("--version takes no other arguments");
+    return options;
+  }
   const bool run = options.command == "run";
   const bool serve = options.command == "serve";
   const bool list = options.command == "list";

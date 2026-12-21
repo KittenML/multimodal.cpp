@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import socket
 import subprocess
 import sys
@@ -250,6 +251,19 @@ def main(executable):
                     assert [path for path, _, _ in requests if path == resolve] == [resolve, resolve], (mode, requests)
                     assert requests[-1][0].startswith("/cdn/") and requests[-1][2] == "bytes=19-", (mode, requests)
                     assert broken["count"] == 1 and time.monotonic() - start >= 1, mode
+                    dest.unlink()
+                if os.name != "nt":  # the retry notice is shown on a terminal only, like the progress line
+                    broken["count"] = 0
+                    mode = "drop once"
+                    controller, terminal = os.openpty()
+                    subprocess.run([executable, "pull", "fixture-one"], env={**env, "HF_TOKEN": ""},
+                                   stdout=subprocess.PIPE, stderr=terminal, timeout=40, check=True)
+                    shown = b""  # read before closing the terminal: macOS discards unread output on close
+                    while select.select([controller], [], [], 1)[0]:
+                        shown += os.read(controller, 4096)
+                    os.close(terminal)
+                    os.close(controller)
+                    assert b"retrying " in shown and b"attempt 2/11 in 1 s" in shown, shown
                     dest.unlink()
                 # After ten retries (waits of 1, 2, 4, 8 and 16 s, then 30 s five times: 181 s) the failure is
                 # reported as before. A connection that is refused gets the same retries; it runs alongside, in its own

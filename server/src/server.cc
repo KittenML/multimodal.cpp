@@ -45,6 +45,11 @@
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "host.h"
 #include "metrics.h"
@@ -2011,7 +2016,13 @@ int main(int argc, char** argv) {
   }
   if (exit_on_stdin_eof) {
     std::thread([] {
-      while (std::fgetc(stdin) != EOF) {}
+      // Not stdio: exit() after a failed start would deadlock on the FILE lock a blocked fgetc(stdin) holds.
+      char byte;
+#if defined(_WIN32)
+      while (_read(0, &byte, 1) > 0) {}
+#else
+      while (read(0, &byte, 1) > 0) {}
+#endif
       // The frontend puts the runner and its helpers in a dedicated process group.
 #if !defined(_WIN32)
       if (getpgrp() == getpid()) kill(0, SIGKILL);

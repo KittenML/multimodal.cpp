@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "android.h"
+#include "vc/voice_alias.h"
 
 #include <algorithm>
 #include <cctype>
@@ -344,7 +345,7 @@ std::string validate_param(const Model& model, const Param& param, const json& v
         const auto first = name.find_first_not_of(' ');
         name = first == name.npos ? std::string_view{} : name.substr(first, name.find_last_not_of(' ') - first + 1);
       }
-      if (!contains(param.values, name))
+      if (!contains(param.values, name) && (blend || !vc::kokoro_openai_voice(name)))
         return "unknown voice '" + std::string(name) + "'" + model_name;
       if (plus == voices.npos) break;
       voices.remove_prefix(plus + 1);
