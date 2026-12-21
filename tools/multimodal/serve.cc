@@ -1216,7 +1216,15 @@ public:
             setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
 #endif
         });
-        set_post_routing_handler([](const auto&, httplib::Response& response) {
+        set_post_routing_handler([](const httplib::Request& request, httplib::Response& response) {
+            // Added here because proxied responses replace the headers set during routing.
+            const auto origin = request.get_header_value("Origin");
+            if (request.get_header_value_count("Origin") == 1 && loopback_origin(origin)) {
+                response.headers.erase("Access-Control-Allow-Origin");
+                response.set_header("Access-Control-Allow-Origin", origin);
+                response.set_header("Access-Control-Expose-Headers", "Retry-After");
+                response.set_header("Vary", "Origin");
+            }
             if (downstream_stream->close_after_response) {
                 response.headers.erase("Connection");
                 response.headers.erase("Keep-Alive");
@@ -1929,6 +1937,14 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         return reject(415, "unsupported Content-Type", std::string("send Content-Type: ") + expected,
                       "unsupported_media_type");
       }
+    }
+    // A browser page on another local port preflights JSON requests. Its Origin was checked above.
+    if (req.method == "OPTIONS" && origin_headers && req.has_header("Access-Control-Request-Method")) {
+      res.status = 204;
+      res.set_header("Access-Control-Allow-Methods", "GET, POST");
+      if (req.has_header("Access-Control-Request-Headers"))
+        res.set_header("Access-Control-Allow-Headers", req.get_header_value("Access-Control-Request-Headers"));
+      return httplib::Server::HandlerResponse::Handled;
     }
     downstream_stream->allow_http_body();
     return httplib::Server::HandlerResponse::Unhandled;
