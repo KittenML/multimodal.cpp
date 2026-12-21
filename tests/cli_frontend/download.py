@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import socket
 import subprocess
 import sys
@@ -257,13 +258,10 @@ def main(executable):
                     controller, terminal = os.openpty()
                     subprocess.run([executable, "pull", "fixture-one"], env={**env, "HF_TOKEN": ""},
                                    stdout=subprocess.PIPE, stderr=terminal, timeout=40, check=True)
+                    shown = b""  # read before closing the terminal: macOS discards unread output on close
+                    while select.select([controller], [], [], 1)[0]:
+                        shown += os.read(controller, 4096)
                     os.close(terminal)
-                    shown = b""
-                    try:
-                        while chunk := os.read(controller, 4096):
-                            shown += chunk
-                    except OSError:  # Linux reports the closed terminal as EIO
-                        pass
                     os.close(controller)
                     assert b"retrying " in shown and b"attempt 2/11 in 1 s" in shown, shown
                     dest.unlink()
