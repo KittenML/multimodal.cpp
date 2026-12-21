@@ -23,6 +23,7 @@
 #define MM_KITTEN_LITE 1
 #include <kitten_tts08.h>
 #include "lite/src/utils/gguf.hpp"
+#include "cuda_graph.h"
 #endif
 #ifndef MM_KITTEN_NATIVE
 #include <onnxruntime_cxx_api.h>
@@ -270,7 +271,7 @@ using NativeModel = std::unique_ptr<kt08_model, decltype(&kt08_model_free)>;
 
 NativeModel open_native_model(const vc::LoadContext& ctx) {
   if (ctx.device_kind != MM_DEVICE_CPU)
-    throw std::invalid_argument("Kitten native requires a CPU device");
+    throw std::invalid_argument("Kitten native requires a CPU device (CUDA: a KittenTTS 0.8 GGUF pack)");
   if (kt08_api_version() != KT08_API_VERSION)
     throw std::runtime_error("Kitten native SDK ABI does not match its headers");
   const auto config = object(ctx.options_json);
@@ -359,7 +360,10 @@ class Instance final : public vc::ModelInstance {
   explicit Instance(const vc::LoadContext& ctx)
       : sink_(ctx.sink), pack_(vc::resolve_data_dir(ctx.desc->pack)) {
 #ifdef MM_KITTEN_LITE
-    if (pack_.native) model_ = open_native_model(ctx);
+    if (pack_.native && ctx.device_kind == MM_DEVICE_CUDA && !pack_.tiny)
+      cuda_ = std::make_unique<CudaGraph>(vc::resolve_data_dir(ctx.desc->pack), ctx.device);
+    else if (pack_.native)
+      model_ = open_native_model(ctx);
 #endif
 #ifndef MM_KITTEN_NATIVE
     if (!pack_.native) {
@@ -537,6 +541,10 @@ class Instance final : public vc::ModelInstance {
 #ifdef MM_KITTEN_LITE
     if (pack_.native) {
     std::vector<int32_t> ids(chunk.ids.begin(), chunk.ids.end());
+    if (cuda_) {
+      const auto wave = cuda_->synthesize(ids, style.data() + kStyleSize * row_index, job.speed);
+      return audio_event(job, wave.data(), wave.size(), false);
+    }
     float* samples = nullptr;
     size_t count = 0;
     // kt08_synthesize is the 0.8 path: the same 5000-sample tail trim as the ONNX route below.
@@ -738,6 +746,7 @@ class Instance final : public vc::ModelInstance {
 #endif
 #ifdef MM_KITTEN_LITE
   NativeModel model_{nullptr, &kt08_model_free};
+  std::unique_ptr<CudaGraph> cuda_;  // a GGUF 0.8 pack on an NVIDIA GPU
 #endif
 #ifndef MM_KITTEN_NATIVE
   Ort::Session session_{nullptr};
