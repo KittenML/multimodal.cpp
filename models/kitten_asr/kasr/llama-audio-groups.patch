@@ -28,7 +28,7 @@ index 5d4f161..c5b1a86 100644
 
  ggml_cgraph * mtmd_graph_qwen3a::build() {
      // Ref implementation: https://github.com/QwenLM/Qwen3-ASR/blob/main/qwen_asr/core/transformers_backend/modeling_qwen3_asr.py
-@@ -24,10 +30,68 @@ ggml_cgraph * mtmd_graph_qwen3a::build() {
+@@ -24,10 +30,70 @@ ggml_cgraph * mtmd_graph_qwen3a::build() {
      inp = ggml_cont(ctx0, inp);
      cb(inp, "inp_chunks", -1);
 
@@ -42,6 +42,8 @@ index 5d4f161..c5b1a86 100644
 +    int64_t requested = configured_group_chunks;
 +    // -2, the accelerator default: group only BF16 attention weights; with quantized ones grouping changed the text.
 +    if (requested == -2) requested = !model.layers.empty() && model.layers[0].q_w && model.layers[0].q_w->type == GGML_TYPE_BF16 ? 8 : 0;
++    // -3, the CPU default: one block at a time, but not with a quantized projection (tiny INT2), which gets slower.
++    if (requested == -3) requested = model.conv_out_w->type == GGML_TYPE_F16 ? 1 : 0;
 +    if (requested == -1) {
 +        if (const char * env = std::getenv("KITTEN_ASR_CONV_GROUP_CHUNKS")) {
 +            char * end = nullptr;
@@ -100,7 +102,7 @@ index 5d4f161..c5b1a86 100644
              x = ggml_conv_2d(ctx0, w, x, 2, 2, 1, 1, 1, 1);
              if (b) {
                  x = ggml_add(ctx0, x, ggml_reshape_4d(ctx0, b, 1, 1, x->ne[2], 1));
-@@ -35,25 +97,46 @@ ggml_cgraph * mtmd_graph_qwen3a::build() {
+@@ -35,25 +99,46 @@ ggml_cgraph * mtmd_graph_qwen3a::build() {
              return ggml_gelu_erf(ctx0, x);
          };
 
