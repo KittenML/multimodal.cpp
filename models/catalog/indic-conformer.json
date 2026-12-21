@@ -33,7 +33,7 @@
         "quant": "none",
         "plugin": "indic-conformer",
         "options": {"language": "hi"},
-        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {"mode": "ggml"}, "windows": {}, "other": {"mode": "ggml"}}
       }
     },
     "bf16": {
@@ -50,7 +50,7 @@
         "quant": "none",
         "plugin": "indic-conformer",
         "options": {"language": "hi", "gguf": "indic-conformer-600m-bf16.gguf"},
-        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {"mode": "ggml"}, "windows": {}, "other": {"mode": "ggml"}}
       }
     },
     "f16": {
@@ -67,7 +67,7 @@
         "quant": "none",
         "plugin": "indic-conformer",
         "options": {"language": "hi", "gguf": "indic-conformer-600m-f16.gguf"},
-        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {"mode": "ggml"}, "windows": {}, "other": {"mode": "ggml"}}
       }
     },
     "q8_0": {
@@ -84,7 +84,7 @@
         "quant": "q8_0",
         "plugin": "indic-conformer",
         "options": {"language": "hi", "gguf": "indic-conformer-600m-q8_0.gguf"},
-        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {"mode": "ggml"}, "windows": {}, "other": {"mode": "ggml"}}
       }
     },
     "q4_k": {
@@ -101,7 +101,7 @@
         "quant": "q4_k",
         "plugin": "indic-conformer",
         "options": {"language": "hi", "gguf": "indic-conformer-600m-q4_k.gguf"},
-        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {}, "windows": {}, "other": {"mode": "ggml"}}
+        "$cpu_platform": {"linux-x86_64": {}, "darwin-arm64": {"mode": "ggml"}, "windows": {}, "other": {"mode": "ggml"}}
       }
     }
   },
