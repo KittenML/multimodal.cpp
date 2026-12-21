@@ -32,10 +32,7 @@
       "files": [
         "SanoTTS/amy/amy-f32.gguf",
         "SanoTTS/amy/config.json",
-        "SanoTTS/cuda/config.tsv",
-        "SanoTTS/cuda/index.tsv",
-        "SanoTTS/cuda/phonemes.tsv",
-        "SanoTTS/cuda/weights.fp16.bin",
+        "SanoTTS/cuda/sano-amy-f16.gguf",
         "SanoTTS/espeak/libespeak-ng.so",
         "SanoTTS/espeak/NOTICE.md",
         "SanoTTS/espeak/espeak-ng-data.tar"
@@ -54,7 +51,7 @@
           "espeak_data": "$file:SanoTTS/espeak/espeak-ng-data.tar"
         },
         "$backend": {
-          "cuda": {"pack": "$dir:SanoTTS/cuda/weights.fp16.bin"}
+          "cuda": {"pack": "$file:SanoTTS/cuda/sano-amy-f16.gguf"}
         }
       }
     }
