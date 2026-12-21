@@ -31,7 +31,7 @@ class KyutaiReadyPack(unittest.TestCase):
             get_model.download_native_x64_cpu("kyutai", destination)
             self.assertEqual(sorted(seen), sorted(names))
             self.assertTrue((destination / "kyutai_pack.json").is_file())
-            self.assertTrue((destination / "model/dsm_tts_1e68beda@240.gguf").is_file())
+            self.assertTrue((destination / "kyutai-tts-1.6b-bf16.gguf").is_file())
             self.assertTrue(all(not str(t).endswith(".zip") for t in seen.values()))
 
 
