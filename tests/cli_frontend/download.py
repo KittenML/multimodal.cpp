@@ -251,6 +251,22 @@ def main(executable):
                     assert requests[-1][0].startswith("/cdn/") and requests[-1][2] == "bytes=19-", (mode, requests)
                     assert broken["count"] == 1 and time.monotonic() - start >= 1, mode
                     dest.unlink()
+                if os.name != "nt":  # the retry notice is shown on a terminal only, like the progress line
+                    broken["count"] = 0
+                    mode = "drop once"
+                    controller, terminal = os.openpty()
+                    subprocess.run([executable, "pull", "fixture-one"], env={**env, "HF_TOKEN": ""},
+                                   stdout=subprocess.PIPE, stderr=terminal, timeout=40, check=True)
+                    os.close(terminal)
+                    shown = b""
+                    try:
+                        while chunk := os.read(controller, 4096):
+                            shown += chunk
+                    except OSError:  # Linux reports the closed terminal as EIO
+                        pass
+                    os.close(controller)
+                    assert b"retrying " in shown and b"attempt 2/11 in 1 s" in shown, shown
+                    dest.unlink()
                 # After ten retries (waits of 1, 2, 4, 8 and 16 s, then 30 s five times: 181 s) the failure is
                 # reported as before. A connection that is refused gets the same retries; it runs alongside, in its own
                 # cache, so the test waits out the backoff once.
