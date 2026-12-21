@@ -73,14 +73,19 @@ def kyutai_pack(src, out):
     """Copy a Kyutai TTS pack (the published folder layout) with every .safetensors rewrapped as GGUF."""
     pack = json.loads((src / "kyutai_pack.json").read_text())
     renamed = {}
+    # Weights layout 2 names: <model>-<precision>.gguf, one flat folder, no ".safetensors" in any name.
+    names = {pack["files"]["lm"]: "kyutai-tts-1.6b-bf16.gguf", pack["files"]["mimi"]: "kyutai-tts-1.6b-mimi.gguf",
+             pack["files"]["aux"]: "kyutai-tts-1.6b-aux.gguf", pack["files"]["tokenizer"]: "kyutai-tts-1.6b-tokenizer.model",
+             "model/config.json": "config.json"}
+    names.update({v["file"]: f"voices/kyutai-tts-1.6b-voice-{v['alias']}.gguf" for v in pack["voices"]})
     for path in sorted(p for p in src.rglob("*") if p.is_file()):
         name = path.relative_to(src).as_posix()
         if name in ("kyutai_pack.json", "release-files.json"):
             continue
-        target = name.removesuffix(".safetensors") + ".gguf" if name.endswith(".safetensors") else name
+        target = names.get(name) or (name.removesuffix(".safetensors") + ".gguf" if name.endswith(".safetensors") else name)
         renamed[name] = target
         (out / target).parent.mkdir(parents=True, exist_ok=True)
-        convert(path, out / target) if target != name else shutil.copyfile(path, out / target)
+        convert(path, out / target) if name.endswith(".safetensors") else shutil.copyfile(path, out / target)
     pack["files"] = {key: renamed.get(value, value) for key, value in pack["files"].items()}
     pack["file_sha256"]["aux"] = sha256(out / pack["files"]["aux"])
     for voice in pack["voices"]:
