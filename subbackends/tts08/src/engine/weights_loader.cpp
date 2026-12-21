@@ -145,14 +145,18 @@ private:
 }  // namespace
 
 namespace {
-std::unordered_map<std::string, ReadTensorFn>& weight_sources() {
-    static std::unordered_map<std::string, ReadTensorFn> sources;
+struct WeightSource {
+    ReadTensorFn read;
+    TensorViewFn view;
+};
+std::unordered_map<std::string, WeightSource>& weight_sources() {
+    static std::unordered_map<std::string, WeightSource> sources;
     return sources;
 }
 }  // namespace
 
-void set_weight_source(const std::string& path, ReadTensorFn read) {
-    if (read) weight_sources()[path] = std::move(read);
+void set_weight_source(const std::string& path, ReadTensorFn read, TensorViewFn view) {
+    if (read) weight_sources()[path] = WeightSource{std::move(read), std::move(view)};
     else weight_sources().erase(path);
 }
 
@@ -164,8 +168,16 @@ void load_weights(const std::string& weights_path,
     clear_packed_weight_cache();
 
     if (auto it = weight_sources().find(weights_path); it != weight_sources().end()) {
+        TensorViewSource view_source;
+        view_source.read = &it->second.read;
+        view_source.view = it->second.view;
+        struct Scope {
+            const TensorViewSource* saved;
+            explicit Scope(const TensorViewSource* s) : saved(kt_tensor_view_source()) { kt_tensor_view_source() = s; }
+            ~Scope() { kt_tensor_view_source() = saved; }
+        } scope(it->second.view ? &view_source : nullptr);
         for (auto& layer : layers) {
-            layer->load_weights(it->second);
+            layer->load_weights(it->second.read);
             if (after_layer) after_layer(layer.get());
         }
         clear_packed_weight_cache();
