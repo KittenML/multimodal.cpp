@@ -50,6 +50,12 @@ The CUDA build accepts boxes with normalized coordinates in `[y_min,x_min,y_max,
 multimodal run flux 'A grassy field' --size 512x512 --steps 8 --set 'boxes=[{"bbox":[0.1,0.1,0.4,0.4],"desc":"red kite"}]' -o layout.png
 ```
 
+Windows PowerShell 5.1 drops unescaped quotes inside an argument and splits a value holding escaped quotes at its spaces, so there use:
+
+```powershell
+multimodal run flux 'A grassy field' --size 512x512 --steps 8 --set 'boxes=[{\"bbox\":[0.1,0.1,0.4,0.4],\"desc\":\"kite\"}]' -o layout.png
+```
+
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
