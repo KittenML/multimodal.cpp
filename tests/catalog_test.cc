@@ -300,6 +300,12 @@ int main(int argc, char** argv) {
     const auto& kokoro = find(catalog, "kokoro");
     require(mm::validate_request(kokoro, json::object(), {{"text", "Hello."}}, "tts").empty(),
             "Kokoro rejected a text request");
+    require(mm::validate_request(kokoro, {{"voice", "alloy"}}, {{"text", "Hello."}}, "tts").empty() &&
+                !mm::validate_request(kokoro, {{"voice", "coral"}}, {{"text", "Hello."}}, "tts").empty() &&
+                !mm::validate_request(kokoro, {{"voice", "alloy+af_bella"}}, {{"text", "Hello."}}, "tts").empty(),
+            "Kokoro should accept OpenAI voice names on their own only");
+    require(catalog.find("tts-1") == &kokoro && catalog.find("whisper-1") == &find(catalog, "whisper-turbo"),
+            "OpenAI model names should resolve");
     require(mm::render_list(catalog, {"kokoro"}).find("kokoro") != std::string::npos,
             "pulled Kokoro missing from list");
     const auto list = mm::render_list(catalog, {}, true);
