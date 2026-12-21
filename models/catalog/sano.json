@@ -33,7 +33,7 @@
         "SanoTTS-GGUF/amy/amy-f32.gguf",
         "SanoTTS-GGUF/amy/config.json",
         "SanoTTS-GGUF/cuda/sano-amy-f16.gguf",
-        "SanoTTS-GGUF/espeak/libespeak-ng.so",
+        "SanoTTS/espeak/libespeak-ng.so",
         "SanoTTS-GGUF/espeak/NOTICE.md",
         "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
       ],
@@ -47,7 +47,7 @@
         "quant": "none",
         "default_voice": "amy",
         "options": {
-          "espeak_library": "$file:SanoTTS-GGUF/espeak/libespeak-ng.so",
+          "espeak_library": "$file:SanoTTS/espeak/libespeak-ng.so",
           "espeak_data": "$file:SanoTTS-GGUF/espeak/espeak-ng-data.tar"
         },
         "$backend": {
