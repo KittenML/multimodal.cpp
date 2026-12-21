@@ -7,7 +7,9 @@
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
-    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d"
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
+    "Mithi-V1-Flash/mithi-v1-flash-cpu-data.zip": "PENDING-UPLOAD",
+    "Mithi-V1-Flash/mithi-v1-flash-cpu.gguf": "PENDING-UPLOAD"
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
@@ -183,7 +185,8 @@
     "LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf": "5d48ccbeba075ae09dfc688c93d68e62fdacec489e5e2cd32048330439b7f5c2",
     "LTX-2.5-GGUF/ltx-2.5-video-vae-f16.gguf": "36809b9380e5be1ed771439046c3fc76f6ea7fe4375066056b9c379d012bc101",
     "LTX-2.5-GGUF/ltx-2.5-video-vae-f32.gguf": "98781b29f4791df152404a1a31ebbd33a4804e40fcd875cf70c85680ef3723b0",
-    "Mithi-V1-Flash/mithi-v1-flash-cpu.zip": "30ebcdc6d888d85d4097019c0b8abd9c6ed38ea9624780dca91cbd65e4745a86",
+    "Mithi-V1-Flash/mithi-v1-flash-cpu-data.zip": "acba30dc39d77ed6d65c269e86917141af472b35a5e8930d30dd289fad1ed77b",
+    "Mithi-V1-Flash/mithi-v1-flash-cpu.gguf": "773dfc0864a1b140a9f56caadf189d46311042fb8871bfa4c981181dfb5d1985",
     "OmniVoice-GGUF/omnivoice-q8_0.gguf": "2f4be637278043c6842de5b85d681532030e9eb6ffe0f8b0e320f68238e3da8b",
     "Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-bf16.gguf": "dff5a299c44c7c31b7dffa17a04d590e527f4ed4c5782aabac6e1142d24fa224",
     "Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-f16.gguf": "7b74de31ac48427934104f0d074613f8d759d7d108777c114476346789d94426",
