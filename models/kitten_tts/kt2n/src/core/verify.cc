@@ -12,6 +12,7 @@
 #include "kt2n/engine_file.h"
 #include "kt2n/ref_kernels.h"
 #include "kt2n/sha256.h"
+#include "container.h"
 
 namespace kt2n {
 namespace {
