@@ -8,11 +8,11 @@
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
-    "SanoTTS-GGUF/amy/amy-f32.gguf": "PENDING-UPLOAD",
-    "SanoTTS-GGUF/amy/config.json": "PENDING-UPLOAD",
-    "SanoTTS-GGUF/cuda/sano-amy-f16.gguf": "PENDING-UPLOAD",
-    "SanoTTS-GGUF/espeak/NOTICE.md": "PENDING-UPLOAD",
-    "SanoTTS-GGUF/espeak/espeak-ng-data.tar": "PENDING-UPLOAD"
+    "SanoTTS-GGUF/amy/amy-f32.gguf": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
+    "SanoTTS-GGUF/amy/config.json": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
+    "SanoTTS-GGUF/cuda/sano-amy-f16.gguf": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
+    "SanoTTS-GGUF/espeak/NOTICE.md": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
+    "SanoTTS-GGUF/espeak/espeak-ng-data.tar": "e8bb203b28c6eb2880fa68faf66046eccc781eb1"
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
