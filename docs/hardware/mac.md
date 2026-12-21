@@ -44,7 +44,7 @@ Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benc
 | Model | Hardware | Multimodal.cpp | Baselines |
 |---|---|---|---|
 | Kokoro | Apple M6 · CPU | **802.0 ms** | audio.cpp 1,321.8 ms · Official PyTorch 939.5 ms |
-| Kokoro | Apple M6 · Metal | 1,048.0 ms (shared runtime, eSpeak G2P) | audio.cpp (shared runtime) **1,022.1 ms** |
+| Kokoro | Apple M6 · Metal | 1,048.0 ms (eSpeak G2P) | audio.cpp **1,022.1 ms** |
 | Kokoro | Apple M6 · Metal | 1,125.2 ms (opt-in F32-exact, Misaki phonemes) | Official PyTorch (MPS) **943.1 ms** |
 | Qwen3-TTS Base | Apple M6 · Metal | **1,328.5 ms** (opt-in F32-exact) | audio.cpp (baseline default precision) 2,403.5 ms |
 | Parakeet TDT 0.6B v3 | Apple M6 · CPU | **388.8 ms** | audio.cpp 1,517.2 ms · Official PyTorch 584.4 ms |

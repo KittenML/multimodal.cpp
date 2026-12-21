@@ -73,7 +73,7 @@ Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benc
 | Qwen3-ASR 0.6B | RX 7900 XTX · ROCm | **408.5 ms** | audio.cpp 776.9 ms · Official PyTorch 1,217.5 ms |
 | IndicConformer 600M | RX 7900 XTX · ROCm | **57.68 ms** | IndicConformer.cpp 124.68 ms · Official NeMo 443.20 ms |
 | FLUX.3 Klein | RX 7900 XTX · ROCm (Ryzen 9 3900X) | 1,732.9 ms (opt-in BF16 matrix inputs) · 3,537.2 ms (default FP32 matrix route) | Official PyTorch eager **1,631.4 ms** |
-| LTX-2.5 | Instinct MI350X · ROCm (EPYC 9755) | **14,686.3 ms** (shared runtime) | stable-diffusion.cpp (shared runtime) 32,178.2 ms |
+| LTX-2.5 | Instinct MI350X · ROCm (EPYC 9755) | **14,686.3 ms** | stable-diffusion.cpp 32,178.2 ms |
 | LTX-2.5 | Instinct MI350X · ROCm (EPYC 9755) | 20,062.7 ms (BF16 activations and attention) | Official PyTorch (baseline default precision) **11,684.1 ms** |
 
 Rows labelled `ROCm` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.
