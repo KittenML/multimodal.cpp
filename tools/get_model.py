@@ -905,7 +905,7 @@ MITHI_FRONTEND_REQUIREMENTS = (
 )
 
 NATIVE_X64_CPU_PACKS = {
-    "vieneu": ("vieneu/native/vieneu-v3-turbo-x64-cpu.zip", "vieneu-v3-turbo", VIENEU_REVISION,
+    "vieneu": ("VieNeu-TTS-v3-Turbo/cpu/vieneu-cpu.gguf", "vieneu-v3-turbo", VIENEU_REVISION,
                "fp32", "dynamic-int8-acoustic"),
     "kyutai": ("kyutai/native/kyutai-1.6b-cc0-0a67-x64-cpu.zip", "kyutai", KYUTAI_REVISION,
                "bf16-storage+fp32", "none"),
@@ -927,10 +927,17 @@ def download_native_x64_cpu(model, destination):
     with tempfile.TemporaryDirectory(prefix=f".{model}-", dir=destination.parent) as staging:
         staging = Path(staging)
         archive, pack = staging / "model.zip", staging / "pack"
-        if not fetch_ready_pack({filename: archive}):
+        if model == "vieneu":  # the published files are the pack: the catalog's CPU list, cpu/ flattened
+            catalog = json.loads((ROOT / "models/catalog/vieneu-v3-turbo.json").read_text(encoding="utf-8"))
+            files = {name: pack / name.removeprefix("VieNeu-TTS-v3-Turbo/").removeprefix("cpu/")
+                     for name in catalog["precisions"]["int8"]["files"]}
+        else:
+            files = {filename: archive}
+        if not fetch_ready_pack(files):
             raise ValueError(f"the pinned {model} CPU pack is missing")
-        with ZipFile(archive) as source:
-            source.extractall(pack)
+        if archive.is_file():
+            with ZipFile(archive) as source:
+                source.extractall(pack)
         if (weights := NATIVE_X64_CPU_WEIGHTS.get(model)) and not fetch_ready_pack({weights: pack / Path(weights).name}):
             raise ValueError(f"the pinned {model} CPU weights are missing")
         write_config(pack, destination, "cpu", name=name, revision=revision, dtype=dtype, quant=quant,
