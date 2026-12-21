@@ -18,12 +18,6 @@
 #include <stdexcept>
 
 #include <nlohmann/json.hpp>
-#if defined(__unix__) || defined(__APPLE__)
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 #include "backend/cpu/ops_neon.hpp"  // tts08 fp32 SGEMM: pack_weights_f32 / sgemm_f32 / free_packed_f32
 #include "engine/model.hpp"          // tts08 InferenceModel (decoder graph)
@@ -100,38 +94,7 @@ struct GgufPack {
         if (std::fread(head.data(), 1, head.size(), f.get()) != head.size())
             throw std::runtime_error("cannot read " + path);
         table = turbo_gguf::table(head.data(), head.size(), (uint64_t)std::max(size, 0L));
-        map_file(path);
     }
-
-    // The decoder tensors are copied once from the mapped file (the tts08 weight-source view); where there is no
-    // mmap (Windows) the view stays empty and the staging-vector path reads them with fread.
-#if defined(__unix__) || defined(__APPLE__)
-    const uint8_t* map = nullptr;
-    size_t map_size = 0;
-    void map_file(const std::string& path) {
-        const int fd = ::open(path.c_str(), O_RDONLY);
-        if (fd < 0) return;
-        struct stat st {};
-        if (::fstat(fd, &st) == 0 && st.st_size > 0) {
-            void* m = ::mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-            if (m != MAP_FAILED) { map = (const uint8_t*)m; map_size = (size_t)st.st_size; }
-        }
-        ::close(fd);
-    }
-    // The pages stay in the page cache; dropping the mapping keeps the process's resident size at the copies only.
-    void drop_pages() { if (map) ::madvise(const_cast<uint8_t*>(map), map_size, MADV_DONTNEED); }
-    ~GgufPack() { if (map) ::munmap(const_cast<uint8_t*>(map), map_size); }
-    bool view(const turbo_gguf::Slot& s, const uint8_t*& bytes, size_t& n) const {
-        if (!map || s.offset > map_size || s.nbytes > map_size - s.offset) return false;
-        bytes = map + s.offset;
-        n = (size_t)s.nbytes;
-        return true;
-    }
-#else
-    void map_file(const std::string&) {}
-    void drop_pages() {}
-    bool view(const turbo_gguf::Slot&, const uint8_t*&, size_t&) const { return false; }
-#endif
 
     void read(const turbo_gguf::Slot& s, void* dst) {
         if (std::fseek(f.get(), (long)s.offset, SEEK_SET) || std::fread(dst, 1, s.nbytes, f.get()) != s.nbytes)
@@ -1042,16 +1005,9 @@ std::unique_ptr<InferenceModel> Model::new_decoder() const {
             bytes.resize(it->second.nbytes);
             pack->read(it->second, bytes.data());
             return true;
-        }, [pack](const std::string& name, std::vector<int32_t>& shape, const uint8_t*& bytes, size_t& n) {
-            const auto it = pack->table.tensors.find("decoder/" + name);
-            if (it == pack->table.tensors.end() || !pack->view(it->second, bytes, n)) return false;
-            shape.assign(it->second.shape.begin(), it->second.shape.end());
-            return true;
         });
     }
-    auto model = std::make_unique<InferenceModel>(impl_->arch_path, impl_->weights_path, InferenceMemoryMode::Latency);
-    if (impl_->gguf) impl_->gguf->drop_pages();  // the layers hold their own copies now
-    return model;
+    return std::make_unique<InferenceModel>(impl_->arch_path, impl_->weights_path, InferenceMemoryMode::Latency);
 }
 
 int Model::voice_index(const std::string& v) const {
