@@ -6,5 +6,13 @@ if(NOT TARGET mm_kitten_lite_sdk)
   add_library(mm_kitten_lite_sdk INTERFACE)
   target_include_directories(mm_kitten_lite_sdk SYSTEM INTERFACE "${MM_KITTEN_NATIVE_INCLUDE}")
   target_link_libraries(mm_kitten_lite_sdk INTERFACE "${MM_KITTEN_NATIVE_LIB}")
+  # A static Linux Lite SDK built with OpenMP leaves its runtime symbols
+  # for the final runner link. Shared SDKs carry their runtime dependency.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND MM_KITTEN_NATIVE_LIB MATCHES "\\.a$")
+    find_package(OpenMP QUIET COMPONENTS CXX)
+    if(OpenMP_CXX_FOUND)
+      target_link_libraries(mm_kitten_lite_sdk INTERFACE "$<LINK_ONLY:OpenMP::OpenMP_CXX>")
+    endif()
+  endif()
   target_compile_definitions(mm_kitten_lite_sdk INTERFACE MM_KITTEN_TEXT=1)
 endif()
