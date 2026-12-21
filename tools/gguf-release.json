@@ -8,8 +8,8 @@
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
-    "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32-data.zip": "PENDING-UPLOAD",
-    "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf": "PENDING-UPLOAD"
+    "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32-data.zip": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
+    "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf": "e8bb203b28c6eb2880fa68faf66046eccc781eb1"
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
