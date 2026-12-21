@@ -17,6 +17,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -222,7 +223,7 @@ class Instance final : public vc::ModelInstance {
     event.segment_index = 0;
     event.is_final = 1;
     event.t0_ms = 0;
-    event.t1_ms = job.duration_ms;
+    event.t1_ms = std::min<int64_t>(job.duration_ms, mm_ast::kFrames * 10);  // later audio is not read
     sink_->publish(job.id, std::move(event));
   }
 
@@ -292,6 +293,8 @@ class Plugin final : public vc::ModelPlugin {
       *out = std::make_unique<Instance>(ctx.sink, std::filesystem::path(reinterpret_cast<const char8_t*>(ctx.desc->pack)),
                                         threads, attention && attention->str == "exact", backend);
       return Status::Ok();
+    } catch (const std::bad_alloc&) {
+      return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the AST weights", "backend");
     } catch (const std::exception& failure) {
       return Status::Error(MM_ERR_INTEGRITY, failure.what(), "pack");
     }

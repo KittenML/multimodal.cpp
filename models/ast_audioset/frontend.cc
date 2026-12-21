@@ -124,11 +124,15 @@ std::vector<float> resample_16k(const std::vector<float>& pcm, int rate) {
   // torchaudio.functional.resample defaults: Hann-windowed sinc, 6 zero crossings, 0.99 rolloff.
   const int g = std::gcd(rate, kSampleRate), from = rate / g, to = kSampleRate / g;
   const double base = std::min(from, to) * 0.99, pi = std::numbers::pi;
-  const int width = static_cast<int>(std::ceil(6.0 * from / base)), taps = 2 * width + from;
+  const int width = static_cast<int>(std::ceil(6.0 * from / base));
+  // Only taps within six zero crossings of a phase's centre are nonzero. Keeping just those bounds the table for
+  // rates such as 44101 Hz that share no factor with 16 kHz.
+  const int taps = 2 * width + 2;
   std::vector<float> kernel(static_cast<size_t>(to) * taps);
   for (int phase = 0; phase < to; ++phase) {
+    const int first = static_cast<int>(static_cast<int64_t>(phase) * from / to) - width;
     for (int k = 0; k < taps; ++k) {
-      double t = (-static_cast<double>(phase) / to + static_cast<double>(k - width) / from) * base;
+      double t = (-static_cast<double>(phase) / to + static_cast<double>(first + k) / from) * base;
       t = std::clamp(t, -6.0, 6.0);
       const double c = std::cos(t * pi / 6.0 / 2.0), x = t * pi;
       kernel[static_cast<size_t>(phase) * taps + k] =
@@ -139,7 +143,7 @@ std::vector<float> resample_16k(const std::vector<float>& pcm, int rate) {
   const int64_t n = (static_cast<int64_t>(to) * in + from - 1) / from;
   std::vector<float> out(static_cast<size_t>(n));
   for (int64_t i = 0; i < n; ++i) {
-    const int64_t start = i / to * from - width;
+    const int64_t start = i * from / to - width;
     const float* h = kernel.data() + static_cast<size_t>(i % to) * taps;
     float sum = 0;
     for (int k = 0; k < taps; ++k) {

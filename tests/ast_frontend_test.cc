@@ -58,6 +58,10 @@ TEST(resampling_matches_torchaudio) {
   CHECK(b.size() == 1600);
   for (const auto& s : from48) CHECK(std::fabs(a[s.index] - s.value) < 1e-4f);
   for (const auto& s : from44) CHECK(std::fabs(b[s.index] - s.value) < 1e-4f);
+  // A rate that shares no factor with 16 kHz needs one filter phase per output sample.
+  const auto c = mm_ast::resample_16k(signal(44101, 4410), 44101);
+  CHECK(c.size() == 1600);
+  for (int i : {1, 7}) CHECK(std::fabs(c[i] - b[i]) < 1e-3f);
 }
 
 int main() { return vctest::run_all(); }

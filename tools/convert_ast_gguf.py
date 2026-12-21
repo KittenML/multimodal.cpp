@@ -15,6 +15,7 @@ from safetensors_to_gguf import ALIGN, string, tensors, write_gguf
 CONVERTER_VERSION = "1"
 PUBLISHER = "MIT/ast-finetuned-audioset-10-10-0.4593"
 REVISION = "f826b80d28226b62986cc218e5cec390b1096902"
+CHECKPOINT_SHA256 = "ae0c1e2ad4e1381d851fa9bf298ba13ebc9c5a914cdee2dbe427a6583869924d"
 ROOT = "audio_spectrogram_transformer."
 LAYER = {
     "layernorm_before": "attn_norm", "attention.attention.query": "attn_q", "attention.attention.key": "attn_k",
@@ -62,6 +63,9 @@ def convert(assets, output):
         raise ValueError(f"config.json: {len(labels)} labels, expected 527")
 
     source = assets / "model.safetensors"
+    checkpoint = sha256(source)
+    if checkpoint != CHECKPOINT_SHA256:
+        raise ValueError(f"model.safetensors: SHA-256 mismatch for {REVISION}")
     chosen = []
     for name, spec, shard, base in tensors(source):
         target = rename(name)
@@ -92,7 +96,7 @@ def convert(assets, output):
         text("general.license", "bsd-3-clause"),
         text("general.source.url", f"https://huggingface.co/{PUBLISHER}/tree/{REVISION}"),
         text("ast_audioset.converter_version", CONVERTER_VERSION),
-        text("ast_audioset.source_sha256", sha256(source)),
+        text("ast_audioset.source_sha256", checkpoint),
         number("ast_audioset.feature_mean", processor["mean"]),
         number("ast_audioset.feature_std", processor["std"]),
         ("ast_audioset.labels", 9, struct.pack("<IQ", 8, len(labels)) + b"".join(string(s) for s in labels)),

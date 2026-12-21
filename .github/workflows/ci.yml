@@ -174,7 +174,8 @@ jobs:
       - name: Configure and build the Cohere runner
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
-          cmake --preset "$preset" -B build/cohere -DMM_MODELS='stub;cohere_asr' -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
+          models='stub;cohere_asr'; if [[ $RUNNER_OS == Linux ]]; then models+=';ast_audioset'; fi
+          cmake --preset "$preset" -B build/cohere -DMM_MODELS="$models" -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
             ${{ matrix.cohere_options }}
           cmake --build build/cohere "${config[@]}" --parallel ${{ matrix.jobs }}
       - name: Run the tests that need no model files
@@ -184,7 +185,7 @@ jobs:
             config=(-C Release)
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
-          ctest --test-dir build/cohere "${config[@]}" -R cohere --no-tests=error --output-on-failure
+          ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast' --no-tests=error --output-on-failure
 
   gpu-compile:
     runs-on: ubuntu-24.04

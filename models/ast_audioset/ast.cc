@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <new>
 #include <stdexcept>
 #include <thread>
 
@@ -101,6 +102,8 @@ Model::Model(const std::filesystem::path& pack, int threads, bool exact_attentio
     const auto utf8 = pack.u8string();
     gguf.p = gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {true, &weights_context_});
     if (!gguf.p) fail("not a GGUF file");
+    // Tensors are used in place on the CPU, where ggml aborts on data that is not 32-byte aligned.
+    if (gguf_get_alignment(gguf.p) != 32) fail("bad alignment");
 
     const auto key = [&](const char* name, gguf_type type) {
       const auto id = gguf_find_key(gguf.p, name);
@@ -113,7 +116,10 @@ Model::Model(const std::filesystem::path& pack, int threads, bool exact_attentio
     mean_ = gguf_get_val_f32(gguf.p, key("ast_audioset.feature_mean", GGUF_TYPE_FLOAT32));
     std_ = gguf_get_val_f32(gguf.p, key("ast_audioset.feature_std", GGUF_TYPE_FLOAT32));
     const auto labels = key("ast_audioset.labels", GGUF_TYPE_ARRAY);
-    if (gguf_get_arr_type(gguf.p, labels) != GGUF_TYPE_STRING || !(std_ > 0)) fail("bad metadata");
+    if (gguf_get_arr_type(gguf.p, labels) != GGUF_TYPE_STRING || gguf_get_arr_n(gguf.p, labels) != 527 ||
+        !(std_ > 0)) {
+      fail("bad metadata");
+    }
     for (size_t i = 0; i < gguf_get_arr_n(gguf.p, labels); ++i) labels_.emplace_back(gguf_get_arr_str(gguf.p, labels, i));
     const auto classes = static_cast<int64_t>(labels_.size());
 
@@ -178,7 +184,7 @@ Model::Model(const std::filesystem::path& pack, int threads, bool exact_attentio
       });
       weights_buffer_ = ggml_backend_alloc_ctx_tensors(weights_context_, backend_);
       prefault.join();
-      if (!weights_buffer_) throw std::runtime_error("cannot allocate AST weights on the device");
+      if (!weights_buffer_) throw std::bad_alloc();
       for (const auto& [t, at] : placed) ggml_backend_tensor_set(t, mapping_->data + at, 0, ggml_nbytes(t));
       ggml_backend_synchronize(backend_);
       mapping_.reset();

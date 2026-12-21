@@ -10,12 +10,6 @@ Save a recording as `speech.wav` or download this sample.
 curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
 ```
 
-In PowerShell, use `curl.exe` to download the sample.
-
-```powershell
-curl.exe -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
-```
-
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
 ```sh
@@ -35,12 +29,6 @@ multimodal run ast-audioset speech.wav
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=ast-audioset -F file=@speech.wav \
   -F response_format=text
-```
-
-In PowerShell, send the request on one line.
-
-```powershell
-curl.exe -fsS http://127.0.0.1:8000/v1/audio/transcriptions -F model=ast-audioset -F file=@speech.wav -F response_format=text
 ```
 
 ### Scores for every class
@@ -68,6 +56,8 @@ multimodal run ast-audioset --in audio=speech.wav --in audio=speech.wav
 
 ## Precisions and memory
 
-`ast-audioset` is `f32` and downloads about 350 MB. It runs on Linux x86-64, on a CPU or with CUDA. The weights are [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593). [Licences](../licences.md)
+`ast-audioset` is `f32` and downloads about 350 MB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit throughout, set the load option `attention` to `exact` in the model's server `options`; it is slower and uses a little more memory.
+
+The weights are [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593). [Licences](../licences.md)
 
 [Build from source](../build.md)
