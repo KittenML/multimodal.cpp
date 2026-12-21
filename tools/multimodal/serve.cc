@@ -1545,6 +1545,11 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         }
     }
 
+    // The read above gives up when the client leaves, which says nothing about the runner.
+    if (!wire::is_socket_alive(downstream_stream->socket())) {
+        error_response(response, 499, "the client disconnected", "", "client_disconnected");
+        return {};
+    }
     error_response(response, 503, "The model runner did not return a valid HTTP response.",
                    "Check the runner log and retry.", "runner_unavailable");
     return {};
