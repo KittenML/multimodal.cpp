@@ -236,6 +236,8 @@ def routing(router):
         assert expect_ok(router.request(path)) == voices, path
     assert expect_ok(router.request("/v1/audio/voices?model=whisper")) == {"voices": []}
     expect_error(router.request("/v1/audio/voices?model=unknown"), 404)
+    for selector in ("test-voice:", "test-voice:bogus"):
+        expect_error(router.request(f"/v1/audio/voices?model={selector}"), 400)
     expect_error(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}), 503)
     assert all(not router.starts(model) for model in RUNNERS), "metadata or invalid request started a runner"
     expect_error(router.request("/v1/generate", {
@@ -487,6 +489,18 @@ def trust(router):
     assert result.returncode == 1 and "could not listen" in result.stderr, result
 
 
+def voices_disabled(router):
+    error = expect_error(router.request("/v1/audio/voices?model=test-voice"), 404)
+    assert error["code"] == "model_disabled", error
+    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
+
+
+def voices_unpulled(router):
+    # The merged list covers downloaded models only; a named model is listed either way.
+    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
+    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}]
+
+
 def crash(router):
     err = expect_error(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}), 503)
     assert "exit 42" in err["message"], err
@@ -602,6 +616,8 @@ def main():
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
         "oom_retry": (recover_load, [], {"pressure": "oom"}),
         "exit_retry": (recover_load, [], {"pressure": "exit"}),
+        "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
+        "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "websocket": (websocket, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
     }

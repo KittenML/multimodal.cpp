@@ -1980,10 +1980,16 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     const Model* only = nullptr;
     if (!wanted.empty()) {
       request_log.model = wanted;
-      only = catalog.find(std::string_view(wanted).substr(0, wanted.find(':')));
-      if (!only || (!allowed.empty() && !allowed.contains(only->id))) {
-        return error_response(res, 404, "no model named '" + wanted + "'",
-                              model_hint(catalog, wanted), "model_not_found");
+      const auto colon = wanted.find(':');
+      const auto id = wanted.substr(0, colon);
+      only = catalog.find(id);
+      if (!only) return error_response(res, 404, "no model named '" + id + "'", model_hint(catalog, id), "model_not_found");
+      if (!allowed.empty() && !allowed.contains(only->id)) {
+        return error_response(res, 404, "model '" + only->id + "' is unavailable on this router",
+                              "ask the operator to include it in --models", "model_disabled");
+      }
+      if (colon != wanted.npos && !only->precisions.contains(wanted.substr(colon + 1))) {
+        return error_response(res, 400, "invalid model selector '" + wanted + "'", "use model[:precision]", "invalid_model");
       }
     }
     std::set<std::string> names;
