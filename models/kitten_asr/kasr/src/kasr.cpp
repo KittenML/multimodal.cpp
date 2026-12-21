@@ -227,8 +227,13 @@ bool profile_cb(ggml_tensor * t, bool ask, void * ud) {
 
 }  // namespace
 
-// Default 1 s audio blocks per encoder convolution pass on the CPU.
-static const int32_t kDefaultCpuConvGroup = -3;  // 1 block, or 0 for a quantized projection: resolved by the encoder
+// Default 1 s audio blocks per encoder convolution pass on the CPU. -3 is resolved by the encoder: 1 block, or 0 for a
+// quantized projection (tiny INT2), which grouping made slower on x86 but not on arm64.
+#if defined(__aarch64__) || defined(_M_ARM64)
+static const int32_t kDefaultCpuConvGroup = 1;
+#else
+static const int32_t kDefaultCpuConvGroup = -3;
+#endif
 
 struct kasr_ctx {
     ggml_threadpool_t tp = nullptr;        // decode steps
