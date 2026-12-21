@@ -227,6 +227,9 @@ bool profile_cb(ggml_tensor * t, bool ask, void * ud) {
 
 }  // namespace
 
+// Default 1 s audio blocks per encoder convolution pass on the CPU.
+static const int32_t kDefaultCpuConvGroup = 1;
+
 struct kasr_ctx {
     ggml_threadpool_t tp = nullptr;        // decode steps
     ggml_threadpool_t tp_batch = nullptr;  // prompt and draft batches
@@ -334,7 +337,9 @@ static ggml_backend_dev_t kasr_resident_accelerator_decoder(const llama_model * 
     return device;
 }
 
-static int32_t kasr_bounded_gpu_threads(int32_t preferred, int32_t cap) {
+// `preferred` bounded by `cap`, the CPU affinity mask and the cgroup CPU quota (a container may see 48 logical CPUs
+// and be allowed 5; one thread per visible core then spends its time waiting for a time slice).
+static int32_t kasr_usable_threads(int32_t preferred, int32_t cap) {
     int32_t available = std::min(std::max(1, preferred), cap);
 #ifdef __linux__
     cpu_set_t affinity;
@@ -356,6 +361,15 @@ static int32_t kasr_bounded_gpu_threads(int32_t preferred, int32_t cap) {
             if (std::filesystem::is_regular_file(candidate / "cpu.max", error)) cgroup = candidate;
         }
         break;
+    }
+    // cgroup v1: a container's own cpu controller is mounted here.
+    for (const char * v1 : {"/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"}) {
+        std::ifstream quota_file(std::string(v1) + "/cpu.cfs_quota_us");
+        std::ifstream period_file(std::string(v1) + "/cpu.cfs_period_us");
+        int64_t quota = 0, period = 0;
+        if (quota_file >> quota && period_file >> period && quota > 0 && period > 0) {
+            available = static_cast<int32_t>(std::min<int64_t>(available, std::max<int64_t>(1, quota / period)));
+        }
     }
     for (;;) {
         std::ifstream limit(cgroup / "cpu.max");
@@ -506,7 +520,7 @@ int32_t kasr_backend_init(const char * backend_dir, const char * variant) {
 kasr_params kasr_default_params(void) {
     kasr_params p;
     unsigned hc = std::thread::hardware_concurrency();
-    p.n_threads = (int32_t) std::max(1u, hc / 2);
+    p.n_threads = kasr_usable_threads((int32_t) (hc / 2), GGML_MAX_N_THREADS);
     p.n_threads_batch = 0;
     p.n_ctx = 2048;
     p.n_batch = 512;
@@ -587,13 +601,21 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     c->gpu_ubatch = p.n_batch;
     const char * demand = std::getenv("KITTEN_ASR_DEMAND_ENCODER");
     c->demand_encoder = config.demand_encoder >= 0 ? config.demand_encoder != 0 : demand && std::strcmp(demand, "1") == 0;
+    // Lower-memory defaults. A KITTEN_ASR_* variable or a kasr_load_tuning field still overrides each of them.
     c->conv_group_chunks = config.conv_group_chunks;
+    // The encoder's convolutions treat each 1 s block on its own; a few at a time give the same frames in less memory.
+    if (config.conv_group_chunks < 0 && !std::getenv("KITTEN_ASR_CONV_GROUP_CHUNKS")) {
+        c->conv_group_chunks = p.use_gpu ? -2 : kDefaultCpuConvGroup;  // -2: the accelerator default, set per encoder
+    }
     if (p.use_gpu) {
         // Experimental GPU memory configuration. Each setting can be screened independently.
         const char * direct = std::getenv("KITTEN_ASR_GPU_DIRECT_LOAD");
         c->gpu_direct_load = direct && std::strcmp(direct, "1") == 0;
-        int32_t gpu_initial_ctx = 0;
+        // A 1024-token decoder context that grows to 2048 when a request needs it. Not on the CPU: there the one-time
+        // rebuild made the first long request slower, and saved nothing at peak once long audio had been seen.
+        int32_t gpu_initial_ctx = p.n_ctx == 2048 && p.n_batch <= 1024 ? 1024 : 0;
         if (config.adaptive_ctx != -1) {
+            gpu_initial_ctx = 0;
             if (config.adaptive_ctx != 0) {
                 gpu_initial_ctx = config.initial_ctx != -1 ? config.initial_ctx : 1024;
             }
@@ -685,7 +707,8 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     c->n_vocab = llama_vocab_n_tokens(c->vocab);
 
     const char * reserve = std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
-    c->decoder_demand_outputs = reserve && std::strcmp(reserve, "1") == 0;
+    // Reserve one output row, not a whole batch of them: the graph grows when a draft check needs more.
+    c->decoder_demand_outputs = reserve ? std::strcmp(reserve, "1") == 0 : p.use_gpu != 0;
     const char * thread_cap = std::getenv("KITTEN_ASR_GPU_THREAD_CAP");
     if (p.use_gpu && auto_threads && thread_cap && *thread_cap && kasr_resident_accelerator_decoder(c->model)) {
         // Explicit positive SDK thread counts remain authoritative.
@@ -697,7 +720,7 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
         }
         c->gpu_implicit_thread_cap = cap;
         if (cap > 0) {
-            p.n_threads = kasr_bounded_gpu_threads(p.n_threads, cap);
+            p.n_threads = kasr_usable_threads(p.n_threads, cap);
             if (auto_batch_threads) p.n_threads_batch = p.n_threads;
             c->params = p;
             std::fprintf(stderr, "KittenASR accelerator implicit threads=%d (cap=%d)\n", p.n_threads, cap);

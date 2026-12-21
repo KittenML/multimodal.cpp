@@ -1189,10 +1189,10 @@ diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
      // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
      // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
 +#if defined(__linux__)
-+    // Experiment: discard mapped source pages only after a synchronous CPU repack into its own buffer.
++    // Drop mapped source pages once a synchronous CPU repack has copied them (KITTEN_ASR_REPACK_RELEASE=0 keeps them).
 +    // llama_mmap uses PROT_READ with MAP_SHARED here. Dropping pages changes residency, not file contents.
 +    const char * discard = std::getenv("KITTEN_ASR_REPACK_RELEASE");
-+    bool release_repacked = discard && std::strcmp(discard, "1") == 0 && use_mmap && !lmlocks &&
++    bool release_repacked = (!discard || std::strcmp(discard, "1") == 0) && use_mmap && !lmlocks &&
 +        !check_tensors && metadata_ptr && metadata && files.size() == 1 && arch_name == "qwen3vl";
 +    if (release_repacked) {
 +        const int64_t key = gguf_find_key(metadata, "general.name");
