@@ -1,4 +1,8 @@
 add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc request.cc runner.cc)
+if(WIN32)
+  # main() gets the ANSI code page without this, so non-ASCII text such as 'Buenos días.' is rejected.
+  target_sources(multimodal PRIVATE utf8.manifest)
+endif()
 target_link_libraries(multimodal PRIVATE mm_core_iface nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 target_include_directories(multimodal PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(multimodal SYSTEM PRIVATE
