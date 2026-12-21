@@ -18,8 +18,12 @@
 #include <unordered_map>
 #include <vector>
 
+// With the Lite engine linked, the ONNX plugin also runs GGUF packs on it; kitten_native runs nothing else.
 #if defined(MM_KITTEN_TEXT) || defined(MM_KITTEN_NATIVE)
+#define MM_KITTEN_LITE 1
 #include <kitten_tts08.h>
+#include "lite/src/utils/gguf.hpp"
+#include "cuda_graph.h"
 #endif
 #ifndef MM_KITTEN_NATIVE
 #include <onnxruntime_cxx_api.h>
@@ -63,20 +67,38 @@ struct Voice {
 };
 
 struct Pack {
+  // A pack is a directory (or .tar), or for the Lite engine one GGUF that also holds the weights.
   explicit Pack(const fs::path& root) {
-    const auto cfg = read_object(root / "kitten.json");
+#ifdef MM_KITTEN_NATIVE
+    native = true;
+#endif
+#ifdef MM_KITTEN_LITE
+    KtGguf gguf;
+    const bool one_file = kt_read_gguf(root.string(), &gguf);
+    native = native || one_file;
+#endif
+    const auto document = [&](const char* file, [[maybe_unused]] const char* key) {
+#ifdef MM_KITTEN_LITE
+      if (one_file) return object(gguf.kv[key]);
+#endif
+      return read_object(root / file);
+    };
+    const auto cfg = document("kitten.json", "kitten.json");
     if (cfg.number_or("version", 0) != 1) throw std::runtime_error("unsupported KittenTTS pack version");
     language = cfg.string_or("language", "en");
     tiny = cfg.bool_or("tiny", false);
     phonemizer = cfg.string_or("phonemizer", cfg.string_or("model", "") == "kitten-tts-2-mini" ? "v2" : "v1");
-#ifdef MM_KITTEN_NATIVE
+#ifdef MM_KITTEN_LITE
     const auto model = cfg.string_or("model", "");
-    if (!tiny || cfg.string_or("runtime", "") != "kitten_native" ||
-        (model != "kitten-tts-2-mini" && model != "kitten-tts-2-nano" && model != "kitten-tts-2-pico") ||
-        cfg.string_or("precision", "") != "fp32")
-      throw std::runtime_error("Kitten native requires an explicit Mini, Nano or Pico FP32 pack");
+    const auto precision = cfg.string_or("precision", "");
+    const bool known = tiny ? (model == "kitten-tts-2-mini" || model == "kitten-tts-2-nano" ||
+                               model == "kitten-tts-2-pico") && precision == "fp32"
+                            : (model == "kitten-tts-mini-0.8" || model == "kitten-tts-micro-0.8" ||
+                               model == "kitten-tts-nano-0.8") && (precision == "fp32" || precision == "int8");
+    if (native && (cfg.string_or("runtime", "") != "kitten_native" || !known))
+      throw std::runtime_error("Kitten native requires a 0.8 pack, or a Mini, Nano or Pico FP32 pack");
 #endif
-    const auto vocab = read_object(root / "vocab.json");
+    const auto vocab = document("vocab.json", "kitten.vocab");
     for (const auto& item : vocab.obj) {
       if (!item.second.is_number() || item.second.num < 0 || item.second.num > 65535 ||
           std::floor(item.second.num) != item.second.num)
@@ -89,13 +111,23 @@ struct Pack {
       Voice voice;
       voice.name = entry.string_or("name", "");
       voice.speed = entry.number_or("speed", 1.0);
-      const auto path = root / "voices" / (std::to_string(voices.size()) + ".f32");
-      const auto size = fs::file_size(path);
+      auto path = root / "voices" / (std::to_string(voices.size()) + ".f32");
+      uint64_t offset = 0, size = 0;
+#ifdef MM_KITTEN_LITE
+      if (one_file) {
+        const auto& tensor = gguf.tensors["voices." + std::to_string(voices.size())];
+        path = root;
+        offset = tensor.offset;
+        size = tensor.nbytes;
+      } else
+#endif
+      size = fs::file_size(path);
       if (voice.name.empty() || !(voice.speed > 0 && voice.speed <= 4) || !size ||
           size % (kStyleSize * sizeof(float)) != 0 || size > kMaxTokens * kStyleSize * sizeof(float))
         throw std::runtime_error("invalid KittenTTS voice data");
       voice.styles.resize(size / sizeof(float));
-      if (!std::ifstream(path, std::ios::binary).read(reinterpret_cast<char*>(voice.styles.data()), size))
+      std::ifstream stream(path, std::ios::binary);
+      if (!stream.seekg(static_cast<std::streamoff>(offset)).read(reinterpret_cast<char*>(voice.styles.data()), size))
         throw std::runtime_error("incomplete KittenTTS voice data");
       const uint64_t id = voices.size() + 1;
       add_name(voice.name, id);
@@ -130,6 +162,7 @@ struct Pack {
     return ids;
   }
   bool tiny = false;
+  bool native = false;  // synthesis on the Lite engine
   std::string language;
   std::string phonemizer;
   std::vector<Voice> voices;
@@ -233,12 +266,12 @@ class TextFrontend {
 };
 #endif
 
-#ifdef MM_KITTEN_NATIVE
+#ifdef MM_KITTEN_LITE
 using NativeModel = std::unique_ptr<kt08_model, decltype(&kt08_model_free)>;
 
 NativeModel open_native_model(const vc::LoadContext& ctx) {
   if (ctx.device_kind != MM_DEVICE_CPU)
-    throw std::invalid_argument("Kitten native requires a CPU device");
+    throw std::invalid_argument("Kitten native requires a CPU device (CUDA: a KittenTTS 0.8 GGUF pack)");
   if (kt08_api_version() != KT08_API_VERSION)
     throw std::runtime_error("Kitten native SDK ABI does not match its headers");
   const auto config = object(ctx.options_json);
@@ -250,15 +283,18 @@ NativeModel open_native_model(const vc::LoadContext& ctx) {
   kt08_options options;
   kt08_options_init(&options);
   options.threads = static_cast<int32_t>(threads);
-  const fs::path root(vc::resolve_data_dir(ctx.desc->pack));
+  const std::string pack = vc::resolve_data_dir(ctx.desc->pack);
+  const bool directory = fs::is_directory(pack);  // else one GGUF: architecture and weights in the same file
   kt08_model* handle = nullptr;
-  const auto status = kt08_model_load((root / "arch.json").string().c_str(),
-                                     (root / "weights.bin").string().c_str(), &options, &handle);
+  const auto status = kt08_model_load((directory ? (fs::path(pack) / "arch.json").string() : pack).c_str(),
+                                     (directory ? (fs::path(pack) / "weights.bin").string() : pack).c_str(),
+                                     &options, &handle);
   NativeModel model(handle, &kt08_model_free);
   if (status != KT08_OK || !model) throw std::runtime_error(kt08_last_error());
   return model;
 }
-#else
+#endif
+#ifndef MM_KITTEN_NATIVE
 Ort::Env& environment() {
   static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "multimodal-kitten");
   return env;
@@ -322,13 +358,19 @@ struct Job {
 class Instance final : public vc::ModelInstance {
  public:
   explicit Instance(const vc::LoadContext& ctx)
-      : sink_(ctx.sink), pack_(vc::resolve_data_dir(ctx.desc->pack)),
-#ifdef MM_KITTEN_NATIVE
-        model_(open_native_model(ctx)) {
-#else
-        session_(open_session(ctx)) {
-    if (session_.GetInputCount() != 3 || session_.GetOutputCount() != 2)
-      throw std::runtime_error("unexpected KittenTTS graph signature");
+      : sink_(ctx.sink), pack_(vc::resolve_data_dir(ctx.desc->pack)) {
+#ifdef MM_KITTEN_LITE
+    if (pack_.native && ctx.device_kind == MM_DEVICE_CUDA && !pack_.tiny)
+      cuda_ = std::make_unique<CudaGraph>(vc::resolve_data_dir(ctx.desc->pack), ctx.device);
+    else if (pack_.native)
+      model_ = open_native_model(ctx);
+#endif
+#ifndef MM_KITTEN_NATIVE
+    if (!pack_.native) {
+      session_ = open_session(ctx);
+      if (session_.GetInputCount() != 3 || session_.GetOutputCount() != 2)
+        throw std::runtime_error("unexpected KittenTTS graph signature");
+    }
 #endif
     const auto options = object(ctx.options_json);
 #ifdef MM_KITTEN_TEXT
@@ -496,15 +538,28 @@ class Instance final : public vc::ModelInstance {
     auto& style = pack_.voices[job.voice].styles;
     const size_t rows = style.size() / kStyleSize;
     const size_t row_index = std::min(chunk.style_row, rows - 1);
-#ifdef MM_KITTEN_NATIVE
+#ifdef MM_KITTEN_LITE
+    if (pack_.native) {
     std::vector<int32_t> ids(chunk.ids.begin(), chunk.ids.end());
+    if (cuda_) {
+      const auto wave = cuda_->synthesize(ids, style.data() + kStyleSize * row_index, job.speed);
+      return audio_event(job, wave.data(), wave.size(), false);
+    }
     float* samples = nullptr;
     size_t count = 0;
-    const auto status = kt08_synthesize_tiny(model_.get(), ids.data(), ids.size(), style.data(),
-                                             rows, row_index, job.speed, first ? 1 : 0, &samples, &count);
+    // kt08_synthesize is the 0.8 path: the same 5000-sample tail trim as the ONNX route below.
+    const auto status = pack_.tiny
+        ? kt08_synthesize_tiny(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                               job.speed, first ? 1 : 0, &samples, &count)
+        : kt08_synthesize(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                          job.speed, &samples, &count);
     std::unique_ptr<float, decltype(&kt08_free)> wave(samples, &kt08_free);
     if (status != KT08_OK) throw std::runtime_error(kt08_last_error());
     return audio_event(job, wave.get(), count, false);
+    }
+#endif
+#ifdef MM_KITTEN_NATIVE
+    throw std::logic_error("kitten_native loads native packs only");
 #else
     auto* row = style.data() + kStyleSize * row_index;
     const int64_t id_shape[] = {1, static_cast<int64_t>(chunk.ids.size())};
@@ -689,10 +744,12 @@ class Instance final : public vc::ModelInstance {
 #ifdef MM_KITTEN_TEXT
   std::unique_ptr<TextFrontend> frontend_;
 #endif
-#ifdef MM_KITTEN_NATIVE
-  NativeModel model_;
-#else
-  Ort::Session session_;
+#ifdef MM_KITTEN_LITE
+  NativeModel model_{nullptr, &kt08_model_free};
+  std::unique_ptr<CudaGraph> cuda_;  // a GGUF 0.8 pack on an NVIDIA GPU
+#endif
+#ifndef MM_KITTEN_NATIVE
+  Ort::Session session_{nullptr};
 #endif
   std::mutex mutex_;
   std::condition_variable ready_;
