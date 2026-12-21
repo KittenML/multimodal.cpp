@@ -348,6 +348,13 @@ uint64_t free_memory_bytes(const ModelSource& source) {
   return free;
 }
 
+Status no_memory(const ModelSource& source, const std::string& what, uint64_t need, uint64_t free) {
+  const bool gpu = gpu_prefix(source.device_kind) != nullptr;
+  return Status::Error(gpu ? MM_ERR_GPU_MEMORY_LIMIT : MM_ERR_NOT_READY,
+                       std::string("not enough free ") + (gpu ? "device" : "host") + " memory " + what + ": " +
+                           std::to_string(need >> 20) + " MiB needed, " + std::to_string(free >> 20) + " MiB free");
+}
+
 Context open_model(const ModelSource& load, const Options& options, std::shared_ptr<Mapping>* mapping) {
   const std::filesystem::path model = model_file(load.pack);
   if (!std::filesystem::is_regular_file(model))
@@ -607,13 +614,8 @@ class Instance final : public ModelInstance {
     if (!context) {
       const uint64_t need = context_bytes(std::filesystem::file_size(model_file(source_.pack)), options_.f32_weights);
       const uint64_t free = free_memory_bytes(source_);
-      if (free < need) {
-        const bool gpu = gpu_prefix(source_.device_kind) != nullptr;
-        return Status::Error(gpu ? MM_ERR_GPU_MEMORY_LIMIT : MM_ERR_NOT_READY,
-                             std::string("not enough free ") + (gpu ? "device" : "host") + " memory to load Whisper" +
-                                 (separate ? " for word timestamps" : "") + ": " + std::to_string(need >> 20) +
-                                 " MiB needed, " + std::to_string(free >> 20) + " MiB free");
-      }
+      if (free < need)
+        return no_memory(source_, separate ? "to load Whisper for word timestamps" : "to load Whisper", need, free);
       auto options = options_;
       if (separate) {
         options.word_timestamps = true;
@@ -629,6 +631,13 @@ class Instance final : public ModelInstance {
     const bool want_words = job.timestamps == MM_TIMESTAMPS_WORD;
     whisper_context* context = nullptr;
     if (Status status = context_for(want_words, &context); !status.ok()) return status;
+    // whisper.cpp regrows its KV cache for more beams than before and cannot recover if that fails, so ask first.
+    int& beams = context == words_context_.get() ? words_beams_ : beams_;
+    if (job.beam > beams) {
+      constexpr uint64_t kRegrowBytes = uint64_t{256} << 20;  // turbo's cache for 8 beams is about 100 MiB
+      if (const uint64_t free = free_memory_bytes(source_); free < kRegrowBytes)
+        return no_memory(source_, "for beam_size " + std::to_string(job.beam), kRegrowBytes, free);
+    }
     auto params = whisper_full_default_params(job.beam == 1 ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
     params.n_threads = options_.threads;
     params.language = job.language.c_str();
@@ -665,9 +674,14 @@ class Instance final : public ModelInstance {
       params.new_segment_callback_user_data = &progress;
     }
     const int rc = whisper_full(context, params, job.pcm.data(), static_cast<int>(job.pcm.size()));
-    // -7 = the beam KV cache could not be regrown: whisper.cpp has freed the context's state but kept the pointer, so
-    // using or freeing the context would touch freed memory. shortcut: its weights leak; the next request reloads.
-    if (rc == -7) (void)(context == words_context_.get() ? words_context_ : context_).release();
+    // -7 = that regrow still failed (memory taken meanwhile): whisper.cpp has freed the context's state but kept the
+    // pointer, so using or freeing the context would touch freed memory. shortcut: its weights leak, then reload.
+    if (rc == -7) {
+      (void)(context == words_context_.get() ? words_context_ : context_).release();
+      beams = 1;
+    } else if (rc == 0 && whisper_full_n_segments(context) > 0) {  // the decoder ran, so the cache holds this many
+      beams = std::max(beams, job.beam);
+    }
     if (const auto status = job.result(); status != MM_OK)
       return Status::Error(status, "Whisper transcription cancelled or expired");
     if (rc != 0) return Status::Error(MM_ERR_TRANSCRIPTION_FAILED, "whisper_full returned " + std::to_string(rc));
@@ -748,6 +762,7 @@ class Instance final : public ModelInstance {
   std::shared_ptr<Mapping> mapping_, words_mapping_;  // declared before the contexts: unmapped after whisper_free
   Context context_;
   Context words_context_{nullptr, whisper_free};  // worker thread only
+  int beams_ = 1, words_beams_ = 1;               // decoders each context's KV cache holds; worker thread only
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<std::shared_ptr<Job>> queue_;
