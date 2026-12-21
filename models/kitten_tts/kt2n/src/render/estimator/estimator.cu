@@ -19,6 +19,7 @@
 #include "est_wmma.cuh"  // AMD RDNA3 / RDNA4: the GEMMs on the matrix unit
 #include "est_attn_wmma.cuh"  // ... and the attention's two matrix products
 #endif
+#include "container.h"
 #include "json.h"
 #include "kt2n/bf16.h"
 #include "kt2n/platform.h"
@@ -186,13 +187,7 @@ std::unique_ptr<Estimator> Estimator::load(const std::string& path) {
   if (mr == kt2n::platform::MapResult::kOpenFailed) throw std::runtime_error("cannot open " + path);
   if (mr != kt2n::platform::MapResult::kOk || size == 0) throw std::runtime_error("mmap failed");  // as mmap(0)
   const auto* base = map;
-  if (size < 64 || std::memcmp(base, "KT2NS3G1", 8) != 0) throw std::runtime_error("not an s3gen.kt2n file");
-  uint64_t meta_off, meta_len, data_off, file_len;
-  std::memcpy(&meta_off, base + 16, 8);
-  std::memcpy(&meta_len, base + 24, 8);
-  std::memcpy(&data_off, base + 32, 8);
-  std::memcpy(&file_len, base + 48, 8);
-  if (file_len != size || meta_off != 64) throw std::runtime_error("s3gen.kt2n header mismatch");
+  const auto [meta_off, meta_len, data_off, data_len] = kt2n::container::layout(base, size, "KT2NS3G1");
   const json::Value meta = json::parse(std::string_view(reinterpret_cast<const char*>(base + meta_off), meta_len));
   const json::Value* cfg = meta.at_pointer("/config/estimator");
   if (!cfg || cfg->get("num_mid_blocks")->as_int() != kEstMidBlocks || cfg->get("num_heads")->as_int() != kEstHeads ||

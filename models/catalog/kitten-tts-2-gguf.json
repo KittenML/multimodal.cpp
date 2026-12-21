@@ -49,8 +49,8 @@
       "rocm_gfx": ["gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201"],
       "files": [
         "KittenTTS-2-GGUF/kitten-tts-2-ternary/config.json",
-        "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/model.kt2n",
-        "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/s3gen.kt2n",
+        "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/model.gguf",
+        "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/s3gen.gguf",
         "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/text/data_words.txt",
         "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/text/nemo_whitelist.txt",
         "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/text/post_processor.fst",
@@ -58,7 +58,7 @@
         "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/text/verbalizer.fst",
         "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/text/whitelist_words.txt",
         "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/tokenizer.json",
-        "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/voices.kt2n"
+        "KittenTTS-2-GGUF/kitten-tts-2-ternary/native/voices.gguf"
       ],
       "memory_gb": 0,
       "server_config": {
