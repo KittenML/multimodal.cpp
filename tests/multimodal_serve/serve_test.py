@@ -231,6 +231,11 @@ def routing(router):
     unknown = expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
     assert "unknown" in unknown["message"], unknown
     expect_error(router.request("/v1/models/unknown"), 404)
+    voices = {"voices": [{"id": "lee", "name": "lee"}]}
+    for path in ("/v1/audio/voices", "/v1/audio/voices?model=test-voice:q8_0"):
+        assert expect_ok(router.request(path)) == voices, path
+    assert expect_ok(router.request("/v1/audio/voices?model=whisper")) == {"voices": []}
+    expect_error(router.request("/v1/audio/voices?model=unknown"), 404)
     expect_error(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}), 503)
     assert all(not router.starts(model) for model in RUNNERS), "metadata or invalid request started a runner"
     expect_error(router.request("/v1/generate", {
