@@ -1,0 +1,56 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "kitten-tts-mini-0.8-int8",
+  "aliases": [],
+  "name": "KittenTTS Mini 0.8 INT8",
+  "kind": "speech",
+  "runner": "kitten-tts",
+  "server_model": "kitten-tts-mini-0.8-int8",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/KittenML/kitten-tts-mini-0.8/tree/c02725660cea441db4c383af69f1f26f5cd00947",
+  "gated": false,
+  "tasks": ["tts"],
+  "inputs": {
+    "text": {"types": ["txt"], "main": true}
+  },
+  "params": {
+    "voice": {"type": "string", "flag": "--voice", "server": "voice"},
+    "speed": {"type": "float", "min": 0.25, "max": 4, "default": 1.0, "server": "speed"}
+  },
+  "outputs": {
+    "sample_rate": 24000,
+    "formats": ["wav", "mp3", "flac", "opus", "aac", "pcm"],
+    "default": "wav",
+    "stream": false
+  },
+  "route": "/v1/audio/speech",
+  "precisions": {
+    "int8": {
+      "backends": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "default_on": ["cpu", "cuda"],
+      "files": [
+        "KittenTTS/kitten-tts-mini-0.8/kitten-tts-mini-0.8-int8.gguf",
+        "KittenTTS/phonemizer-data-en.tar"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "kitten-tts-mini-0.8-int8",
+        "backend": "multimodal",
+        "pack": "$file:KittenTTS/kitten-tts-mini-0.8/kitten-tts-mini-0.8-int8.gguf",
+        "revision": "c02725660cea441db4c383af69f1f26f5cd00947",
+        "dtype": "fp32",
+        "quant": "int8",
+        "plugin": "kitten",
+        "options": {"input": "text", "phonemizer_data": "$file:KittenTTS/phonemizer-data-en.tar"}
+      }
+    }
+  },
+  "features": {
+    "tts": "now",
+    "preset_voices": "partial",
+    "speed": "partial",
+    "languages": "now",
+    "stream": "future"
+  }
+}
