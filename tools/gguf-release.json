@@ -7,7 +7,11 @@
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
-    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d"
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
+    "KittenTTS/kitten-tts-micro-0.8/kitten-tts-micro-0.8-f32.gguf": "PENDING-UPLOAD",
+    "KittenTTS/kitten-tts-mini-0.8/kitten-tts-mini-0.8-f32.gguf": "PENDING-UPLOAD",
+    "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8-f32.gguf": "PENDING-UPLOAD",
+    "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8-int8.gguf": "PENDING-UPLOAD"
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
@@ -129,11 +133,15 @@
     "KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int4.onnx": "9751511ba5d5311dd8557967af92bf437f57dfe490bf8a2c135d8f85359b4f58",
     "KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico-int8.onnx": "1968e082b71154a1e0e64ebea01d659b75683729b23869d021e183364dcd338a",
     "KittenTTS/kitten-tts-2-pico/kitten-tts-2-pico.tar": "5ae68f87589213875309e1c56e4ee756c12c3dd95c3e9bf5c0f3aaccd7505c51",
+    "KittenTTS/kitten-tts-micro-0.8/kitten-tts-micro-0.8-f32.gguf": "e7b4b5e4975e5c0abb86d8c5ef0fd4e931555a0e443214e62c6e739b3c558b96",
     "KittenTTS/kitten-tts-micro-0.8/kitten-tts-micro-0.8-f32.onnx": "95481626fee1ba70ce683e69c534fc7cb38433c46ce42d3abbeafb4b9f1a4123",
     "KittenTTS/kitten-tts-micro-0.8/kitten-tts-micro-0.8.tar": "45260fb1ddf8ec0ec5bb743277c5857e2bcaf15fe483fa43a9f86bf23bafa615",
+    "KittenTTS/kitten-tts-mini-0.8/kitten-tts-mini-0.8-f32.gguf": "e5eef9a95eb5dbe13985ffef57488852ae689d09dc80226a90948c217821b6c1",
     "KittenTTS/kitten-tts-mini-0.8/kitten-tts-mini-0.8-f32.onnx": "0f5bbae4fc4800c98dbc544a87ecfa79510de2fb8222db30d12e5bfe9177df91",
     "KittenTTS/kitten-tts-mini-0.8/kitten-tts-mini-0.8.tar": "783a047eaba47e716f3c32cfbef136f5e7ff50a94abb1d1a671ea10c7f3a84b4",
+    "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8-f32.gguf": "83092232e5eb3e3d1499f3af0110833bb062ad8184f31fe4814dfb22a78fe383",
     "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8-f32.onnx": "320564d2615f235de972ca27a7f39551c94185cfa24ca85b07a29084135f1e5e",
+    "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8-int8.gguf": "17fffc1c91a18e92f5b98502bc35a16e97d38c7d8cadc5278601df5d6f0aab51",
     "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8-int8.onnx": "f7b0afcbee92870b32b8e0276d855b954dc25470c9f051b376ac7eee537c76fc",
     "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8.tar": "dc1a79c92290aea1ebfe0f1556c492a167a777294391efb0bf46f8aaa58b51b6",
     "KittenTTS/phonemizer-data-en.tar": "bcfc2645be8d785d6842898fe8f2a37276a049b7fd5d90ae895ce429c7719465",
