@@ -19,6 +19,12 @@ int main() {
   // The next segment starts no earlier than its own start time, and ends are capped at the audio length.
   words = words_from_tokens({{" ask", 320}, {" not", 1200}}, 300, 1000, false, &previous);
   assert(words[0].start == 300 && words[0].end == 320 && words[1].start == 320 && words[1].end == 1000);
+  // Silence before a word is not part of it: at the start of a segment, and after a sentence end.
+  previous = 0;
+  words = words_from_tokens({{" And", 650}, {" so,", 700}, {" ask.", 740}, {" Now", 1200}, {" go", 1230}},
+                            0, 2000, false, &previous);
+  assert(words[0].start == 550 && words[0].end == 650 && words[3].start == 1100 && words[3].end == 1200);
+  assert(words[1].start == 650 && words[4].start == 1200);
   // Unspaced languages split at every token.
   previous = 0;
   assert(words_from_tokens({{"\xe4\xbd\xa0", 10}, {"\xe5\xa5\xbd", 20}}, 0, 100, true, &previous).size() == 2);

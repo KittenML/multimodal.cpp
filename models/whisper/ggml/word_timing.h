@@ -20,6 +20,30 @@ struct TimedWord {
   int64_t start, end;
 };
 
+inline bool ends_sentence(std::string_view text) {
+  for (const std::string_view mark : {".", "!", "?", "\xe3\x80\x82", "\xef\xbc\x81", "\xef\xbc\x9f"})  // 。！？
+    if (text.ends_with(mark)) return true;
+  return false;
+}
+
+// DTW leaves no gaps, so a word after silence starts where the last one ended and absorbs the pause. As in
+// openai-whisper (timing.py add_word_timestamps), such a word is cut to twice the median word length (median capped at
+// 0.7 s): the first word of a segment after a long pause, and any word that follows a sentence end.
+inline void trim_after_pauses(std::vector<TimedWord>& words, int64_t previous_end) {
+  std::vector<int64_t> lengths;
+  for (const auto& word : words)
+    if (word.end > word.start) lengths.push_back(word.end - word.start);
+  if (lengths.empty()) return;
+  const auto middle = lengths.begin() + lengths.size() / 2;
+  std::nth_element(lengths.begin(), middle, lengths.end());
+  const int64_t longest = 2 * std::min<int64_t>(*middle, 70);
+  for (size_t i = 0; i < words.size(); ++i) {
+    auto& word = words[i];
+    const bool after_pause = i == 0 ? word.end - previous_end > 2 * longest : ends_sentence(words[i - 1].text);
+    if (after_pause && word.end - word.start > longest) word.start = word.end - longest;
+  }
+}
+
 // whisper.cpp's t_dtw is the END of its token (openai-whisper timing.py: the jump to the next alignment row), so a
 // word starts at the point of the token before it and ends at the point of its own last token. `previous` carries
 // that point across segments (start it at 0).
@@ -28,6 +52,7 @@ inline std::vector<TimedWord> words_from_tokens(const std::vector<TimedToken>& t
   constexpr std::string_view whitespace = " \t\r\n";
   std::vector<TimedWord> words;
   bool after_space = true, has_alignment = false;
+  const int64_t previous_end = *previous;
   for (const auto& token : tokens) {
     const int64_t start = std::clamp(std::max(*previous, segment_start), int64_t{0}, audio_end);
     int64_t end = start;
@@ -51,6 +76,7 @@ inline std::vector<TimedWord> words_from_tokens(const std::vector<TimedToken>& t
     }
   }
   if (!words.empty() && !has_alignment) throw std::runtime_error("Whisper returned no DTW alignment points");
+  trim_after_pauses(words, previous_end);
   return words;
 }
 
