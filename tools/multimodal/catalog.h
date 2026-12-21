@@ -101,6 +101,8 @@ std::string validate_request(const Model&, const json& params, const json& input
 std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {},
                         bool show_all = false);
 std::string render_show(const Model&);
+// The "data" array of GET /v1/models/loaded, for `multimodal ps`.
+std::string render_loaded(const json& models);
 // Tests only: parse catalogs as the package for another platform would (cpu_platforms names such as
 // "android-arm64"). An empty name restores this build's platform.
 void override_cpu_platform(std::string platform);

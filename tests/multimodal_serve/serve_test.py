@@ -90,6 +90,7 @@ def write_manifests(catalog):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None):
+        self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
         self.home = state / "home"
@@ -558,6 +559,54 @@ def recover_load(router):
     print(f"Cold load retried once and returned HTTP 200 in {elapsed:.3f} s after both idle runners stopped")
 
 
+def ps_stop(router):
+    def cli(*args, code=0):
+        command = [str(router.cli), *args, "--port", str(router.port)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=8)
+        assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+        return result.stderr if code else result.stdout
+
+    loaded = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
+    key = VOICE + ":q8_0"
+    assert loaded() == [] and cli("ps") == "No models loaded.\n"
+    first = speech(router)
+    [model] = loaded()
+    assert model["id"] == key and model["state"] == "idle", model
+    assert model["memory_gb"] > 0 and 0 < model["expires_in"] <= 300, model
+    assert key in cli("ps") and json.loads(cli("ps", "--json"))["data"][0]["id"] == key
+
+    # A runner that is answering a request is reported and left running.
+    with closing(router.stream("pcm")) as conn:
+        response = conn.getresponse()
+        assert response.status == 200 and response.read(5) == b"first", response.status
+        try:
+            assert loaded()[0]["state"] == "busy"
+            assert "is answering a request" in cli("stop", VOICE, code=1)
+        finally:
+            (router.state / "release").touch()
+        assert response.read() == b"last", "stop interrupted a request"
+
+    # The stream's lease is released just after its last byte reaches the client.
+    deadline = time.monotonic() + 3
+    while loaded()[0]["state"] != "idle" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert cli("stop", "test-voice:q8_0") == f"Stopped {key}.\n"  # an alias names the same model
+    assert loaded() == [] and not router.healthy(first["port"]), "stop left the runner running"
+    assert cli("stop", VOICE) == f"{VOICE} is not loaded.\n"
+    assert "no model named" in cli("stop", "unknown", code=2)
+    expect_error(router.request("/v1/models/unload", {"model": VOICE + ":bogus"}), 400)
+    expect_error(router.request("/v1/models/unload", {}), 400)
+    second = speech(router)
+    assert router.starts(VOICE) == [first["port"], second["port"]], "the next request did not load the model again"
+
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        result = subprocess.run([str(router.cli), "ps", "--port", str(unused.getsockname()[1])],
+                                capture_output=True, text=True, timeout=8)
+    assert result.returncode == 1 and "no multimodal server answers" in result.stderr, result
+    print("Loaded models listed, a busy runner kept, idle runners stopped and loaded again")
+
+
 def ws_frame(stream):
     head = stream.read(2)
     assert len(head) == 2, f"short WebSocket frame header {head!r}"
@@ -654,6 +703,7 @@ def main():
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "websocket": (websocket, [], {}),
+        "ps_stop": (ps_stop, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
     }
     check, args, options = checks[case]

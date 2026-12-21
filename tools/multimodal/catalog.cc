@@ -681,6 +681,23 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
   return out.str();
 }
 
+std::string render_loaded(const json& models) {
+  if (models.empty()) return "No models loaded.\n";
+  std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "STATE", "UNLOADS IN"}};
+  for (const auto& model : models) {
+    std::string left = "-";
+    if (model.contains("expires_in")) {
+      const auto seconds = model.value("expires_in", 0LL);
+      left = (seconds >= 60 ? std::to_string(seconds / 60) + "m " : "") + std::to_string(seconds % 60) + "s";
+    }
+    rows.push_back({model.value("id", ""), format_memory_gb(model.value("memory_gb", 0.0) / gib_in_gb),
+                    model.value("state", ""), std::move(left)});
+  }
+  std::ostringstream out;
+  table(out, rows);
+  return out.str();
+}
+
 std::string render_show(const Model& model) {
   std::ostringstream out;
   out << model.name << " (" << model.id << ")\n\n";

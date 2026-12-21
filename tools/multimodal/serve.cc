@@ -304,6 +304,36 @@ class RunnerPool {
     }
   }
 
+  // The runners the router holds now, for `multimodal ps`.
+  json loaded() {
+    std::lock_guard lock(mutex_);
+    json listing = json::array();
+    for (const auto& [key, slot] : slots_) {
+      if (!slot.runner) continue;
+      json entry = {{"id", key}, {"object", "model"},
+                    {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
+                    {"state", idle(slot) ? "idle" : "busy"}};
+      if (idle(slot)) {
+        const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
+        entry["expires_in"] = std::max(0.0, std::ceil(left.count()));
+      }
+      listing.push_back(std::move(entry));
+    }
+    return listing;
+  }
+
+  // Unloads the idle runners of `model` or `model:precision`. A busy runner is left alone and reported.
+  json stop(const std::string& selector) {
+    std::unique_lock lock(mutex_);
+    check_open();
+    const auto wanted = [&](const std::string& key) { return key == selector || key.starts_with(selector + ':'); };
+    json busy = json::array();
+    for (const auto& [key, slot] : slots_) {
+      if (wanted(key) && !idle(slot) && (slot.busy || !slot.waiters.empty())) busy.push_back(key);
+    }
+    return {{"unloaded", unload_idle(lock, wanted)}, {"busy", std::move(busy)}};
+  }
+
   void close() {
     {
       std::lock_guard lock(mutex_);
@@ -329,10 +359,15 @@ class RunnerPool {
     changed_.notify_all();
   }
 
-  bool evict_idle(std::unique_lock<std::mutex>& lock) {
+  // Unloads every idle runner whose key passes `wanted` and returns those keys.
+  template <typename Wanted>
+  std::vector<std::string> unload_idle(std::unique_lock<std::mutex>& lock, const Wanted& wanted) {
+    std::vector<std::string> keys;
     std::vector<Slot*> victims;
     for (auto& [key, slot] : slots_) {
-      if (idle(slot)) victims.push_back(&slot);
+      if (!idle(slot) || !wanted(key)) continue;
+      keys.push_back(key);
+      victims.push_back(&slot);
     }
     // Claim the idle runners before unload releases the mutex to stop each process.
     for (auto* slot : victims) slot->busy = true;
@@ -341,7 +376,11 @@ class RunnerPool {
       slot->busy = false;
       changed_.notify_all();
     }
-    return !victims.empty();
+    return keys;
+  }
+
+  bool evict_idle(std::unique_lock<std::mutex>& lock) {
+    return !unload_idle(lock, [](const std::string&) { return true; }).empty();
   }
 
   void reserve(Slot& slot, double memory, const std::string& key,
@@ -1866,6 +1905,43 @@ std::set<std::string> allowed_models(const Catalog& catalog, std::string_view re
 
 }  // namespace
 
+int router_command(const CliOptions& args) {
+  const auto address = args.host + ':' + std::to_string(args.port);
+  const bool stop = args.command == "stop";
+  httplib::Client client(args.host, args.port);
+  client.set_connection_timeout(5);
+  client.set_read_timeout(60);
+  const auto response = stop
+      ? client.Post("/v1/models/unload", json_text({{"model", args.model}}), "application/json")
+      : client.Get("/v1/models/loaded");
+  if (!response) {
+    throw CliError(1, "no multimodal server answers at " + address,
+                   "start one with multimodal serve, or pass its --host and --port");
+  }
+  const auto body = json::parse(response->body, nullptr, false);
+  const auto field = [&](const char* name) { return body.is_object() ? body.value(name, json()) : json(); };
+  if (response->status != 200 || !field(stop ? "unloaded" : "data").is_array()) {
+    const auto error = field("error").is_object() ? field("error") : json::object();
+    throw CliError(error.value("code", "") == "model_not_found" ? 2 : 1,
+                   error.value("message", "unexpected reply from " + address),
+                   error.value("hint", "check that a current multimodal serve is listening there"));
+  }
+  if (args.json) std::cout << json_text(body) << '\n';
+  if (!stop) {
+    if (!args.json) std::cout << render_loaded(body["data"]);
+    return 0;
+  }
+  if (!args.json && !args.quiet) {
+    for (const auto& model : body["unloaded"]) std::cout << "Stopped " << model.get<std::string>() << ".\n";
+    if (body["unloaded"].empty() && field("busy").empty()) std::cout << args.model << " is not loaded.\n";
+  }
+  if (!field("busy").empty()) {
+    throw CliError(1, field("busy")[0].get<std::string>() + " is answering a request",
+                   "run multimodal stop again when it finishes");
+  }
+  return 0;
+}
+
 int serve_main(const CliOptions& args, const Catalog& catalog) {
   if (!args.device.empty()) select_device(args.device);
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
@@ -2019,6 +2095,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     for (const auto& name : names) voices.push_back({{"id", name}, {"name", name}});
     json_response(res, 200, {{"voices", std::move(voices)}});
   });
+  server.Get("/v1/models/loaded", [&](const auto&, auto& res) {
+    json_response(res, 200, {{"object", "list"}, {"data", runners.loaded()}});
+  });
   server.Get(R"(/v1/models/([^/]+))", [&](const auto& req, auto& res) {
     request_log.model = req.matches[1].str();
     const auto* model = catalog.find(request_log.model);
@@ -2034,8 +2113,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     ForwardRequest forward;
     std::shared_ptr<RunnerPool::Lease> lease;
   };
-  const auto select = [&](const httplib::Request& req, std::string_view selector,
-                          std::shared_ptr<RunnerPool::Lease> session = {}) -> PendingRequest {
+  // The catalog model named by `model[:precision]`, if this router serves it, and the precision tag.
+  const auto named = [&](std::string_view selector) -> std::pair<const Model*, std::string_view> {
     request_log.model = selector;
     const auto colon = selector.find(':');
     const auto id = selector.substr(0, colon);
@@ -2053,6 +2132,11 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       throw ServeError{404, "model '" + model->id + "' is unavailable on this router",
                        "ask the operator to include it in --models", "model_disabled"};
     }
+    return {model, tag};
+  };
+  const auto select = [&](const httplib::Request& req, std::string_view selector,
+                          std::shared_ptr<RunnerPool::Lease> session = {}) -> PendingRequest {
+    const auto [model, tag] = named(selector);
     auto device = select_device(args.device, model, tag);
     const auto& precision = select_precision(*model, tag, device);
     check_phone_precision(*model, precision, device, model->id);
@@ -2131,6 +2215,16 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       };
     });
   };
+  server.Post("/v1/models/unload", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      const auto selector = request_model(req);
+      const auto [model, tag] = named(selector);
+      if (!tag.empty() && !model->precisions.contains(std::string(tag))) {
+        throw ServeError{400, "invalid model selector '" + selector + "'", "use model[:precision]", "invalid_model"};
+      }
+      json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag)));
+    });
+  });
   server.Get(R"(/v1/audio/(speech|transcriptions)/stream)", route);
   server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations)|images/(generations|edits)|clips|videos))", route);
 
