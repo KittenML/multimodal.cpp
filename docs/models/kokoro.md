@@ -24,6 +24,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
+OpenAI's voice names also work on their own: `alloy`, `echo`, `fable`, `onyx` and `nova` select the Kokoro voice with the same name, and `shimmer` selects `af_bella`. Kokoro also answers to the model name `tts-1`, so OpenAI clients need only a new base URL.
+
 ### Voice blending
 
 Join voice names with `+` to blend them.

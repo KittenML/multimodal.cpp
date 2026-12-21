@@ -25,6 +25,7 @@
 
 #include "host.h"
 #include "util.h"
+#include "vc/voice_alias.h"
 
 namespace vc {
 namespace {
@@ -637,7 +638,13 @@ class VcBackend final : public Backend {
       }
     }
     mm_error e{};
-    const int32_t st = mm_voice_lookup(engine_->e, model_, n.c_str(), out, &e);
+    int32_t st = mm_voice_lookup(engine_->e, model_, n.c_str(), out, &e);
+    if (st != MM_OK) {
+      // Only when the model has no voice of that name: Kokoro carries OpenAI's voices under prefixed names.
+      mm_error ignored{};
+      const char* alias = vc::kokoro_openai_voice(n);
+      if (alias && mm_voice_lookup(engine_->e, model_, alias, out, &ignored) == MM_OK) st = MM_OK;
+    }
     if (st != MM_OK) {
       Error err = from_vc(st, &e);
       if (st == MM_ERR_VOICE_NOT_FOUND || st == MM_ERR_INVALID_VOICE) err.param = "voice";

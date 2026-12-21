@@ -175,6 +175,7 @@ TEST(no_backend_from_lanes_file) {
   mm_model_id x = 0;
   mm_error err{};
   CHECK(mm_model_load(e, &d, &x, &err) == MM_ERR_NO_BACKEND);
+  CHECK(std::strstr(err.message, path.c_str()) != nullptr);  // names the file to repair
   mm_engine_destroy(e);
 }
 
