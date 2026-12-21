@@ -605,7 +605,10 @@ kasr_ctx * kasr_load_with_tuning(const char * decoder_gguf, const char * encoder
     c->conv_group_chunks = config.conv_group_chunks;
     // The encoder's convolutions treat each 1 s block on its own; a few at a time give the same frames in less memory.
     if (config.conv_group_chunks < 0 && !std::getenv("KITTEN_ASR_CONV_GROUP_CHUNKS")) {
-        c->conv_group_chunks = p.use_gpu ? -2 : kDefaultCpuConvGroup;  // -2: the accelerator default, set per encoder
+        // -2 is the accelerator default, set per encoder. Not on ROCm: there grouping changed a BF16 transcript.
+        const ggml_backend_dev_t gpu = p.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr;
+        const bool rocm = gpu && std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(gpu)), "ROCm") == 0;
+        c->conv_group_chunks = !p.use_gpu ? kDefaultCpuConvGroup : rocm ? 0 : -2;
     }
     if (p.use_gpu) {
         // Experimental GPU memory configuration. Each setting can be screened independently.
