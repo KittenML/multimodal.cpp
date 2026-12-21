@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -559,18 +561,85 @@ def recover_load(router):
     print(f"Cold load retried once and returned HTTP 200 in {elapsed:.3f} s after both idle runners stopped")
 
 
-def ps_stop(router):
-    def cli(*args, code=0):
-        command = [str(router.cli), *args, "--port", str(router.port)]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=8)
-        assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
-        return result.stderr if code else result.stdout
+def router_cli(router, *args, code=0, port=None):
+    command = [str(router.cli), *args, "--port", str(port or router.port)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=8)
+    assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+    return result.stderr if code else result.stdout
 
+
+def ps_stop_zero(router):
+    # With --keep-alive 0 the runner is being unloaded as the reply arrives, which must not read as busy.
+    for _ in range(5):
+        speech(router)
+        output = router_cli(router, "stop", VOICE)
+        assert output in (f"{VOICE} is not loaded.\n", f"Stopped {VOICE}:q8_0.\n"), output
+    print("stop right after a --keep-alive 0 reply did not report a busy model")
+
+
+def ps_stop_loading(router):
+    hold = router.state / "hold-start"
+    hold.touch()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(speech, router)
+        try:
+            deadline = time.monotonic() + 3
+            while not router.starts(VOICE) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            [model] = expect_ok(router.request("/v1/models/loaded"))["data"]
+            assert model["state"] == "loading" and model["memory_gb"] > 0 and "expires_in" not in model, model
+        finally:
+            hold.unlink()
+        pending.result(timeout=6)
+    print("A model that is still loading is listed")
+
+
+def ps_other_server(router):
+    replies = {
+        "older multimodal serve": (404, {"error": {"code": "model_not_found", "message": "no model named 'loaded'"}}),
+        "unexpected reply": (500, {"error": {"code": 7, "message": None}}),
+        "unexpected reply ": (200, {"data": [1]}),
+    }
+    for expected, (status, payload) in replies.items():
+        class Other(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Other)
+        thread = threading.Thread(target=server.handle_request)
+        thread.start()
+        try:
+            error = router_cli(router, "ps", code=1, port=server.server_address[1])
+        finally:
+            thread.join(timeout=8)
+            server.server_close()
+        needle = "older than this command" if expected.startswith("older") else "unexpected reply"
+        assert needle in error and "json.exception" not in error, error
+    print("Replies from another or an older server are explained")
+
+
+def ps_stop(router):
+    cli = lambda *args, **kwargs: router_cli(router, *args, **kwargs)
     loaded = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
+
+    def settled():
+        # A request's lease is released just after its last byte reaches the client.
+        deadline = time.monotonic() + 3
+        while loaded()[0]["state"] != "idle" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return loaded()
+
     key = VOICE + ":q8_0"
     assert loaded() == [] and cli("ps") == "No models loaded.\n"
     first = speech(router)
-    [model] = loaded()
+    [model] = settled()
     assert model["id"] == key and model["state"] == "idle", model
     assert model["memory_gb"] > 0 and 0 < model["expires_in"] <= 300, model
     assert key in cli("ps") and json.loads(cli("ps", "--json"))["data"][0]["id"] == key
@@ -586,10 +655,7 @@ def ps_stop(router):
             (router.state / "release").touch()
         assert response.read() == b"last", "stop interrupted a request"
 
-    # The stream's lease is released just after its last byte reaches the client.
-    deadline = time.monotonic() + 3
-    while loaded()[0]["state"] != "idle" and time.monotonic() < deadline:
-        time.sleep(0.02)
+    settled()
     assert cli("stop", "test-voice:q8_0") == f"Stopped {key}.\n"  # an alias names the same model
     assert loaded() == [] and not router.healthy(first["port"]), "stop left the runner running"
     assert cli("stop", VOICE) == f"{VOICE} is not loaded.\n"
@@ -704,6 +770,9 @@ def main():
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "websocket": (websocket, [], {}),
         "ps_stop": (ps_stop, [], {}),
+        "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
+        "ps_stop_loading": (ps_stop_loading, [], {}),
+        "ps_other_server": (ps_other_server, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
     }
     check, args, options = checks[case]

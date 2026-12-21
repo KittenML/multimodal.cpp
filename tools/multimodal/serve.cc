@@ -141,6 +141,7 @@ class RunnerPool {
     double memory_gb = 0;
     std::list<socket_t> waiters;
     bool busy = false;
+    bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
   };
 
  public:
@@ -309,11 +310,14 @@ class RunnerPool {
     std::lock_guard lock(mutex_);
     json listing = json::array();
     for (const auto& [key, slot] : slots_) {
-      if (!slot.runner) continue;
+      // Memory is reserved from the start of a load to the end of an unload.
+      if (!slot.runner && !(slot.memory_gb > 0)) continue;
+      const char* state = slot.unloading ? "unloading" : !slot.runner ? "loading"
+                          : !runner_alive(*slot.runner) ? "exited" : idle(slot) ? "idle" : "busy";
       json entry = {{"id", key}, {"object", "model"},
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
-                    {"state", idle(slot) ? "idle" : "busy"}};
-      if (idle(slot)) {
+                    {"state", state}};
+      if (std::string_view(state) == "idle") {
         const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
         entry["expires_in"] = std::max(0.0, std::ceil(left.count()));
       }
@@ -325,8 +329,13 @@ class RunnerPool {
   // Unloads the idle runners of `model` or `model:precision`. A busy runner is left alone and reported.
   json stop(const std::string& selector) {
     std::unique_lock lock(mutex_);
-    check_open();
     const auto wanted = [&](const std::string& key) { return key == selector || key.starts_with(selector + ':'); };
+    // A runner on its way out (expiry, eviction, --keep-alive 0) is not answering anything: let it finish first.
+    changed_.wait(lock, [&] {
+      return std::none_of(slots_.begin(), slots_.end(),
+                          [&](const auto& entry) { return entry.second.unloading && wanted(entry.first); });
+    });
+    check_open();
     json busy = json::array();
     for (const auto& [key, slot] : slots_) {
       if (wanted(key) && !idle(slot) && (slot.busy || !slot.waiters.empty())) busy.push_back(key);
@@ -350,11 +359,13 @@ class RunnerPool {
   void unload(Slot& slot, std::unique_lock<std::mutex>& lock) {
     auto runner = std::move(*slot.runner);
     slot.runner.reset();
+    slot.unloading = true;
     ++stopping_;
     lock.unlock();
     stop_runner(runner);
     lock.lock();
     --stopping_;
+    slot.unloading = false;
     slot.memory_gb = 0;
     changed_.notify_all();
   }
@@ -1918,28 +1929,38 @@ int router_command(const CliOptions& args) {
     throw CliError(1, "no multimodal server answers at " + address,
                    "start one with multimodal serve, or pass its --host and --port");
   }
-  const auto body = json::parse(response->body, nullptr, false);
-  const auto field = [&](const char* name) { return body.is_object() ? body.value(name, json()) : json(); };
-  if (response->status != 200 || !field(stop ? "unloaded" : "data").is_array()) {
-    const auto error = field("error").is_object() ? field("error") : json::object();
-    throw CliError(error.value("code", "") == "model_not_found" ? 2 : 1,
-                   error.value("message", "unexpected reply from " + address),
-                   error.value("hint", "check that a current multimodal serve is listening there"));
-  }
-  if (args.json) std::cout << json_text(body) << '\n';
-  if (!stop) {
-    if (!args.json) std::cout << render_loaded(body["data"]);
+  const CliError unexpected(1, "unexpected reply from " + address,
+                            "check that a current multimodal serve is listening there");
+  try {
+    const auto body = json::parse(response->body, nullptr, false);
+    const auto field = [&](const char* name) { return body.is_object() ? body.value(name, json()) : json(); };
+    if (response->status != 200 || !field(stop ? "unloaded" : "data").is_array()) {
+      const auto error = field("error").is_object() ? field("error") : json::object();
+      const auto code = error.value("code", "");
+      // Before ps and stop existed, /v1/models/{id} answered for "loaded" and unload was an unknown route.
+      if (code == "route_not_found" || (!stop && code == "model_not_found")) {
+        throw CliError(1, "the server at " + address + " is older than this command", "restart multimodal serve");
+      }
+      if (!error.contains("message")) throw unexpected;
+      throw CliError(code == "model_not_found" ? 2 : 1, error.value("message", ""), error.value("hint", ""));
+    }
+    if (args.json) std::cout << json_text(body) << '\n';
+    if (!stop) {
+      if (!args.json) std::cout << render_loaded(body["data"]);
+      return 0;
+    }
+    if (!args.json && !args.quiet) {
+      for (const auto& model : body["unloaded"]) std::cout << "Stopped " << model.get<std::string>() << ".\n";
+      if (body["unloaded"].empty() && field("busy").empty()) std::cout << args.model << " is not loaded.\n";
+    }
+    if (!field("busy").empty()) {
+      throw CliError(1, field("busy").at(0).get<std::string>() + " is answering a request",
+                     "run multimodal stop again when it finishes");
+    }
     return 0;
+  } catch (const json::exception&) {
+    throw unexpected;
   }
-  if (!args.json && !args.quiet) {
-    for (const auto& model : body["unloaded"]) std::cout << "Stopped " << model.get<std::string>() << ".\n";
-    if (body["unloaded"].empty() && field("busy").empty()) std::cout << args.model << " is not loaded.\n";
-  }
-  if (!field("busy").empty()) {
-    throw CliError(1, field("busy")[0].get<std::string>() + " is answering a request",
-                   "run multimodal stop again when it finishes");
-  }
-  return 0;
 }
 
 int serve_main(const CliOptions& args, const Catalog& catalog) {
