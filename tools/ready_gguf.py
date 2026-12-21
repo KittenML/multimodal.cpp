@@ -147,7 +147,11 @@ def fetch_ready_pack(files):
 
 
 def _fetch_gguf(repository, revision, filename, destination, checksum, terminal):
-    url = f"https://huggingface.co/{repository}/resolve/{revision}/{quote(filename)}"
+    # As `multimodal pull` does: HF_ENDPOINT picks a mirror, and a file published after the pin names its own commit.
+    if repository == _RELEASE.get("repository") and revision == _RELEASE.get("revision"):
+        revision = _RELEASE.get("file_revisions", {}).get(filename, revision)
+    endpoint = os.getenv("HF_ENDPOINT", "").rstrip("/") or "https://huggingface.co"
+    url = f"{endpoint}/{repository}/resolve/{revision}/{quote(filename)}"
     token = ""
     if os.getenv("HF_HUB_DISABLE_IMPLICIT_TOKEN", "").upper() not in {"1", "ON", "YES", "TRUE"}:
         token = hf_token()
