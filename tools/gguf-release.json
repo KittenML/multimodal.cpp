@@ -7,7 +7,8 @@
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-bf16.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
-    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d"
+    "Cohere-Transcribe-2.0-Nano-GGUF/cohere-transcribe-2.0-nano-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
+    "SanoTTS/cuda/sano-amy-f16.gguf": "PENDING-UPLOAD"
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
@@ -219,10 +220,7 @@
     "Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf": "b16b95557c7c7340a121757bd6855b9609e1cf4ad3fad0778b89393293ae5f3d",
     "SanoTTS/amy/amy-f32.gguf": "d0e0a8dc2d2a1eab15e1093d3fcfe9cb3cad03e36a7e890487b75480312dcf2a",
     "SanoTTS/amy/config.json": "f974432ca8bab93ea07abcee768c649a4e4ee0cfe1b1e88efa886e68702073a4",
-    "SanoTTS/cuda/config.tsv": "63a2ec72c533770c98cfb21dfcca02fb8eeb8356eded85b584c9ed53882db0fb",
-    "SanoTTS/cuda/index.tsv": "a65e284e10c060bfd6286bede47174aa77898561ae9e5e48f97a5ff810343f6f",
-    "SanoTTS/cuda/phonemes.tsv": "9f8f1e56efc0cdab2f4eb916b2759786473cf7265b604d1724a503c7b453e9c6",
-    "SanoTTS/cuda/weights.fp16.bin": "8a5e3665640cb4df561af2c297e0a9df12ea100555e380916dcc1064687e94f0",
+    "SanoTTS/cuda/sano-amy-f16.gguf": "682354cae8d15908e11a6cb24d4d34bdf6606775d2a4490bb3c8a13fc8449234",
     "SanoTTS/espeak/NOTICE.md": "5752ec542f415226a9627724a606ee30f23f4d9d8e18e7a2f9517564e68429bf",
     "SanoTTS/espeak/espeak-ng-data.tar": "bfad014ac433e29684cb581a028850b45558f208d32779eae1abb7590ebefebd",
     "SanoTTS/espeak/libespeak-ng.so": "b15ce0803b26254e8a0d088c6b9281a2637b2b02613147cc320cfdefaf2c3ccf",

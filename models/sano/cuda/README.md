@@ -24,6 +24,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMM_GPU=CUDA -DCMAKE_CU
       -DMM_MODELS=sano -DMM_GPL=ON -DMM_BUILD_SERVER=ON
 cmake --build build
 python models/sano/cuda/tools/convert_pack.py --package <amy-en-1p46m dir> --output pack/amy
+# The published form is one file with the same tensors; "pack" accepts the directory or this GGUF.
+python3 tools/sano_pack_to_gguf.py pack/amy sano-amy-f16.gguf
 cat > sano.json <<JSON
 {"engines": {"gpu0": {"device_kind": "cuda", "lane": "nvidia-rtx3060", "lanes_json": "config/lanes.json"}},
  "models": [{"name": "sano", "backend": "multimodal", "engine": "gpu0", "plugin": "sano", "pack": "pack/amy",

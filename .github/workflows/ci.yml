@@ -21,6 +21,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev
       - run: cmake --preset cpu
       - run: cmake --build --preset cpu --parallel 2
+      - run: python3 -m unittest tests.test_sano_pack_to_gguf
       - run: ctest --preset cpu
       - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack
       - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub
