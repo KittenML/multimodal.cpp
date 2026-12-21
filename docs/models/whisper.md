@@ -144,6 +144,6 @@ On a [standalone server](../build.md#development-builds), the load option `"word
 
 ## Precisions and memory
 
-Available tags are `f16` (default), `f32`, `bf16`, `q8_0` and `q4_k`. F16 used about 2.4 GB of CUDA device memory and 1.9 GB of process memory with Metal. See `multimodal show whisper-large-v3-turbo` for other memory figures.
+Available tags are `f16` (default), `f32`, `bf16`, `q8_0` and `q4_k`. F16 used about 2.4 GB of CUDA device memory and 1.9 GB of process memory with Metal. See `multimodal show whisper-large-v3-turbo` for other memory figures. A request with a larger `beam_size` than any before is refused when less than 256 MiB is free, because whisper.cpp cannot recover if growing its cache fails.
 
 [Build from source](../build.md) · [iPhone setup](../hardware/iphone.md)
