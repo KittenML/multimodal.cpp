@@ -16,7 +16,7 @@ serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
 
 The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
 
-On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin. JSON routes require `Content-Type: application/json`.
+On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin. A web page served from such an origin, such as a local app on `http://localhost:3000`, can call the API from the browser. JSON routes require `Content-Type: application/json`.
 
 A model loads on its first request. `--keep-alive` controls how long a model stays loaded after its last request. The default is `5m`. Use `--keep-alive 0` to unload it as soon as it goes idle. `--max-memory` defaults to `24GB` and counts each model's estimate (or `1GB` if missing) plus `0.5GB` per runner. When space is needed, the least recently used idle model unloads first. If a runner runs out of memory during startup, or exits during startup with idle runners present, the server unloads all idle runners and retries once.
 
