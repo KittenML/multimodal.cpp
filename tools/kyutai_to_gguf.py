@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Rewrap .safetensors files as GGUF: same tensor names, bytes and __metadata__ strings, only the container changes.
 
-  python3 tools/safetensors_to_gguf.py IN.safetensors OUT.gguf
-  python3 tools/safetensors_to_gguf.py KYUTAI_PACK_DIR OUT_DIR   # every weight file, pack and release manifests
+  python3 tools/kyutai_to_gguf.py IN.safetensors OUT.gguf
+  python3 tools/kyutai_to_gguf.py KYUTAI_PACK_DIR OUT_DIR   # every weight file, pack and release manifests
 """
 
 import hashlib

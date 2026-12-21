@@ -6,7 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-TOOL = Path(__file__).resolve().parents[1] / "tools/safetensors_to_gguf.py"
+TOOL = Path(__file__).resolve().parents[1] / "tools/kyutai_to_gguf.py"
 
 
 class SafetensorsToGgufTest(unittest.TestCase):
