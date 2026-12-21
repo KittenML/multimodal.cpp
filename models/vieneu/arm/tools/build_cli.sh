@@ -8,7 +8,7 @@ NDK=${ANDROID_NDK:-android/android-ndk-r27d}; NB=$NDK/toolchains/llvm/prebuilt/l
 ORT=${ORT:-deps/ort}; V=1.24.4
 M=$SRC/models/vieneu
 CXXF="-O3 -std=c++17 -ffp-contract=off -fno-math-errno -pthread -Wall -Wno-unused-function -Wno-sign-compare"
-FILES="$M/arm/tools/vieneu_phone_cli.cpp $M/cpu/vieneu_cpu.cpp"
+FILES="$M/arm/tools/vieneu_phone_cli.cpp $M/cpu/vieneu_cpu.cpp $M/cpu/vcpk.cc"
 what=${1:-all}
 if [ $what = all ] || [ $what = x86 ]; then
   g++ $CXXF -mavx2 -mfma -I$ORT/onnxruntime-linux-x64-$V/include -o $OUT/x86/vieneu-phone-cli $FILES \

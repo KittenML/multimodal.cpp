@@ -905,7 +905,7 @@ MITHI_FRONTEND_REQUIREMENTS = (
 )
 
 NATIVE_X64_CPU_PACKS = {
-    "vieneu": ("VieNeu-TTS-v3-Turbo/cpu/vieneu-cpu.gguf", "vieneu-v3-turbo", VIENEU_REVISION,
+    "vieneu": ("VieNeu-TTS-v3-Turbo-GGUF/cpu/vieneu-cpu.gguf", "vieneu-v3-turbo", VIENEU_REVISION,
                "fp32", "dynamic-int8-acoustic"),
     "kyutai": ("kyutai/native/kyutai-1.6b-cc0-0a67-x64-cpu.zip", "kyutai", KYUTAI_REVISION,
                "bf16-storage+fp32", "none"),
@@ -929,7 +929,7 @@ def download_native_x64_cpu(model, destination):
         archive, pack = staging / "model.zip", staging / "pack"
         if model == "vieneu":  # the published files are the pack: the catalog's CPU list, cpu/ flattened
             catalog = json.loads((ROOT / "models/catalog/vieneu-v3-turbo.json").read_text(encoding="utf-8"))
-            files = {name: pack / name.removeprefix("VieNeu-TTS-v3-Turbo/").removeprefix("cpu/")
+            files = {name: pack / name.removeprefix("VieNeu-TTS-v3-Turbo-GGUF/").removeprefix("cpu/")
                      for name in catalog["precisions"]["int8"]["files"]}
         else:
             files = {filename: archive}
