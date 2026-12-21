@@ -221,6 +221,18 @@ def speech(router, prompt="say hello"):
     return expect_ok(router.request(SPEECH, {"model": VOICE, "input": prompt}))
 
 
+def voices_disabled(router):
+    error = expect_error(router.request("/v1/audio/voices?model=test-voice"), 404)
+    assert error["code"] == "model_disabled", error
+    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
+
+
+def voices_unpulled(router):
+    # The merged list covers downloaded models only; a named model is listed either way.
+    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
+    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}]
+
+
 def routing(router):
     listing = expect_ok(router.request("/v1/models"))["data"]
     assert {model["id"]: model["pulled"] for model in listing} == {
@@ -487,18 +499,6 @@ def trust(router):
     result = subprocess.run([str(router.process.args[0]), "serve", "--port", str(router.port)],
                             capture_output=True, text=True, timeout=3)
     assert result.returncode == 1 and "could not listen" in result.stderr, result
-
-
-def voices_disabled(router):
-    error = expect_error(router.request("/v1/audio/voices?model=test-voice"), 404)
-    assert error["code"] == "model_disabled", error
-    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
-
-
-def voices_unpulled(router):
-    # The merged list covers downloaded models only; a named model is listed either way.
-    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
-    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}]
 
 
 def crash(router):
