@@ -63,7 +63,8 @@ constexpr std::string_view help =
     "Serve options:\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
     "  --max-memory 24GB   --models a,b\n\n"
-    "Output options: --json  -v, --verbose  -q, --quiet\n";
+    "Output options: --json  -v, --verbose  -q, --quiet\n"
+    "Other: -h, --help  --version\n";
 
 bool terminal(FILE* file) {
 #ifdef _WIN32
@@ -610,6 +611,10 @@ int main(int argc, char** argv) {
     const auto options = parse_cli(argc, argv);
     if (options.help) {
       std::cout << help;
+      return 0;
+    }
+    if (options.command == "--version") {
+      std::cout << "multimodal " MM_VERSION "\n";
       return 0;
     }
 #if defined(__ANDROID__)

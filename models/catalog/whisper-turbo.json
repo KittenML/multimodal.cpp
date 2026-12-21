@@ -1,7 +1,7 @@
 {
   "schema": "multimodal.model.v1",
   "id": "whisper-turbo",
-  "aliases": ["whisper-large-v3-turbo", "whisper"],
+  "aliases": ["whisper-large-v3-turbo", "whisper", "whisper-1"],
   "name": "Whisper large-v3-turbo",
   "kind": "transcription",
   "runner": "whisper",
