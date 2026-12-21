@@ -1,15 +1,18 @@
 # Upstream: https://github.com/ggml-org/llama.cpp/pull/34425 (head 6feac4617c1d3241ff73128342635700d7c9fa3d, by RohitSwami33, MIT),
 # ported to ggml 4b326040 (paths src/... instead of ggml/src/...). Not merged upstream: drop this file once the pinned ggml has it.
+# Difference from the PR: the F32 case of the fp16 llamafile sgemm branch sits above its `n < 8` guard, so batches of 1 to 7 columns use tinyBLAS too
+# (c4a Neoverse V2, Whisper turbo: 60.4 s against 60.8 s with the PR as written, same transcript; own vec_dot variant 56.4 s).
 # Why: ggml 75a4f5aba (llama.cpp #31854, issue #32712) moved F16 weights to F32 activations on the CPU; the ARM fp16-arithmetic
 # variants then ran Whisper through a scalar vec_dot (no F32 case in llamafile sgemm). This adds both.
 diff --git a/src/ggml-cpu/llamafile/sgemm.cpp b/src/ggml-cpu/llamafile/sgemm.cpp
-index 5ddb850..8258cc4 100644
+index 5ddb850..4fafaaf 100644
 --- a/src/ggml-cpu/llamafile/sgemm.cpp
 +++ b/src/ggml-cpu/llamafile/sgemm.cpp
-@@ -4540,6 +4540,13 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
-                 (float *)C, ldc};
+@@ -4531,6 +4531,14 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
              return tb.matmul(m, n);
          }
+ #elif defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && !defined(_MSC_VER)
++        // edge: ggml 4b326040 keeps F16 weights x F32 activations; without this case they fell back to the scalar-loop vec_dot
 +        if (Btype == GGML_TYPE_F32) {
 +            tinyBLAS<4, float32x4_t, float32x4_t, ggml_fp16_t, float, float> tb{ params,
 +                k, (const ggml_fp16_t *)A, lda,
@@ -17,9 +20,9 @@ index 5ddb850..8258cc4 100644
 +                (float *)C, ldc};
 +            return tb.matmul(m, n);
 +        }
- #elif defined(__ARM_NEON) && !defined(_MSC_VER)
-         if (Btype == GGML_TYPE_F32) {
-             tinyBLAS<4, float32x4_t, float32x4_t, ggml_fp16_t, float, float> tb{ params,
+         if (n < 8)
+             return false;
+         if (Btype == GGML_TYPE_F16) {
 diff --git a/src/ggml-cpu/vec.cpp b/src/ggml-cpu/vec.cpp
 index 9ff7335..91f6459 100644
 --- a/src/ggml-cpu/vec.cpp
