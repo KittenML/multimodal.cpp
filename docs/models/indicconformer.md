@@ -35,7 +35,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 The multilingual GGUF uses CTC by default. Select the decoder explicitly with `--set decoder=ctc`.
 
 ```sh
-multimodal run indic-conformer hindi.wav --device cpu --set decoder=ctc
+multimodal run indic-conformer hindi.wav --set decoder=ctc
 ```
 
 ```sh
@@ -49,7 +49,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 Select Hindi with `hi` on Linux CPU. Hindi is the available language setting for this pack in the CLI.
 
 ```sh
-multimodal run indic-conformer hindi.wav --device cpu --language hi
+multimodal run indic-conformer hindi.wav --language hi
 ```
 
 ```sh
@@ -63,7 +63,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 Choose RNNT with the multilingual GGUF on a compatible build, including Linux CPU builds with GGUF support.
 
 ```sh
-multimodal run indic-conformer hindi.wav --device cpu --language hi --set decoder=rnnt
+multimodal run indic-conformer hindi.wav --language hi --set decoder=rnnt
 ```
 
 ```sh
@@ -77,7 +77,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 On Linux CPU, the multilingual GGUF returns a segment spanning the recording. With CTC decoding, you can also request word offsets.
 
 ```sh
-multimodal run indic-conformer hindi.wav --device cpu --language hi --set timestamps=segment -o hindi.verbose_json
+multimodal run indic-conformer hindi.wav --language hi --set timestamps=segment -o hindi.verbose_json
 ```
 
 ```sh
@@ -87,7 +87,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 ```
 
 ```sh
-multimodal run indic-conformer hindi.wav --device cpu --language hi --set decoder=ctc --set timestamps=word -o hindi-words.verbose_json
+multimodal run indic-conformer hindi.wav --language hi --set decoder=ctc --set timestamps=word -o hindi-words.verbose_json
 ```
 
 ```sh
