@@ -477,9 +477,44 @@ def trust(router):
             assert response.status == expected, (path, headers, response.status, response.read())
     assert not router.starts(VOICE), "a rejected request loaded a runner"
     expect_ok(router.request(SPEECH, json.loads(body), "Application/JSON; charset=utf-8"))
+    cors(router, body)
     result = subprocess.run([str(router.process.args[0]), "serve", "--port", str(router.port)],
                             capture_output=True, text=True, timeout=3)
     assert result.returncode == 1 and "could not listen" in result.stderr, result
+
+
+def cors(router, body):
+    # A browser page on another local port: preflight, then requests, on one kept-alive connection.
+    origin = "http://localhost:3000"
+    preflight = {"Origin": origin, "Access-Control-Request-Method": "POST",
+                 "Access-Control-Request-Headers": "authorization,content-type"}
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("OPTIONS", SPEECH, headers=preflight)
+        response = conn.getresponse()
+        response.read()
+        assert response.status == 204, response.status
+        assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
+        assert response.headers["Access-Control-Allow-Methods"] == "GET, POST", response.headers
+        assert response.headers["Access-Control-Allow-Headers"] == "authorization,content-type", response.headers
+        assert response.headers["Connection"] != "close", response.headers
+        # The 404 closes the connection, so it goes last.
+        for path, data, expected in (("/v1/models", None, 200), (SPEECH, body, 200), ("/v1/unknown", None, 404)):
+            conn.request("GET" if data is None else "POST", path, data,
+                         {"Origin": origin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == expected, (path, response.status)
+            assert response.headers.get_all("Access-Control-Allow-Origin") == [origin], (path, response.headers)
+            assert response.headers["Vary"] == "Origin", (path, response.headers)
+            assert response.headers["Access-Control-Expose-Headers"] == "Retry-After", (path, response.headers)
+    for method, headers, expected in (("OPTIONS", {**preflight, "Origin": "http://example.invalid"}, 403),
+                                      ("GET", {}, 200)):
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=2)) as conn:
+            conn.request(method, "/health", headers=headers)
+            response = conn.getresponse()
+            response.read()
+            assert response.status == expected, (headers, response.status)
+            assert response.headers["Access-Control-Allow-Origin"] is None, response.headers
 
 
 def crash(router):
