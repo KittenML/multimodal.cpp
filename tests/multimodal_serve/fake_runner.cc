@@ -78,6 +78,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
 
     http::response<http::string_body> res{http::status::ok, 11};
     res.set(http::field::content_type, "application/json");
+    res.set("Access-Control-Allow-Origin", "*");  // the router must replace it, not add a second one
     res.keep_alive(false);
     if (target == "/health") {
       res.body() = R"({"status":"ok"})";

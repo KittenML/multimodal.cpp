@@ -16,7 +16,7 @@ serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
 
 The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
 
-On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin. JSON routes require `Content-Type: application/json`.
+On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin. A web page served from such an origin, such as a local app on `http://localhost:3000`, can call the API from the browser. JSON routes require `Content-Type: application/json`.
 
 A model loads on its first request. `--keep-alive` controls how long a model stays loaded after its last request. The default is `5m`. Use `--keep-alive 0` to unload it as soon as it goes idle. `--max-memory` defaults to `24GB` and counts each model's estimate (or `1GB` if missing) plus `0.5GB` per runner. When space is needed, the least recently used idle model unloads first. If a runner runs out of memory during startup, or exits during startup with idle runners present, the server unloads all idle runners and retries once.
 
@@ -35,9 +35,10 @@ curl -fsS http://127.0.0.1:8000/health
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/models
 curl -fsS http://127.0.0.1:8000/v1/models/kokoro
+curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 ```
 
-`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
 
 ## POST /v1/generate
 

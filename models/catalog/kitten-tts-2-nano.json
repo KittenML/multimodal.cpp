@@ -14,7 +14,7 @@
     "text": {"types": ["txt"], "main": true}
   },
   "params": {
-    "voice": {"type": "string", "flag": "--voice", "server": "voice"},
+    "voice": {"type": "string", "flag": "--voice", "server": "voice", "values": ["Eleanor", "Martha", "Serena", "Iris", "Grace", "Edith", "Otis", "Vincent", "Max", "Danny"]},
     "speed": {"type": "float", "min": 0.25, "max": 4, "default": 1.0, "server": "speed"}
   },
   "outputs": {
