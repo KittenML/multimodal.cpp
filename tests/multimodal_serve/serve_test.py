@@ -496,13 +496,17 @@ def cors(router, body):
         assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
         assert response.headers["Access-Control-Allow-Methods"] == "GET, POST", response.headers
         assert response.headers["Access-Control-Allow-Headers"] == "authorization,content-type", response.headers
-        for path, data, expected in (("/v1/models", None, 200), ("/v1/unknown", None, 404), (SPEECH, body, 200)):
+        assert response.headers["Connection"] != "close", response.headers
+        # The 404 closes the connection, so it goes last.
+        for path, data, expected in (("/v1/models", None, 200), (SPEECH, body, 200), ("/v1/unknown", None, 404)):
             conn.request("GET" if data is None else "POST", path, data,
                          {"Origin": origin, "Content-Type": "application/json"})
             response = conn.getresponse()
             response.read()
             assert response.status == expected, (path, response.status)
             assert response.headers.get_all("Access-Control-Allow-Origin") == [origin], (path, response.headers)
+            assert response.headers["Vary"] == "Origin", (path, response.headers)
+            assert response.headers["Access-Control-Expose-Headers"] == "Retry-After", (path, response.headers)
     for method, headers, expected in (("OPTIONS", {**preflight, "Origin": "http://example.invalid"}, 403),
                                       ("GET", {}, 200)):
         with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=2)) as conn:
