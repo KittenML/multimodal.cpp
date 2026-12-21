@@ -1972,19 +1972,52 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.Get("/health", [](const auto&, auto& res) {
     json_response(res, 200, {{"status", "ok"}});
   });
+  const auto pulled_precisions = [&](const Model& model) {
+    json pulled = json::array();
+    for (const auto& [tag, precision] : model.precisions) {
+      if (needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                             : cached(precision, files_dir)) pulled.push_back(tag);
+    }
+    return pulled;
+  };
   server.Get("/v1/models", [&](const auto&, auto& res) {
     json listing = json::array();
     for (const auto* model : catalog.all()) {
-      json pulled = json::array();
-      for (const auto& [tag, precision] : model->precisions) {
-        if (needs_conversion(*model, precision) ? converted_any(precision, converted_dir(home, *model, precision))
-                                                : cached(precision, files_dir)) pulled.push_back(tag);
-      }
+      auto pulled = pulled_precisions(*model);
       listing.push_back({{"id", model->id}, {"object", "model"}, {"kind", model->kind},
                          {"name", model->name}, {"pulled", !pulled.empty()},
                          {"pulled_precisions", std::move(pulled)}});
     }
     json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
+  });
+  // Open WebUI and other OpenAI-style clients fill their voice picker from this route.
+  server.Get("/v1/audio/voices", [&](const auto& req, auto& res) {
+    const auto wanted = req.get_param_value("model");
+    const Model* only = nullptr;
+    if (!wanted.empty()) {
+      request_log.model = wanted;
+      const auto colon = wanted.find(':');
+      const auto id = wanted.substr(0, colon);
+      only = catalog.find(id);
+      if (!only) return error_response(res, 404, "no model named '" + id + "'", model_hint(catalog, id), "model_not_found");
+      if (!allowed.empty() && !allowed.contains(only->id)) {
+        return error_response(res, 404, "model '" + only->id + "' is unavailable on this router",
+                              "ask the operator to include it in --models", "model_disabled");
+      }
+      if (colon != wanted.npos && !only->precisions.contains(wanted.substr(colon + 1))) {
+        return error_response(res, 400, "invalid model selector '" + wanted + "'", "use model[:precision]", "invalid_model");
+      }
+    }
+    std::set<std::string> names;
+    for (const auto* model : catalog.all()) {
+      if (only ? model != only : (!allowed.empty() && !allowed.contains(model->id)) || pulled_precisions(*model).empty())
+        continue;
+      if (const auto voice = model->params.find("voice"); model->kind == "speech" && voice != model->params.end())
+        names.insert(voice->second.values.begin(), voice->second.values.end());
+    }
+    json voices = json::array();
+    for (const auto& name : names) voices.push_back({{"id", name}, {"name", name}});
+    json_response(res, 200, {{"voices", std::move(voices)}});
   });
   server.Get(R"(/v1/models/([^/]+))", [&](const auto& req, auto& res) {
     request_log.model = req.matches[1].str();

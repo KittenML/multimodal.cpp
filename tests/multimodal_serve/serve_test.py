@@ -221,6 +221,18 @@ def speech(router, prompt="say hello"):
     return expect_ok(router.request(SPEECH, {"model": VOICE, "input": prompt}))
 
 
+def voices_disabled(router):
+    error = expect_error(router.request("/v1/audio/voices?model=test-voice"), 404)
+    assert error["code"] == "model_disabled", error
+    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
+
+
+def voices_unpulled(router):
+    # The merged list covers downloaded models only; a named model is listed either way.
+    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
+    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}]
+
+
 def routing(router):
     listing = expect_ok(router.request("/v1/models"))["data"]
     assert {model["id"]: model["pulled"] for model in listing} == {
@@ -231,6 +243,13 @@ def routing(router):
     unknown = expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
     assert "unknown" in unknown["message"], unknown
     expect_error(router.request("/v1/models/unknown"), 404)
+    voices = {"voices": [{"id": "lee", "name": "lee"}]}
+    for path in ("/v1/audio/voices", "/v1/audio/voices?model=test-voice:q8_0"):
+        assert expect_ok(router.request(path)) == voices, path
+    assert expect_ok(router.request("/v1/audio/voices?model=whisper")) == {"voices": []}
+    expect_error(router.request("/v1/audio/voices?model=unknown"), 404)
+    for selector in ("test-voice:", "test-voice:bogus"):
+        expect_error(router.request(f"/v1/audio/voices?model={selector}"), 400)
     expect_error(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}), 503)
     assert all(not router.starts(model) for model in RUNNERS), "metadata or invalid request started a runner"
     expect_error(router.request("/v1/generate", {
@@ -632,6 +651,8 @@ def main():
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
         "oom_retry": (recover_load, [], {"pressure": "oom"}),
         "exit_retry": (recover_load, [], {"pressure": "exit"}),
+        "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
+        "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "websocket": (websocket, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
     }

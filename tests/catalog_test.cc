@@ -321,6 +321,11 @@ int main(int argc, char** argv) {
                 kokoro_show.find("1.0 ") != std::string::npos,
             "Kokoro should show decimal memory and float defaults");
 
+    for (const auto* model : catalog.all()) {
+        const auto voice = model->params.find("voice");
+        require(model->kind != "speech" || voice == model->params.end() || !voice->second.values.empty(),
+                "a speech model with a voice parameter should list its preset voices");
+    }
     std::cout << "Loaded " << catalog.all().size() << " models and checked aliases, requests and rendering.\n";
     return 0;
   } catch (const std::exception& error) {

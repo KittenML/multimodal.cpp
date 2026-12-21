@@ -35,9 +35,10 @@ curl -fsS http://127.0.0.1:8000/health
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/models
 curl -fsS http://127.0.0.1:8000/v1/models/kokoro
+curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 ```
 
-`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
 
 ## POST /v1/generate
 
