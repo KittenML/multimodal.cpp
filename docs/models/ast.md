@@ -1,0 +1,73 @@
+# AST AudioSet
+
+AST names the sounds in a recording, such as speech, music, a dog bark or rain, from the 527 AudioSet classes.
+
+## Run it
+
+Save a recording as `speech.wav` or download this sample.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+```
+
+In PowerShell, use `curl.exe` to download the sample.
+
+```powershell
+curl.exe -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+```
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull ast-audioset
+multimodal serve
+```
+
+### Sound classification
+
+Give AST a recording. It reads the first 10.24 seconds and returns the five most likely sounds with their scores.
+
+```sh
+multimodal run ast-audioset speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=ast-audioset -F file=@speech.wav \
+  -F response_format=text
+```
+
+In PowerShell, send the request on one line.
+
+```powershell
+curl.exe -fsS http://127.0.0.1:8000/v1/audio/transcriptions -F model=ast-audioset -F file=@speech.wav -F response_format=text
+```
+
+### Scores for every class
+
+Ask for `verbose_json` to get each label with its class index, score and raw logit. `top_k` sets how many labels come back, up to 527. `function_to_apply` is `softmax` (the default), `sigmoid` for independent per-class scores, or `none`.
+
+```sh
+multimodal run ast-audioset speech.wav --set top_k=10 --set function_to_apply=sigmoid -o sounds.verbose_json
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=ast-audioset -F file=@speech.wav \
+  -F response_format=verbose_json \
+  -F 'control={"top_k":527,"function_to_apply":"sigmoid"}'
+```
+
+### Batch classification
+
+Give AST up to 16 recordings at once. It returns one result per recording, in the order given.
+
+```sh
+multimodal run ast-audioset --in audio=speech.wav --in audio=speech.wav
+```
+
+## Precisions and memory
+
+`ast-audioset` is `f32` and downloads about 350 MB. It runs on Linux x86-64, on a CPU or with CUDA. The weights are [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593). [Licences](../licences.md)
+
+[Build from source](../build.md)

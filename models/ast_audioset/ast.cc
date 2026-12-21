@@ -1,0 +1,283 @@
+#include "ast.h"
+
+#include "frontend.h"
+
+#include <gguf.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+#include <thread>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace mm_ast {
+namespace {
+
+constexpr int kDim = 768, kHeads = 12, kHeadDim = kDim / kHeads, kHidden = 3072, kLayers = 12;
+constexpr int kTokens = kPatches + 2;  // [CLS], distillation, patches
+constexpr float kEps = 1e-12f;
+
+[[noreturn]] void fail(const std::string& what) { throw std::runtime_error("AST pack: " + what); }
+
+struct Norm { ggml_tensor *w, *b; };
+struct Linear { ggml_tensor *w, *b; };
+
+}  // namespace
+
+struct Model::Layer {
+  Norm attn_norm, ffn_norm;
+  Linear q, k, v, o, up, down;
+};
+
+struct Model::Weights {
+  Linear patch, head;
+  ggml_tensor *cls, *dist, *pos;
+  Norm norm, head_norm;
+  std::array<Layer, kLayers> layers;
+};
+
+// The pack mapped read-only.
+struct Model::Mapping {
+  const uint8_t* data = nullptr;
+  size_t size = 0;
+
+  explicit Mapping(const std::filesystem::path& path) {
+#ifdef _WIN32
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) fail("cannot open " + path.string());
+    LARGE_INTEGER bytes{};
+    GetFileSizeEx(file, &bytes);
+    size = static_cast<size_t>(bytes.QuadPart);
+    HANDLE map = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (map) data = static_cast<const uint8_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0));
+    if (map) CloseHandle(map);
+    CloseHandle(file);
+    if (!data) fail("cannot map " + path.string());
+#else
+    const int file = ::open(path.c_str(), O_RDONLY);
+    if (file < 0) fail("cannot open " + path.string());
+    struct stat st{};
+    void* at = MAP_FAILED;
+    if (::fstat(file, &st) == 0 && st.st_size > 0) {
+      size = static_cast<size_t>(st.st_size);
+      at = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, file, 0);
+    }
+    ::close(file);
+    if (at == MAP_FAILED) fail("cannot map " + path.string());
+    ::madvise(at, size, MADV_WILLNEED);  // read ahead instead of faulting page by page on a cold start
+    data = static_cast<const uint8_t*>(at);
+#endif
+  }
+  ~Mapping() {
+    if (!data) return;
+#ifdef _WIN32
+    UnmapViewOfFile(data);
+#else
+    ::munmap(const_cast<uint8_t*>(data), size);
+#endif
+  }
+};
+
+Model::Model(const std::filesystem::path& pack, int threads, bool exact_attention, ggml_backend_t backend)
+    : backend_(backend), w_(std::make_unique<Weights>()), exact_attention_(exact_attention) {
+  struct Gguf {
+    gguf_context* p = nullptr;
+    ~Gguf() { if (p) gguf_free(p); }
+  } gguf;
+  try {
+    mapping_ = std::make_unique<Mapping>(pack);
+    const auto utf8 = pack.u8string();
+    gguf.p = gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {true, &weights_context_});
+    if (!gguf.p) fail("not a GGUF file");
+
+    const auto key = [&](const char* name, gguf_type type) {
+      const auto id = gguf_find_key(gguf.p, name);
+      if (id < 0 || gguf_get_kv_type(gguf.p, id) != type) fail(std::string("missing ") + name);
+      return id;
+    };
+    if (std::strcmp(gguf_get_val_str(gguf.p, key("general.architecture", GGUF_TYPE_STRING)), "ast_audioset")) {
+      fail("not an AST AudioSet pack");
+    }
+    mean_ = gguf_get_val_f32(gguf.p, key("ast_audioset.feature_mean", GGUF_TYPE_FLOAT32));
+    std_ = gguf_get_val_f32(gguf.p, key("ast_audioset.feature_std", GGUF_TYPE_FLOAT32));
+    const auto labels = key("ast_audioset.labels", GGUF_TYPE_ARRAY);
+    if (gguf_get_arr_type(gguf.p, labels) != GGUF_TYPE_STRING || !(std_ > 0)) fail("bad metadata");
+    for (size_t i = 0; i < gguf_get_arr_n(gguf.p, labels); ++i) labels_.emplace_back(gguf_get_arr_str(gguf.p, labels, i));
+    const auto classes = static_cast<int64_t>(labels_.size());
+
+    const auto tensor = [&](const std::string& name, int64_t n0, int64_t n1 = 1) {
+      ggml_tensor* t = ggml_get_tensor(weights_context_, name.c_str());
+      if (!t || t->type != GGML_TYPE_F32 || t->ne[0] != n0 || t->ne[1] != n1 || ggml_nelements(t) != n0 * n1) {
+        fail("tensor " + name + " is missing or has the wrong type or shape");
+      }
+      return t;
+    };
+    const auto linear = [&](const std::string& name, int64_t in, int64_t out) {
+      return Linear{tensor(name + ".weight", in, out), tensor(name + ".bias", out)};
+    };
+    const auto norm = [&](const std::string& name) {
+      return Norm{tensor(name + ".weight", kDim), tensor(name + ".bias", kDim)};
+    };
+    w_->patch = linear("patch", kPatch * kPatch, kDim);
+    w_->cls = tensor("cls_token", kDim);
+    w_->dist = tensor("dist_token", kDim);
+    w_->pos = tensor("pos_embed", kDim, kTokens);
+    w_->norm = norm("norm");
+    w_->head_norm = norm("head_norm");
+    w_->head = linear("head", kDim, classes);
+    for (int i = 0; i < kLayers; ++i) {
+      const std::string p = "blk." + std::to_string(i) + ".";
+      w_->layers[i] = {norm(p + "attn_norm"), norm(p + "ffn_norm"),
+                       linear(p + "attn_q", kDim, kDim), linear(p + "attn_k", kDim, kDim),
+                       linear(p + "attn_v", kDim, kDim), linear(p + "attn_o", kDim, kDim),
+                       linear(p + "ffn_up", kDim, kHidden), linear(p + "ffn_down", kHidden, kDim)};
+    }
+
+    const size_t data = gguf_get_data_offset(gguf.p);
+    std::vector<std::pair<ggml_tensor*, size_t>> placed;
+    size_t largest = 0;
+    for (int64_t i = 0; i < gguf_get_n_tensors(gguf.p); ++i) {
+      ggml_tensor* t = ggml_get_tensor(weights_context_, gguf_get_tensor_name(gguf.p, i));
+      const size_t at = data + gguf_get_tensor_offset(gguf.p, i);
+      if (at > mapping_->size || ggml_nbytes(t) > mapping_->size - at) fail("tensor data lies outside the file");
+      largest = std::max(largest, ggml_nbytes(t));
+      placed.emplace_back(t, at);
+    }
+    auto* device = ggml_backend_get_device(backend_);
+    if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+      auto* base = const_cast<uint8_t*>(mapping_->data);
+      weights_buffer_ = ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping_->size - data, largest);
+      if (!weights_buffer_) fail("cannot wrap the mapped weights");
+      for (const auto& [t, at] : placed) {
+        if (ggml_backend_tensor_alloc(weights_buffer_, t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
+      }
+      // Looked up at run time: release CPU builds load the backend as a module (GGML_BACKEND_DL).
+      const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
+          ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
+      if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
+      set_threads(backend_, threads);
+    } else {
+      // The device copy reads the mapped file page by page. Fault the pages in on a second thread while the device
+      // allocation, which mostly waits on the driver, runs.
+      std::thread prefault([this] {
+        volatile uint8_t sink = 0;
+        for (size_t at = 0; at < mapping_->size; at += 4096) sink = mapping_->data[at];
+        (void)sink;
+      });
+      weights_buffer_ = ggml_backend_alloc_ctx_tensors(weights_context_, backend_);
+      prefault.join();
+      if (!weights_buffer_) throw std::runtime_error("cannot allocate AST weights on the device");
+      for (const auto& [t, at] : placed) ggml_backend_tensor_set(t, mapping_->data + at, 0, ggml_nbytes(t));
+      ggml_backend_synchronize(backend_);
+      mapping_.reset();
+    }
+    ggml_backend_buffer_set_usage(weights_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+  } catch (...) {
+    if (weights_buffer_) ggml_backend_buffer_free(weights_buffer_);
+    if (weights_context_) ggml_free(weights_context_);
+    ggml_backend_free(backend_);
+    throw;
+  }
+}
+
+Model::~Model() {
+  if (allocator_) ggml_gallocr_free(allocator_);
+  if (weights_buffer_) ggml_backend_buffer_free(weights_buffer_);
+  if (weights_context_) ggml_free(weights_context_);
+  ggml_backend_free(backend_);
+}
+
+std::vector<float> Model::run(const std::vector<float>& patches) {
+  if (patches.size() != static_cast<size_t>(kPatches) * kPatch * kPatch) {
+    throw std::invalid_argument("AST patch buffer has the wrong size");
+  }
+  constexpr size_t kNodes = 2048;
+  static thread_local std::vector<uint8_t> arena(ggml_tensor_overhead() * kNodes +
+                                                 ggml_graph_overhead_custom(kNodes, false));
+  std::unique_ptr<ggml_context, void (*)(ggml_context*)> context(
+      ggml_init({arena.size(), arena.data(), true}), ggml_free);
+  ggml_context* c = context.get();
+
+  const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, ggml_mul_mat(c, l.w, x), l.b); };
+  const auto norm = [&](const Norm& n, ggml_tensor* x) {
+    return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), n.w), n.b);
+  };
+
+  ggml_tensor* input = ggml_new_tensor_2d(c, GGML_TYPE_F32, kPatch * kPatch, kPatches);
+  ggml_set_input(input);
+  ggml_tensor* x = linear(w_->patch, input);  // [dim, patches]
+  ggml_tensor* cls = ggml_reshape_2d(c, w_->cls, kDim, 1);
+  ggml_tensor* dist = ggml_reshape_2d(c, w_->dist, kDim, 1);
+  x = ggml_concat(c, ggml_concat(c, cls, dist, 1), x, 1);
+  x = ggml_add(c, x, ggml_reshape_2d(c, w_->pos, kDim, kTokens));
+
+  const float scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
+  for (int i = 0; i < kLayers; ++i) {
+    const Layer& layer = w_->layers[i];
+    // Only the two leading tokens reach the classifier, so the last layer computes just those (same result).
+    const int64_t queries = i + 1 == kLayers ? 2 : kTokens;
+    const auto leading = [&](ggml_tensor* t) {
+      return queries == kTokens ? t : ggml_cont(c, ggml_view_2d(c, t, kDim, queries, t->nb[1], 0));
+    };
+    ggml_tensor* normed = norm(layer.attn_norm, x);
+    // [dim, tokens] -> [head dim, tokens, heads]
+    const auto heads = [&](const Linear& l, ggml_tensor* from, int64_t tokens) {
+      ggml_tensor* t = ggml_reshape_3d(c, linear(l, from), kHeadDim, kHeads, tokens);
+      return ggml_cont(c, ggml_permute(c, t, 0, 2, 1, 3));
+    };
+    ggml_tensor* q = heads(layer.q, leading(normed), queries);
+    ggml_tensor* k = heads(layer.k, normed, kTokens);
+    ggml_tensor* v = heads(layer.v, normed, kTokens);
+    ggml_tensor* a;
+    if (exact_attention_) {
+      ggml_tensor* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
+      // A quarter of the queries at a time, so only that part of the [tokens, tokens, heads] weights exists at once.
+      const int64_t step = std::max<int64_t>((queries + 3) / 4, 64);
+      a = nullptr;
+      for (int64_t at = 0; at < queries; at += step) {
+        ggml_tensor* some = ggml_cont(
+            c, ggml_view_3d(c, q, kHeadDim, std::min(step, queries - at), kHeads, q->nb[1], q->nb[2], at * q->nb[1]));
+        ggml_tensor* weights = ggml_soft_max_inplace(c, ggml_scale_inplace(c, ggml_mul_mat(c, k, some), scale));
+        ggml_tensor* part = ggml_mul_mat(c, vt, weights);
+        a = a ? ggml_concat(c, a, part, 1) : part;
+      }
+      a = ggml_cont(c, ggml_permute(c, a, 0, 2, 1, 3));
+    } else {
+      a = ggml_flash_attn_ext(c, q, k, v, nullptr, scale, 0.0f, 0.0f);
+    }
+    x = ggml_add(c, leading(x), linear(layer.o, ggml_reshape_2d(c, a, kDim, queries)));
+    ggml_tensor* f = linear(layer.up, norm(layer.ffn_norm, x));
+    x = ggml_add(c, x, linear(layer.down, ggml_gelu_erf(c, f)));
+  }
+  x = norm(w_->norm, x);
+  const auto token = [&](int i) { return ggml_cont(c, ggml_view_2d(c, x, kDim, 1, x->nb[1], i * x->nb[1])); };
+  ggml_tensor* pooled = ggml_scale(c, ggml_add(c, token(0), token(1)), 0.5f);
+  ggml_tensor* logits = linear(w_->head, norm(w_->head_norm, pooled));
+  ggml_set_output(logits);
+
+  ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
+  ggml_build_forward_expand(graph, logits);
+  if (!ggml_gallocr_alloc_graph(allocator_, graph)) throw std::runtime_error("cannot allocate the AST graph");
+  ggml_backend_tensor_set(input, patches.data(), 0, ggml_nbytes(input));
+  if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) {
+    throw std::runtime_error("AST graph compute failed");
+  }
+  std::vector<float> out(labels_.size());
+  ggml_backend_tensor_get(logits, out.data(), 0, out.size() * sizeof(float));
+  return out;
+}
+
+}  // namespace mm_ast
