@@ -40,6 +40,7 @@ def main():
     kv = [string("general.architecture") + struct.pack("<I", 8) + string("sano")]
     kv += [string(f"sano.{t}") + struct.pack("<I", 8) + string((src / f"{t}.tsv").read_text()) for t in ("phonemes", "config")]
     head = b"".join([b"GGUF" + struct.pack("<IQQ", 3, len(infos), len(kv))] + kv + infos)
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(head + bytes(-len(head) % ALIGN) + data)
     print(f"{out.name}: {len(infos)} tensors, {out.stat().st_size} bytes")
 
