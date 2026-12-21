@@ -15,7 +15,7 @@ class Kitten08ToGgufTest(unittest.TestCase):
             root = Path(temporary)
             pack = root / "pack"
             (pack / "voices").mkdir(parents=True)
-            (pack / "kitten.json").write_text(json.dumps({"model": "kitten-tts-mini-0.8", "voices": [{"name": "Bruno"}]}))
+            (pack / "kitten.json").write_text(json.dumps({"voices": [{"name": "Bruno"}]}))
             (pack / "vocab.json").write_text('{"$": 0}')
             (pack / "voices/0.f32").write_bytes(b"\x07" * 2048)
             (root / "arch.json").write_text('{"nodes": []}')
@@ -25,11 +25,12 @@ class Kitten08ToGgufTest(unittest.TestCase):
             (root / "w.bin").write_bytes(b"W1X1" + struct.pack("<II", 1, 1) + index + tensor)
             out = root / "m.gguf"
             subprocess.run([sys.executable, str(TOOL), str(root / "arch.json"), str(root / "w.bin"), str(pack), str(out),
-                            "--precision", "int8"], check=True, capture_output=True)
+                            "--model", "kitten-tts-mini-0.8", "--precision", "int8"], check=True, capture_output=True)
             blob = out.read_bytes()
             self.assertEqual(blob[:4], b"GGUF")
             self.assertEqual(blob[-2080:], b"\x01\x02\x03".ljust(32, b"\0") + b"\x07" * 2048)
             self.assertIn(b'"runtime": "kitten_native"', blob)
+            self.assertIn(b'"model": "kitten-tts-mini-0.8"', blob)
 
 
 if __name__ == "__main__":

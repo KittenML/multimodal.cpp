@@ -4,7 +4,8 @@
 Inputs are the engine's architecture JSON (kitten-inference tts08/model_defs), its W1X1 weights file and the model's
 voice pack (.tar or directory with kitten.json, vocab.json, voices/N.f32). Tensor bytes and names are unchanged.
 
-  python3 tools/kitten08_to_gguf.py ARCH.json WEIGHTS.bin PACK(.tar|dir) OUT.gguf --precision fp32|int8
+  python3 tools/kitten08_to_gguf.py ARCH.json WEIGHTS.bin PACK(.tar|dir) OUT.gguf \
+      --model kitten-tts-{mini,micro,nano}-0.8 --precision fp32|int8
 """
 
 import argparse
@@ -66,18 +67,19 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("arch", "weights", "pack", "out"):
         ap.add_argument(name, type=Path)
+    ap.add_argument("--model", required=True, choices=[f"kitten-tts-{n}-0.8" for n in ("mini", "micro", "nano")])
     ap.add_argument("--precision", required=True, choices=("fp32", "int8"))
     a = ap.parse_args()
     files = pack_files(a.pack)
     config = json.loads(files["kitten.json"])
-    config.update(runtime="kitten_native", precision=a.precision)
+    config.update(runtime="kitten_native", model=a.model, precision=a.precision)
     tensors = list(w1x1(a.weights))
     for i in range(len(config["voices"])):
         raw = files[f"voices/{i}.f32"]
         if len(raw) % 1024:
             raise SystemExit(f"voices/{i}.f32 is not rows of 256 float32 values")
         tensors.append((f"voices.{i}", [len(raw) // 1024, 256], raw))
-    write(a.out, {"general.architecture": "kitten-tts", "general.name": config.get("model", a.out.stem),
+    write(a.out, {"general.architecture": "kitten-tts", "general.name": a.model,
                   "kitten.arch": json.dumps(json.loads(a.arch.read_text()), separators=(",", ":")),
                   "kitten.json": json.dumps(config, ensure_ascii=False),
                   "kitten.vocab": files["vocab.json"].decode()}, tensors)
