@@ -23,6 +23,7 @@ jobs:
       - run: cmake --build --preset cpu --parallel 2
       - run: ctest --preset cpu
       - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack
+      - run: python3 -m unittest tests.test_vieneu_to_gguf
       - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub
       - run: cmake --build build/stub --parallel 2
       - run: ctest --test-dir build/stub --output-on-failure
