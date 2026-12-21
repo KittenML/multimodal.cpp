@@ -70,7 +70,7 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
     revision = "4b326040f9303c302abf1ab9703261be2286b167"
     patches = [ROOT / "tools" / "ggml_cpu_type_traits.patch"]
     if variables["backend"] == "rocm":
-        patches.append(ROOT / "tools" / "flux_q8f16_ggml.patch")
+        patches += [ROOT / "tools" / "flux_q8f16_ggml.patch", ROOT / "tools" / "ggml_hip_global.patch"]
     flags = [expand(flag, variables) for flag in profile]
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
