@@ -907,7 +907,7 @@ MITHI_FRONTEND_REQUIREMENTS = (
 NATIVE_X64_CPU_PACKS = {
     "vieneu": ("vieneu/native/vieneu-v3-turbo-x64-cpu.zip", "vieneu-v3-turbo", VIENEU_REVISION,
                "fp32", "dynamic-int8-acoustic"),
-    "kyutai": ("kyutai/native/kyutai-1.6b-cc0-0a67-x64-cpu.zip", "kyutai", KYUTAI_REVISION,
+    "kyutai": ("Kyutai-TTS-1.6B/kyutai_pack.json", "kyutai", KYUTAI_REVISION,
                "bf16-storage+fp32", "none"),
     "mithi": ("mithi/native/mithi-v1-flash-cpu.zip", "mithi", MITHI_REVISION, "fp32", "none"),
 }
@@ -925,10 +925,16 @@ def download_native_x64_cpu(model, destination):
     with tempfile.TemporaryDirectory(prefix=f".{model}-", dir=destination.parent) as staging:
         staging = Path(staging)
         archive, pack = staging / "model.zip", staging / "pack"
-        if not fetch_ready_pack({filename: archive}):
+        if model == "kyutai":  # the published files are the pack: the catalog's file list under its folder
+            catalog = json.loads((ROOT / "models/catalog/kyutai.json").read_text(encoding="utf-8"))
+            files = {name: pack / name.removeprefix("Kyutai-TTS-1.6B/") for name in catalog["precisions"]["bf16"]["files"]}
+        else:
+            files = {filename: archive}
+        if not fetch_ready_pack(files):
             raise ValueError(f"the pinned {model} CPU pack is missing")
-        with ZipFile(archive) as source:
-            source.extractall(pack)
+        if archive.is_file():
+            with ZipFile(archive) as source:
+                source.extractall(pack)
         write_config(pack, destination, "cpu", name=name, revision=revision, dtype=dtype, quant=quant,
                      default_voice=voice, options=options)
         pack.rename(destination)
