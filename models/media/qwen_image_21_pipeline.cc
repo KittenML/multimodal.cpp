@@ -159,9 +159,11 @@ class RequestMemory {
   void prepare(ggml_context* context, std::span<ggml_cgraph* const> graphs) {
     ggml_backend_synchronize(backend_);  // a cancelled request may still be running in this memory
     const size_t bytes = ggml_backend_alloc_ctx_tensors_from_buft_size(context, ggml_backend_get_default_buffer_type(backend_));
+    const size_t pool = pool_bytes(graphs);
     // Memory kept from another phase or a larger request may be in the way. Linux refuses memory on a full card; WSL never
     // does, and moves the model weights out instead.
-    if (!place(context, bytes) || !reserve(graphs) || (available() < kFull && ggml_backend_buffer_get_size(tensors_.get()) > bytes)) {
+    if (!place(context, bytes) || !reserve(graphs) || !pool_fits(pool) ||
+        (available() < kFull && ggml_backend_buffer_get_size(tensors_.get()) > bytes)) {
       tensors_.reset();
       scratch_.reset();
       for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
@@ -170,15 +172,11 @@ class RequestMemory {
       }
       if (!place(context, bytes)) throw std::runtime_error("Qwen Image tensor allocation failed");
       if (!reserve(graphs)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
+      if (!pool_fits(pool)) throw std::runtime_error("Qwen Image graph scratch allocation failed");
     }
     for (auto* graph : graphs)
       if (!ggml_gallocr_reserve(scratch_.get(), graph) || !ggml_gallocr_alloc_graph(scratch_.get(), graph))
         throw std::runtime_error("Qwen Image graph workspace allocation failed");
-    // GGML's pool grows while a graph runs and ends the process when it cannot. Take that growth here first and give it back.
-    const size_t pool = pool_bytes(graphs);
-    if (pool <= pool_) return;
-    const Buffer growth(ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend_), pool - pool_), &ggml_backend_buffer_free);
-    if (!growth) throw std::runtime_error("Qwen Image graph scratch allocation failed");
     planned_pool_ = std::max(planned_pool_, pool);
   }
 
@@ -192,6 +190,13 @@ class RequestMemory {
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
     return free;
+  }
+
+  // GGML's pool grows while a graph runs and ends the process when it cannot. Take that growth here first and give it back.
+  bool pool_fits(size_t bytes) const {
+    if (bytes <= pool_) return true;
+    const Buffer growth(ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend_), bytes - pool_), &ggml_backend_buffer_free);
+    return bool(growth);
   }
 
   bool place(ggml_context* context, size_t bytes) {
