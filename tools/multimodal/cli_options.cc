@@ -250,6 +250,24 @@ std::optional<double> rocm_memory(int index) {
   return {};
 }
 
+// The whole memory of a Radeon card, also while another program uses it.
+std::optional<double> rocm_total_memory(int index) {
+#ifdef __linux__
+  if (const auto hip = open_hip()) {
+    const auto get_device = reinterpret_cast<int (*)(int*, int)>(dlsym(hip, "hipDeviceGet"));
+    const auto total_memory = reinterpret_cast<int (*)(size_t*, int)>(dlsym(hip, "hipDeviceTotalMem"));
+    int device = 0;
+    size_t total = 0;
+    if (get_device && total_memory && get_device(&device, index) == 0 && total_memory(&total, device) == 0 && total) {
+      return static_cast<double>(total) / (uint64_t{1} << 30);
+    }
+  }
+#else
+  (void)index;
+#endif
+  return {};
+}
+
 json param_value(const Param& param, const Assignment& option) {
   if (param.type == "str" || param.type == "string" || param.type == "enum") return option.value;
   if (param.type == "bool" || param.type == "boolean") {
@@ -634,6 +652,24 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
   return RunnerError(message, error.log_path, std::move(hint), RunnerError::LoadFailure::out_of_memory);
 }
 
+void set_offload(json& entry, const json& offload, const Device& device) {
+  if (!offload.is_null()) entry["options"]["offload"] = offload;
+  if (entry.at("backend") != "edge-wan" || device.backend != "rocm" || (!offload.is_null() && offload != "auto")) return;
+  // Wan's transformer stays on the GPU between requests where 4 GiB remain beside it, but the decoder's weights and
+  // workspace need more: on a 16 GB card a clip fails after its last step. Where only the transformer fits, every part is
+  // loaded for its phase instead, which reads the files again for each request.
+  const auto total = rocm_total_memory(device.index);
+  std::error_code error;
+  const auto gib = [&](const char* asset) {
+    const auto bytes = fs::file_size(utf8_path(entry.at("assets").at(asset).get_ref<const std::string&>()), error);
+    return error ? 0.0 : static_cast<double>(bytes) / (uint64_t{1} << 30);
+  };
+  const double transformer = gib("diffusion"), decoder = gib("vae") + 6;
+  if (!total || error || transformer + 4 > *total || transformer + decoder <= *total) return;
+  entry["options"].erase("offload");
+  entry["options"]["stage_weights"] = true;
+}
+
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id) {
   const auto required = memory_gb(precision, device.backend);
@@ -695,6 +731,7 @@ json parse_params(const Model& model, const std::vector<Assignment>& options) {
         else if (key == "x_vector_only" && model.params.contains("x_vector_only_mode")) key = "x_vector_only_mode";
         else if (key == "guidance" && model.params.contains("guidance_scale")) key = "guidance_scale";
         else if (key == "negative" && model.params.contains("negative_prompt")) key = "negative_prompt";
+        else key = param_name(model, key);
       }
       assign(key, option);
       continue;

@@ -1,8 +1,11 @@
 #include "minimax_h3_image.h"
 
+#include <ggml-backend.h>
 #include <ggml.h>
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
 namespace vc::media {
@@ -49,31 +52,47 @@ ggml_tensor* affine(ggml_context* ctx, ggml_tensor* input, const MiniMaxH3ImageL
   return as_activation(ctx, ggml_add(ctx, projected, as_float(ctx, weights.bias)), bf16);
 }
 
+// Attention as one operation: the score of every pair of tokens stays in the kernel instead of going through memory twice
+// as a [tokens, tokens, heads] tensor. Inputs are [head width, heads, tokens]. Keys and values are read as FP16, which holds
+// BF16 values of its range exactly; scores are FP32.
+ggml_tensor* fused_attention(ggml_context* ctx, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value) {
+  const auto by_head = [&](ggml_tensor* tensor, ggml_type type) {
+    return ggml_permute(ctx, tensor->type == type ? tensor : ggml_cast(ctx, tensor, type), 0, 2, 1, 3);
+  };
+  auto* attended = ggml_flash_attn_ext(ctx, by_head(query, GGML_TYPE_F32), by_head(key, GGML_TYPE_F16),
+                                       by_head(value, GGML_TYPE_F16), nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f, 0.0f);
+  ggml_prec_set_acc(attended, GGML_PREC_F32);
+  return attended;
+}
+
+// The kernel adds up the values in FP16, each times a weight of at most 1/8. Values divided by this power of two (exact)
+// cannot leave that range, however many tokens a head attends to evenly.
+float value_divisor(int64_t tokens) { return std::exp2(std::ceil(std::log2(std::max(1.0f, float(tokens) / 8)))); }
+
 class Block {
  public:
-  Block(ggml_context* context, const MiniMaxH3ImageBlockWeights& weights, bool resident = false)
-      : ctx_(context), weights_(weights), bf16_(weights.query->type == GGML_TYPE_BF16), resident_(resident && bf16_) {}
+  Block(ggml_context* context, const MiniMaxH3ImageBlockWeights& weights, bool resident, bool fused)
+      : ctx_(context), weights_(weights), bf16_(weights.query->type == GGML_TYPE_BF16), resident_(resident && bf16_),
+        fused_(fused) {}
 
-  ggml_tensor* run(ggml_tensor* hidden, ggml_tensor* timesteps, ggml_tensor* modulation_rows,
+  ggml_tensor* run(ggml_tensor* hidden, ggml_tensor* modulation, ggml_tensor* modulation_rows,
                    ggml_tensor* cosine, ggml_tensor* sine) const {
     const auto channels = hidden->ne[0];
-    // The shared timestep embedding stays in FP32 through SiLU. Only its projection inputs are rounded.
-    auto* activated = round(ggml_silu(ctx_, timesteps));
-    auto* projected = project(ctx_, weights_.modulation, activated);
-    auto* modulation = round(ggml_add(ctx_, projected, as_float(ctx_, weights_.modulation_bias)));
-    modulation = ggml_reshape_2d(ctx_, modulation, 6 * channels, kModalities * timesteps->ne[1]);
     const auto select = [&](int part) {
       auto* rows = ggml_view_2d(ctx_, modulation, channels, modulation->ne[1], modulation->nb[1],
                                 part * channels * modulation->nb[0]);
-      auto* selected = ggml_get_rows(ctx_, rows, modulation_rows);
-      return resident_ ? round(selected) : selected;
+      if (!resident_) return ggml_get_rows(ctx_, rows, modulation_rows);
+      // GGML returns selected BF16 rows as FP32. Selected as pairs in 32-bit integers they stay as they are.
+      return reinterpret(ggml_get_rows(ctx_, reinterpret(rows, GGML_TYPE_I32, channels / 2), modulation_rows), GGML_TYPE_BF16, channels);
     };
+    const auto type = hidden->type;
     if (resident_) hidden = round(hidden);
     auto* attention_input = adaptive_norm(hidden, weights_.attention_norm, select(0), select(1));
     auto* attended = attention(attention_input, round(cosine), round(sine));
     auto* residual = add(hidden, multiply(select(2), attended));
     auto* ff_input = adaptive_norm(residual, weights_.feed_forward_norm, select(3), select(4));
-    return as_float(ctx_, add(residual, multiply(select(5), feed_forward(ff_input))));
+    auto* result = add(residual, multiply(select(5), feed_forward(ff_input)));
+    return result->type == type ? result : ggml_cast(ctx_, result, type);
   }
 
   ggml_tensor* refine(ggml_tensor* hidden) const {
@@ -88,6 +107,15 @@ class Block {
     return as_activation(ctx_, tensor, bf16_);
   }
 
+  // The same bytes of a matrix without gaps between its rows, read as rows of `width` values of another type.
+  ggml_tensor* reinterpret(ggml_tensor* matrix, ggml_type type, int64_t width) const {
+    auto* view = ggml_view_2d(ctx_, matrix, matrix->ne[0], matrix->ne[1], matrix->nb[1], 0);
+    view->type = type;
+    view->ne[0] = width;
+    view->nb[0] = ggml_type_size(type);
+    return view;
+  }
+
   ggml_tensor* add(ggml_tensor* a, ggml_tensor* b) const { return round(ggml_add(ctx_, a, b)); }
   ggml_tensor* multiply(ggml_tensor* a, ggml_tensor* b) const { return round(ggml_mul(ctx_, a, b)); }
 
@@ -98,8 +126,7 @@ class Block {
 
   ggml_tensor* adaptive_norm(ggml_tensor* hidden, ggml_tensor* weight, ggml_tensor* shift,
                              ggml_tensor* scale) const {
-    auto* scaled = multiply(norm(hidden, weight), round(ggml_scale_bias(ctx_, as_float(ctx_, scale), 1.0f, 1.0f)));
-    return add(scaled, shift);
+    return add(multiply(norm(hidden, weight), scale), shift);
   }
 
   ggml_tensor* rotate(ggml_tensor* input, ggml_tensor* cosine, ggml_tensor* sine) const {
@@ -110,41 +137,48 @@ class Block {
     auto* first = view(kRotaryWidth / 2, 0);
     auto* second = view(kRotaryWidth / 2, kRotaryWidth / 2);
     auto* leading = view(kRotaryWidth, 0);
-    auto* negative = ggml_neg(ctx_, as_float(ctx_, second));
-    if (resident_) negative = round(negative);
-    auto* swung = ggml_concat(ctx_, negative, first, 0);
+    auto* swung = ggml_concat(ctx_, second, first, 0);  // the sign of the second half is in `sine`
     auto* rotated = add(multiply(leading, cosine), multiply(swung, sine));
     return ggml_concat(ctx_, rotated, view(kHeadWidth - kRotaryWidth, kRotaryWidth), 0);
   }
 
   ggml_tensor* attention(ggml_tensor* input, ggml_tensor* cosine, ggml_tensor* sine) const {
     const auto tokens = input->ne[1];
-    const auto heads = [&](ggml_tensor* projection) {
-      auto* projected = round(project(ctx_, projection, input));
-      return ggml_reshape_3d(ctx_, projected, kHeadWidth, kHeads, tokens);
+    const auto heads = [&](ggml_tensor* projection, float divisor = 1) {
+      auto* projected = project(ctx_, projection, input);
+      if (divisor != 1) projected = ggml_scale(ctx_, projected, 1 / divisor);
+      return ggml_reshape_3d(ctx_, round(projected), kHeadWidth, kHeads, tokens);
     };
     const auto query_or_key = [&](ggml_tensor* projection, ggml_tensor* normalization) {
       auto* rotated = norm(heads(projection), normalization);
-      if (cosine) rotated = rotate(rotated, cosine, sine);
-      return ggml_cont(ctx_, ggml_permute(ctx_, rotated, 0, 2, 1, 3));
+      return cosine ? rotate(rotated, cosine, sine) : rotated;
     };
     auto* query = query_or_key(weights_.query, weights_.query_norm);
     auto* key = query_or_key(weights_.key, weights_.key_norm);
-    auto* value = ggml_cont(ctx_, ggml_permute(ctx_, heads(weights_.value), 1, 2, 0, 3));
-    auto* scores = ggml_mul_mat(ctx_, as_float(ctx_, key), as_float(ctx_, query));
-    auto* probability = ggml_soft_max_ext(ctx_, scores, nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f);
-    auto* attended = round(ggml_mul_mat(ctx_, as_float(ctx_, value), probability));
-    auto* merged = ggml_cont(ctx_, ggml_permute(ctx_, attended, 0, 2, 1, 3));
+    const float divisor = fused_ ? value_divisor(tokens) : 1;
+    auto* value = heads(weights_.value, divisor);
+    ggml_tensor* merged = nullptr;
+    if (fused_) {
+      merged = round(ggml_scale(ctx_, fused_attention(ctx_, query, key, value), divisor));
+    } else {
+      const auto by_head = [&](ggml_tensor* tensor) { return ggml_cont(ctx_, ggml_permute(ctx_, tensor, 0, 2, 1, 3)); };
+      auto* scores = ggml_mul_mat(ctx_, as_float(ctx_, by_head(key)), as_float(ctx_, by_head(query)));
+      auto* probability = ggml_soft_max_ext(ctx_, scores, nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f);
+      auto* columns = ggml_cont(ctx_, ggml_permute(ctx_, value, 1, 2, 0, 3));
+      merged = by_head(round(ggml_mul_mat(ctx_, as_float(ctx_, columns), probability)));
+    }
     return round(project(ctx_, weights_.attention_output,
                          ggml_reshape_2d(ctx_, merged, kHeadWidth * kHeads, tokens)));
   }
 
   ggml_tensor* feed_forward(ggml_tensor* input) const {
-    auto* expanded = round(project(ctx_, weights_.feed_forward_input, input));
+    auto* expanded = project(ctx_, weights_.feed_forward_input, input);
+    if (!fused_) expanded = round(expanded);
     auto* up = ggml_view_2d(ctx_, expanded, kGatedInner, expanded->ne[1], expanded->nb[1], 0);
     auto* gate = ggml_view_2d(ctx_, expanded, kGatedInner, expanded->ne[1], expanded->nb[1],
                              kGatedInner * expanded->nb[0]);
-    auto* gated = multiply(up, round(ggml_silu(ctx_, as_float(ctx_, gate))));
+    // In one kernel these wide rows are read and written once, in FP32 until the result is rounded.
+    auto* gated = fused_ ? round(ggml_swiglu_split(ctx_, gate, up)) : multiply(up, round(ggml_silu(ctx_, as_float(ctx_, gate))));
     return round(project(ctx_, weights_.feed_forward_output, gated));
   }
 
@@ -152,34 +186,68 @@ class Block {
   const MiniMaxH3ImageBlockWeights& weights_;
   bool bf16_;
   bool resident_;
+  bool fused_;
 };
 
 }  // namespace
 
+ggml_tensor* minimax_h3_image_time(ggml_context* context, ggml_tensor* timesteps, const MiniMaxH3ImageLinearWeights& input,
+                                 const MiniMaxH3ImageLinearWeights& output) {
+  auto* features = ggml_timestep_embedding(context, timesteps, 256, 10000);
+  return affine(context, ggml_silu(context, affine(context, features, input)), output);
+}
+
+ggml_tensor* minimax_h3_image_modulation(ggml_context* context, ggml_tensor* time_embedding,
+                                       const MiniMaxH3ImageLinearWeights& weights, bool bf16_activations) {
+  const bool bf16 = weights.weight->type == GGML_TYPE_BF16;
+  const auto round = [&](ggml_tensor* tensor) {
+    return bf16 && bf16_activations ? ggml_cast(context, tensor, GGML_TYPE_BF16) : as_activation(context, tensor, bf16);
+  };
+  // The time embedding stays in FP32 through SiLU. Only the inputs of the projection are rounded.
+  auto* projected = project(context, weights.weight, round(ggml_silu(context, time_embedding)));
+  auto* modulation = round(ggml_add(context, projected, as_float(context, weights.bias)));
+  modulation = ggml_reshape_2d(context, modulation, modulation->ne[0] / kModalities, kModalities * time_embedding->ne[1]);
+  // Shift, scale and gate of the attention, then of the MLP. Blocks multiply by 1 + scale.
+  ggml_tensor* result = nullptr;
+  for (int part = 0; part < 6; ++part) {
+    const auto width = modulation->ne[0] / 6;
+    auto* values = ggml_cont(context, ggml_view_2d(context, modulation, width, modulation->ne[1], modulation->nb[1],
+                                                   part * width * modulation->nb[0]));
+    if (part % 3 == 1) values = round(ggml_scale_bias(context, as_float(context, values), 1.0f, 1.0f));
+    result = result ? ggml_concat(context, result, values, 0) : values;
+  }
+  return result;
+}
+
 ggml_tensor* minimax_h3_image_block(ggml_context* context,
                                   ggml_tensor* hidden,
-                                  ggml_tensor* timesteps,
+                                  ggml_tensor* modulation,
                                   ggml_tensor* modulation_rows,
                                   ggml_tensor* cosine,
                                   ggml_tensor* sine,
                                   const MiniMaxH3ImageBlockWeights& weights,
-                                  bool bf16_activations) {
-  return Block(context, weights, bf16_activations).run(hidden, timesteps, modulation_rows, cosine, sine);
+                                  bool bf16_activations, bool fused_attention) {
+  return Block(context, weights, bf16_activations, fused_attention).run(hidden, modulation, modulation_rows, cosine, sine);
 }
 
 MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
                                              ggml_tensor* image_patches,
                                              ggml_tensor* text_embeddings,
                                              ggml_tensor* timesteps,
-                                             const MiniMaxH3ImageInputWeights& weights) {
+                                             const MiniMaxH3ImageInputWeights& weights, bool fused_attention) {
   const bool bf16 = weights.text.weight->type == GGML_TYPE_BF16;
   auto* text = affine(context, text_embeddings, weights.text);
-  for (const auto& refiner : weights.text_refiners) text = Block(context, refiner).refine(text);
+  for (const auto& refiner : weights.text_refiners) text = Block(context, refiner, false, fused_attention).refine(text);
   text = normalized(context, text, weights.text_norm, bf16);
   auto* patches = as_activation(context, affine(context, image_patches, weights.patch), bf16);
-  auto* time_features = ggml_timestep_embedding(context, timesteps, 256, 10000);
-  auto* time_hidden = ggml_silu(context, affine(context, time_features, weights.time_in));
-  return {ggml_concat(context, text, patches, 1), affine(context, time_hidden, weights.time_out)};
+  return {ggml_concat(context, text, patches, 1), minimax_h3_image_time(context, timesteps, weights.time_in, weights.time_out)};
+}
+
+bool minimax_h3_image_fused_supported(ggml_backend* backend) {
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> context(ggml_init({1 << 16, nullptr, true}), &ggml_free);
+  if (!context) return false;
+  auto* heads = ggml_new_tensor_3d(context.get(), GGML_TYPE_F32, kHeadWidth, kHeads, 256);
+  return ggml_backend_supports_op(backend, fused_attention(context.get(), heads, heads, heads));
 }
 
 ggml_tensor* minimax_h3_image_velocity(ggml_context* context,

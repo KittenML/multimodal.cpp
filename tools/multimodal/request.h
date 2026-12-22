@@ -2,7 +2,9 @@
 
 #include "catalog.h"
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string_view>
 #include <stdexcept>
 #include <string>
@@ -28,6 +30,7 @@ struct GenerationResult {
     int sample_rate = 0;
     std::size_t input_chars = 0;
     std::string output_path, text, summary;
+    std::optional<int64_t> random_seed;  // the seed drawn for --seed -1
 };
 
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream);

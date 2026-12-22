@@ -104,6 +104,11 @@ void select_gpu(json& config, std::string_view backend, int index);
 json param_default(const Param&, std::string_view backend);
 std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
                                                       const std::filesystem::path& files_dir);
+// The catalog name of a parameter given by that name or by its API name ("num_frames" for Wan's "frames"); an unknown
+// name comes back unchanged.
+std::string param_name(const Model&, std::string_view name);
+// --threads for one entry of a runner config: every CPU thread count the model has.
+void set_threads(json& model_config, int threads);
 std::string validate_request(const Model&, const json& params, const json& inputs,
                              std::string_view task);
 

@@ -82,6 +82,25 @@ int main(int argc, char** argv) {
     require(mm::validate_request(ltx, {{"flow_shift", 2.0}}, no_inputs, "t2v").find("planned") !=
                 std::string::npos,
             "LTX should report that flow shift control is planned");
+    require(mm::param_name(ltx, "num_frames") == "frames" && mm::param_name(ltx, "guidance_scale") == "guidance" &&
+                mm::param_name(ltx, "frames") == "frames" && mm::param_name(ltx, "sigma") == "sigma",
+            "API names should lead to the catalog's names");
+    const auto media_error = [&](std::string_view id, const json& params) {
+      const auto& model = find(catalog, id);
+      return mm::validate_request(model, params, no_inputs, model.tasks.front());
+    };
+    for (const auto* id : {"wan2.2-ti2v-5b", "ltx-2.5", "qwen-image-2.1", "flux", "minimax-h3-image"}) {
+      require(media_error(id, {{"seed", -1}, {"size", "512x320"}}).empty(), std::string(id) + " refused a random seed or a size");
+      require(!media_error(id, {{"seed", -2}}).empty(), std::string(id) + " accepted seed -2");
+      const bool image = find(catalog, id).kind == "image";
+      require(media_error(id, {{"size", "auto"}}).empty() == image, std::string(id) + " has the wrong answer to size auto");
+    }
+    for (const auto& [id, params] : std::initializer_list<std::pair<const char*, json>>{
+             {"wan2.2-ti2v-5b", {{"frames", 10}}}, {"wan2.2-ti2v-5b", {{"width", 500}}}, {"wan2.2-ti2v-5b", {{"size", "512x300"}}},
+             {"wan2.2-ti2v-5b", {{"guidance_scale", 0}}}, {"wan2.2-ti2v-5b", {{"flow_shift", 0}}},
+             {"qwen-image-2.1", {{"size", "520x512"}}}, {"qwen-image-2.1", {{"guidance_scale", 0}}}, {"flux", {{"height", 520}}}})
+      require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
+    require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
     require(!whisper.params.contains("vad"), "Whisper VAD requires a model the pack does not include");
     require(mm::validate_request(whisper, {{"timestamps", "word"}},
@@ -310,6 +329,10 @@ int main(int argc, char** argv) {
     const auto flux_config = mm::runner_config(flux, flux_q8, "cuda", path);
     require(flux_config.at("models").at(0).at("options").at("weight_storage") == "packed",
             "FLUX CUDA default should keep weights packed");
+    auto flux_threads = flux_config.at("models").at(0);
+    mm::set_threads(flux_threads, 3);
+    require(flux_threads.at("options").at("threads") == 3 && flux_threads.at("options").at("text_threads") == 3,
+            "--threads should reach the FLUX text encoder");
     const auto q8_memory = mm::memory_gb(flux_q8, "cuda");
     const auto q4_memory = mm::memory_gb(flux_q4, "cuda");
     const auto bf16_memory = mm::memory_gb(flux.precisions.at("bf16"), "cuda");
