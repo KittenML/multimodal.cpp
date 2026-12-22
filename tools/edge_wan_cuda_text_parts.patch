@@ -1,0 +1,718 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 4c639a8e6dc6610dfe784a9b46f5bfa89e2a8456..6c07458b21f5d83e60c43957c8405b8e9907e220 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -6096,7 +6096,7 @@ protected:
+             ggml_tensor* offload_tensor = pair.second;
+ 
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+-            if (uploader != nullptr) {
++            if (uploader != nullptr && ed_mapped_weights::is_file_backed(tensor)) {  // a host copy is pinned already
+                 mapped_copies.push_back({offload_tensor->data, tensor->data, ggml_nbytes(tensor)});
+             } else
+ #endif
+diff --git a/src/core/runtime/model_runtime.cpp b/src/core/runtime/model_runtime.cpp
+index ecd1813fcb51896c2ac8594ee4ada8903752102b..b47969fc0eef9885edfb94f6771c81a4de3afef1 100644
+--- a/src/core/runtime/model_runtime.cpp
++++ b/src/core/runtime/model_runtime.cpp
+@@ -533,6 +533,25 @@ bool ModelRuntime::plan_component_offload(const ::ModelLoader& loader,
+     return true;
+ }
+ 
++bool ModelRuntime::plan_component_offload_beside_phase(const ::ModelLoader& loader,
++                                                       const std::string& weight_prefix,
++                                                       size_t phase_bytes,
++                                                       size_t& remaining_free_bytes) {
++    const size_t comp_bytes = auto_allocate_ ? component_memory_bytes(loader, {weight_prefix}) : 0;
++    const size_t beside     = std::max(resident_headroom_bytes(), phase_bytes);
++    if (comp_bytes == 0 || comp_bytes + beside > remaining_free_bytes) {
++        return plan_component_offload(loader, weight_prefix, remaining_free_bytes);
++    }
++    remaining_free_bytes -= comp_bytes;
++    resident_bytes_total_ += comp_bytes;
++    LOG_INFO("auto-allocate: '%s' %.2f GB -> RESIDENT beside a %.2f GB phase (%.2f GB budget left)",
++             weight_prefix.c_str(),
++             comp_bytes / (1024.0 * 1024.0 * 1024.0),
++             phase_bytes / (1024.0 * 1024.0 * 1024.0),
++             remaining_free_bytes / (1024.0 * 1024.0 * 1024.0));
++    return false;
++}
++
+ // After all components of a pipeline have been decided via plan_component_offload,
+ // set the graph VRAM budget for the offloaded ones: whatever budget is left after the
+ // resident components, minus compute headroom. Because graph_cut_segment_vram_bytes
+diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
+index bd0a7dce682957992e321b35caabdeba85bcec3f..7da59ac055390e2767cf67ab047ae44a238b0528 100644
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -160,6 +160,12 @@ public:
+     bool plan_component_offload(const ::ModelLoader& loader,
+                                 const std::vector<std::string>& weight_prefixes,
+                                 size_t& remaining_free_bytes);
++    // For a component next to an offloaded one that is on the device only during its own phase, whole: resident when
++    // its weights fit beside both the compute headroom and that phase (phase_bytes). Otherwise as above.
++    bool plan_component_offload_beside_phase(const ::ModelLoader& loader,
++                                             const std::string& weight_prefix,
++                                             size_t phase_bytes,
++                                             size_t& remaining_free_bytes);
+     // Pipelines with runner-specific type rules can provide the exact materialized
+     // parameter size. A zero return value falls back to the storage-map estimate.
+     void set_component_memory_estimator(ComponentMemoryEstimator estimator) {
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index be2fd58d582ff1acee7e5720701f333dce7d3c3c..940b2dfd24e4b776d66781c8723e25155a1e7ffb 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -254,6 +254,18 @@ struct Conditioner {
+ public:
+     virtual SDCondition get_learned_condition(int n_threads,
+                                               const ConditionerParams& conditioner_params) = 0;
++    // Conditions of several prompts. A text encoder whose weights are offloaded may put them on the device in parts of
++    // at most staged_bytes, each part once for all prompts (0: as get_learned_condition).
++    virtual std::vector<SDCondition> get_learned_conditions(int n_threads,
++                                                            const std::vector<ConditionerParams>& prompts,
++                                                            size_t staged_bytes) {
++        ED_UNUSED(staged_bytes);
++        std::vector<SDCondition> conditions;
++        for (const auto& prompt : prompts) {
++            conditions.push_back(get_learned_condition(n_threads, prompt));
++        }
++        return conditions;
++    }
+     virtual void alloc_params_buffer()                                                     = 0;
+     virtual void free_params_buffer()                                                      = 0;
+     virtual void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors)           = 0;
+@@ -1625,24 +1637,21 @@ struct T5CLIPEmbedder : public Conditioner {
+         // LOG_DEBUG("PAD: %d", num_pad);
+     }
+ 
+-    SDCondition get_learned_condition_common(int n_threads,
+-                                             std::tuple<std::vector<int>, std::vector<float>, std::vector<float>> token_and_weights,
+-                                             int clip_skip,
+-                                             bool zero_out_masked = false) {
+-        if (!t5) {
+-            SDCondition result;
+-            result.c_crossattn = sd::Tensor<float>::zeros({4096, 256});
+-            result.c_vector    = sd::Tensor<float>::full({256}, -HUGE_VALF);
+-            return result;
+-        }
++    using TokensAndWeights = std::tuple<std::vector<int>, std::vector<float>, std::vector<float>>;
++
++    struct Chunk {
++        T5Runner::Prompt input;
++        std::vector<float> weights;
++        std::vector<float> mask;
++        size_t padded_len;
++    };
++
++    std::vector<Chunk> split_chunks(const TokensAndWeights& token_and_weights, bool zero_out_masked) {
+         auto& t5_tokens        = std::get<0>(token_and_weights);
+         auto& t5_weights       = std::get<1>(token_and_weights);
+         auto& t5_attn_mask_vec = std::get<2>(token_and_weights);
+ 
+-        int64_t t0                     = ggml_time_ms();
+-        sd::Tensor<float> t5_attn_mask = sd::Tensor<float>::from_vector(t5_attn_mask_vec);
+-        sd::Tensor<float> hidden_states;
+-
++        std::vector<Chunk> chunks;
+         size_t chunk_count = t5_tokens.size() / chunk_len;
+ 
+         for (int chunk_idx = 0; chunk_idx < chunk_count; chunk_idx++) {
+@@ -1671,32 +1680,42 @@ struct T5CLIPEmbedder : public Conditioner {
+                 chunk_mask.resize(real_len);
+             }
+ 
+-            sd::Tensor<int32_t> input_ids({static_cast<int64_t>(chunk_tokens.size())}, chunk_tokens);
+-            sd::Tensor<float> t5_attn_mask_chunk;
++            Chunk chunk;
++            chunk.input.input_ids = sd::Tensor<int32_t>({static_cast<int64_t>(chunk_tokens.size())}, chunk_tokens);
+             if (use_mask) {
+-                t5_attn_mask_chunk = sd::Tensor<float>({static_cast<int64_t>(chunk_mask.size())}, chunk_mask);
++                chunk.input.attention_mask = sd::Tensor<float>({static_cast<int64_t>(chunk_mask.size())}, chunk_mask);
+             }
++            chunk.weights    = std::move(chunk_weights);
++            chunk.mask       = std::move(chunk_mask);
++            chunk.padded_len = padded_len;
++            chunks.push_back(std::move(chunk));
++        }
++        return chunks;
++    }
+ 
+-            auto chunk_hidden_states = t5->compute(n_threads,
+-                                                   input_ids,
+-                                                   t5_attn_mask_chunk);
+-            GGML_ASSERT(!chunk_hidden_states.empty());
+-            chunk_hidden_states = apply_token_weights(std::move(chunk_hidden_states), chunk_weights);
++    // encoded: T5 output of each chunk
++    SDCondition join_chunks(const TokensAndWeights& token_and_weights,
++                            const std::vector<Chunk>& chunks,
++                            sd::Tensor<float>* encoded,
++                            bool zero_out_masked) {
++        sd::Tensor<float> t5_attn_mask = sd::Tensor<float>::from_vector(std::get<2>(token_and_weights));
++        sd::Tensor<float> hidden_states;
++        for (size_t i = 0; i < chunks.size(); ++i) {
++            const Chunk& chunk = chunks[i];
++            GGML_ASSERT(!encoded[i].empty());
++            auto chunk_hidden_states = apply_token_weights(std::move(encoded[i]), chunk.weights);
+ 
+             if (zero_out_masked) {
+-                auto chunk_mask_tensor = sd::Tensor<float>::from_vector(chunk_mask)
+-                                             .reshape_({1, static_cast<int64_t>(chunk_mask.size())});
++                auto chunk_mask_tensor = sd::Tensor<float>::from_vector(chunk.mask)
++                                             .reshape_({1, static_cast<int64_t>(chunk.mask.size())});
+                 chunk_hidden_states.masked_fill_(chunk_mask_tensor < 0.0f, 0.0f);
+             }
+-            if (real_len < padded_len) {
++            if (chunk.mask.size() < chunk.padded_len) {
+                 auto pad_shape = chunk_hidden_states.shape();
+-                pad_shape[1]   = static_cast<int64_t>(padded_len - real_len);
++                pad_shape[1]   = static_cast<int64_t>(chunk.padded_len - chunk.mask.size());
+                 chunk_hidden_states = sd::ops::concat(chunk_hidden_states, sd::Tensor<float>::zeros(pad_shape), 1);
+             }
+ 
+-            int64_t t1 = ggml_time_ms();
+-            LOG_DEBUG("computing condition graph completed, taking %" PRId64 " ms", t1 - t0);
+-
+             if (!hidden_states.empty()) {
+                 hidden_states = sd::ops::concat(hidden_states, chunk_hidden_states, 1);
+             } else {
+@@ -1712,6 +1731,28 @@ struct T5CLIPEmbedder : public Conditioner {
+         return result;
+     }
+ 
++    SDCondition get_learned_condition_common(int n_threads,
++                                             TokensAndWeights token_and_weights,
++                                             int clip_skip,
++                                             bool zero_out_masked = false) {
++        if (!t5) {
++            SDCondition result;
++            result.c_crossattn = sd::Tensor<float>::zeros({4096, 256});
++            result.c_vector    = sd::Tensor<float>::full({256}, -HUGE_VALF);
++            return result;
++        }
++
++        int64_t t0 = ggml_time_ms();
++        const auto chunks = split_chunks(token_and_weights, zero_out_masked);
++        std::vector<sd::Tensor<float>> encoded;
++        for (const Chunk& chunk : chunks) {
++            encoded.push_back(t5->compute(n_threads, chunk.input.input_ids, chunk.input.attention_mask));
++        }
++        SDCondition result = join_chunks(token_and_weights, chunks, encoded.data(), zero_out_masked);
++        LOG_DEBUG("computing condition graph completed, taking %" PRId64 " ms", ggml_time_ms() - t0);
++        return result;
++    }
++
+     SDCondition get_learned_condition(int n_threads,
+                                       const ConditionerParams& conditioner_params) override {
+         auto tokens_and_weights = tokenize(conditioner_params.text, chunk_len, chunk_len);
+@@ -1720,6 +1761,38 @@ struct T5CLIPEmbedder : public Conditioner {
+                                             conditioner_params.clip_skip,
+                                             conditioner_params.zero_out_masked);
+     }
++
++    std::vector<SDCondition> get_learned_conditions(int n_threads,
++                                                    const std::vector<ConditionerParams>& prompts,
++                                                    size_t staged_bytes) override {
++        const auto parts = t5 && staged_bytes > 0 ? t5->split_layers(staged_bytes) : std::vector<T5Runner::Part>{};
++        if (parts.empty()) {
++            return Conditioner::get_learned_conditions(n_threads, prompts, 0);
++        }
++        int64_t t0 = ggml_time_ms();
++        std::vector<TokensAndWeights> tokens;
++        std::vector<std::vector<Chunk>> chunks;
++        std::vector<T5Runner::Prompt> inputs;
++        for (const auto& prompt : prompts) {
++            tokens.push_back(tokenize(prompt.text, chunk_len, chunk_len));
++            chunks.push_back(split_chunks(tokens.back(), prompt.zero_out_masked));
++            for (const Chunk& chunk : chunks.back()) {
++                inputs.push_back(chunk.input);
++            }
++        }
++        auto encoded = t5->compute_staged(n_threads, inputs, parts);
++        if (encoded.empty()) {
++            return Conditioner::get_learned_conditions(n_threads, prompts, 0);
++        }
++        std::vector<SDCondition> conditions;
++        sd::Tensor<float>* next = encoded.data();
++        for (size_t i = 0; i < prompts.size(); ++i) {
++            conditions.push_back(join_chunks(tokens[i], chunks[i], next, prompts[i].zero_out_masked));
++            next += chunks[i].size();
++        }
++        LOG_DEBUG("computing %zu conditions in %zu weight parts completed, taking %" PRId64 " ms", prompts.size(), parts.size(), ggml_time_ms() - t0);
++        return conditions;
++    }
+ };
+ 
+ struct AnimaConditioner : public Conditioner {
+diff --git a/src/dit_models/components/text_encoders/t5.hpp b/src/dit_models/components/text_encoders/t5.hpp
+index d72a1549710af7dd55421d1b81a2c2aa329bef6e..7764d3bf8712866af2ce20d1b27a547f9c7a8667 100644
+--- a/src/dit_models/components/text_encoders/t5.hpp
++++ b/src/dit_models/components/text_encoders/t5.hpp
+@@ -1,7 +1,9 @@
+ #ifndef __T5_HPP__
+ #define __T5_HPP__
+ 
++#include <algorithm>
+ #include <cfloat>
++#include <cstring>
+ #include <limits>
+ #include <map>
+ #include <memory>
+@@ -256,14 +258,28 @@ public:
+         blocks["final_layer_norm"] = std::shared_ptr<GGMLBlock>(new T5LayerNorm(model_dim));
+     }
+ 
++    // The last layer includes the final norm.
++    void get_layer_tensors(std::map<std::string, ggml_tensor*>& tensors, int64_t layer) {
++        const std::string name = "block." + std::to_string(layer);
++        blocks[name]->get_param_tensors(tensors, name);
++        if (layer == num_layers - 1) {
++            blocks["final_layer_norm"]->get_param_tensors(tensors, "final_layer_norm");
++        }
++    }
++
+     ggml_tensor* forward(GGMLRunnerContext* ctx,
+                          ggml_tensor* x,
+                          ggml_tensor* past_bias                = nullptr,
+                          ggml_tensor* attention_mask           = nullptr,
+                          ggml_tensor* relative_position_bucket = nullptr,
+-                         const std::string& graph_cut_prefix   = "") {
++                         const std::string& graph_cut_prefix   = "",
++                         int64_t first_layer                   = 0,
++                         int64_t end_layer                     = -1) {
+         // x: [N, n_token, model_dim]
+-        for (int i = 0; i < num_layers; i++) {
++        if (end_layer < 0) {
++            end_layer = num_layers;
++        }
++        for (int64_t i = first_layer; i < end_layer; i++) {
+             auto block = std::dynamic_pointer_cast<T5Block>(blocks["block." + std::to_string(i)]);
+ 
+             auto ret  = block->forward(ctx, x, past_bias, attention_mask, relative_position_bucket);
+@@ -274,6 +290,9 @@ public:
+             }
+         }
+ 
++        if (end_layer < num_layers) {
++            return x;
++        }
+         auto final_layer_norm = std::dynamic_pointer_cast<T5LayerNorm>(blocks["final_layer_norm"]);
+ 
+         x = final_layer_norm->forward(ctx, x);
+@@ -290,12 +309,29 @@ struct T5Params {
+     bool relative_attention = true;
+ };
+ 
++// Token table that stays in host memory in its file type; T5Runner reads the prompt's rows there. The table is 10-30 % of
++// umT5 (256,384 rows) and a prompt needs at most 512 of them.
++class T5HostTokenTable : public Embedding {
++protected:
++    void init_params(ggml_context* ctx, const String2TensorStorage& tensor_storage_map, const std::string prefix = "") override {
++        ggml_type wtype = get_type(prefix + "weight", tensor_storage_map, GGML_TYPE_F32);
++        if (wtype != GGML_TYPE_F32 && ggml_get_type_traits(wtype)->to_float == nullptr) {
++            wtype = GGML_TYPE_F32;
++        }
++        params["weight"] = ggml_new_tensor_2d(ctx, wtype, embedding_dim, num_embeddings);
++    }
++
++public:
++    using Embedding::Embedding;
++    ggml_tensor* weight() { return params["weight"]; }
++};
++
+ struct T5 : public GGMLBlock {
+     T5Params params;
+ 
+ public:
+     T5() {}
+-    T5(T5Params params)
++    T5(T5Params params, bool host_token_table = false)
+         : params(params) {
+         blocks["encoder"] = std::shared_ptr<GGMLBlock>(new T5Stack(params.num_layers,
+                                                                    params.model_dim,
+@@ -303,23 +339,39 @@ public:
+                                                                    params.ff_dim,
+                                                                    params.num_heads,
+                                                                    params.relative_attention));
+-        blocks["shared"]  = std::shared_ptr<GGMLBlock>(new Embedding(params.vocab_size,
+-                                                                     params.model_dim));
++        blocks["shared"]  = std::shared_ptr<GGMLBlock>(host_token_table
++                                                           ? new T5HostTokenTable(params.vocab_size, params.model_dim)
++                                                           : new Embedding(params.vocab_size, params.model_dim));
++    }
++
++    void get_layer_tensors(std::map<std::string, ggml_tensor*>& tensors, int64_t layer) {
++        auto encoder = std::dynamic_pointer_cast<T5Stack>(blocks["encoder"]);
++        encoder->get_layer_tensors(tensors, layer);
++    }
++
++    // nullptr unless the table stays in host memory
++    ggml_tensor* host_token_table() {
++        auto table = std::dynamic_pointer_cast<T5HostTokenTable>(blocks["shared"]);
++        return table != nullptr ? table->weight() : nullptr;
+     }
+ 
+     ggml_tensor* forward(GGMLRunnerContext* ctx,
+                          ggml_tensor* input_ids,
+                          ggml_tensor* past_bias                = nullptr,
+                          ggml_tensor* attention_mask           = nullptr,
+-                         ggml_tensor* relative_position_bucket = nullptr) {
+-        // input_ids: [N, n_token]
++                         ggml_tensor* relative_position_bucket = nullptr,
++                         ggml_tensor* inputs_embeds            = nullptr,
++                         int64_t first_layer                   = 0,
++                         int64_t end_layer                     = -1) {
++        // input_ids: [N, n_token]; inputs_embeds: [N, n_token, model_dim], already looked up, or the output of layer
++        // first_layer - 1
+ 
+         auto shared  = std::dynamic_pointer_cast<Embedding>(blocks["shared"]);
+         auto encoder = std::dynamic_pointer_cast<T5Stack>(blocks["encoder"]);
+ 
+-        auto x = shared->forward(ctx, input_ids);
++        auto x = inputs_embeds != nullptr ? inputs_embeds : shared->forward(ctx, input_ids);
+         sd::ggml_graph_cut::mark_graph_cut(x, "t5.prelude", "x");
+-        x = encoder->forward(ctx, x, past_bias, attention_mask, relative_position_bucket, "t5");
++        x = encoder->forward(ctx, x, past_bias, attention_mask, relative_position_bucket, "t5", first_layer, end_layer);
+         return x;
+     }
+ };
+@@ -328,6 +380,8 @@ struct T5Runner : public GGMLRunner {
+     T5Params params;
+     T5 model;
+     std::vector<int> relative_position_bucket_vec;
++    std::vector<float> token_embeddings_vec;
++    ggml_backend_buffer_t token_table_buffer = nullptr;  // the host token table of a runner whose weights are on the GPU
+ 
+     T5Runner(ggml_backend_t backend,
+              bool offload_params_to_cpu,
+@@ -339,10 +393,101 @@ struct T5Runner : public GGMLRunner {
+             params.vocab_size         = 256384;
+             params.relative_attention = false;
+         }
+-        model = T5(params);
++        const bool host_token_table = is_umt5 && !ggml_backend_is_cpu(runtime_backend);
++        model = T5(params, host_token_table);
+         model.init(params_ctx, tensor_storage_map, prefix);
+     }
+ 
++    ~T5Runner() override { free_token_table(); }
++
++    void free_token_table() {
++        if (token_table_buffer != nullptr) {
++            ggml_backend_buffer_free(token_table_buffer);
++            token_table_buffer = nullptr;
++        }
++    }
++
++    bool alloc_params_buffer() {
++        ggml_tensor* table = model.host_token_table();
++        if (table != nullptr && table->data == nullptr && params_backend == runtime_backend) {
++            token_table_buffer = ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), ggml_nbytes(table));
++            if (token_table_buffer == nullptr ||
++                ggml_backend_tensor_alloc(token_table_buffer, table, ggml_backend_buffer_get_base(token_table_buffer)) != GGML_STATUS_SUCCESS) {
++                LOG_ERROR("%s alloc host token table failed", get_desc().c_str());
++                return false;
++            }
++        }
++        return GGMLRunner::alloc_params_buffer();
++    }
++
++    void free_params_buffer() {
++        GGMLRunner::free_params_buffer();
++        free_token_table();
++    }
++
++    // Consecutive layers whose weights are on the device together.
++    struct Part {
++        int64_t first_layer = 0;
++        int64_t end_layer   = 0;
++        size_t bytes        = 0;
++        std::vector<ggml_tensor*> weights;
++    };
++
++    // The layers split into parts of at most part_bytes (one layer at least). Empty without a host token table: a layer
++    // of umT5 depends on nothing but its input, one of T5 needs the first layer's position bias.
++    std::vector<Part> split_layers(size_t part_bytes) {
++        std::vector<Part> parts;
++        if (model.host_token_table() == nullptr) {
++            return parts;
++        }
++        for (int64_t i = 0; i < params.num_layers; ++i) {
++            std::map<std::string, ggml_tensor*> tensors;
++            model.get_layer_tensors(tensors, i);
++            size_t bytes = 0;
++            for (const auto& item : tensors) {
++                bytes += ggml_nbytes(item.second);
++            }
++            if (parts.empty() || parts.back().bytes + bytes > part_bytes) {
++                parts.push_back({i, i, 0, {}});
++            }
++            Part& part     = parts.back();
++            part.end_layer = i + 1;
++            part.bytes += bytes;
++            for (const auto& item : tensors) {
++                part.weights.push_back(item.second);
++            }
++        }
++        return parts;
++    }
++
++    struct Prompt {
++        sd::Tensor<int32_t> input_ids;
++        sd::Tensor<float> attention_mask;
++    };
++
++    // Hidden states of every prompt with one part of the weights on the device at a time: a part is uploaded once and
++    // runs all prompts before the next one replaces it. Empty when a part could not be staged.
++    std::vector<sd::Tensor<float>> compute_staged(int n_threads, const std::vector<Prompt>& prompts, const std::vector<Part>& parts) {
++        std::vector<sd::Tensor<float>> states(prompts.size());
++        for (const Part& part : parts) {
++            if (!stage_params_for_phase(part.weights)) {
++                return {};
++            }
++            for (size_t i = 0; i < prompts.size(); ++i) {
++                auto get_graph = [&]() -> ggml_cgraph* {
++                    return build_graph(prompts[i].input_ids, prompts[i].attention_mask, states[i], part.first_layer, part.end_layer);
++                };
++                auto next = restore_trailing_singleton_dims(GGMLRunner::compute<float>(get_graph, n_threads, true), 3);
++                states[i] = std::move(next);
++            }
++            release_params_after_phase();
++            if (std::any_of(states.begin(), states.end(), [](const sd::Tensor<float>& s) { return s.empty(); })) {
++                return {};
++            }
++        }
++        return states;
++    }
++
+     std::string get_desc() override {
+         return "t5";
+     }
+@@ -354,18 +499,47 @@ struct T5Runner : public GGMLRunner {
+     ggml_tensor* forward(GGMLRunnerContext* ctx,
+                          ggml_tensor* input_ids,
+                          ggml_tensor* relative_position_bucket,
+-                         ggml_tensor* attention_mask = nullptr) {
+-        size_t N       = input_ids->ne[1];
+-        size_t n_token = input_ids->ne[0];
+-
+-        auto hidden_states = model.forward(ctx, input_ids, nullptr, attention_mask, relative_position_bucket);  // [N, n_token, model_dim]
++                         ggml_tensor* attention_mask = nullptr,
++                         ggml_tensor* inputs_embeds  = nullptr,
++                         int64_t first_layer         = 0,
++                         int64_t end_layer           = -1) {
++        auto hidden_states = model.forward(ctx, input_ids, nullptr, attention_mask, relative_position_bucket, inputs_embeds, first_layer, end_layer);  // [N, n_token, model_dim]
+         return hidden_states;
+     }
+ 
+     ggml_cgraph* build_graph(const sd::Tensor<int32_t>& input_ids_tensor,
+-                             const sd::Tensor<float>& attention_mask_tensor = {}) {
++                             const sd::Tensor<float>& attention_mask_tensor = {},
++                             const sd::Tensor<float>& hidden_states_tensor  = {},
++                             int64_t first_layer                            = 0,
++                             int64_t end_layer                              = -1) {
+         ggml_cgraph* gf             = ggml_new_graph(compute_ctx);
+-        ggml_tensor* input_ids      = make_input(input_ids_tensor);
++        ggml_tensor* input_ids      = nullptr;
++        ggml_tensor* inputs_embeds  = nullptr;
++        ggml_tensor* table          = model.host_token_table();
++        if (!hidden_states_tensor.empty()) {
++            input_ids     = sd::make_ggml_tensor(compute_ctx, input_ids_tensor, false);  // shape only, not in the graph
++            inputs_embeds = make_input(hidden_states_tensor);
++        } else if (table != nullptr && table->buffer != nullptr && ggml_backend_buffer_is_host(table->buffer)) {
++            input_ids         = sd::make_ggml_tensor(compute_ctx, input_ids_tensor, false);  // shape only, not in the graph
++            const int64_t dim = table->ne[0];
++            const int64_t n   = input_ids_tensor.numel();
++            token_embeddings_vec.resize(static_cast<size_t>(dim * n));
++            for (int64_t i = 0; i < n; ++i) {
++                const int32_t id = input_ids_tensor.data()[i];
++                GGML_ASSERT(id >= 0 && id < table->ne[1]);
++                const char* row = static_cast<const char*>(table->data) + static_cast<size_t>(id) * table->nb[1];
++                float* dst      = token_embeddings_vec.data() + i * dim;
++                if (table->type == GGML_TYPE_F32) {
++                    std::memcpy(dst, row, static_cast<size_t>(dim) * sizeof(float));
++                } else {
++                    ggml_get_type_traits(table->type)->to_float(row, dst, dim);
++                }
++            }
++            inputs_embeds = ggml_new_tensor_3d(compute_ctx, GGML_TYPE_F32, dim, input_ids->ne[0], input_ids->ne[1]);
++            set_backend_tensor_data(inputs_embeds, token_embeddings_vec.data());
++        } else {
++            input_ids = make_input(input_ids_tensor);
++        }
+         ggml_tensor* attention_mask = attention_mask_tensor.empty() ? nullptr : make_input(attention_mask_tensor);
+ 
+         relative_position_bucket_vec = compute_relative_position_bucket(static_cast<int>(input_ids->ne[0]), static_cast<int>(input_ids->ne[0]));
+@@ -384,7 +558,7 @@ struct T5Runner : public GGMLRunner {
+         set_backend_tensor_data(relative_position_bucket, relative_position_bucket_vec.data());
+ 
+         auto runner_ctx            = get_context();
+-        ggml_tensor* hidden_states = forward(&runner_ctx, input_ids, relative_position_bucket, attention_mask);
++        ggml_tensor* hidden_states = forward(&runner_ctx, input_ids, relative_position_bucket, attention_mask, inputs_embeds, first_layer, end_layer);
+ 
+         ggml_build_forward_expand(gf, hidden_states);
+ 
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 74842d8d128cf24b1da6645d8c7845f03150bf21..f0882d83e9656f0d615932447a856002fa23bdaf 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -161,6 +161,28 @@ static const char* safe_cstr(const char* p) {
+     return p != nullptr ? p : "";
+ }
+ 
++// umT5's token table stays in host memory (T5HostTokenTable), so placement counts the other weights only.
++static size_t text_encoder_device_bytes(const ModelLoader& loader) {
++    size_t bytes = 0;
++    for (const auto& item : loader.get_tensor_storage_map()) {
++        const std::string& name = item.first;
++        if (name.rfind("text_encoders", 0) != 0 || name.find(".shared.weight") != std::string::npos) {
++            continue;
++        }
++        TensorStorage ts = item.second;
++        if (ts.expected_type != GGML_TYPE_COUNT) {
++            ts.type = ts.expected_type;
++        }
++        bytes += static_cast<size_t>(ts.nbytes());
++    }
++    return bytes;
++}
++
++// An offloaded umT5 goes to the device in parts of this size: each part is uploaded once and encodes both prompts.
++constexpr size_t kTextPartBytes = static_cast<size_t>(3) * 1024 * 1024 * 1024;
++// Activations of one umT5 prompt (512 tokens at most).
++constexpr size_t kTextComputeBytes = static_cast<size_t>(256) * 1024 * 1024;
++
+ static bool is_blank(const char* p) {
+     return p == nullptr || p[0] == '\0';
+ }
+@@ -439,14 +461,24 @@ bool WanPipeline::build_components(const ModelLoader& loader, std::string* error
+                  measured / (1024.0 * 1024.0 * 1024.0), latent_w, latent_h, runtime_->fit_frames());
+     }
+ 
++    const size_t text_bytes = text_encoder_device_bytes(loader);
++    runtime_->set_component_memory_estimator([text_bytes](const ModelLoader&, const std::vector<std::string>& prefixes) {
++        return prefixes.size() == 1 && prefixes[0] == "text_encoders" ? text_bytes : size_t{0};
++    });
+     const size_t eff_budget = runtime_->effective_budget_bytes();
+     size_t remaining_free = eff_budget;
+     const bool diffusion_offload = runtime_->dit_offload_params_to_cpu() ||
+                                    runtime_->plan_component_offload(loader, "model.diffusion_model", remaining_free);
+     const bool te_offload = runtime_->clip_offload_params_to_cpu() ||
+                             runtime_->plan_component_offload(loader, "text_encoders", remaining_free);
++    // An offloaded text encoder is staged for the prompts and released before sampling (prepare_text_conditions).
++    text_offload_ = te_offload;
+     const bool vae_offload = runtime_->vae_offload_params_to_cpu() ||
+-                             runtime_->plan_component_offload(loader, "first_stage_model", remaining_free);
++                             (te_offload && !diffusion_offload
++                                  ? runtime_->plan_component_offload_beside_phase(
++                                        loader, "first_stage_model",
++                                        text_phase_bytes(text_bytes), remaining_free)
++                                  : runtime_->plan_component_offload(loader, "first_stage_model", remaining_free));
+     runtime_->finalize_auto_segment_budget(eff_budget);
+ 
+     conditioner_ = std::make_shared<T5CLIPEmbedder>(runtime_->clip_backend(),
+@@ -569,12 +601,38 @@ void WanPipeline::configure_runtime_flags() {
+     }
+ }
+ 
++// Read umT5's token table from the mapped model file instead of a host copy: a prompt needs a few hundred of its rows. The
++// layers of an offloaded encoder keep a host copy. Every request needs all of them, and the system's file cache drops pages
++// when other programs read files, so a request could wait for 10 GB from disk.
++void WanPipeline::bind_text_weights() {
++    if (ggml_backend_is_cpu(runtime_->clip_backend())) {
++        return;
++    }
++    const auto& storage = loader_->get_tensor_storage_map();
++    std::map<std::string, ggml_tensor*> tensors;
++    conditioner_->get_param_tensors(tensors);
++    for (auto it = tensors.begin(); it != tensors.end();) {
++        const auto file = storage.find(it->first);
++        const bool same = file != storage.end() && file->second.type == it->second->type &&
++                          static_cast<size_t>(file->second.nbytes()) == ggml_nbytes(it->second);
++        const bool table = it->first.find(".shared.weight") != std::string::npos;
++        it = same && table ? std::next(it) : tensors.erase(it);
++    }
++    const size_t bytes = ed_mapped_weights::bind(storage, loader_->file_paths(), tensors);
++    LOG_INFO("wan text encoder: token table (%.2f GB) read from the mapped model file", bytes / (1024.0 * 1024.0 * 1024.0));
++}
++
++size_t WanPipeline::text_phase_bytes(size_t text_bytes) const {
++    return std::min(text_bytes, kTextPartBytes) + runtime_->phase_staging_headroom_bytes(kTextComputeBytes);
++}
++
+ bool WanPipeline::register_tensors(PipelineTensorRegistry& registry, std::string* error) {
+     if (!conditioner_ || !diffusion_ || !vae_) {
+         return set_error(error, "WanPipeline components are not initialized");
+     }
+ 
+     if (!stage_weights_) {
++        bind_text_weights();
+         conditioner_->alloc_params_buffer();
+         conditioner_->get_param_tensors(registry.tensors());
+     }
+@@ -995,19 +1053,24 @@ bool WanPipeline::prepare_text_conditions(const ed_video_generation_params_t* pa
+     condition_params.adm_in_channels = static_cast<int>(diffusion_->get_adm_in_channels());
+ 
+     const int64_t start_ms = ggml_time_ms();
+-    conditions->cond = conditioner_->get_learned_condition(runtime_->n_threads(), condition_params);
+-    conditions->cond.c_concat = concat_latent;
+-    conditions->cond.c_vector = clip_vision_output;
+-
++    std::vector<ConditionerParams> prompts{condition_params};
++    if (wants_uncond(params)) {
++        prompts.push_back(condition_params);
++        prompts.back().text = safe_cstr(params->negative_prompt);
++    }
++    const bool staged = text_offload_ && !stage_weights_ &&
++                        text_phase_bytes(kTextPartBytes) <= runtime_->phase_staging_budget_bytes();
++    auto encoded = conditioner_->get_learned_conditions(runtime_->n_threads(), prompts, staged ? kTextPartBytes : 0);
++    for (SDCondition& condition : encoded) {
++        condition.c_concat = concat_latent;
++        condition.c_vector = clip_vision_output;
++    }
++    conditions->cond = std::move(encoded[0]);
+     if (conditions->cond.c_crossattn.empty()) {
+         return set_error(error, "Wan text condition is empty");
+     }
+-
+-    if (wants_uncond(params)) {
+-        condition_params.text = safe_cstr(params->negative_prompt);
+-        conditions->uncond = conditioner_->get_learned_condition(runtime_->n_threads(), condition_params);
+-        conditions->uncond.c_concat = concat_latent;
+-        conditions->uncond.c_vector = clip_vision_output;
++    if (encoded.size() > 1) {
++        conditions->uncond = std::move(encoded[1]);
+     }
+ 
+     const int64_t end_ms = ggml_time_ms();
+@@ -1733,6 +1796,9 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+     }
+     WanVideoConditionPack conditions;
+     emit_phase_marker("encode", "begin");
++    if (stage_weights_ && !mmap_weights_) {
++        bind_text_weights();
++    }
+     if (stage_weights_ && !load_weights(*conditioner_, *loader_, load_threads_, mmap_weights_, {"model.", "first_stage_model.", "tae."})) {
+         drop_weights(*conditioner_);
+         set_error(error, "failed to load the Wan text encoder weights");
+diff --git a/src/dit_models/pipelines/wan_pipeline.hpp b/src/dit_models/pipelines/wan_pipeline.hpp
+index 181e987ceddea3158dd7026ba3f4ee8af88bcf3c..62ba0c8a41da7dc6acaa69e9765a96bc637594d4 100644
+--- a/src/dit_models/pipelines/wan_pipeline.hpp
++++ b/src/dit_models/pipelines/wan_pipeline.hpp
+@@ -77,6 +77,7 @@ private:
+ 
+     bool using_tae_for_main_ = false;
+     bool ti2v_reference_enabled_ = false;
++    bool text_offload_ = false;
+     // stage_weights: text-encoder, DiT and VAE weights are loaded for their phase and freed after it.
+     bool stage_weights_ = false;
+     bool mmap_weights_ = false;
+@@ -89,6 +90,9 @@ private:
+     bool build_components(const ModelLoader& loader, std::string* error);
+     bool ensure_vae_weights(std::string* error);
+     bool register_tensors(PipelineTensorRegistry& registry, std::string* error);
++    void bind_text_weights();
++    // Device memory an offloaded text encoder needs while it encodes the prompts.
++    size_t text_phase_bytes(size_t text_bytes) const;
+     void configure_runtime_flags();
+     void build_ignore_tensors(PipelineTensorRegistry& registry) const;
+ 

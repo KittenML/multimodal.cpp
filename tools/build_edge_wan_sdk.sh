@@ -239,6 +239,10 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # 9.8 s on the 5090. F16 and BF16 weights; ED_CUDA_WAN_FUSED=0 restores the ggml graph.
     patches+=(edge_wan_cuda_fused_block.patch)
     ggml_patches+=(edge_wan_cuda_fused_block_ggml.patch)
+    # umT5: token rows are read on the host from the mapped model file, and an encoder that does not stay on the GPU is
+    # uploaded once per request, in parts of at most 3 GiB, for both prompts. Its layers keep their copy in host memory: the
+    # system's file cache drops pages, and then every request would read them from disk. Output byte-identical.
+    patches+=(edge_wan_cuda_text_parts.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
