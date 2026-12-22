@@ -1,9 +1,10 @@
-// Scales a picture down to the largest side an engine takes.
+// Scales and cuts a picture to a size an engine takes.
 #pragma once
 
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 namespace vc {
 
@@ -38,6 +39,17 @@ inline void fit_side(std::string& pixels, int& w, int& h, int channels, int most
   const int to_w = std::max(1, int(std::lround(w / k))), to_h = std::max(1, int(std::lround(h / k)));
   pixels = narrowed(pixels, w, h, channels, to_w);
   pixels = narrowed(pixels, h, to_w, channels, to_h);
+  w = to_w, h = to_h;
+}
+
+// Cuts the sides to multiples of `step` around the centre.
+inline void cut_sides(std::string& pixels, int& w, int& h, int channels, int step) {
+  const int to_w = w / step * step, to_h = h / step * step, left = (w - to_w) / 2, top = (h - to_h) / 2;
+  if (to_w == w && to_h == h) return;
+  std::string out;
+  out.reserve(size_t(to_w) * to_h * channels);
+  for (int y = 0; y < to_h; ++y) out.append(pixels, (size_t(top + y) * w + left) * channels, size_t(to_w) * channels);
+  pixels = std::move(out);
   w = to_w, h = to_h;
 }
 
