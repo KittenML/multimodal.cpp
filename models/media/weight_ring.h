@@ -1,5 +1,7 @@
 // Streams mapped weights to a GPU without keeping a page-locked copy of the model: worker threads copy the next chunks from
-// the mapped file into a small page-locked ring while earlier chunks cross the bus on a copy queue of their own.
+// the mapped file into a small page-locked ring while earlier chunks cross the bus on a copy queue of their own. The ring fits
+// in the CPU's last-level cache, so a byte is read from memory once. In a ring larger than the cache it is also written to
+// memory and read back for the bus, and memory bandwidth, not the bus, sets the pace.
 #pragma once
 
 #include <ggml-alloc.h>
@@ -126,7 +128,7 @@ class WeightRing {
   }
 
  private:
-  static constexpr size_t kChunk = size_t(16) << 20, kSlots = 12, kInFlight = kSlots / 2, kThreads = 4;
+  static constexpr size_t kChunk = size_t(1) << 20, kSlots = 16, kInFlight = 4, kThreads = 4;
   struct BackendFree { void operator()(ggml_backend_t backend) const { ggml_backend_free(backend); } };
   struct BufferFree { void operator()(ggml_backend_buffer_t buffer) const { ggml_backend_buffer_free(buffer); } };
   struct EventFree { void operator()(ggml_backend_event_t event) const { ggml_backend_event_free(event); } };
