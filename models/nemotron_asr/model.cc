@@ -706,7 +706,7 @@ void Model::decode(std::span<DecoderState* const> states, const float* frames, i
   const int streams = static_cast<int>(states.size());
   // The predictor multiplies one column per request. ggml's own CUDA kernel takes 4 to 16 columns and works in TF32
   // even with NVIDIA_TF32_OVERRIDE=0, so with TF32 turned off such a step is padded to 17, which goes to cuBLAS. With
-  // TF32 allowed the padding changes no arithmetic and costs about 8 % of the throughput of 8 to 32 requests.
+  // TF32 allowed the padding changes no precision and costs about 8 % of the throughput of 8 to 32 requests.
   static const bool tf32_off = [] {
     const char* value = std::getenv("NVIDIA_TF32_OVERRIDE");
     return value && std::strcmp(value, "0") == 0;
