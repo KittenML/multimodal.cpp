@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
                 flux_q4.memory_by_backend.at("cuda").source == "measured",
             "FLUX packed CUDA peaks should be labeled as measurements");
     require(flux.precisions.at("bf16").memory_by_backend.at("cuda").source == "measured" &&
-                mm::format_memory_gb(bf16_memory) == "22 GB",
+                mm::format_memory_gb(bf16_memory) == "15 GB",
             "FLUX CUDA BF16 should show its measured peak in decimal GB");
     mm::Precision memory_fallback;
     memory_fallback.memory_gb = 2.5;

@@ -105,7 +105,7 @@
           "memory_gb_source": "estimate"
         },
         "cuda": {
-          "memory_gb": 20.3959643841,
+          "memory_gb": 14.1,
           "memory_gb_source": "measured"
         },
         "rocm": {
@@ -230,7 +230,7 @@
           "memory_gb_source": "measured"
         },
         "cuda": {
-          "memory_gb": 10.353515625,
+          "memory_gb": 9.5,
           "memory_gb_source": "measured"
         },
         "rocm": {
@@ -307,7 +307,7 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 7.8984375,
+          "memory_gb": 7.05,
           "memory_gb_source": "measured"
         },
         "rocm": {
