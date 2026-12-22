@@ -1,0 +1,651 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 9fbc753..342a6bc 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -43,6 +43,7 @@
+ #include "ggml-cuda/pad.cuh"
+ #ifdef GGML_USE_HIP
+ #include "ggml-cuda/conv3d-wmma.cuh"
++#include "ggml-cuda/wan-dit-wmma.cuh"
+ #endif
+ #include "ggml-cuda/pool2d.cuh"
+ #include "ggml-cuda/quantize.cuh"
+@@ -6561,7 +6562,7 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+                 break;
+             }
+ #ifdef GGML_USE_HIP
+-            if (ggml_cuda_op_channel_norm_silu(ctx, dst)) {
++            if (ggml_cuda_op_channel_norm_silu(ctx, dst) || ggml_cuda_op_wan_dit(ctx, dst)) {
+                 break;
+             }
+ #endif
+@@ -8367,6 +8368,7 @@ static bool ggml_cuda_reserve_fused_scratch(ggml_backend_cuda_context & ctx, con
+     size_t size = 0;
+     for (int i = 0; i < cgraph->n_nodes; ++i) {
+         size = std::max(size, ggml_cuda_op_conv3d_scratch(cgraph->nodes[i]));
++        size = std::max(size, ggml_cuda_op_wan_dit_scratch(cgraph->nodes[i]));
+     }
+     if (size <= ctx.fused_scratch_size) {
+         return true;
+@@ -9300,7 +9302,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+                 return true;
+             }
+ #ifdef GGML_USE_HIP
+-            if (ggml_cuda_op_channel_norm_silu_supported(op)) {
++            if (ggml_cuda_op_channel_norm_silu_supported(op) || ggml_cuda_op_wan_dit_supported(op, ggml_cuda_info().devices[dev_ctx->device].cc)) {
+                 return true;
+             }
+ #endif
+diff --git a/src/ggml-cuda/wan-dit-wmma.cu b/src/ggml-cuda/wan-dit-wmma.cu
+new file mode 100644
+index 0000000..a6df0ee
+--- /dev/null
++++ b/src/ggml-cuda/wan-dit-wmma.cu
+@@ -0,0 +1,592 @@
++#include "wan-dit-wmma.cuh"
++#include "convert.cuh"
++#include "unary.cuh"
++
++#if defined(GGML_USE_HIP)
++
++#include "backend/ggml/ed_ggml_wan_dit_ext.hpp"
++
++namespace {
++
++typedef __bf16 bf16_t;
++typedef _Float16 f16_t;
++template <typename T, int N> using vec = T __attribute__((ext_vector_type(N)));
++
++#if defined(RDNA3)
++// A workgroup may span two compute units, whose local-memory accesses are not ordered against each other: wait for this
++// wave's own accesses to finish before signalling the barrier.
++static __device__ __forceinline__ void lds_barrier() {
++    asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
++    __syncthreads();
++}
++
++// Finish the products in acc before the memory accesses that follow. Without it the compiler moves the local reads of later
++// products up, and they do not fit in the registers.
++template <int N>
++static __device__ __forceinline__ void finish(vec<float, 8> (&acc)[N]) {
++#pragma unroll
++    for (int i = 0; i < N; ++i) {
++        asm volatile("" : "+v"(acc[i]) :: "memory");
++    }
++}
++
++static __device__ __forceinline__ vec<float, 8> wmma(vec<f16_t, 16> a, vec<f16_t, 16> b, vec<float, 8> c) {
++    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
++}
++static __device__ __forceinline__ vec<float, 8> wmma(vec<bf16_t, 16> a, vec<bf16_t, 16> b, vec<float, 8> c) {
++    return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
++}
++#endif  // RDNA3
++
++template <typename T>
++static __device__ __forceinline__ vec<T, 8> load8(const T * p) {
++    return *(const vec<T, 8> *) p;
++}
++template <typename T>
++static __device__ __forceinline__ vec<T, 8> load8(const float * p) {
++    const float4 a = ((const float4 *) p)[0], b = ((const float4 *) p)[1];
++    const vec<float, 8> v = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
++    return __builtin_convertvector(v, vec<T, 8>);
++}
++
++struct linear_params {
++    int M, N, K;
++    int run;  // rows that share one gate
++};
++
++// Y [N][M] = residual + gate * act(X [N][K] * A [M][K]^T + bias), accumulated in FP32.
++// A workgroup computes TM x TN outputs with WM x WN waves of SGM x SGN each; K streams through a double-buffered window of KC.
++// Each window is requested two windows ahead and waits in registers, which hides the memory latency.
++template <typename TA, typename TX, typename TY, bool GELU, bool RESIDUAL, int KC, int SGM, int SGN, int WM, int WN>
++static __global__ void __launch_bounds__(32 * WM * WN) wan_linear(
++        const TA * __restrict__ A, const TX * __restrict__ X, const float * __restrict__ bias, const float * __restrict__ residual,
++        const float * __restrict__ gate, TY * __restrict__ Y, const linear_params p) {
++#if defined(RDNA3)
++    constexpr int T = 32 * WM * WN, TM = SGM * WM, TN = SGN * WN, C = KC / 8;
++    constexpr int QA = TM * C / T, QX = TN * C / T;  // 8-value loads per thread and window
++    static_assert(QA * T == TM * C && QX * T == TN * C, "bad linear tile");
++    typedef vec<TA, 8> TA8;
++
++    __shared__ __attribute__((aligned(16))) TA8 la[2][C][TM];
++    __shared__ __attribute__((aligned(16))) TA8 lx[2][C][TN];
++
++    const int nn = (p.N + TN - 1) / TN;
++    const int m0 = blockIdx.x / nn * TM, n0 = blockIdx.x % nn * TN;
++    const int tid = threadIdx.x, lane = tid % 32, l16 = lane % 16, wm = tid / 32 % WM, wn = tid / 32 / WM;
++    const int phase = blockIdx.x % (p.K / KC) * KC;  // each workgroup starts at another K, which spreads the memory channels
++
++    vec<float, 8> acc[SGN / 16][SGM / 16] = {};
++    TA8 ra[QA], rx[QX], na[QA] = {}, nx[QX] = {};  // the next window and the one after it
++
++    auto fetch = [&](TA8 (&ra)[QA], TA8 (&rx)[QX], int k0) {
++        k0 += phase;
++        k0 -= k0 >= p.K ? p.K : 0;
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            const int i = tid + q * T, r = m0 + i / C;
++            ra[q] = r < p.M ? load8<TA>(A + (int64_t) r * p.K + k0 + i % C * 8) : TA8(0);
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            const int i = tid + q * T, r = n0 + i / C;
++            rx[q] = r < p.N ? load8<TA>(X + (int64_t) r * p.K + k0 + i % C * 8) : TA8(0);
++        }
++    };
++    auto store = [&](const int b) {
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            const int i = tid + q * T;
++            la[b][i % C][i / C] = ra[q];
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            const int i = tid + q * T;
++            lx[b][i % C][i / C] = rx[q];
++        }
++    };
++
++    fetch(ra, rx, 0);
++    store(0);
++    fetch(ra, rx, min(KC, p.K - KC));
++    int b = 0;
++#pragma clang loop unroll(disable)
++    for (int k0 = 0; k0 < p.K; k0 += KC) {
++        lds_barrier();
++        if (k0 + 2 * KC < p.K) {
++            fetch(na, nx, k0 + 2 * KC);
++        }
++#pragma unroll
++        for (int k = 0; k < C; k += 2) {
++            vec<TA, 16> fa[SGM / 16], fx[SGN / 16];
++#pragma unroll
++            for (int i = 0; i < SGM / 16; ++i) {
++                const int r = wm * SGM + i * 16 + l16;
++                fa[i].lo = la[b][k][r];
++                fa[i].hi = la[b][k + 1][r];
++            }
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++                const int r = wn * SGN + j * 16 + l16;
++                fx[j].lo = lx[b][k][r];
++                fx[j].hi = lx[b][k + 1][r];
++            }
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++#pragma unroll
++                for (int i = 0; i < SGM / 16; ++i) {
++                    acc[j][i] = wmma(fx[j], fa[i], acc[j][i]);
++                }
++            }
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++                finish(acc[j]);
++            }
++        }
++        b ^= 1;
++        if (k0 + KC < p.K) {
++            store(b);
++        }
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            ra[q] = na[q];
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            rx[q] = nx[q];
++        }
++    }
++
++    // Lanes 0-15 and 16-31 hold 16 neighbouring columns of rows 2 * l and 2 * l + 1, so every load and store covers whole cache lines
++#pragma unroll
++    for (int i = 0; i < SGM / 16; ++i) {
++        const int m = m0 + wm * SGM + i * 16 + l16;
++        if (m >= p.M) {
++            break;
++        }
++        const float bm = bias[m];
++#pragma unroll
++        for (int j = 0; j < SGN / 16; ++j) {
++#pragma unroll
++            for (int l = 0; l < 8; ++l) {
++                const int n = n0 + wn * SGN + j * 16 + 2 * l + lane / 16;
++                if (n >= p.N) {
++                    break;
++                }
++                float v = acc[j][i][l] + bm;
++                if constexpr (GELU) {
++                    v = ggml_cuda_op_gelu_single(v);
++                }
++                const int64_t o = (int64_t) n * p.M + m;
++                if constexpr (RESIDUAL) {
++                    v = residual[o] + v * (gate ? gate[(int64_t) (n / p.run) * p.M + m] : 1.0f);
++                }
++                Y[o] = (TY) v;
++            }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(A, X, bias, residual, gate, Y, p);
++    NO_DEVICE_CODE;
++#endif  // RDNA3
++}
++
++template <typename TA, typename TX, typename TY, bool GELU, bool RESIDUAL>
++static void launch_linear(const ggml_tensor * dst, const void * weight, const linear_params & p, cudaStream_t stream) {
++    constexpr int SGM = 64, SGN = 32, WM = 4, WN = 4, TM = SGM * WM, TN = SGN * WN;
++    const auto data = [&](int i) { return dst->src[i] ? dst->src[i]->data : nullptr; };
++    wan_linear<TA, TX, TY, GELU, RESIDUAL, 32, SGM, SGN, WM, WN><<<(p.M + TM - 1) / TM * ((p.N + TN - 1) / TN), 32 * WM * WN, 0, stream>>>(
++        (const TA *) weight, (const TX *) data(0), (const float *) data(2), (const float *) data(3), (const float *) data(4), (TY *) dst->data, p);
++}
++
++// With GELU the result has the 16-bit type of the weights, which the next product reads; otherwise F32
++template <typename TA, typename TX>
++static void launch_linear(const ggml_tensor * dst, const void * weight, const linear_params & p, const bool gelu, cudaStream_t stream) {
++    if (gelu) {
++        launch_linear<TA, TX, TA, true, false>(dst, weight, p, stream);
++    } else if (dst->src[3]) {
++        launch_linear<TA, TX, float, false, true>(dst, weight, p, stream);
++    } else {
++        launch_linear<TA, TX, float, false, false>(dst, weight, p, stream);
++    }
++}
++
++// Y [row][n] = layer_norm(X [row]) * (one + scale [row / run]) + shift [row / run]; a thread keeps its V columns in registers
++template <typename TY, int V>
++static __global__ void __launch_bounds__(256) wan_layer_norm(
++        const float * __restrict__ X, const float * __restrict__ scale, const float * __restrict__ shift, TY * __restrict__ Y,
++        const int n, const int run, const float one, const float eps) {
++    const int     tid = threadIdx.x;
++    const int64_t row = blockIdx.x;
++    const float * x = X + row * n, * a = scale + row / run * n, * b = shift + row / run * n;
++    float v[V], s = 0.0f, s2 = 0.0f;
++#pragma unroll
++    for (int i = 0; i < V; ++i) {
++        const int c = tid + i * 256;
++        v[i] = c < n ? x[c] : 0.0f;
++        s  += v[i];
++        s2 += v[i] * v[i];
++    }
++#pragma unroll
++    for (int o = 16; o > 0; o >>= 1) {
++        s  += __shfl_xor(s, o, 32);
++        s2 += __shfl_xor(s2, o, 32);
++    }
++    __shared__ float2 part[8];
++    if (tid % 32 == 0) {
++        part[tid / 32] = make_float2(s, s2);
++    }
++    __syncthreads();
++    s = s2 = 0.0f;
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        s  += part[i].x;
++        s2 += part[i].y;
++    }
++    const float mean = s / n, inv_std = rsqrtf(s2 / n - mean * mean + eps);
++#pragma unroll
++    for (int i = 0; i < V; ++i) {
++        const int c = tid + i * 256;
++        if (c < n) {
++            Y[row * n + c] = (TY) ((v[i] - mean) * inv_std * (one + a[c]) + b[c]);
++        }
++    }
++}
++
++template <typename TY>
++static void launch_layer_norm(const ggml_tensor * dst, const int run, const float one, cudaStream_t stream) {
++    const ggml_tensor * x = dst->src[0];
++    const int n = x->ne[0], rows = ggml_nrows(x);
++    const auto go = [&](auto kernel) {
++        kernel<<<rows, 256, 0, stream>>>((const float *) x->data, (const float *) dst->src[1]->data, (const float *) dst->src[2]->data, (TY *) dst->data, n, run, one, 1e-6f);
++    };
++    n <= 3072 ? go(wan_layer_norm<TY, 12>) : go(wan_layer_norm<TY, 20>);
++}
++
++// Attention. Queries: [head][n][128]. Keys and values are packed per chunk of 32 keys, in the order the kernel reads them:
++// keys [head][chunk][dim / 8][key % 32][dim % 8], values [head][chunk][key % 32 / 16][key % 2][dim][key % 16 / 2].
++constexpr int HEAD_DIM = edgedit::ggml_ext::kWanHeadDim, KEY_CHUNK = edgedit::ggml_ext::kWanKeyChunk;
++
++struct pack_params {
++    int n, rows, out_rows;  // columns, rows of X, rows per head of the output (the missing ones are zeros)
++    int kind;               // WanAttnPart: 0 query, 1 key, 2 value
++};
++
++// X [row][n] -> optional rms_norm * gamma -> optional rotary embedding pe [row][HEAD_DIM / 2][2][2] -> packed F16
++template <int V>
++static __global__ void __launch_bounds__(256) wan_attn_pack(
++        const float * __restrict__ X, const float * __restrict__ gamma, const float * __restrict__ pe, f16_t * __restrict__ Y, const pack_params p) {
++    const int tid = threadIdx.x, row = blockIdx.x;
++    const bool in = row < p.rows;
++    const float * x = X + (int64_t) (in ? row : 0) * p.n;
++    float v[V][2], s = 0.0f;
++#pragma unroll
++    for (int i = 0; i < V; ++i) {
++        const int c = (tid + i * 256) * 2;
++        v[i][0] = in && c < p.n ? x[c] : 0.0f;
++        v[i][1] = in && c < p.n ? x[c + 1] : 0.0f;
++        s += v[i][0] * v[i][0] + v[i][1] * v[i][1];
++    }
++    float scale = 1.0f;
++    if (gamma) {
++#pragma unroll
++        for (int o = 16; o > 0; o >>= 1) {
++            s += __shfl_xor(s, o, 32);
++        }
++        __shared__ float part[8];
++        if (tid % 32 == 0) {
++            part[tid / 32] = s;
++        }
++        __syncthreads();
++        s = 0.0f;
++#pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            s += part[i];
++        }
++        scale = rsqrtf(s / p.n + 1e-6f);
++    }
++#pragma unroll
++    for (int i = 0; i < V; ++i) {
++        const int c = (tid + i * 256) * 2;
++        if (c >= p.n) {
++            continue;
++        }
++        const int h = c / HEAD_DIM, d = c % HEAD_DIM;
++        float a = v[i][0], b = v[i][1];
++        if (gamma) {
++            a *= scale * gamma[c];
++            b *= scale * gamma[c + 1];
++        }
++        if (pe && in) {
++            const float * r = pe + ((int64_t) row * (HEAD_DIM / 2) + d / 2) * 4;
++            const float   t = a * r[0] + b * r[1];
++            b = a * r[2] + b * r[3];
++            a = t;
++        }
++        f16_t * y = Y + (int64_t) h * p.out_rows * HEAD_DIM;
++        const int64_t chunk = (int64_t) (row / KEY_CHUNK) * KEY_CHUNK * HEAD_DIM;
++        const int     key   = row % KEY_CHUNK;
++        if (p.kind == 0) {
++            y += (int64_t) row * HEAD_DIM + d;
++            y[0] = a;
++            y[1] = b;
++        } else if (p.kind == 1) {
++            y += chunk + (d / 8 * KEY_CHUNK + key) * 8 + d % 8;
++            y[0] = a;
++            y[1] = b;
++        } else {
++            y += chunk + ((key / 16 * 2 + key % 2) * HEAD_DIM + d) * 8 + key % 16 / 2;
++            y[0] = a;
++            y[8] = b;
++        }
++    }
++}
++
++struct attn_params {
++    int   heads, nq, nk;
++    float last_bonus;  // log2 of the number of times the last key counts
++};
++
++// Y [query][head * HEAD_DIM + d] = softmax(Q K^T / sqrt(HEAD_DIM)) V. A wave owns 16 queries of one head for all keys: its queries and
++// its 16 x HEAD_DIM outputs stay in registers, keys and values stream through double-buffered local memory shared by 16 waves.
++// Scores, weights sum and outputs are FP32; the products read F16 queries, keys, values and softmax weights.
++template <typename TY>
++static __global__ void __launch_bounds__(512) wan_attention(
++        const f16_t * __restrict__ Q, const f16_t * __restrict__ K, const f16_t * __restrict__ V, TY * __restrict__ Y, const attn_params p) {
++#if defined(RDNA3)
++    typedef vec<f16_t, 8> h8;
++    typedef vec<f16_t, 16> h16;
++    constexpr int D = HEAD_DIM / 16;
++    __shared__ __attribute__((aligned(16))) h8 lk[2][2 * D][KEY_CHUNK];
++    __shared__ __attribute__((aligned(16))) h8 lv[2][KEY_CHUNK / 8][HEAD_DIM];
++    static_assert(sizeof(lk) == 2 * 512 * sizeof(h8) && sizeof(lv) == sizeof(lk), "one 8-value load per thread and chunk");
++
++    const int tid = threadIdx.x, lane = tid % 32, l16 = lane % 16;
++    const int blocks = (p.nq + 255) / 256, head = blockIdx.x / blocks;
++    const int query = blockIdx.x % blocks * 256 + tid / 32 * 16 + l16;
++    const int chunks = (p.nk + KEY_CHUNK - 1) / KEY_CHUNK;
++    const h8 * gk = (const h8 *) K + (int64_t) head * chunks * 512, * gv = (const h8 *) V + (int64_t) head * chunks * 512;
++
++    h16 q[D];
++    {
++        const h8 * g = (const h8 *) Q + ((int64_t) head * p.nq + min(query, p.nq - 1)) * (2 * D);
++#pragma unroll
++        for (int t = 0; t < D; ++t) {
++            q[t].lo = g[2 * t];
++            q[t].hi = g[2 * t + 1];
++        }
++    }
++    const auto other_half = [](const uint32_t v) {  // value of the lane 16 away, which holds the other 8 keys of the same query
++        return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xfedcba98u, false, false);
++    };
++    const auto other_halff = [&](const float v) {
++        return __uint_as_float(other_half(__float_as_uint(v)));
++    };
++
++    vec<float, 8> o[D] = {};
++    float sum = 0.0f, top = -INFINITY;
++    const float scale = 0.08838834764831845f * 1.4426950408889634f;  // log2(e) / sqrt(HEAD_DIM): scores in powers of two
++
++    ((h8 *) lk[0])[tid] = gk[tid];
++    ((h8 *) lv[0])[tid] = gv[tid];
++    const int second = min(1, chunks - 1) * 512 + tid;
++    h8 nk = gk[second], nv = gv[second], nnk = nk, nnv = nv;  // the next chunk and the one after it, requested early to hide the memory latency
++#pragma clang loop unroll(disable)
++    for (int ch = 0; ch < chunks; ++ch) {
++        const int b = ch & 1;
++        lds_barrier();
++        const bool more = ch + 1 < chunks;
++        if (ch + 2 < chunks) {
++            nnk = gk[(ch + 2) * 512 + tid];
++            nnv = gv[(ch + 2) * 512 + tid];
++        }
++#pragma unroll
++        for (int j = 0; j < KEY_CHUNK / 16; ++j) {
++            vec<float, 8> sums[1] = {}, & s = sums[0];  // scores of keys 2 * l (lanes 0-15) or 2 * l + 1 (lanes 16-31)
++#pragma unroll
++            for (int t = 0; t < D; ++t) {
++                h16 k;
++                k.lo = lk[b][2 * t][j * 16 + l16];
++                k.hi = lk[b][2 * t + 1][j * 16 + l16];
++                s = wmma(k, q[t], s);
++                finish(sums);
++            }
++            s *= scale;
++            if (!more) {
++#pragma unroll
++                for (int l = 0; l < 8; ++l) {
++                    const int key = ch * KEY_CHUNK + j * 16 + 2 * l + lane / 16;
++                    s[l] = key < p.nk - 1 ? s[l] : key == p.nk - 1 ? s[l] + p.last_bonus : -INFINITY;
++                }
++            }
++            float m = s[0];
++#pragma unroll
++            for (int l = 1; l < 8; ++l) {
++                m = fmaxf(m, s[l]);
++            }
++            m = fmaxf(m, other_halff(m));
++            if (m > top) {
++                const float f = __builtin_amdgcn_exp2f(top - m);
++#pragma unroll
++                for (int t = 0; t < D; ++t) {
++                    o[t] *= f;
++                }
++                sum *= f;
++                top = m;
++            }
++            union { h8 h; uint32_t u[4]; } mine, even, odd;
++#pragma unroll
++            for (int l = 0; l < 8; ++l) {
++                const f16_t w = (f16_t) __builtin_amdgcn_exp2f(s[l] - top);
++                mine.h[l] = w;
++                sum += (float) w;
++            }
++#pragma unroll
++            for (int l = 0; l < 4; ++l) {
++                const uint32_t theirs = other_half(mine.u[l]);
++                even.u[l] = lane < 16 ? mine.u[l] : theirs;
++                odd.u[l]  = lane < 16 ? theirs : mine.u[l];
++            }
++            h16 w;
++            w.lo = even.h;
++            w.hi = odd.h;
++#pragma unroll
++            for (int t = 0; t < D; ++t) {
++                h16 v;
++                v.lo = lv[b][2 * j][t * 16 + l16];
++                v.hi = lv[b][2 * j + 1][t * 16 + l16];
++                o[t] = wmma(v, w, o[t]);
++                asm volatile("" : "+v"(o[t]) :: "memory");
++            }
++        }
++        if (more) {
++            ((h8 *) lk[b ^ 1])[tid] = nk;
++            ((h8 *) lv[b ^ 1])[tid] = nv;
++        }
++        nk = nnk;
++        nv = nnv;
++    }
++    if (query >= p.nq) {
++        return;
++    }
++    const float inv = 1.0f / (sum + other_halff(sum));
++#pragma unroll
++    for (int t = 0; t < D; ++t) {
++#pragma unroll
++        for (int l = 0; l < 8; ++l) {
++            Y[(int64_t) query * p.heads * HEAD_DIM + head * HEAD_DIM + t * 16 + 2 * l + lane / 16] = (TY) (o[t][l] * inv);
++        }
++    }
++#else
++    GGML_UNUSED_VARS(Q, K, V, Y, p);
++    NO_DEVICE_CODE;
++#endif  // RDNA3
++}
++
++static bool is_f32(const ggml_tensor * t) {
++    return t && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t);
++}
++
++// t holds one row of n values for every "run" of the rows of x
++static bool runs_of(const ggml_tensor * t, const int64_t n, const int64_t rows) {
++    return is_f32(t) && t->ne[0] == n && rows % ggml_nrows(t) == 0;
++}
++
++}  // namespace
++
++bool ggml_cuda_op_wan_dit_supported(const ggml_tensor * dst, const int cc) {
++    using namespace edgedit::ggml_ext;
++    const ggml_tensor * x = dst->src[0];
++    if (!GGML_CUDA_CC_IS_RDNA3(cc) || dst->op != GGML_OP_CUSTOM || x == nullptr || !ggml_is_contiguous(x) || !ggml_is_contiguous(dst)) {
++        return false;
++    }
++    const int64_t rows = ggml_nrows(x);
++    if (const int flag = wan_dit_custom_flag(dst, kWanLinearCustomMagic)) {
++        const ggml_tensor * w = dst->src[1];
++        const bool gelu = flag == 2;
++        const ggml_type half_type = wan_activation_type(w->type);
++        return half_type != GGML_TYPE_COUNT && (half_type == w->type || ggml_get_to_fp16_cuda(w->type)) && ggml_is_contiguous(w) && w->ne[0] == x->ne[0] && ggml_nrows(w) == w->ne[1] &&
++               x->ne[0] % 32 == 0 && (x->type == GGML_TYPE_F32 || x->type == half_type) && dst->type == (gelu ? half_type : GGML_TYPE_F32) &&
++               !(gelu && dst->src[3]) && !(dst->src[4] && !dst->src[3]) &&
++               is_f32(dst->src[2]) && ggml_nelements(dst->src[2]) == w->ne[1] &&
++               (!dst->src[3] || (is_f32(dst->src[3]) && ggml_are_same_shape(dst->src[3], dst))) &&
++               (!dst->src[4] || runs_of(dst->src[4], w->ne[1], rows));
++    }
++    if (wan_dit_custom_flag(dst, kWanLayerNormCustomMagic)) {
++        return is_f32(x) && (dst->type == GGML_TYPE_F16 || dst->type == GGML_TYPE_BF16) && x->ne[0] <= 20 * 256 &&
++               runs_of(dst->src[1], x->ne[0], rows) && runs_of(dst->src[2], x->ne[0], rows) && ggml_nrows(dst->src[1]) == ggml_nrows(dst->src[2]);
++    }
++    if (wan_dit_custom_flag(dst, kWanAttnPackCustomMagic)) {
++        const ggml_tensor * gamma = dst->src[1], * pe = dst->src[2];
++        return is_f32(x) && rows == x->ne[1] && x->ne[0] % HEAD_DIM == 0 && x->ne[0] <= 10 * 512 && dst->type == GGML_TYPE_F16 &&
++               (!gamma || (is_f32(gamma) && ggml_nelements(gamma) == x->ne[0])) &&
++               (!pe || (is_f32(pe) && ggml_nelements(pe) == rows * HEAD_DIM * 2));
++    }
++    if (WanAttentionKeys keys; is_wan_attention(dst, &keys)) {
++        const ggml_tensor * k = dst->src[1], * v = dst->src[2];
++        return x->type == GGML_TYPE_F16 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 && x->ne[0] % HEAD_DIM == 0 && k->ne[0] == x->ne[0] &&
++               ggml_are_same_shape(k, v) && ggml_is_contiguous(k) && ggml_is_contiguous(v) && keys.n > 0 && k->ne[1] == GGML_PAD(keys.n, KEY_CHUNK) &&
++               (dst->type == GGML_TYPE_F16 || dst->type == GGML_TYPE_BF16 || dst->type == GGML_TYPE_F32);
++    }
++    return false;
++}
++
++size_t ggml_cuda_op_wan_dit_scratch(const ggml_tensor * dst) {
++    using namespace edgedit::ggml_ext;
++    return wan_dit_custom_flag(dst, kWanLinearCustomMagic) && ggml_is_quantized(dst->src[1]->type) ? ggml_nelements(dst->src[1]) * sizeof(half) : 0;
++}
++
++bool ggml_cuda_op_wan_dit(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    using namespace edgedit::ggml_ext;
++    const ggml_tensor * x = dst->src[0];
++    const int rows = ggml_nrows(x);
++    if (const int flag = wan_dit_custom_flag(dst, kWanLinearCustomMagic)) {
++        linear_params p;
++        p.M     = dst->ne[0];
++        p.N     = rows;
++        p.K     = x->ne[0];
++        p.run   = dst->src[4] ? rows / ggml_nrows(dst->src[4]) : rows;
++        const bool f32 = x->type == GGML_TYPE_F32, gelu = flag == 2;
++        const ggml_tensor * w = dst->src[1];
++        const void * weight = w->data;
++        if (ggml_is_quantized(w->type)) {
++            weight = ctx.fused_scratch;
++            ggml_get_to_fp16_cuda(w->type)(w->data, (half *) ctx.fused_scratch, ggml_nelements(w), ctx.stream());
++        }
++        if (w->type == GGML_TYPE_BF16) {
++            f32 ? launch_linear<bf16_t, float>(dst, weight, p, gelu, ctx.stream()) : launch_linear<bf16_t, bf16_t>(dst, weight, p, gelu, ctx.stream());
++        } else {
++            f32 ? launch_linear<f16_t, float>(dst, weight, p, gelu, ctx.stream()) : launch_linear<f16_t, f16_t>(dst, weight, p, gelu, ctx.stream());
++        }
++        return true;
++    }
++    if (const int flag = wan_dit_custom_flag(dst, kWanLayerNormCustomMagic)) {
++        const int   run = rows / ggml_nrows(dst->src[1]);
++        const float one = flag == 2 ? 1.0f : 0.0f;
++        dst->type == GGML_TYPE_F16 ? launch_layer_norm<f16_t>(dst, run, one, ctx.stream()) : launch_layer_norm<bf16_t>(dst, run, one, ctx.stream());
++        return true;
++    }
++    const auto data = [&](int i) { return dst->src[i] ? (const float *) dst->src[i]->data : nullptr; };
++    if (const int flag = wan_dit_custom_flag(dst, kWanAttnPackCustomMagic)) {
++        const pack_params p = {(int) x->ne[0], rows, (int) dst->ne[1], (int) flag - 1};
++        const auto go = [&](auto kernel) {
++            kernel<<<p.out_rows, 256, 0, ctx.stream()>>>(data(0), data(1), data(2), (f16_t *) dst->data, p);
++        };
++        p.n <= 6 * 512 ? go(wan_attn_pack<6>) : go(wan_attn_pack<10>);
++        return true;
++    }
++    if (WanAttentionKeys keys; is_wan_attention(dst, &keys)) {
++        const attn_params p = {(int) (x->ne[0] / HEAD_DIM), rows, (int) keys.n, log2f((float) keys.repeats)};
++        const auto go = [&](auto kernel, auto * y) {
++            kernel<<<(p.nq + 255) / 256 * p.heads, 512, 0, ctx.stream()>>>((const f16_t *) data(0), (const f16_t *) data(1), (const f16_t *) data(2), y, p);
++        };
++        switch (dst->type) {
++            case GGML_TYPE_F16:  go(wan_attention<f16_t>, (f16_t *) dst->data); break;
++            case GGML_TYPE_BF16: go(wan_attention<bf16_t>, (bf16_t *) dst->data); break;
++            default:             go(wan_attention<float>, (float *) dst->data); break;
++        }
++        return true;
++    }
++    return false;
++}
++
++#endif  // GGML_USE_HIP
+diff --git a/src/ggml-cuda/wan-dit-wmma.cuh b/src/ggml-cuda/wan-dit-wmma.cuh
+new file mode 100644
+index 0000000..638666e
+--- /dev/null
++++ b/src/ggml-cuda/wan-dit-wmma.cuh
+@@ -0,0 +1,9 @@
++#pragma once
++
++// Fused Wan transformer nodes on RDNA3 cooperative matrices (WMMA), see backend/ggml/ed_ggml_wan_dit_ext.hpp
++
++#include "common.cuh"
++
++bool ggml_cuda_op_wan_dit_supported(const ggml_tensor * dst, int cc);
++bool ggml_cuda_op_wan_dit(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++size_t ggml_cuda_op_wan_dit_scratch(const ggml_tensor * dst);  // bytes of ctx.fused_scratch the node needs, 0 for other nodes

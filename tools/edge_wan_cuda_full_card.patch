@@ -1,0 +1,352 @@
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu b/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
+index 95cb392ddb1498ded9586ba4e7cf1880b5814821..74b930f1c86b95d1b7c0230af70263da9a8fba7b 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
++++ b/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
+@@ -258,6 +258,27 @@ __global__ void conv3d_output_transform(const float * __restrict__ p, const floa
+     }
+ }
+ 
++// Scratch memory of one node. Rows of blocks per pass: bounded (at least one row), whatever the video size.
++struct conv3d_scratch {
++    int     rows;
++    int64_t u, v, y; // values per Winograd point: kernel and input (F16), output (F32)
++    int64_t inv;     // 1/RMS of the input pixels (F32)
++};
++
++template <int M>
++conv3d_scratch conv3d_plan(const conv3d_shape & s, const conv3d_source & src, const bool norm) {
++    using P = winograd<M>;
++    constexpr int64_t pass_bytes = 256ll << 20;
++    const int64_t row_bytes = (int64_t) P::N*P::N*s.tw*((int64_t) s.T_in*s.IC*sizeof(half) + (int64_t) s.OC*sizeof(float));
++    conv3d_scratch m;
++    m.rows = (int) std::min<int64_t>((s.H + M - 1)/M, std::max<int64_t>(1, pass_bytes/row_bytes));
++    m.u    = (int64_t) (s.T_in - s.T_out + 1)*s.IC*s.OC;
++    m.v    = (int64_t) m.rows*s.tw*s.T_in*s.IC;
++    m.y    = (int64_t) m.rows*s.tw*s.OC;
++    m.inv  = norm ? (int64_t) (src.T_front + src.T_x)*(s.W >> src.upscale)*(s.H >> src.upscale) : 0;
++    return m;
++}
++
+ template <int M>
+ void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, conv3d_source src, const conv3d_shortcut & add, const ggml_tensor * w, const float * bias, float * dst) {
+     using P = winograd<M>;
+@@ -267,13 +288,11 @@ void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, conv3d_
+     const int     th     = (s.H + M - 1)/M;
+     cudaStream_t  stream = ctx.stream();
+ 
+-    // Rows of blocks per pass: bounded scratch (at least one row), whatever the video size.
+-    constexpr int64_t scratch_bytes = 256ll << 20;
+-    const int64_t row_bytes = (int64_t) points*s.tw*((int64_t) s.T_in*s.IC*sizeof(half) + (int64_t) s.OC*sizeof(float));
+-    const int     rows      = (int) std::min<int64_t>(th, std::max<int64_t>(1, scratch_bytes/row_bytes));
+-    const int64_t stride_u  = K*s.OC;
+-    const int64_t stride_v  = (int64_t) rows*s.tw*s.T_in*s.IC;
+-    const int64_t stride_y  = (int64_t) rows*s.tw*s.OC;
++    const conv3d_scratch scratch = conv3d_plan<M>(s, src, src.gamma != nullptr);
++    const int     rows     = scratch.rows;
++    const int64_t stride_u = scratch.u;
++    const int64_t stride_v = scratch.v;
++    const int64_t stride_y = scratch.y;
+ 
+     ggml_cuda_pool_alloc<half>  u(ctx.pool(), points*stride_u);
+     ggml_cuda_pool_alloc<half>  v(ctx.pool(), points*stride_v);
+@@ -290,7 +309,7 @@ void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, conv3d_
+     ggml_cuda_pool_alloc<float> inv(ctx.pool());
+     if (src.gamma != nullptr) {
+         const int64_t pixels = (int64_t) (s.W >> src.upscale)*(s.H >> src.upscale);
+-        src.inv = inv.alloc((src.T_front + src.T_x)*pixels);
++        src.inv = inv.alloc(scratch.inv);
+         if (src.T_front > 0) {
+             conv3d_inverse_rms<<<dim3((unsigned) ((src.T_front*pixels + 255)/256)), 256, 0, stream>>>(src.front, inv.get(), src.T_front*pixels, s.IC);
+         }
+@@ -325,6 +344,32 @@ void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, conv3d_
+     }
+ }
+ 
++conv3d_source source_of(const ggml_tensor * dst) {
++    const ggml_tensor * x = dst->src[1], * f = dst->src[3], * gamma = dst->src[4];
++    conv3d_source src;
++    src.x       = (const float *) x->data;
++    src.front   = f != nullptr ? (const float *) f->data : nullptr;
++    src.T_zero  = dst->op_params[12];
++    src.T_front = f != nullptr ? (int) f->ne[2] : 0;
++    src.T_x     = (int) x->ne[2];
++    src.upscale = dst->op_params[13];
++    src.gamma   = gamma != nullptr ? (const float *) gamma->data : nullptr;
++    src.inv     = nullptr;
++    return src;
++}
++
++conv3d_shape shape_of(const ggml_tensor * dst, const conv3d_source & src) {
++    conv3d_shape s;
++    s.W     = (int) dst->ne[0];
++    s.H     = (int) dst->ne[1];
++    s.T_out = (int) dst->ne[2];
++    s.T_in  = src.T_zero + src.T_front + src.T_x;
++    s.IC    = dst->op_params[9];
++    s.OC    = dst->op_params[11];
++    s.tw    = dst->src[0]->ne[0] == 1 ? s.W : (s.W + 3)/4;
++    return s;
++}
++
+ } // namespace
+ 
+ bool ed_cuda_conv3d_supported(const ggml_tensor * dst) {
+@@ -369,26 +414,10 @@ bool ed_cuda_conv3d_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
+     if (!ed_cuda_conv3d_supported(dst)) {
+         return false;
+     }
+-    const ggml_tensor * w = dst->src[0], * x = dst->src[1], * b = dst->src[2], * f = dst->src[3];
+-    const int32_t * p = dst->op_params;
+-
+-    conv3d_source src;
+-    src.x       = (const float *) x->data;
+-    src.front   = f != nullptr ? (const float *) f->data : nullptr;
+-    src.T_zero  = p[12];
+-    src.T_front = f != nullptr ? (int) f->ne[2] : 0;
+-    src.T_x     = (int) x->ne[2];
+-    src.upscale = p[13];
+-    src.gamma   = dst->src[4] != nullptr ? (const float *) dst->src[4]->data : nullptr;
+-    src.inv     = nullptr;
+-
+-    conv3d_shape s;
+-    s.W     = (int) dst->ne[0];
+-    s.H     = (int) dst->ne[1];
+-    s.T_out = (int) dst->ne[2];
+-    s.T_in  = src.T_zero + src.T_front + src.T_x;
+-    s.IC    = p[9];
+-    s.OC    = p[11];
++    const ggml_tensor * w = dst->src[0], * b = dst->src[2];
++    const int32_t *     p = dst->op_params;
++    const conv3d_source src = source_of(dst);
++    const conv3d_shape  s   = shape_of(dst, src);
+ 
+     conv3d_shortcut add = {};
+     if (const ggml_tensor * a = dst->src[6]) {
+@@ -404,11 +433,21 @@ bool ed_cuda_conv3d_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
+ 
+     const float * bias = b != nullptr ? (const float *) b->data : nullptr;
+     if (w->ne[0] == 1) {
+-        s.tw = s.W;
+         conv3d_run<1>(ctx, s, src, add, w, bias, (float *) dst->data);
+     } else {
+-        s.tw = (s.W + 3)/4;
+         conv3d_run<4>(ctx, s, src, add, w, bias, (float *) dst->data);
+     }
+     return true;
+ }
++
++size_t ed_cuda_conv3d_scratch_bytes(const ggml_tensor * dst) {
++    if (!ed_cuda_conv3d_supported(dst)) {
++        return 0;
++    }
++    const conv3d_source  src  = source_of(dst);
++    const conv3d_shape   s    = shape_of(dst, src);
++    const bool           norm = dst->src[4] != nullptr, unit = dst->src[0]->ne[0] == 1;
++    const conv3d_scratch m    = unit ? conv3d_plan<1>(s, src, norm) : conv3d_plan<4>(s, src, norm);
++    const int64_t      points = unit ? winograd<1>::N*winograd<1>::N : winograd<4>::N*winograd<4>::N;
++    return points*((m.u + m.v)*sizeof(half) + m.y*sizeof(float)) + m.inv*sizeof(float);
++}
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_conv3d.h b/src/core/backend/ggml/cuda/ed_cuda_conv3d.h
+index 6485a27b92d641e324a7bb4ca38c614af4e13c6b..8e8bbc997e2dff1ce36ad6b765988dd0aa8f05e6 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_conv3d.h
++++ b/src/core/backend/ggml/cuda/ed_cuda_conv3d.h
+@@ -21,3 +21,6 @@ struct ggml_backend_cuda_context;
+ //   [14] f, [15] shortcut frames to skip
+ bool ed_cuda_conv3d_supported(const ggml_tensor * dst);
+ bool ed_cuda_conv3d_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
++// Memory that the node takes from the backend's scratch pool while it runs.
++size_t ed_cuda_conv3d_scratch_bytes(const ggml_tensor * dst);
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu
+index ea37802b8fc89cfd6609aae6d43bd1e404d62566..86f90d7387cb534b908063ef67558a82efd9c55f 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu
++++ b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu
+@@ -263,3 +263,13 @@ bool ed_cuda_wan_dit_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
+     }
+     return true;
+ }
++
++size_t ed_cuda_wan_dit_scratch_bytes(const ggml_tensor * dst) {
++    const Op op = edgedit::ggml_ext::wan_dit::op_of(dst);
++    if (op == Op::None || op == Op::NormModulate || op == Op::NormAffine || op == Op::Attention) {
++        return 0;
++    }
++    // multiply(): x in the type of the weights; run(): the raw product
++    const ggml_tensor * x = dst->src[0], * w = dst->src[1];
++    return ((x->type == GGML_TYPE_F32 ? ggml_nelements(x) : 0) + (op == Op::Gelu ? 0 : w->ne[1]*x->ne[1]))*sizeof(half);
++}
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_wan_dit.h b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.h
+index 1e93b4676e746646ab2ccfcc7d8473d0a0e0c5fe..454728b18f148d9b2689a0d6cb7d7b60826ac08e 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_wan_dit.h
++++ b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.h
+@@ -7,3 +7,6 @@ struct ggml_backend_cuda_context;
+ // Fused nodes of the Wan transformer block (backend/ggml/ed_ggml_wan_dit_ext.hpp).
+ bool ed_cuda_wan_dit_supported(const ggml_tensor * dst);
+ bool ed_cuda_wan_dit_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++
++// Memory that the node takes from the backend's scratch pool while it runs, 0 for any other node.
++size_t ed_cuda_wan_dit_scratch_bytes(const ggml_tensor * dst);
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index e67e2e872e072c860bc84da087c86a268482f89a..ca5bb7a8502995593e13b25aa650fcb3cd7eca13 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -34,6 +34,9 @@
+ #include "ggml-alloc.h"
+ #include "ggml-backend.h"
+ #include "ggml.h"
++#if defined(ED_ENABLE_CUDA_CONV3D)
++#include "ggml-cuda.h"
++#endif
+ #include "backend/ggml/ed_ggml_attention_ext.hpp"
+ #include "backend/ggml/ed_ggml_norm_ext.hpp"
+ #include "backend/ggml/ed_ggml_sage_attn_ext.hpp"
+@@ -2771,6 +2774,9 @@ protected:
+ 
+     bool flash_attn_enabled    = false;
+     bool conv2d_direct_enabled = false;
++    // Make sure that the device has room for the operators' scratch memory before a graph runs. Without it a full device
++    // ends the process in the middle of the graph.
++    bool reserve_scratch_memory = false;
+     bool circular_x_enabled    = false;
+     bool circular_y_enabled    = false;
+ 
+@@ -6715,6 +6721,13 @@ protected:
+             }
+             return std::nullopt;
+         }
++#if defined(ED_ENABLE_CUDA_CONV3D)
++        if (reserve_scratch_memory && !ggml_backend_cuda_reserve_scratch(runtime_backend, gf)) {
++            LOG_ERROR("%s: not enough device memory for the scratch of the graph", get_desc().c_str());
++            free_compute_buffer();
++            return std::nullopt;
++        }
++#endif
+         int64_t t_alloc_end = ggml_time_ms();
+         if (profile_out != nullptr) {
+             profile_out->alloc_ms = t_alloc_end - t_alloc_begin;
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index 940b2dfd24e4b776d66781c8723e25155a1e7ffb..0cceb0ab251c38a07c8d27b333644209ff9dc786 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -1693,7 +1693,7 @@ struct T5CLIPEmbedder : public Conditioner {
+         return chunks;
+     }
+ 
+-    // encoded: T5 output of each chunk
++    // encoded: T5 output of each chunk. An empty one (the encoder did not fit on the device) gives an empty condition.
+     SDCondition join_chunks(const TokensAndWeights& token_and_weights,
+                             const std::vector<Chunk>& chunks,
+                             sd::Tensor<float>* encoded,
+@@ -1702,7 +1702,9 @@ struct T5CLIPEmbedder : public Conditioner {
+         sd::Tensor<float> hidden_states;
+         for (size_t i = 0; i < chunks.size(); ++i) {
+             const Chunk& chunk = chunks[i];
+-            GGML_ASSERT(!encoded[i].empty());
++            if (encoded[i].empty()) {
++                return {};
++            }
+             auto chunk_hidden_states = apply_token_weights(std::move(encoded[i]), chunk.weights);
+ 
+             if (zero_out_masked) {
+@@ -1782,7 +1784,7 @@ struct T5CLIPEmbedder : public Conditioner {
+         }
+         auto encoded = t5->compute_staged(n_threads, inputs, parts);
+         if (encoded.empty()) {
+-            return Conditioner::get_learned_conditions(n_threads, prompts, 0);
++            return std::vector<SDCondition>(prompts.size());
+         }
+         std::vector<SDCondition> conditions;
+         sd::Tensor<float>* next = encoded.data();
+diff --git a/src/dit_models/components/text_encoders/t5.hpp b/src/dit_models/components/text_encoders/t5.hpp
+index 7764d3bf8712866af2ce20d1b27a547f9c7a8667..664fced65ad73b8ede31e56f47ede5ac4d93396e 100644
+--- a/src/dit_models/components/text_encoders/t5.hpp
++++ b/src/dit_models/components/text_encoders/t5.hpp
+@@ -394,6 +394,7 @@ struct T5Runner : public GGMLRunner {
+             params.relative_attention = false;
+         }
+         const bool host_token_table = is_umt5 && !ggml_backend_is_cpu(runtime_backend);
++        reserve_scratch_memory      = is_umt5;
+         model = T5(params, host_token_table);
+         model.init(params_ctx, tensor_storage_map, prefix);
+     }
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index f0261108583d487ea3e0ea0b6d8bd5184b3e715b..fcb416710a7d4f5777ec76f52a3393897dd2f000 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -3265,6 +3265,7 @@ namespace WAN {
+                      bool decode_only                               = false,
+                      SDVersion version                              = VERSION_WAN2)
+             : decode_only(decode_only), ae(decode_only, version == VERSION_WAN2_2_TI2V), VAE(version, backend, offload_params_to_cpu) {
++            reserve_scratch_memory = true;
+             ae.init(params_ctx, tensor_storage_map, prefix);
+         }
+ 
+@@ -4986,6 +4987,7 @@ namespace WAN {
+                   const std::string prefix                       = "",
+                   SDVersion version                              = VERSION_WAN2)
+             : GGMLRunner(backend, offload_params_to_cpu) {
++            reserve_scratch_memory = true;
+             wan_params.num_layers = 0;
+             for (auto pair : tensor_storage_map) {
+                 std::string tensor_name = pair.first;
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index e8c8a40abac786919984841c0d100290736d545f..5200232f6e70ab705449a3a324cd4b9f1315b218 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -178,7 +178,8 @@ static size_t text_encoder_device_bytes(const ModelLoader& loader) {
+     return bytes;
+ }
+ 
+-// An offloaded umT5 goes to the device in parts of this size: each part is uploaded once and encodes both prompts.
++// An offloaded umT5 goes to the device in parts of this size, or layer by layer when that does not fit: each part is
++// uploaded once and encodes both prompts.
+ constexpr size_t kTextPartBytes = static_cast<size_t>(3) * 1024 * 1024 * 1024;
+ // Activations of one umT5 prompt (512 tokens at most).
+ constexpr size_t kTextComputeBytes = static_cast<size_t>(256) * 1024 * 1024;
+@@ -1058,17 +1059,19 @@ bool WanPipeline::prepare_text_conditions(const ed_video_generation_params_t* pa
+         prompts.push_back(condition_params);
+         prompts.back().text = safe_cstr(params->negative_prompt);
+     }
+-    const bool staged = text_offload_ && !stage_weights_ &&
+-                        text_phase_bytes(kTextPartBytes) <= runtime_->phase_staging_budget_bytes();
+-    auto encoded = conditioner_->get_learned_conditions(runtime_->n_threads(), prompts, staged ? kTextPartBytes : 0);
++    size_t part_bytes = 0;
++    if (text_offload_ && !stage_weights_) {
++        part_bytes = text_phase_bytes(kTextPartBytes) <= runtime_->phase_staging_budget_bytes() ? kTextPartBytes : 1;
++    }
++    auto encoded = conditioner_->get_learned_conditions(runtime_->n_threads(), prompts, part_bytes);
+     for (SDCondition& condition : encoded) {
++        if (condition.c_crossattn.empty()) {
++            return set_error(error, "Wan text encoding failed");
++        }
+         condition.c_concat = concat_latent;
+         condition.c_vector = clip_vision_output;
+     }
+     conditions->cond = std::move(encoded[0]);
+-    if (conditions->cond.c_crossattn.empty()) {
+-        return set_error(error, "Wan text condition is empty");
+-    }
+     if (encoded.size() > 1) {
+         conditions->uncond = std::move(encoded[1]);
+     }
+@@ -1642,12 +1645,14 @@ ed_status_t WanPipeline::decode_video_latent(const sd::Tensor<float>& latent,
+         LOG_INFO("wan vae decode: %.2f GB without tiles, %.2f GB free, tiles %s", untiled / (1024.0 * 1024.0 * 1024.0),
+                  runtime_->phase_staging_budget_bytes() / (1024.0 * 1024.0 * 1024.0), tiling.enabled ? "on" : "off");
+     }
+-    sd::Tensor<float> video = vae_->decode(runtime_->n_threads(),
+-                                           vae_latent,
+-                                           tiling,
+-                                           true,
+-                                           runtime_->circular_x(),
+-                                           runtime_->circular_y());
++    const auto decode = [&](const ed_tiling_params_t& tiles) {
++        return vae_->decode(runtime_->n_threads(), vae_latent, tiles, true, runtime_->circular_x(), runtime_->circular_y());
++    };
++    sd::Tensor<float> video = decode(tiling);
++    if (video.empty() && requested_tiling.enabled && !tiling.enabled) {  // another program took the memory just now
++        LOG_WARN("wan vae decode: whole frames did not fit, using tiles");
++        video = decode(requested_tiling);
++    }
+     emit_phase_marker("decode", "end");
+     const int64_t t1 = ggml_time_ms();
+     LOG_INFO("wan vae decode completed, taking %.2fs", (t1 - t0) / 1000.0f);

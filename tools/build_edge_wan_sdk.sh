@@ -99,6 +99,7 @@ if [[ $gpu == ios ]]; then
     patches+=(edge_wan_ios_mmap_windows.patch edge_wan_apple_cpu_text.patch edge_wan_ios_cpu_vae.patch)
 fi
 patches+=(edge_umt5_real_prefix.patch)  # umT5 encodes only the real prompt tokens (padding is masked, then zeroed)
+patches+=(edge_wan_prompt_clean.patch)  # Wan prompts cleaned like the publisher's (white space, curly quotes, full-width ASCII, HTML entities) and cut at 512 tokens
 if [[ $gpu == cuda && ${MM_EDGE_LTX_COMPACT:-0} != 1 ]]; then
     # Not with MM_EDGE_LTX_COMPACT=1: the LTX residency patches rewrite the same ggml_extend.hpp code.
     # Offloaded umT5 on CUDA (measured RTX 4090, Wan2.2 TI2V-5B BF16): ED_T5_HOST_EMBED=1 gathers the token-embedding rows on
@@ -266,6 +267,36 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     # do not fit in memory, stay on the route above. The patch does not apply on the route that streams BF16 weights.
     [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
 fi
+# CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
+# does not take keeps ggml's operators.
+if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]; then
+    # VAE: each 3x3x3 causal convolution is one node (Winograd F(4x4,3x3) in W and H, cuBLAS batched GEMM, F32 sums) with
+    # its padding, feature cache, nearest upscale and bias, in place of im2col_3d + mul_mat + copies. ED_CUDA_CONV3D=0
+    # restores im2col_3d.
+    patches+=(edge_wan_cuda_conv3d.patch)
+    ggml_patches+=(edge_wan_cuda_conv3d_ggml.patch)
+    # DiT: norm + modulation, Q/K norm + RoPE + head split, GELU and gated residual run as one kernel each and hand the
+    # 16-bit matmuls their inputs directly. With the attention kernel below, sampling 16.2 -> 11.0 s on the 4090 and 13.3 ->
+    # 9.8 s on the 5090. F16 and BF16 weights; ED_CUDA_WAN_FUSED=0 restores the ggml graph.
+    patches+=(edge_wan_cuda_fused_block.patch)
+    ggml_patches+=(edge_wan_cuda_fused_block_ggml.patch)
+    # umT5: token rows are read on the host from the mapped model file, and an encoder that does not stay on the GPU is
+    # uploaded once per request, in parts of at most 3 GiB, for both prompts. Its layers keep their copy in host memory: the
+    # system's file cache drops pages, and then every request would read them from disk. Output byte-identical.
+    patches+=(edge_wan_cuda_text_parts.patch)
+    # VAE decode: feature caches are copied early and norm + SiLU + shortcut run inside the convolution, so whole frames
+    # fit beside the DiT (5 GB at 768x448x49). Tiles, which overlap, are used only when whole frames do not fit. With the
+    # convolution node, decode 6.4 -> 2.4 s on the 4090 and 4.6 -> 1.45 s on the 5090; PSNR against the publisher's FP32
+    # decoder 37.5-58.8 -> 65.2-84.9 dB (no blended borders).
+    patches+=(edge_wan_cuda_whole_frames.patch)
+    # DiT attention: F16 products with F32 sums and an F32 online softmax for unmasked heads of width 128. One
+    # self-attention 1.59 -> 1.18 ms on the 5090, 1.83 -> 1.75 ms on the 4090.
+    patches+=(edge_wan_cuda_attention.patch)
+    # Full card: the scratch memory of a graph's operators is reserved before the graph runs, so a request that does not fit
+    # returns an error where ggml would end the process. An encoder part that does not fit is uploaded layer by layer.
+    patches+=(edge_wan_cuda_full_card.patch)
+    ggml_patches+=(edge_wan_cuda_full_card_ggml.patch)
+fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
 # fused modulate / gated residual HIP kernels; audio VAE compute buffer released after decode; async weight upload stream
@@ -339,6 +370,18 @@ if [[ $gpu == rocm ]]; then
     ggml_patches+=(edge_ggml_bf16_gemm_f32_out.patch edge_ggml_hip_bf16_blaslt.patch edge_ggml_bf16_round_fusion.patch
                    edge_ggml_hip_bf16_vec.patch edge_ggml_hip_bf16_batched_cvt.patch
                    edge_ggml_hip_blaslt_bias_fusion.patch)
+    # Wan on Radeon RX 7000 (cooperative matrices), used when the GPU supports the nodes; other GPUs keep the portable graph.
+    # VAE: a 3D convolution kernel without an im2col buffer that also reads the feature cache, upsamples and adds the
+    # shortcut. The whole clip is decoded at once when that fits in memory, else in tiles.
+    patches+=(edge_wan_hip_vae_fused.patch)
+    ggml_patches+=(edge_ggml_hip_conv3d_wmma.patch)
+    # Transformer: linear layers that also apply GELU or the gate and shortcut, layer norm, rotary embedding with key/value
+    # packing, and attention, with activations kept in the 16-bit type of the weights. Padding rows of the text count once.
+    patches+=(edge_wan_hip_dit_fused.patch)
+    ggml_patches+=(edge_ggml_hip_wan_dit_wmma.patch)
+    # Full card: a text encoder that does not fit gives an error instead of ending the process, and a failed run frees its
+    # memory for the next request.
+    patches+=(edge_wan_hip_full_card.patch)
 fi
 if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
@@ -419,6 +462,8 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
         edge_ggml_cuda_im2col_3d.patch) printf 'cuda_im2col_3d_columns enabled\n' ;;
         edge_ggml_hip_mmq_bias.patch) printf 'hip_mmq_bias_fusion enabled\n' ;;
         edge_ggml_hip_cpy_index32.patch) printf 'hip_cpy_index32 enabled\n' ;;
+        edge_ggml_hip_conv3d_wmma.patch) printf 'hip_conv3d_wmma enabled\n' ;;
+        edge_ggml_hip_wan_dit_wmma.patch) printf 'hip_wan_dit_wmma enabled\n' ;;
         *) continue ;;
     esac >>"$prefix/share/licenses/edge-dit/revisions.txt"
 done

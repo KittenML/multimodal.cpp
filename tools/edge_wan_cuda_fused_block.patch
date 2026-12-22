@@ -1,0 +1,523 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4584f382739aa5d664fcda07e159efa55cb60f04..10fa3b3dd9aa0a499981295abba6c0f868f6ba7e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -274,7 +274,8 @@ if(ED_GGML_CUDA)
+ endif()
+ 
+ if(ED_GGML_CUDA)
+-    target_sources(ggml-cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu)
++    target_sources(ggml-cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
++                                      ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu)
+     target_compile_definitions(ggml-cuda PRIVATE ED_ENABLE_CUDA_CONV3D)
+ endif()
+ 
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu
+new file mode 100644
+index 0000000000000000000000000000000000000000..248d4b6ec06cd0e7c5f780b2de18cb0a7650aab9
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu
+@@ -0,0 +1,252 @@
++#include "ed_cuda_wan_dit.h"
++
++#include "backend/ggml/ed_ggml_wan_dit_ext.hpp"
++#include "common.cuh"
++#include "unary.cuh"
++
++#include <cuda_bf16.h>
++#include <cuda_fp16.h>
++
++namespace {
++
++using edgedit::ggml_ext::wan_dit::Op;
++
++__device__ __forceinline__ float load(half v)        { return __half2float(v); }
++__device__ __forceinline__ float load(nv_bfloat16 v) { return __bfloat162float(v); }
++
++template <typename T> __device__ __forceinline__ T store(float v);
++template <> __device__ __forceinline__ float       store<float>(float v)       { return v; }
++template <> __device__ __forceinline__ half        store<half>(float v)        { return __float2half(v); }
++template <> __device__ __forceinline__ nv_bfloat16 store<nv_bfloat16>(float v) { return __float2bfloat16(v); }
++
++// One CUDA block per token in every kernel below; THREADS threads walk its columns.
++constexpr int THREADS = 1024;
++
++template <typename T>
++__global__ void wan_convert(const float * __restrict__ x, T * __restrict__ dst, const int cols) {
++    const int64_t row = blockIdx.x;
++    for (int c = threadIdx.x; c < cols; c += THREADS) {
++        dst[row*cols + c] = store<T>(x[row*cols + c]);
++    }
++}
++
++// affine: a = weight, b = bias. Otherwise a = scale, b = shift, one row per frame.
++template <typename T, bool affine>
++__global__ void wan_norm(const float * __restrict__ x, const float * __restrict__ a, const float * __restrict__ b, T * __restrict__ dst,
++                         const int cols, const int frame_tokens, const int64_t stride_a, const int64_t stride_b, const float eps) {
++    const int64_t row = blockIdx.x;
++    x   += row*cols;
++    dst += row*cols;
++    if constexpr (!affine) {
++        a += (row/frame_tokens)*stride_a;
++        b += (row/frame_tokens)*stride_b;
++    }
++
++    float2 sum = make_float2(0.0f, 0.0f);
++    for (int c = threadIdx.x; c < cols; c += THREADS) {
++        const float v = x[c];
++        sum.x += v;
++        sum.y += v*v;
++    }
++    extern __shared__ float2 partial2[];
++    sum = block_reduce<block_reduce_method::SUM, THREADS>(sum, partial2);
++    const float mean = sum.x/cols;
++    const float inv  = rsqrtf(sum.y/cols - mean*mean + eps);
++
++    for (int c = threadIdx.x; c < cols; c += THREADS) {
++        const float v = (x[c] - mean)*inv;
++        const float y = affine ? __fadd_rn(__fmul_rn(v, a[c]), b[c]) : __fadd_rn(__fadd_rn(v, __fmul_rn(v, a[c])), b[c]);
++        dst[c] = store<T>(y);
++    }
++}
++
++// Product y [tokens][cols] -> dst [heads][tokens][d_head]: bias, RMS norm over the token (norm != null), RoPE (pe != null).
++template <typename T, typename D, bool do_norm, bool do_rope>
++__global__ void wan_heads(const T * __restrict__ y, const float * __restrict__ bias, const float * __restrict__ norm, const float * __restrict__ pe,
++                          D * __restrict__ dst, const int cols, const int tokens, const int d_head, const float eps) {
++    const int row = blockIdx.x;
++    y += (int64_t) row*cols;
++
++    float scale = 1.0f;
++    if constexpr (do_norm) {
++        float sum = 0.0f;
++        for (int c = threadIdx.x; c < cols; c += THREADS) {
++            const float v = load(y[c]) + bias[c];
++            sum += v*v;
++        }
++        extern __shared__ float partial[];
++        sum   = block_reduce<block_reduce_method::SUM, THREADS>(sum, partial);
++        scale = rsqrtf(sum/cols + eps);
++    }
++    const auto value = [&](const int c) {
++        const float v = load(y[c]) + bias[c];
++        return do_norm ? scale*v*norm[c] : v;
++    };
++    for (int c = threadIdx.x; c < cols; c += THREADS) {
++        const int d = c % d_head;
++        float v;
++        if constexpr (do_rope) {
++            const float * m = pe + ((int64_t) row*(d_head/2) + d/2)*4 + (d & 1)*2;
++            v = __fadd_rn(__fmul_rn(value(c & ~1), m[0]), __fmul_rn(value(c | 1), m[1]));
++        } else {
++            v = value(c);
++        }
++        dst[((int64_t) (c/d_head)*tokens + row)*d_head + d] = store<D>(v);
++    }
++}
++
++template <typename T>
++__global__ void wan_gelu(T * __restrict__ y, const float * __restrict__ bias, const int cols) {
++    y += (int64_t) blockIdx.x*cols;
++    for (int c = threadIdx.x; c < cols; c += THREADS) {
++        y[c] = store<T>(ggml_cuda_op_gelu_single(load(y[c]) + bias[c]));
++    }
++}
++
++template <typename T>
++__global__ void wan_residual(const T * __restrict__ y, const float * __restrict__ bias, const float * __restrict__ res, const float * __restrict__ gate,
++                             float * __restrict__ dst, const int cols, const int frame_tokens, const int64_t stride_gate) {
++    const int64_t row = blockIdx.x;
++    const float * g = gate != nullptr ? gate + (row/frame_tokens)*stride_gate : nullptr;
++    for (int c = threadIdx.x; c < cols; c += THREADS) {
++        float v = load(y[row*cols + c]) + bias[c];
++        if (g != nullptr) {
++            v = __fmul_rn(v, g[c]);
++        }
++        dst[row*cols + c] = __fadd_rn(res[row*cols + c], v);
++    }
++}
++
++int64_t stride(const ggml_tensor * t, const int dim) { return t->nb[dim]/sizeof(float); }
++
++// w*x with w and x in type T, as ggml's own F16 and BF16 matrix multiply does it.
++template <typename T>
++void multiply(ggml_backend_cuda_context & ctx, const ggml_tensor * w, const ggml_tensor * x, T * out) {
++    const int in = w->ne[0], rows = w->ne[1], tokens = x->ne[1];
++    cudaStream_t stream = ctx.stream();
++    ggml_cuda_pool_alloc<T> converted(ctx.pool());
++    const T * px = (const T *) x->data;
++    if (x->type == GGML_TYPE_F32) {
++        px = converted.alloc((size_t) in*tokens);
++        wan_convert<T><<<tokens, THREADS, 0, stream>>>((const float *) x->data, converted.get(), in);
++        CUDA_CHECK(cudaGetLastError());
++    }
++    cublasHandle_t handle = ctx.cublas_handle();
++    CUBLAS_CHECK(cublasSetStream(handle, stream));
++    if constexpr (std::is_same_v<T, half>) {
++        const half one = 1.0f, zero = 0.0f;
++        CUBLAS_CHECK(cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, rows, tokens, in, &one, w->data, CUDA_R_16F, in, px, CUDA_R_16F, in,
++            &zero, out, CUDA_R_16F, rows, CUBLAS_COMPUTE_16F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++    } else {
++        const float one = 1.0f, zero = 0.0f;
++        CUBLAS_CHECK(cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, rows, tokens, in, &one, w->data, CUDA_R_16BF, in, px, CUDA_R_16BF, in,
++            &zero, out, CUDA_R_16BF, rows, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++    }
++}
++
++template <typename T, typename D>
++void run_heads(cudaStream_t stream, const T * y, const float * bias, const float * norm, const float * pe, ggml_tensor * dst, const float eps) {
++    const int d_head = dst->ne[0], tokens = dst->ne[1], cols = dst->ne[0]*dst->ne[2];
++    D * out = (D *) dst->data;
++    if (norm != nullptr && pe != nullptr) {
++        wan_heads<T, D, true, true><<<tokens, THREADS, 32*sizeof(float), stream>>>(y, bias, norm, pe, out, cols, tokens, d_head, eps);
++    } else if (norm != nullptr) {
++        wan_heads<T, D, true, false><<<tokens, THREADS, 32*sizeof(float), stream>>>(y, bias, norm, pe, out, cols, tokens, d_head, eps);
++    } else {
++        wan_heads<T, D, false, false><<<tokens, THREADS, 0, stream>>>(y, bias, norm, pe, out, cols, tokens, d_head, eps);
++    }
++}
++
++template <typename T>
++void run(ggml_backend_cuda_context & ctx, const Op op, ggml_tensor * dst) {
++    const ggml_tensor * x = dst->src[0];
++    const int     tokens = x->ne[1];
++    const float   eps    = edgedit::ggml_ext::wan_dit::eps_of(dst);
++    cudaStream_t  stream = ctx.stream();
++    const auto data = [&](const int i) { return dst->src[i] != nullptr ? (const float *) dst->src[i]->data : nullptr; };
++
++    if (op == Op::NormModulate) {
++        const ggml_tensor * shift = dst->src[1], * scale = dst->src[2];
++        wan_norm<T, false><<<tokens, THREADS, 32*sizeof(float2), stream>>>(data(0), data(2), data(1), (T *) dst->data, (int) x->ne[0],
++            (int) (tokens/scale->ne[2]), stride(scale, 2), stride(shift, 2), eps);
++    } else if (op == Op::NormAffine) {
++        wan_norm<T, true><<<tokens, THREADS, 32*sizeof(float2), stream>>>(data(0), data(1), data(2), (T *) dst->data, (int) x->ne[0], tokens, 0, 0, eps);
++    } else if (op == Op::Gelu) {
++        multiply<T>(ctx, dst->src[1], x, (T *) dst->data);
++        wan_gelu<T><<<tokens, THREADS, 0, stream>>>((T *) dst->data, data(2), (int) dst->ne[0]);
++    } else {
++        const ggml_tensor * w = dst->src[1];
++        ggml_cuda_pool_alloc<T> y(ctx.pool(), (size_t) w->ne[1]*tokens);
++        multiply<T>(ctx, w, x, y.get());
++        if (op == Op::Residual) {
++            const ggml_tensor * gate = dst->src[4];
++            wan_residual<T><<<tokens, THREADS, 0, stream>>>(y.get(), data(2), data(3), data(4), (float *) dst->data, (int) w->ne[1],
++                gate != nullptr ? (int) (tokens/gate->ne[2]) : tokens, gate != nullptr ? stride(gate, 2) : 0);
++        } else if (dst->type == GGML_TYPE_F32) {
++            run_heads<T, float>(stream, y.get(), data(2), data(3), data(4), dst, eps);
++        } else {
++            run_heads<T, half>(stream, y.get(), data(2), data(3), data(4), dst, eps);
++        }
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++bool is_f32(const ggml_tensor * t) { return t != nullptr && t->type == GGML_TYPE_F32; }
++bool is_vector(const ggml_tensor * t, const int64_t n) { return is_f32(t) && ggml_is_contiguous(t) && t->ne[0] == n && ggml_nelements(t) == n; }
++bool is_half(const ggml_type type) { return type == GGML_TYPE_F16 || type == GGML_TYPE_BF16; }
++
++// [dim, 1, frames] with a whole number of tokens per frame
++bool is_frame_rows(const ggml_tensor * t, const int64_t dim, const int64_t tokens) {
++    return is_f32(t) && t->nb[0] == sizeof(float) && t->ne[0] == dim && t->ne[1] == 1 && t->ne[3] == 1 && tokens % t->ne[2] == 0;
++}
++
++} // namespace
++
++bool ed_cuda_wan_dit_supported(const ggml_tensor * dst) {
++    const Op op = edgedit::ggml_ext::wan_dit::op_of(dst);
++    if (op == Op::None || ggml_cuda_info().devices[ggml_cuda_get_device()].cc < GGML_CUDA_CC_TURING) {
++        return false;
++    }
++    const ggml_tensor * x = dst->src[0];
++    if (x == nullptr || !ggml_is_contiguous(x) || x->ne[2]*x->ne[3] != 1 || !ggml_is_contiguous(dst)) {
++        return false;
++    }
++    const int64_t tokens = x->ne[1];
++    if (op == Op::NormModulate || op == Op::NormAffine) {
++        const int64_t dim = x->ne[0];
++        return is_f32(x) && is_half(dst->type) && (op == Op::NormAffine
++            ? is_vector(dst->src[1], dim) && is_vector(dst->src[2], dim)
++            : is_frame_rows(dst->src[1], dim, tokens) && is_frame_rows(dst->src[2], dim, tokens) && dst->src[1]->ne[2] == dst->src[2]->ne[2]);
++    }
++    const ggml_tensor * w = dst->src[1];
++    if (w == nullptr || !is_half(w->type) || !ggml_is_contiguous(w) || w->ne[2]*w->ne[3] != 1 || w->ne[0] != x->ne[0] ||
++        (x->type != GGML_TYPE_F32 && x->type != w->type) || !is_vector(dst->src[2], w->ne[1])) {
++        return false;
++    }
++    if (op == Op::Gelu) {
++        return dst->type == w->type;
++    }
++    if (op == Op::Residual) {
++        return is_f32(dst) && is_f32(dst->src[3]) && ggml_is_contiguous(dst->src[3]) && ggml_are_same_shape(dst, dst->src[3]) &&
++               (dst->src[4] == nullptr || is_frame_rows(dst->src[4], w->ne[1], tokens));
++    }
++    const ggml_tensor * norm = dst->src[3], * pe = dst->src[4];
++    return (dst->type == GGML_TYPE_F32 || dst->type == GGML_TYPE_F16) && dst->ne[0] % 2 == 0 && dst->ne[0]*dst->ne[2] == w->ne[1] &&
++           (norm == nullptr || is_vector(norm, w->ne[1])) &&
++           (pe == nullptr || (norm != nullptr && is_f32(pe) && ggml_is_contiguous(pe) && pe->ne[0] == 2 && pe->ne[1] == 2 &&
++                              pe->ne[2] == dst->ne[0]/2 && pe->ne[3] == tokens));
++}
++
++bool ed_cuda_wan_dit_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const Op op = edgedit::ggml_ext::wan_dit::op_of(dst);
++    if (op == Op::None) {
++        return false;
++    }
++    const ggml_type type = op == Op::NormModulate || op == Op::NormAffine ? dst->type : dst->src[1]->type;
++    if (type == GGML_TYPE_F16) {
++        run<half>(ctx, op, dst);
++    } else {
++        run<nv_bfloat16>(ctx, op, dst);
++    }
++    return true;
++}
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_wan_dit.h b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e93b4676e746646ab2ccfcc7d8473d0a0e0c5fe
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++#include "ggml.h"
++
++struct ggml_backend_cuda_context;
++
++// Fused nodes of the Wan transformer block (backend/ggml/ed_ggml_wan_dit_ext.hpp).
++bool ed_cuda_wan_dit_supported(const ggml_tensor * dst);
++bool ed_cuda_wan_dit_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp b/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f3faeab21017ecde2c4857e5a451118a4f9819f
+--- /dev/null
++++ b/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp
+@@ -0,0 +1,93 @@
++#pragma once
++
++#include "ggml.h"
++#include "ggml-backend.h"
++
++#include <cstdint>
++#include <cstring>
++#include <string>
++
++// Nodes of the Wan transformer block that keep F16 or BF16 data in that type between matrix multiplies: each one does a
++// multiply (or a LayerNorm) and the elementwise steps around it in a single pass over memory. CUDA kernels:
++// cuda/ed_cuda_wan_dit.cu. All builders return nullptr when the backend has no kernel for the node.
++namespace edgedit::ggml_ext::wan_dit {
++
++constexpr uint64_t kMagic = 0x57414e4449540000ull;
++
++enum class Op : uint32_t {
++    None = 0,
++    NormModulate,  // x, shift, scale            -> LayerNorm(x)*(1 + scale) + shift, F16/BF16
++    NormAffine,    // x, weight, bias            -> LayerNorm(x)*weight + bias, F16/BF16
++    Heads,         // x, w, b, [norm], [pe]      -> w*x + b, RMS norm, RoPE; [d_head, tokens, heads] F32 or F16
++    Gelu,          // x, w, b                    -> gelu(w*x + b), type of w
++    Residual,      // x, w, b, residual, [gate]  -> residual + gate*(w*x + b), F32
++};
++
++struct Header {  // ggml_custom_op_params
++    ggml_custom_op_t fun;
++    int              n_tasks;
++    void *           userdata;
++};
++constexpr int kEpsParam = 8;  // op_params index, after Header
++static_assert(sizeof(Header) <= kEpsParam*sizeof(int32_t) && (kEpsParam + 1)*sizeof(int32_t) <= GGML_MAX_OP_PARAMS, "op params");
++
++inline Op op_of(const ggml_tensor * t) {
++    if (t == nullptr || t->op != GGML_OP_CUSTOM) {
++        return Op::None;
++    }
++    Header h;
++    std::memcpy(&h, t->op_params, sizeof(h));
++    const uint64_t v = (uint64_t) (uintptr_t) h.userdata;
++    return (v & ~0xffffull) == kMagic ? (Op) (v & 0xffff) : Op::None;
++}
++
++inline float eps_of(const ggml_tensor * t) {
++    float eps;
++    std::memcpy(&eps, (const int32_t *) t->op_params + kEpsParam, sizeof(eps));
++    return eps;
++}
++
++inline void no_cpu_kernel(ggml_tensor *, int, int, void *) { GGML_ABORT("Wan block nodes have no CPU kernel"); }
++
++inline ggml_tensor * build(ggml_context * ctx, ggml_backend_t backend, Op op, ggml_type type, int64_t ne0, int64_t ne1, int64_t ne2,
++                           float eps, std::initializer_list<ggml_tensor *> src) {
++    ggml_tensor * args[5] = {};
++    int n = 0;
++    for (ggml_tensor * s : src) {
++        args[n++] = s;
++    }
++    void * tag = (void *) (uintptr_t) (kMagic | (uint64_t) op);
++    ggml_tensor * t = ggml_custom_4d(ctx, type, ne0, ne1, ne2, 1, args, n, no_cpu_kernel, GGML_N_TASKS_MAX, tag);
++    std::memcpy((int32_t *) t->op_params + kEpsParam, &eps, sizeof(eps));
++    ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
++    const char * name = dev != nullptr ? ggml_backend_dev_name(dev) : nullptr;
++    return name != nullptr && std::string(name).find("CUDA") != std::string::npos && ggml_backend_supports_op(backend, t) ? t : nullptr;
++}
++
++// x [dim, tokens] F32; shift and scale [dim, 1, frames] F32, one row for tokens/frames consecutive tokens
++inline ggml_tensor * norm_modulate(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x, ggml_tensor * shift, ggml_tensor * scale,
++                                   float eps, ggml_type type) {
++    return build(ctx, backend, Op::NormModulate, type, x->ne[0], x->ne[1], 1, eps, {x, shift, scale});
++}
++
++inline ggml_tensor * norm_affine(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x, ggml_tensor * weight, ggml_tensor * bias,
++                                 float eps, ggml_type type) {
++    return build(ctx, backend, Op::NormAffine, type, x->ne[0], x->ne[1], 1, eps, {x, weight, bias});
++}
++
++// norm [dim] F32 or null; pe [2, 2, d_head/2, tokens] F32 or null (interleaved pairs)
++inline ggml_tensor * heads(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x, ggml_tensor * w, ggml_tensor * b, ggml_tensor * norm,
++                           ggml_tensor * pe, int64_t n_head, float eps, ggml_type type) {
++    return build(ctx, backend, Op::Heads, type, w->ne[1]/n_head, x->ne[1], n_head, eps, {x, w, b, norm, pe});
++}
++
++inline ggml_tensor * gelu(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x, ggml_tensor * w, ggml_tensor * b) {
++    return build(ctx, backend, Op::Gelu, w->type, w->ne[1], x->ne[1], 1, 0.0f, {x, w, b});
++}
++
++inline ggml_tensor * residual(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x, ggml_tensor * w, ggml_tensor * b,
++                              ggml_tensor * res, ggml_tensor * gate) {
++    return build(ctx, backend, Op::Residual, GGML_TYPE_F32, w->ne[1], x->ne[1], 1, 0.0f, {x, w, b, res, gate});
++}
++
++} // namespace edgedit::ggml_ext::wan_dit
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index e2c93beff6ab0eb5da0e75dd926d93c54e9ec534..11407a8784b5850ff20dfa08d9e4c9d8a55623e3 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -18,6 +18,7 @@
+ #include "backend/ggml/ed_ggml_attention_ext.hpp"
+ #include "backend/ggml/ed_ggml_modulation_ext.hpp"
+ #include "backend/ggml/ed_ggml_conv3d_ext.hpp"
++#include "backend/ggml/ed_ggml_wan_dit_ext.hpp"
+ #include "backend/ggml/ed_ggml_norm_ext.hpp"
+ #include "parallel/sp_parallel.hpp"
+ 
+@@ -4134,9 +4135,104 @@ namespace WAN {
+         return ggml_add(ctx, residual, modulate_mul(ctx, x, gate));
+     }
+ 
++    // Fused CUDA nodes for the transformer block (ed_ggml_wan_dit_ext.hpp). ED_CUDA_WAN_FUSED=0 builds the plain graph.
++    static bool wan_cuda_fused_enabled(GGMLRunnerContext* ctx) {
++#if defined(ED_ENABLE_CUDA_CONV3D) && !defined(ED_ENABLE_CUDNN_SDPA)
++        static const bool on = [] {
++            const char* e = std::getenv("ED_CUDA_WAN_FUSED");
++            return e == nullptr || e[0] != '0';
++        }();
++        return on && ctx->flash_attn_enabled && ctx->weight_adapter == nullptr && !edgedit::ggml_ext::sage_attn_enabled();
++#else
++        (void)ctx;
++        return false;
++#endif
++    }
++
+     class WanAttentionBlock : public GGMLBlock {
+     protected:
+         int64_t dim;
++        int64_t num_heads;
++        float eps;
++
++        // The block on fused nodes: the same matrix multiplies and arithmetic as forward(), with the token data kept in
++        // the type of the weights in between and no key/value padding (ggml's flash attention takes any key count).
++        // Returns nullptr when a node is not supported (quantized or F32 weights, other backends).
++        ggml_tensor* forward_fused(GGMLRunnerContext* ctx,
++                                   ggml_tensor* x,
++                                   ggml_tensor* e,
++                                   ggml_tensor* pe,
++                                   ggml_tensor* context) {
++            namespace dit = edgedit::ggml_ext::wan_dit;
++            if (!wan_cuda_fused_enabled(ctx) || x->ne[2] != 1 || context->ne[2] != 1 || pe == nullptr ||
++                std::dynamic_pointer_cast<WanT2VCrossAttention>(blocks["cross_attn"]) == nullptr) {
++                return nullptr;
++            }
++            std::map<std::string, ggml_tensor*> p;
++            get_param_tensors(p, "");
++            const auto get = [&](const std::string& name) {
++                auto it = p.find(name);
++                return it != p.end() ? it->second : nullptr;
++            };
++            ggml_context* c       = ctx->ggml_ctx;
++            ggml_backend_t be     = ctx->backend;
++            const ggml_tensor* w0 = get("ffn.0.weight");
++            if (w0 == nullptr || (w0->type != GGML_TYPE_F16 && w0->type != GGML_TYPE_BF16)) {
++                return nullptr;
++            }
++            const ggml_type type = w0->type;
++            const auto shift_row = [&](int i) {  // [dim, 1, frames]
++                return ggml_view_3d(c, e, dim, 1, e->ne[2], e->nb[1], e->nb[2], i * e->nb[1]);
++            };
++            const auto heads = [&](ggml_tensor* in, const std::string& name, const char* norm, ggml_tensor* rope, ggml_type out) -> ggml_tensor* {
++                ggml_tensor* n = norm != nullptr ? get(norm) : nullptr;
++                if (norm != nullptr && n == nullptr) {
++                    return nullptr;
++                }
++                return dit::heads(c, be, in, get(name + ".weight"), get(name + ".bias"), n, rope, num_heads, eps, out);
++            };
++            const auto attention = [&](const std::string& name, ggml_tensor* in, ggml_tensor* kv, ggml_tensor* rope) -> ggml_tensor* {
++                const std::string norm_q = name + ".norm_q.weight", norm_k = name + ".norm_k.weight";
++                ggml_tensor* q = heads(in, name + ".q", norm_q.c_str(), rope, GGML_TYPE_F32);
++                ggml_tensor* k = heads(kv, name + ".k", norm_k.c_str(), rope, GGML_TYPE_F16);
++                ggml_tensor* v = heads(kv, name + ".v", nullptr, nullptr, GGML_TYPE_F16);
++                if (q == nullptr || k == nullptr || v == nullptr) {
++                    return nullptr;
++                }
++                ggml_tensor* a = ggml_flash_attn_ext(c, q, k, v, nullptr, 1.0f / std::sqrt(static_cast<float>(dim / num_heads)), 0, 0);
++                ggml_flash_attn_ext_set_prec(a, GGML_PREC_F32);
++                return ggml_backend_supports_op(be, a) ? ggml_reshape_2d(c, a, dim, in->ne[1]) : nullptr;
++            };
++            const auto residual = [&](ggml_tensor* in, const std::string& name, ggml_tensor* res, ggml_tensor* gate) {
++                return dit::residual(c, be, in, get(name + ".weight"), get(name + ".bias"), res, gate);
++            };
++
++            ggml_tensor* norm3_w = get("norm3.weight");
++            ggml_tensor* norm3_b = get("norm3.bias");
++            for (const char* name : {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.o", "cross_attn.q", "cross_attn.k",
++                                     "cross_attn.v", "cross_attn.o", "ffn.0", "ffn.2"}) {
++                const ggml_tensor* w = get(std::string(name) + ".weight");
++                if (w == nullptr || w->type != type || get(std::string(name) + ".bias") == nullptr) {
++                    return nullptr;
++                }
++            }
++            if (norm3_w == nullptr || norm3_b == nullptr) {
++                return nullptr;
++            }
++
++            e              = ggml_add(c, e, params["modulation"]);  // [dim, 6, frames]
++            ggml_tensor* y = dit::norm_modulate(c, be, x, shift_row(0), shift_row(1), eps, type);
++            if (y == nullptr || (y = attention("self_attn", y, y, pe)) == nullptr ||
++                (x = residual(y, "self_attn.o", x, shift_row(2))) == nullptr ||
++                (y = dit::norm_affine(c, be, x, norm3_w, norm3_b, eps, type)) == nullptr ||
++                (y = attention("cross_attn", y, context, nullptr)) == nullptr ||
++                (x = residual(y, "cross_attn.o", x, nullptr)) == nullptr ||
++                (y = dit::norm_modulate(c, be, x, shift_row(3), shift_row(4), eps, type)) == nullptr ||
++                (y = dit::gelu(c, be, y, get("ffn.0.weight"), get("ffn.0.bias"))) == nullptr) {
++                return nullptr;
++            }
++            return residual(y, "ffn.2", x, shift_row(5));
++        }
+ 
+         void init_params(ggml_context* ctx, const String2TensorStorage& tensor_storage_map = {}, const std::string prefix = "") override {
+             enum ggml_type wtype = get_type(prefix + "weight", tensor_storage_map, GGML_TYPE_F32);
+@@ -4151,7 +4247,7 @@ namespace WAN {
+                           bool qk_norm         = true,
+                           bool cross_attn_norm = false,
+                           float eps            = 1e-6)
+-            : dim(dim) {
++            : dim(dim), num_heads(num_heads), eps(eps) {
+             blocks["norm1"]     = std::shared_ptr<GGMLBlock>(new LayerNorm(dim, eps, false));
+             blocks["self_attn"] = std::shared_ptr<GGMLBlock>(new WanSelfAttention(dim, num_heads, qk_norm, eps));
+             if (cross_attn_norm) {
+@@ -4184,6 +4280,10 @@ namespace WAN {
+             // context: [N, context_img_len + context_txt_len, dim]
+             // return [N, n_token, dim]
+ 
++            if (ggml_tensor* fused = forward_fused(ctx, x, e, pe, context)) {
++                return fused;
++            }
++
+             auto modulation = params["modulation"];
+             e               = ggml_add(ctx->ggml_ctx, e, modulation);  // [N, 6, dim] or [N, T, 6, dim]
+             auto es         = ggml_ext_chunk(ctx->ggml_ctx, e, 6, 1);  // ([N, 1, dim], ...) or [N, T, 1, dim]
