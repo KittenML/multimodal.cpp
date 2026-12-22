@@ -3,6 +3,7 @@
 #include "cpu_gemm.h"
 #include "ggml_cpu_backend.h"
 #include "minimax_h3_weights.h"
+#include "weight_ring.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
@@ -318,6 +319,23 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   if (cpu) {
     load_to_host(locations);
     return;
+  }
+  auto* accelerator = ggml_backend_get_device(backend);
+  if (gguf && WeightRing::available(accelerator)) {
+    // Device weights kept at their stored type cross the bus from several reader threads; the loop below does the rest.
+    const MiniMaxH3Weights mapped(transformer);
+    std::vector<std::vector<WeightRing::Copy>> groups;
+    std::vector<const MiniMaxH3Weight*> sources;
+    const auto direct = [&](const WeightLocation& location) {
+      return location.tensor->buffer == storage_->buffer.get() && location.tensor->type == location.stored;
+    };
+    for (const auto& location : locations) {
+      if (!direct(location)) continue;
+      sources.push_back(&mapped.at(location.tensor->name));
+      groups.push_back({{location.tensor, sources.back()->data}});
+    }
+    std::erase_if(locations, direct);
+    WeightRing(accelerator).run(groups, [](size_t) {}, [&](size_t group) { mapped.discard(*sources[group]); });
   }
   constexpr size_t kChunk = 8 * 1024 * 1024;
   std::vector<char> encoded(kChunk);
