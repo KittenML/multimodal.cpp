@@ -26,7 +26,10 @@ size_t patch_count(size_t height, size_t width) {
 }
 
 ggml_tensor* affine(ggml_context* context, ggml_tensor* input, const MiniMaxH3ImageLinearWeights& weights) {
-  return ggml_add(context, ggml_mul_mat(context, weights.weight, input), weights.bias);
+  // All rows of all tiles in one product.
+  auto* rows = input->ne[2] == 1 ? input : ggml_reshape_2d(context, input, input->ne[0], input->ne[1] * input->ne[2]);
+  auto* result = ggml_add(context, ggml_mul_mat(context, weights.weight, rows), weights.bias);
+  return input->ne[2] == 1 ? result : ggml_reshape_3d(context, result, result->ne[0], input->ne[1], input->ne[2]);
 }
 
 ggml_tensor* normalize(ggml_context* context, ggml_tensor* input, ggml_tensor* weight) {
@@ -35,7 +38,8 @@ ggml_tensor* normalize(ggml_context* context, ggml_tensor* input, ggml_tensor* w
 
 ggml_tensor* rotate(ggml_context* context, ggml_tensor* heads, ggml_tensor* cosine, ggml_tensor* sine) {
   const auto view = [&](int width, int first) {
-    return ggml_view_3d(context, heads, width, heads->ne[1], heads->ne[2], heads->nb[1], heads->nb[2], first * heads->nb[0]);
+    return ggml_view_4d(context, heads, width, heads->ne[1], heads->ne[2], heads->ne[3], heads->nb[1], heads->nb[2],
+                        heads->nb[3], first * heads->nb[0]);
   };
   auto* rotated = ggml_concat(context, ggml_neg(context, view(kRotaryWidth / 2, kRotaryWidth / 2)),
                               view(kRotaryWidth / 2, 0), 0);
@@ -45,9 +49,9 @@ ggml_tensor* rotate(ggml_context* context, ggml_tensor* heads, ggml_tensor* cosi
 
 ggml_tensor* attention(ggml_context* context, ggml_tensor* input, ggml_tensor* cosine,
                        ggml_tensor* sine, const MiniMaxH3VaeBlockWeights& weights) {
-  const auto tokens = input->ne[1];
+  const auto tokens = input->ne[1], tiles = input->ne[2];
   const auto project = [&](const auto& params) {
-    return ggml_reshape_3d(context, affine(context, input, params), kHeadWidth, kHeads, tokens);
+    return ggml_reshape_4d(context, affine(context, input, params), kHeadWidth, kHeads, tokens, tiles);
   };
   const auto positioned = [&](const auto& params) {
     auto* norm = ggml_rms_norm(context, project(params), kNormEpsilon);
@@ -60,14 +64,17 @@ ggml_tensor* attention(ggml_context* context, ggml_tensor* input, ggml_tensor* c
   auto* probabilities = ggml_soft_max_ext(context, scores, nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f);
   auto* heads = ggml_mul_mat(context, value, probabilities);
   auto* combined = ggml_cont(context, ggml_permute(context, heads, 0, 2, 1, 3));
-  return affine(context, ggml_reshape_2d(context, combined, kHeadWidth * kHeads, tokens), weights.attention_output);
+  return affine(context, ggml_reshape_3d(context, combined, kHeadWidth * kHeads, tokens, tiles), weights.attention_output);
 }
 
 ggml_tensor* feed_forward(ggml_context* context, ggml_tensor* input, const MiniMaxH3VaeBlockWeights& weights) {
   auto* expanded = affine(context, input, weights.ff_input);
   const auto width = expanded->ne[0] / 2;
-  auto* up = ggml_view_2d(context, expanded, width, expanded->ne[1], expanded->nb[1], 0);
-  auto* gate = ggml_view_2d(context, expanded, width, expanded->ne[1], expanded->nb[1], width * expanded->nb[0]);
+  const auto half = [&](size_t offset) {
+    return ggml_view_3d(context, expanded, width, expanded->ne[1], expanded->ne[2], expanded->nb[1], expanded->nb[2], offset);
+  };
+  auto* up = half(0);
+  auto* gate = half(width * expanded->nb[0]);
   return affine(context, ggml_swiglu_split(context, gate, up), weights.ff_output);
 }
 
@@ -102,7 +109,10 @@ ggml_tensor* minimax_h3_vae_decode(ggml_context* context,
                                   ggml_tensor* sine,
                                   const MiniMaxH3VaeDecoderWeights& weights) {
   auto* projected = affine(context, affine(context, latent, weights.post_quant), weights.input_projection);
-  auto* hidden = ggml_concat(context, ggml_concat(context, projected, weights.register_tokens, 1), zero_token, 1);
+  const auto tiles = latent->ne[2];
+  auto* extra = ggml_concat(context, weights.register_tokens, zero_token, 1);
+  if (tiles > 1) extra = ggml_repeat_4d(context, extra, extra->ne[0], extra->ne[1], tiles, 1);
+  auto* hidden = ggml_concat(context, projected, extra, 1);
   for (const auto& block : weights.blocks) {
     auto* attended = attention(context, normalize(context, hidden, block.attention_norm), cosine, sine, block);
     hidden = ggml_add(context, hidden, ggml_mul(context, attended, block.attention_scale));
@@ -110,7 +120,7 @@ ggml_tensor* minimax_h3_vae_decode(ggml_context* context,
     hidden = ggml_add(context, hidden, ggml_mul(context, features, block.ff_scale));
   }
   // The register and class tokens have no output pixels.
-  hidden = ggml_view_2d(context, hidden, hidden->ne[0], latent->ne[1], hidden->nb[1], 0);
+  hidden = ggml_view_3d(context, hidden, hidden->ne[0], latent->ne[1], tiles, hidden->nb[1], hidden->nb[2], 0);
   auto* norm = ggml_mul(context, ggml_norm(context, hidden, kNormEpsilon), weights.output_norm);
   return affine(context, ggml_add(context, norm, weights.output_norm_bias), weights.output_projection);
 }
