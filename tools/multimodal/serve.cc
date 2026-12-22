@@ -658,6 +658,8 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
             httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
 }
 
+constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
+
 // The OpenAI SDK and Open WebUI upload image edits as a form. The runner takes JSON with base64 images.
 json image_form(const httplib::Request& request) {
     constexpr std::string_view typed[] = {"n", "width", "height", "steps", "seed", "noise_seed", "guidance_scale",
@@ -665,6 +667,8 @@ json image_form(const httplib::Request& request) {
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
+            if (field.content.size() > max_reference_bytes)  // the runner's limit, with a clearer message
+                throw ServeError{413, "each image must be at most 13.5 MiB", "send a smaller PNG", "request_too_large"};
             images.push_back(httplib::detail::base64_encode(field.content));
         } else if (name == "mask") {
             invalid_proxy_input("masks are not supported", "describe the change in the prompt");
@@ -680,8 +684,6 @@ json image_form(const httplib::Request& request) {
     if (!images.empty()) body["image"] = images.size() == 1 ? std::move(images[0]) : std::move(images);
     return body;
 }
-
-constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
 
 bool public_input_address(const std::string& address) {
     std::array<unsigned char, 16> bytes{};

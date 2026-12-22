@@ -700,6 +700,8 @@ def image_form(router):
     assert two["request"]["image"] == [encoded(first[1]), encoded(second[1])], two
     assert "mask" in expect_error(form(*fields, first, ("mask", b"x", "mask.png")), 400)["message"]
     assert "UTF-8" in expect_error(form(("model", b"flux", None), ("prompt", b"\xff", None), first), 400)["message"]
+    big = ("image", b"\x89PNG" + bytes(14 << 20), "big.png")
+    assert expect_error(form(*fields, big), 413)["code"] == "request_too_large"
     expect_error(form(*fields, path=IMAGES), 415)
     generated = expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite", "size": "auto"}))
     assert generated["request"] == {"model": "fake-image", "prompt": "kite"}, generated
