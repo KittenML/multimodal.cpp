@@ -279,6 +279,7 @@ Backend cpu_blas_backend(bool enabled, int threads, std::string_view device) {
 }
 
 constexpr int kTextWidth = 4096;
+constexpr int kStripPixels = 256 * 1024;  // decoded at once on an accelerator: 512x512, or a quarter of 1024x1024
 constexpr int kVisionPatch = 16;
 constexpr int kVisionTile = 2 * kVisionPatch;
 constexpr std::array kTextWeights{
@@ -839,14 +840,14 @@ struct QwenImage21Pipeline::Model {
     Workspace workspace{nullptr, &ggml_gallocr_free};
   };
 
-  // Memory for the VAE's tensors and graph. Hold the result while it runs.
-  Placement place_vae(ggml_context* data, ggml_cgraph* graph) const {
+  // Memory for the VAE's tensors and graphs. Hold the result while they run.
+  Placement place_vae(ggml_context* data, std::span<ggml_cgraph* const> graphs) const {
     if (memory) {
       memory->place(data);
-      memory->plan({&graph, 1});
+      memory->plan(graphs);
       return {};
     }
-    return {allocate(data, backend), workspace_for(vae_workspace_, graph)};
+    return {allocate(data, backend), workspace_for(vae_workspace_, graphs.front())};
   }
 
   ggml_backend_t compute_device() const {
@@ -1197,7 +1198,7 @@ struct QwenImage21Pipeline::Model {
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, extent.width, extent.height, 4);
     auto* output = vae.encode(operations.get(), input);
     auto* graph = build_graph(operations.get(), output, true);
-    const auto placement = place_vae(data.get(), graph);
+    const auto placement = place_vae(data.get(), {&graph, 1});
     const size_t pixels = size_t(extent.width) * extent.height;
     std::vector<float> planar(pixels * 4);
     for (size_t channel = 0; channel < 4; ++channel)
@@ -1218,16 +1219,41 @@ struct QwenImage21Pipeline::Model {
     auto operations = tensor_context(16 << 20);
     const auto staged_vae = vae.acquire();
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width, height, 64);
-    auto* output = vae.decode(operations.get(), input);
-    auto* graph = build_graph(operations.get(), output, true);
-    const auto placement = place_vae(data.get(), graph);
+    ggml_tensor* output;
+    std::vector<ggml_cgraph*> graphs;
+    // Large images: the last levels need 4 GB at 1024x1024, so an accelerator runs them in strips, with the same result.
+    const int rows = height * QwenImage21Vae::kBaseScale;
+    const int strip = std::max(1, kStripPixels / (width * 16) / QwenImage21Vae::kDetailScale);
+    if (memory && strip < rows) {
+      auto* ctx = operations.get();
+      auto* base = vae.decode_base(ctx, input);
+      auto* hidden = ggml_dup_tensor(data.get(), base);
+      output = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width * 16, height * 16, 4);
+      graphs.push_back(build_graph(ctx, ggml_cpy(ctx, base, hidden), true));
+      const int window = std::min(rows, strip + 2 * QwenImage21Vae::kDetailHalo);
+      for (int first = 0; first < rows; first += strip) {
+        const int start = std::clamp(first - QwenImage21Vae::kDetailHalo, 0, rows - window);
+        const int64_t count = std::min(strip, rows - first) * QwenImage21Vae::kDetailScale;
+        auto* detail = vae.decode_detail(ctx, ggml_cont(ctx, ggml_view_3d(ctx, hidden, hidden->ne[0], window, hidden->ne[2],
+                                                                          hidden->nb[1], hidden->nb[2], start * hidden->nb[1])));
+        const auto part = [&](ggml_tensor* image, int64_t row) {
+          return ggml_view_3d(ctx, image, image->ne[0], count, 4, image->nb[1], image->nb[2], row * image->nb[1]);
+        };
+        graphs.push_back(build_graph(ctx, ggml_cpy(ctx, part(detail, (first - start) * QwenImage21Vae::kDetailScale),
+                                                   part(output, first * QwenImage21Vae::kDetailScale)), true, false, {}, false, 1024));
+      }
+    } else {
+      output = vae.decode(operations.get(), input);
+      graphs.push_back(build_graph(operations.get(), output, true));
+    }
+    const auto placement = place_vae(data.get(), graphs);
     const size_t plane = size_t(width) * height;
     std::vector<float> planar(latents.size());
     for (size_t channel = 0; channel < 64; ++channel)
       for (size_t pixel = 0; pixel < plane; ++pixel)
         planar[channel * plane + pixel] = latents[pixel * 64 + channel] * latent_std[channel] + latent_mean[channel];
     set(input, planar.data());
-    compute(backend, graph);
+    for (auto* graph : graphs) compute(backend, graph);
     const auto rgba = read_floats(output);
     const size_t pixels = plane * 256;
     if (rgba.size() != pixels * 4) throw std::runtime_error("Qwen Image VAE returned an unexpected output shape");

@@ -24,6 +24,7 @@ namespace {
 
 constexpr std::array<int, 6> kWidths{1152, 1152, 1152, 576, 288, 144};
 constexpr std::array<int, 4> kTemporalUpscale{2, 2, 2, 1};
+constexpr size_t kBaseLevels = 2;  // decode_base: the mid block and the levels up to 4x
 constexpr std::array<int, 6> kEncoderWidths{96, 96, 192, 384, 768, 768};
 constexpr std::array<int, 5> kTemporalDownscale{1, 2, 2, 2, 1};
 
@@ -42,13 +43,22 @@ class VaeGraph {
       : context_(context), weights_(weights), shortcut_indices_(shortcut_indices),
         direct_convolution_(direct_convolution), fp16_convolution_(fp16_convolution) {}
 
-  ggml_tensor* decode(ggml_tensor* latent) const {
+  ggml_tensor* decode_base(ggml_tensor* latent) const {
     auto* hidden = convolution(convolution(latent, "post_quant_conv"), "decoder.conv_in");
     hidden = residual(hidden, "decoder.mid_block.resnets.0");
     hidden = attention(hidden, "decoder.mid_block.attentions.0");
     hidden = residual(hidden, "decoder.mid_block.resnets.1");
+    return decode_levels(hidden, 0, kBaseLevels);
+  }
 
-    for (size_t level = 0; level < kWidths.size() - 1; ++level) {
+  ggml_tensor* decode_detail(ggml_tensor* hidden) const {
+    hidden = decode_levels(hidden, kBaseLevels, kWidths.size() - 1);
+    hidden = ggml_silu(context_, normalize(hidden, "decoder.norm_out"));
+    return ggml_clamp(context_, convolution(hidden, "decoder.conv_out"), -1.0f, 1.0f);
+  }
+
+  ggml_tensor* decode_levels(ggml_tensor* hidden, size_t first, size_t last) const {
+    for (size_t level = first; level < last; ++level) {
       const auto name = "decoder.up_blocks." + std::to_string(level);
       auto* shortcut = hidden;
       for (int layer = 0; layer < 3; ++layer)
@@ -69,9 +79,7 @@ class VaeGraph {
         hidden = ggml_add(context_, hidden, shortcut);
       }
     }
-
-    hidden = ggml_silu(context_, normalize(hidden, "decoder.norm_out"));
-    return ggml_clamp(context_, convolution(hidden, "decoder.conv_out"), -1.0f, 1.0f);
+    return hidden;
   }
 
   ggml_tensor* encode(ggml_tensor* image) const {
@@ -184,6 +192,10 @@ struct QwenImage21Vae::Storage {
   bool fp16_convolution = false;  // the backend's direct convolution reads its input as FP16
   ggml_backend* backend = nullptr;
   std::vector<ggml_tensor*> host_tensors;  // staged: page-locked sources, weights then shortcut indices
+
+  VaeGraph graph(ggml_context* context) const {
+    return VaeGraph(context, weights, shortcut_indices, direct_convolution, fp16_convolution);
+  }
 };
 
 namespace {
@@ -310,16 +322,25 @@ std::shared_ptr<void> QwenImage21Vae::acquire() const {
 ggml_tensor* QwenImage21Vae::decode(ggml_context* context, ggml_tensor* latent) const {
   if (latent->type != GGML_TYPE_F32 || latent->ne[2] != 64 || latent->ne[3] != 1)
     throw std::invalid_argument("Qwen Image 2.1 VAE expects one float32 latent with 64 channels");
-  return VaeGraph(context, storage_->weights, storage_->shortcut_indices, storage_->direct_convolution,
-                  storage_->fp16_convolution).decode(latent);
+  const auto graph = storage_->graph(context);
+  return graph.decode_detail(graph.decode_base(latent));
+}
+
+ggml_tensor* QwenImage21Vae::decode_base(ggml_context* context, ggml_tensor* latent) const {
+  if (latent->type != GGML_TYPE_F32 || latent->ne[2] != 64 || latent->ne[3] != 1)
+    throw std::invalid_argument("Qwen Image 2.1 VAE expects one float32 latent with 64 channels");
+  return storage_->graph(context).decode_base(latent);
+}
+
+ggml_tensor* QwenImage21Vae::decode_detail(ggml_context* context, ggml_tensor* hidden) const {
+  return storage_->graph(context).decode_detail(hidden);
 }
 
 ggml_tensor* QwenImage21Vae::encode(ggml_context* context, ggml_tensor* image) const {
   if (image->type != GGML_TYPE_F32 || image->ne[0] % 16 != 0 || image->ne[1] % 16 != 0 ||
       image->ne[2] != 4 || image->ne[3] != 1)
     throw std::invalid_argument("Qwen Image 2.1 VAE expects one RGBA image with side lengths divisible by 16");
-  return VaeGraph(context, storage_->weights, storage_->shortcut_indices, storage_->direct_convolution,
-                  storage_->fp16_convolution).encode(image);
+  return storage_->graph(context).encode(image);
 }
 
 }  // namespace vc::media
