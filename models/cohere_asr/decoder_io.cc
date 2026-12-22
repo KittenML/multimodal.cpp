@@ -25,12 +25,12 @@ ggml_tensor* embed_tokens(ggml_context* graph, ggml_tensor* weight, ggml_tensor*
 ggml_tensor* project_logits(ggml_context* graph, ggml_tensor* weight, ggml_tensor* hidden,
                             MatrixProduct multiply) {
   check_weight(weight);
-  if (!hidden || hidden->type != GGML_TYPE_BF16 || !ggml_is_matrix(hidden) ||
+  if (!hidden || hidden->type != GGML_TYPE_F32 || !ggml_is_matrix(hidden) ||
       hidden->ne[0] != weight->ne[0]) {
     throw std::invalid_argument("Cohere decoder hidden states must match the embedding width and dtype");
   }
-  // Transformers uses a tied, bias-free BF16 linear projection.
-  return ggml_cast(graph, multiply(graph, weight, hidden), GGML_TYPE_BF16);
+  // Tied and bias-free. F32 in and out, so the scores are not rounded to the weight's BF16.
+  return multiply(graph, weight, hidden);
 }
 
 }  // namespace mm_cohere_asr

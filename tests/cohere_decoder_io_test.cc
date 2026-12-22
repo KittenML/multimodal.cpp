@@ -29,7 +29,8 @@ int main() {
   const std::array<int32_t, 2> prompt = {2, 0};
 
   auto* hidden = embed_tokens(ctx.get(), weights, ids);
-  auto* logits = project_logits(ctx.get(), weights, hidden);
+  // The decoder widens the embedded rows, and its hidden states stay F32 into the projection.
+  auto* logits = project_logits(ctx.get(), weights, ggml_cast(ctx.get(), hidden, GGML_TYPE_F32));
   auto* graph = ggml_new_graph(ctx.get());
   ggml_build_forward_expand(graph, logits);
   const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
@@ -39,12 +40,16 @@ int main() {
   ggml_backend_tensor_set(ids, prompt.data(), 0, sizeof(prompt));
   if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS) return 1;
 
-  std::array<ggml_bf16_t, 2 * vocab> output{};
+  if (logits->type != GGML_TYPE_F32) {
+    std::cerr << "Cohere logits are not F32\n";
+    return 1;
+  }
+  std::array<float, 2 * vocab> output{};
   ggml_backend_tensor_get(logits, output.data(), 0, sizeof(output));
   // Dot products for the selected rows, in prompt order and then vocabulary order.
   const std::array<float, 2 * vocab> expected = {-4, -6, 4, 5, 5, -4};
   for (size_t i = 0; i < expected.size(); ++i) {
-    if (ggml_bf16_to_fp32(output[i]) != expected[i]) {
+    if (output[i] != expected[i]) {
       std::cerr << "Cohere logit mismatch at " << i << '\n';
       return 1;
     }

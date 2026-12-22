@@ -1528,8 +1528,7 @@ Tensor* Transcriber::Model::decoder(ggml_context* g, DecoderPass& pass, int chun
   x = norm(g, x, std::string(kDecoder) + "final_norm");
   // Each chunk's last token; every hypothesis of a beam step.
   if (!pass.kv_rows) x = ggml_view_2d(g, x, 1024, chunks, count * x->nb[1], (count - 1) * x->nb[1]);
-  return ggml_cast(g, project_logits(g, embedding, ggml_cast(g, x, GGML_TYPE_BF16),
-                                     cpu_matmul_kernel_ ? cpu_matmul : ggml_mul_mat), GGML_TYPE_F32);
+  return project_logits(g, embedding, x, cpu_matmul_kernel_ ? cpu_matmul : ggml_mul_mat);
 }
 
 // Builds the graphs from tensor metadata only, so a pack with a missing or misshapen tensor fails
