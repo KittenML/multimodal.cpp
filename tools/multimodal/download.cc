@@ -1032,6 +1032,11 @@ bool files_cached(const fs::path& files_dir, const std::vector<std::string>& fil
   });
 }
 
+bool pulled(const fs::path& home, const fs::path& files_dir, const Model& model, const Precision& precision) {
+  return needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                            : files_cached(files_dir, precision.files);
+}
+
 // True when an earlier pull finished this model and its files have not changed since.
 bool ready(const fs::path& files_dir, const fs::path& marker, const std::string& names, const std::vector<std::string>& files,
            const std::vector<std::string>& sidecars) {
@@ -1144,6 +1149,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
           continue;
         }
       }
+      if (options.offline) throw DownloadError(options.label + " is incomplete", "run: multimodal pull " + options.label);
       fs::remove(stamp);
       download_file(file, dest, hash, file_options, files.size() > 1);
       write_cache_file(stamp, verification_stamp(dest, hash));
