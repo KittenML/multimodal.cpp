@@ -386,8 +386,10 @@ size_t input_size(int N, int K) {
 }
 struct Work {  // buffers shared by all blocks
     int B, TV, TA, TC;
-    void *X1, *X2, *Xc, *Xf, *XA1, *XA2;       // GEMM inputs
-    float *q, *k, *g, *vx, *ax, *y = nullptr;  // y: output of a BF16 GEMM
+    void *X1, *X2, *Xc, *Xf, *XA1, *XA2;  // GEMM inputs
+    float *q = nullptr, *k = nullptr;     // Q8_0 only
+    float* y = nullptr;                   // BF16 only: the output of a GEMM
+    float *g, *vx, *ax;
     half *hq, *hk, *hv;
     template <class X>
     void init(Pool& P, int b, int tv, int ta, int tc) {
@@ -404,16 +406,18 @@ struct Work {  // buffers shared by all blocks
         Xf = xs(B * std::max(TV, TA), 16384);
         XA1 = xs(B * TA, kDV);
         XA2 = xs(B * TA, kDV);
-        q = P.get<float>((size_t)B * Tq * kDV);
-        k = P.get<float>((size_t)B * T * kDV);
+        if (std::is_same<X, bf16>::value)
+            y = P.get<float>((size_t)B * std::max((size_t)Tq * (3 * kDV + kH), (size_t)T * 2 * kDV));
+        else {
+            q = P.get<float>((size_t)B * Tq * kDV);
+            k = P.get<float>((size_t)B * T * kDV);
+        }
         g = P.get<float>((size_t)B * Tq * kH);
         hq = P.get<half>((size_t)B * Tq * kDV);
         hk = P.get<half>((size_t)B * T * kDV);
         hv = P.get<half>((size_t)B * T * kDV);
         vx = P.get<float>((size_t)B * TV * kDV);
         ax = P.get<float>((size_t)B * TA * kDA);
-        if (std::is_same<X, bf16>::value)
-            y = P.get<float>((size_t)B * std::max((size_t)Tq * (3 * kDV + kH), (size_t)T * 2 * kDV));
     }
 };
 inline void allow_shared_memory() {
@@ -497,7 +501,7 @@ void run_block(const Block& b, const Cond& c, const Work& w, Blas& blas, cudaStr
     auto gemm = [&](const Mat& a, const void* x, int N, auto e) {
         if (kBF16) {
             blas.run(a, x, w.y, N, false, st);
-            ltx_epilogue<<<N, 128, 0, st>>>(w.y, a.M, e);
+            ltx_epilogue<<<N, 128, 0, st>>>(w.y, a.M, 0, e);
         } else
             ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh), st>>>(
                 (const WStage*)a.w, (const XStage*)x, a.M, N, a.K, e);
@@ -515,34 +519,53 @@ void run_block(const Block& b, const Cond& c, const Work& w, Blas& blas, cudaStr
     auto context = [&](const float* x, int N, int D, NormOut o) {
         ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
     };
-    // Normalised, rotated q and k, then attention; the output goes to Y.
-    auto attention = [&](const Proj& p, void* Y, int Tq, int Tk, const float* qc, const float* qs, const float* kc,
-                         const float* ks) {
-        const NormRope a{w.q, p.qn, qc, qs, w.hq, B * Tq, Tq}, e{w.k, p.kn, kc, ks, w.hk, B * Tk, Tk};
+    auto norm_rope = [&](int DH, int D, const NormRope& q, const NormRope& k) {
+        if (DH == 128)
+            ltx_qk_norm_rope<128><<<q.N + k.N, 128, 0, st>>>(q, k, D);
+        else
+            ltx_qk_norm_rope<64><<<q.N + k.N, 128, 0, st>>>(q, k, D);
+    };
+    // A GEMM that makes q or k. For BF16 their norm and rotary embedding read them from cuBLAS's output.
+    auto project = [&](const Mat& a, const void* x, int N, const EpiProj& e, NormRope q, NormRope k) {
+        if (!kBF16) return gemm(a, x, N, e);
+        blas.run(a, x, w.y, N, false, st);
+        ltx_epilogue<<<N, 128, 0, st>>>(w.y, a.M, e.ov >= 0 ? e.ov : e.og, e);
+        auto from_y = [&](NormRope& r, int row) {
+            r.in = w.y + row;
+            r.bias = e.bias + row;
+            r.N = row < 0 ? 0 : N;
+            r.row = a.M;
+        };
+        from_y(q, e.oq);
+        from_y(k, e.ok);
+        norm_rope(e.DH, e.D, q, k);
+    };
+    // Attention; the output goes to Y.
+    auto attention = [&](const Proj& p, void* Y, int Tq, int Tk, const NormRope& q, const NormRope& k) {
         const dim3 grid((Tq + 127) / 128, B * H);
-        if (p.DH == 128) {
-            ltx_qk_norm_rope<128><<<B*(Tq + Tk), 128, 0, st>>>(a, e, p.D);
+        if (!kBF16) norm_rope(p.DH, p.D, q, k);
+        if (p.DH == 128)
             ltx_attn<Input, 128><<<grid, 256, sizeof(AttnSh<128>), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
-        } else {
-            ltx_qk_norm_rope<64><<<B*(Tq + Tk), 128, 0, st>>>(a, e, p.D);
+        else
             ltx_attn<Input, 64><<<grid, 256, sizeof(AttnSh<64>), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
-        }
     };
     auto self = [&](const Proj& p, float* x, int T, void* X, void* Y, Ada shift, Ada scale, Ada gate, const float* cs,
                     const float* sn) {
         const int D = p.D;
         norm(x, B * T, D, {scale, shift, X});
-        gemm(p.all, X, B * T, EpiProj{0, D, 2 * D, 3 * D, D, p.DH, T, w.q, w.k, w.g, w.hv, p.b_all});
-        attention(p, Y, T, T, cs, sn, cs, sn);
+        const NormRope q{w.q, p.qn, cs, sn, w.hq, B * T, T, D}, k{w.k, p.kn, cs, sn, w.hk, B * T, T, D};
+        project(p.all, X, B * T, EpiProj{0, D, 2 * D, 3 * D, D, p.DH, T, w.q, w.k, w.g, w.hv, p.b_all}, q, k);
+        attention(p, Y, T, T, q, k);
         gemm(p.out, Y, B * T, EpiResid{x, D, p.b_out, gate});
     };
     // X and C: query and context inputs, already normalised and modulated
     auto cross = [&](const Proj& p, float* x, int DX, int Tq, int Tk, void* X, void* C, void* Y, Ada gate,
                      const float* qc, const float* qs, const float* kc, const float* ks) {
         const int D = p.D;
-        gemm(p.qg, X, B * Tq, EpiProj{0, -1, -1, D, D, p.DH, Tq, w.q, nullptr, w.g, nullptr, p.b_qg});
-        gemm(p.kv, C, B * Tk, EpiProj{-1, 0, D, -1, D, p.DH, Tk, nullptr, w.k, nullptr, w.hv, p.b_kv});
-        attention(p, Y, Tq, Tk, qc, qs, kc, ks);
+        const NormRope q{w.q, p.qn, qc, qs, w.hq, B * Tq, Tq, D}, k{w.k, p.kn, kc, ks, w.hk, B * Tk, Tk, D};
+        project(p.qg, X, B * Tq, EpiProj{0, -1, -1, D, D, p.DH, Tq, w.q, nullptr, w.g, nullptr, p.b_qg}, q, k);
+        project(p.kv, C, B * Tk, EpiProj{-1, 0, D, -1, D, p.DH, Tk, nullptr, w.k, nullptr, w.hv, p.b_kv}, q, k);
+        attention(p, Y, Tq, Tk, q, k);
         gemm(p.out, Y, B * Tq, EpiResid{x, DX, p.b_out, gate});
     };
     auto V = [&](int p) { return Ada{b.sv + p * DV, c.v_mod + p * DV, 9 * DV, c.idx_v}; };

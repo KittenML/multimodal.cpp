@@ -305,7 +305,7 @@ static void kernels(const char* format) {
     auto gemm = [&](const ltx25::Mat& a, auto e) {
         if (kBF16) {
             blas.run(a, gx, y0, N, false, nullptr);
-            ltx_epilogue<<<N, 128>>>(y0, a.M, e);
+            ltx_epilogue<<<N, 128>>>(y0, a.M, 0, e);
         } else
             ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh)>>>(
                 (const WStage*)a.w, (const XStage*)gx, a.M, N, D, e);
@@ -381,7 +381,7 @@ static void kernels(const char* format) {
         V c(an.size()), s(an.size());
         for (size_t i = 0; i < an.size(); ++i) c[i] = std::cos(an[i]), s[i] = std::sin(an[i]);
         half *hq = dev<half>((size_t)N * D), *hk = dev<half>((size_t)N * D);
-        const NormRope a{up(x), up(w), up(c), up(s), hq, N, T};
+        const NormRope a{up(x), up(w), up(c), up(s), hq, N, T, D};
         NormRope b = a;
         b.out = hk;
         b.cs = b.sn = nullptr;
@@ -400,6 +400,25 @@ static void kernels(const char* format) {
                 }
         check("query norm + rotary (F16)", half_down(hq, yq.size()), yq, 5e-4);
         check("key norm (F16)", half_down(hk, yk.size()), yk, 5e-4);
+        // The same rows without their bias, inside a wider matrix, as after a BF16 GEMM
+        const int row = 2 * D;
+        const V bias = rnd(D, .1f);
+        V in((size_t)N * row), sum(x.size());
+        for (size_t i = 0; i < x.size(); ++i) {
+            in[i / D * row + D + i % D] = x[i];
+            sum[i] = x[i] + bias[i % D];
+        }
+        NormRope whole = a, wide = a, none = a;
+        whole.in = up(sum);
+        none.N = 0;
+        ltx_qk_norm_rope<DH><<<N, 128>>>(whole, none, D);
+        const V y0 = half_down(hq, yq.size());
+        wide.in = up(in) + D;
+        wide.row = row;
+        wide.bias = up(bias);
+        wide.out = hk;
+        ltx_qk_norm_rope<DH><<<N, 128>>>(wide, none, D);
+        check("the same from a GEMM's output", half_down(hk, yq.size()), y0, 0);
     }
     auto attention = [&](auto dh, const char* name) {
         constexpr int P = decltype(dh)::value;

@@ -329,10 +329,10 @@ inline int gemm_threads() {
     }();
     return threads;
 }
-// The epilogue of a BF16 GEMM, whose F32 output y[n][M] cuBLAS has written
+// The epilogue of a BF16 GEMM whose F32 output y[n][M] cuBLAS has written, for the rows from m0 on
 template <class Epi>
-__global__ __launch_bounds__(128) void ltx_epilogue(const float* __restrict__ y, int M, Epi epi) {
-    for (int m = threadIdx.x * 32; m < M; m += blockDim.x * 32) {
+__global__ __launch_bounds__(128) void ltx_epilogue(const float* __restrict__ y, int M, int m0, Epi epi) {
+    for (int m = m0 + threadIdx.x * 32; m < M; m += blockDim.x * 32) {
         float v[32];
         rd32(v, y + (size_t)blockIdx.x * M + m);
         epi(m, blockIdx.x, v);
@@ -344,23 +344,26 @@ __global__ __launch_bounds__(128) void ltx_epilogue(const float* __restrict__ y,
 struct NormRope {
     const float *in, *w, *cs, *sn;
     half* out;
-    int N, T;
-};  // N tokens in all, T per batch item
+    int N, T;                     // N tokens in all, T per batch item
+    int row;                      // floats from one token of in to the next
+    const float* bias = nullptr;  // added first
+};
 template <int DH>
 __global__ __launch_bounds__(128) void ltx_qk_norm_rope(NormRope q, NormRope k, int D) {
     __shared__ float part[4];
     const bool isq = blockIdx.x < q.N;
     const int n = isq ? blockIdx.x : blockIdx.x - q.N;
     struct {
-        const float *in, *w, *cs, *sn;
+        const float *in, *w, *cs, *sn, *bias;
         half* out;
-        int T;
-    } r{isq ? q.in : k.in,   isq ? q.w : k.w, isq ? q.cs : k.cs, isq ? q.sn : k.sn,
-        isq ? q.out : k.out, isq ? q.T : k.T};  // by value: a reference would put both arguments on the stack
+        int T, row;
+    } r;  // by value: a reference would put both arguments on the stack
+    r = {isq ? q.in : k.in,     isq ? q.w : k.w,     isq ? q.cs : k.cs, isq ? q.sn : k.sn,
+         isq ? q.bias : k.bias, isq ? q.out : k.out, isq ? q.T : k.T,   isq ? q.row : k.row};
     constexpr int P = DH / 8, P4 = P / 4;
     const int p0 = threadIdx.x * P, h2 = DH / 2, h = p0 / h2, o = p0 % h2, H = D / DH,
               t = n % r.T;  // H is 32, so D / 256 = DH / 8 rotation pairs (d, d + DH/2) per thread: 16 or 8
-    const float4 *a = (const float4*)(r.in + (size_t)n * D + h * DH + o), *wa = (const float4*)(r.w + h * DH + o);
+    const float4 *a = (const float4*)(r.in + (size_t)n * r.row + h * DH + o), *wa = (const float4*)(r.w + h * DH + o);
     const size_t f = ((size_t)h * r.T + t) * h2 + o;
     float x[P], y[P], c[P], s[P], ms = 0.f;
     auto rd = [&](float* d, const float4* p) {
@@ -380,7 +383,13 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope(NormRope q, NormRope k, 
         }
     }
 #pragma unroll
-    for (int i = 0; i < P; ++i) ms = fmaf(x[i], x[i], fmaf(y[i], y[i], ms));
+    for (int i = 0; i < P; ++i) {
+        if (r.bias) {
+            x[i] += r.bias[h * DH + o + i];
+            y[i] += r.bias[h * DH + o + h2 + i];
+        }
+        ms = fmaf(x[i], x[i], fmaf(y[i], y[i], ms));
+    }
 #pragma unroll
     for (int i = 16; i; i >>= 1) ms += __shfl_xor_sync(~0u, ms, i);
     if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = ms;
