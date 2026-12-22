@@ -1,0 +1,205 @@
+diff --git a/include/ggml-cuda.h b/include/ggml-cuda.h
+index 34aa4e62c7c8f0390c1d408ffba72535813396e2..f673f0353baddc984a023037c4f72b379c44686c 100644
+--- a/include/ggml-cuda.h
++++ b/include/ggml-cuda.h
+@@ -42,6 +42,9 @@ GGML_BACKEND_API void ggml_backend_cuda_get_device_memory(int device, size_t * f
+ 
+ GGML_BACKEND_API bool ggml_backend_cuda_set_memory_budget(ggml_backend_t backend, size_t budget_bytes);
+ GGML_BACKEND_API bool ggml_backend_cuda_memory_budget_allows(int device, size_t allocation_bytes);
++// Makes room for the scratch memory that the graph's operators take while they run. Returns false when the device has no
++// room for it. Without this call the scratch pool grows inside an operator and has to abort the process in that case.
++GGML_BACKEND_API bool ggml_backend_cuda_reserve_scratch(ggml_backend_t backend, const struct ggml_cgraph * graph);
+ GGML_BACKEND_API bool ggml_backend_cuda_try_malloc(int device, void ** ptr, size_t size);
+ 
+ GGML_BACKEND_API bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size);
+diff --git a/src/ggml-cuda/common.cuh b/src/ggml-cuda/common.cuh
+index 11c84f5134bcdd7e848a2bcb59a6b696156e577c..b80e88b5999e9d8e91f73a99e677fa50046d9839 100644
+--- a/src/ggml-cuda/common.cuh
++++ b/src/ggml-cuda/common.cuh
+@@ -21,6 +21,7 @@
+ #include "ggml-common.h"
+ 
+ #include <array>
++#include <bitset>
+ #include <algorithm>
+ #include <cassert>
+ #include <cfloat>
+@@ -1119,6 +1120,9 @@ struct ggml_cuda_pool {
+ 
+     virtual void * alloc(size_t size, size_t * actual_size) = 0;
+     virtual void free(void * ptr, size_t size) = 0;
++
++    // Makes room for allocations of size bytes in total. False when the device has no room, where alloc would abort.
++    virtual bool reserve(size_t size) = 0;
+ };
+ 
+ template<typename T>
+@@ -1376,6 +1380,7 @@ struct ggml_backend_cuda_context {
+     cublasLtHandle_t cublaslt_handles[GGML_CUDA_MAX_DEVICES] = {nullptr};
+ 
+     int curr_stream_no = 0;
++    std::bitset<size_t(GGML_OP_COUNT)*GGML_TYPE_COUNT> launched;  // operations and weight types that reserve_scratch has seen
+ 
+ #ifdef USE_CUDA_GRAPH
+     // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 242a73bac0a0c6287f15bb69e36f463e74b19533..f941e7bcf3db09394b9a6055a0acbf5c08c974f8 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -1389,6 +1389,21 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
+         CUDA_CHECK(cudaFree(ptr));
+         pool_size -= size;
+     }
++
++    // alloc frees the cached buffers when the device is full, so they count as room.
++    bool reserve(size_t size) override {
++        size += size/16;  // alloc asks for 5 % more
++        if (size <= pool_size) {
++            return true;
++        }
++        void * ptr = nullptr;
++        if (ggml_cuda_device_malloc(&ptr, size - pool_size, device) != cudaSuccess) {
++            (void) cudaGetLastError();
++            return false;
++        }
++        CUDA_CHECK(cudaFree(ptr));
++        return true;
++    }
+ };
+ 
+ // pool with virtual memory
+@@ -1424,12 +1439,9 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+         }
+     }
+ 
+-    void * alloc(size_t size, size_t * actual_size) override {
+-        // round up the allocation size to the alignment to ensure that all allocations are aligned for all data types
+-        const size_t alignment = 128;
+-        size = alignment * ((size + alignment - 1) / alignment);
+-
+-        size_t avail = pool_size - pool_used;
++    // False when the device or its memory budget has no room for size more bytes of scratch.
++    bool reserve(size_t size) override {
++        const size_t avail = pool_size - pool_used;
+ 
+         if (size > avail) {
+             // round up to the next multiple of the granularity
+@@ -1446,12 +1458,11 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+             CUmemGenericAllocationHandle handle;
+             {
+                 std::lock_guard<std::mutex> lock(g_cuda_memory_budget_mutex);
+-                if (!ggml_cuda_memory_budget_allows_unlocked(device, reserve_size)) {
+-                    GGML_ABORT("CUDA pool allocation of %.2f MiB exceeds the configured memory budget on device %d",
+-                               reserve_size / 1024.0 / 1024.0,
+-                               device);
++                if (!ggml_cuda_memory_budget_allows_unlocked(device, reserve_size) ||
++                    cuMemCreate(&handle, reserve_size, &prop, 0) != CUDA_SUCCESS) {
++                    GGML_LOG_ERROR("%s: no room for %.2f MiB of scratch memory on device %d\n", __func__, reserve_size / 1024.0 / 1024.0, device);
++                    return false;
+                 }
+-                CU_CHECK(cuMemCreate(&handle, reserve_size, &prop, 0));
+             }
+ 
+             // reserve virtual address space (if not already reserved)
+@@ -1483,6 +1494,17 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
+             //       device, (unsigned long long) (pool_size/1024/1024),
+             //       (unsigned long long) (reserve_size/1024/1024));
+         }
++        return true;
++    }
++
++    void * alloc(size_t size, size_t * actual_size) override {
++        // round up the allocation size to the alignment to ensure that all allocations are aligned for all data types
++        const size_t alignment = 128;
++        size = alignment * ((size + alignment - 1) / alignment);
++
++        if (!reserve(size)) {
++            GGML_ABORT("CUDA pool allocation of %.2f MiB failed on device %d", size / 1024.0 / 1024.0, device);
++        }
+ 
+         GGML_ASSERT(pool_addr != 0);
+ 
+@@ -9530,4 +9552,83 @@ bool ggml_backend_cuda_set_memory_budget(ggml_backend_t backend, size_t budget_b
+     return true;
+ }
+ 
++#ifdef ED_ENABLE_CUDA_CONV3D
++// Scratch memory that a matmul takes from the pool, following the choices of ggml_cuda_mul_mat.
++static size_t ggml_cuda_mul_mat_scratch_bytes(const ggml_tensor * dst, const int cc, const int nsm) {
++    const ggml_tensor * w = dst->src[0], * x = dst->src[1];
++    const int64_t batches   = x->ne[2]*x->ne[3];
++    const bool    quantized = ggml_is_quantized(w->type);
++    if (quantized && (x->ne[1] <= MMVQ_MAX_BATCH_SIZE ||
++                      ggml_cuda_should_use_mmq(w->type, cc, x->ne[1], /*n_experts=*/0, dst->ne[0], w->ne[0], dst->name))) {
++        // x in Q8_1, padded rows. For a matrix also the sums of one tile per SM, which are added when two SMs share a tile.
++        const size_t x_max = get_mmq_x_max_host(cc);
++        return ggml_nrows(x)*GGML_PAD(x->ne[0], MATRIX_ROW_PADDING)*sizeof(block_q8_1)/QK8_1 + x_max*sizeof(block_q8_1_mmq) +
++               (x->ne[1] > MMVQ_MAX_BATCH_SIZE ? nsm*x_max*get_mmq_y_host(cc)*sizeof(float) : 0);
++    }
++    // cuBLAS. 16 bits: x, the result, a fused bias, and w if it is quantized. 32 bits: what is not F32 yet. Batches: one pointer
++    // each for w, x, result. Without batches, w and x are copied first if they are not contiguous.
++    const bool   batched  = !quantized && batches > 1;
++    const bool   bits16   = w->type != GGML_TYPE_F32 &&
++                            (batched || (ggml_is_contiguous(w) && (w->type == GGML_TYPE_BF16 || ggml_cuda_mul_mat_effective_prec(dst) == GGML_PREC_DEFAULT)));
++    const size_t pointers = batched ? 3*batches*sizeof(void *) : 0;
++    const size_t copies   = batched ? 0 : (ggml_is_contiguous(w) ? 0 : ggml_nbytes(w) + ggml_row_size(w->type, MATRIX_ROW_PADDING)) +
++                                          (ggml_is_contiguous(x) ? 0 : ggml_nelements(x)*sizeof(float));
++    if (bits16) {
++        return ((quantized ? ggml_nelements(w) : 0) + (x->type != w->type ? ggml_nelements(x) : 0) + ggml_nelements(dst) + dst->ne[0])*sizeof(half) + pointers + copies;
++    }
++    return ((w->type != GGML_TYPE_F32 ? ggml_nelements(w) : 0) + (x->type != GGML_TYPE_F32 ? ggml_nelements(x) : 0))*sizeof(float) + pointers + copies;
++}
++
++// The most that ggml's flash attention takes: K and V in F16, and the partial results of one tile of up to 64 queries per block.
++static size_t ggml_cuda_flash_attn_scratch_bytes(const ggml_tensor * dst, const int nsm) {
++    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
++    const int64_t blocks_per_sm = 16;  // 2048 threads per SM, at least 128 per block
++    const int64_t queries = std::min<int64_t>(nsm*blocks_per_sm*64, (k->ne[1] + 63)/64*(q->ne[1] + 64)*q->ne[2]*q->ne[3]);
++    return ((k->type != GGML_TYPE_F16 ? ggml_nelements(k) : 0) + (v->type != GGML_TYPE_F16 ? ggml_nelements(v) : 0))*sizeof(half) +
++           queries*(2 + v->ne[0]/2)*sizeof(float2) + (q->ne[1] + 1)*q->ne[3]*sizeof(int);
++}
++
++// Scratch memory that a node takes from the pool, for the operators of the Wan graphs.
++static size_t ggml_cuda_scratch_bytes(const ggml_tensor * node, const int cc, const int nsm) {
++    switch (node->op) {
++        case GGML_OP_CONV_3D: return ed_cuda_conv3d_scratch_bytes(node);
++        case GGML_OP_CUSTOM:  return ed_cuda_wan_dit_scratch_bytes(node);
++        case GGML_OP_MUL_MAT: return ggml_cuda_mul_mat_scratch_bytes(node, cc, nsm);
++        case GGML_OP_FLASH_ATTN_EXT: return ggml_cuda_flash_attn_scratch_bytes(node, nsm);
++        default:              return 0;
++    }
++}
++
++bool ggml_backend_cuda_reserve_scratch(ggml_backend_t backend, const ggml_cgraph * graph) {
++    if (!ggml_backend_is_cuda(backend)) {
++        return true;
++    }
++    auto * ctx = (ggml_backend_cuda_context *) backend->context;
++    const auto & device = ggml_cuda_info().devices[ctx->device];
++    size_t bytes = 0;
++    auto launched = ctx->launched;
++    for (int i = 0; i < graph->n_nodes; ++i) {
++        const ggml_tensor * node = graph->nodes[i];
++        bytes = std::max(bytes, ggml_cuda_scratch_bytes(node, device.cc, device.nsm));
++        launched.set(node->op*GGML_TYPE_COUNT + (node->src[0] ? node->src[0]->type : node->type));
++    }
++    ggml_cuda_set_device(ctx->device);
++    if (bytes != 0 && !ctx->pool().reserve(bytes + 1024)) {  // 1024: up to 8 allocations, each rounded up to 128 bytes
++        return false;
++    }
++    if (launched != ctx->launched) {
++        // CUDA loads the kernels of an operation onto the device at its first use. That memory is not in any budget.
++        void * room = nullptr;
++        if (cudaMalloc(&room, (size_t) 96 << 20) != cudaSuccess) {
++            (void) cudaGetLastError();
++            GGML_LOG_ERROR("%s: no room for the kernels on device %d\n", __func__, ctx->device);
++            return false;
++        }
++        CUDA_CHECK(cudaFree(room));
++        ctx->launched = launched;
++    }
++    return true;
++}
++#endif
++
+ GGML_BACKEND_DL_IMPL(ggml_backend_cuda_reg)

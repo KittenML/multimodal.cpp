@@ -1,0 +1,610 @@
+diff --git a/src/ggml-cuda/common.cuh b/src/ggml-cuda/common.cuh
+index 15b6431..3cfe15d 100644
+--- a/src/ggml-cuda/common.cuh
++++ b/src/ggml-cuda/common.cuh
+@@ -1494,6 +1494,10 @@ struct ggml_backend_cuda_context {
+     ggml_cuda_pool & pool() {
+         return pool(device);
+     }
++
++    // Scratch of the RDNA3 kernels, taken before a graph runs so that a full card fails the graph; the pool would abort.
++    void * fused_scratch      = nullptr;
++    size_t fused_scratch_size = 0;
+ };
+ 
+ struct ggml_cuda_mm_fusion_args_host {
+diff --git a/src/ggml-cuda/conv3d-wmma.cu b/src/ggml-cuda/conv3d-wmma.cu
+new file mode 100644
+index 0000000..65c2fda
+--- /dev/null
++++ b/src/ggml-cuda/conv3d-wmma.cu
+@@ -0,0 +1,435 @@
++#include "conv3d-wmma.cuh"
++
++#if defined(GGML_USE_HIP)
++
++#include "backend/ggml/ed_ggml_wan_vae_ext.hpp"
++
++namespace {
++
++#if defined(RDNA3)
++typedef __attribute__((ext_vector_type(16))) _Float16 half16_t;
++typedef __attribute__((ext_vector_type(8)))  _Float16 half8_t;
++typedef __attribute__((ext_vector_type(8)))  float    float8_t;
++
++// A workgroup may span two compute units, whose local-memory accesses are not ordered against each other: wait for this
++// wave's own accesses to finish before signalling the barrier.
++static __device__ __forceinline__ void lds_barrier() {
++    asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
++    __syncthreads();
++}
++#endif  // RDNA3
++
++// weight [oc][ic][q] -> packed [ic / 16][q][(ic % 16) / 8][oc][ic % 8], missing input channels as zeros
++static __global__ void conv3d_pack(const half * __restrict__ weight, half * __restrict__ packed, const int ic, const int oc, const int nq) {
++    // a workgroup covers 8 output channels x 32 kernel positions; each thread walks along the input channels
++    const int o = blockIdx.x * 8 + threadIdx.x / 32, q = threadIdx.x % 32;
++    if (o >= oc || q >= nq) {
++        return;
++    }
++#pragma clang loop unroll(disable)
++    for (int c0 = 0; c0 < (ic + 15) / 16 * 16; c0 += 8) {
++        const half * w = weight + ((int64_t) o * ic + c0) * nq + q;
++        float4 a;
++        half * v = (half *) &a;
++#pragma unroll
++        for (int c = 0; c < 8; ++c) {
++            v[c] = c0 + c < ic ? w[c * nq] : half(0.0f);
++        }
++        ((float4 *) packed)[(int64_t) ((c0 / 16 * nq + q) * 2 + c0 / 8 % 2) * oc + o] = a;
++    }
++}
++
++// One wave computes SGM output channels x SGN pixels; a workgroup is WM x WN waves; QC kernel positions per weight window.
++// The next weights and pixels are requested well before they are needed and wait in registers, which hides the memory latency.
++// PX = 4: each thread reads 4 neighbouring pixels per channel, so one pass covers the window (F16 input, not upsampled, width a
++// multiple of 4). PX = 1: any input; the pixels are read when they are needed.
++template <typename TX, int PX, int KW, int KH, int KD, int QC, int SGM, int SGN, int WM, int WN>
++static __global__ void __launch_bounds__(32 * WM * WN) conv3d_wmma(
++        const TX * __restrict__ src, const TX * __restrict__ cache, const half * __restrict__ packed, const float * __restrict__ bias,
++        const float * __restrict__ residual, float * __restrict__ dst, const ggml_cuda_conv3d_params p) {
++#if defined(RDNA3)
++    constexpr int T  = 32 * WM * WN;
++    constexpr int TM = SGM * WM, TN = SGN * WN, TW = 16, TH = TN / TW;
++    constexpr int Q  = KW * KH * KD;
++    constexpr int RW = TW + KW - 1, RH = TH + KH - 1, NV = RW * RH * KD;  // input window
++    constexpr int NP = TM * QC * 2 / T;                                   // 8-value weight loads per thread and window
++    static_assert(TN % TW == 0 && Q % QC == 0 && NP * T == TM * QC * 2, "bad conv3d tile");
++
++    __shared__ __attribute__((aligned(16))) half8_t lx[2][NV];
++    __shared__ __attribute__((aligned(16))) half8_t lp[2][QC * 2][TM];
++
++    const int tid = threadIdx.x, lane = tid % 32, l16 = lane % 16, wm = tid / 32 % WM, wn = tid / 32 / WM;
++    const int ntm = (p.oc + TM - 1) / TM, ntw = (p.ow + TW - 1) / TW, nth = (p.oh + TH - 1) / TH;
++    const int m0 = (int) (blockIdx.x % ntm) * TM;
++    const int x0 = (int) (blockIdx.x / ntm % ntw) * TW, y0 = (int) (blockIdx.x / (ntm * ntw) % nth) * TH, z0 = blockIdx.x / (ntm * ntw * nth);
++    const int64_t plane = (int64_t) p.iw * p.ih * p.id, cache_plane = (int64_t) p.iw * p.ih * p.cd;
++    const int nc = (p.ic + 15) / 16;  // steps of 16 input channels
++    const int us = p.up - 1;
++
++    constexpr int NG = TW / 4 + 2;  // groups of 4 pixels per row: groups -1 and TW / 4 hold the border of the window
++    static_assert(PX == 1 || (sizeof(TX) == 2 && NG * RH * KD <= T), "bad conv3d pixel groups");
++
++    half8_t rp[NP], rq[NP] = {};
++    uint2 rx[16];
++    float8_t acc[SGM / 16][SGN / 16] = {};
++
++    // 16 channels of one pixel; "off" is a 32-bit offset from a uniform address, which keeps the addresses in scalar registers
++    auto load_pixel = [&](const TX * __restrict__ s, const int64_t stride, const uint32_t off, const int c) {
++        half16_t r;
++#pragma unroll
++        for (int i = 0; i < 16; ++i) {
++            const int   ch = c * 16 + i;
++            const _Float16 v = (_Float16) s[min(ch, p.ic - 1) * stride + off];
++            r[i] = ch < p.ic ? v : (_Float16) 0.0f;
++        }
++        return r;
++    };
++    auto load_x = [&](const int c) {
++#pragma clang loop unroll(disable)
++        for (int v = tid; v < NV; v += T) {
++            const int  x = x0 + v % RW - p.pw, y = y0 + v / RW % RH - p.ph, z = z0 + v / (RW * RH) - p.pd;
++            const bool in = x >= 0 && (x >> us) < p.iw && y >= 0 && (y >> us) < p.ih && z >= 0 && z < p.cd + p.id;
++            const uint32_t off = (y >> us) * p.iw + (x >> us), frame = p.iw * p.ih;
++            half16_t r = half16_t(0);
++            if (in && z >= p.cd) {
++                r = load_pixel(src, plane, (z - p.cd) * frame + off, c);
++            }
++            if (in && z < p.cd) {
++                r = load_pixel(cache, cache_plane, z * frame + off, c);
++            }
++            lx[0][v] = r.lo;
++            lx[1][v] = r.hi;
++        }
++    };
++    auto fetch_groups = [&](const int c) {
++        const int  gx = x0 / 4 + tid % NG - 1, row = tid / NG, y = y0 + row % RH - p.ph, z = z0 + row / RH - p.pd;
++        const bool in = row < RH * KD && gx >= 0 && gx < p.iw / 4 && y >= 0 && y < p.ih && z >= 0 && z < p.cd + p.id;
++        const uint32_t off = in ? (uint32_t) (((z < p.cd ? z : z - p.cd) * p.ih + y) * p.iw + gx * 4) * sizeof(TX) : 0;
++        const char * s = (const char *) (z < p.cd ? cache : src) + off;
++        const uint32_t stride = (uint32_t) (z < p.cd ? cache_plane : plane) * sizeof(TX);  // of one channel: below 2 GiB
++        s += (uint64_t) stride * (c * 16);
++#pragma unroll
++        for (int i = 0; i < 16; ++i) {
++            rx[i] = in && c * 16 + i < p.ic ? *(const uint2 *) s : make_uint2(0, 0);
++            s += stride;
++        }
++    };
++    auto store_groups = [&] {
++        const int row = tid / NG, w0 = (tid % NG - 1) * 4 + p.pw;
++        if (row >= RH * KD) {
++            return;
++        }
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            if (w0 + j >= 0 && w0 + j < RW) {
++#pragma unroll
++                for (int h = 0; h < 2; ++h) {
++                    uint32_t w[4];
++#pragma unroll
++                    for (int i = 0; i < 4; ++i) {
++                        const uint2    e = rx[h * 8 + i * 2], o = rx[h * 8 + i * 2 + 1];
++                        const uint32_t u = j < 2 ? e.x : e.y, v = j < 2 ? o.x : o.y;
++                        w[i] = j % 2 ? (u >> 16 | (v & 0xffff0000u)) : ((u & 0xffffu) | v << 16);
++                    }
++                    *(uint4 *) &lx[h][row * RW + w0 + j] = make_uint4(w[0], w[1], w[2], w[3]);
++                }
++            }
++        }
++    };
++    auto fetch_p = [&](half8_t (&to)[NP], const int step) {
++#pragma unroll
++        for (int r = 0; r < NP; ++r) {
++            const int i = tid + r * T, m = m0 + i % TM;
++            const half8_t * row = (const half8_t *) packed + (int64_t) (step * 2) * p.oc;
++            const half8_t   w   = row[(uint32_t) (i / TM * p.oc + min(m, p.oc - 1))];
++            to[r] = m < p.oc ? w : half8_t(0);
++        }
++    };
++    auto store_p = [&](const int b) {
++#pragma unroll
++        for (int r = 0; r < NP; ++r) {
++            const int i = tid + r * T;
++            lp[b][i / TM][i % TM] = rp[r];
++        }
++    };
++
++    const int steps = nc * Q;
++    if constexpr (PX == 4) {
++        fetch_groups(0);
++        store_groups();
++    } else {
++        load_x(0);
++    }
++    fetch_p(rp, 0);
++    store_p(0);
++    fetch_p(rp, min(QC, steps - QC));
++    int b = 0;
++#pragma clang loop unroll(disable)
++    for (int c = 0; c < nc; ++c) {
++#pragma clang loop unroll(disable)
++        for (int q0 = 0; q0 < Q; q0 += QC) {
++            lds_barrier();
++            const int next = c * Q + q0 + QC;
++            if (next + QC < steps) {
++                fetch_p(rq, next + QC);
++            }
++            if constexpr (PX == 4) {
++                if (q0 == 0 && c + 1 < nc) {
++                    fetch_groups(c + 1);
++                }
++            }
++#pragma unroll
++            for (int j = 0; j < QC; ++j) {
++                const int q = q0 + j;
++                const int o = q / (KW * KH) * (RW * RH) + q / KW % KH * RW + q % KW;
++                half16_t fa[SGM / 16], fb[SGN / 16];
++#pragma unroll
++                for (int k = 0; k < SGN / 16; ++k) {  // 16 pixels of one output row
++                    const int v = o + (wn * (SGN / 16) + k) * RW + l16;
++                    fb[k].lo = lx[0][v];
++                    fb[k].hi = lx[1][v];
++                }
++#pragma unroll
++                for (int i = 0; i < SGM / 16; ++i) {
++                    const int m = wm * SGM + i * 16 + l16;
++                    fa[i].lo = lp[b][2 * j][m];
++                    fa[i].hi = lp[b][2 * j + 1][m];
++                }
++#pragma unroll
++                for (int k = 0; k < SGN / 16; ++k) {
++#pragma unroll
++                    for (int i = 0; i < SGM / 16; ++i) {
++                        acc[i][k] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(fa[i], fb[k], acc[i][k]);
++                    }
++                }
++                // finish these products before the local reads of the next position: all reads at once would not fit in the registers
++#pragma unroll
++                for (int k = 0; k < SGN / 16; ++k) {
++#pragma unroll
++                    for (int i = 0; i < SGM / 16; ++i) {
++                        asm volatile("" : "+v"(acc[i][k]) :: "memory");
++                    }
++                }
++            }
++            b ^= 1;
++            if (next < steps) {
++                store_p(b);
++            }
++#pragma unroll
++            for (int r = 0; r < NP; ++r) {
++                rp[r] = rq[r];
++            }
++        }
++        if (c + 1 < nc) {
++            lds_barrier();
++            if constexpr (PX == 4) {
++                store_groups();
++            } else {
++                load_x(c + 1);
++            }
++        }
++    }
++
++#pragma unroll
++    for (int k = 0; k < SGN / 16; ++k) {
++        const int x = x0 + l16, y = y0 + wn * (SGN / 16) + k;
++        if (x >= p.ow || y >= p.oh) {
++            continue;
++        }
++        const uint32_t off = (uint32_t) ((z0 * p.oh + y) * p.ow + x);
++        // residual channel r of one pixel holds output channels as [oc][rt][rs][rs], each value repeated 1 << rshift times
++        const int      rz   = z0 + p.rskip;
++        const uint32_t roff = residual ? (uint32_t) ((rz / p.rt * p.rh + y / p.rs) * p.rw + x / p.rs) : 0;
++        const int      rsub = residual ? (rz % p.rt * p.rs + y % p.rs) * p.rs + x % p.rs : 0;
++#pragma unroll
++        for (int i = 0; i < SGM / 16; ++i) {
++#pragma unroll
++            for (int l = 0; l < 8; ++l) {
++                const int m = m0 + wm * SGM + i * 16 + 2 * l + lane / 16;
++                if (m < p.oc) {
++                    float v = acc[i][k][l] + (bias ? bias[m] : 0.0f);
++                    if (residual) {
++                        v += residual[(int64_t) ((m * p.rt * p.rs * p.rs + rsub) >> p.rshift) * p.rw * p.rh * p.rd + roff];
++                    }
++                    dst[(int64_t) m * p.ow * p.oh * p.od + off] = v;
++                }
++            }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(src, cache, packed, bias, residual, dst, p);
++    NO_DEVICE_CODE;
++#endif  // RDNA3
++}
++
++template <typename TX, int KW, int KH, int KD, int QC>
++static void conv3d_launch(const ggml_tensor * dst, const half * packed, const ggml_cuda_conv3d_params & p, cudaStream_t stream) {
++    constexpr int SGM = 64, SGN = 32, WM = 2, WN = 4, TM = SGM * WM, TH = SGN * WN / 16;
++    const int blocks = (p.oc + TM - 1) / TM * ((p.ow + 15) / 16) * ((p.oh + TH - 1) / TH) * p.od;
++    const auto data = [&](int i) { return dst->src[i] ? dst->src[i]->data : nullptr; };
++    const auto run = [&](auto kernel) {
++        kernel<<<blocks, 32 * WM * WN, 0, stream>>>(
++            (const TX *) data(1), (const TX *) data(3), packed, (const float *) data(2), (const float *) data(4), (float *) dst->data, p);
++    };
++    if constexpr (sizeof(TX) == 2) {
++        if (p.iw % 4 == 0 && p.up == 1) {
++            return run(conv3d_wmma<TX, 4, KW, KH, KD, QC, SGM, SGN, WM, WN>);
++        }
++    }
++    run(conv3d_wmma<TX, 1, KW, KH, KD, QC, SGM, SGN, WM, WN>);
++}
++
++template <typename TX>
++static void conv3d_launch(const ggml_tensor * dst, const half * packed, const ggml_cuda_conv3d_params & p, cudaStream_t stream) {
++    if (p.kw == 3) {
++        p.kd == 3 ? conv3d_launch<TX, 3, 3, 3, 3>(dst, packed, p, stream) : conv3d_launch<TX, 3, 3, 1, 3>(dst, packed, p, stream);
++    } else {
++        p.kd == 3 ? conv3d_launch<TX, 1, 1, 3, 3>(dst, packed, p, stream) : conv3d_launch<TX, 1, 1, 1, 1>(dst, packed, p, stream);
++    }
++}
++
++static ggml_cuda_conv3d_params conv3d_params(const ggml_tensor * dst) {
++    const ggml_tensor * w = dst->src[0];
++    const ggml_tensor * x = dst->src[1];
++    const ggml_tensor * r = dst->src[4];
++    ggml_cuda_conv3d_params p = {};
++    p.iw = x->ne[0];   p.ih = x->ne[1];   p.id = x->ne[2];   p.ic = x->ne[3];
++    p.ow = dst->ne[0]; p.oh = dst->ne[1]; p.od = dst->ne[2]; p.oc = dst->ne[3];
++    p.kw = w->ne[0];   p.kh = w->ne[1];   p.kd = w->ne[2];
++    p.pw = ggml_get_op_params_i32(dst, 3);
++    p.ph = ggml_get_op_params_i32(dst, 4);
++    p.pd = ggml_get_op_params_i32(dst, 5);
++    p.cd = dst->src[3] ? dst->src[3]->ne[2] : 0;
++    p.up = std::max(1, ggml_get_op_params_i32(dst, 12));
++    if (r) {
++        p.rw = r->ne[0]; p.rh = r->ne[1]; p.rd = r->ne[2];
++        p.rt    = std::max(1, ggml_get_op_params_i32(dst, 13));
++        p.rs    = std::max(1, ggml_get_op_params_i32(dst, 14));
++        p.rskip = ggml_get_op_params_i32(dst, 15);
++        while (((int64_t) r->ne[3] << p.rshift) < (int64_t) p.oc * p.rt * p.rs * p.rs) {
++            ++p.rshift;
++        }
++    }
++    return p;
++}
++
++// x [c][row] -> silu(x / rms over c * gamma[c]); every thread keeps its V channels of one row in registers between the two passes
++template <int ROWS, int CT, int V>
++static __global__ void __launch_bounds__(ROWS * CT) channel_norm_silu(
++        const float * __restrict__ x, const float * __restrict__ gamma, half * __restrict__ dst, const int64_t rows, const int channels) {
++    const int     lane = threadIdx.x % ROWS, c0 = threadIdx.x / ROWS;
++    const int64_t row  = (int64_t) blockIdx.x * ROWS + lane;
++    const uint32_t off = row < rows ? row : 0;
++    float v[V];
++    float sum = 0.0f;
++#pragma unroll
++    for (int i = 0; i < V; ++i) {
++        const int c = c0 + i * CT;
++        v[i] = c < channels ? x[(i * CT) * rows + (int64_t) (c0 * rows + off)] : 0.0f;
++        sum += v[i] * v[i];
++    }
++    __shared__ float part[CT][ROWS];
++    part[c0][lane] = sum;
++    __syncthreads();
++    sum = 0.0f;
++#pragma unroll
++    for (int i = 0; i < CT; ++i) {
++        sum += part[i][lane];
++    }
++    const float scale = rsqrtf(sum / channels + 1e-12f);
++    if (row >= rows) {
++        return;
++    }
++#pragma unroll
++    for (int i = 0; i < V; ++i) {
++        const int c = c0 + i * CT;
++        if (c < channels) {
++            const float y = v[i] * scale * gamma[c];
++            dst[(i * CT) * rows + (int64_t) (c0 * rows + off)] = __float2half(y / (1.0f + expf(-y)));
++        }
++    }
++}
++
++}  // namespace
++
++bool ggml_cuda_op_conv3d_supported(const ggml_tensor * dst, const int cc) {
++    const ggml_tensor * w = dst->src[0];
++    const ggml_tensor * x = dst->src[1];
++    const ggml_tensor * b = dst->src[2];
++    const ggml_tensor * c = dst->src[3];
++    const ggml_tensor * r = dst->src[4];
++    if (!GGML_CUDA_CC_IS_RDNA3(cc) || w->type != GGML_TYPE_F16 || (x->type != GGML_TYPE_F32 && x->type != GGML_TYPE_F16) || dst->type != GGML_TYPE_F32 ||
++        !ggml_is_contiguous(w) || !ggml_is_contiguous(x) || !ggml_is_contiguous(dst)) {
++        return false;
++    }
++    for (const int i : {0, 1, 2, 6, 7, 8, 10}) {  // stride, dilation, batch
++        if (ggml_get_op_params_i32(dst, i) != 1) {
++            return false;
++        }
++    }
++    const bool space3 = w->ne[0] == 3 && w->ne[1] == 3, space1 = w->ne[0] == 1 && w->ne[1] == 1;
++    if (!(space3 || space1) || (w->ne[2] != 3 && w->ne[2] != 1) || x->ne[0] * x->ne[1] * x->ne[2] >= (1 << 30) || dst->ne[0] * dst->ne[1] * dst->ne[2] >= (1 << 30)) {
++        return false;
++    }
++    if (b && (b->type != GGML_TYPE_F32 || ggml_nelements(b) != dst->ne[3] || !ggml_is_contiguous(b))) {
++        return false;
++    }
++    if (c && (c->type != x->type || !ggml_is_contiguous(c) || c->ne[0] != x->ne[0] || c->ne[1] != x->ne[1] || c->ne[3] != x->ne[3])) {
++        return false;
++    }
++    const ggml_cuda_conv3d_params p = conv3d_params(dst);
++    if (p.up > 2 || p.pd < 0 || dst->ne[2] != p.cd + p.id + p.pd - p.kd + 1 || dst->ne[0] != p.iw * p.up + 2 * p.pw - p.kw + 1 || dst->ne[1] != p.ih * p.up + 2 * p.ph - p.kh + 1) {
++        return false;
++    }
++    return !r || (r->type == GGML_TYPE_F32 && ggml_is_contiguous(r) && r->ne[0] * p.rs == dst->ne[0] && r->ne[1] * p.rs == dst->ne[1] &&
++                  r->ne[2] * p.rt == dst->ne[2] + p.rskip && ((int64_t) r->ne[3] << p.rshift) == (int64_t) p.oc * p.rt * p.rs * p.rs);
++}
++
++size_t ggml_cuda_op_conv3d_scratch(const ggml_tensor * dst) {
++    if (dst->op != GGML_OP_CONV_3D) {
++        return 0;
++    }
++    const ggml_cuda_conv3d_params p = conv3d_params(dst);
++    const int64_t rows = (int64_t) ((p.ic + 15) / 16) * 2 * p.kw * p.kh * p.kd * p.oc;  // rows of 8 packed weights
++    return rows * 8 * sizeof(half);
++}
++
++void ggml_cuda_op_conv3d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_cuda_conv3d_params p = conv3d_params(dst);
++    half * packed = (half *) ctx.fused_scratch;
++    conv3d_pack<<<(p.oc + 7) / 8, 256, 0, ctx.stream()>>>((const half *) dst->src[0]->data, packed, p.ic, p.oc, p.kw * p.kh * p.kd);
++    if (dst->src[1]->type == GGML_TYPE_F16) {
++        conv3d_launch<_Float16>(dst, packed, p, ctx.stream());
++    } else {
++        conv3d_launch<float>(dst, packed, p, ctx.stream());
++    }
++}
++
++bool ggml_cuda_op_channel_norm_silu_supported(const ggml_tensor * dst) {
++    const ggml_tensor * x = dst->src[0];
++    const ggml_tensor * g = dst->src[1];
++    return edgedit::ggml_ext::is_channel_norm_silu_f16(dst) && x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && ggml_is_contiguous(dst) &&
++           g->type == GGML_TYPE_F32 && ggml_is_contiguous(g) && ggml_nelements(g) == x->ne[3] && x->ne[3] <= 1024 && x->ne[0] * x->ne[1] * x->ne[2] < (1 << 30);
++}
++
++bool ggml_cuda_op_channel_norm_silu(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    if (!ggml_cuda_op_channel_norm_silu_supported(dst)) {
++        return false;
++    }
++    const ggml_tensor * x = dst->src[0];
++    const int     channels = x->ne[3];
++    const int64_t rows     = x->ne[0] * x->ne[1] * x->ne[2];
++    const auto run = [&](auto kernel) {
++        kernel<<<(rows + 31) / 32, 512, 0, ctx.stream()>>>((const float *) x->data, (const float *) dst->src[1]->data, (half *) dst->data, rows, channels);
++    };
++    if (channels <= 256) {
++        run(channel_norm_silu<32, 16, 16>);
++    } else if (channels <= 512) {
++        run(channel_norm_silu<32, 16, 32>);
++    } else {
++        run(channel_norm_silu<32, 16, 64>);
++    }
++    return true;
++}
++
++#endif  // GGML_USE_HIP
+diff --git a/src/ggml-cuda/conv3d-wmma.cuh b/src/ggml-cuda/conv3d-wmma.cuh
+new file mode 100644
+index 0000000..d2d5ba0
+--- /dev/null
++++ b/src/ggml-cuda/conv3d-wmma.cuh
+@@ -0,0 +1,37 @@
++#pragma once
++
++// Causal video convolution on RDNA3 cooperative matrices (WMMA), without an im2col buffer.
++//
++//   dst[oc][t][y][x] = bias[oc] + residual + sum over ic, kz, ky, kx of w[oc][ic][kz][ky][kx] * in[ic][t + kz][y + ky - ph][x + kx - pw]
++//
++// "in" is, along time: pd zero frames, then the frames of the feature cache, then the frames of the input. With upsample = 2
++// it is read at half resolution (nearest). The sum over (ic, kz, ky, kx) is a matrix product whose K axis is cut into steps of
++// 16 input channels at one kernel position. One workgroup computes 128 output channels x (16 x 8) output pixels of one frame:
++//   - the input pixels its kernel window touches are copied once per 16 input channels into local memory, channels last,
++//     so every kernel position reads its 16 channels as one contiguous row at a shifted pixel index;
++//   - the weights stream through a double-buffered local-memory window, already packed as [step][row][oc] (conv3d_pack).
++// Products are accumulated in FP32 (v_wmma_f32_16x16x16_f16); an F32 input is rounded to F16, as ggml's im2col does for F16 kernels.
++
++#include "common.cuh"
++
++struct ggml_cuda_conv3d_params {
++    int iw, ih, id, ic;      // input
++    int cd;                  // frames in the feature cache
++    int ow, oh, od, oc;      // output
++    int kw, kh, kd;          // kernel
++    int pw, ph, pd;          // zero padding before each axis
++    int up;                  // 1, or 2: nearest upsampling of width and height
++    int rw, rh, rd;          // residual
++    int rt, rs, rskip;       // residual channels unfold into rt frames x rs x rs pixels; rskip: leading frames dropped
++    int rshift;              // log2 of the number of times each residual channel is repeated
++};
++
++// GGML_OP_CONV_3D: src[0] = F16 kernel, src[1] = input (F32 or F16). Optional: src[2] = F32 bias, src[3] = feature cache (type of
++// the input), src[4] = F32 residual; op_params[12] = upsample, op_params[13..15] = rt, rs, rskip.
++bool ggml_cuda_op_conv3d_supported(const ggml_tensor * dst, int cc);
++void ggml_cuda_op_conv3d(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
++size_t ggml_cuda_op_conv3d_scratch(const ggml_tensor * dst);  // bytes of ctx.fused_scratch the node needs, 0 for other nodes
++
++// GGML_OP_CUSTOM: dst = silu(x / rms(x over channels) * gamma) in F16, src[0] = x (F32), src[1] = gamma (F32)
++bool ggml_cuda_op_channel_norm_silu_supported(const ggml_tensor * dst);
++bool ggml_cuda_op_channel_norm_silu(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 9268c31..9fbc753 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -41,6 +41,9 @@
+ #include "ggml-cuda/opt-step-sgd.cuh"
+ #include "ggml-cuda/out-prod.cuh"
+ #include "ggml-cuda/pad.cuh"
++#ifdef GGML_USE_HIP
++#include "ggml-cuda/conv3d-wmma.cuh"
++#endif
+ #include "ggml-cuda/pool2d.cuh"
+ #include "ggml-cuda/quantize.cuh"
+ #include "ggml-cuda/rope.cuh"
+@@ -1536,6 +1539,9 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+     if (copy_event != nullptr) {
+         CUDA_CHECK(cudaEventDestroy(copy_event));
+     }
++    if (fused_scratch != nullptr) {
++        CUDA_CHECK(cudaFree(fused_scratch));
++    }
+     for (int i = 0; i < GGML_CUDA_MAX_DEVICES; ++i) {
+         for (int j = 0; j < GGML_CUDA_MAX_STREAMS; ++j) {
+             if (streams[i][j] != nullptr) {
+@@ -6554,6 +6560,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+                 ggml_cuda_op_qwen_fused_qkv_pack(ctx, dst);
+                 break;
+             }
++#ifdef GGML_USE_HIP
++            if (ggml_cuda_op_channel_norm_silu(ctx, dst)) {
++                break;
++            }
++#endif
+ #ifdef ED_ENABLE_CUDA_NORM
+             if (ed_cuda_channel_rms_norm_custom_compute(dst, (ed_cuda_norm_stream_t) ctx.stream()) ||
+                 ed_cuda_rms_norm_mul_f16_custom_compute(dst, (ed_cuda_norm_stream_t) ctx.stream()) ||
+@@ -6622,7 +6633,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+             }
+         }
+ #endif
++#ifdef GGML_USE_HIP
++            ggml_cuda_op_conv3d(ctx, dst);
++#else
+             GGML_ABORT("unsupported CUDA op CONV_3D");
++#endif
+             break;
+         case GGML_OP_CONV_2D_DW:
+             ggml_cuda_op_conv2d_dw(ctx, dst);
+@@ -8347,10 +8362,41 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
+ }
+ #endif // USE_CUDA_GRAPH
+ 
++#ifdef GGML_USE_HIP
++static bool ggml_cuda_reserve_fused_scratch(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph) {
++    size_t size = 0;
++    for (int i = 0; i < cgraph->n_nodes; ++i) {
++        size = std::max(size, ggml_cuda_op_conv3d_scratch(cgraph->nodes[i]));
++    }
++    if (size <= ctx.fused_scratch_size) {
++        return true;
++    }
++    if (ctx.fused_scratch != nullptr) {
++        CUDA_CHECK(cudaDeviceSynchronize());
++        CUDA_CHECK(cudaFree(ctx.fused_scratch));
++        ctx.fused_scratch      = nullptr;
++        ctx.fused_scratch_size = 0;
++    }
++    if (ggml_cuda_device_malloc(&ctx.fused_scratch, size, ctx.device) != cudaSuccess) {
++        (void) cudaGetLastError();
++        ctx.fused_scratch = nullptr;
++        GGML_LOG_ERROR("%s: no device memory for %.2f MiB of scratch\n", __func__, size / 1024.0 / 1024.0);
++        return false;
++    }
++    ctx.fused_scratch_size = size;
++    return true;
++}
++#endif
++
+ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+ 
+     ggml_cuda_set_device(cuda_ctx->device);
++#ifdef GGML_USE_HIP
++    if (!ggml_cuda_reserve_fused_scratch(*cuda_ctx, cgraph)) {
++        return GGML_STATUS_ALLOC_FAILED;
++    }
++#endif
+     ggml_cuda_op_profile_begin_graph(cgraph->n_nodes);
+     ggml_cuda_log_attention_neighborhood(cgraph);
+ 
+@@ -9253,6 +9299,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+             if (ggml_cuda_is_qwen_fused_qkv_pack(op)) {
+                 return true;
+             }
++#ifdef GGML_USE_HIP
++            if (ggml_cuda_op_channel_norm_silu_supported(op)) {
++                return true;
++            }
++#endif
+ #ifdef ED_ENABLE_CUDA_NORM
+             if (ed_cuda_channel_rms_norm_custom_supported(op) ||
+                 ed_cuda_rms_norm_mul_f16_custom_supported(op) ||
+@@ -9354,6 +9405,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+         case GGML_OP_CONV_3D:
+ #ifdef ED_ENABLE_CUDNN_CONV3D
+             return ed_cudnn_conv3d_supported(op, dev_ctx->device);
++#elif defined(GGML_USE_HIP)
++            return ggml_cuda_op_conv3d_supported(op, ggml_cuda_info().devices[dev_ctx->device].cc);
+ #else
+             return false;
+ #endif

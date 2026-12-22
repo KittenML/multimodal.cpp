@@ -1,0 +1,414 @@
+diff --git a/src/core/backend/ggml/ed_ggml_wan_vae_ext.hpp b/src/core/backend/ggml/ed_ggml_wan_vae_ext.hpp
+new file mode 100644
+index 0000000..2f2c44b
+--- /dev/null
++++ b/src/core/backend/ggml/ed_ggml_wan_vae_ext.hpp
+@@ -0,0 +1,82 @@
++#pragma once
++
++// Fused nodes of the Wan video VAE decoder and encoder. Only a backend that reports support for them may run them.
++
++#include "ggml.h"
++
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++
++namespace edgedit::ggml_ext {
++
++constexpr uintptr_t kChannelNormSiluCustomMagic = 0x57564e53u; // "WVNS"
++
++inline void channel_norm_silu_f16_cpu_custom_op(ggml_tensor* dst, int ith, int nth, void*) {
++    const ggml_tensor* x = dst->src[0];
++    const float* in      = static_cast<const float*>(x->data);
++    const float* gamma   = static_cast<const float*>(dst->src[1]->data);
++    ggml_fp16_t* out     = static_cast<ggml_fp16_t*>(dst->data);
++    const int64_t rows = x->ne[0] * x->ne[1] * x->ne[2], channels = x->ne[3];
++    for (int64_t r = ith; r < rows; r += nth) {
++        float sum = 0.0f;
++        for (int64_t c = 0; c < channels; ++c) {
++            sum += in[c * rows + r] * in[c * rows + r];
++        }
++        const float scale = 1.0f / std::sqrt(sum / static_cast<float>(channels) + 1e-12f);
++        for (int64_t c = 0; c < channels; ++c) {
++            const float y     = in[c * rows + r] * scale * gamma[c];
++            out[c * rows + r] = ggml_fp32_to_fp16(y / (1.0f + std::exp(-y)));
++        }
++    }
++}
++
++// silu(x / rms(x over ne[3]) * gamma) in F16; x: contiguous F32
++inline ggml_tensor* channel_norm_silu_f16(ggml_context* ctx, ggml_tensor* x, ggml_tensor* gamma) {
++    ggml_tensor* args[] = {x, gamma};
++    return ggml_custom_4d(ctx, GGML_TYPE_F16, x->ne[0], x->ne[1], x->ne[2], x->ne[3], args, 2, channel_norm_silu_f16_cpu_custom_op,
++                          GGML_N_TASKS_MAX, reinterpret_cast<void*>(kChannelNormSiluCustomMagic));
++}
++
++inline bool is_channel_norm_silu_f16(const ggml_tensor* t) {
++    struct {
++        ggml_custom_op_t fun;
++        int n_tasks;
++        void* userdata;
++    } params;
++    static_assert(sizeof(params) <= GGML_MAX_OP_PARAMS, "custom op params do not fit");
++    if (t->op != GGML_OP_CUSTOM || t->type != GGML_TYPE_F16 || t->src[0] == nullptr || t->src[1] == nullptr) {
++        return false;
++    }
++    std::memcpy(&params, t->op_params, sizeof(params));
++    return params.userdata == reinterpret_cast<void*>(kChannelNormSiluCustomMagic);
++}
++
++struct CausalConv3dArgs {
++    int pad_x = 0, pad_y = 0;
++    ggml_tensor* cache    = nullptr;  // frames before x, same type as x; missing ones are zeros
++    ggml_tensor* residual = nullptr;  // F32, added to the output
++    int residual_t = 1, residual_s = 1, residual_skip = 0;  // residual channels unfold into residual_t frames x residual_s^2 pixels
++    int upsample = 1;                 // 2: x is upsampled first (nearest, width and height)
++};
++
++// 3D convolution, stride 1, causal in time (as many frames out as x has): one GGML_OP_CONV_3D node.
++// x: F32 or F16 [W, H, T, IC], w: F16 [kw, kh, kt, IC * OC], b: F32 [OC] or nullptr
++inline ggml_tensor* causal_conv_3d(ggml_context* ctx, ggml_tensor* x, ggml_tensor* w, ggml_tensor* b, const CausalConv3dArgs& a) {
++    const int ic = static_cast<int>(x->ne[3]), oc = static_cast<int>(w->ne[3] / x->ne[3]);
++    const int pad_t = static_cast<int>(w->ne[2] - 1 - (a.cache ? a.cache->ne[2] : 0));
++    ggml_tensor* y  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, x->ne[0] * a.upsample + 2 * a.pad_x - w->ne[0] + 1,
++                                         x->ne[1] * a.upsample + 2 * a.pad_y - w->ne[1] + 1, x->ne[2], oc);
++    const int32_t params[16] = {1, 1, 1, a.pad_x, a.pad_y, pad_t, 1, 1, 1, ic, 1, oc, a.upsample, a.residual_t, a.residual_s, a.residual_skip};
++    static_assert(sizeof(params) <= GGML_MAX_OP_PARAMS, "convolution params do not fit");
++    std::memcpy(y->op_params, params, sizeof(params));
++    y->op     = GGML_OP_CONV_3D;
++    y->src[0] = w;
++    y->src[1] = x;
++    y->src[2] = b;
++    y->src[3] = a.cache;
++    y->src[4] = a.residual;
++    return y;
++}
++
++} // namespace edgedit::ggml_ext
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index 65402b6..a0a50b5 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -18,6 +18,7 @@
+ #include "backend/ggml/ed_ggml_attention_ext.hpp"
+ #include "backend/ggml/ed_ggml_modulation_ext.hpp"
+ #include "backend/ggml/ed_ggml_norm_ext.hpp"
++#include "backend/ggml/ed_ggml_wan_vae_ext.hpp"
+ #include "parallel/sp_parallel.hpp"
+ 
+ namespace WAN {
+@@ -2090,6 +2091,24 @@ namespace WAN {
+         return attn;
+     }
+ 
++    // Fused VAE nodes: a convolution that reads its feature cache, upsamples its input and adds the shortcut without
++    // materializing any of them, and norm + SiLU straight to F16. The ROCm backend runs them on GPUs with cooperative
++    // matrices; everything else keeps the portable graph.
++    __STATIC_INLINE__ bool fused_vae_nodes_supported(GGMLRunnerContext* ctx) {
++        if (ctx->backend == nullptr || !sd_backend_is(ctx->backend, "ROCm") || ctx->circular_x_enabled || ctx->circular_y_enabled ||
++            !ggml_ext_env_flag_enabled("ED_WAN_FUSED_VAE")) {  // off: equal requests did not always give equal frames on an RX 7900 XTX
++            return false;
++        }
++        ggml_context* tmp = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
++        auto gamma        = ggml_new_tensor_1d(tmp, GGML_TYPE_F32, 16);
++        auto x            = edgedit::ggml_ext::channel_norm_silu_f16(tmp, ggml_new_tensor_4d(tmp, GGML_TYPE_F32, 16, 16, 1, 16), gamma);
++        auto w            = ggml_new_tensor_4d(tmp, GGML_TYPE_F16, 3, 3, 3, 16 * 16);
++        auto y            = edgedit::ggml_ext::causal_conv_3d(tmp, x, w, gamma, {1, 1});
++        const bool ok     = ggml_backend_supports_op(ctx->backend, x) && ggml_backend_supports_op(ctx->backend, y);
++        ggml_free(tmp);
++        return ok;
++    }
++
+     class CausalConv3d : public GGMLBlock {
+     protected:
+         int64_t in_channels;
+@@ -2136,6 +2155,10 @@ namespace WAN {
+             if (bias) {
+                 b = params["bias"];
+             }
++            if (stride == std::make_tuple(1, 1, 1) && dilation == stride && 2 * std::get<0>(padding) == std::get<0>(kernel_size) - 1 &&
++                fused_vae_nodes_supported(ctx)) {
++                return forward_fused(ctx, x, cache_x, nullptr);
++            }
+ 
+             int lp0 = std::get<2>(padding);
+             int rp0 = std::get<2>(padding);
+@@ -2178,6 +2201,16 @@ namespace WAN {
+                                     std::get<2>(dilation), std::get<1>(dilation), std::get<0>(dilation),
+                                     use_direct);
+         }
++
++        // One node (fused_vae_nodes_supported); x may be F16, residual is added to the result
++        ggml_tensor* forward_fused(GGMLRunnerContext* ctx, ggml_tensor* x, ggml_tensor* cache_x, ggml_tensor* residual) {
++            edgedit::ggml_ext::CausalConv3dArgs args;
++            args.pad_x    = std::get<2>(padding);
++            args.pad_y    = std::get<1>(padding);
++            args.cache    = cache_x;
++            args.residual = residual;
++            return edgedit::ggml_ext::causal_conv_3d(ctx->ggml_ctx, x, params["weight"], bias ? params["bias"] : nullptr, args);
++        }
+     };
+ 
+     class RMS_norm : public UnaryBlock {
+@@ -2220,6 +2253,27 @@ namespace WAN {
+ 
+             return h;
+         }
++
++        // silu(forward(x)) in F16, one node (fused_vae_nodes_supported)
++        ggml_tensor* forward_silu_fused(GGMLRunnerContext* ctx, ggml_tensor* x) {
++            return edgedit::ggml_ext::channel_norm_silu_f16(ctx->ggml_ctx, x, params["gamma"]);
++        }
++    };
++
++    // Conv2d of the upsampling step
++    class UpsampleConv2d : public Conv2d {
++    public:
++        using Conv2d::Conv2d;
++
++        // Upsamples x [c, t, h, w] by 2 in space, convolves every frame and adds the shortcut, one node (fused_vae_nodes_supported)
++        ggml_tensor* forward_fused(GGMLRunnerContext* ctx, ggml_tensor* x, edgedit::ggml_ext::CausalConv3dArgs args) {
++            ggml_tensor* w = params["weight"];
++            w              = ggml_reshape_4d(ctx->ggml_ctx, w, w->ne[0], w->ne[1], 1, w->ne[2] * w->ne[3]);
++            args.pad_x     = padding.second;
++            args.pad_y     = padding.first;
++            args.upsample  = 2;
++            return edgedit::ggml_ext::causal_conv_3d(ctx->ggml_ctx, x, w, bias ? params["bias"] : nullptr, args);
++        }
+     };
+ 
+     class Resample : public GGMLBlock {
+@@ -2232,15 +2286,15 @@ namespace WAN {
+             : dim(dim), mode(mode) {
+             if (mode == "upsample2d") {
+                 if (wan2_2) {
+-                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new Conv2d(dim, dim, {3, 3}, {1, 1}, {1, 1}));
++                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new UpsampleConv2d(dim, dim, {3, 3}, {1, 1}, {1, 1}));
+                 } else {
+-                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new Conv2d(dim, dim / 2, {3, 3}, {1, 1}, {1, 1}));
++                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new UpsampleConv2d(dim, dim / 2, {3, 3}, {1, 1}, {1, 1}));
+                 }
+             } else if (mode == "upsample3d") {
+                 if (wan2_2) {
+-                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new Conv2d(dim, dim, {3, 3}, {1, 1}, {1, 1}));
++                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new UpsampleConv2d(dim, dim, {3, 3}, {1, 1}, {1, 1}));
+                 } else {
+-                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new Conv2d(dim, dim / 2, {3, 3}, {1, 1}, {1, 1}));
++                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new UpsampleConv2d(dim, dim / 2, {3, 3}, {1, 1}, {1, 1}));
+                 }
+                 blocks["time_conv"] = std::shared_ptr<GGMLBlock>(new CausalConv3d(dim, dim * 2, {3, 1, 1}, {1, 1, 1}, {1, 0, 0}));
+             } else if (mode == "downsample2d") {
+@@ -2260,8 +2314,9 @@ namespace WAN {
+                              int64_t b,
+                              std::vector<ggml_tensor*>& feat_cache,
+                              int& feat_idx,
+-                             int chunk_idx) {
+-            // x: [b*c, t, h, w]
++                             int chunk_idx,
++                             const edgedit::ggml_ext::CausalConv3dArgs* fused = nullptr) {
++            // x: [b*c, t, h, w]; fused: shortcut to add to the upsampled result (fused_vae_nodes_supported)
+             GGML_ASSERT(b == 1);
+             int64_t c = x->ne[3] / b;
+             int64_t t = x->ne[2];
+@@ -2303,6 +2358,9 @@ namespace WAN {
+             }
+ 
+             t = x->ne[2];
++            if (fused != nullptr) {
++                return std::dynamic_pointer_cast<UpsampleConv2d>(blocks["resample.1"])->forward_fused(ctx, x, *fused);
++            }
+             if (mode != "none") {
+                 auto resample_1 = std::dynamic_pointer_cast<Conv2d>(blocks["resample.1"]);
+ 
+@@ -2408,6 +2466,16 @@ namespace WAN {
+             GGML_ASSERT(out_channels * factor % in_channels == 0);
+             repeats = out_channels * factor / in_channels;
+         }
++        // This shortcut as part of a fused convolution node
++        edgedit::ggml_ext::CausalConv3dArgs fused_args(ggml_tensor* x, bool first_chunk) const {
++            edgedit::ggml_ext::CausalConv3dArgs args;
++            args.residual      = x;
++            args.residual_t    = static_cast<int>(factor_t);
++            args.residual_s    = static_cast<int>(factor_s);
++            args.residual_skip = first_chunk ? static_cast<int>(factor_t) - 1 : 0;
++            return args;
++        }
++
+         ggml_tensor* forward(GGMLRunnerContext* ctx,
+                              ggml_tensor* x,
+                              bool first_chunk = false,
+@@ -2470,7 +2538,8 @@ namespace WAN {
+                              int& feat_idx) {
+             // x: [b*c, t, h, w]
+             GGML_ASSERT(b == 1);
+-            ggml_tensor* h = x;
++            const bool fused = feat_cache.size() > 0 && fused_vae_nodes_supported(ctx);
++            ggml_tensor* h   = x;
+             if (in_dim != out_dim) {
+                 auto shortcut = std::dynamic_pointer_cast<CausalConv3d>(blocks["shortcut"]);
+ 
+@@ -2480,7 +2549,7 @@ namespace WAN {
+             for (int i = 0; i < 7; i++) {
+                 if (i == 0 || i == 3) {  // RMS_norm
+                     auto layer = std::dynamic_pointer_cast<RMS_norm>(blocks["residual." + std::to_string(i)]);
+-                    x          = layer->forward(ctx, x);
++                    x          = fused ? layer->forward_silu_fused(ctx, x) : layer->forward(ctx, x);
+                 } else if (i == 2 || i == 6) {  // CausalConv3d
+                     auto layer = std::dynamic_pointer_cast<CausalConv3d>(blocks["residual." + std::to_string(i)]);
+ 
+@@ -2495,18 +2564,19 @@ namespace WAN {
+                                                   2);
+                         }
+ 
+-                        x               = layer->forward(ctx, x, feat_cache[idx]);
++                        x               = fused ? layer->forward_fused(ctx, x, feat_cache[idx], i == 6 ? h : nullptr)
++                                                : layer->forward(ctx, x, feat_cache[idx]);
+                         feat_cache[idx] = cache_x;
+                         feat_idx += 1;
+                     }
+                 } else if (i == 1 || i == 4) {
+-                    x = ggml_silu(ctx->ggml_ctx, x);
++                    x = fused ? x : ggml_silu(ctx->ggml_ctx, x);
+                 } else {  // i == 5
+                     // nn.Dropout(), ignore
+                 }
+             }
+ 
+-            x = ggml_add(ctx->ggml_ctx, x, h);
++            x = fused ? x : ggml_add(ctx->ggml_ctx, x, h);
+             return x;
+         }
+     };
+@@ -2620,9 +2690,13 @@ namespace WAN {
+             if (up_flag) {
+                 std::string block_name = "upsamples." + std::to_string(i);
+                 auto block             = std::dynamic_pointer_cast<Resample>(blocks[block_name]);
++                auto avg_shortcut      = std::dynamic_pointer_cast<DupUp3D>(blocks["avg_shortcut"]);
++                if (fused_vae_nodes_supported(ctx)) {
++                    const auto args = avg_shortcut->fused_args(x_copy, chunk_idx == 0);
++                    return block->forward(ctx, x, b, feat_cache, feat_idx, chunk_idx, &args);
++                }
+                 x                      = block->forward(ctx, x, b, feat_cache, feat_idx, chunk_idx);
+ 
+-                auto avg_shortcut = std::dynamic_pointer_cast<DupUp3D>(blocks["avg_shortcut"]);
+                 auto shortcut     = avg_shortcut->forward(ctx, x_copy, chunk_idx == 0, b);
+ 
+                 x = ggml_add(ctx->ggml_ctx, x, shortcut);
+@@ -2835,8 +2909,12 @@ namespace WAN {
+             // sd::ggml_graph_cut::mark_graph_cut(x, "wan_vae.encoder.mid", "x");
+ 
+             // head
+-            x = head_0->forward(ctx, x);
+-            x = ggml_silu(ctx->ggml_ctx, x);
++            if (fused_vae_nodes_supported(ctx)) {
++                x = head_0->forward_silu_fused(ctx, x);
++            } else {
++                x = head_0->forward(ctx, x);
++                x = ggml_silu(ctx->ggml_ctx, x);
++            }
+             if (feat_cache.size() > 0) {
+                 int idx      = feat_idx;
+                 auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
+@@ -3009,8 +3087,12 @@ namespace WAN {
+             }
+ 
+             // head
+-            x = head_0->forward(ctx, x);
+-            x = ggml_silu(ctx->ggml_ctx, x);
++            if (fused_vae_nodes_supported(ctx)) {
++                x = head_0->forward_silu_fused(ctx, x);
++            } else {
++                x = head_0->forward(ctx, x);
++                x = ggml_silu(ctx->ggml_ctx, x);
++            }
+             if (feat_cache.size() > 0) {
+                 int idx      = feat_idx;
+                 auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
+@@ -3338,6 +3420,18 @@ namespace WAN {
+             return gf;
+         }
+ 
++        // Device memory an untiled decode needs where the fused nodes run, 0 elsewhere: the portable convolutions would need
++        // several times more for im2col, so only tiles keep them small
++        size_t fused_decode_bytes(const sd::Tensor<float>& z) {
++            auto runner_ctx = get_context();
++            if (z.dim() != 5 || !fused_vae_nodes_supported(&runner_ctx)) {
++                return 0;
++            }
++            const size_t compute = measure_compute_buffer([&] { return build_graph(z, true); });
++            const size_t weights = params_backend != runtime_backend ? get_params_buffer_size() : 0;
++            return compute == 0 ? 0 : compute + weights;
++        }
++
+         ggml_cgraph* build_graph_partial(const sd::Tensor<float>& z_tensor, bool decode_graph, int i) {
+             ggml_cgraph* gf = new_graph_custom(20480);
+ 
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 9f8daf8..10b4672 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1546,6 +1546,22 @@ sd::Tensor<float> WanPipeline::sample_video_latent(const ed_video_generation_par
+                          error);
+ }
+ 
++// Device memory the VAE may still take: free now, and within the memory limit next to the weights that stay loaded
++size_t WanPipeline::vae_budget_bytes() const {
++    if (!stage_weights_) {
++        return runtime_->phase_staging_budget_bytes();
++    }
++    // the runtime counts every component as resident, but only the VAE is loaded in this phase
++    size_t free_bytes = 0, total_bytes = 0;
++    ggml_backend_dev_memory(ggml_backend_get_device(runtime_->vae_backend()), &free_bytes, &total_bytes);
++    if (runtime_->max_vram() > 0.0f) {
++        const size_t limit   = static_cast<size_t>(static_cast<double>(runtime_->max_vram()) * 1024.0 * 1024.0 * 1024.0);
++        const size_t weights = vae_->get_params_buffer_size();
++        free_bytes           = std::min(free_bytes, limit > weights ? limit - weights : 0);
++    }
++    return free_bytes;
++}
++
+ ed_status_t WanPipeline::decode_video_latent(const sd::Tensor<float>& latent,
+                                              const ed_tiling_params_t& tiling,
+                                              ed_video_t* out,
+@@ -1558,12 +1574,22 @@ ed_status_t WanPipeline::decode_video_latent(const sd::Tensor<float>& latent,
+     const int64_t t0 = ggml_time_ms();
+     emit_phase_marker("decode", "begin");
+     sd::Tensor<float> vae_latent = vae_->diffusion_to_vae_latents(latent);
+-    sd::Tensor<float> video = vae_->decode(runtime_->n_threads(),
+-                                           vae_latent,
+-                                           tiling,
+-                                           true,
+-                                           runtime_->circular_x(),
+-                                           runtime_->circular_y());
++    const auto decode = [&](const ed_tiling_params_t& tiles) {
++        return vae_->decode(runtime_->n_threads(), vae_latent, tiles, true, runtime_->circular_x(), runtime_->circular_y());
++    };
++    // Tiles exist to bound memory: where the fused convolutions leave enough of it free, one pass is faster and has no seams
++    ed_tiling_params_t whole = tiling;
++    whole.enabled            = false;
++    auto wan_vae             = std::dynamic_pointer_cast<WAN::WanVAERunner>(vae_);
++    const size_t needed      = tiling.enabled && wan_vae ? wan_vae->fused_decode_bytes(vae_latent) : 0;
++    const bool fits          = needed != 0 && runtime_->phase_staging_headroom_bytes(needed) <= vae_budget_bytes();
++    sd::Tensor<float> video;
++    if (fits) {
++        video = decode(whole);
++    }
++    if (video.empty()) {
++        video = decode(tiling);
++    }
+     emit_phase_marker("decode", "end");
+     const int64_t t1 = ggml_time_ms();
+     LOG_INFO("wan vae decode completed, taking %.2fs", (t1 - t0) / 1000.0f);
+diff --git a/src/dit_models/pipelines/wan_pipeline.hpp b/src/dit_models/pipelines/wan_pipeline.hpp
+index 181e987..1b7dcd5 100644
+--- a/src/dit_models/pipelines/wan_pipeline.hpp
++++ b/src/dit_models/pipelines/wan_pipeline.hpp
+@@ -156,6 +156,7 @@ private:
+                                           const sd::Tensor<float>& vace_context,
+                                           std::string* error);
+ 
++    size_t vae_budget_bytes() const;
+     ed_status_t decode_video_latent(const sd::Tensor<float>& latent,
+                                     const ed_tiling_params_t& tiling,
+                                     ed_video_t* out,

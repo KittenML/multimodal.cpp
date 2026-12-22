@@ -1,0 +1,725 @@
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu b/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
+index 921410046bcae3da12c0f6c7da517d23ba33afc1..95cb392ddb1498ded9586ba4e7cf1880b5814821 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
++++ b/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
+@@ -1,6 +1,7 @@
+ #include "ed_cuda_conv3d.h"
+ 
+ #include "common.cuh"
++#include "unary.cuh"
+ 
+ #include <algorithm>
+ 
+@@ -64,6 +65,15 @@ struct conv3d_source {
+     const float * front;
+     int T_zero, T_front, T_x;
+     int upscale; // log2
++    const float * gamma; // null: x as it is
++    const float * inv;   // 1/RMS over the channels, [T_front + T_x][H][W] of x
++};
++
++struct conv3d_shortcut {
++    const float * x; // null: none
++    int W, H, T;
++    int s, f, skip;  // pixels and frames per value, output frames to skip
++    int repeats;     // output positions per channel
+ };
+ 
+ __device__ __forceinline__ float to_float(half v)  { return __half2float(v); }
+@@ -108,11 +118,30 @@ __global__ void conv3d_kernel_transform(const T * __restrict__ w, half * __restr
+     }
+ }
+ 
++// Channel RMS norm: 1/sqrt(mean(x^2) + eps) of every pixel. Same order of additions as ed_cuda_norm.cu.
++__global__ void conv3d_inverse_rms(const float * __restrict__ x, float * __restrict__ inv, const int64_t n, const int IC) {
++    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
++    if (i >= n) {
++        return;
++    }
++    float sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++    for (int c = 0; c < IC; c += 4) {
++#pragma unroll
++        for (int k = 0; k < 4; ++k) {
++            if (c + k < IC) {
++                const float v = x[(int64_t) (c + k)*n + i];
++                sum[k] += v*v;
++            }
++        }
++    }
++    inv[i] = rsqrtf(((sum[0] + sum[2]) + (sum[1] + sum[3]))/static_cast<float>(IC) + 1e-12f);
++}
++
+ constexpr int CONV3D_COLS  = 8;  // blocks along W per CUDA block
+ constexpr int CONV3D_CHANS = 32; // channels per CUDA block: one warp, so that channel-contiguous accesses coalesce
+ 
+ // Input -> [point][block][frame][IC] F16. One thread per (block column, channel); y = block row, z = frame.
+-template <int M>
++template <int M, bool norm_silu>
+ __global__ void conv3d_input_transform(const conv3d_source src, half * __restrict__ v, const conv3d_shape s, const int row0, const int64_t stride) {
+     using P = winograd<M>;
+     const int cols = (s.tw + CONV3D_COLS - 1)/CONV3D_COLS;
+@@ -134,6 +163,12 @@ __global__ void conv3d_input_transform(const conv3d_source src, half * __restric
+         frame = src.front + ((int64_t) ic*src.T_front + (t - src.T_zero))*W*H;
+     }
+ 
++    const float * inv = norm_silu ? src.inv + (int64_t) (t - src.T_zero)*W*H : nullptr;
++    const float gamma = norm_silu ? src.gamma[ic] : 0.0f;
++    const auto value = [&](const int64_t i) {
++        return norm_silu ? ggml_cuda_op_silu_single(frame[i]*inv[i]*gamma) : frame[i];
++    };
++
+     float rows[P::N][P::N];
+ #pragma unroll
+     for (int y = 0; y < P::N; ++y) {
+@@ -143,7 +178,7 @@ __global__ void conv3d_input_transform(const conv3d_source src, half * __restric
+ #pragma unroll
+         for (int x = 0; x < P::N; ++x) {
+             const int w = w0 + x;
+-            in[x] = row_ok && w >= 0 && w < s.W ? frame[(int64_t) (h >> src.upscale)*W + (w >> src.upscale)] : 0.0f;
++            in[x] = row_ok && w >= 0 && w < s.W ? value((int64_t) (h >> src.upscale)*W + (w >> src.upscale)) : 0.0f;
+         }
+         P::input(in, rows[y]);
+     }
+@@ -163,10 +198,10 @@ __global__ void conv3d_input_transform(const conv3d_source src, half * __restric
+     }
+ }
+ 
+-// [point][block][OC] -> output frame t, plus the bias.
++// [point][block][OC] -> output frame t, plus the bias and the shortcut.
+ template <int M>
+ __global__ void conv3d_output_transform(const float * __restrict__ p, const float * __restrict__ bias, float * __restrict__ dst, const conv3d_shape s,
+-                                        const int row0, const int t, const int64_t stride) {
++                                        const conv3d_shortcut add, const int row0, const int t, const int64_t stride) {
+     using P = winograd<M>;
+     const int cols = (s.tw + CONV3D_COLS - 1)/CONV3D_COLS;
+     const int tx = (blockIdx.x % cols)*CONV3D_COLS + threadIdx.y;
+@@ -202,6 +237,11 @@ __global__ void conv3d_output_transform(const float * __restrict__ p, const floa
+         }
+     }
+     float * frame = dst + ((int64_t) oc*s.T_out + t)*s.W*s.H;
++    const auto shortcut = [&](const int h, const int w) {
++        const int from = (t + add.skip)/add.f;
++        const int pos  = w % add.s + add.s*(h % add.s + add.s*((t + add.skip) % add.f + add.f*oc));
++        return add.x[(((int64_t) (pos/add.repeats)*add.T + from)*add.H + h/add.s)*add.W + w/add.s];
++    };
+ #pragma unroll
+     for (int y = 0; y < M; ++y) {
+         const int h = (row0 + (int) blockIdx.y)*M + y;
+@@ -212,14 +252,14 @@ __global__ void conv3d_output_transform(const float * __restrict__ p, const floa
+         for (int x = 0; x < M; ++x) {
+             const int w = tx*M + x;
+             if (w < s.W) {
+-                frame[(int64_t) h*s.W + w] = out[y][x];
++                frame[(int64_t) h*s.W + w] = add.x != nullptr ? out[y][x] + shortcut(h, w) : out[y][x];
+             }
+         }
+     }
+ }
+ 
+ template <int M>
+-void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, const conv3d_source & src, const ggml_tensor * w, const float * bias, float * dst) {
++void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, conv3d_source src, const conv3d_shortcut & add, const ggml_tensor * w, const float * bias, float * dst) {
+     using P = winograd<M>;
+     constexpr int points = P::N*P::N;
+     const int     kt     = s.T_in - s.T_out + 1;
+@@ -228,7 +268,7 @@ void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, const c
+     cudaStream_t  stream = ctx.stream();
+ 
+     // Rows of blocks per pass: bounded scratch (at least one row), whatever the video size.
+-    constexpr int64_t scratch_bytes = 512ll << 20;
++    constexpr int64_t scratch_bytes = 256ll << 20;
+     const int64_t row_bytes = (int64_t) points*s.tw*((int64_t) s.T_in*s.IC*sizeof(half) + (int64_t) s.OC*sizeof(float));
+     const int     rows      = (int) std::min<int64_t>(th, std::max<int64_t>(1, scratch_bytes/row_bytes));
+     const int64_t stride_u  = K*s.OC;
+@@ -247,6 +287,17 @@ void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, const c
+     }
+     CUDA_CHECK(cudaGetLastError());
+ 
++    ggml_cuda_pool_alloc<float> inv(ctx.pool());
++    if (src.gamma != nullptr) {
++        const int64_t pixels = (int64_t) (s.W >> src.upscale)*(s.H >> src.upscale);
++        src.inv = inv.alloc((src.T_front + src.T_x)*pixels);
++        if (src.T_front > 0) {
++            conv3d_inverse_rms<<<dim3((unsigned) ((src.T_front*pixels + 255)/256)), 256, 0, stream>>>(src.front, inv.get(), src.T_front*pixels, s.IC);
++        }
++        conv3d_inverse_rms<<<dim3((unsigned) ((src.T_x*pixels + 255)/256)), 256, 0, stream>>>(src.x, inv.get() + src.T_front*pixels, src.T_x*pixels, s.IC);
++        CUDA_CHECK(cudaGetLastError());
++    }
++
+     const float one = 1.0f, zero = 0.0f;
+     cublasHandle_t handle = ctx.cublas_handle();
+     CUBLAS_CHECK(cublasSetStream(handle, stream));
+@@ -255,7 +306,12 @@ void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, const c
+     const dim3 threads(CONV3D_CHANS, CONV3D_COLS);
+     for (int row0 = 0; row0 < th; row0 += rows) {
+         const int n = std::min(rows, th - row0);
+-        conv3d_input_transform<M><<<dim3(cols*((s.IC + CONV3D_CHANS - 1)/CONV3D_CHANS), n, s.T_in), threads, 0, stream>>>(src, v.get(), s, row0, stride_v);
++        const dim3 grid(cols*((s.IC + CONV3D_CHANS - 1)/CONV3D_CHANS), n, s.T_in);
++        if (src.gamma != nullptr) {
++            conv3d_input_transform<M, true><<<grid, threads, 0, stream>>>(src, v.get(), s, row0, stride_v);
++        } else {
++            conv3d_input_transform<M, false><<<grid, threads, 0, stream>>>(src, v.get(), s, row0, stride_v);
++        }
+         CUDA_CHECK(cudaGetLastError());
+         for (int t = 0; t < s.T_out; ++t) {
+             // Consecutive output frames read overlapping windows of the same transformed input: no copy per time step.
+@@ -263,7 +319,7 @@ void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, const c
+                 &one, u.get(), CUDA_R_16F, (int) K, stride_u,
+                 v.get() + (int64_t) t*s.IC, CUDA_R_16F, s.T_in*s.IC, stride_v,
+                 &zero, y.get(), CUDA_R_32F, s.OC, stride_y, points, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
+-            conv3d_output_transform<M><<<dim3(cols*((s.OC + CONV3D_CHANS - 1)/CONV3D_CHANS), n), threads, 0, stream>>>(y.get(), bias, dst, s, row0, t, stride_y);
++            conv3d_output_transform<M><<<dim3(cols*((s.OC + CONV3D_CHANS - 1)/CONV3D_CHANS), n), threads, 0, stream>>>(y.get(), bias, dst, s, add, row0, t, stride_y);
+             CUDA_CHECK(cudaGetLastError());
+         }
+     }
+@@ -294,6 +350,17 @@ bool ed_cuda_conv3d_supported(const ggml_tensor * dst) {
+     if (f != nullptr && (f->type != GGML_TYPE_F32 || !ggml_is_contiguous(f) || f->ne[0] != x->ne[0] || f->ne[1] != x->ne[1] || f->ne[3] != IC)) {
+         return false;
+     }
++    const ggml_tensor * gamma = dst->src[4], * add = dst->src[6];
++    if (gamma != nullptr && (gamma->type != GGML_TYPE_F32 || ggml_nelements(gamma) != IC || !ggml_is_contiguous(gamma))) {
++        return false;
++    }
++    if (add != nullptr) {
++        const int64_t s = add->ne[0] == dst->ne[0] ? 1 : 2, spread = s*s*p[14];
++        if (add->type != GGML_TYPE_F32 || !ggml_is_contiguous(add) || p[14] < 1 || p[15] < 0 || add->ne[0]*s != dst->ne[0] || add->ne[1]*s != dst->ne[1] ||
++            add->ne[2]*p[14] != dst->ne[2] + p[15] || (OC*spread) % add->ne[3] != 0) {
++            return false;
++        }
++    }
+     return dst->ne[0] == x->ne[0] << p[13] && dst->ne[1] == x->ne[1] << p[13] &&
+            dst->ne[2] == p[12] + (f != nullptr ? f->ne[2] : 0) + x->ne[2] - w->ne[2] + 1 && dst->ne[2] >= 1;
+ }
+@@ -312,6 +379,8 @@ bool ed_cuda_conv3d_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
+     src.T_front = f != nullptr ? (int) f->ne[2] : 0;
+     src.T_x     = (int) x->ne[2];
+     src.upscale = p[13];
++    src.gamma   = dst->src[4] != nullptr ? (const float *) dst->src[4]->data : nullptr;
++    src.inv     = nullptr;
+ 
+     conv3d_shape s;
+     s.W     = (int) dst->ne[0];
+@@ -321,13 +390,25 @@ bool ed_cuda_conv3d_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
+     s.IC    = p[9];
+     s.OC    = p[11];
+ 
++    conv3d_shortcut add = {};
++    if (const ggml_tensor * a = dst->src[6]) {
++        add.x       = (const float *) a->data;
++        add.W       = (int) a->ne[0];
++        add.H       = (int) a->ne[1];
++        add.T       = (int) a->ne[2];
++        add.s       = s.W/add.W;
++        add.f       = p[14];
++        add.skip    = p[15];
++        add.repeats = s.OC*add.f*add.s*add.s/(int) a->ne[3];
++    }
++
+     const float * bias = b != nullptr ? (const float *) b->data : nullptr;
+     if (w->ne[0] == 1) {
+         s.tw = s.W;
+-        conv3d_run<1>(ctx, s, src, w, bias, (float *) dst->data);
++        conv3d_run<1>(ctx, s, src, add, w, bias, (float *) dst->data);
+     } else {
+         s.tw = (s.W + 3)/4;
+-        conv3d_run<4>(ctx, s, src, w, bias, (float *) dst->data);
++        conv3d_run<4>(ctx, s, src, add, w, bias, (float *) dst->data);
+     }
+     return true;
+ }
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_conv3d.h b/src/core/backend/ggml/cuda/ed_cuda_conv3d.h
+index 11340311d735df4f18c9f7a83af0c040c0bec488..6485a27b92d641e324a7bb4ca38c614af4e13c6b 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_conv3d.h
++++ b/src/core/backend/ggml/cuda/ed_cuda_conv3d.h
+@@ -12,6 +12,12 @@ struct ggml_backend_cuda_context;
+ //
+ //   src[0] kernel  [kw, kh, kt, IC*OC] F16 or F32      src[1] x  [W, H, T, IC] F32, contiguous
+ //   src[2] bias    [OC] F32, optional                  src[3] frames in front of x [W, H, Tf, IC] F32, optional
+-//   op_params[0..11] as ggml_conv_3d_direct, [12] zero frames in front of src[3], [13] nearest upscale of W and H (log2)
++//   src[4] gamma   [IC] F32, optional: x and src[3] go through a channel RMS norm times gamma and SiLU first
++//   src[5] not read: the copy of x that becomes src[3] of the next chunk. As a source it is made before this node, so
++//          that x can be freed after it.
++//   src[6] shortcut [W/s, H/s, Ts, Cs] F32, optional, added to the output: every channel spread over s x s pixels and
++//          f frames (s = 1 or 2, repeated to fill the output channels)
++//   op_params[0..11] as ggml_conv_3d_direct, [12] zero frames in front of src[3], [13] nearest upscale of W and H (log2),
++//   [14] f, [15] shortcut frames to skip
+ bool ed_cuda_conv3d_supported(const ggml_tensor * dst);
+ bool ed_cuda_conv3d_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/src/core/backend/ggml/ed_ggml_conv3d_ext.hpp b/src/core/backend/ggml/ed_ggml_conv3d_ext.hpp
+index 944cac14875d907a3701f74832788fa0fb233cda..8aa679e3723bfc51eac9749b1ef67ccc87ed54fa 100644
+--- a/src/core/backend/ggml/ed_ggml_conv3d_ext.hpp
++++ b/src/core/backend/ggml/ed_ggml_conv3d_ext.hpp
+@@ -7,12 +7,23 @@
+ 
+ namespace edgedit::ggml_ext {
+ 
++// Scratch memory of one causal_conv3d node, outside of ggml's compute buffer.
++constexpr size_t kCausalConv3dScratchBytes = static_cast<size_t>(512) << 20;
++
+ // Causal 3-D convolution as one GGML_OP_CONV_3D node with its bias, the frames in front of x and an optional 2x nearest
+ // upscale (layout in ed_cuda_conv3d.h). Stride 1, "same" padding in W and H. Returns nullptr when the backend has no
+ // kernel for it, and the caller then uses im2col_3d.
+ //   w [kw, kh, kt, IC*OC], x [W, H, T, IC], b [OC] or null, front [W, H, Tf, IC] or null -> [W << up, H << up, T', OC]
++struct causal_conv3d_extras {
++    ggml_tensor * gamma      = nullptr;  // [IC]: RMS norm and SiLU of the input inside the node
++    ggml_tensor * next_front = nullptr;  // copy of x's last frames for the next chunk, made before this node
++    ggml_tensor * shortcut   = nullptr;  // added to the output
++    int shortcut_frames      = 1;        // output frames per shortcut frame
++    int shortcut_skip        = 0;        // leading output frames of the shortcut that are left out
++};
+ inline ggml_tensor * causal_conv3d(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * w, ggml_tensor * x, ggml_tensor * b,
+-                                   ggml_tensor * front, int zero_frames, int upscale_log2, int64_t IC) {
++                                   ggml_tensor * front, int zero_frames, int upscale_log2, int64_t IC,
++                                   const causal_conv3d_extras & extras = {}) {
+ #if defined(ED_ENABLE_CUDA_CONV3D) && !defined(ED_ENABLE_CUDNN_CONV3D)
+     const int64_t frames = zero_frames + (front != nullptr ? front->ne[2] : 0) + x->ne[2] - w->ne[2] + 1;
+     if (backend == nullptr || frames < 1) {
+@@ -20,9 +31,9 @@ inline ggml_tensor * causal_conv3d(ggml_context * ctx, ggml_backend_t backend, g
+     }
+     const int64_t OC = w->ne[3] / IC;
+     ggml_tensor * y  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, x->ne[0] << upscale_log2, x->ne[1] << upscale_log2, frames, OC);
+-    const int32_t params[14] = {1, 1, 1, (int32_t) (w->ne[0] - 1) / 2, (int32_t) (w->ne[1] - 1) / 2, 0, 1, 1, 1,
+-                                (int32_t) IC, 1, (int32_t) OC, zero_frames, upscale_log2};
+-    for (int i = 0; i < 14; ++i) {
++    const int32_t params[16] = {1, 1, 1, (int32_t) (w->ne[0] - 1) / 2, (int32_t) (w->ne[1] - 1) / 2, 0, 1, 1, 1,
++                                (int32_t) IC, 1, (int32_t) OC, zero_frames, upscale_log2, extras.shortcut_frames, extras.shortcut_skip};
++    for (int i = 0; i < 16; ++i) {
+         y->op_params[i] = params[i];
+     }
+     y->op     = GGML_OP_CONV_3D;
+@@ -30,13 +41,16 @@ inline ggml_tensor * causal_conv3d(ggml_context * ctx, ggml_backend_t backend, g
+     y->src[1] = x;
+     y->src[2] = b;
+     y->src[3] = front;
++    y->src[4] = extras.gamma;
++    y->src[5] = extras.next_front;
++    y->src[6] = extras.shortcut;
+     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+     const char * name = dev != nullptr ? ggml_backend_dev_name(dev) : nullptr;
+     if (name != nullptr && std::string(name).find("CUDA") != std::string::npos && ggml_backend_supports_op(backend, y)) {
+         return y;
+     }
+ #else
+-    (void) ctx; (void) backend; (void) w; (void) x; (void) b; (void) front; (void) zero_frames; (void) upscale_log2; (void) IC;
++    (void) ctx; (void) backend; (void) w; (void) x; (void) b; (void) front; (void) zero_frames; (void) upscale_log2; (void) IC; (void) extras;
+ #endif
+     return nullptr;
+ }
+diff --git a/src/dit_models/components/autoencoders/vae.hpp b/src/dit_models/components/autoencoders/vae.hpp
+index 0dae75d70e9dd13335f6744ba5abe5176b2d0020..4dbc38594aae9a53a14006d6f569ea363b80bf82 100644
+--- a/src/dit_models/components/autoencoders/vae.hpp
++++ b/src/dit_models/components/autoencoders/vae.hpp
+@@ -81,6 +81,12 @@ public:
+ 
+     virtual int get_encoder_output_channels(int input_channels) = 0;
+ 
++    // Device memory for decoding x without tiles, 0 when unknown.
++    virtual size_t untiled_decode_bytes(const sd::Tensor<float>& x) {
++        ED_UNUSED(x);
++        return 0;
++    }
++
+     void get_tile_sizes(int& tile_size_x,
+                         int& tile_size_y,
+                         float& tile_overlap,
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index 11407a8784b5850ff20dfa08d9e4c9d8a55623e3..ab4779836141a94e05f877fdeac0a5ac71c9101d 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -2140,9 +2140,33 @@ namespace WAN {
+               dilation(std::move(dilation)),
+               bias(bias) {}
+ 
+-        ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x, ggml_tensor* cache_x = nullptr) {
++        // One CUDA node (ed_cuda_conv3d.h). Returns nullptr when it cannot run this convolution.
++        ggml_tensor* forward_native(GGMLRunnerContext* ctx,
++                                    ggml_tensor* x,
++                                    ggml_tensor* cache_x,
++                                    const edgedit::ggml_ext::causal_conv3d_extras& extras = {}) {
++            ggml_tensor* w = params["weight"];
++            if (!wan_cuda_conv3d_enabled(ctx) || stride != std::tuple<int, int, int>{1, 1, 1} || dilation != std::tuple<int, int, int>{1, 1, 1} ||
++                std::get<2>(padding) != (w->ne[0] - 1) / 2 || std::get<1>(padding) != (w->ne[1] - 1) / 2) {
++                return nullptr;
++            }
++            const int past     = 2 * std::get<0>(padding);
++            ggml_tensor* front = past > 0 ? cache_x : nullptr;
++            const int zeros    = past - (front != nullptr ? (int)front->ne[2] : 0);
++            return edgedit::ggml_ext::causal_conv3d(ctx->ggml_ctx, ctx->backend, w, x, bias ? params["bias"] : nullptr,
++                                                    front, zeros, 0, in_channels, extras);
++        }
++
++        // next_cache: the frames of x that the next chunk needs, if any
++        ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x, ggml_tensor* cache_x = nullptr, ggml_tensor* next_cache = nullptr) {
+             // x: [N*IC, ID, IH, IW]
+             // result: x: [N*OC, ID, IH, IW]
++            edgedit::ggml_ext::causal_conv3d_extras extras;
++            extras.next_front = next_cache;
++            if (auto y = forward_native(ctx, x, cache_x, extras)) {
++                return y;
++            }
++
+             ggml_tensor* w = params["weight"];
+             ggml_tensor* b = nullptr;
+             if (bias) {
+@@ -2158,15 +2182,6 @@ namespace WAN {
+             int conv_p0 = 0;
+             int conv_p1 = 0;
+ 
+-            if (wan_cuda_conv3d_enabled(ctx) && stride == std::tuple<int, int, int>{1, 1, 1} && dilation == std::tuple<int, int, int>{1, 1, 1} &&
+-                lp0 == (w->ne[0] - 1) / 2 && lp1 == (w->ne[1] - 1) / 2) {
+-                ggml_tensor* front = lp2 > 0 ? cache_x : nullptr;
+-                const int zeros    = lp2 - (front != nullptr ? (int)front->ne[2] : 0);
+-                if (auto y = edgedit::ggml_ext::causal_conv3d(ctx->ggml_ctx, ctx->backend, w, x, b, front, zeros, 0, in_channels)) {
+-                    return y;
+-                }
+-            }
+-
+             if (cache_x != nullptr && lp2 > 0) {
+                 x = ggml_concat(ctx->ggml_ctx, cache_x, x, 2);
+                 lp2 -= (int)cache_x->ne[2];
+@@ -2219,6 +2234,8 @@ namespace WAN {
+         RMS_norm(int64_t dim)
+             : dim(dim) {}
+ 
++        ggml_tensor* gamma() { return params["gamma"]; }
++
+         ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x) override {
+             // x: [N*IC, ID, IH, IW], IC == dim
+             // assert N == 1
+@@ -2248,13 +2265,53 @@ namespace WAN {
+     public:
+         using Conv2d::Conv2d;
+ 
+-        ggml_tensor* upscale_forward(GGMLRunnerContext* ctx, ggml_tensor* x) {
++        ggml_tensor* upscale_forward(GGMLRunnerContext* ctx, ggml_tensor* x, const edgedit::ggml_ext::causal_conv3d_extras& extras = {}) {
+             ggml_tensor* w = params["weight"];
+             w              = ggml_reshape_4d(ctx->ggml_ctx, w, w->ne[0], w->ne[1], 1, w->ne[2] * w->ne[3]);
+-            return edgedit::ggml_ext::causal_conv3d(ctx->ggml_ctx, ctx->backend, w, x, params["bias"], nullptr, 0, 1, in_channels);
++            return edgedit::ggml_ext::causal_conv3d(ctx->ggml_ctx, ctx->backend, w, x, params["bias"], nullptr, 0, 1, in_channels, extras);
+         }
+     };
+ 
++    // A causal convolution of a video that is decoded or encoded in chunks: feat_cache[feat_idx] holds the last two input
++    // frames of the previous chunk. norm: RMS norm and SiLU of x first; when the convolution does them itself, the cache
++    // holds x as it was before them. shortcut: added to the result.
++    static ggml_tensor* chunk_conv(GGMLRunnerContext* ctx,
++                                   CausalConv3d* conv,
++                                   ggml_tensor* x,
++                                   std::vector<ggml_tensor*>& feat_cache,
++                                   int& feat_idx,
++                                   RMS_norm* norm        = nullptr,
++                                   ggml_tensor* shortcut = nullptr) {
++        edgedit::ggml_ext::causal_conv3d_extras extras;
++        if (norm != nullptr) {
++            extras.gamma = norm->gamma();
++            if (conv->forward_native(ctx, x, nullptr, extras) == nullptr) {
++                extras.gamma = nullptr;
++                x            = ggml_silu(ctx->ggml_ctx, norm->forward(ctx, x));
++            }
++        }
++        ggml_tensor* front = nullptr;
++        if (feat_cache.size() > 0) {
++            const int idx = feat_idx++;
++            front         = feat_cache[idx];
++            auto cache_x  = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
++            if (cache_x->ne[2] < 2 && front != nullptr) {
++                // cache last frame of last two chunk
++                cache_x = ggml_concat(ctx->ggml_ctx, ggml_ext_slice(ctx->ggml_ctx, front, 2, -1, front->ne[2]), cache_x, 2);
++            }
++            feat_cache[idx]   = cache_x;
++            extras.next_front = cache_x;
++        }
++        extras.shortcut = shortcut;
++        if (auto y = conv->forward_native(ctx, x, front, extras)) {
++            return y;
++        }
++        extras.shortcut = nullptr;
++        ggml_tensor* y  = extras.gamma != nullptr ? conv->forward_native(ctx, x, front, extras) : conv->forward(ctx, x, front, extras.next_front);
++        GGML_ASSERT(y != nullptr);
++        return shortcut != nullptr ? ggml_add(ctx->ggml_ctx, y, shortcut) : y;
++    }
++
+     class Resample : public GGMLBlock {
+     protected:
+         int64_t dim;
+@@ -2293,8 +2350,10 @@ namespace WAN {
+                              int64_t b,
+                              std::vector<ggml_tensor*>& feat_cache,
+                              int& feat_idx,
+-                             int chunk_idx) {
++                             int chunk_idx,
++                             edgedit::ggml_ext::causal_conv3d_extras* shortcut = nullptr) {
+             // x: [b*c, t, h, w]
++            // shortcut: added to the result when the upsampling convolution can take it; it is cleared then
+             GGML_ASSERT(b == 1);
+             int64_t c = x->ne[3] / b;
+             int64_t t = x->ne[2];
+@@ -2323,9 +2382,9 @@ namespace WAN {
+                             // aka cache_x = torch.cat([torch.zeros_like(cache_x).to(cache_x.device),cache_x],dim=2)
+                         }
+                         if (chunk_idx == 1) {
+-                            x = time_conv->forward(ctx, x);
++                            x = time_conv->forward(ctx, x, nullptr, cache_x);
+                         } else {
+-                            x = time_conv->forward(ctx, x, feat_cache[idx]);
++                            x = time_conv->forward(ctx, x, feat_cache[idx], cache_x);
+                         }
+                         feat_cache[idx] = cache_x;
+                         x               = ggml_reshape_4d(ctx->ggml_ctx, x, w * h, t, c, 2);                                   // (2, c, t, h*w)
+@@ -2337,6 +2396,12 @@ namespace WAN {
+ 
+             if ((mode == "upsample2d" || mode == "upsample3d") && wan_cuda_conv3d_enabled(ctx)) {
+                 auto resample_1 = std::dynamic_pointer_cast<ResampleConv2d>(blocks["resample.1"]);
++                if (shortcut != nullptr) {
++                    if (auto y = resample_1->upscale_forward(ctx, x, *shortcut)) {
++                        *shortcut = {};
++                        return y;
++                    }
++                }
+                 if (auto y = resample_1->upscale_forward(ctx, x)) {
+                     return y;
+                 }
+@@ -2448,6 +2513,14 @@ namespace WAN {
+             GGML_ASSERT(out_channels * factor % in_channels == 0);
+             repeats = out_channels * factor / in_channels;
+         }
++        // The same shortcut added inside the upsampling convolution.
++        edgedit::ggml_ext::causal_conv3d_extras in_conv(ggml_tensor* x, bool first_chunk) const {
++            edgedit::ggml_ext::causal_conv3d_extras extras;
++            extras.shortcut        = x;
++            extras.shortcut_frames = (int)factor_t;
++            extras.shortcut_skip   = first_chunk ? (int)factor_t - 1 : 0;
++            return extras;
++        }
+         ggml_tensor* forward(GGMLRunnerContext* ctx,
+                              ggml_tensor* x,
+                              bool first_chunk = false,
+@@ -2517,37 +2590,11 @@ namespace WAN {
+                 h = shortcut->forward(ctx, x);
+             }
+ 
+-            for (int i = 0; i < 7; i++) {
+-                if (i == 0 || i == 3) {  // RMS_norm
+-                    auto layer = std::dynamic_pointer_cast<RMS_norm>(blocks["residual." + std::to_string(i)]);
+-                    x          = layer->forward(ctx, x);
+-                } else if (i == 2 || i == 6) {  // CausalConv3d
+-                    auto layer = std::dynamic_pointer_cast<CausalConv3d>(blocks["residual." + std::to_string(i)]);
+-
+-                    if (feat_cache.size() > 0) {
+-                        int idx      = feat_idx;
+-                        auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
+-                        if (cache_x->ne[2] < 2 && feat_cache[idx] != nullptr) {
+-                            // cache last frame of last two chunk
+-                            cache_x = ggml_concat(ctx->ggml_ctx,
+-                                                  ggml_ext_slice(ctx->ggml_ctx, feat_cache[idx], 2, -1, feat_cache[idx]->ne[2]),
+-                                                  cache_x,
+-                                                  2);
+-                        }
+-
+-                        x               = layer->forward(ctx, x, feat_cache[idx]);
+-                        feat_cache[idx] = cache_x;
+-                        feat_idx += 1;
+-                    }
+-                } else if (i == 1 || i == 4) {
+-                    x = ggml_silu(ctx->ggml_ctx, x);
+-                } else {  // i == 5
+-                    // nn.Dropout(), ignore
+-                }
+-            }
+-
+-            x = ggml_add(ctx->ggml_ctx, x, h);
+-            return x;
++            const auto norm = [&](const char* name) { return std::dynamic_pointer_cast<RMS_norm>(blocks[name]).get(); };
++            const auto conv = [&](const char* name) { return std::dynamic_pointer_cast<CausalConv3d>(blocks[name]).get(); };
++            // residual.1 and residual.4 are nn.SiLU(), residual.5 is nn.Dropout()
++            x = chunk_conv(ctx, conv("residual.2"), x, feat_cache, feat_idx, norm("residual.0"));
++            return chunk_conv(ctx, conv("residual.6"), x, feat_cache, feat_idx, norm("residual.3"), h);
+         }
+     };
+ 
+@@ -2660,12 +2707,12 @@ namespace WAN {
+             if (up_flag) {
+                 std::string block_name = "upsamples." + std::to_string(i);
+                 auto block             = std::dynamic_pointer_cast<Resample>(blocks[block_name]);
+-                x                      = block->forward(ctx, x, b, feat_cache, feat_idx, chunk_idx);
+-
+-                auto avg_shortcut = std::dynamic_pointer_cast<DupUp3D>(blocks["avg_shortcut"]);
+-                auto shortcut     = avg_shortcut->forward(ctx, x_copy, chunk_idx == 0, b);
+-
+-                x = ggml_add(ctx->ggml_ctx, x, shortcut);
++                auto avg_shortcut      = std::dynamic_pointer_cast<DupUp3D>(blocks["avg_shortcut"]);
++                auto shortcut          = avg_shortcut->in_conv(x_copy, chunk_idx == 0);
++                x                      = block->forward(ctx, x, b, feat_cache, feat_idx, chunk_idx, &shortcut);
++                if (shortcut.shortcut != nullptr) {
++                    x = ggml_add(ctx->ggml_ctx, x, avg_shortcut->forward(ctx, x_copy, chunk_idx == 0, b));
++                }
+             }
+ 
+             return x;
+@@ -2822,23 +2869,7 @@ namespace WAN {
+             auto head_2   = std::dynamic_pointer_cast<CausalConv3d>(blocks["head.2"]);
+ 
+             // conv1
+-            if (feat_cache.size() > 0) {
+-                int idx      = feat_idx;
+-                auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
+-                if (cache_x->ne[2] < 2 && feat_cache[idx] != nullptr) {
+-                    // cache last frame of last two chunk
+-                    cache_x = ggml_concat(ctx->ggml_ctx,
+-                                          ggml_ext_slice(ctx->ggml_ctx, feat_cache[idx], 2, -1, feat_cache[idx]->ne[2]),
+-                                          cache_x,
+-                                          2);
+-                }
+-
+-                x               = conv1->forward(ctx, x, feat_cache[idx]);
+-                feat_cache[idx] = cache_x;
+-                feat_idx += 1;
+-            } else {
+-                x = conv1->forward(ctx, x);
+-            }
++            x = chunk_conv(ctx, conv1.get(), x, feat_cache, feat_idx);
+             // sd::ggml_graph_cut::mark_graph_cut(x, "wan_vae.encoder.prelude", "x");
+ 
+             // downsamples
+@@ -2875,25 +2906,7 @@ namespace WAN {
+             // sd::ggml_graph_cut::mark_graph_cut(x, "wan_vae.encoder.mid", "x");
+ 
+             // head
+-            x = head_0->forward(ctx, x);
+-            x = ggml_silu(ctx->ggml_ctx, x);
+-            if (feat_cache.size() > 0) {
+-                int idx      = feat_idx;
+-                auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
+-                if (cache_x->ne[2] < 2 && feat_cache[idx] != nullptr) {
+-                    // cache last frame of last two chunk
+-                    cache_x = ggml_concat(ctx->ggml_ctx,
+-                                          ggml_ext_slice(ctx->ggml_ctx, feat_cache[idx], 2, -1, feat_cache[idx]->ne[2]),
+-                                          cache_x,
+-                                          2);
+-                }
+-
+-                x               = head_2->forward(ctx, x, feat_cache[idx]);
+-                feat_cache[idx] = cache_x;
+-                feat_idx += 1;
+-            } else {
+-                x = head_2->forward(ctx, x);
+-            }
++            x = chunk_conv(ctx, head_2.get(), x, feat_cache, feat_idx, head_0.get());
+ 
+             return x;
+         }
+@@ -2996,23 +3009,7 @@ namespace WAN {
+             auto head_2   = std::dynamic_pointer_cast<CausalConv3d>(blocks["head.2"]);
+ 
+             // conv1
+-            if (feat_cache.size() > 0) {
+-                int idx      = feat_idx;
+-                auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
+-                if (cache_x->ne[2] < 2 && feat_cache[idx] != nullptr) {
+-                    // cache last frame of last two chunk
+-                    cache_x = ggml_concat(ctx->ggml_ctx,
+-                                          ggml_ext_slice(ctx->ggml_ctx, feat_cache[idx], 2, -1, feat_cache[idx]->ne[2]),
+-                                          cache_x,
+-                                          2);
+-                }
+-
+-                x               = conv1->forward(ctx, x, feat_cache[idx]);
+-                feat_cache[idx] = cache_x;
+-                feat_idx += 1;
+-            } else {
+-                x = conv1->forward(ctx, x);
+-            }
++            x = chunk_conv(ctx, conv1.get(), x, feat_cache, feat_idx);
+             // sd::ggml_graph_cut::mark_graph_cut(x, "wan_vae.decoder.prelude", "x");
+ 
+             // middle
+@@ -3049,25 +3046,7 @@ namespace WAN {
+             }
+ 
+             // head
+-            x = head_0->forward(ctx, x);
+-            x = ggml_silu(ctx->ggml_ctx, x);
+-            if (feat_cache.size() > 0) {
+-                int idx      = feat_idx;
+-                auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
+-                if (cache_x->ne[2] < 2 && feat_cache[idx] != nullptr) {
+-                    // cache last frame of last two chunk
+-                    cache_x = ggml_concat(ctx->ggml_ctx,
+-                                          ggml_ext_slice(ctx->ggml_ctx, feat_cache[idx], 2, -1, feat_cache[idx]->ne[2]),
+-                                          cache_x,
+-                                          2);
+-                }
+-
+-                x               = head_2->forward(ctx, x, feat_cache[idx]);
+-                feat_cache[idx] = cache_x;
+-                feat_idx += 1;
+-            } else {
+-                x = head_2->forward(ctx, x);
+-            }
++            x = chunk_conv(ctx, head_2.get(), x, feat_cache, feat_idx, head_0.get());
+ 
+             return x;
+         }
+@@ -3244,6 +3223,13 @@ namespace WAN {
+             return out;
+         }
+ 
++        // True when the decoder runs its convolutions as native CUDA nodes: whole frames then need less memory than the
++        // im2col buffers of one tile.
++        bool native_convolutions(GGMLRunnerContext* ctx) {
++            auto conv2 = std::dynamic_pointer_cast<CausalConv3d>(blocks["conv2"]);
++            return conv2->forward_native(ctx, ggml_new_tensor_4d(ctx->ggml_ctx, GGML_TYPE_F32, 8, 8, 1, z_dim), nullptr) != nullptr;
++        }
++
+         ggml_tensor* decode_partial(GGMLRunnerContext* ctx,
+                                     ggml_tensor* z,
+                                     int i,
+@@ -3409,6 +3395,18 @@ namespace WAN {
+             return gf;
+         }
+ 
++        size_t untiled_decode_bytes(const sd::Tensor<float>& z) override {
++            bool native        = false;
++            const size_t bytes = measure_compute_buffer([&]() {
++                auto runner_ctx = get_context();
++                native          = ae.native_convolutions(&runner_ctx);
++                return build_graph(z, true);
++            });
++            // The weights of an offloaded decoder are on the card while it runs.
++            const size_t weights = params_backend != runtime_backend ? get_params_buffer_size() : 0;
++            return native && bytes > 0 ? bytes + weights + edgedit::ggml_ext::kCausalConv3dScratchBytes : 0;
++        }
++
+         sd::Tensor<float> _compute(const int n_threads,
+                                    const sd::Tensor<float>& z,
+                                    bool decode_graph) override {
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 4d5c48254a1b83d09162702fc2e275e78cd88c1e..e8c8a40abac786919984841c0d100290736d545f 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1621,7 +1621,7 @@ sd::Tensor<float> WanPipeline::sample_video_latent(const ed_video_generation_par
+ }
+ 
+ ed_status_t WanPipeline::decode_video_latent(const sd::Tensor<float>& latent,
+-                                             const ed_tiling_params_t& tiling,
++                                             const ed_tiling_params_t& requested_tiling,
+                                              ed_video_t* out,
+                                              std::string* error) {
+     if (latent.empty()) {
+@@ -1632,6 +1632,16 @@ ed_status_t WanPipeline::decode_video_latent(const sd::Tensor<float>& latent,
+     const int64_t t0 = ggml_time_ms();
+     emit_phase_marker("decode", "begin");
+     sd::Tensor<float> vae_latent = vae_->diffusion_to_vae_latents(latent);
++    ed_tiling_params_t tiling = requested_tiling;
++    if (tiling.enabled) {
++        // Tiles overlap, so they decode a third more pixels: use them only when whole frames do not fit.
++        const size_t untiled = vae_->untiled_decode_bytes(vae_latent);
++        if (untiled > 0 && runtime_->phase_staging_headroom_bytes(untiled) <= runtime_->phase_staging_budget_bytes()) {
++            tiling.enabled = false;
++        }
++        LOG_INFO("wan vae decode: %.2f GB without tiles, %.2f GB free, tiles %s", untiled / (1024.0 * 1024.0 * 1024.0),
++                 runtime_->phase_staging_budget_bytes() / (1024.0 * 1024.0 * 1024.0), tiling.enabled ? "on" : "off");
++    }
+     sd::Tensor<float> video = vae_->decode(runtime_->n_threads(),
+                                            vae_latent,
+                                            tiling,
