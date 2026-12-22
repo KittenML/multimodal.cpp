@@ -392,8 +392,8 @@ struct FluxImage3Pipeline::Model {
         return cache.front().second;
       }
     }
-    // The encoder takes its own memory: a layer of weights and, for the longest prompts, 2 GB of attention scores.
-    if (memory.kept) memory.kept->make_room(size_t(2) << 30);
+    // The encoder takes its own memory: a layer of weights and, for the longest prompts, over 3 GB of attention scores.
+    if (memory.kept) memory.kept->make_room(size_t(4) << 30);
     auto encoded = std::make_shared<const FluxImage3Prompt>(text.encode(prompt, check_cancel));
     if (size(*encoded) > prompt_cache_bytes) return encoded;
     std::lock_guard lock(cache_mutex);
@@ -430,6 +430,7 @@ FluxImage3Pipeline::~FluxImage3Pipeline() = default;
 
 std::string FluxImage3Pipeline::upsample(std::string_view system, std::string_view user, int max_new_tokens,
                                          float presence_penalty, const std::function<void()>& check_cancel) const {
+  if (model_->memory.kept) model_->memory.kept->release();  // its KV cache takes about 1.5 GB
   return model_->text.upsample(system, user, max_new_tokens, presence_penalty, check_cancel);
 }
 
@@ -495,6 +496,7 @@ FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width
   check_cancel();
   auto rgb = model_->decode(tokens, width, height);
   lap("vae");
+  if (references.size() > 2 && model_->memory.kept) model_->memory.kept->release();  // several references take GBs
   return {std::move(tokens), std::move(rgb)};
 }
 

@@ -157,7 +157,7 @@ index 0000000..307a430
 +        }
 +        __syncthreads();
 +        if (tid % 2 == 0) {
-+            peaks[row] = scale*float(M_LOG2E)*ldexpf(1.0f, exponent); // scores in powers of two
++            peaks[row] = scale*1.44269504088896340736f*ldexpf(1.0f, exponent); // scores in powers of two
 +        }
 +        __syncthreads();
 +    }
@@ -449,7 +449,7 @@ index 0000000..1130fc1
 +    return false;
 +#else
 +    // The server GPUs of these generations (compute capability 8.0, 9.0, 10.0) sum in F32 at full speed.
-+    return cc == 860 || cc == GGML_CUDA_CC_ADA_LOVELACE || cc == GGML_CUDA_CC_BLACKWELL;
++    return (cc == 860 || cc == GGML_CUDA_CC_ADA_LOVELACE || cc == GGML_CUDA_CC_BLACKWELL) && cp_async_available(cc);
 +#endif // GGML_USE_HIP
 +}
 +

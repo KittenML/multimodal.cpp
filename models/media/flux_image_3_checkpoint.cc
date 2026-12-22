@@ -123,7 +123,7 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
   const auto block = [&](const std::string& prefix, bool float16) {
     const auto block_type = [&](const ggml_tensor* stored) {
       const auto type = stored_type(stored);
-      return float16 && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
+      return float16 && storage == FluxImage3WeightStorage::packed && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
     };
     FluxImage3BlockWeights result{};
     result.query_norm = weight(prefix + "norm.query_norm.scale", 128, 1, fused);
