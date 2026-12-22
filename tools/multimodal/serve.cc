@@ -129,8 +129,7 @@ bool cached(const Precision& precision, const fs::path& files_dir) {
 }
 
 std::string pull_hint(const Model& model, const Precision& precision, const Device& device) {
-  if (!precision.convert_command.empty()) return precision.convert_command;
-  if (!model.convert_command.empty()) return model.convert_command;
+  if (!precision.convert_command.empty()) return convert_command(precision, device.backend);
   return "run multimodal pull " + model.id + ":" + precision.tag + " --device " + device.backend;
 }
 
@@ -223,7 +222,7 @@ class RunnerPool {
       const bool convert = needs_conversion(model, precision);
       const auto files = convert ? converted_dir(options_.home, model, precision) : files_dir_;
       if (convert && !converted(precision, device.backend, files)) {
-        throw ServeError{503, key + " is not converted", conversion_hint(model, precision, device.backend, files), "model_not_pulled"};
+        throw ServeError{503, key + " is not converted", conversion_hint(precision, device.backend, files), "model_not_pulled"};
       }
       if (!convert && !cached(precision, files_dir_)) {
         throw ServeError{503, key + " is not pulled", pull_hint(model, precision, device), "model_not_pulled"};
@@ -2141,7 +2140,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     request_log.model = selector;
     const auto colon = selector.find(':');
     const auto id = selector.substr(0, colon);
-    const auto tag = colon == selector.npos ? std::string_view{} : selector.substr(colon + 1);
+    const auto tag = colon == selector.npos ? catalog.alias_precision(id) : selector.substr(colon + 1);
     if (id.empty() || (colon != selector.npos && (tag.empty() || tag.find(':') != tag.npos))) {
       throw ServeError{400, "invalid model selector '" + std::string(selector) + "'",
                        "use model[:precision]", "invalid_model"};

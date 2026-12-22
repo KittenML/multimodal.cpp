@@ -110,6 +110,12 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 Use automatic offload to fit weights within the available device memory. Start the HTTP server with `multimodal serve --offload auto` for this request.
 
+On a 24 GB card, first unload LTX if a running server has it loaded.
+
+```sh
+multimodal stop ltx-2.5-dev:q4_k
+```
+
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --size 768x448 --set frames=49 --set fps=24 --steps 20 --seed 42 --set guidance=3 --set negative=blurry --offload auto -o offload.mp4
 ```
