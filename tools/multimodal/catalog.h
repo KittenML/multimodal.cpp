@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -101,6 +102,12 @@ bool converted_any(const Precision&, const std::filesystem::path& dir);
 std::string conversion_hint(const Precision&, std::string_view backend, const std::filesystem::path& dir);
 // Point a runner config at GPU `index`: the multimodal engine entry and any "CUDA<n>"/"ROCm<n>" model device option.
 void select_gpu(json& config, std::string_view backend, int index);
+// Wan on a Radeon card, in GiB. The transformer stays on the GPU between requests where 4 GiB of the budget remain beside
+// it, but the decoder needs 6 GiB of workspace beside its weights: on a 16 GB card a clip then fails after its last step.
+// True where only the transformer fits, so that every part has to be loaded for its phase.
+inline bool wan_loads_by_phase(double transformer, double decoder, double card, double budget) {
+  return transformer + 4 <= std::min(card, budget) && transformer + decoder + 6 > card;
+}
 json param_default(const Param&, std::string_view backend);
 std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
                                                       const std::filesystem::path& files_dir);

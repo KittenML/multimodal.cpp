@@ -655,19 +655,17 @@ std::optional<RunnerError> phone_memory_error(const RunnerError& error, const Mo
 void set_offload(json& entry, const json& offload, const Device& device) {
   if (!offload.is_null()) entry["options"]["offload"] = offload;
   if (entry.at("backend") != "edge-wan" || device.backend != "rocm" || (!offload.is_null() && offload != "auto")) return;
-  // Wan's transformer stays on the GPU between requests where 4 GiB remain beside it, but the decoder's weights and
-  // workspace need more: on a 16 GB card a clip fails after its last step. Where only the transformer fits, every part is
-  // loaded for its phase instead, which reads the files again for each request.
-  const auto total = rocm_total_memory(device.index);
+  const auto card = rocm_total_memory(device.index);
   std::error_code error;
   const auto gib = [&](const char* asset) {
     const auto bytes = fs::file_size(utf8_path(entry.at("assets").at(asset).get_ref<const std::string&>()), error);
     return error ? 0.0 : static_cast<double>(bytes) / (uint64_t{1} << 30);
   };
-  const double transformer = gib("diffusion"), decoder = gib("vae") + 6;
-  if (!total || error || transformer + 4 > *total || transformer + decoder <= *total) return;
-  entry["options"].erase("offload");
+  const double transformer = gib("diffusion"), decoder = gib("vae");
+  const double budget = entry.value("options", json::object()).value("max_vram_gb", 21.0);
+  if (!card || !transformer || !decoder || !wan_loads_by_phase(transformer, decoder, *card, budget)) return;
   entry["options"]["stage_weights"] = true;
+  entry["options"].erase("offload");
 }
 
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
