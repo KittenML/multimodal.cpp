@@ -54,13 +54,13 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 multimodal run kokoro "Hello" -o hello.wav
 ```
 
-The first run downloads Kokoro. To use it from an API client, start the server.
+The first run downloads Kokoro. To use it from a browser or an API client, start the server.
 
 ```sh
 multimodal serve
 ```
 
-In another terminal, request a WAV file.
+Open http://127.0.0.1:8000 to download models and make speech on a local page, or request a WAV file from another terminal.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \

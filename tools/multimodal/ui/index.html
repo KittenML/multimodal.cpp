@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Multimodal.cpp</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'%3E%3Cpath fill='%23fff' stroke='%2310172b' stroke-width='4' stroke-linejoin='round' d='M12 25L14 7l12 7a24 24 0 0 1 9 0l12-7 2 18a21 20 0 1 1-37 0z'/%3E%3Cpath fill='%2310172b' d='M21 28h5v6h-5zM35 28h5v6h-5zM28 39h5l-2.5 3z'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#141415">
+<link rel="preload" href="/ui/figtree.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/ui/style.css">
+<script type="module" blocking="render" src="/ui/app.js"></script>
+</head>
+<body>
+<nav>
+<svg class="cat" viewBox="0 0 60 60" aria-hidden="true"><path class="fur" d="M12 25L14 7l12 7a24 24 0 0 1 9 0l12-7 2 18a21 20 0 1 1-37 0z"/><path class="eyes" d="M21 28h5v6h-5zM35 28h5v6h-5zM28 39h5l-2.5 3z"/><path class="hair" d="M8 36l7 1M8 43l7-2M53 36l-7 1M53 43l-7-2"/></svg>
+<div id="tabs"></div>
+<button type="button" id="memory" data-menu="memory" aria-haspopup="dialog" aria-expanded="false" title="Memory the loaded models use"><b>0 MB</b>Memory</button>
+<button type="button" id="theme" data-act="theme"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 1 0 0 16z" fill="currentColor"/><circle cx="12" cy="12" r="8"/></svg></button>
+</nav>
+<main>
+<p id="offline" role="alert" hidden>The server is not answering. Start it again with <code>multimodal serve</code>.</p>
+<section id="create" aria-label="Create">
+<form id="left">
+<h1>Create</h1>
+<div class="box"><textarea id="text" rows="3" aria-label="What should it say?" placeholder="What should it say?"></textarea><div id="bar"></div></div>
+<div id="alert" role="alert"></div>
+<div id="voices"></div>
+</form>
+<div id="results" tabindex="-1" aria-label="Results">
+<ul id="takes"></ul>
+<button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button>
+<div id="empty" hidden><svg class="cat" viewBox="0 0 60 60" aria-hidden="true"><path class="fur" d="M12 25L14 7l12 7a24 24 0 0 1 9 0l12-7 2 18a21 20 0 1 1-37 0z"/><path class="eyes" d="M21 28h5v6h-5zM35 28h5v6h-5zM28 39h5l-2.5 3z"/><path class="hair" d="M8 36l7 1M8 43l7-2M53 36l-7 1M53 43l-7-2"/></svg><h2>Type something and hear it</h2><p>Everything runs on this computer.</p></div>
+</div>
+</section>
+<section id="models" aria-label="Models" hidden></section>
+<noscript>This page needs JavaScript.</noscript>
+</main>
+<footer id="player" aria-label="Player" hidden></footer>
+<div popover="manual" id="menu" role="dialog"></div>
+<p id="note" role="status"></p>
+</body>
+</html>

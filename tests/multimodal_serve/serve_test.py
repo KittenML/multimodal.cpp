@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -47,7 +48,7 @@ def write_manifests(catalog):
         params = {}
         inputs = {main: {"types": ["wav" if main == "audio" else "txt"], "main": True}}
         if kind == "speech":
-            params["voice"] = {"type": "enum", "values": ["lee"], "server": "voice"}
+            params["voice"] = {"type": "enum", "values": ["lee", "mia"], "server": "voice"}
             inputs["ref_audio"] = {"types": ["wav"], "tasks": ["clone"]}
         if kind == "video":
             inputs.update({
@@ -305,7 +306,7 @@ def voices_disabled(router):
 def voices_unpulled(router):
     # The merged list covers downloaded models only; a named model is listed either way.
     assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
-    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}]
+    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}, {"id": "mia", "name": "mia"}]
 
 
 def routing(router):
@@ -318,7 +319,7 @@ def routing(router):
     unknown = expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
     assert "unknown" in unknown["message"], unknown
     expect_error(router.request("/v1/models/unknown"), 404)
-    voices = {"voices": [{"id": "lee", "name": "lee"}]}
+    voices = {"voices": [{"id": "lee", "name": "lee"}, {"id": "mia", "name": "mia"}]}
     for path in ("/v1/audio/voices", "/v1/audio/voices?model=test-voice:q8_0"):
         assert expect_ok(router.request(path)) == voices, path
     assert expect_ok(router.request("/v1/audio/voices?model=whisper")) == {"voices": []}
@@ -1005,6 +1006,73 @@ def downloads_network(router):
                                ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None)):
         assert expect_error(router.send(method, path, body), 403)["code"] == "management_disabled", path
     assert (router.files / WEIGHTS[VOICE]).exists()
+    assert get(router, "/")[0] == 404 and "open " not in router.log.read_text()
+
+
+def get(router, path):
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        return response.status, response.headers, response.read()
+
+
+def page(router):
+    parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
+             "/ui/figtree.woff2": "font/woff2"}
+    for path, kind in parts.items():
+        status, headers, body = get(router, path)
+        charset = "; charset=utf-8" if kind.startswith("text/") else ""
+        assert status == 200 and headers["Content-Type"] == kind + charset, (path, status, headers)
+        source = Path(__file__).parents[2] / "tools/multimodal/ui" / ("index.html" if path == "/" else Path(path).name)
+        assert body == source.read_bytes(), path
+        assert "default-src 'self'" in headers["Content-Security-Policy"] and headers["X-Content-Type-Options"] == "nosniff"
+        # The page works offline: it loads nothing from another host. The SVG namespace is a name, not an address.
+        assert not re.search(rb"https?://", body.replace(b"http://www.w3.org/2000/svg", b"")), path
+        assert path == "/" or path.encode() in get(router, "/")[2], path
+    assert f"open     http://127.0.0.1:{router.port}" in router.log.read_text()
+
+    # What the page needs to offer a model before it is downloaded.
+    models = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}
+    voice = models[VOICE]
+    assert voice["default_precision"] == "q8_0" and voice["license"] == "MIT" and voice["gated"] is False, voice
+    precision, = voice["precisions"]
+    assert precision["id"] == "q8_0" and precision["available"] and precision["download_bytes"] > 0, precision
+
+    # The event stream says which models are loaded, first at once and then on every change.
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("GET", "/v1/events")
+        stream = conn.getresponse()
+        event = lambda: json.loads(next(line for line in iter(stream.readline, b"") if line.startswith(b"data: "))[6:])
+        assert event() == {"type": "loaded", "models": []}
+        speech(router)
+        while not ((models := event()["models"]) and models[0]["state"] == "idle"):
+            pass
+        assert models[0]["id"] == VOICE + ":q8_0" and models[0]["ram_gb"] > 0 and "expires_in" not in models[0], models
+
+    # Where a browser is installed, the page's script must run to its end: its last step opens the event stream, and
+    # that asks for the models a second time.
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        asked = lambda: router.log.read_text().count("GET /v1/models  ")
+        before = asked()
+        with tempfile.TemporaryDirectory(prefix="mm-page-", ignore_cleanup_errors=True) as profile:
+            tab = subprocess.Popen([browser, "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--no-first-run",
+                                    f"--user-data-dir={profile}", "--remote-debugging-port=0", f"http://127.0.0.1:{router.port}/"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 20
+                while asked() < before + 2:
+                    assert time.monotonic() < deadline, "the page's script did not run to its end"
+                    time.sleep(0.1)
+            finally:
+                tab.kill()
+                tab.wait()
+
+
+def page_off(router):
+    assert get(router, "/")[0] == get(router, "/ui/app.js")[0] == 404
+    expect_ok(router.request("/v1/models"))
+    assert "open " not in router.log.read_text()
 
 
 def main():
@@ -1035,6 +1103,8 @@ def main():
         "client_gone": (client_gone, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
+        "page": (page, [], {}),
+        "page_off": (page_off, ["--no-ui"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
     }
     check, args, options = checks[case]
