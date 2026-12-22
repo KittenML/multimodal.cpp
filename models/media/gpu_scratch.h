@@ -49,6 +49,10 @@ class GpuScratch {
     const auto need = needed(graphs);
     had_ = {std::max(had_.convolution, need.convolution), std::max(had_.input, need.input), std::max(had_.other, need.other),
             std::max(had_.rest, need.rest)};
+    launched(graphs);
+  }
+  // Only the kernels of `graphs` count as loaded, not their scratch: for graphs that take much less than the bound here.
+  void launched(std::span<ggml_cgraph* const> graphs) {
     for (auto* graph : graphs) {
       for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) loaded_.set(kernel(ggml_graph_node(graph, i)));
     }
@@ -58,7 +62,7 @@ class GpuScratch {
   static constexpr size_t kKernels = 96 << 20;  // the most that the kernels of a graph take on the card
 
   static size_t kernel(const ggml_tensor* node) {
-    return node->op * size_t(GGML_TYPE_COUNT) + (node->src[0] ? node->src[0]->type : node->type);
+    return size_t(node->op) * GGML_TYPE_COUNT + (node->src[0] ? node->src[0]->type : node->type);
   }
   bool loaded(std::span<ggml_cgraph* const> graphs) const {
     if (!pooled_) return true;
@@ -135,7 +139,7 @@ class GpuScratch {
   ggml_backend* backend_;
   bool rocm_, pooled_;
   Need had_;  // of the graphs that have run
-  std::bitset<GGML_OP_COUNT * GGML_TYPE_COUNT> loaded_;  // operations and weight types of the graphs that have run
+  std::bitset<size_t(GGML_OP_COUNT) * GGML_TYPE_COUNT> loaded_;  // operations and weight types of the graphs that have run
 };
 
 }  // namespace vc::media

@@ -1,5 +1,6 @@
 #include "qwen_image_21_pipeline.h"
 
+#include "gpu_scratch.h"
 #include "minimax_h3_vision.h"
 #include "minimax_h3_weights.h"
 #include "qwen3_vl_text.h"
@@ -123,46 +124,20 @@ Workspace allocate_graph(ggml_backend_t backend, ggml_cgraph* graph) {
   return memory;
 }
 
-// The most memory one node of these graphs takes from GGML's own pool while it runs: a direct convolution keeps its padded
-// input in FP16, a product whose sides are not in its arithmetic converts them, and attention keeps partial sums.
-size_t pool_bytes(std::span<ggml_cgraph* const> graphs) {
-  constexpr size_t kPartialSums = 64 << 20;  // of attention, or of a convolution over a small map; at most 45 MB on today's cards
-  size_t most = 0;
-  for (auto* graph : graphs) {
-    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
-      const auto* node = ggml_graph_node(graph, i);
-      const auto *left = node->src[0], *right = node->src[1];
-      size_t bytes = 0;
-      if (node->op == GGML_OP_FLASH_ATTN_EXT) most = std::max(most, kPartialSums);
-      if (node->op == GGML_OP_CONV_2D) {
-        bytes = (right->ne[0] + 2 * node->op_params[2]) * (right->ne[1] + 2 * node->op_params[3]) * right->ne[2] * right->ne[3] * 2;
-        if (left->type == GGML_TYPE_F32) bytes += ggml_nelements(left) * 2;
-      } else if (node->op == GGML_OP_MUL_MAT && ggml_prec_get_acc(node) == GGML_PREC_F32) {
-        for (const auto* side : {left, right}) bytes += side->type == GGML_TYPE_F32 ? 0 : ggml_nelements(side) * 4;
-      } else if (node->op == GGML_OP_MUL_MAT && left->type != GGML_TYPE_F32) {
-        bytes = (ggml_nelements(right) + ggml_nelements(node)) * 2;
-      }
-      if (bytes) most = std::max(most, bytes + kPartialSums);
-    }
-  }
-  return most;
-}
-
 // Accelerator memory for one phase's tensors and graph scratch, kept for the next phase and the next request: under WSL the
 // driver takes 0.5 to 4 s to allocate the few GB an image needs. A new phase overwrites the previous one.
 class RequestMemory {
  public:
-  explicit RequestMemory(ggml_backend_t backend) : backend_(backend) {}
+  explicit RequestMemory(ggml_backend_t backend) : backend_(backend), pool_(backend) {}
 
   // Gives every tensor of `context` its place, and the graphs their scratch. The graphs run one after another; the results
   // they pass on live in the tensors.
   void prepare(ggml_context* context, std::span<ggml_cgraph* const> graphs) {
     ggml_backend_synchronize(backend_);  // a cancelled request may still be running in this memory
     const size_t bytes = ggml_backend_alloc_ctx_tensors_from_buft_size(context, ggml_backend_get_default_buffer_type(backend_));
-    const size_t pool = pool_bytes(graphs);
     // Memory kept from another phase or a larger request may be in the way. Linux refuses memory on a full card; WSL never
     // does, and moves the model weights out instead.
-    if (!place(context, bytes) || !reserve(graphs) || !pool_fits(pool) ||
+    if (!place(context, bytes) || !reserve(graphs) || !pool_.fits(graphs) ||
         (available() < kFull && ggml_backend_buffer_get_size(tensors_.get()) > bytes)) {
       tensors_.reset();
       scratch_.reset();
@@ -172,16 +147,17 @@ class RequestMemory {
       }
       if (!place(context, bytes)) throw std::runtime_error("Qwen Image tensor allocation failed");
       if (!reserve(graphs)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
-      if (!pool_fits(pool)) throw std::runtime_error("Qwen Image graph scratch allocation failed");
+      if (!pool_.fits(graphs)) throw std::runtime_error("Qwen Image graph scratch allocation failed");
     }
     for (auto* graph : graphs)
       if (!ggml_gallocr_reserve(scratch_.get(), graph) || !ggml_gallocr_alloc_graph(scratch_.get(), graph))
         throw std::runtime_error("Qwen Image graph workspace allocation failed");
-    planned_pool_ = std::max(planned_pool_, pool);
   }
 
-  // Every prepared graph has run, so the pool holds what they need; it never shrinks.
-  void ran() { pool_ = std::max(pool_, planned_pool_); }
+  // These graphs have run, so GGML's pool holds what they took.
+  void ran(std::span<ggml_cgraph* const> graphs) { pool_.ran(graphs); }
+  // The same for the text encoder's graphs: attention over a long prompt has a loose bound, so the pool is not counted on.
+  void encoded(std::span<ggml_cgraph* const> graphs) { pool_.launched(graphs); }
 
  private:
   static constexpr size_t kFull = 256 << 20;
@@ -190,13 +166,6 @@ class RequestMemory {
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
     return free;
-  }
-
-  // GGML's pool grows while a graph runs and ends the process when it cannot. Take that growth here first and give it back.
-  bool pool_fits(size_t bytes) const {
-    if (bytes <= pool_) return true;
-    const Buffer growth(ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend_), bytes - pool_), &ggml_backend_buffer_free);
-    return bool(growth);
   }
 
   bool place(ggml_context* context, size_t bytes) {
@@ -222,7 +191,7 @@ class RequestMemory {
   ggml_backend_t backend_;
   Buffer tensors_{nullptr, &ggml_backend_buffer_free};
   Workspace scratch_{nullptr, &ggml_gallocr_free};
-  size_t pool_ = 0, planned_pool_ = 0;
+  GpuScratch pool_;
 };
 
 // Keeps each CPU thread on its own core. A container's CPUs can be scattered over a large host, where Linux leaves two
@@ -580,6 +549,7 @@ class TextEncoder {
     set(cosine, cosines.data());
     set(sine, sines.data());
     compute(device, graph);
+    if (memory_ && vision_device_) memory_->encoded({&graph, 1});
     return {width / 2, height / 2, read_floats(features.embedded),
             {read_floats(features.deepstack[0]), read_floats(features.deepstack[1]), read_floats(features.deepstack[2])}};
   }
@@ -816,6 +786,7 @@ class TextEncoder {
           if ((i >= kTextAttentionWeights) == bool(group % 2)) weights_.discard(*sources_[layer][i]);
     });
     ggml_backend_synchronize(text_device_);
+    memory.encoded(graphs);
     return read_prompt(inputs.hidden, tokens);
   }
 
@@ -1243,6 +1214,7 @@ struct QwenImage21Pipeline::Model {
       submit(end);
       ggml_backend_synchronize(backend);
     }
+    memory->ran(graphs);
     return read_floats(target);
   }
 
@@ -1261,6 +1233,7 @@ struct QwenImage21Pipeline::Model {
         planar[channel * pixels + pixel] = float(rgba[pixel * 4 + channel]) / 255.0f * 2.0f - 1.0f;
     set(input, planar.data());
     compute(backend, graph);
+    if (memory) memory->ran({&graph, 1});
     const auto encoded = read_floats(output);
     const size_t tokens = pixels / (16 * 16);
     if (encoded.size() != tokens * 64) throw std::runtime_error("Qwen Image reference VAE returned an unexpected shape");
@@ -1309,6 +1282,7 @@ struct QwenImage21Pipeline::Model {
         planar[channel * plane + pixel] = latents[pixel * 64 + channel] * latent_std[channel] + latent_mean[channel];
     set(input, planar.data());
     for (auto* graph : graphs) compute(backend, graph);
+    if (memory) memory->ran(graphs);
     const auto rgba = read_floats(output);
     const size_t pixels = plane * 256;
     if (rgba.size() != pixels * 4) throw std::runtime_error("Qwen Image VAE returned an unexpected output shape");
@@ -1464,7 +1438,6 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   phase("denoise");
   check_cancel();
   auto rgba = model_->decode(latents, grid_width, grid_height);
-  if (model_->memory) model_->memory->ran();
   phase("vae_decode");
   std::fprintf(stderr, "qwen-image phases ms:%s\n", phases.c_str());
   return {std::move(rgba), std::move(latents)};
