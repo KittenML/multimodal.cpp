@@ -601,6 +601,7 @@ class VcBackend final : public Backend {
     AsrParams asr;
     std::string text;
     json segments = json::array(), words = json::array();
+    json frame_probabilities;  // null unless the model reports them
     std::string language;
   };
 
@@ -733,9 +734,21 @@ class VcBackend final : public Backend {
         r.sink->on_event(json{{"type", "phrase.done"}, {"phrase_index", ev.phrase_index}});
         break;
       case MM_EVENT_TRANSCRIPT: {
+        json f = parse_or_null(ev.fields_json);
         if (!ev.is_final) {
-          if ((r.asr_stream || r.asr.partial_text) && ev.text && *ev.text)
+          if (r.asr_stream && f.is_object() && f.contains("speaker")) {
+            // A speaker who is still talking: where the turn stands so far, not a segment to keep.
+            r.sink->on_event(json{{"type", "transcript.text.segment.partial"},
+                                  {"start", double(ev.t0_ms) / 1000.0},
+                                  {"end", double(ev.t1_ms) / 1000.0},
+                                  {"speaker", f["speaker"]}});
+          } else if ((r.asr_stream || r.asr.partial_text) && ev.text && *ev.text) {
             r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", ev.text}});
+          }
+          break;
+        }
+        if (f.is_object() && f.contains("frame_probabilities")) {
+          r.frame_probabilities = std::move(f["frame_probabilities"]);
           break;
         }
         const std::string t = ev.text ? ev.text : "";
@@ -743,7 +756,6 @@ class VcBackend final : public Backend {
                     {"start", ev.t0_ms >= 0 ? double(ev.t0_ms) / 1000.0 : 0.0},
                     {"end", ev.t1_ms >= 0 ? double(ev.t1_ms) / 1000.0 : 0.0},
                     {"text", t}};
-        json f = parse_or_null(ev.fields_json);
         if (f.is_object()) {
           for (auto& [k, v] : f.items())
             if (k == "words") {
@@ -762,7 +774,14 @@ class VcBackend final : public Backend {
           r.text += ' ';
         r.text += t;
         r.segments.push_back(seg);
-        if (!r.asr_stream) r.sink->on_event(json{{"type", "segment"}, {"segment", seg}});
+        if (!r.asr_stream) {
+          r.sink->on_event(json{{"type", "segment"}, {"segment", seg}});
+        } else if (seg.contains("speaker")) {
+          // A live stream has no deltas to carry who spoke when: send the segment as OpenAI names it.
+          seg["type"] = "transcript.text.segment";
+          seg["id"] = std::to_string(r.segments.size() - 1);
+          r.sink->on_event(seg);
+        }
         break;
       }
       case MM_EVENT_METRICS: {
@@ -795,6 +814,7 @@ class VcBackend final : public Backend {
             if (!r.language.empty()) effective["detected_language"] = r.language;
             out["effective"] = std::move(effective);
             if (r.want_words) out["words"] = r.words;
+            if (!r.frame_probabilities.is_null()) out["frame_probabilities"] = std::move(r.frame_probabilities);
             r.sink->on_done(MM_OK, out);
           }
         } else if (ev.status == MM_ERR_CANCELLED) {

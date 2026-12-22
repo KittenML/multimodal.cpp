@@ -1303,7 +1303,17 @@ void HttpSession::deliver_event(const json& ev) {
     send_delta(ev.value("delta", ""));
   } else if (type == "segment") {
     asr_segments_.push_back(ev["segment"]);
-    if (sse_ && !std::exchange(asr_partial_, false)) send_delta(ev["segment"].value("text", ""));
+    if (sse_ && ev["segment"].contains("speaker")) {
+      // A speaker turn: a text delta would lose who spoke and when.
+      if (!headers_sent_) begin_stream("text/event-stream");
+      if (!t_first_) t_first_ = vc::now_ns();
+      json segment = ev["segment"];
+      segment["type"] = "transcript.text.segment";
+      segment["id"] = std::to_string(asr_segments_.size() - 1);
+      enqueue(chunk("data: " + segment.dump() + "\n\n"));
+    } else if (sse_ && !std::exchange(asr_partial_, false)) {
+      send_delta(ev["segment"].value("text", ""));
+    }
   }
 }
 
@@ -1326,6 +1336,7 @@ void HttpSession::deliver_done(int status, json info) {
         if (!headers_sent_) begin_stream("text/event-stream");
         json event = {{"type", "transcript.text.done"}, {"text", text}};
         if (info.contains("effective")) event["effective"] = info["effective"];
+        if (info.contains("frame_probabilities")) event["frame_probabilities"] = info["frame_probabilities"];
         enqueue(chunk("data: " + event.dump() + "\n\n"));
         enqueue("0\r\n\r\n");
         finish_after_write_ = true;
@@ -1341,6 +1352,7 @@ void HttpSession::deliver_done(int status, json info) {
         json out = {{"task", "transcribe"}, {"language", info.value("language", "")},
                     {"duration", info.value("duration", audio_s_)}, {"text", text}, {"segments", segs}};
         if (want_words_ && info.contains("words")) out["words"] = info["words"];
+        if (info.contains("frame_probabilities")) out["frame_probabilities"] = info["frame_probabilities"];
         if (info.contains("effective")) out["effective"] = info["effective"];
         body = out.dump();
       } else if (asr_format_ == "srt" || asr_format_ == "vtt") {
@@ -1853,6 +1865,7 @@ void WsSession::deliver_done(int status, json info) {
         if (info.contains("segments")) done["segments"] = std::move(info["segments"]);
         if (info.contains("words")) done["words"] = std::move(info["words"]);
       }
+      if (info.contains("frame_probabilities")) done["frame_probabilities"] = std::move(info["frame_probabilities"]);
     } else if (info.contains("usage")) {
       done["usage"] = info["usage"];
     }

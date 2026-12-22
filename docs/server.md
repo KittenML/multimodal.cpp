@@ -70,6 +70,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio.
 
+A model that reports who spoke returns one segment per speaker turn with a `speaker` field. With `stream=true` it sends each turn as a `transcript.text.segment` event instead of text deltas. If its `control` asks for frame probabilities, they come in a top-level `frame_probabilities` field of `verbose_json`, or of the stream's final event.
+
 To transcribe up to 16 recordings in one request, repeat `file`. The response lists one transcript per file in upload order: `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`. Other formats, `stream` and timestamps take one file.
 
 ## POST /v1/audio/translations
@@ -109,7 +111,7 @@ For speech models that support NDJSON, send `Accept: application/x-ndjson` and i
 Use a WebSocket client and wait for `session.created` before sending input.
 
 - `GET /v1/audio/speech/stream`. Send `{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}` for a complete input. With a compatible model, send `session.config` with the model and voice, then `input_text.append` with each `text` fragment. Send `input_text.commit` to commit buffered text and `input_text.done` to end input. The server sends binary audio and a `speech.done` event.
-- `GET /v1/audio/transcriptions/stream`. Select a model and build that support live audio input. For native Qwen3-ASR on ROCm, send `{"type":"session.config","session":{"model":"qwen3-asr"}}`. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta` and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
+- `GET /v1/audio/transcriptions/stream`. Select a model and build that support live audio input. For native Qwen3-ASR on ROCm, send `{"type":"session.config","session":{"model":"qwen3-asr"}}`. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta` and `transcript.text.done`. A model that reports who spoke sends a `transcript.text.segment` event when a speaker turn ends, and `transcript.text.segment.partial` with the turn so far while someone is still talking. Send `{"type":"cancel"}` or close the socket to cancel.
 
 ## Errors
 
