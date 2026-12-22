@@ -355,37 +355,8 @@ class VcBackend final : public Backend {
                              "setting is unsupported or does not match the loaded model: " + key, key);
       }
     }
-    mm_tts_params rp{};
-    rp.struct_size = sizeof(rp);
-    rp.model = model_;
-    rp.text = p.input.data();
-    rp.text_len = p.input.size();
-    if (Error e = voice_id(p.voice, &rp.voice)) return e;
-    rp.language = p.language.empty() ? nullptr : p.language.c_str();
-    rp.request_id = p.request_id.empty() ? nullptr : p.request_id.c_str();
-    if (p.seed) {
-      rp.flags |= MM_REQ_SEED;
-      rp.seed = *p.seed;
-    }
-    if (Error e = fill_sampler(p.sampler, &rp.sampler)) return e;
-    rp.speed = p.speed;
-    // OpenAI semantics: stream=false -> one complete file; a streamed wav -> the buffered complete WAV (its header
-    // carries the true length); every other format streams progressively.
-    rp.output = !p.stream ? MM_OUTPUT_COMPLETE
-                : (p.response_format == "wav" && p.stream_format == "audio") ? MM_OUTPUT_STREAM_FILE
-                                                                             : MM_OUTPUT_STREAM;
-    std::string control;
-    if (!p.instructions.empty()) {
-      auto controls = p.control;
-      controls[ggml_custom ? "instruct" : "instructions"] = p.instructions;
-      control = controls.dump();
-    } else if (p.control.is_object() && !p.control.empty()) {
-      control = p.control.dump();
-    }
-    rp.control_json = control.empty() ? nullptr : control.c_str();
-    rp.deadline_ns = p.deadline_ns;
-    rp.on_event = &VcBackend::on_event_cb;
     auto req = std::make_shared<Req>();
+    if (Error e = split_pauses(p.input, &req->pieces, &req->pauses)) return e;
     req->self = this;
     req->sink = std::move(sink);
     req->chars = p.input.size();
@@ -395,29 +366,9 @@ class VcBackend final : public Backend {
     req->format = p.response_format;
     req->headers = json{{"format", p.response_format}, {"sample_rate", rate_}, {"model", name_},
                         {"content_type", content_type_for(p.response_format, p.stream_format == "sse")}};
-    rp.on_event_user = req.get();
-    // Native encoding first; when the plugin refuses the format, ask for PCM and let the server encode.
-    bool native = native_format(p.response_format);
-    rp.format = native ? mm_format_of(p.response_format) : MM_FORMAT_PCM;
-    req->headers["encode"] = native ? "" : p.response_format;
-    mm_request_id id = 0;
-    Error e = submit(req, [&](mm_error* ve) { return mm_tts_submit(engine_->e, &rp, &id, ve); }, &id);
-    if (e && native && p.response_format != "pcm" &&
-        (e.param == "response_format" || e.code == "invalid_response_format")) {
-      {
-        std::lock_guard<std::mutex> lk(fmt_mu_);
-        refused_.insert(p.response_format);
-      }
-      rp.format = MM_FORMAT_PCM;
-      req->headers["encode"] = p.response_format;
-      e = submit(req, [&](mm_error* ve) { return mm_tts_submit(engine_->e, &rp, &id, ve); }, &id);
-    } else if (!e && native && p.response_format != "pcm") {
-      std::lock_guard<std::mutex> lk(fmt_mu_);
-      native_.insert(p.response_format);
-    }
-    if (e) return e;
-    *handle = id;
-    return {};
+    if (req->pieces.empty()) return submit_text(req, p, p.input, handle);
+    req->speech = p;
+    return submit_piece(req, handle);
   }
 
   Error start_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
@@ -605,10 +556,74 @@ class VcBackend final : public Backend {
     uint64_t handle = 0;               // the first piece's id, which the host cancels by
     std::optional<int32_t> cancelled;  // guarded by VcBackend::mu_
     std::mutex submitting;             // held until a piece's id is known, so that the next one waits for it
+    // A text with pauses is spoken the same way, part by part.
+    TtsParams speech;
+    std::vector<double> pauses;        // the silence before each part, and after the last
+    double wait = 0;                   // the silence that comes before the next sound
+    std::string held;                  // the sound of all parts, if the client wants it at once
     double offset_s = 0;               // where the running piece starts
     std::string before;                // the text of the pieces before it
     bool piece_text = false;           // text of the running piece was sent
   };
+
+  // Asks the model to speak `text`: all of the request's input, or its next part.
+  Error submit_text(const std::shared_ptr<Req>& req, const TtsParams& p, std::string_view text, uint64_t* handle) {
+    const bool ggml_custom = plugin_ == "qwen3-tts-custom";
+    mm_tts_params rp{};
+    rp.struct_size = sizeof(rp);
+    rp.model = model_;
+    rp.text = text.data();
+    rp.text_len = text.size();
+    if (Error e = voice_id(p.voice, &rp.voice)) return e;
+    rp.language = p.language.empty() ? nullptr : p.language.c_str();
+    rp.request_id = p.request_id.empty() ? nullptr : p.request_id.c_str();
+    if (p.seed) {
+      rp.flags |= MM_REQ_SEED;
+      rp.seed = *p.seed;
+    }
+    if (Error e = fill_sampler(p.sampler, &rp.sampler)) return e;
+    rp.speed = p.speed;
+    // OpenAI semantics: stream=false -> one complete file; a streamed wav -> the buffered complete WAV (its header
+    // carries the true length); every other format streams progressively.
+    rp.output = !p.stream ? MM_OUTPUT_COMPLETE
+                : (p.response_format == "wav" && p.stream_format == "audio") ? MM_OUTPUT_STREAM_FILE
+                                                                             : MM_OUTPUT_STREAM;
+    std::string control;
+    if (!p.instructions.empty()) {
+      auto controls = p.control;
+      controls[ggml_custom ? "instruct" : "instructions"] = p.instructions;
+      control = controls.dump();
+    } else if (p.control.is_object() && !p.control.empty()) {
+      control = p.control.dump();
+    }
+    rp.control_json = control.empty() ? nullptr : control.c_str();
+    rp.deadline_ns = p.deadline_ns;
+    rp.on_event = &VcBackend::on_event_cb;
+    rp.on_event_user = req.get();
+    // Native encoding first; when the plugin refuses the format, ask for PCM and let the server encode. Parts of a text
+    // make one file only as PCM.
+    bool native = p.response_format == "pcm" || (req->pieces.empty() && native_format(p.response_format));
+    rp.format = native ? mm_format_of(p.response_format) : MM_FORMAT_PCM;
+    req->headers["encode"] = native ? "" : p.response_format;
+    mm_request_id id = 0;
+    Error e = submit(req, [&](mm_error* ve) { return mm_tts_submit(engine_->e, &rp, &id, ve); }, &id);
+    if (e && native && p.response_format != "pcm" &&
+        (e.param == "response_format" || e.code == "invalid_response_format")) {
+      {
+        std::lock_guard<std::mutex> lk(fmt_mu_);
+        refused_.insert(p.response_format);
+      }
+      rp.format = MM_FORMAT_PCM;
+      req->headers["encode"] = p.response_format;
+      e = submit(req, [&](mm_error* ve) { return mm_tts_submit(engine_->e, &rp, &id, ve); }, &id);
+    } else if (!e && native && p.response_format != "pcm") {
+      std::lock_guard<std::mutex> lk(fmt_mu_);
+      native_.insert(p.response_format);
+    }
+    if (e) return e;
+    *handle = id;
+    return {};
+  }
 
   // Asks the model for the text of `pcm`: all of the request's audio, or its next piece.
   Error submit_audio(const std::shared_ptr<Req>& req, std::span<const float> pcm, uint64_t* handle) {
@@ -648,7 +663,9 @@ class VcBackend final : public Backend {
       std::lock_guard<std::mutex> lk(mu_);
       by_id_.erase(req->id);
     }
+    if (req->tts) req->wait += req->pauses[req->next];
     const auto [begin, end] = req->pieces[req->next++];
+    if (req->tts) return submit_text(req, req->speech, std::string_view(req->speech.input).substr(begin, end - begin), handle);
     req->offset_s = double(begin) / 16000;
     req->before = req->text;
     req->piece_text = false;
@@ -787,6 +804,23 @@ class VcBackend final : public Backend {
     return json::parse(s, nullptr, false);
   }
 
+  // Without streaming, the sound waits for the last part, so that a part that fails still gets a proper error.
+  static bool waits(const Req& r) { return !r.pauses.empty() && !r.speech.stream; }
+
+  static void sound(Req& r, std::string&& pcm, bool final, int64_t at_ns) {
+    r.bytes += int64_t(pcm.size());
+    if (waits(r)) r.held += pcm;
+    else r.sink->on_audio(std::move(pcm), final, at_ns);
+  }
+
+  static void silence(Req& r) {
+    for (auto left = std::llround(std::exchange(r.wait, 0) * r.rate); left > 0; left -= r.rate) {
+      const auto samples = std::min<long long>(left, r.rate);
+      r.samples += samples;
+      sound(r, std::string(size_t(samples) * 2, '\0'), false, now_ns());
+    }
+  }
+
   void route(Req& r, const mm_event& ev) {
     switch (ev.kind) {
       case MM_EVENT_HEADERS: {
@@ -794,9 +828,9 @@ class VcBackend final : public Backend {
         json f = parse_or_null(ev.fields_json);
         if (!f.is_discarded() && !f.is_null()) h["engine"] = f;
         if (!r.tts && f.is_object() && f.contains("language") && f["language"].is_string()) r.language = f["language"];
-        if (r.tts) {
-          r.headers_sent = true;
-          r.sink->on_headers(h);
+        if (r.tts && !std::exchange(r.headers_sent, true)) {
+          if (waits(r)) r.headers = std::move(h);
+          else r.sink->on_headers(h);
         }
         break;
       }
@@ -804,11 +838,11 @@ class VcBackend final : public Backend {
         if (!r.headers_sent) {
           r.headers_sent = true;
           if (ev.sample_rate > 0) r.headers["sample_rate"] = ev.sample_rate;
-          r.sink->on_headers(r.headers);
+          if (!waits(r)) r.sink->on_headers(r.headers);
         }
+        if (ev.data_len) silence(r);
         r.samples += ev.samples;
-        r.bytes += int64_t(ev.data_len);
-        r.sink->on_audio(std::string(reinterpret_cast<const char*>(ev.data), ev.data_len), ev.is_final != 0, ev.at_ns);
+        sound(r, std::string(reinterpret_cast<const char*>(ev.data), ev.data_len), ev.is_final != 0, ev.at_ns);
         break;
       }
       case MM_EVENT_PHRASE_DONE:
@@ -877,6 +911,14 @@ class VcBackend final : public Backend {
         if (r.done.exchange(true)) break;
         if (ev.status == MM_OK) {
           if (r.tts) {
+            if (!r.pauses.empty() && r.headers_sent) {
+              r.wait += r.pauses.back();
+              silence(r);
+            }
+            if (waits(r) && r.headers_sent) {
+              r.sink->on_headers(r.headers);
+              r.sink->on_audio(std::move(r.held), true, now_ns());
+            }
             json usage = {{"input_characters", r.chars.load()}, {"audio_samples", r.samples},
                           {"audio_seconds", double(r.samples) / double(r.rate)}, {"audio_bytes", r.bytes}};
             json out = {{"usage", usage}};

@@ -1,8 +1,11 @@
 #include "host.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <regex>
+#include <utility>
 
 namespace vc {
 
@@ -45,6 +48,58 @@ static size_t utf8_chars(const std::string& s) {
   size_t n = 0;
   for (unsigned char c : s) n += (c & 0xC0) != 0x80;
   return n;
+}
+
+// Models refuse a text without words. Every character counts as a word except ASCII signs and the spaces, punctuation,
+// symbols and emoji of these ranges.
+static bool has_words(std::string_view text) {
+  static constexpr uint32_t kSigns[][2] = {
+      {0x80, 0xA9}, {0xAB, 0xB1}, {0xB4, 0xB4}, {0xB6, 0xB8}, {0xBB, 0xBB}, {0xBF, 0xBF}, {0xD7, 0xD7}, {0xF7, 0xF7},
+      {0x60C, 0x60C}, {0x61B, 0x61F}, {0x6D4, 0x6D4}, {0x964, 0x965}, {0x2000, 0x20CF}, {0x2190, 0x245F}, {0x2500, 0x2BFF},
+      {0x2E00, 0x2E7F}, {0x3000, 0x3004}, {0x3008, 0x3020}, {0x3030, 0x303F}, {0x30FB, 0x30FB}, {0xFE00, 0xFE6F},
+      {0xFEFF, 0xFF0F}, {0xFF1A, 0xFF20}, {0xFF3B, 0xFF40}, {0xFF5B, 0xFF65}, {0xFFE0, 0xFFFF}, {0x1F000, 0x1FAFF},
+      {0xE0000, 0x10FFFF}};
+  for (size_t at = 0; at < text.size();) {  // JSON text is valid UTF-8
+    const auto lead = static_cast<unsigned char>(text[at++]);
+    const int more = lead < 0xC0 ? 0 : lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+    uint32_t c = more ? lead & (0x3F >> more) : lead;
+    for (int i = 0; i < more && at < text.size(); ++i) c = c << 6 | (static_cast<unsigned char>(text[at++]) & 0x3F);
+    if (c < 0x80 ? std::isalnum(int(c)) != 0
+                 : std::none_of(std::begin(kSigns), std::end(kSigns), [&](const auto& range) { return range[0] <= c && c <= range[1]; }))
+      return true;
+  }
+  return false;
+}
+
+Error split_pauses(const std::string& text, std::vector<AudioPiece>* parts, std::vector<double>* pauses) {
+  static const std::regex mark(R"(\[pause: ?([0-9]{1,6}(?:\.[0-9]{1,6})?) ?(ms|s)? ?\])", std::regex::icase);
+  const auto refuse = [](const char* message) {
+    return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_input", message, "input");
+  };
+  size_t from = 0;
+  double pause = 0, all = 0;
+  const auto part = [&](size_t to) {
+    if (!has_words(std::string_view(text).substr(from, to - from))) return;
+    const auto space = [&](size_t at) { return text[at] == ' ' || text[at] == '\n' || text[at] == '\r' || text[at] == '\t'; };
+    while (space(from)) ++from;
+    while (space(to - 1)) --to;
+    parts->push_back({from, to});
+    pauses->push_back(std::exchange(pause, 0));
+  };
+  if (text.find('[') == std::string::npos) return {};
+  for (std::sregex_iterator found(text.begin(), text.end(), mark), end; found != end; ++found) {
+    part(size_t(found->position()));
+    from = size_t(found->position() + found->length());
+    const double seconds = std::stod((*found)[1]) / (std::tolower((*found)[2].str()[0]) == 'm' ? 1000 : 1);
+    pause += seconds;
+    all += seconds;
+    if (pause > 60 || all > 600) return refuse("a pause can be at most 60 seconds long, and all pauses of a text at most 10 minutes");
+  }
+  if (from == 0) return {};
+  part(text.size());
+  if (parts->empty()) return refuse("input has pauses but no words");
+  pauses->push_back(pause);
+  return {};
 }
 
 Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
