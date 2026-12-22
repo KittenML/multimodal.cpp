@@ -3,11 +3,14 @@
 
 #include <png.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+
+#include "image_scale.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
@@ -70,42 +73,66 @@ inline int jpeg_scans(const std::string& jpeg) {
   return scans;
 }
 
-// Replaces a JPEG with an upright PNG and leaves anything else for the engine's PNG decoder.
-// False: a JPEG that cannot be decoded, has a side over 4096 pixels or more than 100 scans.
-inline bool jpeg_to_png(std::string& bytes) {
-  if (bytes.compare(0, 3, "\xff\xd8\xff") != 0) return true;
-  // Each progressive scan walks the whole image, so thousands of tiny scans would hold the thread for minutes.
-  if (jpeg_scans(bytes) > 100) return false;
-  const auto* data = reinterpret_cast<const stbi_uc*>(bytes.data());
-  const int size = static_cast<int>(bytes.size());
-  int w = 0, h = 0, channels = 0;
-  if (!stbi_info_from_memory(data, size, &w, &h, &channels) || w > 4096 || h > 4096) return false;
-  const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> source(
-      stbi_load_from_memory(data, size, &w, &h, &channels, 3), &stbi_image_free);
-  if (!source) return false;
+// Turns a JPEG into an upright PNG, and scales a JPEG or a PNG with a side over 4096 pixels, the most the engines take,
+// down to that. Anything else is left for the engine's PNG decoder.
+// False: over 64 megapixels, more than 100 scans, or a picture that cannot be decoded.
+inline bool photo_to_png(std::string& bytes) {
+  constexpr int most_side = 4096;
+  constexpr int64_t most_pixels = 64'000'000;
+  const bool jpeg = bytes.compare(0, 3, "\xff\xd8\xff") == 0;
+  int w = 0, h = 0, channels = 3;
+  std::string pixels;
+  if (jpeg) {
+    // Each progressive scan walks the whole image, so thousands of tiny scans would hold the thread for minutes.
+    if (jpeg_scans(bytes) > 100) return false;
+    const auto* data = reinterpret_cast<const stbi_uc*>(bytes.data());
+    const int size = static_cast<int>(bytes.size());
+    int stored = 0;
+    if (!stbi_info_from_memory(data, size, &w, &h, &stored) || int64_t(w) * h > most_pixels) return false;
+    const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> source(
+        stbi_load_from_memory(data, size, &w, &h, &stored, channels), &stbi_image_free);
+    if (!source) return false;
+    pixels.assign(reinterpret_cast<const char*>(source.get()), size_t(w) * h * channels);
+  } else {
+    png_image image{};
+    image.version = PNG_IMAGE_VERSION;
+    const std::unique_ptr<png_image, decltype(&png_image_free)> release(&image, &png_image_free);
+    if (!png_image_begin_read_from_memory(&image, bytes.data(), bytes.size())) return true;
+    if (std::max(image.width, image.height) <= unsigned(most_side)) return true;
+    if (uint64_t(image.width) * image.height > uint64_t(most_pixels)) return false;
+    image.format = PNG_FORMAT_RGBA;
+    w = int(image.width), h = int(image.height), channels = 4;
+    pixels.resize(PNG_IMAGE_SIZE(image));
+    if (!png_image_finish_read(&image, nullptr, pixels.data(), 0, nullptr)) return false;
+  }
 
-  const int orientation = jpeg_orientation(bytes);
+  fit_side(pixels, w, h, channels, most_side);
+
+  const int orientation = jpeg ? jpeg_orientation(bytes) : 1;
   const bool turned = orientation >= 5;
   const int width = turned ? h : w, height = turned ? w : h;
-  std::string upright(size_t(width) * height * 3, '\0');
-  for (int y = 0; y < height; ++y) {
-    for (int x = 0; x < width; ++x) {
-      int sx = turned ? y : x, sy = turned ? x : y;
-      if (orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8) sx = w - 1 - sx;
-      if (orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7) sy = h - 1 - sy;
-      std::memcpy(upright.data() + (size_t(y) * width + x) * 3, source.get() + (size_t(sy) * w + sx) * 3, 3);
+  if (orientation != 1) {
+    std::string upright(pixels.size(), '\0');
+    for (int y = 0; y < height; ++y) {
+      for (int x = 0; x < width; ++x) {
+        int sx = turned ? y : x, sy = turned ? x : y;
+        if (orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8) sx = w - 1 - sx;
+        if (orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7) sy = h - 1 - sy;
+        std::memcpy(upright.data() + (size_t(y) * width + x) * 3, pixels.data() + (size_t(sy) * w + sx) * 3, 3);
+      }
     }
+    pixels = std::move(upright);
   }
 
   png_image image{};
   image.version = PNG_IMAGE_VERSION;
   image.width = width;
   image.height = height;
-  image.format = PNG_FORMAT_RGB;
+  image.format = channels == 4 ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB;
   image.flags = PNG_IMAGE_FLAG_FAST;  // in memory only, so size does not matter
   png_alloc_size_t length = PNG_IMAGE_PNG_SIZE_MAX(image);
   std::string png(length, '\0');
-  if (!png_image_write_to_memory(&image, png.data(), &length, 0, upright.data(), 0, nullptr)) return false;
+  if (!png_image_write_to_memory(&image, png.data(), &length, 0, pixels.data(), 0, nullptr)) return false;
   bytes = std::string(png.data(), length);  // not move: the buffer is sized for the worst case
   return true;
 }

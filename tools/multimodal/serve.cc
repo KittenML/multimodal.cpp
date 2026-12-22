@@ -865,8 +865,6 @@ json image_form(const httplib::Request& request) {
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
-            if (field.content.size() > max_reference_bytes)  // the runner's limit, with a clearer message
-                throw ServeError{413, "each image must be at most 13.5 MiB", "send a smaller image", "request_too_large"};
             images.push_back(httplib::detail::base64_encode(field.content));
         } else if (name == "mask") {
             invalid_proxy_input("masks are not supported", "describe the change in the prompt");
@@ -1054,11 +1052,11 @@ std::string fetch_input_reference(std::string_view url, size_t limit) {
     return result;
 }
 
-std::string reference_bytes(const json& input, size_t& budget) {
+std::string reference_bytes(const json& input, size_t& budget, size_t most = max_reference_bytes) {
     if (!input.is_string() || input.get_ref<const std::string&>().empty())
         invalid_proxy_input("input must be a nonempty base64 string or URL", "send base64 data or a public HTTP or HTTPS URL");
     std::string_view value = input.get_ref<const std::string&>();
-    const auto limit = std::min(budget, max_reference_bytes);
+    const auto limit = std::min(budget, most);
     std::string result;
     if (value.starts_with("http://") || value.starts_with("https://")) {
         result = fetch_input_reference(value, limit);
@@ -1281,9 +1279,10 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         } else if (model.kind == "image" && field == "image" && value.is_array()) {
             if (value.empty()) invalid_proxy_input("at least one reference image is required", "send base64 reference images");
             fields[field] = json::array();
-            for (const auto& item : value) fields[field].push_back(httplib::detail::base64_encode(reference_bytes(item, budget)));
+            for (const auto& item : value) fields[field].push_back(httplib::detail::base64_encode(reference_bytes(item, budget, budget)));
         } else {
-            fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget));
+            const bool picture = field == "image" || field == "end_image";
+            fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget, picture ? budget : max_reference_bytes));
         }
     }
     if (asr) {
