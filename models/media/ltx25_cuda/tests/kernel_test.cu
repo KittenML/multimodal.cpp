@@ -479,7 +479,8 @@ static void kernels(const char* format) {
                 for (int i = 0; i < P; ++i) y[(size_t)n * E + h * P + i] = (float)(a[i] / sum) * g[(size_t)n * H + h];
             }
         ltx_attn<X, P>
-            <<<dim3((Tq + 127) / 128, B * H), 256, sizeof(AttnSh<P>)>>>(up(q), up(k), up(v), up(g), o, Tq, Tk, H);
+            <<<dim3((Tq + 127) / 128, B * H), 256, ltx25::attn_shared<P>()>>>(up(q), up(k), up(v), up(g), o, Tq, Tk,
+                                                                              H);
         check(name, dense(down(o, input_size<X>(B * Tq, E)), B * Tq, E), dense(input<X>(y, B * Tq, E), B * Tq, E),
               2e-3);
     };

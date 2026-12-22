@@ -420,16 +420,27 @@ struct Work {  // buffers shared by all blocks
         ax = P.get<float>((size_t)B * TA * kDA);
     }
 };
+// Shared memory of one ltx_attn block. sm_90a code runs on compute capability 9.0 only and has a larger layout there.
+// The other code also runs with that size, so a build without sm_90a is safe too.
+template <int DH>
+int attn_shared() {
+    static_assert(sizeof(AttnSh90<DH>) >= sizeof(AttnSh<DH>), "both kernels must fit");
+    int dev = 0, major = 0, minor = 0;
+    LTX_CK(cudaGetDevice(&dev));
+    LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
+    LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
+    return major == 9 && minor == 0 ? sizeof(AttnSh90<DH>) : sizeof(AttnSh<DH>);
+}
 inline void allow_shared_memory() {
     LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiProj>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiResid>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     LTX_CK(
         cudaFuncSetAttribute(ltx_gemm<EpiGelu<XStage>>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     LTX_CK(
-        cudaFuncSetAttribute(ltx_attn<XStage, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
-    LTX_CK(cudaFuncSetAttribute(ltx_attn<XStage, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
-    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
-    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
+        cudaFuncSetAttribute(ltx_attn<XStage, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<128>()));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<XStage, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<64>()));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<128>()));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<64>()));
 }
 
 // BF16 GEMMs on cuBLASLt, sums in F32: y[N][M] = W[M][K] x[N][K]. y is F32, or BF16 after a GELU (tanh form) in F32.
@@ -563,9 +574,9 @@ void run_block(const Block& b, const Block* next, bool first, const Cond& c, con
         const dim3 grid((Tq + 127) / 128, B * H);
         if (!kBF16) norm_rope(p.DH, p.D, q, k);
         if (p.DH == 128)
-            ltx_attn<Input, 128><<<grid, 256, sizeof(AttnSh<128>), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
+            ltx_attn<Input, 128><<<grid, 256, attn_shared<128>(), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
         else
-            ltx_attn<Input, 64><<<grid, 256, sizeof(AttnSh<64>), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
+            ltx_attn<Input, 64><<<grid, 256, attn_shared<64>(), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
     };
     auto self = [&](const Proj& p, float* x, int T, void* X, void* Y, Ada gate, const float* cs, const float* sn,
                     NormOut o) {
