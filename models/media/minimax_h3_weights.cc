@@ -140,7 +140,7 @@ struct Shard {
 
   // Whether a byte of the file is in the page cache. True where the system does not say.
   bool cached(size_t offset) const {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__)  // Bionic has preadv2 only from Android 13 on
     char byte;
     const iovec part{&byte, 1};
     return preadv2(fd, &part, 1, off_t(offset), RWF_NOWAIT) >= 0 || errno != EAGAIN;
