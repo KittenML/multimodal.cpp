@@ -1,3 +1,5 @@
+// The erf polynomial below is taken from Eigen (https://gitlab.com/libeigen/eigen), Copyright the Eigen authors.
+// This file is subject to the terms of the Mozilla Public License, v. 2.0: https://mozilla.org/MPL/2.0/
 #pragma once
 
 #include <algorithm>

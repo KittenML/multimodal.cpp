@@ -19,6 +19,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace mm_diar {
 namespace {
@@ -252,9 +253,12 @@ void Model::run(std::span<Pass> passes) {
   ggml_tensor* rows = state ? ggml_concat(c, state, embed, 1) : embed;
   ggml_tensor* x = norm(w_->input_norm, ggml_get_rows(c, rows, order));  // [dim, window * streams]
 
-  // Exact attention is the fused F32 kernel where ggml has one, separate matrix multiplies otherwise.
+  // Exact attention is the fused F32 kernel where ggml has one, separate matrix multiplies otherwise. The kernel is
+  // CUDA only: another GPU backend would read its flag as plain flash attention, with keys and values in F16.
+  const bool cuda = std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(
+                        ggml_backend_get_device(backend_)))) == "CUDA";
   const Attention attention = !exact_attention_ ? Attention::kFlash
-                              : kFusedF32 && !cpu ? Attention::kFusedF32
+                              : kFusedF32 && cuda ? Attention::kFusedF32
                                                   : Attention::kMatmul;
   const bool matmul = attention == Attention::kMatmul;
 
