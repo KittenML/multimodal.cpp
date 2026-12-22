@@ -32,12 +32,13 @@ The first run downloads Kokoro. Set threads with `--threads N`. See the [CLI ref
 
 ## Models
 
-On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), the NeMo Hindi IndicConformer (`indic-conformer-nemo-hi`), Kyutai TTS, Nemotron 3.5 ASR, Parakeet, Qwen3-ASR and VieNeu V3 Turbo.
+On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), the NeMo Hindi IndicConformer (`indic-conformer-nemo-hi`), Kyutai TTS, Nemotron 3.5 ASR, Nemotron 3 Diarization, Parakeet, Qwen3-ASR and VieNeu V3 Turbo.
 
 | Kind | Models |
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Diarization | Nemotron 3 Diarization |
 | Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 

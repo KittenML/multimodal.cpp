@@ -1,0 +1,93 @@
+# Nemotron 3 Diarization
+
+Nemotron 3 Diarization says who spoke when, in recordings or in live audio as it arrives. It tells up to eight speakers apart and numbers them in the order they are first heard. It does not write down the words.
+
+## Run it
+
+Save a recording of a conversation as `meeting.wav`.
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull nemotron-3-diarization
+multimodal serve
+```
+
+### Who spoke when
+
+Each speaker turn comes back as one segment, and turns can overlap. `multimodal run` prints subtitles with the speaker as the caption.
+
+```sh
+multimodal run nemotron-3-diarization meeting.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization -F file=@meeting.wav \
+  -F response_format=verbose_json
+```
+
+In `verbose_json`, each entry of `segments` has `start` and `end` in seconds and a `speaker`; `text` repeats the speaker. Uploads take files up to 25 MB, about 13 minutes of 16 kHz WAV. Send longer audio, up to four hours, over the [WebSocket route](#live-audio).
+
+### Turns as they are found
+
+With `stream=true`, each turn arrives as a `transcript.text.segment` event when it ends, then `transcript.text.done`.
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization -F file=@meeting.wav \
+  -F stream=true
+```
+
+### Live audio
+
+Use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded.
+
+```json
+{"type":"session.config","session":{"model":"nemotron-3-diarization"}}
+```
+
+A turn that has ended arrives as `transcript.text.segment`. While someone is talking, `transcript.text.segment.partial` gives their turn so far. A stream that falls more than 30 minutes behind is stopped, and the server's request timeout, 10 minutes by default, also limits how long a stream lasts.
+
+## Latency
+
+The model reads audio in chunks. `latency` sets how much audio each step waits for:
+
+| `latency` | Audio per step | Default for |
+|---|---|---|
+| `very_high` | 30.4 s | uploads |
+| `low` | 1.04 s | live audio |
+| `very_low` | 0.64 s | |
+| `ultra_low` | 0.32 s | |
+
+On a live stream, set it in the first message: `"control":{"latency":"very_low"}`.
+
+## Settings
+
+By default a speaker is talking wherever their probability, measured every 10 ms, is above 0.5. These settings change how turns are made from the probabilities:
+
+| Setting | What it does | Default |
+|---|---|---|
+| `onset`, `offset` | Probability that starts a turn, and below which it ends | 0.5 |
+| `pad_onset`, `pad_offset` | Seconds added before and after a turn | 0 |
+| `min_duration_on` | Turns shorter than this many seconds are dropped | 0 |
+| `min_duration_off` | A speaker's turns closer together than this are joined | 0 |
+| `frame_ms` | Probabilities are averaged over this many milliseconds, a multiple of 10 | 10 |
+| `frame_probabilities` | Also returns the probabilities, eight per frame, in `frame_probabilities` | false |
+
+```sh
+multimodal run nemotron-3-diarization meeting.wav --set min_duration_off=0.3
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=nemotron-3-diarization -F file=@meeting.wav \
+  -F 'control={"min_duration_off":0.3,"frame_ms":80,"frame_probabilities":true}' \
+  -F response_format=verbose_json
+```
+
+## Precisions and memory
+
+`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps keys and values in 16 bits and matrix maths uses the card's TF32 mode, so a turn can start or end slightly differently than on a CPU. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
+
+[Build from source](../build.md)

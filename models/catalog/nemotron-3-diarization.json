@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/nvidia/Nemotron-3-Diarization/tree/52a432672732425e4c19765b9fec9b5810e6f4ba",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true, "max_items": 16}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
   "params": {
     "latency": {"type": "enum", "values": ["very_high", "low", "very_low", "ultra_low"], "server": "control.latency"},
     "onset": {"type": "float", "min": 0, "max": 1, "default": 0.5, "server": "control.onset"},
@@ -22,7 +22,7 @@
     "frame_ms": {"type": "int", "min": 10, "max": 1000, "step": 10, "default": 10, "server": "control.frame_ms"},
     "frame_probabilities": {"type": "bool", "default": false, "server": "control.frame_probabilities"}
   },
-  "outputs": {"formats": ["srt", "vtt", "verbose_json", "json", "txt"], "default": "srt", "stream": true},
+  "outputs": {"formats": ["srt", "vtt", "verbose_json"], "default": "srt", "stream": false},
   "route": "/v1/audio/transcriptions",
   "precisions": {
     "f32": {
