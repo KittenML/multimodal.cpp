@@ -340,7 +340,8 @@ void ada_in1d_epi_fp32(const float* feat, float* out,
     // Two-pass variance: pass 1 = mean, pass 2 = centered sum-of-squares.
     // Avoids catastrophic cancellation when |mean| >> std (e.g. mean≈-40, std≈0.4).
     // Each pass adds the rows in kAdaBlocks fixed blocks and then the block sums in block order. The blocks do not
-    // depend on the thread count, so the statistics (and the audio) are the same for 1, 2, 4 threads. Before, the
+    // depend on the thread count, so the statistics here do not change with it (the audio is bit-identical for 1, 2, 4 threads
+    // on Linux and macOS; on Windows it is not: cause not found). Before, the
     // rows were split per thread and the thread sums added up, which changed the float rounding with the team size.
     constexpr int kAdaBlocks = 16;
     std::vector<float> mean_c(C), inv_std_c(C);
