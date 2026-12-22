@@ -69,6 +69,7 @@
             }
           },
           "cuda": {
+            "max_inflight": 2,
             "options": {
               "accelerator_text": true,
               "discard_text_pages": true,
@@ -141,6 +142,7 @@
             }
           },
           "cuda": {
+            "max_inflight": 2,
             "options": {
               "accelerator_text": true,
               "discard_text_pages": true,
@@ -207,6 +209,7 @@
             }
           },
           "cuda": {
+            "max_inflight": 2,
             "options": {
               "accelerator_text": true,
               "discard_text_pages": true,

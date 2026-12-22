@@ -38,6 +38,11 @@ class QwenImage21OutOfMemory : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+// The text encoder's output for one request, computed while the model still works on an earlier one. Empty: not computed.
+struct QwenImage21Prompt {
+  std::vector<float> positive, negative;
+};
+
 class QwenImage21Pipeline {
  public:
   explicit QwenImage21Pipeline(const std::filesystem::path& checkpoint,
@@ -62,7 +67,13 @@ class QwenImage21Pipeline {
                              const std::function<void()>& check_cancel, std::span<const float> noise = {},
                              std::span<const QwenImage21Reference> references = {}, int output_resolution = 1024,
                              std::optional<std::string_view> negative_prompt = {}, float guidance_scale = 1.0f,
-                             std::span<const float> sigmas = {}) const;
+                             std::span<const float> sigmas = {}, const QwenImage21Prompt& prepared = {}) const;
+
+  // Encodes the prompts of a later request without references, from another thread while generate() runs. Returns an empty
+  // result when the text encoder is not on the accelerator or there is too little free memory. shortcut: an edit waits for its
+  // turn, because its vision graphs use the memory of the running request; give them their own when edits need more users.
+  QwenImage21Prompt prepare(std::string_view prompt, std::optional<std::string_view> negative_prompt, float guidance_scale,
+                            const std::function<void()>& check_cancel) const;
 
  private:
   struct Model;
