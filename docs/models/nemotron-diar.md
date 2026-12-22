@@ -88,6 +88,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU or with CUDA. On a CPU it takes about 0.8 GB of memory, half of it a copy of the weights packed for faster matrix maths. On CUDA, attention keeps keys and values in 16 bits and matrix maths uses the card's TF32 mode, so a turn can start or end slightly differently than on a CPU. Requests that run at the same time on a GPU share each pass, up to eight at once. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
+`nemotron-3-diarization` is `f32` and downloads about 0.4 GB. It runs on Linux x86-64, on a CPU or with CUDA. On a CPU it takes about 0.8 GB of memory, half of it a copy of the weights packed for faster matrix maths. On CUDA, attention keeps keys and values in 16 bits and matrix maths uses the card's TF32 mode, so a turn can start or end slightly differently than on a CPU. With flash attention, requests that run at the same time on a GPU share each pass, up to four at once. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/Nemotron-3-Diarization). [Licences](../licences.md)
 
 [Build from source](../build.md)

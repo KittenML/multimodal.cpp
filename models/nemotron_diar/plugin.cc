@@ -544,9 +544,7 @@ class Plugin final : public vc::ModelPlugin {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "Nemotron options must be a JSON object", "options");
     }
     int threads = mm_nemotron::default_threads();
-    // Eight streams a pass on a GPU: its step is already compute bound, so larger batches spill the activations out of
-    // the L2 cache and cost more per stream. The CPU gains nothing from batching.
-    int batch = wanted ? 8 : 1;
+    int batch = 0;  // 0: the default below
     bool exact = false;
     const auto whole = [](const vc::json::Value& v) {
       return v.is_number() && v.num >= 1 && v.num <= 256 && std::floor(v.num) == v.num;
@@ -564,6 +562,10 @@ class Plugin final : public vc::ModelPlugin {
                              "options");
       }
     }
+
+    // Four streams a pass with flash attention on a GPU: its step is already compute bound, so larger batches spill the
+    // activations out of the L2 cache and cost more per stream. Exact attention and the CPU gain nothing from batching.
+    if (!batch) batch = wanted && !exact ? 4 : 1;
 
     ggml_backend_t backend = nullptr;
     if (!wanted) {
