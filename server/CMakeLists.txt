@@ -160,6 +160,15 @@ else()
   add_executable(multimodal-server src/server.cc)
   target_link_libraries(multimodal-server PRIVATE mm_server_host Boost::boost)
   mm_target(multimodal-server)
+  # Make the normal executable-relative lane lookup work for out-of-tree builds.
+  # TARGET_FILE_DIR also handles the configuration subdirectory of multi-config generators.
+  add_custom_target(multimodal-server-lanes
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:multimodal-server>/../share/multimodal"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/config/lanes.json"
+      "$<TARGET_FILE_DIR:multimodal-server>/../share/multimodal/lanes.json"
+    DEPENDS "${PROJECT_SOURCE_DIR}/config/lanes.json"
+    VERBATIM)
+  add_dependencies(multimodal-server multimodal-server-lanes)
   # server.cc can pass the default MSVC object section limit (C1128) in the Cohere build.
   if(MSVC)
     target_compile_options(multimodal-server PRIVATE /bigobj)

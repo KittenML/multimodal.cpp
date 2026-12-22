@@ -62,6 +62,15 @@ def check_manifests(manifests, checksums, runners_path):
                 if (backend == "cpu" or backend not in precision["backends"] or not platforms
                         or not set(platforms) <= PLATFORMS):
                     raise ValueError(f"{model}:{tag}: invalid backend_platforms entry for {backend}")
+            floors = precision.get("cuda_min_compute_capability_by_platform")
+            if floors is not None:
+                cuda_platforms = precision.get("backend_platforms", {}).get("cuda", [])
+                if (not isinstance(floors, dict) or not floors or set(floors) != set(cuda_platforms)
+                        or len(floors) != len(cuda_platforms) or "cuda" not in precision["backends"]
+                        or any(not isinstance(floor, list) or len(floor) != 2
+                               or any(type(value) is not int for value in floor)
+                               or floor[0] < 1 or floor[1] < 0 for floor in floors.values())):
+                    raise ValueError(f"{model}:{tag}: invalid platform-specific CUDA floors")
             cpu_platforms = precision.get("cpu_platforms")
             if cpu_platforms is not None and ("cpu" not in precision["backends"] or not cpu_platforms
                                               or not set(cpu_platforms) <= PLATFORMS):
