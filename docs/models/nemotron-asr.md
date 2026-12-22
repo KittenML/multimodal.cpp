@@ -53,7 +53,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
   -F stream=true
 ```
 
-For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded.
+For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded. A stream that falls more than 30 minutes behind is stopped.
 
 ```json
 {"type":"session.config","session":{"model":"nemotron-3.5-asr-streaming","control":{"num_lookahead_tokens":3}}}
@@ -109,6 +109,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`nemotron-3.5-asr-streaming` is `f32` and downloads about 2.6 GB. It runs on Linux x86-64, on a CPU or with CUDA. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
+`nemotron-3.5-asr-streaming` is `f32` and downloads about 2.6 GB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, matrix maths uses the card's TF32 mode by default, which can move a word time by 80 ms; set `NVIDIA_TF32_OVERRIDE=0` before starting for full 32-bit. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
 
 [Build from source](../build.md)

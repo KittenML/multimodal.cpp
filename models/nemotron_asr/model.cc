@@ -406,7 +406,16 @@ int Model::acquire_slot() {
   return slots_++;
 }
 
+// After a failed reserve ggml keeps the allocator as if it were sized for the graph, with no buffer: start a new one.
+void Model::allocate(ggml_gallocr_t& alloc, ggml_cgraph* graph) {
+  if (ggml_gallocr_alloc_graph(alloc, graph)) return;
+  ggml_gallocr_free(alloc);
+  alloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+  throw std::bad_alloc();
+}
+
 void Model::build_encoder(int streams, int chunk, int chunks) {
+  encoder_.reset();  // its graph lives in the buffers the next allocation may replace
   constexpr size_t kNodes = 8192;
   auto e = std::make_unique<Encoder>();
   e->streams = streams;
@@ -557,7 +566,7 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   e->out = x;
   ggml_set_output(x);
   ggml_build_forward_expand(graph, x);
-  if (!ggml_gallocr_alloc_graph(encoder_alloc_, graph)) throw std::bad_alloc();
+  allocate(encoder_alloc_, graph);
   encoder_ = std::move(e);
 }
 
@@ -622,6 +631,7 @@ void Model::encode(std::span<const EncoderInput> inputs, int chunk, int chunks, 
 }
 
 void Model::build_decoder(int streams, int window) {
+  decoder_.reset();  // its graph lives in the buffers the next allocation may replace
   constexpr size_t kNodes = 256;
   auto d = std::make_unique<Decoder>();
   d->streams = streams;
@@ -670,7 +680,7 @@ void Model::build_decoder(int streams, int window) {
     ggml_set_output(t);
     ggml_build_forward_expand(d->graph, t);
   }
-  if (!ggml_gallocr_alloc_graph(decoder_alloc_, d->graph)) throw std::bad_alloc();
+  allocate(decoder_alloc_, d->graph);
   decoder_ = std::move(d);
 }
 

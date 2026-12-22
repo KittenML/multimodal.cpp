@@ -86,6 +86,7 @@ class Model {
   void grow_slots(int capacity);
   void build_encoder(int streams, int chunk, int chunks);
   void build_decoder(int streams, int window);
+  void allocate(ggml_gallocr_t& alloc, ggml_cgraph* graph);
 
   ggml_backend_t backend_ = nullptr;
   bool gpu_ = false;

@@ -15,6 +15,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -43,6 +44,7 @@ using mm_nemotron::kState;
 constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_WORD_TIMESTAMPS |
                            MM_CAP_SEGMENT_TIMESTAMPS | MM_CAP_LANGUAGE_DETECT | MM_CAP_CROSS_REQUEST_BATCHING;
 constexpr size_t kMaxSamples = 4ull * 3600 * kSampleRate;
+constexpr size_t kMaxBacklog = 30ull * 60 * kSampleRate;  // live audio that may wait to be transcribed
 constexpr int kBlockFrames = 256;    // encoder frames (20 s) one request computes in one step
 constexpr int kBatchFrames = 2048;   // and all requests of a step together, which bounds the activations
 
@@ -60,7 +62,9 @@ struct Job {
   int prompt = mm_nemotron::kDefaultPrompt;
   std::string language;  // as requested; empty = auto
   int32_t format = MM_AUDIO_IN_PCM_F32;
-  std::vector<float> pcm;  // 16 kHz mono
+  std::vector<float> pcm;  // 16 kHz mono; a live stream drops what it has transcribed
+  int64_t base = 0;        // samples dropped from the front of pcm
+  int64_t samples() const { return base + static_cast<int64_t>(pcm.size()); }
   int32_t cancellation = MM_OK;
   // The worker's own.
   int slot = -1;
@@ -97,7 +101,7 @@ int64_t complete_frames(int64_t n) { return n < kHalfWindow ? 0 : (n - kHalfWind
 
 // Encoder frames a request can compute now, beyond those it has.
 int64_t ready_frames(const Job& job) {
-  const auto n = static_cast<int64_t>(job.pcm.size());
+  const int64_t n = job.samples();
   if (job.closed) return n < kHop ? 0 : mm_nemotron::encoder_frames(n / kHop) - job.past;
   const int64_t mel = complete_frames(n);
   // Encoder frame f reads mel frames up to 8 f.
@@ -169,8 +173,11 @@ class Instance final : public vc::ModelInstance {
     if (job->closed) return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already finalized", "audio");
     std::vector<float> pcm;
     if (Status s = append(job->format, audio, len, &pcm); !s.ok()) return s;
-    if (job->pcm.size() + pcm.size() > kMaxSamples) {
+    if (static_cast<size_t>(job->samples()) + pcm.size() > kMaxSamples) {
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "audio is longer than four hours", "audio");
+    }
+    if (job->pcm.size() + pcm.size() > kMaxBacklog) {
+      return Status::Error(MM_ERR_AUDIO_TOO_LONG, "more than 30 minutes of audio is waiting; send it more slowly", "audio");
     }
     job->pcm.insert(job->pcm.end(), pcm.begin(), pcm.end());
     ready_.notify_one();
@@ -271,7 +278,11 @@ class Instance final : public vc::ModelInstance {
       if (value) {
         double n = -1;
         if (value->is_number()) n = value->num;
-        else if (std::sscanf(value->is_string() ? value->str.c_str() : "", "%lf", &n) != 1) n = -1;
+        else if (value->is_string()) {
+          for (const char* allowed : {"0", "1", "3", "6", "13"}) {
+            if (value->str == allowed) n = std::atoi(allowed);
+          }
+        }
         if (n != 0 && n != 1 && n != 3 && n != 6 && n != 13) {
           return Status::Error(MM_ERR_INVALID_REQUEST, "num_lookahead_tokens must be 0, 1, 3, 6 or 13", "control");
         }
@@ -320,18 +331,21 @@ class Instance final : public vc::ModelInstance {
           ++it;
         }
       }
-      // The oldest request with work picks the chunk size; others with the same one join its step.
+      // The first request with work picks the chunk size; others with the same one join its step. Live streams are
+      // picked first, so a long recording cannot hold them up.
       int chunk = 0;
       int64_t open_chunks = std::numeric_limits<int64_t>::max(), closed_chunks = 0;
       batch.clear();
-      for (const auto& job : jobs_) {
-        if (static_cast<int>(batch.size()) >= batch_) break;
-        const int64_t ready = ready_frames(*job);
-        if ((chunk && job->chunk != chunk) || ready < (job->closed ? 1 : job->chunk)) continue;
-        chunk = job->chunk;
-        if (job->closed) closed_chunks = std::max(closed_chunks, (ready + chunk - 1) / chunk);
-        else open_chunks = std::min(open_chunks, ready / chunk);
-        batch.push_back({job});
+      for (const bool live : {true, false}) {
+        for (const auto& job : jobs_) {
+          if (static_cast<int>(batch.size()) >= batch_) break;
+          const int64_t ready = ready_frames(*job);
+          if (job->stream != live || (chunk && job->chunk != chunk) || ready < (job->closed ? 1 : job->chunk)) continue;
+          chunk = job->chunk;
+          if (job->closed) closed_chunks = std::max(closed_chunks, (ready + chunk - 1) / chunk);
+          else open_chunks = std::min(open_chunks, ready / chunk);
+          batch.push_back({job});
+        }
       }
       if (finished.empty() && batch.empty()) {
         if (stopping_ && jobs_.empty()) return;
@@ -345,17 +359,25 @@ class Instance final : public vc::ModelInstance {
             std::max(1, kBlockFrames / chunk)));
         const int most = std::max(1, kBatchFrames / (chunk * chunks));
         if (static_cast<int>(batch.size()) > most) batch.resize(most);
+        // A served stream goes to the back of the line; recordings finish in the order they came.
+        for (const auto& item : batch) {
+          if (item.job->stream) jobs_.splice(jobs_.end(), jobs_, std::find(jobs_.begin(), jobs_.end(), item.job));
+        }
         const int64_t frames = static_cast<int64_t>(chunk) * chunks;
         for (auto& item : batch) {
-          const Job& job = *item.job;
-          item.samples = static_cast<int64_t>(job.pcm.size());
+          Job& job = *item.job;
+          item.samples = job.samples();
           item.closed = job.closed;
           item.valid = std::min(frames, ready_frames(job));
           // Mel frames 8 past - 14 to 8 (past + frames) - 8, their windows and one sample for pre-emphasis.
           item.first_sample = std::clamp<int64_t>((8 * job.past - 14) * kHop - kHalfWindow - 1, 0, item.samples);
           const int64_t end =
               std::clamp<int64_t>((8 * (job.past + frames) - 8) * kHop + kHalfWindow, item.first_sample, item.samples);
-          item.audio.assign(job.pcm.begin() + item.first_sample, job.pcm.begin() + end);
+          item.audio.assign(job.pcm.begin() + (item.first_sample - job.base), job.pcm.begin() + (end - job.base));
+          if (job.stream) {  // no later window starts before this one
+            job.pcm.erase(job.pcm.begin(), job.pcm.begin() + (item.first_sample - job.base));
+            job.base = item.first_sample;
+          }
         }
       }
       lock.unlock();
@@ -539,6 +561,7 @@ class Instance final : public vc::ModelInstance {
       const size_t upto = i + 1 < heard.segments.size() ? heard.segments[i + 1].begin : heard.text.size();
       // The server adds a segment's text to the stream unless deltas came before it.
       delta(upto);
+      if (upto == segment.begin) continue;  // silence: no words, so no segment
       std::string fields = "{";
       if (!heard.language.empty()) fields += "\"language\":" + vc::json::quote(heard.language);
       if (job.words) fields += std::string(fields.size() > 1 ? "," : "") + "\"words\":[" + segment.words + "]";
@@ -549,7 +572,7 @@ class Instance final : public vc::ModelInstance {
       event.segment_index = static_cast<int32_t>(i);
       event.is_final = 1;
       event.t0_ms = segment.first < 0 ? 0 : segment.first * kFrameMs;
-      event.t1_ms = segment.first < 0 ? static_cast<int64_t>(job.pcm.size()) * 1000 / kSampleRate
+      event.t1_ms = segment.first < 0 ? job.samples() * 1000 / kSampleRate
                                       : (segment.last + 1) * kFrameMs;
       sink_->publish(job.id, std::move(event));
     }
