@@ -17,9 +17,10 @@
   "params": {
     "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 4096},
     "height": {"type": "int", "server": "height", "default": 320, "min": 32, "max": 4096},
-    "frames": {"type": "int", "server": "num_frames", "default": 9, "min": 1, "max": 625},
+    "frames": {"type": "int", "server": "num_frames", "default": 49, "min": 1, "max": 625,
+               "$backend": {"cpu": {"default": 9}, "metal": {"default": 9}}},
     "fps": {"type": "int", "server": "fps", "default": 24, "min": 1, "max": 120},
-    "steps": {"type": "int", "server": "steps", "default": 6, "min": 1, "max": 250, "flag": "--steps"},
+    "steps": {"type": "int", "server": "steps", "default": 20, "min": 1, "max": 250, "flag": "--steps"},
     "seed": {
       "type": "int",
       "server": "seed",
@@ -59,10 +60,15 @@
           "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
           "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
         },
-        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "defaults": {
+          "negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping",
+          "num_frames": 49,
+          "steps": 20
+        },
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -102,10 +108,15 @@
           "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-bf16.gguf",
           "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-bf16.gguf"
         },
-        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "defaults": {
+          "negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping",
+          "num_frames": 49,
+          "steps": 20
+        },
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -116,7 +127,7 @@
             }
           },
           "rocm": {"options": {"text_encoder_offload": true}},
-          "metal": {"options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+          "metal": {"defaults": {"num_frames": 9}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
         }
       },
       "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
@@ -140,10 +151,15 @@
           "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f16.gguf",
           "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
         },
-        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "defaults": {
+          "negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping",
+          "num_frames": 49,
+          "steps": 20
+        },
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -154,7 +170,7 @@
             }
           },
           "rocm": {"options": {"text_encoder_offload": true}},
-          "metal": {"options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+          "metal": {"defaults": {"num_frames": 9}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
         }
       },
       "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
@@ -178,10 +194,15 @@
           "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-f32.gguf",
           "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f32.gguf"
         },
-        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "defaults": {
+          "negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping",
+          "num_frames": 49,
+          "steps": 20
+        },
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -192,7 +213,7 @@
             }
           },
           "rocm": {"options": {"text_encoder_offload": true}},
-          "metal": {"options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+          "metal": {"defaults": {"num_frames": 9}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
         }
       },
       "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
@@ -216,10 +237,15 @@
           "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q8_0.gguf",
           "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
         },
-        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "defaults": {
+          "negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping",
+          "num_frames": 49,
+          "steps": 20
+        },
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -230,7 +256,7 @@
             }
           },
           "rocm": {"options": {"text_encoder_offload": true}},
-          "metal": {"options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+          "metal": {"defaults": {"num_frames": 9}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
         }
       },
       "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
@@ -256,10 +282,15 @@
           "text_encoder": "$file:Wan2.2-TI2V-5B-GGUF/umt5-xxl-encoder-q4_k_s.gguf",
           "vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-f16.gguf"
         },
-        "defaults": {"negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping"},
+        "defaults": {
+          "negative_prompt": "text, subtitles, distorted shapes, frozen motion, clipping",
+          "num_frames": 49,
+          "steps": 20
+        },
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -271,6 +302,7 @@
           },
           "rocm": {"options": {"text_encoder_offload": true}},
           "metal": {
+            "defaults": {"num_frames": 9},
             "assets": {"vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-pig-fp32-f16.gguf"},
             "identity": {"dtype": "mixed", "quant": "q4_k_s"},
             "options": {"threads": 6, "max_vram_gb": 0}
