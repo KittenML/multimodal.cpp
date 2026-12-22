@@ -82,11 +82,11 @@ All three routes take a JSON `prompt` and `model`. Optional fields include `size
 
 ### POST /v1/images/generations
 
-Returns a PNG in `image_b64`. Some models accept `boxes` or `prompt_upsampling`.
+Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes` or `prompt_upsampling`.
 
 ### POST /v1/images/edits
 
-Send `image` as a base64 PNG or an ordered array of base64 PNGs. Some models accept `output_resolution`.
+Send `image` as a base64 PNG or an ordered array of base64 PNGs. OpenAI clients can upload `multipart/form-data` instead, with one `image` PNG file or several `image[]` files of up to 13.5 MiB each. `mask` is not supported. Some models accept `output_resolution`.
 
 ### POST /v1/clips and /v1/videos
 
