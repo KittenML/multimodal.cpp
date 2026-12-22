@@ -9,3 +9,5 @@ inline constexpr unsigned char mm_ui_js[] = {
 @MM_UI_JS@};
 inline constexpr unsigned char mm_ui_font[] = {
 @MM_UI_FONT@};
+inline constexpr unsigned char mm_ui_kitten[] = {
+@MM_UI_KITTEN@};

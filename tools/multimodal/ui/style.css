@@ -24,8 +24,7 @@ h2{margin:0;color:var(--dim);font-size:14px;font-weight:550}
 small{font-size:13px}
 code,pre{font:400 13.5px/1.5 ui-monospace,Menlo,Consolas,monospace}
 .i{display:block;width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.cat{width:38px;height:38px;fill:none;stroke:#10172b;stroke-width:2.6;stroke-linejoin:round;stroke-linecap:round}
-.cat .fur{fill:#fff}.cat .eyes{fill:#10172b;stroke:none}.cat .hair{stroke:light-dark(#10172b,#8d8d92);stroke-width:2}
+.cat{width:52px;height:52px}
 progress{appearance:none;display:block;width:100%;height:6px;border:0;border-radius:3px;background:var(--press);overflow:hidden}
 progress::-webkit-progress-bar{background:var(--press)}
 progress::-webkit-progress-value{background:var(--tone)}
@@ -101,7 +100,7 @@ label.ref:hover{background:var(--soft);color:var(--ink)}
 .pick small,.take time{color:var(--dim);font-size:14px;font-variant-numeric:tabular-nums}
 #earlier{margin:12px auto 0;display:flex}
 #empty{height:100%;display:grid;align-content:center;justify-items:center;gap:4px;padding:32px 16px;text-align:center;color:var(--dim)}
-#empty .cat{width:96px;height:96px;margin-bottom:10px;stroke-width:2}
+#empty .cat{width:148px;height:148px;margin-bottom:8px}
 #empty h2{color:var(--ink);font-size:22px;line-height:1.2;font-weight:650}
 
 #player{grid-column:2;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:0 16px;align-items:center;padding:12px 22px 10px;background:light-dark(#f1f1ef,#1f1f21)}

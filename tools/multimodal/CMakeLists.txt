@@ -38,6 +38,7 @@ mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/index.html" MM_UI_HTML)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/style.css" MM_UI_CSS)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/app.js" MM_UI_JS)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/figtree.woff2" MM_UI_FONT)
+mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/kitten.svg" MM_UI_KITTEN)
 configure_file(ui.h.in ui.h @ONLY)
 
 find_package(OpenSSL QUIET)

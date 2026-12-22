@@ -2330,6 +2330,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/ui/style.css", page(embedded(mm_ui_css), "text/css; charset=utf-8"));
     server.Get("/ui/app.js", page(embedded(mm_ui_js), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
+    server.Get("/ui/kitten.svg", page(embedded(mm_ui_kitten), "image/svg+xml"));
   }
   server.Get("/health", [](const auto&, auto& res) {
     json_response(res, 200, {{"status", "ok"}});
