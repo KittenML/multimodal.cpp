@@ -15,8 +15,20 @@ index f472f74..9b75cdd 100644
  if(ED_ENABLE_CUDA_MODULATION AND ED_GGML_CUDA)
      target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDA_MODULATION)
  endif()
+diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
+index bd0a7dc..3da142f 100644
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -142,6 +142,7 @@ public:
+     // VAE should offload (weights on CPU, staged to GPU per decode) when either the
+     // global offload flag or the VAE-specific flag is set.
+     bool vae_offload_params_to_cpu() const { return offload_params_to_cpu_ || vae_offload_; }
++    void keep_text_encoder_and_vae_loaded() { text_encoder_offload_ = vae_offload_ = false; }
+     bool auto_allocate() const { return auto_allocate_; }
+     bool auto_fit() const { return auto_fit_; }
+     bool free_params_immediately() const { return free_params_immediately_; }
 diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
-index 01109a4..0f483ed 100644
+index c4afe80..17020aa 100644
 --- a/src/dit_models/pipelines/ltx2_pipeline.cpp
 +++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
 @@ -12,6 +12,8 @@
@@ -28,7 +40,34 @@ index 01109a4..0f483ed 100644
  #define STB_IMAGE_RESIZE_IMPLEMENTATION
  #define STB_IMAGE_RESIZE_STATIC
  #include "stb_image_resize.h"
-@@ -549,6 +551,7 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+@@ -530,6 +532,26 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+     size_t remaining = budget;
+     const bool diffusion_offload = runtime.dit_offload_params_to_cpu() ||
+         runtime.plan_component_offload(loader, "model.diffusion_model", remaining);
++    // ED_LTX_FUSED_DIT=auto: when the card can hold every part at once, keep the text encoder and the VAEs loaded too, even
++    // if the options offload them. 12 GiB: decoding 49 frames at 768x448 in one piece takes 10.7, and the fused denoiser
++    // keeps its weights only with 1.25 to spare.
++    const char* fused_setting = std::getenv("ED_LTX_FUSED_DIT");
++    if (fused_setting != nullptr && std::string_view(fused_setting) == "auto" && access("/dev/dxg", F_OK) != 0 &&
++        runtime.dit_offload_params_to_cpu() && runtime.auto_allocate()) {
++        size_t needed = size_t{12} << 30;
++        for (const char* part : {"model.diffusion_model", "text_encoders.llm", "first_stage_model", "audio_vae"}) {
++            if (has_prefix(loader, part)) {
++                needed += estimate_ltx_materialized_component_bytes(runtime.backend(), loader, {part});
++            }
++        }
++        if (needed <= budget) {
++            runtime.keep_text_encoder_and_vae_loaded();
++        }
++        LOG_INFO("LTX text encoder and VAEs %s: with the denoiser and a clip %.2f GB, budget %.2f GB",
++                 needed <= budget ? "stay loaded" : "are placed by the offload options",
++                 needed / (1024.0 * 1024.0 * 1024.0),
++                 budget / (1024.0 * 1024.0 * 1024.0));
++    }
+     const bool text_offload = runtime.clip_offload_params_to_cpu() ||
+         runtime.plan_component_offload(loader,
+                                        std::vector<std::string>{"text_encoders.llm",
+@@ -551,6 +573,7 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
  
      conditioner_ = std::make_shared<LTXAVEmbedder>(runtime.clip_backend(), text_offload, storage);
      diffusion_ = std::make_shared<LTXAVModel>(runtime.backend(), diffusion_offload, storage);
@@ -36,7 +75,7 @@ index 01109a4..0f483ed 100644
      video_vae_ = std::make_shared<LTXVideoVAE>(runtime.vae_backend(),
                                                  video_vae_offload,
                                                  storage,
-@@ -963,6 +966,123 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+@@ -965,6 +988,123 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
      return true;
  }
  
@@ -160,7 +199,7 @@ index 01109a4..0f483ed 100644
  sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& params,
                                         const Conditions& conditions,
                                         const sd::Tensor<float>& init_latent,
-@@ -1039,8 +1159,11 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1041,8 +1181,11 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
              LOG_INFO("LTX connector contexts prepared in %.3fs", (ggml_time_ms() - started) / 1000.0);
          }
      }
@@ -173,7 +212,7 @@ index 01109a4..0f483ed 100644
          const auto context_tokens_for = [](const sd::Tensor<float>& context) {
              const auto& shape = context.shape();
              return shape.size() > 1 && shape[1] > 0 ? static_cast<int>(shape[1]) : 0;
-@@ -1121,7 +1244,6 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1124,7 +1267,6 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
      }
      sd::Tensor<float> x = denoiser_->noise_scaling(sigmas.front(), noise, init_latent);
      const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
@@ -181,7 +220,7 @@ index 01109a4..0f483ed 100644
      GenerationControl* control = runtime_->generation_control();
      // With graph reuse the compute buffer (and the reused step graph) lives for the whole loop; free it
      // first so a graph left by an earlier request is never reused.
-@@ -1184,7 +1306,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1187,7 +1329,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
          const bool use_cfg_parallel = !conditions.uncond.empty() &&
                                        parallel::cfg_parallel_available(runtime_->parallel_context());
          sd::Tensor<float> prediction;
@@ -196,7 +235,7 @@ index 01109a4..0f483ed 100644
              const int cfg_rank = parallel::cfg_parallel_rank(runtime_->parallel_context());
              const bool local_is_uncond = cfg_rank == 0;
              LOG_INFO("LTX-2.3 CFG parallel phase=%s step=%d/%d rank=%d/2 branch=%s",
-@@ -1258,6 +1386,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1261,6 +1409,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
      if (reuse_graph) {
          diffusion_->free_compute_buffer();
      }
@@ -206,7 +245,7 @@ index 01109a4..0f483ed 100644
      return x;
  }
  
-@@ -1534,6 +1665,9 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+@@ -1537,6 +1688,9 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
          set_error(error, "LTX-2.3 hires requires a latent upscaler in the context");
          return ED_STATUS_INVALID_ARGUMENT;
      }
@@ -216,7 +255,7 @@ index 01109a4..0f483ed 100644
      const int64_t seed = resolve_seed(params->seed);
      rng_->manual_seed(seed);
      Latents latents;
-@@ -1643,12 +1777,16 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+@@ -1646,12 +1800,16 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
      }
      LOG_INFO("LTX-2.3 rank=%d executing video/audio VAE decode and output writing",
               runtime_->parallel_context() != nullptr ? runtime_->parallel_context()->rank() : 0);
