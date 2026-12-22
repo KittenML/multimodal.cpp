@@ -87,7 +87,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 In PowerShell, request the WAV file with `Invoke-WebRequest`.
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/v1/audio/speech' -Method Post -ContentType 'application/json' -Body '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"wav"}' -OutFile hello.wav
+Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/v1/audio/speech' -Method Post -ContentType 'application/json; charset=utf-8' -Body '{"model":"kokoro","input":"Hello","voice":"af_heart","response_format":"wav"}' -OutFile hello.wav
 ```
 
 List the models you have downloaded.
