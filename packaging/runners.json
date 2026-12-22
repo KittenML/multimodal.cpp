@@ -161,8 +161,8 @@
         ]
       },
       "cohere-asr": {
-        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "nemotron-3.5-asr-streaming"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;nemotron_asr", "-DCMAKE_PREFIX_PATH=${sdk}"],
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "nemotron-3.5-asr-streaming", "nemotron-3-diarization"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;nemotron_asr;nemotron_diar", "-DCMAKE_PREFIX_PATH=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
@@ -330,8 +330,8 @@
         ]
       },
       "cohere-asr": {
-        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "nemotron-3.5-asr-streaming"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;nemotron_asr", "-DCMAKE_PREFIX_PATH=${sdk}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "nemotron-3.5-asr-streaming", "nemotron-3-diarization"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;nemotron_asr;nemotron_diar", "-DCMAKE_PREFIX_PATH=${sdk}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
