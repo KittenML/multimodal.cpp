@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -704,8 +705,13 @@ void Model::build_decoder(int streams, int window) {
 void Model::decode(std::span<DecoderState* const> states, const float* frames, int window, int32_t* ids) {
   const int streams = static_cast<int>(states.size());
   // The predictor multiplies one column per request. ggml's own CUDA kernel takes 4 to 16 columns and works in TF32
-  // even with NVIDIA_TF32_OVERRIDE=0, so such a step is padded to 17, which goes to cuBLAS.
-  const int columns = gpu() && streams > 3 && streams <= 16 ? 17 : streams;
+  // even with NVIDIA_TF32_OVERRIDE=0, so with TF32 turned off such a step is padded to 17, which goes to cuBLAS. With
+  // TF32 allowed the padding changes no arithmetic and costs about 8 % of the throughput of 8 to 32 requests.
+  static const bool tf32_off = [] {
+    const char* value = std::getenv("NVIDIA_TF32_OVERRIDE");
+    return value && std::strcmp(value, "0") == 0;
+  }();
+  const int columns = tf32_off && gpu() && streams > 3 && streams <= 16 ? 17 : streams;
   if (!decoder_ || decoder_->streams != columns || decoder_->window != window) build_decoder(columns, window);
   Decoder& d = *decoder_;
   std::vector<int32_t> tokens(columns);
