@@ -1017,7 +1017,7 @@
         "sdk": [
           ["curl.exe", "--fail", "--location", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip", "-o", "${downloads}/ort.zip"],
           ["tar.exe", "-xf", "${downloads}/ort.zip", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kitten_tts08"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/kitten-tts"],

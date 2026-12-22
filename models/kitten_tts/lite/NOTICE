@@ -112,6 +112,12 @@ Linux builds with OpenMP (the Multimodal.cpp Linux x86-64, x86-64 CUDA and arm64
   combining it with code under any licence. Copyright Free Software
   Foundation, Inc. Source: https://gcc.gnu.org/git/gcc.git (libgomp/).
 
+Windows x64 builds with OpenMP (the Multimodal.cpp Windows x86-64 package):
+
+- vcomp140.dll, the OpenMP runtime of the Microsoft Visual C++ Redistributable
+  (Visual Studio 2022), is shipped next to the runner by the package build. It is
+  redistributable under the Visual Studio redistributable terms.
+
 Not included
 ------------
 - Model weights. On first use the package downloads them from Hugging Face
