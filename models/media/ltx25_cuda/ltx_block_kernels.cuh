@@ -1,0 +1,493 @@
+// Fused kernels for one LTX-2.5 audio-video transformer block, written from Lightricks' reference (LTX-2 c3a7efb,
+// model/transformer/). Precision: Q8_0 weights exactly as stored; activations int8 with one F32 scale per 32 values;
+// residual stream, norms, modulation, bias, gates, GELU and all GEMM sums in F32; attention takes F16 q/k/v and sums in
+// F32 (softmax in F32, probabilities rounded to F16). Token n = batch * tokens_per_item + t. Every GEMM epilogue sees
+// whole Q8_0 blocks (32 consecutive output rows of one token).
+#pragma once
+#include "tensor_core.cuh"
+
+// value(n, d) = table[d] + modulation[row(n)][d]: Lightricks' get_ada_values without materialising one row per token
+struct Ada {
+    const float *t = nullptr, *m = nullptr;
+    int stride = 0;
+    const int* idx = nullptr;
+    __device__ __forceinline__ const float* mod(int n) const { return m + (size_t)idx[n] * stride; }
+};
+
+__device__ __forceinline__ void rd32(float (&v)[32], const float* p) {
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const float4 a = ((const float4*)p)[i];
+        v[i * 4] = a.x;
+        v[i * 4 + 1] = a.y;
+        v[i * 4 + 2] = a.z;
+        v[i * 4 + 3] = a.w;
+    }
+}
+// Quantize 32 values (scale = absmax / 127, as ggml's Q8_1 blocks) straight into the layout the next GEMM reads. k32 =
+// block index in the token.
+__device__ __forceinline__ void q8_store(XStage* X, int nk, int n, int k32, const float (&v)[32]) {
+    float mx = 0.f;
+#pragma unroll
+    for (int i = 0; i < 32; ++i) mx = fmaxf(mx, fabsf(v[i]));
+    // The last 2 of the scale's 24 significant bits are cleared: then 1.5*2^23 * d, which ltx_gemm subtracts, is exact.
+    const float d = __int_as_float(__float_as_int(mx / 127.f) & ~3), id = d > 0.f ? 1.f / d : 0.f;
+    XStage& s = X[(size_t)(n >> 7) * nk + (k32 >> 1)];
+    const int r = n & 127, b = k32 & 1;
+    s.s[r][b] = d;
+    uint32_t o[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        auto q = [&](float t) { return (uint32_t)max(-127, min(127, (int)rintf(t * id))) & 255u; };
+        o[i] = q(v[i * 4]) | q(v[i * 4 + 1]) << 8 | q(v[i * 4 + 2]) << 16 | q(v[i * 4 + 3]) << 24;
+    }
+    *(uint4*)&s.v[swz(r, b * 2)] = make_uint4(o[0], o[1], o[2], o[3]);
+    *(uint4*)&s.v[swz(r, b * 2 + 1)] = make_uint4(o[4], o[5], o[6], o[7]);
+}
+
+// ---- 1. RMS norm + (1 + scale) * x + shift + quantize, up to two differently modulated outputs of the same input ----
+struct NormOut {
+    Ada scale, shift;
+    XStage* out;
+};
+template <bool NORM>
+__global__ __launch_bounds__(128) void ltx_norm_mod_quant(const float* __restrict__ x, int D, int nout, NormOut o0,
+                                                          NormOut o1) {
+    __shared__ float part[4];
+    const int n = blockIdx.x, i = threadIdx.x;
+    const bool on = i * 32 < D;
+    float v[32], ms = 0.f, inv = 1.f;
+    if (on) rd32(v, x + (size_t)n * D + i * 32);
+    if (NORM) {
+        if (on)
+#pragma unroll
+            for (int j = 0; j < 32; ++j) ms = fmaf(v[j], v[j], ms);
+#pragma unroll
+        for (int s = 16; s; s >>= 1) ms += __shfl_xor_sync(~0u, ms, s);
+        if ((i & 31) == 0) part[i >> 5] = ms;
+        __syncthreads();
+        inv = rsqrtf((part[0] + part[1] + part[2] + part[3]) / D + 1e-6f);
+    }
+    if (!on) return;
+#pragma unroll
+    for (int o = 0; o < 2; ++o) {
+        if (o >= nout) break;
+        const NormOut& a = o ? o1 : o0;
+        const float *c0 = a.scale.t + i * 32, *c1 = a.scale.mod(n) + i * 32, *h0 = a.shift.t + i * 32,
+                    *h1 = a.shift.mod(n) + i * 32;
+        float y[32];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const float4 s0 = ((const float4*)c0)[j], s1 = ((const float4*)c1)[j], t0 = ((const float4*)h0)[j],
+                         t1 = ((const float4*)h1)[j];
+            y[j * 4] = fmaf(v[j * 4] * inv, 1.f + (s0.x + s1.x), t0.x + t1.x);
+            y[j * 4 + 1] = fmaf(v[j * 4 + 1] * inv, 1.f + (s0.y + s1.y), t0.y + t1.y);
+            y[j * 4 + 2] = fmaf(v[j * 4 + 2] * inv, 1.f + (s0.z + s1.z), t0.z + t1.z);
+            y[j * 4 + 3] = fmaf(v[j * 4 + 3] * inv, 1.f + (s0.w + s1.w), t0.w + t1.w);
+        }
+        q8_store(a.out, D / 64, n, i, y);
+    }
+}
+
+// ---- 2. GEMM epilogues ----
+// rows = [Q][K][V][gate], any of them absent (offset < 0): q and k stay F32 (their RMS norm needs the whole row), v
+// goes to F16 [batch*head][t][d]
+struct EpiProj {
+    int oq, ok, ov, og, D, DH, T;
+    float *q, *k, *g;
+    half* v;
+    const float* bias;
+    __device__ __forceinline__ void operator()(int m, int n, float (&y)[32]) const {
+        float b[32];
+        rd32(b, bias + m);
+#pragma unroll
+        for (int i = 0; i < 32; ++i) y[i] += b[i];
+        float* f = nullptr;
+        if (og >= 0 && m >= og) {
+            f = g + (size_t)n * 32;
+#pragma unroll
+            for (int i = 0; i < 32; ++i) y[i] = 2.f / (1.f + expf(-y[i]));
+        } else if (ov >= 0 && m >= ov) {
+            const int d = m - ov, h = d / DH, H = D / DH;
+            half2* p = (half2*)(v + ((size_t)((n / T) * H + h) * T + n % T) * DH + d % DH);
+#pragma unroll
+            for (int i = 0; i < 16; ++i) p[i] = __floats2half2_rn(y[i * 2], y[i * 2 + 1]);
+            return;
+        } else if (ok >= 0 && m >= ok)
+            f = k + (size_t)n * D + m - ok;
+        else
+            f = q + (size_t)n * D + m - oq;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) ((float4*)f)[i] = make_float4(y[i * 4], y[i * 4 + 1], y[i * 4 + 2], y[i * 4 + 3]);
+    }
+};
+// x += (y + bias) * gate. All loads come before the first store: alternating 16-byte loads and stores of the same rows
+// cost 4x (1464 vs 349 us)
+struct EpiResid {
+    float* x;
+    int D;
+    const float* bias;
+    Ada gate;
+    __device__ __forceinline__ void operator()(int m, int n, float (&y)[32]) const {
+        float4 *p = (float4*)(x + (size_t)n * D + m), a[8], w[8];
+        const float4 *t = (const float4*)(gate.t + m), *g = (const float4*)(gate.mod(n) + m),
+                     *b = (const float4*)(bias + m);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            a[i] = p[i];
+            const float4 u = t[i], v = g[i];
+            w[i] = make_float4(u.x + v.x, u.y + v.y, u.z + v.z, u.w + v.w);
+            if (bias) {
+                const float4 c = b[i];
+                y[i * 4] += c.x;
+                y[i * 4 + 1] += c.y;
+                y[i * 4 + 2] += c.z;
+                y[i * 4 + 3] += c.w;
+            }
+        }
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+            p[i] = make_float4(fmaf(y[i * 4], w[i].x, a[i].x), fmaf(y[i * 4 + 1], w[i].y, a[i].y),
+                               fmaf(y[i * 4 + 2], w[i].z, a[i].z), fmaf(y[i * 4 + 3], w[i].w, a[i].w));
+    }
+};
+// GELU (tanh form) then quantize for the second feed-forward GEMM: the wide F32 intermediate never touches memory
+struct EpiGelu {
+    XStage* out;
+    int nk;
+    const float* bias;
+    __device__ __forceinline__ void operator()(int m, int n, float (&y)[32]) const {
+#pragma unroll
+        for (int i = 0; i < 32; ++i) {
+            const float a = bias ? y[i] + bias[m + i] : y[i];
+            y[i] = 0.5f * a * (1.f + tanhf(0.7978845608028654f * (a + 0.044715f * a * a * a)));
+        }
+        q8_store(out, nk, n, m >> 5, y);
+    }
+};
+
+// ---- 3. Q8_0 GEMM ----
+// 128 rows x 128 tokens per CTA, 8 warps of 64x32. Every thread loads its share of a stage with cp.async.
+// RTX 50 cards could load whole tiles with hardware bulk copies. They are not used here and follow separately.
+constexpr int kGemmST = 3, kGemmThreads = 256;
+union GemmSh {
+    struct {
+        WStage w[kGemmST];
+        XStage x[kGemmST];
+    } s;
+    float ep[8][32][64];
+};
+template <class Epi>
+__global__ __launch_bounds__(kGemmThreads, 1) void ltx_gemm(const WStage* __restrict__ W, const XStage* __restrict__ X,
+                                                            int M, int N, int K, Epi epi) {
+    constexpr int ST = kGemmST;
+    extern __shared__ __align__(16) char sm_[];
+    GemmSh& s = *(GemmSh*)sm_;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nk = K / 64;
+    const WStage* gw = W + (size_t)blockIdx.x * nk;
+    const XStage* gx = X + (size_t)blockIdx.y * nk;
+    auto load = [&](int k) {
+        char *dw = (char*)&s.s.w[k % ST], *dx = (char*)&s.s.x[k % ST];
+        const char *pw = (const char*)(gw + k), *px = (const char*)(gx + k);
+#pragma unroll
+        for (int i = tid; i < (int)sizeof(WStage) / 16; i += kGemmThreads) cpa16(dw + i * 16, pw + i * 16);
+#pragma unroll
+        for (int i = tid; i < (int)sizeof(XStage) / 16; i += kGemmThreads) cpa16(dx + i * 16, px + i * 16);
+        cpa_commit();
+    };
+#pragma unroll
+    for (int k = 0; k < ST - 1; ++k) load(k);  // every K here is >= 2048, i.e. 32 stages
+    const int wm = (warp >> 2) * 64, wn = (warp & 3) * 32, r8 = lane >> 2, c4 = lane & 3, l8 = lane & 7,
+              l16 = (lane >> 3) & 1, l32 = lane >> 4;
+    float acc[4][4][4];
+#pragma unroll
+    for (int i = 0; i < 64; ++i) acc[i >> 4][(i >> 2) & 3][i & 3] = 0.f;
+    int magic[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) asm volatile("mov.b32 %0, %1;" : "=r"(magic[i]) : "n"(kMagicI));
+    for (int k = 0; k < nk; ++k) {
+        const int st = k % ST;
+        cpa_wait<ST - 2>();
+        __syncthreads();
+        if (k + ST - 1 < nk)
+            load(k + ST - 1);
+        else
+            cpa_commit();
+        const WStage& w = s.s.w[st];
+        const XStage& x = s.s.x[st];
+#pragma unroll
+        for (int b = 0; b < 2; ++b) {
+            uint32_t wf[4][4];
+            float dw[4][2];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                ldm4(wf[i], &w.v[swz(wm + i * 16 + l8 + l16 * 8, b * 2 + l32)]);
+                dw[i][0] = __half2float(w.s[wm + i * 16 + r8][b]);
+                dw[i][1] = __half2float(w.s[wm + i * 16 + r8 + 8][b]);
+            }
+#pragma unroll
+            for (int j = 0; j < 4; j += 2) {
+                uint32_t xf[4];
+                ldm4(xf, &x.v[swz(wn + j * 8 + l8 + l32 * 8, b * 2 + l16)]);
+#pragma unroll
+                for (int jj = 0; jj < 2; ++jj) {
+                    const int n = wn + (j + jj) * 8 + 2 * c4;
+                    const float d0 = x.s[n][b], d1 = x.s[n + 1][b], e0 = -kMagicF * d0, e1 = -kMagicF * d1;
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) {
+                        int c[4];
+                        mma_i8(c, wf[i], xf[jj * 2], xf[jj * 2 + 1], magic);
+                        float* a = acc[i][j + jj];
+                        a[0] = fmaf(fmaf(__int_as_float(c[0]), d0, e0), dw[i][0], a[0]);
+                        a[1] = fmaf(fmaf(__int_as_float(c[1]), d1, e1), dw[i][0], a[1]);
+                        a[2] = fmaf(fmaf(__int_as_float(c[2]), d0, e0), dw[i][1], a[2]);
+                        a[3] = fmaf(fmaf(__int_as_float(c[3]), d1, e1), dw[i][1], a[3]);
+                    }
+                }
+            }
+        }
+    }
+    __syncthreads();  // the operand buffers are free now: reuse them to hand each thread whole 32-row blocks
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int l = 0; l < 4; ++l) s.ep[warp][j * 8 + 2 * c4 + (l & 1)][i * 16 + r8 + (l >> 1) * 8] = acc[i][j][l];
+    __syncwarp();
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        const int m = blockIdx.x * 128 + wm + h * 32, n = blockIdx.y * 128 + wn + lane;
+        if (m < M && n < N) {
+            float y[32];
+            rd32(y, &s.ep[warp][lane][h * 32]);
+            epi(m, n, y);
+        }
+    }
+}
+
+// ---- 4. RMS norm (learned weight) + split rotary embedding + round to F16 [batch*head][t][d] ----
+// q and k in one launch
+struct NormRope {
+    const float *in, *w, *cs, *sn;
+    half* out;
+    int N, T;
+};  // N tokens in all, T per batch item
+template <int DH>
+__global__ __launch_bounds__(128) void ltx_qk_norm_rope(NormRope q, NormRope k, int D) {
+    __shared__ float part[4];
+    const bool isq = blockIdx.x < q.N;
+    const int n = isq ? blockIdx.x : blockIdx.x - q.N;
+    struct {
+        const float *in, *w, *cs, *sn;
+        half* out;
+        int T;
+    } r{isq ? q.in : k.in,   isq ? q.w : k.w, isq ? q.cs : k.cs, isq ? q.sn : k.sn,
+        isq ? q.out : k.out, isq ? q.T : k.T};  // by value: a reference would put both arguments on the stack
+    constexpr int P = DH / 8, P4 = P / 4;
+    const int p0 = threadIdx.x * P, h2 = DH / 2, h = p0 / h2, o = p0 % h2, H = D / DH,
+              t = n % r.T;  // H is 32, so D / 256 = DH / 8 rotation pairs (d, d + DH/2) per thread: 16 or 8
+    const float4 *a = (const float4*)(r.in + (size_t)n * D + h * DH + o), *wa = (const float4*)(r.w + h * DH + o);
+    const size_t f = ((size_t)h * r.T + t) * h2 + o;
+    float x[P], y[P], c[P], s[P], ms = 0.f;
+    auto rd = [&](float* d, const float4* p) {
+        const float4 v = *p;
+        d[0] = v.x;
+        d[1] = v.y;
+        d[2] = v.z;
+        d[3] = v.w;
+    };
+#pragma unroll
+    for (int i = 0; i < P4; ++i) {
+        rd(x + i * 4, a + i);
+        rd(y + i * 4, a + i + h2 / 4);
+        if (r.cs) {
+            rd(c + i * 4, (const float4*)(r.cs + f) + i);
+            rd(s + i * 4, (const float4*)(r.sn + f) + i);
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < P; ++i) ms = fmaf(x[i], x[i], fmaf(y[i], y[i], ms));
+#pragma unroll
+    for (int i = 16; i; i >>= 1) ms += __shfl_xor_sync(~0u, ms, i);
+    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = ms;
+    __syncthreads();
+    const float inv = rsqrtf((part[0] + part[1] + part[2] + part[3]) / D + 1e-6f);
+#pragma unroll
+    for (int i = 0; i < P4; ++i) {
+        float u[4], v[4];
+        rd(u, wa + i);
+        rd(v, wa + i + h2 / 4);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int e = i * 4 + j;
+            const float g = x[e] * inv * u[j], b = y[e] * inv * v[j];
+            x[e] = r.cs ? g * c[e] - b * s[e] : g;
+            y[e] = r.cs ? b * c[e] + g * s[e] : b;
+        }
+    }
+    half2* z = (half2*)(r.out + ((size_t)((n / r.T) * H + h) * r.T + t) * DH + o);
+#pragma unroll
+    for (int i = 0; i < P / 2; ++i) {
+        z[i] = __floats2half2_rn(x[i * 2], x[i * 2 + 1]);
+        z[i + h2 / 2] = __floats2half2_rn(y[i * 2], y[i * 2 + 1]);
+    }
+}
+
+// ---- 5. Attention: F16 operands, F32 sums, gate per head, output quantized for to_out ----
+__device__ __forceinline__ uint32_t pack2(float a, float b) {
+    const half2 h = __floats2half2_rn(a, b);
+    return *(const uint32_t*)&h;
+}
+constexpr int kAttnST = 2;
+template <int DH>
+struct AttnSh {
+    union {
+        struct {
+            half k[kAttnST][64][DH], v[kAttnST][64][DH];
+        } s;
+        half q[128][DH];
+        float ep[8][16][DH];
+    };
+};
+// CTA: 128 queries of one head, 8 warps of 16; 64 keys per stage. Row r's 16-byte columns are XORed with r so that
+// ldmatrix hits all banks.
+template <int DH>
+__global__ __launch_bounds__(256, 1) void ltx_attn(const half* __restrict__ Q, const half* __restrict__ Kp,
+                                                   const half* __restrict__ V, const float* __restrict__ gate,
+                                                   XStage* __restrict__ out, int Tq, int Tk, int H) {
+    extern __shared__ __align__(16) char sm_[];
+    AttnSh<DH>& s = *(AttnSh<DH>*)sm_;
+    constexpr int NC = DH / 8, KK = DH / 16,
+                  NJ = DH / 8;  // 16-byte columns per row, MMA steps along d, n8 tiles along d
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, q0 = blockIdx.x * 128, bh = blockIdx.y,
+              nst = (Tk + 63) / 64;
+    const half *gq = Q + (size_t)bh * Tq * DH, *gk = Kp + (size_t)bh * Tk * DH, *gv = V + (size_t)bh * Tk * DH;
+    const int l8 = lane & 7, m4 = lane >> 3, r8 = lane >> 2, c4 = lane & 3;
+#pragma unroll
+    for (int i = tid; i < 128 * NC; i += 256) {
+        const int r = i / NC, c = i % NC;
+        cpa16(&s.q[r][(c ^ (r & 7)) * 8], gq + (size_t)min(q0 + r, Tq - 1) * DH + c * 8);
+    }
+    cpa_commit();
+    cpa_wait<0>();
+    __syncthreads();
+    uint32_t qf[KK][4];
+#pragma unroll
+    for (int i = 0; i < KK; ++i) {
+        const int r = warp * 16 + l8 + (m4 & 1) * 8;
+        ldm4(qf[i], &s.q[r][((i * 2 + (m4 >> 1)) ^ (r & 7)) * 8]);
+    }
+    __syncthreads();
+    auto load = [&](int k) {
+#pragma unroll
+        for (int i = tid; i < 64 * NC; i += 256) {
+            const int r = i / NC, c = i % NC;
+            const size_t g = (size_t)min(k * 64 + r, Tk - 1) * DH + c * 8;
+            cpa16(&s.s.k[k % kAttnST][r][(c ^ (r & 7)) * 8], gk + g);
+            cpa16(&s.s.v[k % kAttnST][r][(c ^ (r & 7)) * 8], gv + g);
+        }
+        cpa_commit();
+    };
+    float o[NJ][4], mx[2] = {-1e30f, -1e30f}, sum[2] = {0.f, 0.f};
+#pragma unroll
+    for (int i = 0; i < NJ * 4; ++i) o[i >> 2][i & 3] = 0.f;
+    const float scale = 1.4426950408889634f / sqrtf((float)DH);  // log2(e) / sqrt(d): the softmax runs in powers of two
+    load(0);
+    for (int k = 0; k < nst; ++k) {
+        if (k + 1 < nst)
+            load(k + 1);
+        else
+            cpa_commit();
+        cpa_wait<1>();
+        __syncthreads();
+        const int st = k % kAttnST;
+        float c[8][4];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+#pragma unroll
+            for (int l = 0; l < 4; ++l) c[j][l] = 0.f;
+#pragma unroll
+            for (int i = 0; i < KK; i += 2) {
+                const int r = j * 8 + l8;
+                uint32_t b[4];
+                ldm4(b, &s.s.k[st][r][((i * 2 + m4) ^ (r & 7)) * 8]);
+                mma_f16(c[j], qf[i], b[0], b[1]);
+                mma_f16(c[j], qf[i + 1], b[2], b[3]);
+            }
+        }
+        const bool tail = (k + 1) * 64 > Tk;
+        float nm[2] = {mx[0], mx[1]}, ns[2] = {0.f, 0.f};
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+#pragma unroll
+            for (int l = 0; l < 4; ++l) {
+                c[j][l] *= scale;
+                if (tail && k * 64 + j * 8 + 2 * c4 + (l & 1) >= Tk) c[j][l] = -1e30f;
+            }
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) nm[h] = fmaxf(nm[h], fmaxf(c[j][h * 2], c[j][h * 2 + 1]));
+            nm[h] = fmaxf(nm[h], __shfl_xor_sync(~0u, nm[h], 1));
+            nm[h] = fmaxf(nm[h], __shfl_xor_sync(~0u, nm[h], 2));
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                c[j][h * 2] = ex2(c[j][h * 2] - nm[h]);
+                c[j][h * 2 + 1] = ex2(c[j][h * 2 + 1] - nm[h]);
+                ns[h] += c[j][h * 2] + c[j][h * 2 + 1];
+            }
+            const float f = ex2(mx[h] - nm[h]);
+            sum[h] = fmaf(sum[h], f, ns[h]);
+            mx[h] = nm[h];  // sum stays per thread, reduced over the four lanes of a row at the end
+#pragma unroll
+            for (int i = 0; i < NJ; ++i) {
+                o[i][h * 2] *= f;
+                o[i][h * 2 + 1] *= f;
+            }
+        }
+        uint32_t pf[4][4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            pf[i][0] = pack2(c[i * 2][0], c[i * 2][1]);
+            pf[i][1] = pack2(c[i * 2][2], c[i * 2][3]);
+            pf[i][2] = pack2(c[i * 2 + 1][0], c[i * 2 + 1][1]);
+            pf[i][3] = pack2(c[i * 2 + 1][2], c[i * 2 + 1][3]);
+        }
+#pragma unroll
+        for (int j = 0; j < NJ; ++j)
+#pragma unroll
+            for (int i = 0; i < 4; i += 2) {
+                const int r = i * 16 + m4 * 8 + l8;
+                uint32_t b[4];
+                ldm4t(b, &s.s.v[st][r][(j ^ (r & 7)) * 8]);
+                mma_f16(o[j], pf[i], b[0], b[1]);
+                mma_f16(o[j], pf[i + 1], b[2], b[3]);
+            }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        sum[h] += __shfl_xor_sync(~0u, sum[h], 1);
+        sum[h] += __shfl_xor_sync(~0u, sum[h], 2);
+        sum[h] = 1.f / sum[h];
+    }
+#pragma unroll
+    for (int j = 0; j < NJ; ++j)
+#pragma unroll
+        for (int l = 0; l < 4; ++l) s.ep[warp][r8 + (l >> 1) * 8][j * 8 + 2 * c4 + (l & 1)] = o[j][l] * sum[l >> 1];
+    __syncwarp();
+    const int r = lane & 15, t = q0 + warp * 16 + r, b = bh / H, h = bh % H;
+    if (t < Tq) {
+        const int n = b * Tq + t;
+        const float g = gate[(size_t)n * H + h];
+#pragma unroll
+        for (int c = lane >> 4; c < DH / 32; c += 2) {
+            float y[32];
+            rd32(y, &s.ep[warp][r][c * 32]);
+#pragma unroll
+            for (int i = 0; i < 32; ++i) y[i] *= g;
+            q8_store(out, H * DH / 64, n, h * (DH / 32) + c, y);
+        }
+    }
+}
