@@ -102,6 +102,7 @@ def write_manifests(catalog):
             manifest["precisions"]["whole"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": [], "stream": False}
         if model == "ltx":
             manifest["precisions"]["q8_0"]["runner_env"] = {"ED_LTX_KEEP_LOADED": "1"}
+            manifest["precisions"]["q8_0"]["memory_by_backend"]["cpu"]["minimum_gb"] = 5e8 / 2**30
         (catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
@@ -1008,7 +1009,7 @@ def downloads(router):
 
 
 def downloads_network(router):
-    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
+    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None), ("GET", "/v1/system", None),
                                ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),
                                ("DELETE", "/v1/audio/voices/anna", None),
                                ("GET", "/v1/audio/voices/anna/audio", None)):
@@ -1121,10 +1122,17 @@ def page(router):
 
     # What the page needs to offer a model before it is downloaded.
     models = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}
+    # The page compares these with what a model needs.
+    system = expect_ok(router.request("/v1/system"))
+    assert system["device"]["id"] == "cpu" and system["device"]["name"] and "memory_gb" not in system["device"], system
+    assert system["ram_gb"] > .1 and system["disk_free_gb"] >= 0 and system["models_gb"] >= 0, system
+    assert {model["device"] for model in models.values()} == {"cpu"}, models
     voice = models[VOICE]
     assert voice["default_precision"] == "q8_0" and voice["license"] == "MIT" and voice["gated"] is False, voice
     precision, = voice["precisions"]
-    assert precision["id"] == "q8_0" and precision["available"] and precision["download_bytes"] > 0, precision
+    streamed, = models["ltx"]["precisions"]
+    assert (streamed["memory_gb"], streamed["minimum_memory_gb"]) == (1, .5) and "minimum_memory_gb" not in precision, models
+    assert precision["id"] == "q8_0" and precision["available"] and precision["download_bytes"] > precision["missing_bytes"] == 0, precision
 
     # The event stream says which models are loaded, first at once and then on every change.
     with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
