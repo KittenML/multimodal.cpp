@@ -140,10 +140,18 @@ int main() {
   CHECK(frame != std::string::npos);
   huge[frame + 5] = 0x13, huge[frame + 6] = char(0x89);  // height 5001
   CHECK(!vc::jpeg_to_png(huge));
-  std::string scans = kBase.substr(0, 2) + std::string("\xff\xfe\x00\xcc", 4);
-  for (int i = 0; i < 101; ++i) scans += "\xff\xda";
-  scans += kBase.substr(2);
+  CHECK(vc::jpeg_scans(kBase) == 1);
+  CHECK(vc::jpeg_scans(bytes_of(kProgressive, sizeof(kProgressive))) == 10);
+  CHECK(vc::jpeg_scans(kBase.substr(0, 2) + "\x11\x22" + kBase.substr(2)) == 1);  // padding does not hide a scan
+  std::string markers;
+  for (int i = 0; i < 101; ++i) markers += std::string("\xff\xda\x00\x02", 4);
+  std::string scans = kBase.substr(0, kBase.size() - 2) + markers + "\xff\xd9";
   CHECK(!vc::jpeg_to_png(scans));
+  // The same bytes in a comment, or after the image as in a motion photo, are not scans.
+  const std::string comment = std::string("\xff\xfe", 2) + char((markers.size() + 2) >> 8) +
+                              char((markers.size() + 2) & 0xff) + markers;
+  CHECK(corners(kBase.substr(0, 2) + comment + kBase.substr(2)) == "32x16 rbgw");
+  CHECK(corners(kBase + markers) == "32x16 rbgw");
 
   // A progressive file cut before its end is accepted by stb with its planes never written: they must read as zero.
   std::string truncated = bytes_of(kProgressive, sizeof(kProgressive) - 30);

@@ -49,14 +49,33 @@ inline int jpeg_orientation(const std::string& jpeg) {
   return 1;
 }
 
+// The scans stb would decode. Segments are skipped by their length and the walk ends with the image, so thumbnails,
+// metadata and data appended after it (a motion photo's video) do not count.
+inline int jpeg_scans(const std::string& jpeg) {
+  const auto* p = reinterpret_cast<const unsigned char*>(jpeg.data());
+  int scans = 0;
+  for (size_t at = 2; at + 3 < jpeg.size();) {
+    const unsigned marker = p[at + 1];
+    if (p[at] != 0xff || marker == 0x00 || marker == 0xff) {
+      ++at;  // compressed data, or padding that stb also skips
+    } else if (marker == 0xd9) {
+      break;
+    } else if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      at += 2;  // markers without a length
+    } else {
+      scans += marker == 0xda;
+      at += 2 + (size_t(p[at + 2]) << 8 | p[at + 3]);
+    }
+  }
+  return scans;
+}
+
 // Replaces a JPEG with an upright PNG and leaves anything else for the engine's PNG decoder.
 // False: a JPEG that cannot be decoded, has a side over 4096 pixels or more than 100 scans.
 inline bool jpeg_to_png(std::string& bytes) {
   if (bytes.compare(0, 3, "\xff\xd8\xff") != 0) return true;
   // Each progressive scan walks the whole image, so thousands of tiny scans would hold the thread for minutes.
-  int scans = 0;
-  for (auto at = bytes.find("\xff\xda"); at != std::string::npos; at = bytes.find("\xff\xda", at + 2))
-    if (++scans > 100) return false;
+  if (jpeg_scans(bytes) > 100) return false;
   const auto* data = reinterpret_cast<const stbi_uc*>(bytes.data());
   const int size = static_cast<int>(bytes.size());
   int w = 0, h = 0, channels = 0;
