@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <span>
 
 struct ggml_backend;
@@ -19,25 +20,45 @@ struct FluxImage3BlockWeights {
   ggml_tensor* attention_out;
   ggml_tensor* mlp_in;
   ggml_tensor* mlp_out;
+  // Fused layout: the rows of query, key, value and mlp_in in one matrix, used instead of those four. Query and key
+  // rows (and their norms) are in half-split rotary order.
+  ggml_tensor* fused_in;
 };
 
-// One packed block with tensor rows in token order. Positions hold four
-// adjacent-pair RoPE axes. The optional mask keeps different samples separate.
+// RoPE positions, one tensor per axis (adjacent pairs). With factors (flux_image_3_rope_factors), axes[0] holds the four
+// axes back to back and all of them rotate in one op; the query and key weights are then in half-split order.
+struct FluxImage3Positions {
+  std::array<ggml_tensor*, 4> axes{};
+  ggml_tensor* factors = nullptr;
+};
+
+// Consecutive tokens that share one timestep, with their modulation vectors (gain = 1 + scale).
+struct FluxImage3Segment {
+  int64_t tokens;
+  ggml_tensor* shift;
+  ggml_tensor* gain;
+};
+
+// One packed block with tensor rows in token order. The optional mask keeps different samples separate.
 ggml_tensor* flux_image_3_block(ggml_context* context,
                               ggml_tensor* hidden,
                               ggml_tensor* shift,
                               ggml_tensor* scale,
                               ggml_tensor* gate,
-                              const std::array<ggml_tensor*, 4>& positions,
+                              const FluxImage3Positions& positions,
                               ggml_tensor* mask,
                               const FluxImage3BlockWeights& weights,
-                              bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
-                              bool fused_attention = false);
+                              bool bfloat_compute = false, float spatial_rope_scale = 1.0f);
+// The same block over the fused weight layout: three matmuls instead of six, flash attention and one RoPE op per query and
+// key. segments cover the tokens in order, gate is per token or one vector. Needs flux_image_3_fused_supported.
+ggml_tensor* flux_image_3_fused_block(ggml_context* context, ggml_tensor* hidden, std::span<const FluxImage3Segment> segments,
+                                    ggml_tensor* gate, const FluxImage3Positions& positions,
+                                    const FluxImage3BlockWeights& weights);
 
 struct FluxImage3Stream {
   ggml_tensor* tokens;
   ggml_tensor* timesteps;
-  std::array<ggml_tensor*, 4> positions;
+  FluxImage3Positions positions;
   ggml_tensor* projection;  // null: tokens are already projected to the model width
   ggml_tensor* early_modulation;
   ggml_tensor* joint_modulation;
@@ -73,7 +94,7 @@ bool flux_image_3_cpu_q8_matmuls(ggml_context* context, ggml_tensor* output);
 // keeps about 8 * planes bits of each input block instead of 8. When `backend` runs such a matmul in one kernel
 // (src1 precision F32 or F16 accepted for Q8_0), only the precision is set. Call before building the real graph.
 void flux_image_3_activation_planes(ggml_context* context, ggml_tensor* output, int planes, ggml_backend* backend = nullptr);
-// Marks every MUL_MAT under output whose weight leaf is quantized: src1 may be rounded to F16 but not quantized,
+// Marks every MUL_MAT under output whose weight leaf is F16 or quantized: src1 may be rounded to F16 but not quantized,
 // and sums accumulate in F32 (GGML_PREC_F16 / GGML_PREC_F32). Needs a GGML that honours it (tools/flux_q8f16_ggml.patch).
 void flux_image_3_float16_activations(ggml_context* context, ggml_tensor* output);
 // Marks every MUL_MAT under output whose weight leaf is BF16 with GGML_PREC_BF16, so a GPU backend runs it as a
@@ -83,10 +104,18 @@ void flux_image_3_bfloat16_matmuls(ggml_context* context, ggml_tensor* output);
 
 ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  const std::array<FluxImage3Stream, 3>& streams,
-                                 const std::array<ggml_tensor*, 4>& joint_positions,
+                                 const FluxImage3Positions& joint_positions,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
                                  bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
-                                 bool fused_attention = false);
+                                 bool fused = false, bool bfloat_conditioning = false);
+
+// Whether the backend can round to BF16 and back, which bfloat_conditioning needs.
+bool flux_image_3_bfloat_conditioning_supported(ggml_backend* backend);
+
+// Whether the backend runs the fused block (flash attention without a mask and the four-axis RoPE op).
+bool flux_image_3_fused_supported(ggml_backend* backend);
+// Frequency factors that make ggml's multi-axis RoPE reproduce the four FLUX axes.
+std::array<float, 64> flux_image_3_rope_factors(float spatial_scale);
 
 }  // namespace vc::media

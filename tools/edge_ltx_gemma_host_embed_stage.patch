@@ -1,0 +1,78 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index def2246..7f28f39 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -1952,7 +1952,8 @@ struct LTXAVEmbedder : public Conditioner {
+     }
+ 
+     size_t get_params_buffer_size() override {
+-        return llm->get_params_buffer_size() + projector->get_params_buffer_size();
++        const ggml_tensor* table = llm->host_embed_weight();
++        return llm->get_params_buffer_size() + projector->get_params_buffer_size() - (table != nullptr ? ggml_nbytes(table) : 0);
+     }
+ 
+     void set_max_graph_vram_bytes(size_t bytes) override {
+@@ -1971,7 +1972,10 @@ struct LTXAVEmbedder : public Conditioner {
+     }
+ 
+     bool stage_params_for_phase() {
+-        if (!llm->stage_params_for_phase()) {
++        // A host-gathered token table is never read by the GPU, so it is neither staged nor counted below.
++        const bool staged = llm->host_embed_weight() != nullptr ? llm->stage_params_for_phase(llm->gpu_weights())
++                                                                : llm->stage_params_for_phase();
++        if (!staged) {
+             return false;
+         }
+         if (!projector->stage_params_for_phase()) {
+diff --git a/src/dit_models/components/text_encoders/llm.hpp b/src/dit_models/components/text_encoders/llm.hpp
+index b94d983..a68c8f3 100644
+--- a/src/dit_models/components/text_encoders/llm.hpp
++++ b/src/dit_models/components/text_encoders/llm.hpp
+@@ -328,6 +328,7 @@ namespace LLM {
+         bool final_norm           = true;
+         bool rms_norm_add         = false;
+         bool normalize_input      = false;
++        bool host_weights         = false;  // weights live in host memory and are staged to the GPU per phase
+         int64_t max_position_embeddings   = 128000;
+         MLPActivation mlp_activation      = MLPActivation::SILU;
+         std::vector<float> rope_thetas     = {1000000.f};
+@@ -1677,7 +1678,7 @@ namespace LLM {
+               normalize_input(params.normalize_input) {
+             const bool cast_rms_output_to_input_type = params.arch == LLMArch::QWEN2_5_VL;
+             blocks["embed_tokens"] = std::shared_ptr<GGMLBlock>(new HostGatherEmbedding(
+-                params.vocab_size, params.hidden_size, uses_gemma_attention(params.arch) && gemma_host_embed_enabled()));
++                params.vocab_size, params.hidden_size, params.host_weights && uses_gemma_attention(params.arch) && gemma_host_embed_enabled()));
+             for (int i = 0; i < num_layers; i++) {
+                 blocks["layers." + std::to_string(i)] = std::shared_ptr<GGMLBlock>(new TransformerBlock(params, i));
+             }
+@@ -1910,7 +1911,8 @@ namespace LLM {
+                   const std::string prefix,
+                   bool enable_vision_ = false)
+             : GGMLRunner(backend, offload_params_to_cpu), enable_vision(enable_vision_) {
+-            params.arch = arch;
++            params.arch         = arch;
++            params.host_weights = offload_params_to_cpu;
+             if (arch == LLMArch::MISTRAL_SMALL_3_2 || arch == LLMArch::MINISTRAL_3_3B) {
+                 params.head_dim     = 128;
+                 params.num_heads    = 32;
+@@ -2093,6 +2095,20 @@ namespace LLM {
+             return w;
+         }
+ 
++        // The weights the GPU reads: all of them, except a token table whose rows are gathered on the host.
++        std::vector<ggml_tensor*> gpu_weights() {
++            const ggml_tensor* table = host_embed_weight();
++            std::map<std::string, ggml_tensor*> tensors;
++            model.get_param_tensors(tensors, "");
++            std::vector<ggml_tensor*> out;
++            for (const auto& kv : tensors) {
++                if (kv.second != nullptr && kv.second != table) {
++                    out.push_back(kv.second);
++                }
++            }
++            return out;
++        }
++
+         ggml_tensor* vision_forward(GGMLRunnerContext* ctx,
+                                     ggml_tensor* pixel_values,
+                                     ggml_tensor* input_pos,

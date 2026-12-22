@@ -32,6 +32,14 @@ ggml_tensor* qwen3_vl_text_layer(ggml_context* context, ggml_tensor* hidden,
                                  ggml_tensor* causal_mask, const Qwen3VLTextWeights& weights,
                                  bool float32_activations = false, bool widen_bf16_weights = false);
 
+// The two halves of that layer, for callers that stream each half's weights on their own: the residual after
+// attention (input_norm to projection), then the layer output (output_norm to down).
+ggml_tensor* qwen3_vl_text_attention(ggml_context* context, ggml_tensor* hidden, ggml_tensor* cosine, ggml_tensor* sine,
+                                     ggml_tensor* causal_mask, const Qwen3VLTextWeights& weights,
+                                     bool float32_activations = false);
+ggml_tensor* qwen3_vl_text_mlp(ggml_context* context, ggml_tensor* residual, const Qwen3VLTextWeights& weights,
+                               bool float32_activations = false);
+
 // Prefill accepts the prepared text and optional vision embeddings. DeepStack
 // inputs have one column per token and zero columns outside vision tokens.
 // Image generation uses the final layer output before the model's output norm.

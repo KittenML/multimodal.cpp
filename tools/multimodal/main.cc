@@ -235,7 +235,8 @@ fs::path phone_scratch(const fs::path& home, const std::string& name) {
 }
 
 int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir) {
-  const auto [id, tag] = parse_model(options.model);
+  auto [id, tag] = parse_model(options.model);
+  if (tag.empty()) tag = catalog.alias_precision(id);
   const Model* model = catalog.find(id);
   if (!model) throw CliError(2, "no model named '" + id + "'", model_hint(catalog, id));
   if (options.command == "show") {
@@ -282,6 +283,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (error) throw CliError(3, "could not remove " + dir.string(), error.message());
       if (fs::is_empty(dir.parent_path(), error) && !error) fs::remove(dir.parent_path(), error);
     } else {
+      // An older release recorded this precision under its own model name; drop that record too.
+      for (const auto& old : model->manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
+        remove_files(files_dir, {}, {}, old + "--" + precision.tag);
       removed = remove_files(files_dir, precision.files, {}, key);
     }
     if (options.json) {
@@ -392,10 +396,15 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
     const bool explicit_size = params.contains("size");
     const bool explicit_axes = params.contains("width") || params.contains("height");
+    // An area without a size leaves the sides to the model, as over HTTP: an edit keeps its reference's shape.
+    const bool explicit_area = params.contains("output_resolution");
+    const bool auto_size = explicit_size && params.at("size") == "auto";
     for (const auto& [name, param] : model->params) {
-      if ((explicit_size && (name == "width" || name == "height")) ||
-          (explicit_axes && name == "size")) continue;
-      if (!params.contains(name) && !param.def.is_null()) params[name] = param.def;
+      if (((explicit_size || explicit_area) && (name == "width" || name == "height")) ||
+          (explicit_axes && name == "size") || (auto_size && name == "output_resolution") ||
+          (name == "steps" && params.contains("sigmas"))) continue;
+      if (params.contains(name)) continue;
+      if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
     warn_low_memory(*model, precision, device, options.offload, id);
   }
@@ -403,12 +412,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
   fs::path model_files = files_dir;
   if (needs_conversion(*model, precision)) {
-    const auto command = precision.convert_command.empty() ? model->convert_command : precision.convert_command;
+    const auto command = convert_command(precision, device.backend);
     if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
     model_files = converted_dir(home, *model, precision);
     if (!converted(precision, device.backend, model_files)) {
       if (options.command == "run") {
-        throw CliError(3, label + " needs conversion", conversion_hint(*model, precision, device.backend, model_files));
+        throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }
       if (options.json) {
         auto result = run_report(*model, precision, device, timings, nullptr);
@@ -417,7 +426,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         std::cout << result.dump() << '\n';
       } else {
         std::cout << command << '\n';
-        std::cerr << conversion_hint(*model, precision, device.backend, model_files) << '\n';
+        std::cerr << conversion_hint(precision, device.backend, model_files) << '\n';
       }
       return 0;
     }
@@ -476,8 +485,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   json config = runner_config(*model, precision, device.backend, model_files);
   select_gpu(config, device.backend, device.index);
   auto& model_config = config["models"].at(0);
-  if (options.threads != 0) model_config["options"]["threads"] = options.threads;
-  if (!offload.is_null()) model_config["options"]["offload"] = std::move(offload);
+  if (options.threads != 0) set_threads(model_config, options.threads);
+  set_offload(model_config, offload, device);
   auto path = write_config(home, key, config);
   RunOptions run;
   run.home = home;
@@ -603,6 +612,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (result.audio_s > 0) description << " (RTF " << std::fixed << std::setprecision(2) << generation_time / result.audio_s << ")";
       stage(mode, description.str(), generation_time);
     } else stage(mode, label, generation_time);
+    if (result.random_seed) std::cerr << "seed     " << *result.random_seed << '\n';
     if (!result.output_path.empty() && result.output_path != "-") {
       std::cerr << "wrote    " << result.output_path;
       if (!result.summary.empty()) std::cerr << "   " << result.summary;
@@ -616,6 +626,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
                                   result.output_path.empty() ? json(nullptr) : json(result.output_path));
     json_result["cache_hit"] = !pull.downloaded;
     if (result.sample_rate > 0) json_result["sample_rate"] = result.sample_rate;
+    if (result.random_seed) json_result["seed"] = *result.random_seed;
     if (!result.text.empty()) json_result["text"] = result.text;
     std::cout << json_result.dump() << '\n';
   } else if (!result.output_path.empty() && result.output_path != "-") {

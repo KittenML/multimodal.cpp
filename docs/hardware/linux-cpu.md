@@ -55,6 +55,6 @@ Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benc
 | Whisper large-v3-turbo | Ryzen 5 3600 · Linux CPU | **4,258 ms** | faster-whisper 7,809 ms · OpenAI PyTorch 7,097 ms |
 | Parakeet TDT 0.6B v3 | Ryzen 5 3600 · Linux CPU | **1,170.8 ms** | audio.cpp 1,636.4 ms · NVIDIA NeMo 1,637.4 ms |
 | IndicConformer 600M | Ryzen 5 3600 · Linux CPU | **670.0 ms** | IndicConformer.cpp 1,732.6 ms · Official NeMo 1,019.3 ms |
-| Qwen Image 2.1 | Xeon E5-2698 v4 · Linux CPU (19 cores) | 20,612.7 ms | Official PyTorch **6,950.1 ms** |
+| Qwen Image 2.1 | Xeon 8573C · Linux CPU (4 cores) | **13,298.2 ms** | stable-diffusion.cpp 214,914.1 ms · Official PyTorch (torch.compile) 15,931.8 ms |
 
 Rows labelled `Linux CPU` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.

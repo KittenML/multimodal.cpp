@@ -7,9 +7,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -59,6 +61,14 @@ std::string number(double value) {
   return out.str();
 }
 
+// The python.org installer for Windows provides python, not python3.
+std::string host_python(std::string command) {
+#ifdef _WIN32
+  if (command.starts_with("python3 ")) command.erase(6, 1);
+#endif
+  return command;
+}
+
 Model load_model(const std::filesystem::path& path) {
   std::ifstream stream(path);
   if (!stream) throw std::runtime_error("cannot open manifest");
@@ -79,7 +89,7 @@ Model load_model(const std::filesystem::path& path) {
   model.license_url = doc.value("license_url", "");
   model.gated = doc.value("gated", false);
   model.source = doc.value("source", "hf");
-  model.convert_command = doc.value("convert_command", "");
+  model.convert_command = host_python(doc.value("convert_command", ""));
   model.aliases = doc.at("aliases").get<std::vector<std::string>>();
   model.tasks = doc.at("tasks").get<std::vector<std::string>>();
   model.inputs = doc.at("inputs");
@@ -96,6 +106,9 @@ Model load_model(const std::filesystem::path& path) {
     param.flag = entry.value("flag", "");
     param.server = entry.value("server", name);
     param.def = entry.value("default", json{});
+    const auto by_backend = entry.value("$backend", json::object());
+    for (const auto& [backend, patch] : by_backend.items())
+      param.backend_def[backend] = patch.at("default");
     if (entry.contains("min")) param.min = entry.at("min").get<double>();
     if (entry.contains("max")) param.max = entry.at("max").get<double>();
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
@@ -132,7 +145,7 @@ Model load_model(const std::filesystem::path& path) {
     if (!precision.server_config.is_object())
       throw std::runtime_error(tag + " server_config must be an object");
     precision.source = entry.value("source", model.source);
-    precision.convert_command = entry.value("convert_command", model.convert_command);
+    precision.convert_command = host_python(entry.value("convert_command", model.convert_command));
     if (precision.source == "convert" && precision.convert_command.empty())
       throw std::runtime_error(tag + " requires a conversion command");
     precision.runner_env = entry.value("runner_env", json::object());
@@ -212,11 +225,34 @@ unsigned available_cpus() {
   return logical ? logical : 4;
 }
 
+unsigned within_quota(unsigned cpus) { return target_cpus ? cpus : cgroup_cpus(cpus, "/"); }
+
+// Physical cores among the CPUs this process may use. Dense matrix kernels gain nothing from the second hardware thread
+// of a core, and AMX tiles lose time when both threads share the tile unit.
+unsigned available_cores() {
+#if defined(__linux__)
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (!target_cpus && sched_getaffinity(0, sizeof(set), &set) == 0) {
+    std::set<std::string> cores;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+      if (!CPU_ISSET(cpu, &set)) continue;
+      std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/topology/thread_siblings_list");
+      std::string siblings;
+      if (!std::getline(file, siblings)) return available_cpus();  // no topology: every CPU counts
+      cores.insert(std::move(siblings));
+    }
+    if (!cores.empty()) return unsigned(cores.size());
+  }
+#endif
+  return available_cpus();
+}
+
 unsigned cpu_limit(std::string_view limit) {
 #if defined(__ANDROID__)
   // Phones have no SMT, so the desktop "half" limits (one thread per physical core) become the performance cores.
   const unsigned phone = android_performance_cores(available_cpus());
-  if (limit == "quota" || limit == "half-quota") return std::min(phone, 128u);
+  if (limit == "quota" || limit == "half-quota" || limit == "cores") return std::min(phone, 128u);
   if (limit == "half-hardware-16") return std::min(phone, 16u);
 #endif
   if (limit == "half-hardware-16") {
@@ -224,13 +260,11 @@ unsigned cpu_limit(std::string_view limit) {
     return std::clamp(logical / 2, 1u, 16u);
   }
   unsigned cpus = available_cpus();
+  // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
+  constexpr unsigned max_threads = 128;
+  if (limit == "cores") return std::min(max_threads, within_quota(available_cores()));
   if (limit == "quota" || limit == "half-quota") {
-    std::ifstream cgroup(target_cpus ? "" : "/sys/fs/cgroup/cpu.max");
-    unsigned quota, period;
-    if (cgroup >> quota >> period && period)
-      cpus = std::min(cpus, std::max(1u, quota / period));
-    // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
-    constexpr unsigned max_threads = 128;
+    cpus = within_quota(cpus);
     return std::min(max_threads, limit == "half-quota" ? std::max(1u, cpus / 2) : cpus);
   }
   unsigned maximum;
@@ -244,6 +278,16 @@ unsigned cpu_limit(std::string_view limit) {
   return std::min(cpus, maximum);
 }
 
+// The catalog names a Python environment's interpreter bin/python. uv and venv put it at Scripts/python.exe on
+// Windows, so use that file when bin/python is not there and Scripts/python.exe is.
+std::filesystem::path venv_python(const std::filesystem::path& path) {
+  std::error_code error;
+  if (path.filename() != "python" || path.parent_path().filename() != "bin" || std::filesystem::exists(path, error))
+    return path;
+  const auto windows = path.parent_path().parent_path() / "Scripts" / "python.exe";
+  return std::filesystem::exists(windows, error) ? windows : path;
+}
+
 void resolve_config(json& value, const std::filesystem::path& files_dir) {
   if (value.is_object() || value.is_array()) {
     for (auto& item : value) resolve_config(item, files_dir);
@@ -253,7 +297,7 @@ void resolve_config(json& value, const std::filesystem::path& files_dir) {
     if (token.starts_with("$file:") || token.starts_with("$dir:")) {
       const bool parent = token.starts_with("$dir:");
       const auto path = files_dir / std::filesystem::path(token.substr(parent ? 5 : 6));
-      value = parent ? path.parent_path().string() : path.lexically_normal().string();
+      value = parent ? path.parent_path().string() : venv_python(path.lexically_normal()).string();
     } else if (token.starts_with("$cpu_limit:")) {
       value = cpu_limit(token.substr(11));
     }
@@ -372,7 +416,7 @@ std::string validate_param(const Model& model, const Param& param, const json& v
       voices.remove_prefix(plus + 1);
     }
   }
-  if (type == "size") {
+  if (type == "size" && !contains(param.values, text)) {
     const auto separator = text.find('x');
     if (separator == std::string::npos) return used + " must be WIDTHxHEIGHT" + model_name;
     const auto width = dimension(std::string_view(text).substr(0, separator));
@@ -442,19 +486,27 @@ Catalog Catalog::load(const std::filesystem::path& dir) {
     }
   }
   for (const auto& [id, model] : catalog.models_) {
-    for (const auto& alias : model.aliases) {
-      if (alias.empty() || catalog.models_.contains(alias) || !catalog.aliases_.emplace(alias, id).second)
+    const auto add = [&](const std::string& alias, const std::string& tag) {
+      if (alias.empty() || catalog.models_.contains(alias) || !catalog.aliases_.emplace(alias, std::pair(id, tag)).second)
         throw std::runtime_error("duplicate or empty alias '" + alias + "' for " + id);
-    }
+    };
+    for (const auto& alias : model.aliases) add(alias, "");
+    for (const auto& [tag, entry] : model.manifest.at("precisions").items())
+      for (const auto& alias : entry.value("aliases", std::vector<std::string>{})) add(alias, tag);
   }
   return catalog;
 }
 
 const Model* Catalog::find(std::string_view id_or_alias) const {
   if (const auto alias = aliases_.find(id_or_alias); alias != aliases_.end())
-    id_or_alias = alias->second;
+    id_or_alias = alias->second.first;
   const auto model = models_.find(id_or_alias);
   return model == models_.end() ? nullptr : &model->second;
+}
+
+std::string_view Catalog::alias_precision(std::string_view alias) const {
+  const auto found = aliases_.find(alias);
+  return found == aliases_.end() ? std::string_view{} : std::string_view(found->second.second);
 }
 
 std::vector<const Model*> Catalog::all() const {
@@ -467,6 +519,33 @@ std::vector<const Model*> Catalog::all() const {
 void set_target_platform(std::string_view cpu_platform, unsigned cpus) {
   target_cpu_platform = cpu_platform;
   target_cpus = cpus;
+}
+
+unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root) {
+  std::ifstream groups(system_root / "proc/self/cgroup");
+  // "0::/group" is cgroup v2 and "4:cpu,cpuacct:/group" the CPU controller of v1. A container's own group is often the
+  // mount root, so the root is always read.
+  std::string line = "0::/";
+  do {
+    const auto controllers = line.find(':') + 1, group = line.find(':', controllers) + 1;
+    if (!controllers || !group) continue;
+    const bool v2 = group == controllers + 1;
+    if (!v2 && ("," + line.substr(controllers, group - 1 - controllers) + ",").find(",cpu,") == std::string::npos) continue;
+    const auto top = system_root / (v2 ? "sys/fs/cgroup" : "sys/fs/cgroup/cpu");
+    // The limits of the groups above also hold.
+    for (auto path = std::filesystem::path(line.substr(group)).relative_path();; path = path.parent_path()) {
+      long long quota = 0, period = 0;  // "max" and -1 mean no limit
+      if (v2) {
+        std::ifstream(top / path / "cpu.max") >> quota >> period;
+      } else {
+        std::ifstream(top / path / "cpu.cfs_quota_us") >> quota;
+        std::ifstream(top / path / "cpu.cfs_period_us") >> period;
+      }
+      if (quota > 0 && period > 0) cpus = unsigned(std::min<long long>(cpus, std::max(1LL, quota / period)));
+      if (path.empty()) break;
+    }
+  } while (std::getline(groups, line));
+  return cpus;
 }
 
 std::string default_precision(const Model& model, std::string_view backend) {
@@ -505,6 +584,13 @@ bool needs_conversion(const Model& model, const Precision& precision) {
 
 std::filesystem::path converted_dir(const std::filesystem::path& home, const Model& model, const Precision& precision) {
   return std::filesystem::absolute(home / "converted" / model.id / precision.tag);
+}
+
+std::string convert_command(const Precision& precision, std::string_view backend) {
+  auto command = precision.convert_command;
+  constexpr std::string_view token = "$backend";
+  if (const auto at = command.find(token); at != std::string::npos) command.replace(at, token.size(), backend);
+  return command;
 }
 
 std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
@@ -550,10 +636,8 @@ bool converted_any(const Precision& precision, const std::filesystem::path& dir)
                      [&](const std::string& backend) { return converted(precision, backend, dir); });
 }
 
-std::string conversion_hint(const Model& model, const Precision& precision, std::string_view backend,
-                            const std::filesystem::path& dir) {
-  const auto command = precision.convert_command.empty() ? model.convert_command : precision.convert_command;
-  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + command +
+std::string conversion_hint(const Precision& precision, std::string_view backend, const std::filesystem::path& dir) {
+  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + convert_command(precision, backend) +
                      "; then copy the contents of the folder it prints (FOLDER) to " + dir.string();
 #if defined(__ANDROID__)
   hint += " (over adb: adb push FOLDER/. " + dir.string() + ")";
@@ -602,6 +686,11 @@ void select_gpu(json& config, std::string_view backend, int index) {
   }
 }
 
+json param_default(const Param& param, std::string_view backend) {
+  const auto own = param.backend_def.find(std::string(backend));
+  return own == param.backend_def.end() ? param.def : own->second;
+}
+
 std::map<std::string, std::string> runner_environment(const Precision& precision, std::string_view backend,
                                                       const std::filesystem::path& files_dir) {
   if (precision.runner_env.is_null() || precision.runner_env.empty()) return {};
@@ -610,7 +699,25 @@ std::map<std::string, std::string> runner_environment(const Precision& precision
   env.erase("$backend");
   apply_patch(env, patches, backend);
   resolve_config(env, std::filesystem::absolute(files_dir));
-  return env.get<std::map<std::string, std::string>>();
+  auto result = env.get<std::map<std::string, std::string>>();
+  // These are defaults: a variable that the user has set wins.
+  for (auto& [name, value] : result) {
+    if (const char* own = std::getenv(name.c_str())) value = own;
+  }
+  return result;
+}
+
+std::string param_name(const Model& model, std::string_view name) {
+  if (!model.params.contains(std::string(name)))
+    for (const auto& [key, param] : model.params)
+      if (param.server == name) return key;
+  return std::string(name);
+}
+
+void set_threads(json& model_config, int threads) {
+  auto& options = model_config["options"];
+  options["threads"] = threads;
+  if (options.contains("text_threads")) options["text_threads"] = threads;
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,
@@ -775,10 +882,16 @@ std::string render_show(const Model& model) {
     out << "\nMEMORY\n";
     table(out, memory);
   }
-  if (!model.convert_command.empty()) out << "Prepare with " << model.convert_command << '\n';
+  const auto by_backend = [](std::string_view command) { return command.find("$backend") != std::string_view::npos; };
+  if (!model.convert_command.empty() && !by_backend(model.convert_command))
+    out << "Prepare with " << model.convert_command << '\n';
   for (const auto& [tag, precision] : model.precisions) {
-    if (!precision.convert_command.empty() && precision.convert_command != model.convert_command)
+    if (by_backend(precision.convert_command)) {
+      for (const auto& backend : precision.backends)
+        out << "Prepare " << tag << " on " << backend << " with " << convert_command(precision, backend) << '\n';
+    } else if (!precision.convert_command.empty() && precision.convert_command != model.convert_command) {
       out << "Prepare " << tag << " with " << precision.convert_command << '\n';
+    }
   }
 
   if (!model.inputs.empty()) {
@@ -813,10 +926,12 @@ std::string render_show(const Model& model) {
     for (const auto& [key, param] : model.params) {
       auto values = join(param.values);
       if (param.min || param.max)
-        values = (param.min ? number(*param.min) : "-") + " to " + (param.max ? number(*param.max) : "-");
+        values = (param.min ? number(*param.min) : "-") + " to " + (param.max ? number(*param.max) : "-") +
+                 (values.empty() ? "" : " or " + values);
       auto default_value = param.def.is_string() ? param.def.get<std::string>() : param.def.dump();
       if (param.def.is_number_integer() && (param.type == "float" || param.type == "number"))
         default_value += ".0";
+      for (const auto& [backend, value] : param.backend_def) default_value += ", " + backend + " " + value.dump();
       params.push_back({param.status.empty() ? key : key + " (" + param.status + ")",
                        param.type, param.def.is_null() ? "-" : default_value,
                        values, param.flag});

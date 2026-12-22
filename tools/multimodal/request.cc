@@ -579,6 +579,10 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         const auto body = json::parse(buffered, nullptr, false);
         if (!body.is_object()) throw std::runtime_error("runner returned invalid media JSON");
         destination.write(media_bytes(body, model.kind == "image" ? "image_b64" : "video_b64"));
+        if (params.contains("seed") && params.at("seed") == -1) {
+            if (const auto effective = body.find("effective"); effective != body.end() && effective->contains("seed"))
+                result.random_seed = effective->at("seed").get<int64_t>();
+        }
         first_output();
     }
     destination.finish();

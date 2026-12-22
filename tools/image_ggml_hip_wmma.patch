@@ -1,0 +1,704 @@
+diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
+index f19ed62..c7e39d0 100644
+--- a/src/ggml-cuda/fattn.cu
++++ b/src/ggml-cuda/fattn.cu
+@@ -4,6 +4,7 @@
+ #include "fattn-tile.cuh"
+ #include "fattn-vec.cuh"
+ #include "fattn.cuh"
++#include "wmma-image.cuh"
+ 
+ #if !defined(GGML_USE_MUSA)
+ 
+@@ -921,6 +922,10 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+ 
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     ggml_cuda_set_device(ctx.device);
++    if (ggml_cuda_should_use_attn_wmma(dst, ggml_cuda_info().devices[ctx.device].cc)) {
++        ggml_cuda_flash_attn_ext_wmma(ctx, dst);
++        return;
++    }
+     switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+         case BEST_FATTN_KERNEL_NONE:
+             GGML_ABORT("fatal error");
+diff --git a/src/ggml-cuda/fusion.cu b/src/ggml-cuda/fusion.cu
+index 0a31c21..3dac7c1 100644
+--- a/src/ggml-cuda/fusion.cu
++++ b/src/ggml-cuda/fusion.cu
+@@ -1,4 +1,5 @@
+ #include "fusion.cuh"
++#include "wmma-image.cuh"
+ #include "graph.cuh"
+ #include "binbcast.cuh"
+ #include "dsv4-hc.cuh"
+@@ -1954,6 +1955,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+ 
+ // try and fuse nodes and return the number of nodes to skip
+ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
++    if (int n = ggml_cuda_try_fuse_linear_wmma(*cuda_ctx, cgraph, i)) {
++        return n;
++    }
+     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
+         return n;
+     }
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index eebd3d9..2a5de94 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -37,6 +37,7 @@
+ #include "ggml-cuda/mmq.cuh"
+ #include "ggml-cuda/mmq-few.cuh"
+ #include "ggml-cuda/mmq8f16.cuh"
++#include "ggml-cuda/wmma-image.cuh"
+ #include "ggml-cuda/mmvf.cuh"
+ #include "ggml-cuda/mmvq.cuh"
+ #include "ggml-cuda/norm.cuh"
+@@ -2244,6 +2245,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+     const int cc        = ggml_cuda_info().devices[ctx.device].cc;
+     const int warp_size = ggml_cuda_info().devices[ctx.device].warp_size;
+ 
++    if (ggml_cuda_should_use_linear_wmma(src0, src1, dst, cc)) {
++        ggml_cuda_mul_mat_linear_wmma(ctx, src0, src1, dst);
++        return false;
++    }
+     // src1 asked to stay at F16 or wider: never quantize it to Q8_1 (MMVQ/MMQ); RDNA3 Q8_0 has a WMMA kernel
+     if (ggml_cuda_should_use_q8f16(src0, src1, dst, cc)) {
+         ggml_cuda_mul_mat_q8f16(ctx, src0, src1, dst);
+diff --git a/src/ggml-cuda/wmma-image.cu b/src/ggml-cuda/wmma-image.cu
+new file mode 100644
+index 0000000..557d2fa
+--- /dev/null
++++ b/src/ggml-cuda/wmma-image.cu
+@@ -0,0 +1,606 @@
++#include "wmma-image.cuh"
++#include "convert.cuh"
++
++#include <cstring>
++
++#if defined(GGML_USE_HIP)
++
++namespace {
++
++typedef __bf16   bf16_t;
++typedef _Float16 f16_t;
++template <typename T, int N> using vec = T __attribute__((ext_vector_type(N)));
++typedef vec<f16_t, 8> h8_t;
++
++#if defined(RDNA3) || defined(RDNA4)
++#define WMMA_IMAGE
++
++// The two generations differ in how a wave of 32 lanes holds a 16 x 16 matrix. Lane % 16 is the row of an operand (the column
++// of the result). hi = lane / 16 tells the two halves of the wave apart.
++#if defined(RDNA3)
++template <typename T> using operand = vec<T, 16>;  // every lane holds all 16 values of its row
++static __device__ __forceinline__ vec<float, 8> wmma(vec<f16_t, 16> a, vec<f16_t, 16> b, vec<float, 8> c) {
++    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
++}
++static __device__ __forceinline__ vec<float, 8> wmma(vec<bf16_t, 16> a, vec<bf16_t, 16> b, vec<float, 8> c) {
++    return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
++}
++template <typename T, int R>
++static __device__ __forceinline__ operand<T> row_of(const vec<T, 8> (*m)[R], const int r, const int) {
++    operand<T> v;
++    v.lo = m[0][r];
++    v.hi = m[1][r];
++    return v;
++}
++static __device__ __forceinline__ int result_row(const int l, const int hi) { return 2 * l + hi; }
++#define WAIT_FOR_LOCAL_MEMORY "s_waitcnt lgkmcnt(0)"
++#else
++template <typename T> using operand = vec<T, 8>;  // lanes 0-15 hold values 0-7, lanes 16-31 values 8-15
++static __device__ __forceinline__ vec<float, 8> wmma(vec<f16_t, 8> a, vec<f16_t, 8> b, vec<float, 8> c) {
++    return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32_gfx12(a, b, c);
++}
++static __device__ __forceinline__ vec<float, 8> wmma(vec<bf16_t, 8> a, vec<bf16_t, 8> b, vec<float, 8> c) {
++    return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(a, b, c);
++}
++template <typename T, int R>
++static __device__ __forceinline__ operand<T> row_of(const vec<T, 8> (*m)[R], const int r, const int hi) { return m[hi][r]; }
++static __device__ __forceinline__ int result_row(const int l, const int hi) { return 8 * hi + l; }
++#define WAIT_FOR_LOCAL_MEMORY "s_wait_dscnt 0"
++#endif
++
++// A workgroup may span two compute units, whose local-memory accesses are not ordered against each other: wait for this
++// wave's own accesses to finish before signalling the barrier.
++static __device__ __forceinline__ void lds_barrier() {
++    asm volatile(WAIT_FOR_LOCAL_MEMORY ::: "memory");
++    __syncthreads();
++}
++
++// Finish the products in acc before the memory accesses that follow. Without it the compiler moves the local reads of later
++// products up, and they do not fit in the registers.
++template <int N>
++static __device__ __forceinline__ void finish(vec<float, 8> (&acc)[N]) {
++#pragma unroll
++    for (int i = 0; i < N; ++i) {
++        asm volatile("" : "+v"(acc[i]) :: "memory");
++    }
++}
++#endif  // RDNA3 || RDNA4
++
++template <typename T, typename S>
++static __device__ __forceinline__ vec<T, 8> load8(const S * p) {
++    if constexpr (std::is_same_v<S, float>) {
++        const float4 a = ((const float4 *) p)[0], b = ((const float4 *) p)[1];
++        const vec<float, 8> v = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
++        return __builtin_convertvector(v, vec<T, 8>);
++    } else {
++        return *(const vec<T, 8> *) p;
++    }
++}
++
++// Rows of weights in the type T of the product. at() reads the 8 weights that start at column k (a multiple of 8) of row r.
++template <typename T>
++struct plain_weights {
++    typedef T type;
++    const T * data;
++    int64_t   K;
++    __device__ __forceinline__ vec<T, 8> at(const int64_t r, const int k) const { return load8<T>(data + r * K + k); }
++};
++struct q8_0_weights {
++    typedef f16_t type;
++    const uint8_t * data;
++    int64_t         row_size;
++    __device__ __forceinline__ vec<f16_t, 8> at(const int64_t r, const int k) const {
++        const uint8_t * block = data + r * row_size + k / 32 * 34;  // F16 scale, then 32 values of 8 bits
++        const f16_t     scale = *(const f16_t *) block;
++        uint32_t q[2];
++        __builtin_memcpy(q, block + 2 + k % 32, 8);
++        vec<uint32_t, 4> h;
++#pragma unroll
++        for (int i = 0; i < 2; ++i) {  // 0x6400 | (q ^ 0x80) is 1024 + 128 + q in F16
++            const uint32_t u = q[i] ^ 0x80808080u;
++            h[2 * i]     = __builtin_amdgcn_perm(0x64646464u, u, 0x04010400u);
++            h[2 * i + 1] = __builtin_amdgcn_perm(0x64646464u, u, 0x04030402u);
++        }
++        return (__builtin_bit_cast(h8_t, h) - (f16_t) 1152.0f) * scale;
++    }
++};
++
++struct linear_params {
++    int     M, N, K;
++    int64_t ldy;
++    // Y = residual + (product + addend) * gate when residual is set; rows are M apart, gate has one row or N
++    const float * residual, * addend, * gate;
++    int64_t       gate_stride;
++};
++
++// Y [N][M] = X [N][K] * W [M][K]^T. A workgroup computes TM x TN outputs with WM x WN waves of SGM x SGN each; K streams
++// through a double-buffered window of KC values. Each window is requested two windows ahead and waits in registers, which
++// hides the memory latency.
++template <typename W, bool TAIL, int KC, int SGM, int SGN, int WM, int WN>
++static __global__ void __launch_bounds__(32 * WM * WN) linear_wmma(
++        const W weights, const typename W::type * __restrict__ X, float * __restrict__ Y, const linear_params p) {
++#if defined(WMMA_IMAGE)
++    typedef typename W::type TA;
++    constexpr int T = 32 * WM * WN, TM = SGM * WM, TN = SGN * WN, C = KC / 8;
++    constexpr int QA = TM * C / T, QX = TN * C / T;  // 8-value loads per thread and window
++    static_assert(QA * T == TM * C && QX * T == TN * C, "bad linear tile");
++    typedef vec<TA, 8> TA8;
++
++    __shared__ __attribute__((aligned(16))) TA8 la[2][C][TM];
++    __shared__ __attribute__((aligned(16))) TA8 lx[2][C][TN];
++
++    const int nn = (p.N + TN - 1) / TN;
++    const int m0 = blockIdx.x / nn * TM, n0 = blockIdx.x % nn * TN;
++    const int tid = threadIdx.x, l16 = tid % 16, hi = tid / 16 % 2, wm = tid / 32 % WM, wn = tid / 32 / WM;
++    const int phase = blockIdx.x % (p.K / KC) * KC;  // each workgroup starts at another K, which spreads the memory channels
++
++    vec<float, 8> acc[SGN / 16][SGM / 16] = {};
++    TA8 ra[QA], rx[QX], na[QA] = {}, nx[QX] = {};  // the next window and the one after it
++
++    auto fetch = [&](TA8 (&ra)[QA], TA8 (&rx)[QX], int k0) {
++        k0 += phase;
++        k0 -= k0 >= p.K ? p.K : 0;
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            const int i = tid + q * T, r = m0 + i / C;
++            ra[q] = r < p.M ? weights.at(r, k0 + i % C * 8) : TA8(0);
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            const int i = tid + q * T, r = n0 + i / C;
++            rx[q] = r < p.N ? load8<TA>(X + (int64_t) r * p.K + k0 + i % C * 8) : TA8(0);
++        }
++    };
++    auto store = [&](const int b) {
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            const int i = tid + q * T;
++            la[b][i % C][i / C] = ra[q];
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            const int i = tid + q * T;
++            lx[b][i % C][i / C] = rx[q];
++        }
++    };
++
++    fetch(ra, rx, 0);
++    store(0);
++    fetch(ra, rx, min(KC, p.K - KC));
++    int b = 0;
++#pragma clang loop unroll(disable)
++    for (int k0 = 0; k0 < p.K; k0 += KC) {
++        lds_barrier();
++        if (k0 + 2 * KC < p.K) {
++            fetch(na, nx, k0 + 2 * KC);
++        }
++#pragma unroll
++        for (int k = 0; k < C; k += 2) {
++            operand<TA> fa[SGM / 16], fx[SGN / 16];
++#pragma unroll
++            for (int i = 0; i < SGM / 16; ++i) {
++                fa[i] = row_of(&la[b][k], wm * SGM + i * 16 + l16, hi);
++            }
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++                fx[j] = row_of(&lx[b][k], wn * SGN + j * 16 + l16, hi);
++            }
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++#pragma unroll
++                for (int i = 0; i < SGM / 16; ++i) {
++                    acc[j][i] = wmma(fx[j], fa[i], acc[j][i]);
++                }
++            }
++#pragma unroll
++            for (int j = 0; j < SGN / 16; ++j) {
++                finish(acc[j]);
++            }
++        }
++        b ^= 1;
++        if (k0 + KC < p.K) {
++            store(b);
++        }
++#pragma unroll
++        for (int q = 0; q < QA; ++q) {
++            ra[q] = na[q];
++        }
++#pragma unroll
++        for (int q = 0; q < QX; ++q) {
++            rx[q] = nx[q];
++        }
++    }
++
++    // each half of the wave holds 16 neighbouring columns of a row, so every store covers whole cache lines
++#pragma unroll
++    for (int i = 0; i < SGM / 16; ++i) {
++        const int m = m0 + wm * SGM + i * 16 + l16;
++        if (m >= p.M) {
++            break;
++        }
++#pragma unroll
++        for (int j = 0; j < SGN / 16; ++j) {
++#pragma unroll
++            for (int l = 0; l < 8; ++l) {
++                const int n = n0 + wn * SGN + j * 16 + result_row(l, hi);
++                if (n >= p.N) {
++                    break;
++                }
++                float v = acc[j][i][l];
++                if constexpr (TAIL) {
++                    const int64_t o = (int64_t) n * p.M + m;
++                    v = p.residual[o] + (v + p.addend[o]) * p.gate[n * p.gate_stride + m];
++                }
++                Y[n * p.ldy + m] = v;
++            }
++        }
++    }
++#else
++    GGML_UNUSED_VARS(weights, X, Y, p);
++    NO_DEVICE_CODE;
++#endif  // WMMA_IMAGE
++}
++
++template <int SGM, int SGN, int WM, int WN, typename W>
++static void launch_tiles(const W & weights, const typename W::type * x, float * y, const linear_params & p, const int groups, cudaStream_t stream) {
++    const auto go = [&](auto kernel) { kernel<<<groups, 32 * WM * WN, 0, stream>>>(weights, x, y, p); };
++    p.residual ? go(linear_wmma<W, true, 32, SGM, SGN, WM, WN>) : go(linear_wmma<W, false, 32, SGM, SGN, WM, WN>);
++}
++
++// Larger tiles load less per product, but few of them leave a part of the GPU idle: take the largest that gives enough workgroups.
++template <typename W>
++static void launch_linear(const W & weights, const typename W::type * x, void * y, const linear_params & p, cudaStream_t stream) {
++    const auto groups = [&](const int tm, const int tn) { return (p.M + tm - 1) / tm * ((p.N + tn - 1) / tn); };
++    const int  large = groups(256, 128), medium = groups(128, 128), small = groups(128, 64);
++    if (large >= 256) {
++        launch_tiles<64, 32, 4, 4>(weights, x, (float *) y, p, large, stream);
++    } else if (medium >= 96) {
++        launch_tiles<32, 32, 4, 4>(weights, x, (float *) y, p, medium, stream);
++    } else {
++        launch_tiles<32, 32, 4, 2>(weights, x, (float *) y, p, small, stream);
++    }
++}
++
++// D [N][K] = X [N][K], or silu(X [N][k]) * X [N][K + k] with GLU
++template <typename T, bool GLU>
++static __global__ void __launch_bounds__(256) narrow_rows(
++        const float * __restrict__ X, T * __restrict__ D, const int64_t ldx, const int K, const int64_t loads) {
++    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
++    if (i >= loads) {
++        return;
++    }
++    const int64_t row = i / (K / 8), k = i % (K / 8) * 8;
++    vec<float, 8> v   = load8<float>(X + row * ldx + k);
++    if constexpr (GLU) {
++        const vec<float, 8> up = load8<float>(X + row * ldx + K + k);
++#pragma unroll
++        for (int l = 0; l < 8; ++l) {
++            v[l] = v[l] / (1.0f + expf(-v[l])) * up[l];
++        }
++    }
++    *(vec<T, 8> *) (D + row * K + k) = __builtin_convertvector(v, vec<T, 8>);
++}
++
++// Attention. Keys and values are packed per chunk of 32 keys, in the order the kernel reads them:
++// keys [head][chunk][dim / 8][key % 32][dim % 8], values [head][chunk][2 * (key % 32 / 16) + hi][dim][l] for key % 16 = result_row(l, hi).
++constexpr int HEAD_DIM = 128, KEY_CHUNK = 32, CHUNK_VALUES = KEY_CHUNK * HEAD_DIM;
++
++struct attn_params {
++    int   heads, nq, nk;
++    float scale;         // scores in powers of two
++    int64_t q1, q2;      // values between queries and between heads
++};
++
++// S [head][key][dim] with strides s1 (keys) and s2 (heads); one workgroup packs one chunk, the keys past nk are zeros
++static __global__ void __launch_bounds__(512) attn_pack_keys(
++        const f16_t * __restrict__ S, f16_t * __restrict__ D, const int64_t s1, const int64_t s2, const int nk, const int chunks) {
++    const int     tid = threadIdx.x, chunk = blockIdx.x, head = blockIdx.y;
++    const int     key = chunk * KEY_CHUNK + tid % KEY_CHUNK, d = tid / KEY_CHUNK * 8;
++    const int64_t o   = ((int64_t) head * chunks + chunk) * CHUNK_VALUES;
++    ((vec<f16_t, 8> *) (D + o))[tid] = key < nk ? load8<f16_t>(S + head * s2 + key * s1 + d) : vec<f16_t, 8>(0);
++}
++
++static __global__ void __launch_bounds__(512) attn_pack_values(
++        const f16_t * __restrict__ S, f16_t * __restrict__ D, const int64_t s1, const int64_t s2, const int nk, const int chunks) {
++#if defined(WMMA_IMAGE)
++    const int     tid = threadIdx.x, chunk = blockIdx.x, head = blockIdx.y;
++    const int     d = tid % HEAD_DIM, half = tid / HEAD_DIM;
++    const int64_t o = ((int64_t) head * chunks + chunk) * CHUNK_VALUES;
++    vec<f16_t, 8> v;
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        const int key = chunk * KEY_CHUNK + half / 2 * 16 + result_row(i, half % 2);
++        v[i] = key < nk ? S[head * s2 + key * s1 + d] : (f16_t) 0;
++    }
++    ((vec<f16_t, 8> *) (D + o))[tid] = v;
++#else
++    GGML_UNUSED_VARS(S, D, s1, s2, nk, chunks);
++    NO_DEVICE_CODE;
++#endif  // WMMA_IMAGE
++}
++
++// Y [query][head][HEAD_DIM] = softmax(scale * Q K^T) V. A wave owns 16 queries of one head for all keys: its queries and its
++// 16 x HEAD_DIM outputs stay in registers, keys and values stream through double-buffered local memory shared by 16 waves.
++// Scores, the sum of the weights and the outputs are FP32; the products read F16 queries, keys, values and softmax weights.
++static __global__ void __launch_bounds__(512) attn_wmma(
++        const float * __restrict__ Q, const f16_t * __restrict__ K, const f16_t * __restrict__ V, float * __restrict__ Y, const attn_params p) {
++#if defined(WMMA_IMAGE)
++    typedef vec<f16_t, 8> h8;
++    typedef operand<f16_t> op;
++    constexpr int D = HEAD_DIM / 16, LOADS = CHUNK_VALUES / 8;
++    __shared__ __attribute__((aligned(16))) h8 lk[2][2 * D][KEY_CHUNK];
++    __shared__ __attribute__((aligned(16))) h8 lv[2][KEY_CHUNK / 8][HEAD_DIM];
++    static_assert(LOADS == 512, "one 8-value load per thread and chunk");
++
++    const int tid = threadIdx.x, l16 = tid % 16, hi = tid / 16 % 2;
++    const int blocks = (p.nq + 255) / 256, head = blockIdx.x / blocks;
++    const int query = blockIdx.x % blocks * 256 + tid / 32 * 16 + l16;
++    const int chunks = (p.nk + KEY_CHUNK - 1) / KEY_CHUNK;
++    const h8 * gk = (const h8 *) K + (int64_t) head * chunks * LOADS, * gv = (const h8 *) V + (int64_t) head * chunks * LOADS;
++
++    op q[D];
++    {
++        const float * g = Q + head * p.q2 + min(query, p.nq - 1) * p.q1;
++#pragma unroll
++        for (int t = 0; t < D; ++t) {
++            const h8 v[2][1] = {{load8<f16_t>(g + 16 * t)}, {load8<f16_t>(g + 16 * t + 8)}};
++            q[t] = row_of(v, 0, hi);
++        }
++    }
++    const auto other_half = [](const uint32_t v) {  // value of the lane 16 away, which holds the other 8 keys of the same query
++        return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xfedcba98u, false, false);
++    };
++    const auto other_halff = [&](const float v) {
++        return __uint_as_float(other_half(__float_as_uint(v)));
++    };
++
++    vec<float, 8> o[D] = {};
++    float sum = 0.0f, top = -INFINITY;
++
++    ((h8 *) lk[0])[tid] = gk[tid];
++    ((h8 *) lv[0])[tid] = gv[tid];
++    const int second = min(1, chunks - 1) * LOADS + tid;
++    h8 nk = gk[second], nv = gv[second], nnk = nk, nnv = nv;  // the next chunk and the one after it, requested early to hide the memory latency
++#pragma clang loop unroll(disable)
++    for (int ch = 0; ch < chunks; ++ch) {
++        const int b = ch & 1;
++        lds_barrier();
++        const bool more = ch + 1 < chunks;
++        if (ch + 2 < chunks) {
++            nnk = gk[(ch + 2) * LOADS + tid];
++            nnv = gv[(ch + 2) * LOADS + tid];
++        }
++#pragma unroll
++        for (int j = 0; j < KEY_CHUNK / 16; ++j) {
++            vec<float, 8> sums[1] = {}, & s = sums[0];  // scores of the keys result_row(l, hi)
++#pragma unroll
++            for (int t = 0; t < D; ++t) {
++                s = wmma(row_of(&lk[b][2 * t], j * 16 + l16, hi), q[t], s);
++                finish(sums);
++            }
++            s *= p.scale;
++            if (!more) {
++#pragma unroll
++                for (int l = 0; l < 8; ++l) {
++                    s[l] = ch * KEY_CHUNK + j * 16 + result_row(l, hi) < p.nk ? s[l] : -INFINITY;
++                }
++            }
++            float m = s[0];
++#pragma unroll
++            for (int l = 1; l < 8; ++l) {
++                m = fmaxf(m, s[l]);
++            }
++            m = fmaxf(m, other_halff(m));
++            if (m > top) {
++                const float f = __builtin_amdgcn_exp2f(top - m);
++#pragma unroll
++                for (int t = 0; t < D; ++t) {
++                    o[t] *= f;
++                }
++                sum *= f;
++                top = m;
++            }
++            union { h8 h; uint32_t u[4]; } mine;
++#pragma unroll
++            for (int l = 0; l < 8; ++l) {
++                const f16_t w = (f16_t) __builtin_amdgcn_exp2f(s[l] - top);
++                mine.h[l] = w;
++                sum += (float) w;
++            }
++#if defined(RDNA3)
++            union { h8 h; uint32_t u[4]; } even, odd;
++#pragma unroll
++            for (int l = 0; l < 4; ++l) {
++                const uint32_t theirs = other_half(mine.u[l]);
++                even.u[l] = hi ? theirs : mine.u[l];
++                odd.u[l]  = hi ? mine.u[l] : theirs;
++            }
++            op w;
++            w.lo = even.h;
++            w.hi = odd.h;
++#else
++            const op w = mine.h;
++#endif
++#pragma unroll
++            for (int t = 0; t < D; ++t) {
++                o[t] = wmma(row_of(&lv[b][2 * j], t * 16 + l16, hi), w, o[t]);
++                asm volatile("" : "+v"(o[t]) :: "memory");
++            }
++        }
++        if (more) {
++            ((h8 *) lk[b ^ 1])[tid] = nk;
++            ((h8 *) lv[b ^ 1])[tid] = nv;
++        }
++        nk = nnk;
++        nv = nnv;
++    }
++    if (query >= p.nq) {
++        return;
++    }
++    const float inv = 1.0f / (sum + other_halff(sum));
++#pragma unroll
++    for (int t = 0; t < D; ++t) {
++#pragma unroll
++        for (int l = 0; l < 8; ++l) {
++            Y[((int64_t) query * p.heads + head) * HEAD_DIM + t * 16 + result_row(l, hi)] = o[t][l] * inv;
++        }
++    }
++#else
++    GGML_UNUSED_VARS(Q, K, V, Y, p);
++    NO_DEVICE_CODE;
++#endif  // WMMA_IMAGE
++}
++
++static bool has_wmma(const int cc) {
++    return GGML_CUDA_CC_IS_RDNA3(cc) || GGML_CUDA_CC_IS_RDNA4(cc);
++}
++
++// vector loads need 16-byte aligned rows
++static bool aligned_rows(const ggml_tensor * t) {
++    return (uintptr_t) t->data % 16 == 0 && t->nb[0] == ggml_type_size(t->type) && t->nb[1] % 16 == 0 && t->nb[2] % 16 == 0;
++}
++
++}  // namespace
++
++bool ggml_cuda_should_use_linear_wmma(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, const int cc) {
++    const bool bf16 = src0->type == GGML_TYPE_BF16 && ggml_prec_get_acc(dst) == GGML_PREC_BF16;
++    const bool f16  = (src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type)) && ggml_prec_get_src(dst, 1) == GGML_PREC_F16;
++    return has_wmma(cc) && (bf16 || f16) && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        ggml_is_contiguous(src0) && src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 &&
++        src0->ne[0] % 32 == 0 && src0->ne[1] >= 1024 && src1->ne[1] >= 16 && aligned_rows(src1) && dst->nb[0] == sizeof(float) &&
++        (!ggml_is_quantized(src0->type) || src0->type == GGML_TYPE_Q8_0 || ggml_get_to_fp16_cuda(src0->type) != nullptr);
++}
++
++// glu: src1 is the result of this SWIGLU node, which is computed here as well. out: the end of the chain
++// out = residual + (product + addend) * gate, or null when dst is the result.
++static void linear(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * glu,
++                   ggml_tensor * dst, const linear_params & p) {
++    cudaStream_t        stream = ctx.stream();
++    const ggml_tensor * x      = glu ? glu->src[0] : src1;
++    const int64_t       loads  = (int64_t) p.N * p.K / 8;
++    const auto run = [&](const auto & weights) {
++        typedef typename std::decay_t<decltype(weights)>::type T;
++        ggml_cuda_pool_alloc<T> narrow(ctx.pool(), (size_t) p.N * p.K);
++        const auto go = [&](auto kernel) {
++            kernel<<<(loads + 255) / 256, 256, 0, stream>>>((const float *) x->data, narrow.get(), x->nb[1] / sizeof(float), p.K, loads);
++        };
++        glu ? go(narrow_rows<T, true>) : go(narrow_rows<T, false>);
++        launch_linear(weights, narrow.get(), dst->data, p, stream);
++    };
++    if (src0->type == GGML_TYPE_BF16) {
++        run(plain_weights<bf16_t>{(const bf16_t *) src0->data, p.K});
++    } else if (src0->type == GGML_TYPE_F16) {
++        run(plain_weights<f16_t>{(const f16_t *) src0->data, p.K});
++    } else if (src0->type == GGML_TYPE_Q8_0) {
++        run(q8_0_weights{(const uint8_t *) src0->data, (int64_t) src0->nb[1]});
++    } else {
++        ggml_cuda_pool_alloc<half> wide(ctx.pool(), ggml_nelements(src0));
++        ggml_get_to_fp16_cuda(src0->type)(src0->data, wide.get(), ggml_nelements(src0), stream);
++        run(plain_weights<f16_t>{(const f16_t *) wide.get(), p.K});
++    }
++    CUDA_CHECK(cudaGetLastError());
++}
++
++static linear_params params_of(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst) {
++    return {(int) src0->ne[1], (int) src1->ne[1], (int) src0->ne[0], (int64_t) (dst->nb[1] / sizeof(float)), nullptr, nullptr, nullptr, 0};
++}
++
++void ggml_cuda_mul_mat_linear_wmma(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    linear(ctx, src0, src1, nullptr, dst, params_of(src0, src1, dst));
++}
++
++static bool overlap(const ggml_tensor * a, const ggml_tensor * b) {
++    const char * pa = (const char *) a->data, * pb = (const char *) b->data;
++    return pa < pb + ggml_nbytes(b) && pb < pa + ggml_nbytes(a);
++}
++
++int ggml_cuda_try_fuse_linear_wmma(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    const int     cc  = ggml_cuda_info().devices[ctx.device].cc;
++    ggml_tensor * glu = cgraph->nodes[i];
++    if (!has_wmma(cc) || glu->op != GGML_OP_GLU || ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU || glu->src[1] ||
++            ggml_get_op_params_i32(glu, 1) != 0 || glu->type != GGML_TYPE_F32 || !aligned_rows(glu->src[0]) ||
++            !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GLU, GGML_OP_MUL_MAT }, { i + 1 })) {
++        return 0;
++    }
++    ggml_tensor * product = cgraph->nodes[i + 1];
++    if (product->src[1] != glu || !ggml_cuda_should_use_linear_wmma(product->src[0], glu, product, cc)) {
++        return 0;
++    }
++    linear_params p = params_of(product->src[0], glu, product);
++    if (ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GLU, GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_MUL, GGML_OP_ADD }, { i + 4 })) {
++        const ggml_tensor * sum = cgraph->nodes[i + 2], * gated = cgraph->nodes[i + 3];
++        ggml_tensor *       out = cgraph->nodes[i + 4];
++        const ggml_tensor * addend = sum->src[0] == product ? sum->src[1] : sum->src[0], * gate = gated->src[1], * residual = out->src[0];
++        const auto plain = [&](const ggml_tensor * t) { return t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && ggml_are_same_shape(t, product); };
++        // in place on an input is fine, a shifted overlap is not
++        const auto apart = [&](const ggml_tensor * t) { return t->data == out->data || !overlap(t, out); };
++        const bool row   = gate->type == GGML_TYPE_F32 && gate->ne[0] == product->ne[0] && ggml_nelements(gate) == gate->ne[0] && ggml_is_contiguous(gate);
++        if ((sum->src[0] == product || sum->src[1] == product) && gated->src[0] == sum && out->src[1] == gated && plain(addend) && plain(residual) &&
++                plain(out) && (row || plain(gate)) && apart(addend) && apart(residual) && (row ? !overlap(gate, out) : apart(gate)) && !overlap(glu->src[0], out)) {
++            p.residual    = (const float *) residual->data;
++            p.addend      = (const float *) addend->data;
++            p.gate        = (const float *) gate->data;
++            p.gate_stride = row ? 0 : p.M;
++            p.ldy         = p.M;
++            linear(ctx, product->src[0], nullptr, glu, out, p);
++            return 4;
++        }
++    }
++    if (overlap(glu->src[0], product)) {
++        return 0;
++    }
++    linear(ctx, product->src[0], nullptr, glu, product, p);
++    return 1;
++}
++
++bool ggml_cuda_should_use_attn_wmma(const ggml_tensor * dst, const int cc) {
++    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
++    float max_bias, softcap;
++    memcpy(&max_bias, (const float *) dst->op_params + 1, sizeof(float));
++    memcpy(&softcap,  (const float *) dst->op_params + 2, sizeof(float));
++    for (int i = 3; i < GGML_MAX_SRC; ++i) {
++        if (dst->src[i]) {
++            return false;
++        }
++    }
++    return has_wmma(cc) && max_bias == 0.0f && softcap == 0.0f && !ggml_flash_attn_ext_has_bias(dst) &&
++        q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 && dst->type == GGML_TYPE_F32 &&
++        q->ne[0] == HEAD_DIM && k->ne[0] == HEAD_DIM && v->ne[0] == HEAD_DIM && q->ne[2] == k->ne[2] && k->ne[2] == v->ne[2] &&
++        q->ne[3] == 1 && k->ne[3] == 1 && v->ne[3] == 1 && q->ne[1] >= 64 && k->ne[1] >= 64 &&
++        aligned_rows(q) && aligned_rows(k) && aligned_rows(v) && ggml_is_contiguous(dst);
++}
++
++void ggml_cuda_flash_attn_ext_wmma(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    const ggml_tensor * q = dst->src[0], * k = dst->src[1], * v = dst->src[2];
++    cudaStream_t stream = ctx.stream();
++    float scale;
++    memcpy(&scale, dst->op_params, sizeof(float));
++    const int nk = k->ne[1], heads = q->ne[2], chunks = (nk + KEY_CHUNK - 1) / KEY_CHUNK;
++    ggml_cuda_pool_alloc<f16_t> pk(ctx.pool(), (size_t) heads * chunks * CHUNK_VALUES), pv(ctx.pool(), (size_t) heads * chunks * CHUNK_VALUES);
++    const dim3 grid(chunks, heads);
++    attn_pack_keys<<<grid, 512, 0, stream>>>((const f16_t *) k->data, pk.get(), k->nb[1] / k->nb[0], k->nb[2] / k->nb[0], nk, chunks);
++    attn_pack_values<<<grid, 512, 0, stream>>>((const f16_t *) v->data, pv.get(), v->nb[1] / v->nb[0], v->nb[2] / v->nb[0], nk, chunks);
++    const attn_params p = {heads, (int) q->ne[1], nk, scale * 1.4426950408889634f /* log2(e) */, (int64_t) (q->nb[1] / q->nb[0]), (int64_t) (q->nb[2] / q->nb[0])};
++    attn_wmma<<<(p.nq + 255) / 256 * heads, 512, 0, stream>>>((const float *) q->data, pk.get(), pv.get(), (float *) dst->data, p);
++    CUDA_CHECK(cudaGetLastError());
++}
++
++#else
++
++bool ggml_cuda_should_use_linear_wmma(const ggml_tensor *, const ggml_tensor *, const ggml_tensor *, int) {
++    return false;
++}
++void ggml_cuda_mul_mat_linear_wmma(ggml_backend_cuda_context &, const ggml_tensor *, const ggml_tensor *, ggml_tensor *) {
++    GGML_ABORT("HIP only");
++}
++int ggml_cuda_try_fuse_linear_wmma(ggml_backend_cuda_context &, ggml_cgraph *, int) {
++    return 0;
++}
++bool ggml_cuda_should_use_attn_wmma(const ggml_tensor *, int) {
++    return false;
++}
++void ggml_cuda_flash_attn_ext_wmma(ggml_backend_cuda_context &, ggml_tensor *) {
++    GGML_ABORT("HIP only");
++}
++
++#endif  // GGML_USE_HIP
+diff --git a/src/ggml-cuda/wmma-image.cuh b/src/ggml-cuda/wmma-image.cuh
+new file mode 100644
+index 0000000..3434a07
+--- /dev/null
++++ b/src/ggml-cuda/wmma-image.cuh
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include "common.cuh"
++#include "ggml-impl.h"
++
++// Matrix product and attention of image transformers on RDNA3 and RDNA4 cooperative matrices (WMMA), summed in FP32.
++
++// F32 activations and either BF16 weights when the MUL_MAT asks for ggml_prec_get_acc(dst) == GGML_PREC_BF16 (activations are
++// rounded to BF16), or F16 or quantized weights when it asks for ggml_prec_get_src(dst, 1) == GGML_PREC_F16 (activations and
++// dequantized weights are rounded to F16).
++bool ggml_cuda_should_use_linear_wmma(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
++void ggml_cuda_mul_mat_linear_wmma(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++
++// Runs SWIGLU + MUL_MAT, or SWIGLU + MUL_MAT + ADD + MUL + ADD (the gated residual of a transformer block), from node i on as
++// one product. Returns the number of nodes to skip, 0 if the nodes do not match.
++int ggml_cuda_try_fuse_linear_wmma(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, int i);
++
++// FLASH_ATTN_EXT with 128-wide heads, F16 keys and values and no mask.
++bool ggml_cuda_should_use_attn_wmma(const ggml_tensor * dst, int cc);
++void ggml_cuda_flash_attn_ext_wmma(ggml_backend_cuda_context & ctx, ggml_tensor * dst);

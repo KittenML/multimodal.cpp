@@ -15,20 +15,23 @@ class FluxImage3Checkpoint {
  public:
   // cpu_repack (CPU backend, packed storage): Q4_K/Q4_0 matmul weights go to GGML's CPU_REPACK buffer, which interleaves
   // 8 rows at load so the matmuls run as GEMM tiles (ARM dotprod/i8mm, x86 AVX2) instead of one-row dot products.
+  // fused: ask for FluxImage3BlockWeights::fused_in (same types and total size); fused() tells whether the file allows it.
   FluxImage3Checkpoint(const std::filesystem::path& file, ggml_backend* backend, FluxImage3WeightStorage storage,
-                       bool cpu_repack = false);
+                       bool cpu_repack = false, bool fused = false);
   ~FluxImage3Checkpoint();
   FluxImage3Checkpoint(const FluxImage3Checkpoint&) = delete;
   FluxImage3Checkpoint& operator=(const FluxImage3Checkpoint&) = delete;
 
   const FluxImage3DenoiserWeights& denoiser() const { return denoiser_; }
   const std::array<FluxImage3Stream, 3>& streams() const { return streams_; }
+  bool fused() const { return fused_; }
 
  private:
   struct Storage;
   std::unique_ptr<Storage> storage_;
   FluxImage3DenoiserWeights denoiser_{};
   std::array<FluxImage3Stream, 3> streams_{};
+  bool fused_ = false;
 };
 
 }  // namespace vc::media

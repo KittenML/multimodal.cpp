@@ -1,0 +1,13 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -7125,7 +7125,8 @@
+                 }
+                 // Wait on this segment's copy event (compute stream side only) and swap its params in.
+                 async_apply_slot(async_slots_[seg_idx % ring]);
+-                async_this_segment = true;
++                // A slot whose buffer could not be allocated stays inactive: upload that segment the ordinary way.
++                async_this_segment = async_slots_[seg_idx % ring].active;
+             }
+ #endif
+             auto segment_output             = execute_graph<T>(segment_graph,

@@ -1,6 +1,9 @@
 #include "catalog.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -79,6 +82,25 @@ int main(int argc, char** argv) {
     require(mm::validate_request(ltx, {{"flow_shift", 2.0}}, no_inputs, "t2v").find("planned") !=
                 std::string::npos,
             "LTX should report that flow shift control is planned");
+    require(mm::param_name(ltx, "num_frames") == "frames" && mm::param_name(ltx, "guidance_scale") == "guidance" &&
+                mm::param_name(ltx, "frames") == "frames" && mm::param_name(ltx, "sigma") == "sigma",
+            "API names should lead to the catalog's names");
+    const auto media_error = [&](std::string_view id, const json& params) {
+      const auto& model = find(catalog, id);
+      return mm::validate_request(model, params, no_inputs, model.tasks.front());
+    };
+    for (const auto* id : {"wan2.2-ti2v-5b", "ltx-2.5", "qwen-image-2.1", "flux", "minimax-h3-image"}) {
+      require(media_error(id, {{"seed", -1}, {"size", "512x320"}}).empty(), std::string(id) + " refused a random seed or a size");
+      require(!media_error(id, {{"seed", -2}}).empty(), std::string(id) + " accepted seed -2");
+      const bool image = find(catalog, id).kind == "image";
+      require(media_error(id, {{"size", "auto"}}).empty() == image, std::string(id) + " has the wrong answer to size auto");
+    }
+    for (const auto& [id, params] : std::initializer_list<std::pair<const char*, json>>{
+             {"wan2.2-ti2v-5b", {{"frames", 10}}}, {"wan2.2-ti2v-5b", {{"width", 500}}}, {"wan2.2-ti2v-5b", {{"size", "512x300"}}},
+             {"wan2.2-ti2v-5b", {{"guidance_scale", 0}}}, {"wan2.2-ti2v-5b", {{"flow_shift", 0}}},
+             {"qwen-image-2.1", {{"size", "520x512"}}}, {"qwen-image-2.1", {{"guidance_scale", 0}}}, {"flux", {{"height", 520}}}})
+      require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
+    require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
     require(!whisper.params.contains("vad"), "Whisper VAD requires a model the pack does not include");
     require(mm::validate_request(whisper, {{"timestamps", "word"}},
@@ -112,14 +134,73 @@ int main(int argc, char** argv) {
     });
     require(mm::runner_environment(ltx_q4, "metal", path) == metal_env,
             "LTX Metal runner environment should include the tokenizer and paired context settings");
-    require(mm::runner_environment(ltx_q4, "cuda", path) == common_env &&
-                mm::runner_environment(ltx.precisions.at("q8_0"), "cuda", path) == common_env,
-            "LTX CUDA runner environment should include only the tokenizer");
+    const auto& ltx_q8 = ltx.precisions.at("q8_0");
+    const auto& ltx_bf16 = ltx.precisions.at("bf16");
+    auto cuda_env = common_env;
+    cuda_env.insert({
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+        {"ED_LTX_COMPACT_MODULATION", "1"},
+    });
+    require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
+            "LTX Q4_K CUDA runner environment should keep the denoiser on the GPU between steps");
+    cuda_env.insert({"ED_LTX_FUSED_DIT", "auto"});
+    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
+                mm::runner_environment(ltx_bf16, "cuda", path) == cuda_env,
+            "LTX Q8_0 and BF16 CUDA runner environments should also use the fused denoiser");
+#ifndef _WIN32
+    setenv("ED_LTX_FUSED_DIT", "0", 1);
+    require(mm::runner_environment(ltx_q8, "cuda", path).at("ED_LTX_FUSED_DIT") == "0",
+            "a variable that the user has set should win over the catalog's");
+    unsetenv("ED_LTX_FUSED_DIT");
+#endif
+    require(mm::runner_environment(ltx_q8, "cpu", path) == common_env,
+            "LTX CPU runner environment should include only the tokenizer");
+    auto rocm_env = common_env;
+    rocm_env.insert({
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+        {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
+        {"ED_LTX_COMPACT_MODULATION", "1"},
+        {"ED_HIP_FA_MMA", "1"},
+    });
+    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+      require(mm::runner_environment(ltx.precisions.at(tag), "rocm", path) == rocm_env,
+              "LTX ROCm runner environment should prepare the prompt once and use matrix-core attention");
+    const json cuda_bf16_options{{"threads", 4}, {"max_vram_gb", 1000}, {"dit_offload", true},
+                                 {"vae_offload", true}, {"mapped_weights", true}};
+    require(mm::runner_config(ltx, ltx_bf16, "cuda", path).at("models").at(0).at("options") == cuda_bf16_options,
+            "LTX CUDA BF16 should budget all free VRAM, not a fixed 23.3 GB");
+    require(mm::memory_gb(ltx_bf16, "cuda") == 37.8193359375, "LTX CUDA BF16 memory should be the measured peak");
     const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
                              {"vae_offload", true}, {"text_encoder_offload", true},
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};
     require(mm::runner_config(ltx, ltx_q4, "metal", path).at("models").at(0).at("options") == metal_options,
             "LTX Metal runner options should match the verified preset");
+    for (const auto* backend : {"cuda", "rocm", "cpu", "metal"}) {
+      const bool slow = std::string_view(backend) == "cpu" || std::string_view(backend) == "metal";
+      const int frames = slow ? 9 : 49, steps = slow ? 6 : 20;
+      require(mm::param_default(ltx.params.at("frames"), backend) == frames &&
+                  mm::param_default(ltx.params.at("steps"), backend) == steps,
+              "LTX should default to a short test clip on CPU and Metal only");
+      const auto defaults = mm::runner_config(ltx, ltx_q4, backend, path).at("models").at(0).at("defaults");
+      require(defaults.value("num_frames", 49) == frames && defaults.value("steps", 20) == steps &&
+                  defaults.contains("negative_prompt"),
+              "the LTX server defaults should match the command line's");
+    }
+    const auto& wan = find(catalog, "wan2.2-ti2v-5b");
+    for (const auto& [tag, precision] : wan.precisions)
+      for (const auto& backend : precision.backends) {
+        const bool slow = backend == "cpu" || backend == "metal";
+        const auto defaults = mm::runner_config(wan, precision, backend, path).at("models").at(0).at("defaults");
+        for (const auto& [name, value] : std::map<std::string, int>{
+                 {"width", slow ? 512 : 768}, {"height", slow ? 320 : 448}, {"frames", slow ? 9 : 49},
+                 {"steps", 20}, {"guidance_scale", 5}, {"flow_shift", 5}})
+          require(mm::param_default(wan.params.at(name), backend) == value &&
+                      defaults.at(name == "frames" ? "num_frames" : name) == value,
+                  "Wan " + tag + " on " + backend + " should default to a watchable clip: " + name);
+      }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",
             "LTX Metal should show a measured 7.7 GB process footprint");
@@ -161,6 +242,51 @@ int main(int argc, char** argv) {
                 qwen_image.precisions.at("q4_k").backends == cpu_metal,
             "Qwen Image Q8_0 and Q4_K should run on CPU and Metal only");
     require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
+#if defined(__linux__)
+    // One thread per CPU core on Linux; accelerators keep four host threads.
+    mm::set_target_platform("", 20);
+    const auto image_threads = [&](const char* tag, const char* backend) {
+      return mm::runner_config(qwen_image, qwen_image.precisions.at(tag), backend, path)
+          .at("models").at(0).at("options").at("threads").get<int>();
+    };
+    for (const auto* tag : {"bf16", "f16", "f32", "q8_0", "q4_k"})
+      require(image_threads(tag, "cpu") == 20, "Qwen Image should use every CPU core on Linux");
+    require(image_threads("bf16", "cuda") == 4, "Qwen Image should keep four host threads on CUDA");
+    mm::set_target_platform("", 0);
+#endif
+    {
+      const auto system_root = std::filesystem::absolute("cgroup-test");
+      const auto cpus_with = [&](const std::map<std::string, std::string>& files) {
+        std::filesystem::remove_all(system_root);
+        for (const auto& [name, text] : files) {
+          std::filesystem::create_directories((system_root / name).parent_path());
+          std::ofstream(system_root / name) << text << '\n';
+        }
+        return mm::cgroup_cpus(64, system_root);
+      };
+      const std::string self = "proc/self/cgroup", v2 = "sys/fs/cgroup/", v1 = "sys/fs/cgroup/cpu/";
+      require(cpus_with({}) == 64, "no control groups means no CPU limit");
+      require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "max 100000"}}) == 64, "max is not a CPU limit");
+      require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "400000 100000"}}) == 4, "a container's CPU limit is ignored");
+      require(cpus_with({{v2 + "cpu.max", "50000 100000"}}) == 1, "half a CPU should give one thread");
+      require(cpus_with({{self, "0::/a.slice/b.service"}, {v2 + "a.slice/b.service/cpu.max", "800000 100000"},
+                         {v2 + "a.slice/cpu.max", "600000 100000"}}) == 6, "a service's CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a\n4:cpu,cpuacct:/a\n0::/a"}, {v1 + "a/cpu.cfs_quota_us", "300000"},
+                         {v1 + "a/cpu.cfs_period_us", "100000"}}) == 3, "a cgroup v1 CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a\n4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "200000"},
+                         {v1 + "cpu.cfs_period_us", "100000"}}) == 2, "a cgroup v1 container's CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a"}, {v1 + "a/cpu.cfs_quota_us", "300000"},
+                         {v1 + "a/cpu.cfs_period_us", "100000"}}) == 64, "a cpuset group is not a CPU limit");
+      require(cpus_with({{self, "4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "-1"},
+                         {v1 + "cpu.cfs_period_us", "100000"}}) == 64, "a cgroup v1 quota of -1 is not a limit");
+      std::filesystem::remove_all(system_root);
+    }
+    for (const char* tag : {"bf16", "f16", "f32"}) {
+      const auto options = mm::runner_config(qwen_image, qwen_image.precisions.at(tag), "rocm", path).at("models").at(0).at("options");
+      require(options.at("offload") == "auto", "Qwen Image on AMD GPUs should stream the transformer when it does not fit");
+      require(options.value("bf16_denoise_gemm", false) == (std::string(tag) == "bf16"),
+              "Only the BF16 Qwen Image transformer uses BF16 matrix products");
+    }
     const auto image_shared = std::filesystem::path("Qwen-Image-2.1-GGUF/shared");
     for (const auto& [tag, precision] : qwen_image.precisions) {
       const auto assets = mm::runner_config(qwen_image, precision, "cpu", path).at("models").at(0).at("assets");
@@ -203,6 +329,10 @@ int main(int argc, char** argv) {
     const auto flux_config = mm::runner_config(flux, flux_q8, "cuda", path);
     require(flux_config.at("models").at(0).at("options").at("weight_storage") == "packed",
             "FLUX CUDA default should keep weights packed");
+    auto flux_threads = flux_config.at("models").at(0);
+    mm::set_threads(flux_threads, 3);
+    require(flux_threads.at("options").at("threads") == 3 && flux_threads.at("options").at("text_threads") == 3,
+            "--threads should reach the FLUX text encoder");
     const auto q8_memory = mm::memory_gb(flux_q8, "cuda");
     const auto q4_memory = mm::memory_gb(flux_q4, "cuda");
     const auto bf16_memory = mm::memory_gb(flux.precisions.at("bf16"), "cuda");
@@ -212,7 +342,7 @@ int main(int argc, char** argv) {
                 flux_q4.memory_by_backend.at("cuda").source == "measured",
             "FLUX packed CUDA peaks should be labeled as measurements");
     require(flux.precisions.at("bf16").memory_by_backend.at("cuda").source == "measured" &&
-                mm::format_memory_gb(bf16_memory) == "22 GB",
+                mm::format_memory_gb(bf16_memory) == "15 GB",
             "FLUX CUDA BF16 should show its measured peak in decimal GB");
     mm::Precision memory_fallback;
     memory_fallback.memory_gb = 2.5;
@@ -342,6 +472,57 @@ int main(int argc, char** argv) {
         require(model->kind != "speech" || voice == model->params.end() || !voice->second.values.empty(),
                 "a speech model with a voice parameter should list its preset voices");
     }
+    // v0.1.1 listed Nano 0.8 int8 as its own model: that name must keep meaning int8, not the model's f32 default.
+    require(catalog.find("kitten-tts-nano-0.8-int8") == &find(catalog, "kitten-tts-nano-0.8") &&
+                catalog.alias_precision("kitten-tts-nano-0.8-int8") == "int8" &&
+                catalog.alias_precision("kitten-tts-nano-0.8").empty() && catalog.alias_precision("kitten-tts").empty(),
+            "the old Kitten 0.8 int8 name should select the int8 precision");
+    for (const auto* id : {"kitten-tts-nano-0.8", "kitten-tts-micro-0.8", "kitten-tts-mini-0.8"})
+      require(find(catalog, id).precisions.contains("int8") && mm::default_precision(find(catalog, id), "cpu") == "f32",
+              std::string(id) + " should offer int8 and default to f32");
+    // Each backend's Mithi runner reads its own pack and Python environment, so the printed command must build that one.
+    {
+      const auto& mithi = find(catalog, "mithi").precisions.at("f32");
+#ifdef _WIN32
+      require(mithi.convert_command.starts_with("python tools/"), "Windows has python, not python3");
+#endif
+      for (const std::string backend : {"cpu", "cuda", "rocm"}) {
+        const auto hint = mm::conversion_hint(mithi, backend, "converted");
+        require(hint.find("get_model.py mithi --backend " + backend + ";") != std::string::npos &&
+                    hint.find(backend == "cpu" ? "mithi-cpu-runtime" : "mithi-" + backend) != std::string::npos,
+                "Mithi's setup command does not match " + backend);
+      }
+      require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
+              "Mithi show printed a placeholder");
+    }
+    // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
+    // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_python";
+      const auto pack = root / "models" / "mithi";
+      const auto environment = root / ".setup" / "mithi-cpu-runtime";
+      std::filesystem::remove_all(root);
+      std::filesystem::create_directories(pack);
+      const auto& mithi = find(catalog, "mithi");
+      const auto helper = [&] {
+        return std::filesystem::path(mm::runner_config(mithi, mithi.precisions.at("f32"), "cpu", pack)
+                                         .at("models").at(0).at("options").at("helper_python").get<std::string>());
+      };
+      require(helper() == (environment / "bin" / "python").lexically_normal(), "Mithi without an environment");
+      std::filesystem::create_directories(environment / "Scripts");
+      std::ofstream(environment / "Scripts" / "python.exe").put('\n');
+      require(helper() == environment / "Scripts" / "python.exe", "Mithi should use Scripts/python.exe on Windows");
+      std::filesystem::create_directories(environment / "bin");
+      std::ofstream(environment / "bin" / "python").put('\n');
+      require(helper() == environment / "bin" / "python", "Mithi should prefer bin/python when it exists");
+      std::filesystem::remove_all(root);
+    }
+    // Wan's files: transformer and decoder.
+    require(mm::wan_loads_by_phase(9.3, 1.3, 16, 21), "Wan mixed on a 16 GB Radeon should load each part for its phase");
+    require(!mm::wan_loads_by_phase(9.3, 1.3, 20, 21) && !mm::wan_loads_by_phase(9.3, 1.3, 24, 21), "Wan mixed fits 20 GB");
+    require(!mm::wan_loads_by_phase(9.3, 1.3, 12, 21), "Wan mixed is streamed on a 12 GB Radeon");
+    require(!mm::wan_loads_by_phase(5, 1.3, 16, 21), "Wan q8_0 fits 16 GB");
+    require(!mm::wan_loads_by_phase(18.6, 2.6, 24, 21), "Wan f32 is streamed on a 24 GB Radeon");
     std::cout << "Loaded " << catalog.all().size() << " models and checked aliases, requests and rendering.\n";
     return 0;
   } catch (const std::exception& error) {

@@ -38,7 +38,8 @@ bool FrontEndPool::spawn(Helper& h, std::string* err) {
     const std::vector<std::string> overrides = {
         "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "MKL_NUM_THREADS=1", "BLIS_NUM_THREADS=1",
         "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1", "HF_HUB_OFFLINE=1", "TOKENIZERS_PARALLELISM=false"};
-    std::vector<std::string> args_s = {python_, "-I", script_, "--assets", assets_};
+    // Without -X utf8, Python on Windows reads the pipe in the ANSI code page and garbles non-English text.
+    std::vector<std::string> args_s = {python_, "-I", "-X", "utf8", script_, "--assets", assets_};
 #if defined(_WIN32)
     vc::win::Child child;
     if (!vc::win::spawn(args_s, &child, err, overrides)) return false;

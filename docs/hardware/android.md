@@ -127,7 +127,7 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 | KittenTTS Micro 0.8 | tts (f32) | — | — | — | 3.0 s | — |
 | KittenTTS Mini 0.8 | tts (f32) | — | — | — | 4.0 s | — |
 | KittenTTS Nano 0.8 | tts (f32) | — | — | — | 2.1 s | — |
-| KittenTTS Nano 0.8 INT8 | tts (int8) | — | — | — | 2.9 s | — |
+| KittenTTS Nano 0.8 | tts (int8) | — | — | — | 2.9 s | — |
 | Kokoro-82M | tts (q4_k) | — | — | — | 4.1 s | — |
 | OmniVoice | tts (q8_0) | — | — | — | 124.8 s | — |
 | Qwen3-TTS 12Hz Base | clone (q8_0) | — | — | 15.1 s | — | — |

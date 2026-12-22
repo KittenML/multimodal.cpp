@@ -1,9 +1,12 @@
 #include "flux_image_3_text.h"
 
 #include "flux_image_3.h"
+#include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
+#include "parallel_load.h"
 #include "qwen3_vl_text.h"
 #include "qwen_image_tokenizer.h"
+#include "registered_memory.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -35,6 +38,18 @@ Context context(size_t bytes) {
   return value;
 }
 
+using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
+using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
+
+// A second command queue on the device, so weight copies overlap graph work. Null when the device cannot do that.
+Backend copy_queue(ggml_backend* backend) {
+  auto* device = ggml_backend_get_device(backend);
+  ggml_backend_dev_props properties;
+  ggml_backend_dev_get_props(device, &properties);
+  const bool usable = properties.caps.async && properties.caps.events;
+  return Backend(usable ? ggml_backend_dev_init(device, nullptr) : nullptr, &ggml_backend_free);
+}
+
 Buffer allocate(ggml_context* data, ggml_backend* backend) {
   Buffer value(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free);
   if (!value) throw std::runtime_error("FLUX text buffer allocation failed");
@@ -54,7 +69,8 @@ struct FluxImage3Text::Model {
         // not counted twice in host memory (they re-fault from the file if read again).
         weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
         embedding(weights.at("model.language_model.embed_tokens.weight")), parameters(context(1 << 20)),
-        buffer(nullptr, &ggml_backend_buffer_free), backend(device), stream_device(stream_device),
+        buffer(nullptr, &ggml_backend_buffer_free), uploader(nullptr, &ggml_backend_free), backend(device), stream_device(stream_device),
+        scratch(stream_device ? stream_device : device),
         float32_compute(float32_compute) {
     // Streamed text on a CPU reads each layer's BF16 weights in place from the mapped GGUF and drops its pages
     // after the layer runs, so the encoder never holds more than one layer (the weights are read once per prompt).
@@ -133,11 +149,26 @@ struct FluxImage3Text::Model {
       // Page-locked host weights let each streamed layer copy run at full PCIe bandwidth.
       auto* pinned = stream_device ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(stream_device)) : nullptr;
       if (!pinned) throw std::invalid_argument("FLUX pinned text weights require streamed text on an accelerator");
-      buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(parameters.get(), pinned));
-      if (!buffer) throw std::runtime_error("FLUX pinned text buffer allocation failed");
-    } else if (!uploads.empty()) {
-      buffer = allocate(parameters.get(), backend);
+      const auto read = [&] {
+        parallel_load(uploads.size(), 8, [&] {
+          return [&](size_t i) { weights.upload(uploads[i].first, *uploads[i].second, true); };
+        });
+      };
+      registered = RegisteredMemory::create(parameters.get(), ggml_backend_get_device(stream_device));
+      if (registered) {
+        read();
+        if (!registered->lock()) registered.reset();
+      }
+      if (!registered) {
+        buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(parameters.get(), pinned));
+        if (!buffer) throw std::runtime_error("FLUX pinned text buffer allocation failed");
+        ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        read();
+      }
+      uploader = copy_queue(stream_device);
+      return;
     }
+    if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
     if (buffer) ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     for (const auto& [tensor, from] : uploads) weights.upload(tensor, *from, true);
   }
@@ -158,6 +189,12 @@ struct FluxImage3Text::Model {
     auto* sines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
     auto* mask = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, count, count);
     auto* device = stream_device ? stream_device : backend;
+    if (uploader) {
+      auto storage = allocate(data.get(), device);
+      fill_inputs(ids, real, input, cosines, sines, mask);
+      auto output = stream_layers(input, cosines, sines, mask, check_cancel);
+      return {std::move(ids), std::move(output)};
+    }
     ggml_tensor* features = nullptr;
     Qwen3VLTextWeights working_weights{};
     if (stream_device || mapped_layers) {
@@ -183,28 +220,13 @@ struct FluxImage3Text::Model {
         ggml_gallocr_new(ggml_backend_get_default_buffer_type(device)), &ggml_gallocr_free);
     if (!workspace || !ggml_gallocr_alloc_graph(workspace.get(), graph))
       throw std::runtime_error("FLUX text graph allocation failed");
+    if (!scratch.fits(graph)) throw std::runtime_error("FLUX text graph scratch allocation failed");
 
-    std::vector<float> input_rows(count * kWidth), cos_rows(count * kRopeHalf), sin_rows(count * kRopeHalf), triangle(count * count);
-    const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding.data);
-    for (size_t row = 0; row < count; ++row) {
-      if (ids[row] < 0 || ids[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX text token outside the model vocabulary");
-      ggml_bf16_to_fp32_row(table + size_t(ids[row]) * kWidth, input_rows.data() + row * kWidth, kWidth);
-      const float position = row < real ? float(row) : 1.0f;
-      for (int col = 0; col < kRopeHalf; ++col) {
-        const float angle = position / std::pow(5000000.0f, float(col) / kRopeHalf);
-        cos_rows[row * kRopeHalf + col] = std::cos(angle);
-        sin_rows[row * kRopeHalf + col] = std::sin(angle);
-      }
-      const auto begin = row * count + std::min(row + 1, real);
-      std::fill(triangle.begin() + begin, triangle.begin() + (row + 1) * count, -std::numeric_limits<float>::infinity());
-    }
-    ggml_backend_tensor_set(input, input_rows.data(), 0, ggml_nbytes(input));
-    ggml_backend_tensor_set(cosines, cos_rows.data(), 0, ggml_nbytes(cosines));
-    ggml_backend_tensor_set(sines, sin_rows.data(), 0, ggml_nbytes(sines));
-    ggml_backend_tensor_set(mask, triangle.data(), 0, ggml_nbytes(mask));
+    fill_inputs(ids, real, input, cosines, sines, mask);
     const auto compute = [&] {
       if (ggml_backend_graph_compute(device, graph) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("FLUX text graph execution failed");
+      scratch.ran(graph);
     };
     std::vector<float> output(count * kWidth * (kLayers / 4));
     if (stream_device || mapped_layers) {
@@ -234,13 +256,116 @@ struct FluxImage3Text::Model {
     return {std::move(ids), std::move(output)};
   }
 
+  void fill_inputs(std::span<const int32_t> ids, size_t real, ggml_tensor* input, ggml_tensor* cosines, ggml_tensor* sines,
+                   ggml_tensor* mask) const {
+    const auto count = ids.size();
+    std::vector<float> input_rows(count * kWidth), cos_rows(count * kRopeHalf), sin_rows(count * kRopeHalf), triangle(count * count);
+    const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding.data);
+    for (size_t row = 0; row < count; ++row) {
+      if (ids[row] < 0 || ids[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX text token outside the model vocabulary");
+      ggml_bf16_to_fp32_row(table + size_t(ids[row]) * kWidth, input_rows.data() + row * kWidth, kWidth);
+      const float position = row < real ? float(row) : 1.0f;
+      for (int col = 0; col < kRopeHalf; ++col) {
+        const float angle = position / std::pow(5000000.0f, float(col) / kRopeHalf);
+        cos_rows[row * kRopeHalf + col] = std::cos(angle);
+        sin_rows[row * kRopeHalf + col] = std::sin(angle);
+      }
+      const auto begin = row * count + std::min(row + 1, real);
+      std::fill(triangle.begin() + begin, triangle.begin() + (row + 1) * count, -std::numeric_limits<float>::infinity());
+    }
+    ggml_backend_tensor_set(input, input_rows.data(), 0, ggml_nbytes(input));
+    ggml_backend_tensor_set(cosines, cos_rows.data(), 0, ggml_nbytes(cosines));
+    ggml_backend_tensor_set(sines, sin_rows.data(), 0, ggml_nbytes(sines));
+    ggml_backend_tensor_set(mask, triangle.data(), 0, ggml_nbytes(mask));
+  }
+
+  // Runs all layers with one layer of weights on the device. Each layer is two graphs, attention and MLP, with their
+  // own weights: while one half computes, the copy queue already loads the other half's next weights.
+  std::vector<float> stream_layers(ggml_tensor* input, ggml_tensor* cosines, ggml_tensor* sines, ggml_tensor* mask,
+                                   const std::function<void()>& check_cancel) const {
+    struct Half {
+      std::vector<ggml_tensor* Qwen3VLTextWeights::*> fields;
+      ggml_cgraph* graph;
+      std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace{nullptr, &ggml_gallocr_free};
+      Event loaded{nullptr, &ggml_backend_event_free}, computed{nullptr, &ggml_backend_event_free};
+    };
+    std::array<Half, 2> halves;
+    constexpr size_t kAttentionFields = 7;  // layer_fields up to projection
+    halves[0].fields.assign(layer_fields.begin(), layer_fields.begin() + kAttentionFields);
+    halves[1].fields.assign(layer_fields.begin() + kAttentionFields, layer_fields.end());
+    auto data = context(1 << 20);
+    auto operations = context(16 << 20);
+    Qwen3VLTextWeights staged{};
+    for (auto member : layer_fields) staged.*member = ggml_dup_tensor(data.get(), layers.front().*member);
+    auto* residual = ggml_dup_tensor(data.get(), input);
+    std::array<ggml_tensor*, kLayers / 4> taps{};
+    for (auto*& tap : taps) tap = ggml_dup_tensor(data.get(), input);
+    const auto storage = allocate(data.get(), stream_device);
+    const std::array<ggml_tensor*, 2> results{
+        ggml_cpy(operations.get(), qwen3_vl_text_attention(operations.get(), input, cosines, sines, mask, staged, float32_compute), residual),
+        ggml_cpy(operations.get(), qwen3_vl_text_mlp(operations.get(), residual, staged, float32_compute), input)};
+    auto* device = ggml_backend_get_device(stream_device);
+    for (size_t part = 0; part < halves.size(); ++part) {
+      auto& half = halves[part];
+      half.graph = ggml_new_graph_custom(operations.get(), 4096, false);
+      if (float32_compute) flux_image_3_float32_weights(operations.get(), results[part], nullptr, half.graph);
+      ggml_build_forward_expand(half.graph, results[part]);
+      half.workspace.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(stream_device)));
+      half.loaded.reset(ggml_backend_event_new(device));
+      half.computed.reset(ggml_backend_event_new(device));
+      if (!half.workspace || !half.loaded || !half.computed || !ggml_gallocr_alloc_graph(half.workspace.get(), half.graph))
+        throw std::runtime_error("FLUX text graph allocation failed");
+    }
+    for (const auto& half : halves)
+      if (!scratch.fits(half.graph)) throw std::runtime_error("FLUX text graph scratch allocation failed");
+    struct Drain {  // nothing queued may outlive the buffers above, also when a request is cancelled
+      ggml_backend* first;
+      ggml_backend* second;
+      ~Drain() {
+        ggml_backend_synchronize(first);
+        ggml_backend_synchronize(second);
+      }
+    } const drain{uploader.get(), stream_device};
+    for (size_t i = 0; i < layers.size(); ++i) {
+      // Queue a layer when its weights have room, not all layers at once: a cancelled request then stops at the next layer
+      if (i > 0) ggml_backend_event_synchronize(halves[0].computed.get());
+      if (check_cancel) check_cancel();
+      for (auto& half : halves) {
+        if (i > 0) ggml_backend_event_wait(uploader.get(), half.computed.get());
+        for (auto member : half.fields) {
+          const auto* source = layers[i].*member;
+          ggml_backend_tensor_set_async(uploader.get(), staged.*member, source->data, 0, ggml_nbytes(source));
+        }
+        ggml_backend_event_record(half.loaded.get(), uploader.get());
+        ggml_backend_event_wait(stream_device, half.loaded.get());
+        if (ggml_backend_graph_compute_async(stream_device, half.graph) != GGML_STATUS_SUCCESS)
+          throw std::runtime_error("FLUX text graph execution failed");
+        ggml_backend_event_record(half.computed.get(), stream_device);
+      }
+      if ((i + 1) % 4 == 0) ggml_backend_tensor_copy_async(stream_device, stream_device, input, taps[i / 4]);
+    }
+    ggml_backend_synchronize(stream_device);
+    for (const auto& half : halves) scratch.ran(half.graph);
+    const size_t count = input->ne[1];
+    std::vector<float> output(count * kWidth * taps.size()), rows(count * kWidth);
+    for (size_t tap = 0; tap < taps.size(); ++tap) {
+      ggml_backend_tensor_get(taps[tap], rows.data(), 0, ggml_nbytes(taps[tap]));
+      for (size_t token = 0; token < count; ++token)
+        std::copy_n(rows.data() + token * kWidth, kWidth, output.data() + (token * taps.size() + tap) * kWidth);
+    }
+    return output;
+  }
+
   QwenImageTokenizer tokenizer;
   MiniMaxH3Weights weights;
   const MiniMaxH3Weight& embedding;
   Context parameters;
   Buffer buffer;
+  std::unique_ptr<RegisteredMemory> registered;  // pinned weights, in place of buffer
+  Backend uploader;  // copies streamed layers while stream_device computes
   ggml_backend* backend;
   ggml_backend* stream_device;
+  mutable GpuScratch scratch;  // of the backend that runs the layers
   bool float32_compute;
   bool mapped_layers = false;
   bool prequantized = false;
