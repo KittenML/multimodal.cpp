@@ -94,7 +94,7 @@ bool flux_image_3_cpu_q8_matmuls(ggml_context* context, ggml_tensor* output);
 // keeps about 8 * planes bits of each input block instead of 8. When `backend` runs such a matmul in one kernel
 // (src1 precision F32 or F16 accepted for Q8_0), only the precision is set. Call before building the real graph.
 void flux_image_3_activation_planes(ggml_context* context, ggml_tensor* output, int planes, ggml_backend* backend = nullptr);
-// Marks every MUL_MAT under output whose weight leaf is quantized: src1 may be rounded to F16 but not quantized,
+// Marks every MUL_MAT under output whose weight leaf is F16 or quantized: src1 may be rounded to F16 but not quantized,
 // and sums accumulate in F32 (GGML_PREC_F16 / GGML_PREC_F32). Needs a GGML that honours it (tools/flux_q8f16_ggml.patch).
 void flux_image_3_float16_activations(ggml_context* context, ggml_tensor* output);
 // Marks every MUL_MAT under output whose weight leaf is BF16 with GGML_PREC_BF16, so a GPU backend runs it as a

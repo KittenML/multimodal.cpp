@@ -1501,7 +1501,7 @@ def flux(backend, destination, precision=None, *, convert=False):
         # Q8_0 DiT kept packed; matmul inputs rounded to F16 with FP32 sums on RDNA3 WMMA (GGML with
         # tools/flux_q8f16_ggml.patch). Perceptually equal to the FP32 pack, not bit-exact.
         options.update(device="ROCm0", weight_storage="packed", float16_activations=True)
-    if backend == "cuda":
+    if backend in ("cuda", "rocm"):
         options.update(fused_attention=True, direct_vae_encode=True, bfloat16_conditioning=True)
     if os.name == "nt" and backend == "cuda" and precision in (None, "q8_0"):
         options.update(device="CUDA0", weight_storage="packed", pin_text_weights=False, float32_compute=False)
@@ -1536,8 +1536,8 @@ def flux(backend, destination, precision=None, *, convert=False):
         settings["assets"] = {"diffusion": f"assets/flux-klein-{precision}.gguf"}
         options["text_float32_compute"] = False
         if publisher_denoiser and backend != "cpu":
-            options.update(weight_storage="packed", float16_activations=False)
-        if backend == "cuda" and precision == "bf16":
+            options.update(weight_storage="packed", float16_activations=backend == "rocm" and precision == "f16")
+        if backend in ("cuda", "rocm") and precision == "bf16":
             options["bfloat16_matmuls"] = True
         retype_diffusion = publisher_denoiser and precision != "bf16"
     elif precision and precision != "q8_0":
@@ -1641,13 +1641,16 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
             # Same as the CLI catalog: the 17.5 GB BF16 text encoder loaded whole swapped a 16 GB Mac to death.
             model["options"].update(stream_text_weights=True, discard_text_pages=True, accelerator_vision=False)
         if backend == "rocm":
-            model["options"]["discard_text_pages"] = True
+            # Same as the CLI catalog.
+            model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True, offload="auto",
+                                    direct_vae_convolution=True, flash_attention=True)
             if precision in (None, "bf16"):
-                model["options"].update(stream_text_weights=True, stream_edit_text=False)
+                model["options"]["bf16_denoise_gemm"] = True
         (pack / "server.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         if backend != "cpu":
             # Low-memory setting: denoising blocks and VAE staged from page-locked host memory, vision encoder on CPU.
             # RTX 4090: about 1.9 GB (generation) and 2.8 GB (edit) of device memory, pixel-identical within one value.
+            model["options"].pop("offload", None)  # it would take precedence
             model["options"].update(stream_denoise_blocks=True, accelerator_vision=False)
             (pack / "server-low-memory.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         pack.rename(destination)
