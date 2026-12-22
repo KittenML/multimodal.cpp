@@ -59,4 +59,6 @@ jq -n --rawfile ref1 <(base64 < bicycle.png | tr -d '\n') --rawfile ref2 <(base6
 
 ## Precision and memory
 
-Conversion preserves the publisher's BF16 and F32 tensors by default. Allow about 380 GiB of disk for the checkpoint, cache and converted weights. On CPU, 1024×1024 generation used around 110 GiB of host RAM. CUDA used about 22 GiB of device memory and 109 GiB of host RAM at that size.
+Conversion preserves the publisher's BF16 and F32 tensors by default. Allow about 380 GiB of disk for the checkpoint, cache and converted weights. On CPU, 256×256 generation used about 83 GiB of host RAM.
+
+On CUDA, denoising layers stay in free device memory, about 22 GiB on a 24 GB card and 30 GiB on a 32 GB card. With less free memory fewer layers stay there and small images take longer; 5 GiB are enough for 2048×2048. Set a budget with `--offload SIZE`. Host RAM holds 40 GiB of weights, and images start fastest when another 46 GiB are free for the text encoder's files.
