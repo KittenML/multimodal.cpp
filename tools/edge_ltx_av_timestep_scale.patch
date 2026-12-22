@@ -1,0 +1,51 @@
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 4f5ae50..0c6959c 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1637,8 +1637,17 @@ namespace LTXV {
+             auto v_timestep_mod    = v_pair.first;
+             auto v_embedded_time   = v_pair.second;
+ 
++            // Frozen audio passes {0, video sigma}: its own timestep, then the sigma of the video being denoised.
++            ggml_tensor* video_sigma = nullptr;
++            if (audio_timestep != nullptr && audio_timestep->ne[0] == 2) {
++                video_sigma    = ggml_view_1d(ctx->ggml_ctx, audio_timestep, 1, audio_timestep->nb[0]);
++                audio_timestep = ggml_view_1d(ctx->ggml_ctx, audio_timestep, 1, 0);
++            }
+             ggml_tensor* effective_audio_timestep = audio_timestep != nullptr ? audio_timestep : timestep;
+             auto a_timestep_scaled                = ggml_ext_scale(ctx->ggml_ctx, effective_audio_timestep, config.timestep_scale_multiplier);
++            auto v_sigma_scaled                   = video_sigma != nullptr
++                                                        ? ggml_ext_scale(ctx->ggml_ctx, video_sigma, config.timestep_scale_multiplier)
++                                                        : a_timestep_scaled;
+             auto a_pair                           = audio_adaln_single->forward(ctx, a_timestep_scaled);
+             auto a_timestep_mod                   = a_pair.first;
+             auto a_embedded_time                  = a_pair.second;
+@@ -1648,21 +1657,23 @@ namespace LTXV {
+             if (config.cross_attention_adaln) {
+                 auto prompt_adaln_single       = std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["prompt_adaln_single"]);
+                 auto audio_prompt_adaln_single = std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["audio_prompt_adaln_single"]);
+-                v_prompt_timestep_mod          = prompt_adaln_single->forward(ctx, a_timestep_scaled).first;
++                v_prompt_timestep_mod          = prompt_adaln_single->forward(ctx, v_sigma_scaled).first;
+                 a_prompt_timestep_mod          = audio_prompt_adaln_single->forward(ctx, a_timestep_scaled).first;
+             }
+ 
+-            auto av_ca_video_timestep = repeat_scalar_timestep_like(ctx, effective_audio_timestep, timestep);
+-            auto av_ca_audio_timestep = effective_audio_timestep;
++            // As in the reference model, each stream's scale/shift takes its own (per-token) timestep and its gate takes the
++            // other stream's sigma (these two), all scaled like the main AdaLN inputs.
++            auto av_ca_video_timestep = repeat_scalar_timestep_like(ctx, a_timestep_scaled, timestep);
++            auto av_ca_audio_timestep = v_sigma_scaled;
+             auto av_ca_factor         = config.av_ca_timestep_scale_multiplier / config.timestep_scale_multiplier;
+             auto av_ca_video_scale_shift_timestep =
+-                std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_video_scale_shift_adaln_single"])->forward(ctx, av_ca_video_timestep).first;
++                std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_video_scale_shift_adaln_single"])->forward(ctx, v_timestep_scaled).first;
+             auto av_ca_a2v_gate_noise_timestep =
+                 std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_a2v_gate_adaln_single"])
+                     ->forward(ctx, ggml_ext_scale(ctx->ggml_ctx, av_ca_video_timestep, av_ca_factor))
+                     .first;
+             auto av_ca_audio_scale_shift_timestep =
+-                std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_audio_scale_shift_adaln_single"])->forward(ctx, av_ca_audio_timestep).first;
++                std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_audio_scale_shift_adaln_single"])->forward(ctx, a_timestep_scaled).first;
+             auto av_ca_v2a_gate_noise_timestep =
+                 std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_v2a_gate_adaln_single"])
+                     ->forward(ctx, ggml_ext_scale(ctx->ggml_ctx, av_ca_audio_timestep, av_ca_factor))

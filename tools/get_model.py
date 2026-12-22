@@ -951,8 +951,9 @@ def download_native_x64_cpu(model, destination):
 
 def mithi(backend, destination):
     state = destination.parents[1] / ".setup"
+    # The catalog starts the CPU front end from mithi-cpu-runtime, the environment the x64 pack above also uses.
     python = env_python(
-        state, f"mithi-{backend}", "torch==2.8.0", "transformers==5.4.0", "safetensors==0.7.0",
+        state, "mithi-cpu-runtime" if backend == "cpu" else f"mithi-{backend}", "torch==2.8.0", "transformers==5.4.0", "safetensors==0.7.0",
         "soundfile==0.13.1", *MITHI_FRONTEND_REQUIREMENTS,
         torch_backend="cu128" if backend == "cuda" else "cpu")
     with tempfile.TemporaryDirectory(prefix=".mithi-", dir=destination.parent) as staging:
