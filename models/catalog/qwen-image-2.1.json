@@ -110,9 +110,9 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 4.62890625,
+          "memory_gb": 21.1,
           "memory_gb_source": "measured",
-          "memory_gb_scope": "device peak at 1024x1024 with the transformer streamed from system memory; it stays on the GPU when about 22 GB is free"
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; 5 GB for an image and 9 GB for an edit when it is streamed from system memory, which happens below about 24 GB free"
         }
       },
       "server_config": {

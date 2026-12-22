@@ -50,6 +50,7 @@ class Placement {
     // Keep 1 GiB free: with two large references an RX 7900 XTX was 98% full, the driver paged and the denoiser took twice as long.
     available_ -= std::min(available_, size_t(1) << 30);
     if (offload_.mode == Offload::Mode::budget) available_ = std::min(available_, size_t(offload_.budget_mib) << 20);
+    measured_ = available_;
     std::error_code missing;
     const auto gguf = std::filesystem::file_size(root / "transformer.gguf", missing);
     // shortcut: resident need = the whole transformer file + the measured rest of the largest 1024x1024 phase: 8,017 MiB for
@@ -67,17 +68,20 @@ class Placement {
     return resident_ + extra * ((size_t(1) << 20) * 55 / 100) > available_;
   }
 
-  // A resident request did not fit after all, for example because another program took memory. False: nothing to change.
+  // The resident model or its request did not fit after all, for example because another program took memory. False: nothing to change.
   bool give_up_resident() {
     if (!offload_.streams() || available_ == 0) return false;
     available_ = 0;
     return true;
   }
 
+  // The streamed model did not load either: let the next request try the resident one again.
+  void allow_resident() { available_ = measured_; }
+
  private:
   Offload offload_;
   bool fixed_;
-  size_t resident_ = 0, available_ = 0;
+  size_t resident_ = 0, available_ = 0, measured_ = 0;
 };
 
 class QwenImageBackend final : public Backend {
@@ -214,12 +218,25 @@ class QwenImageBackend final : public Backend {
                                 references, settings.at("output_resolution").get<int>(), negative_prompt, guidance);
     };
     const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
+    const auto reload = [&](bool streams) {
+      runtime_.reset();  // free the old placement first
+      streams_ = streams;
+      try {
+        runtime_ = load();
+      } catch (const std::exception&) {
+        if (streams) placement_.allow_resident();
+        throw;
+      }
+    };
     const auto place = [&] {
       const bool streams = placement_.streams(cached_tokens);
       if (runtime_ && streams == streams_) return;
-      runtime_.reset();  // free the old placement first
-      streams_ = streams;
-      runtime_ = load();
+      try {
+        return reload(streams);
+      } catch (const std::exception&) {
+        if (streams || !placement_.give_up_resident()) throw;
+      }
+      reload(true);
     };
     const auto image = [&] {
       place();
