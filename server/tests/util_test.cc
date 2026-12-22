@@ -1,5 +1,8 @@
 // Unit tests for server helpers and request validation (no GPU, no network). Exit 0 = pass.
 #include <cassert>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <cstring>
 #include <iostream>
@@ -20,11 +23,49 @@ static int fails = 0;
 #ifdef MM_TEST_EDGE_MP4
 #include <edge-dit.h>
 extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
 #include <libavutil/base64.h>
 }
 
 namespace vc {
 std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio);
+}
+
+// Chrome guesses the colours unless all four tags are set, so the file must say BT.709 and hold BT.709 values.
+static void edge_mp4_colour_test() {
+  constexpr int side = 64;
+  std::vector<uint8_t> red(side * side * 3);
+  for (size_t i = 0; i < red.size(); i += 3) red[i] = 200, red[i + 1] = 30, red[i + 2] = 20;
+  ed_image_t image{side, side, 3, red.data()};
+  const auto encoded = vc::encode_edge_mp4({&image, 1, nullptr, 0, 0, 0}, side, side, 24, false);
+  std::vector<uint8_t> bytes(encoded.size());
+  const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
+  const auto path = std::filesystem::temp_directory_path() / "mm_edge_mp4_colour_test.mp4";
+  std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), size);
+  AVFormatContext* file = nullptr;
+  CHECK(avformat_open_input(&file, path.string().c_str(), nullptr, nullptr) == 0);
+  if (!file) return;
+  const auto* video = file->streams[0]->codecpar;
+  CHECK(video->color_space == AVCOL_SPC_BT709 && video->color_range == AVCOL_RANGE_MPEG);
+  CHECK(video->color_primaries == AVCOL_PRI_BT709 && video->color_trc == AVCOL_TRC_BT709);
+  auto* decoder = avcodec_alloc_context3(avcodec_find_decoder(video->codec_id));
+  auto* packet = av_packet_alloc();
+  auto* frame = av_frame_alloc();
+  avcodec_parameters_to_context(decoder, video);
+  CHECK(avcodec_open2(decoder, nullptr, nullptr) == 0 && av_read_frame(file, packet) == 0);
+  avcodec_send_packet(decoder, packet);
+  avcodec_send_packet(decoder, nullptr);
+  const bool decoded = avcodec_receive_frame(decoder, frame) == 0;
+  CHECK(decoded);
+  // BT.709 gives Y 72, Cb 107, Cr 203 for this red; BT.601 gives Y 84, Cb 98.
+  constexpr int expected[] = {72, 107, 203};
+  for (int plane = 0; decoded && plane < 3; ++plane) CHECK(std::abs(frame->data[plane][0] - expected[plane]) <= 3);
+  av_frame_free(&frame);
+  av_packet_free(&packet);
+  avcodec_free_context(&decoder);
+  avformat_close_input(&file);
+  std::filesystem::remove(path);
 }
 
 static void edge_mp4_test() {
@@ -111,6 +152,7 @@ static void qwen_image_gemm_test() {
 int main() {
 #ifdef MM_TEST_EDGE_MP4
   edge_mp4_test();
+  edge_mp4_colour_test();
 #endif
   // shared "offload" model option
   {
