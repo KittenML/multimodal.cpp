@@ -85,6 +85,10 @@ class Runner(BaseHTTPRequestHandler):
             self.json_reply({"error": {"message": f"fixture rejected {self.path}: {error}"}}, 422)
 
     def speak(self, body):
+        if body["model"] == "fake-copy":
+            assert base64.b64decode(body["reference_audio_b64"]) == wav_bytes() and "voice" not in body, body
+            assert body["reference_text"] == body["input"], body
+            return self.reply(wav_bytes(), "audio/wav")
         assert body["model"] == "fake-voice", body
         assert body["stream_format"] == "audio", body
         if body["input"] == "broken":
@@ -176,6 +180,8 @@ def fixtures(root):
     manifest(catalog, "voice", "speech", "/v1/audio/speech", ["tts", "clone"],
              {"text": text, "ref_audio": dict(audio, tasks=["clone"]), "ref_text": dict(types=["txt"], tasks=["clone"])},
              {"voice": dict(type="string", flag="--voice"), "speed": dict(type="float")}, ["wav", "pcm"], True)
+    manifest(catalog, "copy", "speech", "/v1/audio/speech", ["clone"], {"text": text, "ref_audio": dict(audio, tasks=["clone"])},
+             {"ref_text": dict(type="string", server="reference_text")}, ["wav"])
     manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text", "srt"], True)
     manifest(catalog, "kitten-asr-tiny", "transcription", "/v1/audio/transcriptions", ["transcribe"],
@@ -219,6 +225,16 @@ def test(executable, root):
     assert b"speaking 19 chars" in result.stderr
     assert (root / "spoken.wav").read_bytes() == wav_bytes()
     print("PASS speech clone, text file input, WAV output")
+
+    missing = cli("copy", "her words", "--voice", "anna", code=1).stderr
+    assert b"no saved voice 'anna'" in missing and b"NAME.wav" in missing and b"voices" in missing, missing
+    (root / "cache" / "voices").mkdir(parents=True)
+    (root / "cache" / "voices" / "anna.wav").write_bytes(wav_bytes())
+    (root / "cache" / "voices" / "anna.txt").write_text("her words\n", encoding="utf-8")
+    cli("copy", "her words", "--voice", "anna", "-o", "anna.wav")
+    cli("copy", "his words", "--voice", "anna", "--set", "ref_text=his words", "-o", "anna.wav")
+    assert b"saved voices: anna" in cli("copy", "her words", "--voice", "ana", code=1).stderr
+    print("PASS saved voice by name")
 
     result = cli("voice", "streamed", "--stream", "--json", "-o", "streamed.wav")
     assert json.loads(result.stdout)["sample_rate"] == VOICE_RATE

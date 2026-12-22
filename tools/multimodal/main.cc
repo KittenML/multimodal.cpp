@@ -4,6 +4,7 @@
 #include "iphone.h"
 #include "request.h"
 #include "runner.h"
+#include "voices.h"
 #include "android.h"
 
 #ifdef MM_HAVE_SERVE
@@ -234,6 +235,40 @@ fs::path phone_scratch(const fs::path& home, const std::string& name) {
   return dir / (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + name);
 }
 
+// --voice with the name of a saved voice stands for its recording and words.
+CliOptions with_saved_voice(const Model& model, CliOptions options) {
+  const auto fields = voice_fields(model);
+  const auto voice = std::find_if(options.params.begin(), options.params.end(),
+                                  [](const auto& param) { return param.flag == "--voice"; });
+  const auto copied = std::any_of(options.inputs.begin(), options.inputs.end(),
+                                  [&](const auto& input) { return input.name == fields.audio; });
+  if (fields.audio.empty() || copied || voice == options.params.end() || built_in_voice(model, voice->value))
+    return options;
+  const auto saved = saved_voice(voice->value);
+  if (!saved) {
+    if (model.params.contains("voice")) return options;
+    std::string names;
+    for (const auto& name : saved_voices()) names += (names.empty() ? "" : ", ") + name;
+    throw CliError(1, "no saved voice '" + voice->value + "'",
+                   names.empty() ? "save a recording as NAME.wav, and its words as NAME.txt, in " + voices_dir().string()
+                                 : "saved voices: " + names);
+  }
+  options.params.erase(voice);
+  const auto path = saved->audio.u8string();
+  options.inputs.push_back({fields.audio, std::string(path.begin(), path.end()), "--in"});
+  const auto given = [&](const std::string& name) {
+    const auto named = [&](const auto& option) { return option.name == name; };
+    return name.empty() || std::any_of(options.params.begin(), options.params.end(), named) ||
+           std::any_of(options.inputs.begin(), options.inputs.end(), named);
+  };
+  if (!saved->words.empty()) {
+    if (!given(fields.words)) options.params.push_back({fields.words, saved->words, "--set"});
+  } else if (!given(fields.sound_only) && !given(fields.words)) {
+    options.params.push_back({fields.sound_only, "true", "--set"});
+  }
+  return options;
+}
+
 int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir) {
   auto [id, tag] = parse_model(options.model);
   if (tag.empty()) tag = catalog.alias_precision(id);
@@ -297,8 +332,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   json offload;
   std::string prompt, task, output = options.output;
   if (options.command == "run") {
-    params = parse_params(*model, options.params);
-    prompt = prepare_inputs(*model, options, inputs);
+    const auto voiced = with_saved_voice(*model, options);
+    params = parse_params(*model, voiced.params);
+    prompt = prepare_inputs(*model, voiced, inputs);
     task = resolve_task(*model, options, inputs);
     offload = offload_value(options.offload);
     if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {

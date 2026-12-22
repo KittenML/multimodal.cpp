@@ -6,6 +6,7 @@
 #include "iphone.h"
 #include "runner.h"
 #include "ui.h"
+#include "voices.h"
 
 #include <httplib.h>
 
@@ -32,6 +33,7 @@ extern char** environ;  // macOS declares it in no header
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -697,11 +699,11 @@ void encode_on_host(ForwardRequest& forward, const Model& model, const httplib::
     forward.sample_rate = model.outputs.value("sample_rate", 24000);
 }
 
-// The iPhone runner app has no ffmpeg either for uploads: decode non-WAV audio to 16 kHz WAV (the rate speech
-// recognition uses) on this computer.
-void wav_file_for_phone(httplib::MultipartFormData& file) {
-    const std::string_view bytes = file.content;
-    if (bytes.size() >= 12 && bytes.substr(0, 4) == "RIFF" && bytes.substr(8, 4) == "WAVE") return;
+// Any audio that ffmpeg on this computer can read, as mono 16-bit WAV.
+std::string wav_from(std::string_view bytes, int rate) {
+    if (!ffmpeg_available(runner_ffmpeg_path()))
+        throw ServeError{503, "ffmpeg was not found at " + runner_ffmpeg_path().string(),
+                         "reinstall multimodal, or send 16-bit mono WAV", "decoder_unavailable"};
     static thread_local std::mt19937_64 rng(std::random_device{}());
     const auto stem = fs::temp_directory_path() / ("multimodal-upload-" + std::to_string(rng()));
     const fs::path input = stem.string() + ".in", output = stem.string() + ".wav";
@@ -715,7 +717,7 @@ void wav_file_for_phone(httplib::MultipartFormData& file) {
         if (!out) throw ServeError{500, "could not write the audio upload to " + input.string(), "check free disk space", "server_error"};
     }
     const auto result = run_tool({runner_ffmpeg_path().string(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                                  "-i", input.string(), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", output.string()},
+                                  "-i", input.string(), "-ac", "1", "-ar", std::to_string(rate), "-c:a", "pcm_s16le", output.string()},
                                  std::chrono::seconds(600));
     std::ifstream in(output, std::ios::binary);
     if (result.code != 0 || !in) {
@@ -723,7 +725,15 @@ void wav_file_for_phone(httplib::MultipartFormData& file) {
         throw ServeError{400, "could not decode the audio upload" + (detail.empty() ? std::string() : ": " + detail),
                          "send WAV, or audio that ffmpeg on this computer can read", "invalid_audio"};
     }
-    file.content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// The iPhone runner app has no ffmpeg either for uploads: decode non-WAV audio to 16 kHz WAV (the rate speech
+// recognition uses) on this computer.
+void wav_file_for_phone(httplib::MultipartFormData& file) {
+    const std::string_view bytes = file.content;
+    if (bytes.size() >= 12 && bytes.substr(0, 4) == "RIFF" && bytes.substr(8, 4) == "WAVE") return;
+    file.content = wav_from(bytes, 16000);
     if (file.content.size() > ((iphone::max_body_mb - 1) << 20))
         throw ServeError{413, "the audio is too long for the iPhone (" + std::to_string(file.content.size() >> 20) +
                                   " MiB as 16 kHz WAV; the limit is " + std::to_string(iphone::max_body_mb - 1) + " MiB, about 34 minutes)",
@@ -1056,6 +1066,35 @@ std::string proxy_text(const json& value) {
     return value.is_string() ? value.get<std::string>() : value.dump();
 }
 
+// A recording to save as a voice, in the form every model that copies a voice takes: mono 16-bit WAV, up to a minute.
+std::string voice_recording(const std::string& bytes) {
+    const auto u32 = [&](size_t at) {
+        std::uint32_t value = 0;
+        for (int i = 3; i >= 0; --i) value = value << 8 | static_cast<unsigned char>(bytes[at + i]);
+        return value;
+    };
+    // RIFF with a plain format block: format 1 and one channel, 16 bits per sample.
+    const bool ready = bytes.size() >= 44 && bytes.starts_with("RIFF") && bytes.substr(8, 8) == "WAVEfmt " &&
+                       u32(20) == (1u << 16 | 1u) && u32(24) >= 8000 && u32(32) == (16u << 16 | 2u);
+    auto wav = ready ? bytes : wav_from(bytes, 24000);
+    const double seconds = (static_cast<double>(wav.size()) - 44) / 2 / (ready ? u32(24) : 24000);
+    if (seconds < 1 || seconds > 60)
+        invalid_proxy_input("the recording must be 1 to 60 seconds long", "5 to 30 seconds of one person works best");
+    return wav;
+}
+
+// The recording and the words of the saved voice that `fields` names, for a model that copies voices.
+std::optional<std::pair<std::string, std::string>> saved_for(const Model& model, const json& fields) {
+    auto voice = fields.find("voice");
+    if (voice == fields.end() || voice_fields(model).audio.empty()) return std::nullopt;
+    const auto name = voice->is_object() ? voice->value("id", "") : voice->is_string() ? voice->get<std::string>() : "";
+    if (built_in_voice(model, name)) return std::nullopt;
+    const auto saved = saved_voice(name);
+    if (!saved) return std::nullopt;
+    std::ifstream file(saved->audio, std::ios::binary);
+    return std::pair{std::string(std::istreambuf_iterator<char>(file), {}), saved->words};
+}
+
 ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
     const auto body = proxy_json(request);
     auto inputs = body.value("inputs", json::object());
@@ -1088,6 +1127,14 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     const bool asr = model.kind == "transcription";
     std::string target = model.route;
     json fields = {{"model", model.server_model}};
+
+    const auto copied = voice_fields(model);
+    if (const auto voice = saved_for(model, params); voice && !inputs.contains(copied.audio)) {
+        params.erase("voice");
+        inputs[copied.audio] = httplib::detail::base64_encode(voice->first);
+        if (!voice->second.empty() && !copied.words.empty()) params.emplace(copied.words, voice->second);
+        else if (voice->second.empty() && !copied.sound_only.empty() && !params.contains(copied.words)) params.emplace(copied.sound_only, true);
+    }
 
     static constexpr std::array transport_keys{"stream", "response_format", "stream_format"};
     for (const auto* key : transport_keys) {
@@ -1273,6 +1320,15 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     }
     auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
     body["model"] = model.server_model;
+    if (const auto voice = speech && !body.contains("reference_audio_b64") ? saved_for(model, body) : std::nullopt) {
+        const auto copied = voice_fields(model);
+        body.erase("voice");
+        body["reference_audio_b64"] = httplib::detail::base64_encode(voice->first);
+        if (!voice->second.empty() && !copied.words.empty()) body.emplace("reference_text", voice->second);
+        else if (voice->second.empty() && !copied.sound_only.empty() && !body.contains("reference_text") &&
+                 body.value("control", json::object()).is_object())
+            body["control"].emplace("x_vector_only_mode", true);
+    }
     if (speech)
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
             [&](const std::string& field, const json& value) { body[field] = value; });
@@ -2266,7 +2322,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
                     "retry without the Range header", "range_not_supported");
     }
     if (req.method == "POST") {
-      const bool multipart = req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations";
+      const bool multipart = req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations" ||
+                             req.path == "/v1/audio/voices";
       auto type = req.get_header_value("Content-Type");
       if (const auto semicolon = type.find(';'); semicolon != type.npos) type.resize(semicolon);
       type.resize(type.find_last_not_of(" \t") + 1);
@@ -2392,14 +2449,19 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       }
     }
     std::set<std::string> names;
+    bool copies = only && !voice_fields(*only).audio.empty();
     for (const auto* model : catalog.all()) {
       if (only ? model != only : (!allowed.empty() && !allowed.contains(model->id)) || pulled_precisions(*model).empty())
         continue;
       if (const auto voice = model->params.find("voice"); model->kind == "speech" && voice != model->params.end())
         names.insert(voice->second.values.begin(), voice->second.values.end());
+      copies |= !voice_fields(*model).audio.empty();
     }
     json voices = json::array();
     for (const auto& name : names) voices.push_back({{"id", name}, {"name", name}});
+    if (copies)
+      for (const auto& name : saved_voices())
+        if (!names.contains(name)) voices.push_back({{"id", name}, {"name", name}, {"saved", true}});
     json_response(res, 200, {{"voices", std::move(voices)}});
   });
   server.Get("/v1/models/loaded", [&](const auto&, auto& res) {
@@ -2534,16 +2596,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   });
   // Routes that change what is installed are for this server's own page, whose requests carry its own Origin, and for
   // command-line clients, which send neither header. The router has no authentication, so a network address has none.
-  const auto allow_management = [&](const httplib::Request& req) {
+  const auto allow_management = [&](const httplib::Request& req, bool voices = false) {
     if (!local_only) {
-      throw ServeError{403, "models cannot be managed over the network", "run multimodal pull or multimodal rm on the server",
+      throw ServeError{403, (voices ? "voices" : "models") + std::string(" cannot be managed over the network"),
+                       voices ? "change the files in the server's voices folder"
+                              : "run multimodal pull or multimodal rm on the server",
                        "management_disabled"};
     }
     const auto site = req.get_header_value("Sec-Fetch-Site");
     if ((req.has_header("Origin") &&
          !wire::case_ignore::equal(req.get_header_value("Origin"), "http://" + req.get_header_value("Host"))) ||
         (!site.empty() && site != "same-origin" && site != "none")) {
-      throw ServeError{403, "a page from another address cannot manage models", "open this server's own address",
+      throw ServeError{403, "a page from another address cannot manage models or voices", "open this server's own address",
                        "forbidden_origin_or_host"};
     }
   };
@@ -2601,6 +2665,45 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         }
       });
       json_response(res, 200, {{"id", key}, {"object", "model"}, {"deleted", true}, {"removed_files", removed}});
+    });
+  });
+  // Saved voices, with the fields of OpenAI's route for custom voices and `text` for the recording's words.
+  server.Post("/v1/audio/voices", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req, true);
+      const auto name = req.get_file_value("name").content, text = req.get_file_value("text").content;
+      const auto audio = req.get_file_value("audio_sample").content;
+      if (!valid_voice_name(name))
+        invalid_proxy_input("invalid voice name", "use up to 100 characters, without / \\ : * ? \" < > |");
+      for (const auto* model : catalog.all())
+        if (built_in_voice(*model, name)) invalid_proxy_input("'" + name + "' is a voice of " + model->id, "choose another name");
+      if (audio.empty()) invalid_proxy_input("a recording is required", "send it in the audio_sample form field");
+      if (saved_voice(name))
+        throw ServeError{409, "a voice named '" + name + "' exists", "choose another name, or delete it first", "voice_exists"};
+      const auto wav = voice_recording(audio);
+      try {
+        save_voice(name, wav, text);
+      } catch (const fs::filesystem_error& ex) {
+        throw ServeError{500, ex.what(), "check the folder and free disk space", "save_failed"};
+      }
+      json_response(res, 200, {{"id", name}, {"object", "audio.voice"}, {"name", name}, {"created_at", std::time(nullptr)}});
+    });
+  });
+  server.Get(R"(/v1/audio/voices/([^/]+)/audio)", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req, true);
+      const auto voice = saved_voice(req.matches[1].str());
+      if (!voice) throw ServeError{404, "no saved voice '" + req.matches[1].str() + "'", "see GET /v1/audio/voices", "voice_not_found"};
+      std::ifstream file(voice->audio, std::ios::binary);
+      res.set_content(std::string(std::istreambuf_iterator<char>(file), {}), "audio/wav");
+    });
+  });
+  server.Delete(R"(/v1/audio/voices/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req, true);
+      const auto name = req.matches[1].str();
+      if (!remove_voice(name)) throw ServeError{404, "no saved voice '" + name + "'", "see GET /v1/audio/voices", "voice_not_found"};
+      json_response(res, 200, {{"id", name}, {"object", "audio.voice"}, {"deleted", true}});
     });
   });
   // What the server is doing, as server-sent events. A new stream starts with the loaded models and every download.
