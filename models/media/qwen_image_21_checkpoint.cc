@@ -60,8 +60,16 @@ struct WeightLocation {
 
 ggml_type qwen_image_21_cpu_weight_type(ggml_type stored) {
   if (ggml_is_quantized(stored)) {
-    const auto* traits = ggml_get_type_traits_cpu(stored);
-    if (traits->vec_dot && ggml_get_type_traits_cpu(traits->vec_dot_type)->from_float) return stored;
+#ifdef MM_MEDIA_GGML_BACKEND_DL
+    const auto registry = ggml_backend_reg_by_name("CPU");
+    const auto type_traits = registry ? reinterpret_cast<decltype(&ggml_get_type_traits_cpu)>(
+        ggml_backend_reg_get_proc_address(registry, "ggml_get_type_traits_cpu")) : nullptr;
+    if (!type_traits) throw std::runtime_error("ggml CPU backend does not expose its type traits");
+#else
+    const auto type_traits = ggml_get_type_traits_cpu;
+#endif
+    const auto* traits = type_traits(stored);
+    if (traits->vec_dot && type_traits(traits->vec_dot_type)->from_float) return stored;
   }
   // Widen dense weights to keep the activations in F32 on ggml's CPU path.
   return GGML_TYPE_F32;

@@ -21,6 +21,8 @@
 
 #include "backend/cpu/ops_neon.hpp"  // tts08 fp32 SGEMM: pack_weights_f32 / sgemm_f32 / free_packed_f32
 #include "engine/model.hpp"          // tts08 InferenceModel (decoder graph)
+#include "engine/weights_loader.hpp"  // tts08 set_weight_source
+#include "../../../turbo/gguf_table.h"
 
 #if defined(__AVX2__)
 #include <immintrin.h>
@@ -74,6 +76,50 @@ void load_msw(const std::string& path, Store& st) {
         st[name] = std::move(t);
     }
     std::fclose(f);
+}
+
+// ------------------------------------------------------------------ weights (GGUF, tools/mithi_pack_to_gguf.py)
+// One file: "small/<name>" holds the MSW1 tensors, "decoder/<name>" the decoder's W1X1 tensors, bytes unchanged.
+struct GgufPack {
+    std::unique_ptr<FILE, int (*)(FILE*)> f{nullptr, std::fclose};
+    turbo_gguf::Table table;
+
+    explicit GgufPack(const std::string& path) {
+        f.reset(std::fopen(path.c_str(), "rb"));
+        if (!f || std::fseek(f.get(), 0, SEEK_END)) throw std::runtime_error("cannot open " + path);
+        const long size = std::ftell(f.get());  // the pack is 312 MB: fits the 32-bit long of Windows
+        // shortcut: the header (tensor table) must fit in 8 MiB; this pack uses under 64 KiB.
+        std::vector<uint8_t> head(size > 0 ? (size_t)std::min(size, 8L << 20) : 0);
+        std::rewind(f.get());
+        if (std::fread(head.data(), 1, head.size(), f.get()) != head.size())
+            throw std::runtime_error("cannot read " + path);
+        table = turbo_gguf::table(head.data(), head.size(), (uint64_t)std::max(size, 0L));
+    }
+
+    void read(const turbo_gguf::Slot& s, void* dst) {
+        if (std::fseek(f.get(), (long)s.offset, SEEK_SET) || std::fread(dst, 1, s.nbytes, f.get()) != s.nbytes)
+            throw std::runtime_error("gguf truncated");
+    }
+};
+
+void load_gguf_small(GgufPack& pack, Store& st) {
+    for (const auto& [name, s] : pack.table.tensors) {
+        if (name.rfind("small/", 0) != 0) continue;
+        Ten t;
+        t.dims.assign(s.shape.begin(), s.shape.end());
+        t.n = 1;
+        for (int d : t.dims) t.n *= (size_t)d;
+        if (s.type == 30) {
+            t.h.resize(t.n);
+            pack.read(s, t.h.data());
+        } else if (s.type == 0) {
+            t.f.resize(t.n);
+            pack.read(s, t.f.data());
+        } else {
+            throw std::runtime_error("gguf: " + name + " is neither f32 nor bf16");
+        }
+        st[name.substr(6)] = std::move(t);
+    }
 }
 
 inline float bf2f(uint16_t v) {
@@ -880,6 +926,7 @@ struct Model::Impl {
     std::vector<int> pause_ids;
     int breath_id = 7;
     std::string arch_path, weights_path;
+    std::unique_ptr<GgufPack> gguf;  // set for a GGUF pack: the decoder weights come from it too
     ~Impl() { bert.release(); wenc.release(); wdec.release(); tenc.release(); }
 };
 
@@ -908,9 +955,16 @@ std::unique_ptr<Model> Model::load(const std::string& dir, std::string* err) {
         impl->pause_ids = man.at("pause_ids").get<std::vector<int>>();
         impl->breath_id = man.value("breath_id", 7);
         impl->arch_path = dir + "/mithi_decoder_fp32_arch.json";
-        impl->weights_path = dir + "/mithi_decoder_fp32.bin";
         Store st;
-        load_msw(dir + "/mithi_small.msw", st);
+        const std::string gguf = dir + "/mithi-v1-flash-cpu.gguf";
+        if (std::ifstream(gguf, std::ios::binary).good()) {  // the published pack; local conversions write .bin/.msw
+            impl->gguf = std::make_unique<GgufPack>(gguf);
+            impl->weights_path = gguf;
+            load_gguf_small(*impl->gguf, st);
+        } else {
+            impl->weights_path = dir + "/mithi_decoder_fp32.bin";
+            load_msw(dir + "/mithi_small.msw", st);
+        }
         size_t bytes = 0;
         impl->bert.init(st, &bytes);
         impl->wenc.init(st, &bytes);
@@ -934,6 +988,25 @@ std::unique_ptr<Model> Model::load(const std::string& dir, std::string* err) {
 }
 
 std::unique_ptr<InferenceModel> Model::new_decoder() const {
+    // A GGUF pack hands tts08 each "decoder/" tensor as it loads; the file path is only the source's key.
+    struct Source {
+        std::string key;
+        ~Source() {
+            if (!key.empty()) set_weight_source(key, {});
+        }
+    } source;
+    if (GgufPack* pack = impl_->gguf.get()) {
+        source.key = impl_->weights_path;
+        set_weight_source(source.key, [pack](const std::string& name, std::vector<int32_t>& shape,
+                                             std::vector<uint8_t>& bytes) {
+            const auto it = pack->table.tensors.find("decoder/" + name);
+            if (it == pack->table.tensors.end()) return false;
+            shape.assign(it->second.shape.begin(), it->second.shape.end());
+            bytes.resize(it->second.nbytes);
+            pack->read(it->second, bytes.data());
+            return true;
+        });
+    }
     return std::make_unique<InferenceModel>(impl_->arch_path, impl_->weights_path, InferenceMemoryMode::Latency);
 }
 
