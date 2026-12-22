@@ -242,7 +242,7 @@ class RunnerPool {
         select_gpu(config, device.backend, device.index);
         auto& entry = config["models"].at(0);
         if (options_.threads) set_threads(entry, options_.threads);
-        if (!offload.is_null()) entry["options"]["offload"] = offload;
+        set_offload(entry, offload, device);
         std::ofstream output(path);
         output << config.dump(2) << '\n';
         output.close();
