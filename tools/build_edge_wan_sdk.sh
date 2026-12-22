@@ -173,7 +173,7 @@ elif [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     ggml_patches=(edge_ltx_cuda_bounded_transpose.patch edge_ggml_cuda_im2col_3d.patch)
 fi
 # Softmax and group norm reduce twice through the same shared memory; without a barrier a slow warp reads the second
-# reduction's value. As in ggml-org/llama.cpp#26385: drop this patch when the ggml pin contains it.
+# reduction's value. As in ggml-org/llama.cpp#26385: when the ggml pin contains it, only group_norm_temporal_f32 still needs this.
 [[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(edge_ggml_cuda_reduce_race.patch)
 # LTX audio-to-video conditioning applies on top of every backend's patch set.
 patches+=(edge_ltx_audio_conditioning.patch)

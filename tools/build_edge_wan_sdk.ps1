@@ -36,6 +36,9 @@ foreach ($patch in $patches) {
 if ($Backend -eq 'cpu') {
     Invoke-BuildCommand git @('-C', "$source/third_party/ggml", 'apply',
         (Join-Path $PSScriptRoot 'edge_ltx_cpu_im2col.patch'))
+} elseif ($Backend -eq 'cuda') {
+    Invoke-BuildCommand git @('-C', "$source/third_party/ggml", 'apply',
+        (Join-Path $PSScriptRoot 'edge_ggml_cuda_reduce_race.patch'))
 }
 
 $compatibility = Join-Path $PSScriptRoot 'edge_wan_msvc_compat.h'
