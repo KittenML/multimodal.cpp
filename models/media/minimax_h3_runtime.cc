@@ -348,7 +348,7 @@ class RequestModulation {
 
 // The blocks' weights on a device with its own memory. Resident layers are uploaded while the first step runs and stay; the
 // others take turns in two places, so that the next one crosses the bus while the block computes with the current one.
-// Resident layers are spread evenly over the model: each gives the bus one more block of time for the next upload.
+// Resident layers are spread over the model: each gives the bus one more block of time for the next upload.
 class DenoisingLayers {
  public:
   DenoisingLayers(ggml_backend_t backend, const MiniMaxH3Weights& model) : compute_(backend), model_(model) {
@@ -436,12 +436,23 @@ class DenoisingLayers {
     return allocated && (!copy_ || place.uploaded);
   }
 
-  size_t residents_before(size_t layer) const { return layer * resident_.size() / kLayerCount; }
-  bool is_resident(size_t layer) const { return residents_before(layer + 1) > residents_before(layer); }
+  // The order in which layers become resident. Steps of the golden ratio spread any number of them evenly, and one more or
+  // one less leaves the others where they are.
+  static size_t rank(size_t layer) {
+    static const auto ranks = [] {
+      const auto position = [](size_t index) { return std::fmod(double(index) * 0.6180339887498949, 1.0); };
+      std::array<size_t, kLayerCount> result{};
+      for (size_t index = 0; index < kLayerCount; ++index)
+        for (size_t other = 0; other < kLayerCount; ++other) result[index] += position(other) < position(index);
+      return result;
+    }();
+    return ranks[layer];
+  }
+  bool is_resident(size_t layer) const { return rank(layer) < resident_.size(); }
 
   // Where `layer` is or, for a streamed one that is nowhere yet, the place that does not hold `other`.
   Place& place_of(size_t layer, size_t other) {
-    if (is_resident(layer)) return resident_[residents_before(layer)];
+    if (is_resident(layer)) return resident_[rank(layer)];
     for (auto& place : streamed_)
       if (place.layer == layer) return place;
     return streamed_[streamed_[0].layer == other];
