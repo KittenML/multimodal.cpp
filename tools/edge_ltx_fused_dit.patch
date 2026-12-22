@@ -28,7 +28,7 @@ index bd0a7dc..3da142f 100644
      bool auto_fit() const { return auto_fit_; }
      bool free_params_immediately() const { return free_params_immediately_; }
 diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
-index c4afe80..17020aa 100644
+index c4afe80..42549a3 100644
 --- a/src/dit_models/pipelines/ltx2_pipeline.cpp
 +++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
 @@ -12,6 +12,8 @@
@@ -45,12 +45,12 @@ index c4afe80..17020aa 100644
      const bool diffusion_offload = runtime.dit_offload_params_to_cpu() ||
          runtime.plan_component_offload(loader, "model.diffusion_model", remaining);
 +    // ED_LTX_FUSED_DIT=auto: when the card can hold every part at once, keep the text encoder and the VAEs loaded too, even
-+    // if the options offload them. 12 GiB: decoding 49 frames at 768x448 in one piece takes 10.7, and the fused denoiser
-+    // keeps its weights only with 1.25 to spare.
++    // if the options offload them. 7 GiB: with BF16 the fused denoiser then keeps its weights too if 74.3 GiB are free for
++    // 49 frames at 768x448 (measured; the peak is 72.9), and the parts add up to 67.9 here.
 +    const char* fused_setting = std::getenv("ED_LTX_FUSED_DIT");
 +    if (fused_setting != nullptr && std::string_view(fused_setting) == "auto" && access("/dev/dxg", F_OK) != 0 &&
 +        runtime.dit_offload_params_to_cpu() && runtime.auto_allocate()) {
-+        size_t needed = size_t{12} << 30;
++        size_t needed = size_t{7} << 30;
 +        for (const char* part : {"model.diffusion_model", "text_encoders.llm", "first_stage_model", "audio_vae"}) {
 +            if (has_prefix(loader, part)) {
 +                needed += estimate_ltx_materialized_component_bytes(runtime.backend(), loader, {part});
