@@ -21,6 +21,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -34,6 +35,7 @@
 #include <vc/posix_process.h>
 #include <csignal>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 extern char** environ;
 #endif
@@ -1000,6 +1002,46 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
   return options;
 }
 
+namespace {
+
+std::string disk_of(const fs::path& folder) {
+#ifdef _WIN32
+  return fs::canonical(folder).root_name().string();
+#else
+  struct stat status {};
+  if (::stat(folder.c_str(), &status)) throw fs::filesystem_error("cannot read", folder, {errno, std::generic_category()});
+  return std::to_string(status.st_dev);
+#endif
+}
+
+// Stops before the first byte. A download that cannot fit would fill the disk and fail after that.
+void check_disk_space(const fs::path& files_dir, const std::vector<std::string>& files) {
+  struct Disk { std::uintmax_t needed = 0, available = 0; fs::path folder; };
+  std::map<std::string, Disk> disks;  // a model's folder can be a link to another disk
+  std::error_code error;
+  for (const auto& file : files) {
+    if (regular_file(files_dir / file)) continue;
+    auto folder = (files_dir / file).parent_path();
+    while (!fs::exists(folder, error)) folder = folder.parent_path();
+    const auto space = fs::space(folder, error);
+    if (error || !space.capacity) continue;  // some network mounts do not tell
+    const auto size = release().at("sizes").value(file, std::uintmax_t{0});
+    const auto partial = partial_path(files_dir / file);
+    auto& disk = disks[disk_of(folder)];
+    disk.needed += size - (regular_file(partial) ? std::min(size, fs::file_size(partial)) : 0);
+    disk.available = space.available;
+    disk.folder = folder;
+  }
+  for (const auto& [_, disk] : disks) {
+    if (disk.needed <= disk.available) continue;
+    throw DownloadError("not enough disk space in " + disk.folder.string() + ": " + format_size(disk.needed) + " needed, " +
+                            format_size(disk.available) + " free",
+                        "free space, or set MULTIMODAL_HOME to a folder on another disk");
+  }
+}
+
+}  // namespace
+
 PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
   try {
     if (files.empty()) return {};
@@ -1012,6 +1054,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     CacheLock lock(files_dir / ".lock", options);
     std::optional<CacheLock> model_lock;
     if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
+    check_disk_space(files_dir, files);
     const Claim claim(files_dir, marker, names, options);
     PullResult result;
     std::uint64_t present = 0;
