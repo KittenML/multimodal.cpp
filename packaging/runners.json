@@ -5,6 +5,17 @@
     "macos-arm64-metal": "macos-arm64-cpu",
     "windows-x64-cuda": "windows-x64-cpu"
   },
+  "ggml_sdk": {
+    "linux-x64-cpu": ["-G", "Ninja", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"],
+    "linux-x64-cuda": ["-G", "Ninja", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=OpenBLAS", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON", "-DGGML_CUDA_GRAPHS=ON"],
+    "linux-x64-rocm": ["-G", "Ninja", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_HIP=ON", "-DCMAKE_HIP_ARCHITECTURES=${arch}", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=OpenBLAS", "-DCMAKE_PREFIX_PATH=/opt/rocm", "-DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm", "-DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"],
+    "linux-arm64-cpu": ["-G", "Ninja", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON", "-DCMAKE_C_COMPILER=gcc-14", "-DCMAKE_CXX_COMPILER=g++-14"],
+    "macos-arm64-metal": ["-G", "Ninja", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=Apple", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_BACKEND_DL=ON", "-DGGML_OPENMP=OFF"],
+    "macos-arm64-cpu": ["-G", "Ninja", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_METAL=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_BACKEND_DL=ON", "-DGGML_OPENMP=OFF"],
+    "windows-x64-cpu": ["-G", "Visual Studio 17 2022", "-A", "x64"],
+    "windows-x64-cuda": ["-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+    "android-arm64": ["-G", "Ninja", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16", "-DGGML_OPENMP=ON", "-DGGML_LLAMAFILE=ON"]
+  },
   "platforms": {
     "linux-x64-cpu": {
       "kokoro": {
@@ -50,19 +61,20 @@
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU="],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper-${backend}"],
           ["git", "-C", "${downloads}/whisper-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/whisper.cpp.git", "d2c6f05a46dacf663e357bcf0ed40f542a72825d"],
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF"],
+          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
-          ["bash", "-euo", "pipefail", "-c", "cp \"${downloads}/whisper-${backend}/ggml/include/\"*.h \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper-${backend}/LICENSE", "${sdk}/share/licenses/whisper.cpp/LICENSE"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],
@@ -86,20 +98,13 @@
       },
       "indic": {
         "models": ["indic-conformer", "indic-conformer-nemo-hi"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${sdk}/ggml", "-DMM_INDIC_ORT_ROOT=${sdk}/onnxruntime-linux-x64-1.20.1"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_INDIC_ORT_ROOT=${sdk}/onnxruntime-linux-x64-1.20.1"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "models/indic/cpu/tools/fetch_ort.sh", "${sdk}"],
-          ["git", "init", "-q", "${downloads}/indic-ggml-${backend}"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "2e0321200c448d94b3528ff69e432125967a8430"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/indic-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}/ggml", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/ggml/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/indic-ggml-${backend}/LICENSE", "${sdk}/ggml/share/licenses/ggml/LICENSE"]
+          ["bash", "models/indic/cpu/tools/fetch_ort.sh", "${sdk}"]
         ],
-        "sdk_dirs": ["${sdk}/ggml", "${sdk}/onnxruntime-linux-x64-1.20.1"]
+        "sdk_dirs": ["${ggml}", "${sdk}/onnxruntime-linux-x64-1.20.1"],
+        "shared_ggml": true
       },
       "turbo": {
         "models": ["chatterbox-turbo", "chatterbox-turbo-clone"],
@@ -115,15 +120,16 @@
         "sdk_dirs": ["${sdk}/clone", "${sdk}/ort"]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-linux-x64-1.23.2"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
+          ["bash", "-euo", "pipefail", "-c", "cp -L \"$(gcc -print-file-name=libgomp.so.1)\" \"${sdk}/lite/lib/libgomp.so.1\""],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy", "${root}/models/kitten_tts/lite/LICENSE", "${root}/models/kitten_tts/lite/NOTICE", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy_directory", "${root}/models/kitten_tts/lite/licenses", "${sdk}/lite/share/licenses/kitten-tts/licenses"]
@@ -147,33 +153,17 @@
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml-${backend}"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/media-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "nemotron-3.5-asr-streaming", "nemotron-3-diarization"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;nemotron_asr;nemotron_diar", "-DCMAKE_PREFIX_PATH=${sdk}"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;nemotron_asr;nemotron_diar", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       }
     },
     "linux-x64-cuda": {
@@ -189,7 +179,7 @@
       },
       "kyutai": {
         "models": ["kyutai"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;kyutai"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;kyutai", "-DMM_KYUTAI_SHARED_CUBLAS=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
       },
       "mithi": {
@@ -199,8 +189,18 @@
       },
       "vieneu": {
         "models": ["vieneu-v3-turbo"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;vieneu"],
-        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"]
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;vieneu", "-DMM_VIENEU_SHARED_CUBLAS=ON"],
+        "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
+        "sdk": [
+          ["git", "init", "-q", "${downloads}/sea-g2p"],
+          ["git", "-C", "${downloads}/sea-g2p", "fetch", "--depth", "1", "https://github.com/pnnbao97/sea-g2p.git", "e825173f235d08ea19315b2b279fb11153b44cea"],
+          ["git", "-C", "${downloads}/sea-g2p", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
+          ["cargo", "build", "--manifest-path", "${downloads}/sea-g2p/Cargo.toml", "--locked", "--release", "--no-default-features", "--features", "capi", "--jobs", "${jobs}", "--target-dir", "${build}-dep"],
+          ["cmake", "-E", "make_directory", "${sdk}/sea-g2p/lib", "${sdk}/sea-g2p/share/licenses/sea-g2p"],
+          ["cmake", "-E", "copy", "${build}-dep/release/libsea_g2p_rs.so", "${sdk}/sea-g2p/lib"],
+          ["cmake", "-E", "copy", "${downloads}/sea-g2p/LICENSE", "${sdk}/sea-g2p/share/licenses/sea-g2p/LICENSE"]
+        ],
+        "sdk_dirs": ["${sdk}/sea-g2p"]
       },
       "qwen-tts": {
         "models": ["qwen3-tts-base", "qwen3-tts-custom"],
@@ -215,12 +215,12 @@
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "cuda", "${arch}", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2"]
+          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "cuda", "${arch}", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2;chatterbox_turbo"]
         ]
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=CUDA"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=CUDA", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper-${backend}"],
@@ -228,13 +228,14 @@
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_greedy_probability.patch"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_cuda_tail_logits.patch"],
-          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DGGML_NATIVE=OFF"],
+          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_CUDA"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
-          ["bash", "-euo", "pipefail", "-c", "cp \"${downloads}/whisper-${backend}/ggml/include/\"*.h \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper-${backend}/LICENSE", "${sdk}/share/licenses/whisper.cpp/LICENSE"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten2": {
         "models": ["kitten-tts-2-gguf"],
@@ -253,16 +254,20 @@
         ]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-linux-x64-gpu-1.23.2"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-gpu-1.23.2.tgz", "-o", "${downloads}/ort-gpu-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-gpu-1.23.2.tgz", "-C", "${sdk}"],
           ["bash", "-euo", "pipefail", "-c", "rm -f \"${sdk}\"/onnxruntime-linux-x64-gpu-1.23.2/lib/libonnxruntime_providers_tensorrt.so"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep/cuda", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_CUDA_LIBRARY=ON", "-DENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON"],
+          ["cmake", "--build", "${build}-dep/cuda", "--target", "kt08_cuda", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep/cuda", "--component", "cuda_library", "--prefix", "${sdk}/lite"],
+          ["bash", "-euo", "pipefail", "-c", "cp -L \"$(gcc -print-file-name=libgomp.so.1)\" \"${sdk}/lite/lib/libgomp.so.1\""],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy", "${root}/models/kitten_tts/lite/LICENSE", "${root}/models/kitten_tts/lite/NOTICE", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy_directory", "${root}/models/kitten_tts/lite/licenses", "${sdk}/lite/share/licenses/kitten-tts/licenses"]
@@ -284,27 +289,16 @@
       },
       "indic": {
         "models": ["indic-conformer"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${sdk}/ggml"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/indic-ggml-${backend}"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "2e0321200c448d94b3528ff69e432125967a8430"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/indic-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}/ggml", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DGGML_NATIVE=OFF", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=OpenBLAS"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/ggml/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/indic-ggml-${backend}/LICENSE", "${sdk}/ggml/share/licenses/ggml/LICENSE"]
-        ],
-        "sdk_dirs": ["${sdk}/ggml"]
+        "sdk_dirs": ["${ggml}"],
+        "shared_ggml": true
       },
       "turbo": {
         "models": ["chatterbox-turbo"],
         "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;turbo;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "cuda", "${arch}", "patched", "chatterbox_turbo"]
-        ]
+        "sdk_owner": "ggml-tts"
       },
       "gguf-asr": {
         "models": ["qwen3-asr", "parakeet"],
@@ -316,33 +310,17 @@
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml-${backend}"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/media-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DGGML_NATIVE=OFF", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=OpenBLAS"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "nemotron-3.5-asr-streaming", "nemotron-3-diarization"],
-        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;nemotron_asr;nemotron_diar", "-DCMAKE_PREFIX_PATH=${sdk}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+        "configure": ["cmake", "--preset", "cuda", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;nemotron_asr;nemotron_diar", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_CUDA=ON", "-DGGML_CUDA_GRAPHS=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       }
     },
     "linux-x64-rocm": {
@@ -384,25 +362,26 @@
         "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "rocm", "${arch}", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2"]
+          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "rocm", "${arch}", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2;chatterbox_turbo"]
         ]
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=HIP"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=HIP", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper-${backend}"],
           ["git", "-C", "${downloads}/whisper-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/whisper.cpp.git", "d2c6f05a46dacf663e357bcf0ed40f542a72825d"],
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/whisper-${backend}", "apply", "${root}/tools/whisper_greedy_probability.patch"],
-          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_HIP=ON", "-DAMDGPU_TARGETS=${arch}", "-DGGML_NATIVE=OFF"],
+          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_CUDA"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
-          ["bash", "-euo", "pipefail", "-c", "cp \"${downloads}/whisper-${backend}/ggml/include/\"*.h \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper-${backend}/LICENSE", "${sdk}/share/licenses/whisper.cpp/LICENSE"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten2": {
         "models": ["kitten-tts-2-gguf"],
@@ -429,33 +408,22 @@
         ],
         "env": {
           "MM_EDGE_GPU": "rocm",
+          "MM_EDGE_LTX_COMPACT": "1",
           "MM_EDGE_EXTRA_CMAKE": "-DGGML_NATIVE=OFF"
         }
       },
       "indic": {
         "models": ["indic-conformer"],
-        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${sdk}/ggml;/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
+        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/indic-ggml-${backend}"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "2e0321200c448d94b3528ff69e432125967a8430"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/indic-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}/ggml", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_HIP=ON", "-DCMAKE_HIP_ARCHITECTURES=${arch}", "-DGGML_NATIVE=OFF", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=OpenBLAS", "-DCMAKE_PREFIX_PATH=/opt/rocm", "-DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm", "-DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/ggml/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/indic-ggml-${backend}/LICENSE", "${sdk}/ggml/share/licenses/ggml/LICENSE"]
-        ],
-        "sdk_dirs": ["${sdk}/ggml"]
+        "sdk_dirs": ["${ggml}"],
+        "shared_ggml": true
       },
       "turbo": {
         "models": ["chatterbox-turbo"],
-        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;turbo;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}/ggml", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
+        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;turbo;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/ggml/share/licenses/audio.cpp\" \"${sdk}/ggml/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/ggml/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/ggml/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}/ggml", "rocm", "${arch}", "patched", "chatterbox_turbo"]
-        ],
-        "sdk_dirs": ["${sdk}/ggml"]
+        "sdk_owner": "ggml-tts"
       },
       "gguf-asr": {
         "models": ["qwen3-asr", "parakeet"],
@@ -477,34 +445,17 @@
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${sdk};/opt/rocm", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml-${backend}"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "apply", "${root}/tools/flux_q8f16_ggml.patch"],
-          ["cmake", "-S", "${downloads}/media-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_HIP=ON", "-DCMAKE_HIP_ARCHITECTURES=${arch}", "-DGGML_NATIVE=OFF", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=OpenBLAS", "-DCMAKE_PREFIX_PATH=/opt/rocm", "-DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm", "-DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk};/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
+        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_HIP=ON", "-DCMAKE_HIP_ARCHITECTURES=${arch}", "-DCMAKE_PREFIX_PATH=/opt/rocm", "-DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm", "-DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       }
     },
     "linux-arm64-cpu": {
@@ -541,19 +492,20 @@
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=", "-DMM_CPU_ISA=NEON"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=", "-DMM_CPU_ISA=NEON", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper-${backend}"],
           ["git", "-C", "${downloads}/whisper-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/whisper.cpp.git", "d2c6f05a46dacf663e357bcf0ed40f542a72825d"],
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF"],
+          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
-          ["bash", "-euo", "pipefail", "-c", "cp \"${downloads}/whisper-${backend}/ggml/include/\"*.h \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper-${backend}/LICENSE", "${sdk}/share/licenses/whisper.cpp/LICENSE"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],
@@ -577,43 +529,26 @@
       },
       "indic": {
         "models": ["indic-conformer"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${sdk}/ggml", "-DMM_CPU_ISA=NEON"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/indic-ggml-${backend}"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "2e0321200c448d94b3528ff69e432125967a8430"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/indic-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}/ggml", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/ggml/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/indic-ggml-${backend}/LICENSE", "${sdk}/ggml/share/licenses/ggml/LICENSE"]
-        ],
-        "sdk_dirs": ["${sdk}/ggml"]
+        "sdk_dirs": ["${ggml}"],
+        "shared_ggml": true
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml-${backend}"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/media-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-linux-aarch64-1.23.2", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-aarch64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
@@ -653,18 +588,10 @@
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_CPU_ISA=NEON"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_BACKEND_DL=ON", "-DGGML_CPU_ALL_VARIANTS=ON", "-DCMAKE_C_COMPILER=gcc-14", "-DCMAKE_CXX_COMPILER=g++-14"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       }
     },
     "macos-arm64-metal": {
@@ -689,24 +616,25 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "metal", "", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2"]
+          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "metal", "", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2;chatterbox_turbo"]
         ]
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=METAL"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=METAL", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper-${backend}"],
           ["git", "-C", "${downloads}/whisper-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/whisper.cpp.git", "d2c6f05a46dacf663e357bcf0ed40f542a72825d"],
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_NATIVE=OFF"],
+          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_METAL"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
-          ["bash", "-euo", "pipefail", "-c", "cp \"${downloads}/whisper-${backend}/ggml/include/\"*.h \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper-${backend}/LICENSE", "${sdk}/share/licenses/whisper.cpp/LICENSE"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],
@@ -730,27 +658,16 @@
       },
       "indic": {
         "models": ["indic-conformer"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${sdk}/ggml"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/indic-ggml-${backend}"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "2e0321200c448d94b3528ff69e432125967a8430"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/indic-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}/ggml", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_OPENMP=OFF", "-DGGML_NATIVE=OFF"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/ggml/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/indic-ggml-${backend}/LICENSE", "${sdk}/ggml/share/licenses/ggml/LICENSE"]
-        ],
-        "sdk_dirs": ["${sdk}/ggml"]
+        "sdk_dirs": ["${ggml}"],
+        "shared_ggml": true
       },
       "turbo": {
         "models": ["chatterbox-turbo"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_CPU_ISA=NEON", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "metal", "", "patched", "chatterbox_turbo"]
-        ]
+        "sdk_owner": "ggml-tts"
       },
       "gguf-asr": {
         "models": ["qwen3-asr", "parakeet"],
@@ -768,33 +685,17 @@
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml-${backend}"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/media-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DGGML_NATIVE=OFF", "-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON", "-DGGML_BLAS=ON", "-DGGML_BLAS_VENDOR=Apple", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/cohere-ggml-${backend}"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/cohere-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/cohere-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DGGML_METAL=ON", "-DGGML_METAL_EMBED_LIBRARY=ON"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/cohere-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       }
     },
     "macos-arm64-cpu": {
@@ -831,19 +732,20 @@
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper-${backend}"],
           ["git", "-C", "${downloads}/whisper-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/whisper.cpp.git", "d2c6f05a46dacf663e357bcf0ed40f542a72825d"],
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_NATIVE=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
-          ["bash", "-euo", "pipefail", "-c", "cp \"${downloads}/whisper-${backend}/ggml/include/\"*.h \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper-${backend}/LICENSE", "${sdk}/share/licenses/whisper.cpp/LICENSE"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],
@@ -867,43 +769,26 @@
       },
       "indic": {
         "models": ["indic-conformer"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${sdk}/ggml", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/indic-ggml-${backend}"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "2e0321200c448d94b3528ff69e432125967a8430"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/indic-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}/ggml", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_NATIVE=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/ggml/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/indic-ggml-${backend}/LICENSE", "${sdk}/ggml/share/licenses/ggml/LICENSE"]
-        ],
-        "sdk_dirs": ["${sdk}/ggml"]
+        "sdk_dirs": ["${ggml}"],
+        "shared_ggml": true
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml-${backend}"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/media-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=@loader_path", "-DGGML_NATIVE=OFF", "-DGGML_METAL=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-osx-arm64-1.23.2", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_ARM_DOTPROD=ON", "-DENABLE_CUDA=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_ARM_DOTPROD=ON", "-DENABLE_CUDA=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
@@ -1006,13 +891,13 @@
         ]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-win-x64-1.23.2", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk": [
           ["curl.exe", "--fail", "--location", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip", "-o", "${downloads}/ort.zip"],
           ["tar.exe", "-xf", "${downloads}/ort.zip", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kitten_tts08"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/kitten-tts"],
@@ -1023,19 +908,20 @@
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU="],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper.cpp"],
           ["git", "-C", "${downloads}/whisper.cpp", "fetch", "--depth", "1", "https://github.com/ggml-org/whisper.cpp.git", "d2c6f05a46dacf663e357bcf0ed40f542a72825d"],
           ["git", "-C", "${downloads}/whisper.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/whisper.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_NATIVE=OFF", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}"],
+          ["cmake", "-S", "${downloads}/whisper.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--config", "Release"],
-          ["pwsh", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; Copy-Item \"${downloads}/whisper.cpp/ggml/include/*.h\" \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper.cpp/LICENSE", "${sdk}/share/licenses/whisper.cpp"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "gguf-asr": {
         "models": ["qwen3-asr", "parakeet"],
@@ -1095,6 +981,8 @@
           ["git", "-C", "${downloads}/llama.cpp", "fetch", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", "9048bad8d6e3a0f9f1726e238e451181c7e02613"],
           ["git", "-C", "${downloads}/llama.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama.cpp.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama-audio-groups.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama-arm-packed.patch"],
           ["cmake", "-S", "${root}/models/kitten_asr/kasr", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKASR_LLAMA_DIR=${downloads}/llama.cpp", "-DGGML_HIP=OFF", "-DGGML_METAL=OFF", "-DGGML_VULKAN=OFF"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kasr"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "sdk", "--prefix", "${sdk}"]
@@ -1102,24 +990,17 @@
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml"],
-          ["git", "-C", "${downloads}/media-ggml", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/media-ggml", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_NATIVE=OFF", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}"],
-          ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep", "--config", "Release"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml/LICENSE", "${sdk}/share/licenses/ggml"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       },
       "indic": {
         "models": ["indic-conformer"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${downloads}/../../image/sdk", "-DMM_INDIC_CPU=OFF", "-DMM_INDIC_PHONE=ON", "-DMM_INDIC_GGML=ON"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_INDIC_CPU=OFF", "-DMM_INDIC_PHONE=ON", "-DMM_INDIC_GGML=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk_dirs": ["${downloads}/../../image/sdk"]
+        "sdk_dirs": ["${ggml}"],
+        "shared_ggml": true
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
@@ -1146,19 +1027,20 @@
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=CUDA"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;whisper", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=CUDA", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper.cpp"],
           ["git", "-C", "${downloads}/whisper.cpp", "fetch", "--depth", "1", "https://github.com/ggml-org/whisper.cpp.git", "d2c6f05a46dacf663e357bcf0ed40f542a72825d"],
           ["git", "-C", "${downloads}/whisper.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/whisper.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_NATIVE=OFF", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
+          ["cmake", "-S", "${downloads}/whisper.cpp", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DCMAKE_CXX_FLAGS=-DGGML_USE_CUDA"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--config", "Release"],
-          ["pwsh", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; Copy-Item \"${downloads}/whisper.cpp/ggml/include/*.h\" \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper.cpp/LICENSE", "${sdk}/share/licenses/whisper.cpp"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "gguf-asr": {
         "models": ["qwen3-asr", "parakeet"],
@@ -1218,6 +1100,9 @@
           ["git", "-C", "${downloads}/llama.cpp", "fetch", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", "9048bad8d6e3a0f9f1726e238e451181c7e02613"],
           ["git", "-C", "${downloads}/llama.cpp", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
           ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama.cpp.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama-audio-groups.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama-arm-packed.patch"],
+          ["git", "-C", "${downloads}/llama.cpp", "apply", "${root}/models/kitten_asr/kasr/llama.cpp-cuda-packed.patch"],
           ["cmake", "-S", "${root}/models/kitten_asr/kasr", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKASR_LLAMA_DIR=${downloads}/llama.cpp", "-DGGML_HIP=OFF", "-DGGML_METAL=OFF", "-DGGML_VULKAN=OFF", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kasr"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "sdk", "--prefix", "${sdk}"]
@@ -1225,18 +1110,10 @@
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml"],
-          ["git", "-C", "${downloads}/media-ggml", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml", "-c", "core.autocrlf=false", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/media-ggml", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_NATIVE=OFF", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}"],
-          ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep", "--config", "Release"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml/LICENSE", "${sdk}/share/licenses/ggml"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       }
     },
     "android-arm64": {
@@ -1263,32 +1140,31 @@
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "android", "", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2"]
+          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "android", "", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2;chatterbox_turbo"]
         ]
       },
       "turbo": {
         "models": ["chatterbox-turbo"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "android", "", "patched", "chatterbox_turbo"]
-        ]
+        "sdk_owner": "ggml-tts"
       },
       "whisper": {
         "models": ["whisper-turbo"],
-        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU="],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;whisper", "-DMM_WHISPER_CPP_ROOT=${sdk}", "-DMM_WHISPER_CPP_GPU=", "-DMM_WHISPER_USE_INSTALLED_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["git", "init", "-q", "${downloads}/whisper-${backend}"],
           ["git", "-C", "${downloads}/whisper-${backend}", "fetch", "--depth", "1", "https://github.com/ggml-org/whisper.cpp.git", "d2c6f05a46dacf663e357bcf0ed40f542a72825d"],
           ["git", "-C", "${downloads}/whisper-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"],
+          ["cmake", "-S", "${downloads}/whisper-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_EXAMPLES=OFF", "-DWHISPER_BUILD_SERVER=OFF", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DWHISPER_USE_SYSTEM_GGML=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
           ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep"],
-          ["bash", "-euo", "pipefail", "-c", "cp \"${downloads}/whisper-${backend}/ggml/include/\"*.h \"${sdk}/include/\""],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/whisper.cpp"],
           ["cmake", "-E", "copy", "${downloads}/whisper-${backend}/LICENSE", "${sdk}/share/licenses/whisper.cpp/LICENSE"]
-        ]
+        ],
+        "shared_ggml": true,
+        "sdk_dirs": ["${sdk}", "${ggml}"]
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],
@@ -1313,39 +1189,24 @@
       },
       "indic": {
         "models": ["indic-conformer", "indic-conformer-nemo-hi"],
-        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${sdk}/ggml", "-DMM_INDIC_ORT_ROOT=${sdk}/onnxruntime-android-1.23.2"],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_INDIC_ORT_ROOT=${sdk}/onnxruntime-android-1.23.2"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["curl", "-fL", "--retry", "3", "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.23.2/onnxruntime-android-1.23.2.aar", "-o", "${downloads}/ort-1.23.2.aar"],
-          ["bash", "-euo", "pipefail", "-c", "echo '82048d1f462218adae4ba76477089ab0ba76093d84f733540066db1a8ba6b827  ${downloads}/ort-1.23.2.aar' | sha256sum -c -\nunzip -oq \"${downloads}/ort-1.23.2.aar\" -d \"${downloads}/ort-aar\"\nmkdir -p \"${sdk}/onnxruntime-android-1.23.2/include\" \"${sdk}/onnxruntime-android-1.23.2/lib\" \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime\"\ncp \"${downloads}/ort-aar/headers/\"*.h \"${sdk}/onnxruntime-android-1.23.2/include/\"\ncp \"${downloads}/ort-aar/jni/arm64-v8a/libonnxruntime.so\" \"${sdk}/onnxruntime-android-1.23.2/lib/\"\ncurl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/LICENSE -o \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime/LICENSE\"\ncurl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/ThirdPartyNotices.txt -o \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime/ThirdPartyNotices.txt\""],
-          ["git", "init", "-q", "${downloads}/indic-ggml-${backend}"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "2e0321200c448d94b3528ff69e432125967a8430"],
-          ["git", "-C", "${downloads}/indic-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/indic-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}/ggml", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/ggml/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/indic-ggml-${backend}/LICENSE", "${sdk}/ggml/share/licenses/ggml/LICENSE"]
+          ["bash", "-euo", "pipefail", "-c", "echo '82048d1f462218adae4ba76477089ab0ba76093d84f733540066db1a8ba6b827  ${downloads}/ort-1.23.2.aar' | sha256sum -c -\nunzip -oq \"${downloads}/ort-1.23.2.aar\" -d \"${downloads}/ort-aar\"\nmkdir -p \"${sdk}/onnxruntime-android-1.23.2/include\" \"${sdk}/onnxruntime-android-1.23.2/lib\" \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime\"\ncp \"${downloads}/ort-aar/headers/\"*.h \"${sdk}/onnxruntime-android-1.23.2/include/\"\ncp \"${downloads}/ort-aar/jni/arm64-v8a/libonnxruntime.so\" \"${sdk}/onnxruntime-android-1.23.2/lib/\"\ncurl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/LICENSE -o \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime/LICENSE\"\ncurl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/ThirdPartyNotices.txt -o \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime/ThirdPartyNotices.txt\""]
         ],
-        "sdk_dirs": ["${sdk}/ggml", "${sdk}/onnxruntime-android-1.23.2"]
+        "sdk_dirs": ["${ggml}", "${sdk}/onnxruntime-android-1.23.2"],
+        "shared_ggml": true
       },
       "image": {
         "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
-        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${sdk}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/media-ggml-${backend}"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/media-ggml-${backend}", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/media-ggml-${backend}", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/media-ggml-${backend}/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-android-1.23.2"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -1404,18 +1265,10 @@
       },
       "cohere-asr": {
         "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${sdk}"],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["git", "init", "-q", "${downloads}/cohere-ggml"],
-          ["git", "-C", "${downloads}/cohere-ggml", "fetch", "--depth", "1", "https://github.com/ggml-org/ggml.git", "4b326040f9303c302abf1ab9703261be2286b167"],
-          ["git", "-C", "${downloads}/cohere-ggml", "checkout", "--detach", "FETCH_HEAD"],
-          ["cmake", "-S", "${downloads}/cohere-ggml", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DGGML_BUILD_TESTS=OFF", "-DGGML_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=ON", "-DCMAKE_INSTALL_PREFIX=${sdk}", "-DCMAKE_INSTALL_RPATH=$ORIGIN", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16"],
-          ["cmake", "--build", "${build}-dep", "--parallel", "${jobs}"],
-          ["cmake", "--install", "${build}-dep"],
-          ["cmake", "-E", "make_directory", "${sdk}/share/licenses/ggml"],
-          ["cmake", "-E", "copy", "${downloads}/cohere-ggml/LICENSE", "${sdk}/share/licenses/ggml/LICENSE"]
-        ]
+        "shared_ggml": true,
+        "sdk_dirs": ["${ggml}"]
       }
     }
   },

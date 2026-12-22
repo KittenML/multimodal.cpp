@@ -40,7 +40,7 @@ struct MiniMaxH3VaeRotary {
 
 MiniMaxH3VaeRotary minimax_h3_vae_rotary(size_t latent_height, size_t latent_width);
 
-// The FP32 decoder operates on a single untiled latent image. The returned tensor contains 16 × 16 RGB patches.
+// The FP32 decoder operates on latent tiles of one size, [channels, patches, tiles]. The returned tensor contains 16 × 16 RGB patches.
 ggml_tensor* minimax_h3_vae_decode(ggml_context* context,
                                   ggml_tensor* latent,
                                   ggml_tensor* zero_token,

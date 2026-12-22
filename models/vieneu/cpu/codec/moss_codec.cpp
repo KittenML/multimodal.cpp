@@ -3,7 +3,7 @@
 // dot products use explicit FMA with a fixed per-row K order).
 #include "moss_codec.h"
 
-#include "../mapped_pack.h"
+#include "../vcpk.h"
 #if !defined(__aarch64__)
 #include <immintrin.h>
 #endif
@@ -38,7 +38,7 @@ constexpr StageSpec kSt[4] = {{192, 768, 4, 500, 4}, {384, 768, 2, 800, 8}, {384
 const float kQKScale = std::sqrt(1.0f / std::sqrt(64.0f));
 constexpr float kLnEps = 9.999999747378752e-06f;
 
-struct Entry { char name[64]; uint32_t dtype, ndim; uint64_t shape[4]; uint64_t offset, nbytes; };
+using Entry = vcvn::VcpkEntry;
 
 // fp32 [K][N] row-major -> panels [N/16][K][16]
 std::vector<float> to_panels(const float* W, int K, int N) {
@@ -133,21 +133,18 @@ std::unique_ptr<Codec> Codec::load(const std::string& path, std::string* err) {
   bool ok = true;
   std::string why;
   do {
-    if (size < 16 || memcmp(p, "VCPKv001", 8) != 0) { ok = false; why = "bad codec pack magic"; break; }
-    uint64_t ne;
-    memcpy(&ne, p + 8, 8);
-    std::unordered_map<std::string, const Entry*> idx;
-    const Entry* e = (const Entry*)(p + 16);
-    for (uint64_t i = 0; i < ne; ++i) idx[std::string(e[i].name)] = &e[i];
+    std::vector<Entry> entries;
+    if (!vcvn::vcpk_entries(p, size, &entries, &why)) { ok = false; why = "codec pack: " + why + " " + path; break; }
+    std::unordered_map<std::string, Entry> idx;
+    for (const Entry& e : entries) idx[e.name] = e;
     auto get = [&](const std::string& name, size_t count) -> const float* {
       auto it = idx.find(name);
-      if (it == idx.end() || it->second->dtype != 0 || it->second->nbytes != count * 4 ||
-          it->second->offset + it->second->nbytes > size) {
+      if (it == idx.end() || it->second.dtype != 0 || it->second.nbytes != count * 4) {
         ok = false;
         why = "codec pack: missing or bad tensor " + name;
         return nullptr;
       }
-      return (const float*)(p + it->second->offset);
+      return (const float*)(p + it->second.offset);
     };
     auto vec = [&](const std::string& name, size_t count) {
       const float* f = get(name, count);

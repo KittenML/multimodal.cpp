@@ -19,9 +19,9 @@ Leave off `:precision` to use the selected device's default for the model. An ex
 | `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
 | `--offload auto\|none\|SIZE` | Set offloading for models that support it. A size such as `12GB` sets the device memory budget. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
-| `--set key=value` | Set a model parameter. Repeat for additional parameters. |
+| `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
-| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. |
+| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it. For images, `--size auto` leaves the size to the model. |
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
@@ -114,7 +114,7 @@ multimodal run ltx-2.5:f32 "A red kite sways over a grassy field" --device cuda:
 
 ```text
 error: ltx-2.5:f32 is not available on CUDA
-hint: available here: q8_0 (default), q4_k
+hint: available here: q8_0 (default), bf16, q4_k
 ```
 
 An out-of-range parameter gets the accepted range.

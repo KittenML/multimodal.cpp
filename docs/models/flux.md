@@ -50,6 +50,12 @@ The CUDA build accepts boxes with normalized coordinates in `[y_min,x_min,y_max,
 multimodal run flux 'A grassy field' --size 512x512 --steps 8 --set 'boxes=[{"bbox":[0.1,0.1,0.4,0.4],"desc":"red kite"}]' -o layout.png
 ```
 
+Windows PowerShell 5.1 drops unescaped quotes inside an argument and splits a value holding escaped quotes at its spaces, so there use:
+
+```powershell
+multimodal run flux 'A grassy field' --size 512x512 --steps 8 --set 'boxes=[{\"bbox\":[0.1,0.1,0.4,0.4],\"desc\":\"kite\"}]' -o layout.png
+```
+
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
@@ -57,9 +63,35 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > layout.png
 ```
 
+### Generation settings
+
+Set any of these with `--set name=value`, or under the same name in the HTTP request. `size`, `steps` and `seed` also have flags of their own.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `size`, or `width` and `height` | 64 to 1024, multiples of 16; `auto` leaves the size to the model | 512x512 |
+| `steps` | 1 to 100 | 16 |
+| `seed` | 0 or more; -1 picks one and reports it | 417 |
+| `flow_shift` | above 0, up to 20. Higher values spend more of the steps on the layout, lower values on detail | 16 |
+| `boxes` | a list of [layout boxes](#layout-boxes) | none |
+| `guidance_scale` | 1, the value this distilled model was made for | 1 |
+
+```sh
+multimodal run flux 'A red kite over a grassy field' --size 768x512 --steps 8 --seed -1 --set flow_shift=8 -o settings.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"flux","prompt":"A red kite over a grassy field","size":"768x512","steps":8,"seed":-1,"flow_shift":8}' \
+  | jq -er .image_b64 | base64 -d > settings.png
+```
+
+For `--offload`, FLUX treats a size such as `12GB` like `auto`.
+
 ## Precision and memory
 
-Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 used about 11 GB of device memory at 1024×1024, and Q4_K used about 8.5 GB. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
+Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 uses about 10 GB of device memory at 1024×1024, and Q4_K uses about 7.5 GB; ROCm uses about the same. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
 
 For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
 

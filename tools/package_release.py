@@ -10,25 +10,22 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 
 from iphone_tools import stage_iphone
-from package_runtime import bundle_release, prepare_runtimes
-
-
-def sha256_stream(stream):
-    """SHA-256 of an open binary stream (hashlib.file_digest needs Python 3.11; macOS ships 3.9)."""
-    digest = hashlib.sha256()
-    for block in iter(lambda: stream.read(1 << 20), b""):
-        digest.update(block)
-    return digest.hexdigest()
+from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-KITTEN_ENGINES = {"kitten-tts": "models/kitten_tts/lite", "kitten-asr": "models/kitten_asr/kasr"}
+KITTEN_ENGINES = {
+    "kitten-tts": "models/kitten_tts/lite",
+    "kitten-asr": "models/kitten_asr/kasr",
+    "video": "models/media/ltx25_cuda",
+}
 KILLED = re.compile(r"\bKilled\b|\bsignal\s*:?\s*9\b|\bSIGKILL\b", re.IGNORECASE)
 
 
@@ -61,14 +58,96 @@ def expand(value, variables):
     return re.sub(r"\$\{([a-z]+)\}", lambda match: str(variables[match[1]]), value)
 
 
-def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
+def remove_sdk_cache(directory):
+    def retry_read_only(remove, filename, error):
+        if not isinstance(error[1], PermissionError):
+            raise error[1]
+        # Git marks pack files read-only when cloning on Windows.
+        os.chmod(filename, stat.S_IREAD | stat.S_IWRITE)
+        remove(filename)
+
+    shutil.rmtree(directory, onerror=retry_read_only if os.name == "nt" else None)
+
+
+def shared_ggml_sdk(profile, cache, variables, env, log):
+    """Build the ggml SDK once per package backend and reuse it for each runner."""
+    revision = "4b326040f9303c302abf1ab9703261be2286b167"
+    patches = [ROOT / "tools" / "ggml_cpu_type_traits.patch", ROOT / "tools" / "ggml_arm_f16_f32.patch"]
+    if variables["backend"] == "rocm":
+        patches += [ROOT / "tools" / name for name in (
+            "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
+            "image_ggml_hip_wmma.patch")]
+    flags = [expand(flag, variables) for flag in profile]
+    strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
+    settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
+        "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NVCC_PREPEND_FLAGS", "HIPFLAGS",
+        "MACOSX_DEPLOYMENT_TARGET", "ANDROID_NDK",
+    ))]
+    fingerprint = hashlib.sha256(json.dumps(settings).encode())
+    for patch in patches:
+        fingerprint.update(patch.read_bytes())
+    version = fingerprint.hexdigest()
+    prefix = cache / f"ggml-{version[:16]}"
+    stamp = prefix / ".release-sdk"
+    if stamp.is_file() and stamp.read_text() == version:
+        return prefix
+
+    cache.mkdir(parents=True, exist_ok=True)
+    print("  ggml           building shared SDK", flush=True)
+    with tempfile.TemporaryDirectory(prefix="ggml-", dir=cache) as working:
+        source = Path(working) / "src"
+        build = Path(working) / "bld"
+        staged = Path(working) / "install"
+        run(["git", "init", "-q", source], env, log)
+        run(["git", "-C", source, "fetch", "--depth=1", "https://github.com/ggml-org/ggml.git", revision], env, log)
+        run(["git", "-C", source, "checkout", "--detach", "FETCH_HEAD"], env, log)
+        for patch in patches:
+            run(["git", "-C", source, "apply", patch], env, log)
+        run(["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
+             "-DGGML_NATIVE=OFF", "-DBUILD_SHARED_LIBS=ON", "-DGGML_BUILD_TESTS=OFF",
+             "-DGGML_BUILD_EXAMPLES=OFF", "-DGGML_LLAMAFILE=ON", f"-DCMAKE_INSTALL_PREFIX={prefix}",
+             *flags], env, log)
+        run(["cmake", "--build", build, "--config", "Release", "--parallel", str(variables["jobs"])], env, log)
+        run(["cmake", "--install", build, "--config", "Release", "--prefix", staged, *strip], env, log)
+        license_dir = staged / "share" / "licenses" / "ggml"
+        license_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / "LICENSE", license_dir)
+        (staged / stamp.name).write_text(version)
+        try:
+            staged.rename(prefix)
+        except OSError:
+            # Another build may have published this configuration while we compiled.
+            if not stamp.is_file() or stamp.read_text() != version:
+                raise
+    return prefix
+
+
+def build_vck_sdk(backend, arch, build_dir, prefix, env, jobs):
+    flags = [f"-DCMAKE_CUDA_ARCHITECTURES={arch}" if backend == "cuda" else f"-DCMAKE_HIP_ARCHITECTURES={arch}"]
+    build = build_dir / "vck-sdk"
+    log = build_dir / "vck-sdk.log"
+    run(["cmake", "--preset", backend, "-B", build, "-DMM_MODELS=stub", "-DMM_VCK_SDK_ONLY=ON",
+         "-DMM_BUILD_CLI=OFF", "-DMM_BUILD_SERVER=OFF", "-DMM_BUILD_TESTS=OFF",
+         "-DCMAKE_INSTALL_RPATH=$ORIGIN", *flags], env, log)
+    run(["cmake", "--build", build, "--target", "vck", "--parallel", str(jobs)], env, log)
+    run(["cmake", "--install", build, "--prefix", prefix, "--component", "VckSDK", "--strip"], env, log)
+    if not (prefix / "lib" / "libvck.so").is_file():
+        raise ValueError(f"the shared GPU kernel build did not install libvck.so under {prefix}")
+
+
+def build_runner(name, recipe, profile, build_dir, cache, variables, stage, env, ffmpeg, ggml_profile, vck):
     build = build_dir / name
-    base = cache / name.removesuffix("-cpu")
+    sdk_owner = recipe.get("sdk_owner", name.removesuffix("-cpu"))
+    sdk_recipe = profile[sdk_owner]
+    base = cache / sdk_owner
     sdk = base / "sdk"
     downloads = base / "downloads"
     variables = dict(variables, build=build, sdk=sdk, downloads=downloads)
     log = build_dir / f"{name}.log"
     log.write_text("", encoding="utf-8")
+    if recipe.get("shared_ggml"):
+        variables["ggml"] = shared_ggml_sdk(
+            ggml_profile, cache, variables, env, build_dir / f"ggml-{variables['backend']}.log")
 
     def command(argv):
         return [expand(arg, variables) for arg in argv]
@@ -87,31 +166,35 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
         # The local apt sysroot must not rewrite the absolute paths from the freshly built SDK.
         env.pop("PKG_CONFIG_SYSROOT_DIR", None)
     downloads.mkdir(parents=True, exist_ok=True)
-    sdk_dirs = recipe.get("sdk_dirs", ["${sdk}"] if recipe.get("sdk") else [])
-    if recipe.get("sdk"):
-        fingerprint = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode())
+    sdk_dirs = recipe.get("sdk_dirs", ["${sdk}"] if sdk_recipe.get("sdk") else [])
+    sdk_revision = ""
+    if sdk_recipe.get("sdk"):
+        fingerprint = hashlib.sha256(json.dumps(sdk_recipe, sort_keys=True).encode())
         fingerprint.update(str(variables["arch"]).encode())
+        if recipe.get("shared_ggml"):
+            fingerprint.update((variables["ggml"] / ".release-sdk").read_bytes())
         for dependency in sorted((ROOT / "tools").glob("*")):
             if dependency.suffix == ".patch" or (dependency.name.startswith("build_") and dependency.is_file()):
                 fingerprint.update(dependency.read_bytes())
-        if engine := KITTEN_ENGINES.get(name.removesuffix("-cpu")):  # SDKs built from the engines in models/
+        if engine := KITTEN_ENGINES.get(sdk_owner):  # SDKs built from the engines in models/
             for source in sorted(path for path in (ROOT / engine).rglob("*") if path.is_file()):
                 fingerprint.update(source.relative_to(ROOT).as_posix().encode())
                 fingerprint.update(source.read_bytes())
-        for key in ("CUDAARCHS", "HIPARCHS", "MACOSX_DEPLOYMENT_TARGET", "CC", "CXX", "ANDROID_NDK"):
+        for key in ("CUDAARCHS", "HIPARCHS", "NVCC_PREPEND_FLAGS", "HIPFLAGS", "MACOSX_DEPLOYMENT_TARGET",
+                    "CC", "CXX", "ANDROID_NDK"):
             fingerprint.update(env.get(key, "").encode())
         stamp = sdk / ".release-sdk"
-        revision = fingerprint.hexdigest()
-        if not stamp.is_file() or stamp.read_text() != revision:
+        sdk_revision = fingerprint.hexdigest()
+        if not stamp.is_file() or stamp.read_text() != sdk_revision:
             for directory in (sdk, downloads, build.with_name(build.name + "-dep")):
                 if directory.exists():
-                    shutil.rmtree(directory)
+                    remove_sdk_cache(directory)
             sdk.mkdir(parents=True)
             downloads.mkdir()
             print(f"  {name:<14} building SDK", flush=True)
-            for step in recipe["sdk"]:
+            for step in sdk_recipe["sdk"]:
                 run(command(step), env, log)
-            stamp.write_text(revision)
+            stamp.write_text(sdk_revision)
 
     if sys.platform.startswith("linux") and sdk_dirs:
         library_dirs = [
@@ -123,19 +206,35 @@ def build_runner(name, recipe, build_dir, cache, variables, stage, env, ffmpeg):
         env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [*library_dirs, env.get("LD_LIBRARY_PATH")]))
 
     print(f"  {name:<14} building runner", flush=True)
-    run(command(recipe["configure"]) + [
+    cuda_arch = ([f"-DCMAKE_CUDA_ARCHITECTURES={variables['arch']}"] if variables["backend"] == "cuda" else [])
+    vck_option = [f"-DMM_VCK_ROOT={vck}"] if vck and variables["backend"] in ("cuda", "rocm") else []
+    configure = command(recipe["configure"]) + [
         f"-DMM_INSTALL_RUNNER={name}", "-DMM_BUILD_TESTS=OFF", "-DMM_BUILD_CLI=OFF",
         "-DMM_INSTALL_SDK_DIRS=" + ";".join(Path(directory).as_posix() for directory in command(sdk_dirs)),
-    ], env, log)
+    ] + cuda_arch + vck_option
+    # CMake caches paths from find_library and find_package. Reset those when the release changes its SDKs.
+    settings = [sdk_revision, *configure, *(env.get(key, "") for key in (
+        "CC", "CXX", "CUDACXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "NVCC_PREPEND_FLAGS", "HIPFLAGS",
+    ))]
+    signature = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
+    configuration = build / ".release-config"
+    if (build / "CMakeCache.txt").is_file() and (not configuration.is_file() or configuration.read_text() != signature):
+        configure.append("--fresh")
+    run(configure, env, log)
+    configuration.write_text(signature)
     run(command(recipe["build"]), env, log)
+    strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
-         "--component", "MultimodalRunner"], env, log)
+         "--component", "MultimodalRunner", *strip], env, log)
     if os.name == "nt" and name == "kokoro":
         run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
              "--component", "MultimodalHostRuntime"], env, log)
     print(f"  {name:<14} installed", flush=True)
     if env.get("GITHUB_ACTIONS") == "true" and os.name != "nt":
-        for directory in (build, build.with_name(build.name + "-dep"), base):
+        scratch = [build, build.with_name(build.name + "-dep")]
+        if not any(item.get("sdk_owner") == sdk_owner for item in profile.values()):
+            scratch.append(base)
+        for directory in scratch:
             if directory.exists():
                 shutil.rmtree(directory)
 
@@ -166,8 +265,9 @@ def build_cli(args, recipes, build_dir, stage, env):
          f"-DMM_PACKAGE_VERSION={args.version}", *flags], env, log)
     run(["cmake", "--build", build, "--config", "Release", "--parallel",
          env["CMAKE_BUILD_PARALLEL_LEVEL"], "--target", "multimodal"], env, log)
+    strip = ["--strip"] if sys.platform.startswith("linux") and not args.android else []
     run(["cmake", "--install", build, "--config", "Release", "--prefix", stage,
-         "--component", "MultimodalCLI"], env, log)
+         "--component", "MultimodalCLI", *strip], env, log)
     print("  multimodal     installed", flush=True)
 
 
@@ -176,6 +276,61 @@ def check_cli(stage, env, log):
     if cli.is_file():
         run([cli, "list"], env, log)
         print("  multimodal     passed installed list", flush=True)
+
+
+def bundle_windows_ggml(runtime, runners):
+    """Store one set of ggml DLLs per backend in ZIP archives."""
+    root = runtime.parent
+    groups = {}
+    for name, recipe, backend in runners:
+        if not recipe.get("shared_ggml"):
+            continue
+        common = runtime / "ggml" / backend
+        common.mkdir(parents=True, exist_ok=True)
+        libraries = sorted((root / name).glob("ggml*.dll"))
+        if not any(path.name == "ggml.dll" for path in libraries):
+            raise ValueError(f"{name} did not install its ggml runtime")
+        for library in libraries:
+            target = common / library.name
+            if not target.exists():
+                library.replace(target)
+                continue
+            with library.open("rb") as candidate, target.open("rb") as shared:
+                if sha256_stream(candidate) != sha256_stream(shared):
+                    raise ValueError(f"{name} and {backend} use different {library.name} builds")
+            library.unlink()
+        groups.setdefault(common, []).append(name)
+    for common, names in groups.items():
+        (common / "runners.txt").write_text("\n".join(names) + "\n", encoding="ascii")
+
+
+def bundle_duplicate_windows_dlls(runtime, runners):
+    groups = {}
+    for name, _, _ in runners:
+        for dll in sorted((runtime.parent / name).glob("*.dll")):
+            groups.setdefault((dll.name.casefold(), dll.stat().st_size), []).append(dll)
+    manifests = {}
+    group_number = 0
+    for files in groups.values():
+        if len(files) < 2:
+            continue
+        matches = {}
+        for dll in files:
+            with dll.open("rb") as stream:
+                matches.setdefault(sha256_stream(stream), []).append(dll)
+        for copies in matches.values():
+            if len(copies) < 2:
+                continue
+            group_number += 1
+            target = runtime / "dlls" / str(group_number) / copies[0].name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copies[0].replace(target)
+            for duplicate in copies[1:]:
+                duplicate.unlink()
+            for dll in copies:
+                manifests.setdefault(dll.parent, []).append(target.relative_to(runtime / "dlls").as_posix())
+    for directory, libraries in manifests.items():
+        (directory / "shared-dlls.txt").write_text("\n".join(sorted(libraries)) + "\n", encoding="ascii")
 
 
 def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime):
@@ -188,11 +343,18 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
         raise ValueError("the packaged FFmpeg is missing the OpenH264 encoder\nhint: rebuild FFmpeg with libopenh264 enabled")
     if os.name != "nt":
         check_cli(stage, clean_env, build_dir / "frontend.log")
-    for name, _, backend in runners:
+    for name, recipe, backend in runners:
         server = stage / "libexec" / "multimodal" / name / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")
         runner_env = dict(clean_env)
+        paths = [runner_env["PATH"]]
         if windows_cuda and backend == "cuda":
-            runner_env["PATH"] = os.pathsep.join([str(runtime), runner_env["PATH"]])
+            paths.insert(0, str(runtime))
+        if os.name == "nt" and recipe.get("shared_ggml"):
+            paths.insert(0, str(runtime / "ggml" / backend))
+        shared = server.parent / "shared-dlls.txt"
+        if shared.is_file():
+            paths[:0] = [str((runtime / "dlls" / entry).parent) for entry in shared.read_text().splitlines()]
+        runner_env["PATH"] = os.pathsep.join(paths)
         run([server, "--help"], runner_env, build_dir / f"{name}.log", runner_help=True)
         print(f"  {name:<14} passed installed --help", flush=True)
 
@@ -201,13 +363,55 @@ def runtime_notes(backend, host, arch):
     notes = []
     if backend == "cuda":
         cuda = "13.0" if host == "windows-x64" else "12.8"
-        notes.append(f"CUDA requires an NVIDIA driver compatible with CUDA {cuda}. SDK builds target sm_{arch.replace(';', ', sm_')}.")
+        targets = [a.removesuffix("-real") for a in arch.split(";") if not a.endswith("-virtual")]
+        notes.append(f"CUDA requires an NVIDIA driver compatible with CUDA {cuda}. SDK builds target sm_{', sm_'.join(targets)}.")
+        notes.append("For a manually extracted archive, extract its CUDA runtime archive to the same directory "
+                     "if the compatible CUDA libraries are unavailable on the system.")
         if host == "windows-x64":
             notes.append(r"For a manually extracted archive, add its libexec\multimodal\runtime directory to PATH.")
     if backend == "rocm":
         notes.append(f"ROCm targets {arch.replace(';', ', ')} and requires the AMDGPU driver and access to /dev/kfd. "
                      "On WSL2 install ROCDXG and set HSA_ENABLE_DXG_DETECTION=1.")
     return "\n".join(notes) + "\n" if notes else ""
+
+
+def split_cuda_runtime(stage, companion, paths):
+    """Move the vendor files into an overlay with the same installed paths."""
+    common = paths[0].parent
+    names = {path.name if os.name == "nt" else
+             subprocess.check_output(["patchelf", "--print-soname", path], text=True).strip() or path.name
+             for path in paths if not path.is_symlink()}
+    # Check the runtime's toolkit version in addition to the library names. A CUDA major alone is too broad.
+    version = "13000" if os.name == "nt" else "12080"
+    (common / "cuda-libraries.txt").write_text("\n".join([version, *sorted(names)]) + "\n", encoding="ascii")
+    destination = companion / common.relative_to(stage)
+    destination.mkdir(parents=True)
+    for path in paths:
+        path.replace(destination / path.name)
+    licences = Path("share/licenses/nvidia")
+    (companion / licences.parent).mkdir(parents=True)
+    (stage / licences).replace(companion / licences)
+
+
+def archive_release(output, name, stage, windows, backend, jobs):
+    if windows:
+        return [Path(shutil.make_archive(str(output / name), "zip", stage))]
+    gzip = Path(shutil.make_archive(str(output / name), "gztar", stage))
+    if not shutil.which("xz"):
+        return [gzip, Path(shutil.make_archive(str(output / name), "xztar", stage))]
+    # Use the larger dictionary for desktop CPU archives and the shared CUDA runtime, which is built once per release.
+    gpu = backend in ("cuda", "rocm") and not name.endswith("-runtime")
+    preset, threads = ("-3", jobs) if gpu else ("-9e", min(jobs, 2))
+    xz = output / f"{name}.tar.xz"
+    with xz.open("wb") as stream, subprocess.Popen(
+        ["xz", preset, f"-T{threads}"], stdin=subprocess.PIPE, stdout=stream,
+    ) as compress:
+        with tarfile.open(fileobj=compress.stdin, mode="w|") as archive:
+            archive.add(stage, arcname=".")
+        compress.stdin.close()
+        if compress.wait():
+            raise ValueError(f"could not compress {xz.name}")
+    return [gzip, xz]
 
 
 PORTABLE_CC = """#!/bin/sh
@@ -260,9 +464,12 @@ def stage_paths(stage):
 def write_runner_parts(stage, before, built, archive, key):
     """Archive everything the built runners installed or replaced in the stage, for --assemble."""
     server = "multimodal-server.exe" if os.name == "nt" else "multimodal-server"
-    for name, _, _ in built:
-        if not (stage / "libexec" / "multimodal" / name / server).is_file():
-            raise ValueError(f"{name} did not install {server}")
+    runner_dirs = [stage / "libexec" / "multimodal" / name for name, _, _ in built]
+    for directory in runner_dirs:
+        if not (directory / server).is_file():
+            raise ValueError(f"{directory.name} did not install {server}")
+    if os.name != "nt":
+        link_duplicate_libraries(runner_dirs)
     installed = sorted(path for path, status in stage_paths(stage).items() if before.get(path) != status)
     manifest = {"key": key, "commit": head_commit(), "runners": {name: backend for name, _, backend in built}}
     data = (json.dumps(manifest, indent=2) + "\n").encode()
@@ -369,15 +576,31 @@ def package(args):
     env["CMAKE_BUILD_PARALLEL_LEVEL"] = str(jobs)
     if args.platform == "linux-x64":
         portable_compilers(env, build_dir / "portable-cc")
-    cuda_arch = "89" if args.platform == "windows-x64" else "75;80;86;89;90;100;120"
+    # Retain shipped machine code and one PTX target that can also JIT on parts between sm_100 and sm_120.
+    cuda_arch = "89" if args.platform == "windows-x64" else "75-real;80-real;86-real;89-real;90-real;100-real;120-real;100-virtual"
+    if args.backend == "cuda":
+        # Keep CUDA 12's default fatbinary codec so older compatible drivers can load the kernels.
+        compress = "-Xfatbin=-compress-all"
+        if args.platform == "windows-x64":
+            compress += " --compress-mode=size"
+        env["NVCC_PREPEND_FLAGS"] = f'{env.get("NVCC_PREPEND_FLAGS", "")} {compress}'.strip()
+        env.setdefault("CUDAARCHS", cuda_arch)
     presets = json.loads((ROOT / "CMakePresets.json").read_text())["configurePresets"]
     rocm_preset = next(preset for preset in presets if preset["name"] == "rocm")
     rocm_arch = env.setdefault("HIPARCHS", rocm_preset["cacheVariables"]["CMAKE_HIP_ARCHITECTURES"])
+    if args.backend == "rocm":
+        env["HIPFLAGS"] = f'{env.get("HIPFLAGS", "")} --offload-compress'.strip()
     arch = {"cuda": env.get("CUDAARCHS", cuda_arch), "rocm": rocm_arch}
-    variables = dict(root=ROOT, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs)
+    variables = dict(root=ROOT, platform=args.platform, backend=args.backend, arch=arch.get(args.backend, ""), jobs=jobs)
     args.android = None
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    linux_gpu = args.platform == "linux-x64" and args.backend in ("cuda", "rocm")
+    if (args.vck_only or args.vck_sdk) and not linux_gpu:
+        raise ValueError("the shared GPU kernel SDK is for Linux CUDA and ROCm release builds")
+    if args.vck_only:
+        build_vck_sdk(args.backend, variables["arch"], build_dir, out, env, jobs)
+        return
     runners = [(name, recipe, args.backend) for name, recipe in profiles[key].items()]
     fallback = manifest["cpu_fallbacks"].get(key)
     if fallback:
@@ -393,6 +616,15 @@ def package(args):
             raise ValueError(f"unknown runner {', '.join(unknown) or '(none)'} for {key}\n"
                              f"hint: choose from {', '.join(name for name, _, _ in runners)}")
         to_build = [runner for runner in runners if runner[0] in wanted]
+    vck = None
+    if linux_gpu and any(backend == args.backend for _, _, backend in to_build):
+        if args.vck_sdk:
+            vck = args.vck_sdk.resolve()
+            if not (vck / "lib" / "libvck.so").is_file():
+                raise ValueError(f"missing libvck.so under {vck}/lib")
+        else:
+            vck = cache / "vck-sdk"
+            build_vck_sdk(args.backend, variables["arch"], build_dir, vck, env, jobs)
     if args.assemble:
         print(f"Assembling {key} from runner parts in {args.assemble}", flush=True)
     elif args.runners is not None:
@@ -404,6 +636,7 @@ def package(args):
         log = build_dir / "runtime.log"
         log.write_text("", encoding="utf-8")
         runtime_sources = cache_home / "packaging" / "runtime-sources"
+        cuda_files = []
         if android:
             import package_android
 
@@ -440,6 +673,9 @@ def package(args):
             runner_variables = dict(variables, backend=backend, arch=arch.get(backend, ""))
             runner_cache = cache / "cpu" if args.backend != "cpu" and backend == "cpu" else cache
             runner_env = env
+            profile_key = key if backend == args.backend else fallback
+            runner_profile = profiles[profile_key]
+            ggml_profile = manifest["ggml_sdk"][profile_key]
             previous = build_dir / f"{name}.log"
             if jobs > 1 and previous.is_file() and KILLED.search("\n".join(previous.read_text(errors="replace").splitlines()[-16:])):
                 previous.replace(build_dir / f"{name}-killed.log")
@@ -448,14 +684,15 @@ def package(args):
                 runner_env = dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1")
             try:
                 try:
-                    build_runner(name, recipe, build_dir, runner_cache, runner_variables, stage, runner_env, ffmpeg)
+                    build_runner(name, recipe, runner_profile, build_dir, runner_cache, runner_variables,
+                                 stage, runner_env, ffmpeg, ggml_profile, vck)
                 except BuildKilled:
                     if runner_variables["jobs"] == 1:
                         raise
                     (build_dir / f"{name}.log").rename(build_dir / f"{name}-killed.log")
                     print(f"  {name:<14} compiler was killed. Retrying with one job.", flush=True)
-                    build_runner(name, recipe, build_dir, runner_cache, dict(runner_variables, jobs=1), stage,
-                                 dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), ffmpeg)
+                    build_runner(name, recipe, runner_profile, build_dir, runner_cache, dict(runner_variables, jobs=1), stage,
+                                 dict(env, CMAKE_BUILD_PARALLEL_LEVEL="1"), ffmpeg, ggml_profile, vck)
             except (OSError, ValueError) as error:
                 failures.append(name)
                 print(f"error: {name} could not be packaged\n{error}", file=sys.stderr, flush=True)
@@ -476,16 +713,22 @@ def package(args):
             # Phone binaries cannot run on the build host: check every NEEDED library resolves inside the package.
             package_android.bundle_release(stage, Path(env["ANDROID_NDK"]), run, env, log)
         else:
-            bundle_release(stage, cache_home / "packaging", args.backend, run, env, log)
+            cuda_files = bundle_release(stage, cache_home / "packaging", args.backend, run, env, log)
         runtime = stage / "libexec" / "multimodal" / "runtime"
         windows_cuda = os.name == "nt" and args.backend == "cuda"
-        if windows_cuda:
+        if os.name == "nt":
+            bundle_windows_ggml(runtime, runners)
+            bundle_duplicate_windows_dlls(runtime, runners)
+        if args.backend == "cuda":
             gpu_runners = [name for name, _, backend in runners if backend == "cuda"]
             (runtime / "cuda-runners.txt").write_text("\n".join(gpu_runners) + "\n", encoding="ascii")
         if not android:  # phone binaries cannot run here; FFmpeg's LGPL configuration was checked when it was built
             check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, runtime)
-            # --device iphone: go-ios and the runner app (tools/iphone_tools.py)
-            stage_iphone(stage, args.platform, cache_home / "packaging" / "iphone")
+            app_url = None
+            if args.preview or env.get("GITHUB_REF_TYPE") == "tag":
+                app_url = (f"https://github.com/KittenML/multimodal.cpp/releases/download/{args.version}/"
+                           f"multimodal-{args.version}-ios-arm64.ipa")
+            stage_iphone(stage, args.platform, cache_home / "packaging" / "iphone", app_url)
         shutil.copy2(ROOT / "LICENSE", stage)
         shutil.copy2(ROOT / "NOTICE", stage)
         if any(name.removesuffix("-cpu") == "sano" for name, _, _ in runners):
@@ -503,17 +746,25 @@ def package(args):
         if notes:
             (stage / "RUNTIME.txt").write_text(notes, encoding="utf-8")
         basename = f"multimodal-{args.version}-{key}"
-        archive_format = "zip" if args.platform == "windows-x64" else "gztar"
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
-            pending = Path(shutil.make_archive(str(temporary / basename), archive_format, stage))
-            with pending.open("rb") as stream:
-                digest = sha256_stream(stream)
+            archives = [(basename, stage)]
+            if cuda_files:
+                companion = temporary / "cuda"
+                split_cuda_runtime(stage, companion, cuda_files)
+                archives.append((basename + "-runtime", companion))
+            pending = [file for name, root in archives
+                       for file in archive_release(temporary, name, root, os.name == "nt", args.backend, jobs)]
+            entries = []
+            for archive in pending:
+                with archive.open("rb") as stream:
+                    entries.append(f"{sha256_stream(stream)}  {archive.name}\n")
             checksums = temporary / "SHA256SUMS"
-            checksums.write_text(f"{digest}  {pending.name}\n", encoding="ascii")
-            archive = pending.replace(out / pending.name)
+            checksums.write_text("".join(entries), encoding="ascii")
+            for archive in pending:
+                archive = archive.replace(out / archive.name)
+                print(f"Wrote {archive.name} ({archive.stat().st_size:,} bytes)", flush=True)
             checksums.replace(out / checksums.name)
-    print(f"Wrote {archive.name} ({archive.stat().st_size:,} bytes) and SHA256SUMS", flush=True)
 
 
 if __name__ == "__main__":
@@ -523,7 +774,9 @@ if __name__ == "__main__":
     parser.add_argument("backend")
     parser.add_argument("output", type=Path)
     parser.add_argument("--preview", action="store_true", help="allow a branch with only the runner sources")
+    parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--vck-only", action="store_true", help="build the shared Linux GPU kernel SDK")
     modes.add_argument("--runners", metavar="NAME,NAME",
                        help="build only these runners and write their installed files to "
                             "OUTPUT/runner-parts-PLATFORM-BACKEND-NAMES.tar instead of an archive")

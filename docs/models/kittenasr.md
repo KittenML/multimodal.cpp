@@ -100,8 +100,18 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json -o speech.verbose_json
 ```
 
+### Live audio
+
+Send audio as it is recorded over the [live transcription WebSocket](../server.md#websocket-speech-and-live-transcription). Start the session with one of the KittenASR model IDs.
+
+```json
+{"type":"session.config","session":{"model":"kitten-asr-tiny"}}
+```
+
 ## Precisions and memory
 
 `kitten-asr-tiny`, `kitten-asr-small-enhanced` and `kitten-asr-medium-enhanced` default to `bf16`. Each also accepts `int8` (Q8_0 weights) and `int4` (a Q4_K_M decoder with a Q8_0 audio encoder). With Metal, peak process memory in `bf16` for Tiny, Small Enhanced and Medium Enhanced was about 1.4, 2.0 and 4.5 GB. The publisher lists no weight licence. [Licences](../licences.md)
+
+On NVIDIA, starting the server with `KITTEN_ASR_CONV_GROUP_CHUNKS=8` saves about 450 MiB of GPU memory, but a few transcripts change slightly.
 
 [Build from source](../build.md)

@@ -3,7 +3,7 @@
 // (-ffp-contract=off) so norms/RoPE/residuals round like the vendor ONNX graph; GEMMs use explicit FMA.
 #include "vieneu_cpu.h"
 
-#include "mapped_pack.h"
+#include "vcpk.h"
 
 #if defined(__linux__)
 #include <pthread.h>
@@ -59,17 +59,17 @@ constexpr int SGS = 5, EOS_SPEECH = 6;
 constexpr float EPS = 1e-6f;
 
 // ---------------- pack ----------------
-struct Entry { char name[64]; uint32_t dtype, ndim; uint64_t shape[4]; uint64_t offset, nbytes; };
+using Entry = vcvn::VcpkEntry;
 struct Pack {
   vcvn::MappedPack mapping;
   std::unordered_map<std::string, Entry> idx;
   bool open(const char* path) {
     if (!mapping.open(path, true)) { g_err = "cannot map pack"; return false; }
     const char* p = mapping.data();
-    if (memcmp(p, "VCPKv001", 8) != 0) { g_err = "bad pack magic"; return false; }
-    uint64_t n; memcpy(&n, p + 8, 8);
-    const Entry* e = (const Entry*)(p + 16);
-    for (uint64_t i = 0; i < n; ++i) idx[e[i].name] = e[i];
+    std::vector<Entry> entries;
+    std::string why;
+    if (!vcvn::vcpk_entries(p, mapping.size(), &entries, &why)) { g_err = why + " " + path; return false; }
+    for (const Entry& e : entries) idx[e.name] = e;
     return true;
   }
   template <class T> const T* get(const std::string& name, size_t expect_bytes = 0) const {

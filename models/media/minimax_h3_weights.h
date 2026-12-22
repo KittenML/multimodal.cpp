@@ -41,8 +41,11 @@ std::map<std::string, GgufRecord, std::less<>> read_gguf_records(const std::file
 // .gguf), without a second weight copy.
 class MiniMaxH3Weights {
  public:
+  // With pinned_host, the tensors that `pinned` selects (all of them without it) are read into page-locked memory; the
+  // others stay mapped.
   explicit MiniMaxH3Weights(const std::filesystem::path& index_or_shard, bool release_pages = false,
-                           ggml_backend_buffer_type_t pinned_host = nullptr);
+                           ggml_backend_buffer_type_t pinned_host = nullptr,
+                           const std::function<bool(std::string_view)>& pinned = {});
   ~MiniMaxH3Weights();
   MiniMaxH3Weights(const MiniMaxH3Weights&) = delete;
   MiniMaxH3Weights& operator=(const MiniMaxH3Weights&) = delete;
@@ -52,8 +55,12 @@ class MiniMaxH3Weights {
   void upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages = false) const;
   // Releases the tensor's mapped pages (MADV_DONTNEED); a later read faults them back from the page cache.
   void discard(const MiniMaxH3Weight& source) const;
+  // The same for one piece of a tensor whose pieces are released one after the other, from any thread.
+  static void discard_piece(const uint8_t* data, size_t bytes) noexcept;
   bool release_after_upload() const noexcept { return release_pages_; }
   void release(const MiniMaxH3Weight& source) const { discard(source); }
+  // Reads a mapped tensor that is not in the page cache from the file now, faster than faulting it in later.
+  void read_ahead(const MiniMaxH3Weight& source) const;
   // Anonymous copy of a tensor made on first use by the calling thread, so the kernel places it on that thread's NUMA
   // node; page-cache pages of the mapped file can sit on the other socket. Not thread-safe: one request at a time.
   const uint8_t* local(const MiniMaxH3Weight& source) const;

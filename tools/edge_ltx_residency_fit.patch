@@ -1,0 +1,91 @@
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+index ab88c4b..cf589f2 100644
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -706,13 +706,15 @@ struct LTXAVModel : public DiffusionModel {
+                                      int frames,
+                                      int audio_length,
+                                      int context_tokens = 256,
+-                                     bool conditioned = true) {
++                                     bool conditioned = true,
++                                     const sd::Tensor<float>& video_timesteps = {}) {
+         return ltx.measure_compute_buffer_at(latent_w,
+                                              latent_h,
+                                              frames,
+                                              audio_length,
+                                              context_tokens,
+-                                             conditioned);
++                                             conditioned,
++                                             video_timesteps);
+     }
+ 
+     sd::Tensor<float> prepare_dual_context(int n_threads, const sd::Tensor<float>& input) {
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 9872a17..55a9b30 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -2175,7 +2175,8 @@ namespace LTXV {
+                                          int latent_frames,
+                                          int audio_length,
+                                          int context_tokens = 256,
+-                                         bool conditioned = true) {
++                                         bool conditioned = true,
++                                         const sd::Tensor<float>& video_timesteps = {}) {
+             if (latent_width <= 0 || latent_height <= 0 || latent_frames <= 0 ||
+                 audio_length < 0 || context_tokens <= 0) {
+                 return 0;
+@@ -2192,7 +2193,11 @@ namespace LTXV {
+ 
+             sd::Tensor<float> x = sd::zeros<float>(
+                 {latent_width, latent_height, latent_frames, packed_channels});
+-            sd::Tensor<float> timestep = conditioned
++            // With the request's timesteps, size the graph compute() runs: whole-frame conditioning uses per-frame
++            // timesteps, and the per-token graph is several times larger (it costs weight residency on 24 GB cards).
++            sd::Tensor<float> timestep = conditioned && !video_timesteps.empty()
++                                             ? frame_timesteps(x, video_timesteps, false)
++                                         : conditioned
+                                              ? sd::Tensor<float>::from_vector(
+                                                    std::vector<float>(static_cast<size_t>(spatial), 1000.0f))
+                                              : sd::Tensor<float>::from_vector({1000.0f});
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index b6352b9..68bb25e 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1020,7 +1020,10 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                                                   static_cast<int>(init_latent.shape()[2]),
+                                                   audio_length,
+                                                   context_tokens,
+-                                                  !denoise_mask.empty())
++                                                  !denoise_mask.empty(),
++                                                  denoise_mask.empty()
++                                                      ? sd::Tensor<float>()
++                                                      : make_video_timesteps(init_latent, denoise_mask, 1000.0f))
+                                             : 0;
+         std::vector<ggml_tensor*> denoise_weights;
+         size_t params_bytes = diffusion_->get_params_buffer_size();
+@@ -1030,9 +1033,23 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                 *cond_context, conditions.uncond.empty() ? nullptr : uncond_context, denoise_weights);
+             LOG_INFO("LTX phase residency selects %zu denoising weights after connector precomputation", denoise_weights.size());
+         }
+-        const size_t budget = runtime_->phase_staging_budget_bytes();
++        size_t budget         = runtime_->phase_staging_budget_bytes();
+         const size_t headroom = runtime_->phase_staging_headroom_bytes(measured_compute);
+-        if (params_bytes <= budget && headroom <= budget - params_bytes) {
++        const auto fits       = [&](size_t bytes) { return params_bytes <= bytes && headroom <= bytes - params_bytes; };
++        size_t device_free = 0, device_total = 0;
++        ggml_backend_dev_memory(ggml_backend_get_device(runtime_->backend()), &device_free, &device_total);
++        if (!fits(budget) && fits(device_total)) {
++            // Earlier clips can leave graph-cut tensors (streamed), a compute buffer (cancelled) and the audio VAE's
++            // compute buffer allocated. Release them only when the weights miss the budget: the next clip has to
++            // allocate them again.
++            diffusion_->ltx.free_cache_ctx_and_buffer();
++            diffusion_->free_compute_buffer();
++            if (audio_vae_) {
++                audio_vae_->free_compute_buffer();
++            }
++            budget = runtime_->phase_staging_budget_bytes();
++        }
++        if (fits(budget)) {
+             if (phase_guard.stage(denoise_weights)) {
+                 LOG_INFO("LTX-2.3 %s phase staged %.2f GB of diffusion weights once for %d steps "
+                          "(compute %.2f GB, reserve %.2f GB)",

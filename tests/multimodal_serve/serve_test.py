@@ -23,17 +23,21 @@ from urllib.parse import parse_qs, urlsplit
 SPEECH = "/v1/audio/speech"
 ASR = "/v1/audio/transcriptions"
 CLIPS = "/v1/clips"
+IMAGES = "/v1/images/generations"
+EDITS = "/v1/images/edits"
 VOICE = "qwen3-tts-custom"
-RUNNERS = {VOICE: "fake-tts", "whisper": "fake-asr", "ltx": "fake-video"}
+RUNNERS = {VOICE: "fake-tts", "whisper": "fake-asr", "ltx": "fake-video", "flux": "fake-image"}
 WEIGHTS = {
     VOICE: "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q8_0.gguf",
     "whisper": "Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q8_0.gguf",
     "ltx": "LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
+    "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
 FIXTURES = (
     (VOICE, ["test-voice"], "speech", SPEECH, ["tts", "clone"], "text"),
     ("whisper", [], "transcription", ASR, ["transcribe", "translate"], "audio"),
     ("ltx", [], "video", CLIPS, ["t2v", "i2v", "e2v", "flf2v", "a2v"], "prompt"),
+    ("flux", [], "image", IMAGES, ["t2i", "i2i"], "prompt"),
 )
 
 
@@ -53,6 +57,8 @@ def write_manifests(catalog):
             })
             params["frames"] = {"type": "int", "min": 1, "max": 625, "step": 8, "server": "num_frames"}
             params["audio"] = {"type": "bool", "server": "audio"}
+        if kind == "image":
+            inputs["image"] = {"types": ["png"], "tasks": ["i2i"], "required_on": ["i2i"]}
         manifest = {
             "schema": "multimodal.model.v1",
             "id": model,
@@ -83,6 +89,9 @@ def write_manifests(catalog):
         }
         if kind == "video":
             manifest["outputs"] = {"formats": ["mp4"], "default": "mp4", "stream": False}
+            manifest["features"]["stream"] = "future"
+        if kind == "image":
+            manifest["outputs"] = {"formats": ["png"], "default": "png", "stream": False}
             manifest["features"]["stream"] = "future"
         if model == "whisper":
             for field in ("memory_gb", "memory_by_backend"):
@@ -239,7 +248,7 @@ def voices_unpulled(router):
 def routing(router):
     listing = expect_ok(router.request("/v1/models"))["data"]
     assert {model["id"]: model["pulled"] for model in listing} == {
-        VOICE: True, "whisper": True, "ltx": False,
+        VOICE: True, "whisper": True, "ltx": False, "flux": True,
     }, listing
     manifest = json.loads((router.catalog / f"{VOICE}.json").read_text())
     assert expect_ok(router.request("/v1/models/test-voice")) == manifest
@@ -283,6 +292,7 @@ def routing(router):
     assert generated["port"] == first["port"] and router.starts(VOICE) == [first["port"]], generated
     upstream_error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "reject"}), 422)
     assert upstream_error["message"] == "fake runner rejected input", upstream_error
+    assert upstream_error["param"] == "input" and "'input'" in upstream_error["hint"], upstream_error
 
     translated = expect_ok(router.request("/v1/generate", {
         "model": "whisper", "task": "translate", "inputs": {"audio": "UklGRg=="},
@@ -330,6 +340,13 @@ def routing(router):
         "model": "ltx", "prompt": "flowers", "params": {"stream": True},
     }), 400)
     assert "does not support streamed output" in err["message"], err
+    named = {"model": "ltx", "prompt": "flowers", "params": {"num_frames": 49}}
+    assert expect_ok(router.request("/v1/generate", named))["request"]["num_frames"] == 49
+    expect_ok(router.request("/v1/generate", {**named, "stream": False, "n": 1, "response_format": "b64_json", "user": "u"}))
+    named["params"]["frames"] = 49
+    assert "under its other name" in expect_error(router.request("/v1/generate", named), 400)["message"]
+    err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "steps": 4}), 400)
+    assert "'steps' is not a field" in err["message"] and "params" in err["hint"], err
     print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
 
 
@@ -673,6 +690,40 @@ def ps_stop(router):
     print("Loaded models listed, a busy runner kept, idle runners stopped and loaded again")
 
 
+def image_form(router):
+    def form(*parts, path=EDITS):
+        body = b"".join(
+            b'--serve-test\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n'
+            % (name.encode(), b'; filename="%s"' % filename.encode() if filename else b"", value)
+            for name, value, filename in parts)
+        return router.request(path, body + b"--serve-test--\r\n", "multipart/form-data; boundary=serve-test")
+
+    encoded = lambda data: base64.b64encode(data).decode()
+    fields = [("model", b"flux", None), ("prompt", b"42", None), ("n", b"1", None), ("size", b"auto", None)]
+    first, second = ("image[]", b"\x89PNG one", "one.png"), ("image[]", b"\x89PNG two", "two.png")
+    one = expect_ok(form(*fields, ("image", first[1], "one.png")))
+    assert one["route"] == EDITS and not one["multipart"], one
+    assert one["request"] == {"model": "fake-image", "prompt": "42", "n": 1, "image": encoded(first[1])}, one
+    two = expect_ok(form(*fields, first, second))
+    assert two["request"]["image"] == [encoded(first[1]), encoded(second[1])], two
+    assert "mask" in expect_error(form(*fields, first, ("mask", b"x", "mask.png")), 400)["message"]
+    assert "UTF-8" in expect_error(form(("model", b"flux", None), ("prompt", b"\xff", None), first), 400)["message"]
+    big = ("image", b"\x89PNG" + bytes(14 << 20), "big.png")
+    assert expect_error(form(*fields, big), 413)["code"] == "request_too_large"
+    expect_error(form(*fields, path=IMAGES), 415)
+    # The body of a rejected upload is never read. The connection must still end cleanly, or the client loses the answer.
+    with socket.create_connection(("127.0.0.1", router.port), timeout=4) as conn:
+        conn.sendall(f"POST {IMAGES} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data\r\n"
+                     "Content-Length: 65536\r\n\r\n".encode() + bytes(32768))
+        time.sleep(0.1)
+        conn.sendall(bytes(32768))
+        answer = b"".join(iter(lambda: conn.recv(4096), b""))
+        assert answer.startswith(b"HTTP/1.1 415") and b"unsupported_media_type" in answer, answer
+    generated = expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite", "size": "auto"}))
+    assert generated["request"] == {"model": "fake-image", "prompt": "kite"}, generated
+    print("Image edit uploads reach the runner as JSON")
+
+
 def ws_frame(stream):
     head = stream.read(2)
     assert len(head) == 2, f"short WebSocket frame header {head!r}"
@@ -769,6 +820,7 @@ def main():
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "websocket": (websocket, [], {}),
+        "image_form": (image_form, [], {}),
         "ps_stop": (ps_stop, [], {}),
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),

@@ -1,0 +1,113 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 3042aae..6e531d6 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -2747,12 +2747,14 @@ protected:
+     void* async_copy_stream_ = nullptr;    // ed_copy_stream_t (opaque cudaStream*)
+     std::unordered_map<ggml_tensor*, void*> async_cpu_src_;  // orig param -> stable CPU data ptr
+ 
+-    static int async_offload_level() {
++    int async_default_  = -1;     // ring level while ED_ASYNC_OFFLOAD is unset; -1: set_async_offload_default is never called
++    bool async_refused_ = false;  // a ring buffer did not fit: upload directly instead of asking (and logging) for every segment
++    int async_offload_level() const {
+         static const int lvl = [] {
+             const char* e = std::getenv("ED_ASYNC_OFFLOAD");
+-            return (e != nullptr && e[0] != '\0') ? std::atoi(e) : 0;
++            return (e != nullptr && e[0] != '\0') ? std::atoi(e) : -1;
+         }();
+-        return lvl;
++        return lvl >= 0 ? lvl : async_default_;
+     }
+ 
+     std::shared_ptr<WeightAdapter> weight_adapter = nullptr;
+@@ -6185,6 +6187,7 @@ protected:
+             slot.applied = false;
+             return true;
+         }
++        if (async_refused_) return false;
+ 
+         ggml_init_params ip;
+         ip.mem_size   = std::max<size_t>(1, uniq.size()) * ggml_tensor_overhead();
+@@ -6220,8 +6223,9 @@ protected:
+         }
+         const int64_t t_pf_alloc = async_offload_debug() ? ggml_time_us() : 0;
+         if (slot.buffer == nullptr) {
+-            LOG_ERROR("%s async_prefetch_slot: alloc buffer failed (seg=%zu, %zu tensors, need=%.1fMB)",
+-                      get_desc().c_str(), seg_idx, uniq.size(), need / (1024.0 * 1024.0));
++            LOG_WARN("%s: a %.0f MB ring buffer does not fit; uploading segments directly, which is slower",
++                     get_desc().c_str(), need / (1024.0 * 1024.0));
++            async_refused_ = true;
+             ggml_free(slot.ctx);
+             slot.ctx = nullptr;
+             slot.pairs.clear();
+@@ -6859,10 +6863,8 @@ protected:
+         reset_graph_cut_run_cache();
+         // Segmented passes: block segments share one activation footprint, so one compute buffer can serve the
+         // whole pass instead of a device malloc + free per segment (about 11 ms each on an RTX 3060 under WSL2, 50 per pass).
+-        static const bool graph_cut_keep_compute = [] {
+-            const char* v = std::getenv("ED_GRAPH_CUT_KEEP_COMPUTE");
+-            return v != nullptr && v[0] == '1';
+-        }();
++        const char* keep_compute          = std::getenv("ED_GRAPH_CUT_KEEP_COMPUTE");
++        const bool graph_cut_keep_compute = keep_compute != nullptr ? keep_compute[0] == '1' : async_default_ > 0;
+ 
+         std::optional<sd::Tensor<T>> output = sd::Tensor<T>();
+ 
+@@ -6901,6 +6903,7 @@ protected:
+                 const char* ns = std::getenv("ED_ASYNC_OFFLOAD_SLOTS");
+                 async_nslots_  = std::min(kAsyncMaxSlots, std::max(2, (ns != nullptr && ns[0] != '\0') ? std::atoi(ns) : 2));
+                 async_next_prefetch_ = 0;
++                if (async_default_ < 0) async_refused_ = false;  // no reset per clip here: try again in every pass
+             }
+         }
+ #endif
+@@ -7080,7 +7083,16 @@ protected:
+                 }
+                 // Wait on this segment's copy event (compute stream side only) and swap its params in.
+                 async_apply_slot(async_slots_[seg_idx % ring]);
+-                async_this_segment = true;
++                // A slot whose buffer could not be allocated stays inactive: upload that segment the ordinary way.
++                async_this_segment = async_slots_[seg_idx % ring].active;
++                if (async_refused_ && !async_this_segment) {  // the direct upload needs the memory that idle slots still hold
++                    for (auto& s : async_slots_) {
++                        if (s.active) continue;
++                        ggml_backend_buffer_free(s.buffer);
++                        s.buffer          = nullptr;
++                        s.buffer_capacity = 0;
++                    }
++                }
+             }
+ #endif
+             // The allocator reuses its last plan for any graph of equal sizes, whatever the tensor lifetimes: plan every segment.
+@@ -7817,6 +7829,12 @@ public:
+         weight_adapter = adapter;
+     }
+ 
++    // Once per clip.
++    void set_async_offload_default(int level) {
++        async_default_ = level;
++        async_refused_ = false;
++    }
++
+     void set_max_graph_vram_bytes(size_t max_vram_bytes) {
+         max_graph_vram_bytes = max_vram_bytes;
+     }
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 8d6b588..2ce00db 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1059,6 +1059,14 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         if (segment == nullptr || std::atoi(segment) <= 0) {
+             diffusion_->set_max_graph_vram_bytes(std::min(runtime_->max_graph_vram_bytes(), std::max(budget, 3 * gib) - 2 * gib));
+         }
++        // A clip that will stream anyway, with neither set by the user: small segments, prefetched through the async ring.
++        const bool ring = !fits(budget) && std::getenv("ED_LTX_DIT_SEGMENT_MB") == nullptr &&
++                          std::getenv("ED_ASYNC_OFFLOAD") == nullptr;
++        diffusion_->ltx.set_async_offload_default(ring ? 3 : 0);
++        if (ring) {
++            diffusion_->set_max_graph_vram_bytes(size_t{600} << 20);
++            LOG_INFO("LTX denoiser streams in 600 MB segments through the async ring");
++        }
+         if (fits(budget)) {
+             if (phase_guard.stage(denoise_weights)) {
+                 LOG_INFO("LTX-2.3 %s phase staged %.2f GB of diffusion weights once for %d steps "

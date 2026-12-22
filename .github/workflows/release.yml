@@ -32,7 +32,7 @@ env:
 
 jobs:
   ios-app:
-    # The iPhone runner app that `multimodal --device iphone` installs. Every desktop archive carries it.
+    # Build the iPhone runner app once for the release and read its metadata in each desktop package.
     name: iPhone runner app
     runs-on: macos-15
     timeout-minutes: 300
@@ -130,7 +130,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
           [[ $(uname -m) == arm64 ]]
-          brew install ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm
+          brew install ninja boost nlohmann-json coreutils libomp openblas libpng icu4c pkgconf lame opus nasm xz
           printf '%s\n' "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           printf 'ICU_ROOT=%s\n' "$(brew --prefix icu4c)" >> "$GITHUB_ENV"
           printf 'CMAKE_PREFIX_PATH=%s\n' "$(brew --prefix libomp)" >> "$GITHUB_ENV"
@@ -153,7 +153,7 @@ jobs:
         with:
           name: multimodal-${{ matrix.platform }}-${{ matrix.backend }}
           path: |
-            dist/multimodal-*.tar.gz
+            dist/multimodal-*.tar.*
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -214,7 +214,7 @@ jobs:
         with:
           name: multimodal-linux-x64-cpu
           path: |
-            dist/multimodal-*.tar.gz
+            dist/multimodal-*.tar.*
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -323,28 +323,71 @@ jobs:
               # A recipe that points at ${downloads}/../../NAME/sdk reuses runner NAME's SDK, so it builds in NAME's job.
               return set(re.findall(r"\.\./\.\./([a-z0-9-]+)/sdk", json.dumps(recipe)))
 
-          for backend in ("cuda", "rocm"):
-              for runner, recipe in profiles[f"linux-x64-{backend}"].items():
-                  if shared_sdks(recipe):
-                      raise SystemExit(f"linux-x64-{backend} {runner} reuses another runner's SDK; group it like Windows")
-          jobs = [{"backend": backend, "runner": runner}
-                  for backend in ("cuda", "rocm") for runner in profiles[f"linux-x64-{backend}"]]
-          groups = {}
-          for runner, recipe in profiles["windows-x64-cuda"].items():
-              owners = shared_sdks(recipe) & set(profiles["windows-x64-cuda"])
-              owner = min(owners) if owners else runner
-              groups.setdefault(owner, []).append(runner)
-          windows = [{"runners": ",".join(group), "label": "+".join(group)} for group in groups.values()]
+          def build_groups(profile):
+              groups = {}
+              for runner, recipe in profile.items():
+                  owners = shared_sdks(recipe) & set(profile)
+                  owner = "@ggml" if recipe.get("shared_ggml") else recipe.get("sdk_owner", min(owners) if owners else runner)
+                  groups.setdefault(owner, []).append(runner)
+              return [{"runners": ",".join(group), "label": "+".join(group)} for group in groups.values()]
+
+          jobs = [dict(group, backend=backend) for backend in ("cuda", "rocm")
+                  for group in build_groups(profiles[f"linux-x64-{backend}"])]
+          windows = build_groups(profiles["windows-x64-cuda"])
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("runners=" + json.dumps(jobs), file=output)
               print("windows=" + json.dumps(windows), file=output)
           print(json.dumps(jobs, indent=1))
           print(json.dumps(windows, indent=1))
 
-  gpu-runner:
-    # One job per CUDA or ROCm runner, each with its own 6-hour budget and compile cache.
-    name: linux-x64 ${{ matrix.backend }} · ${{ matrix.runner }}
+  gpu-vck:
+    name: linux-x64 ${{ matrix.backend }} shared GPU kernels
     needs: gpu-plan
+    if: inputs.packages != 'windows-x64-cuda'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cuda, rocm]
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      MULTIMODAL_BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Build the shared GPU kernels
+        shell: bash
+        env:
+          GPU_BUILD_IMAGE: ${{ matrix.backend == 'cuda' && env.CUDA_IMAGE || env.ROCM_IMAGE }}
+        run: |
+          sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          docker image prune --all --force
+          docker run --rm --init \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE" \
+            --workdir "$GITHUB_WORKSPACE" \
+            --env CMAKE_BUILD_PARALLEL_LEVEL --env MULTIMODAL_BACKEND \
+            --env DEBIAN_FRONTEND=noninteractive \
+            --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
+            "${GITHUB_SHA:0:12}" linux-x64 "$MULTIMODAL_BACKEND" dist-vck --vck-only
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vck-sdk-linux-x64-${{ matrix.backend }}
+          path: dist-vck/lib/libvck.so
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: build-logs-vck-linux-x64-${{ matrix.backend }}
+          path: build/packaging/linux-x64-${{ matrix.backend }}/vck-sdk.log
+          if-no-files-found: ignore
+
+  gpu-runner:
+    # One job per CUDA or ROCm runner or group that shares an SDK.
+    name: linux-x64 ${{ matrix.backend }} · ${{ matrix.label }}
+    needs: [gpu-plan, gpu-vck]
     if: inputs.packages != 'windows-x64-cuda'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
@@ -358,7 +401,8 @@ jobs:
       CARGO_BUILD_JOBS: 2
       MULTIMODAL_PLATFORM: linux-x64
       MULTIMODAL_BACKEND: ${{ matrix.backend }}
-      MULTIMODAL_RUNNER: ${{ matrix.runner }}
+      MULTIMODAL_RUNNERS: ${{ matrix.runners }}
+      MULTIMODAL_RUNNER_LABEL: ${{ matrix.label }}
       CCACHE_MAXSIZE: 5G
     steps:
       - name: Free disk before pulling the GPU build image
@@ -372,6 +416,10 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: vck-sdk-linux-x64-${{ matrix.backend }}
+          path: vck-sdk/lib
       - id: cache-key
         name: Compute the compile cache key
         shell: bash
@@ -379,10 +427,12 @@ jobs:
           GPU_BUILD_IMAGE: ${{ matrix.backend == 'cuda' && env.CUDA_IMAGE || env.ROCM_IMAGE }}
         run: |
           recipe=$(python3 -c 'import hashlib, json, os, sys
-          profile = json.load(open("packaging/runners.json"))["platforms"]["linux-x64-" + os.environ["MULTIMODAL_BACKEND"]]
-          text = json.dumps(profile[os.environ["MULTIMODAL_RUNNER"]], sort_keys=True) + os.environ["GPU_BUILD_IMAGE"]
+          manifest = json.load(open("packaging/runners.json"))
+          key = "linux-x64-" + os.environ["MULTIMODAL_BACKEND"]
+          recipes = [manifest["platforms"][key][name] for name in os.environ["MULTIMODAL_RUNNERS"].split(",")]
+          text = json.dumps([manifest["ggml_sdk"][key], recipes], sort_keys=True) + os.environ["GPU_BUILD_IMAGE"]
           print(hashlib.sha256(text.encode()).hexdigest()[:16])')
-          prefix="ccache-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND-$MULTIMODAL_RUNNER"
+          prefix="ccache-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND-$MULTIMODAL_RUNNER_LABEL"
           printf 'prefix=%s\nrecipe=%s\n' "$prefix" "$recipe" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -413,8 +463,9 @@ jobs:
             --env CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" --env CCACHE_MAXSIZE \
             --env DEBIAN_FRONTEND=noninteractive \
             --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
-            "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" runner-parts --runners "$MULTIMODAL_RUNNER" "${options[@]}"
-          printf '%s %s %s: %s\n' "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" "$MULTIMODAL_RUNNER" \
+            "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" runner-parts \
+            --runners "$MULTIMODAL_RUNNERS" --vck-sdk vck-sdk "${options[@]}"
+          printf '%s %s %s: %s\n' "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" "$MULTIMODAL_RUNNERS" \
             "$(cat build/release-memory.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Stop the build container
         if: always()
@@ -431,14 +482,14 @@ jobs:
           key: ${{ steps.cache-key.outputs.prefix }}-${{ steps.cache-key.outputs.recipe }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: runner-parts-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.runner }}
+          name: runner-parts-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.label }}
           path: runner-parts/runner-parts-*.tar
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: failure()
         with:
-          name: build-logs-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.runner }}
+          name: build-logs-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}-${{ matrix.label }}
           path: build/packaging/${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}/*.log
           if-no-files-found: ignore
 
@@ -506,18 +557,19 @@ jobs:
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE" \
             --workdir "$GITHUB_WORKSPACE" \
             --env GITHUB_ACTIONS --env CMAKE_BUILD_PARALLEL_LEVEL --env MULTIMODAL_BACKEND \
-            --env MULTIMODAL_IOS_APP_DIR \
+            --env MULTIMODAL_IOS_APP_DIR --env GITHUB_REF_TYPE \
             --env DEBIAN_FRONTEND=noninteractive \
             --entrypoint /bin/bash "$GPU_BUILD_IMAGE" tools/release_gpu_container.sh \
             "$version" "$MULTIMODAL_PLATFORM" "$MULTIMODAL_BACKEND" dist --assemble runner-parts "${options[@]}"
-          archive="multimodal-$version-$MULTIMODAL_PLATFORM-$MULTIMODAL_BACKEND.tar.gz"
-          bytes=$(wc -c < "dist/$archive" | tr -d '[:space:]')
-          printf '%s · %s bytes\n' "$archive" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          for file in dist/multimodal-*.tar.*; do
+            bytes=$(wc -c < "$file" | tr -d '[:space:]')
+            printf '%s · %s bytes\n' "${file##*/}" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: multimodal-${{ env.MULTIMODAL_PLATFORM }}-${{ matrix.backend }}
           path: |
-            dist/multimodal-*.tar.gz
+            dist/multimodal-*.tar.*
             dist/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
@@ -628,8 +680,9 @@ jobs:
           Get-ChildItem -Recurse -File runner-parts | Format-Table Length, FullName -AutoSize
           python tools/package_release.py $version $env:MULTIMODAL_PLATFORM $env:MULTIMODAL_BACKEND dist @options
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $archive = Get-Item "dist/multimodal-$version-$env:MULTIMODAL_PLATFORM-$env:MULTIMODAL_BACKEND.zip"
-          "$($archive.Name) · $($archive.Length) bytes" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          Get-ChildItem dist/multimodal-*.zip | ForEach-Object {
+            "$($_.Name) · $($_.Length) bytes" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: multimodal-windows-x64-cuda
@@ -646,7 +699,7 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    name: Publish tagged archives
+    name: Draft release from the tagged archives
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [package, linux-x64-cpu, windows-x64-cpu, gpu-runner, gpu-assemble, windows-gpu-runner, windows-gpu-assemble]
     runs-on: ubuntu-24.04
@@ -657,6 +710,10 @@ jobs:
         with:
           pattern: multimodal-*
           path: packages
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ios-runner-app
+          path: ios
       - name: Verify and publish archives
         env:
           GH_TOKEN: ${{ github.token }}
@@ -664,10 +721,14 @@ jobs:
           mkdir release
           for package in packages/multimodal-*; do
             (cd "$package" && sha256sum --check SHA256SUMS)
-            cp -- "$package"/multimodal-* release/
+            mv -- "$package"/multimodal-* release/
           done
           cd release
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 8
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 17
+          test -f "multimodal-$GITHUB_REF_NAME-linux-x64-cuda-runtime.tar.gz"
+          test -f "multimodal-$GITHUB_REF_NAME-linux-x64-cuda-runtime.tar.xz"
+          test -f "multimodal-$GITHUB_REF_NAME-windows-x64-cuda-runtime.zip"
+          cp ../ios/MultimodalRunner.ipa "multimodal-$GITHUB_REF_NAME-ios-arm64.ipa"
           sha256sum multimodal-* > SHA256SUMS
           for archive in multimodal-*; do
             size=$(stat -c %s -- "$archive")
@@ -676,5 +737,6 @@ jobs:
               rm -- "$archive"
             fi
           done
+          # A draft is not public: test these exact files, then run `gh release edit TAG --draft=false --latest`.
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes multimodal-* SHA256SUMS
+            --draft --verify-tag --generate-notes multimodal-* SHA256SUMS

@@ -32,11 +32,13 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -44,6 +46,7 @@
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <TargetConditionals.h>
 #endif
 #if defined(_WIN32)
 #include <io.h>
@@ -52,6 +55,7 @@
 #endif
 
 #include "host.h"
+#include "media_fields.h"
 #include "metrics.h"
 #include "util.h"
 
@@ -626,6 +630,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   try {
     const auto body = json::parse(req_.body());
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
+    if (const auto refused = vc::refused_media_field(body, task)) return send_error(invalid(refused->first, refused->second));
     p.model = body.value("model", srv_.host->sole_media_model(task));
     p.prompt = body.value("prompt", "");
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
@@ -684,7 +689,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     };
     for (const auto* axis : {"width", "height"})
       if (const auto error = numeric(axis, 32, 4096)) return send_error(error);
-    if (body.contains("size")) {
+    // "auto" leaves the size to the model, as no size does.
+    if (body.contains("size") && !(task == "image" && body.at("size") == "auto")) {
       const auto size = body.at("size").get<std::string>();
       const auto split = size.find('x');
       if (split == std::string::npos) return send_error(invalid("size", "expected width and height separated by x"));
@@ -701,13 +707,18 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       }
     }
     if (const auto error = numeric("steps", 1, 250)) return send_error(error);
-    if (const auto error = numeric("seed", 0, INT64_MAX)) return send_error(error);
+    if (const auto error = numeric("seed", -1, INT64_MAX)) return send_error(error);
     if (task == "image") {
       if (const auto error = numeric("min_generation_area", 1024, 4096 * 4096)) return send_error(error);
       if (const auto error = numeric("output_resolution", 32, 4096)) return send_error(error);
     }
     if (const auto error = numeric("num_frames", 1, 625)) return send_error(error);
     if (const auto error = numeric("noise_seed", 0, INT64_MAX)) return send_error(error);
+    // -1 draws a seed, unless noise_seed already names one. The reply's "effective" block reports it.
+    if (const auto seed = p.settings.find("seed"); seed != p.settings.end() && *seed == -1) {
+      if (p.settings.contains("noise_seed")) p.settings.erase(seed);
+      else *seed = int64_t(std::random_device{}());
+    }
     for (const auto& [key, max] : std::array<std::pair<const char*, double>, 3>{{{"guidance_scale", 100}, {"fps", 120}, {"flow_shift", 20}}}) {
       if (!body.contains(key)) continue;
       const auto& value = body[key];
@@ -721,6 +732,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       if (!boxes.is_array() || boxes.size() > 64) return send_error(invalid("boxes", "expected a list of at most 64 boxes"));
       p.settings["boxes"] = boxes;
     }
+    if (task == "image" && body.contains("sigmas") && !body.at("sigmas").is_null()) p.settings["sigmas"] = body.at("sigmas");  // checked by the backend
     if (task == "image" && body.contains("prompt_upsampling")) {
       if (!body.at("prompt_upsampling").is_boolean()) return send_error(invalid("prompt_upsampling", "expected true or false"));
       p.settings["prompt_upsampling"] = body.at("prompt_upsampling");
@@ -1301,6 +1313,11 @@ void HttpSession::deliver_event(const json& ev) {
     // A model that streams a segment's text as it decodes sends all of it this way, so its segment adds nothing.
     asr_partial_ = true;
     send_delta(ev.value("delta", ""));
+  } else if (type == "transcript.text.snapshot" && sse_) {
+    asr_partial_ = true;
+    if (!headers_sent_) begin_stream("text/event-stream");
+    if (!t_first_) t_first_ = vc::now_ns();
+    enqueue(chunk("data: " + ev.dump() + "\n\n"));
   } else if (type == "segment") {
     asr_segments_.push_back(ev["segment"]);
     if (sse_ && ev["segment"].contains("speaker")) {
@@ -1315,6 +1332,13 @@ void HttpSession::deliver_event(const json& ev) {
       send_delta(ev["segment"].value("text", ""));
     }
   }
+  if (outq_bytes_ > srv_.opt.max_buffered) {
+    srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
+    cancel_backend(0);
+    log_done(499, "slow_reader");
+    done_ = true;
+    abort_connection();
+  }
 }
 
 void HttpSession::deliver_done(int status, json info) {
@@ -1324,6 +1348,11 @@ void HttpSession::deliver_done(int status, json info) {
   if (status == MM_OK) {
     if (media_) {
       active_ = false;
+      // OpenAI image clients (the SDK, Open WebUI) read data[0].b64_json.
+      if (const auto image = info.find("image_b64"); image != info.end()) {
+        info["data"] = json::array({{{"b64_json", *image}}});
+        info["created"] = std::time(nullptr);
+      }
       auto body = info.dump();
       bytes_ = body.size();
       log_done(200, "ok");
@@ -1861,6 +1890,7 @@ void WsSession::deliver_done(int status, json info) {
     json done = {{"type", asr_ ? "transcript.text.done" : "speech.done"}};
     if (asr_) {
       done["text"] = info.value("text", "");
+      if (info.contains("effective")) done["effective"] = info["effective"];
       if (auto timestamps = cfg_.find("timestamp_granularities"); timestamps != cfg_.end() && !timestamps->empty()) {
         if (info.contains("segments")) done["segments"] = std::move(info["segments"]);
         if (info.contains("words")) done["words"] = std::move(info["words"]);
@@ -2106,8 +2136,13 @@ int main(int argc, char** argv) {
 #endif
 #endif
     if (!fec && !exe.empty())
-      for (const char* rel : {"../share/multimodal/lanes.json", "../../../config/lanes.json", "../../config/lanes.json",
-                             "../../../../config/lanes.json"}) {
+      for (const char* rel : {
+#if defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
+               // The runner app embeds this resource beside its executable.
+               "lanes.json",
+#endif
+               "../share/multimodal/lanes.json", "../../../config/lanes.json", "../../config/lanes.json",
+               "../../../../config/lanes.json"}) {
         const auto p = exe.parent_path() / rel;
         if (std::filesystem::exists(p, fec)) {
           o.lanes_json = std::filesystem::weakly_canonical(p, fec).string();

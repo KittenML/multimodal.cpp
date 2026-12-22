@@ -32,7 +32,7 @@
       "backends": ["cpu", "cuda", "rocm"],
       "cpu_platforms": ["linux-x86_64", "linux-arm64", "darwin-arm64", "windows"],
       "default_on": ["cpu", "cuda", "rocm"],
-      "files": ["Mithi-V1-Flash/mithi-v1-flash-cpu.zip"],
+      "files": ["Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf", "Mithi-V1-Flash-GGUF/mithi-v1-flash-f32-data.zip"],
       "memory_gb": 0,
       "server_config": {
         "name": "mithi",
@@ -61,6 +61,6 @@
     "long_text": "partial"
   },
   "source": "convert",
-  "convert_command": "python3 tools/get_model.py mithi --backend cpu",
+  "convert_command": "python3 tools/get_model.py mithi --backend $backend",
   "convert_reason": "The desktop pack needs a Python text front end (misaki, spaCy, sentencepiece and the mithi_fe_helper.py helper) at run time; a native front end exists only in the phone build. Not shipped as a ready pack under the no-Python rule."
 }

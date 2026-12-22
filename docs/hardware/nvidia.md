@@ -7,7 +7,7 @@
 - On WSL2, use the Windows NVIDIA driver. [CUDA on WSL2](https://docs.nvidia.com/cuda/wsl-user-guide/)
 - `curl`.
 
-The Linux CUDA download includes the CUDA runtime libraries and CPU support. It targets these GPU architectures.
+The Linux CUDA package includes CPU support. The installer downloads CUDA libraries when compatible versions are missing. The package targets these GPU architectures.
 
 | Compute capability | Example GPUs |
 |---|---|
@@ -31,7 +31,7 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 The installer picks CUDA when `nvidia-smi -L` finds a GPU. To choose CUDA explicitly, run this instead.
 
 ```sh
-sh install.sh --backend cuda
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --backend cuda
 ```
 
 ## Run
@@ -70,6 +70,12 @@ Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benc
 | Whisper large-v3-turbo | RTX 4090 · CUDA (Core i7-14700K) | 143.0 ms | audio.cpp **74.4 ms** |
 | Parakeet TDT 0.6B v3 | RTX 4090 · CUDA | **46.900 ms** | audio.cpp 59.294 ms · NVIDIA NeMo 93.645 ms |
 | IndicConformer 600M | RTX 4090 · CUDA | **38.0 ms** | IndicConformer.cpp 87.9 ms · Official NeMo 48.4 ms |
-| FLUX.3 Klein | RTX 4090 · CUDA (EPYC 7B13) | **762.0 ms** (opt-in BF16 matrix inputs) · 2,113.3 ms (default FP32 matrix route) | Official PyTorch eager 865.9 ms |
+| FLUX.3 Klein | RTX 5090 · CUDA | 4,464.5 ms | stable-diffusion.cpp 4,347.9 ms · Official PyTorch (torch.compile) **3,820.9 ms** |
+| Qwen Image 2.1 | RTX 5090 · CUDA | 6,663.9 ms | stable-diffusion.cpp 5,628.1 ms · Official PyTorch (torch.compile) **5,077.9 ms** |
+| MiniMax-H3-Image | RTX 5090 · CUDA | **3,440 ms** | stable-diffusion.cpp 19,530 ms · Official PyTorch (weights read from disk) 79,250 ms |
+| Wan2.2 TI2V-5B | RTX 5090 · CUDA | **11,204 ms** (default weights) · **14,439 ms** (BF16) | stable-diffusion.cpp 17,922 ms (default weights) · Official PyTorch (torch.compile) 22,970 ms (BF16) |
+| Wan2.2 TI2V-5B | RTX 4090 · CUDA (BF16) | **18,128.4 ms** | stable-diffusion.cpp 26,540.9 ms · Official PyTorch (torch.compile) 26,711.3 ms |
+| LTX-2.5 | RTX 5090 · CUDA | **16,030 ms** (Q8_0) | stable-diffusion.cpp 25,100 ms (Q8_0) · Official PyTorch (torch.compile, FP8) 23,700 ms |
+| LTX-2.5 | RTX 4090 · CUDA | **20,210 ms** (Q8_0) | stable-diffusion.cpp 28,870 ms (Q8_0) · Official PyTorch (torch.compile, BF16) 59,790 ms |
 
 Rows labelled `CUDA` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.

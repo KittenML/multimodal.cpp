@@ -12,6 +12,7 @@
 #include "engine/load_options.hpp"
 #include "engine/memory_mode.hpp"
 #include "engine/model.hpp"
+#include "utils/gguf.hpp"
 #include "capi_internal.hpp"
 
 #include <algorithm>
@@ -188,6 +189,11 @@ std::vector<int32_t> phoneme_ids(const std::vector<unsigned>& cps) {
 // Rows of the text encoder's position table (bert_embed.pos_weight) in a W1X1 file: the most tokens per call.
 // Same reading as _pos_weight_rows in cpp_model.py; 0 when it cannot be told.
 size_t pos_weight_rows(const std::string& path) {
+    KtGguf gguf;
+    if (kt_read_gguf(path, &gguf)) {
+        const auto t = gguf.tensors.find("bert_embed.pos_weight");
+        return t == gguf.tensors.end() ? 0 : (size_t)t->second.shape[0];
+    }
     std::ifstream f(path, std::ios::binary);
     if (!f) return 0;
     char magic[4];
@@ -219,8 +225,14 @@ size_t pos_weight_rows(const std::string& path) {
 }
 
 [[maybe_unused]] bool arch_has_int8(const std::string& arch_path) {
-    std::ifstream f(arch_path, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    KtGguf gguf;
+    std::string text;
+    if (kt_read_gguf(arch_path, &gguf)) {
+        text = gguf.kv["kitten.arch"];
+    } else {
+        std::ifstream f(arch_path, std::ios::binary);
+        text.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
     return text.find("_int8\"") != std::string::npos;
 }
 

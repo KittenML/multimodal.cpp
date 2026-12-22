@@ -1,0 +1,35 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 221cf71c28ccd64f80966207d470aab24a1f3678..2ad1c405e4b3b5d0837d2707f84813aae96b0598 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -74,6 +74,9 @@
+ #ifdef ED_ENABLE_CUDNN_CONV3D
+ #include "ed_cudnn_conv3d.h"
+ #endif
++#ifdef ED_ENABLE_CUDA_CONV3D
++#include "ed_cuda_conv3d.h"
++#endif
+ #ifdef ED_ENABLE_CUDNN_CONV_TRANSPOSE_1D
+ #include "ed_cudnn_conv_transpose_1d.h"
+ #endif
+@@ -6451,6 +6454,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+                 break;
+             }
+         }
++#endif
++#ifdef ED_ENABLE_CUDA_CONV3D
++            if (ed_cuda_conv3d_compute(ctx, dst)) {
++                break;
++            }
+ #endif
+             GGML_ABORT("unsupported CUDA op CONV_3D");
+             break;
+@@ -9159,6 +9167,8 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+         case GGML_OP_CONV_3D:
+ #ifdef ED_ENABLE_CUDNN_CONV3D
+             return ed_cudnn_conv3d_supported(op, dev_ctx->device);
++#elif defined(ED_ENABLE_CUDA_CONV3D)
++            return ed_cuda_conv3d_supported(op);
+ #else
+             return false;
+ #endif

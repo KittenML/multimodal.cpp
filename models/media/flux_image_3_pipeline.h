@@ -35,7 +35,9 @@ struct FluxImage3Tuning {
   int activation_planes = 0;          // packed Q8_0 denoiser: 2 or 3 input planes per 8-bit matmul (0 = off)
   bool float16_activations = false;   // packed denoiser: matmul inputs may round to F16 (FP32 accumulation), never to Q8
   bool map_cpu_text = false;          // stream the existing BF16 GGUF directly through the CPU text backend
+  bool direct_vae_encode = false;     // reference images: convolutions without the im2col copy (nine times the input)
   bool bfloat16_matmuls = false;      // BF16 denoiser weights: BF16 tensor-core matmuls (FP32 accumulation on NVIDIA)
+  bool bfloat16_conditioning = false;  // time and modulation vectors rounded to BF16 as in the published BF16 pipeline
   bool fused_attention = false;       // denoiser attention as one flash-attention op (F16 K/V, FP32 scores and sums)
   bool cpu_repack = false;            // packed Q4_K/Q4_0 denoiser on a CPU: GGML CPU_REPACK GEMM layout (same types, other sum order)
 };
@@ -54,7 +56,8 @@ class FluxImage3Pipeline {
                        const std::function<void()>& check_cancel) const;
   FluxImage3Output generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                             std::span<const FluxImage3Reference> references,
-                            const std::function<void()>& check_cancel, std::span<const float> fixed_noise = {}) const;
+                            const std::function<void()>& check_cancel, std::span<const float> fixed_noise = {},
+                            float flow_shift = 16.0f) const;
 
  private:
   struct Model;

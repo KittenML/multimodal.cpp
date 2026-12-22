@@ -12,6 +12,7 @@
 #include "kt2n/engine_file.h"
 #include "kt2n/ref_kernels.h"
 #include "kt2n/sha256.h"
+#include "container.h"
 
 namespace kt2n {
 namespace {
@@ -191,10 +192,11 @@ bool all_zero(const uint8_t* p, uint64_t n) {
 // Canonical layout rules (the container format in tools/kt2n_assets/format.py): header fields and zero padding.
 void verify_layout(const EngineFile& f, std::vector<VerifyIssue>& errors) {
   const FileHeader& h = f.header();
-  if (h.meta_off != kEngineHeaderSize) {
+  const bool gguf = container::is_gguf(f.base(), f.size());  // its metadata is a KV inside the GGUF header
+  if (!gguf && h.meta_off != kEngineHeaderSize) {
     errors.push_back({"", "layout:meta_off", "meta_off " + std::to_string(h.meta_off) + " != 64"});
   }
-  if (h.data_off != align_up(h.meta_off + h.meta_len)) {
+  if (!gguf && h.data_off != align_up(h.meta_off + h.meta_len)) {
     errors.push_back({"", "layout:data_off", "data_off " + std::to_string(h.data_off) +
                                                  " is not the first 4096 boundary after the metadata"});
   }
@@ -206,8 +208,12 @@ void verify_layout(const EngineFile& f, std::vector<VerifyIssue>& errors) {
   }
   // Every byte outside the header, the metadata and the segments must be zero.
   std::vector<std::pair<uint64_t, uint64_t>> used;  // absolute [begin, end)
-  used.emplace_back(0, kEngineHeaderSize);
-  used.emplace_back(h.meta_off, h.meta_off + h.meta_len);
+  if (gguf) {
+    used.emplace_back(0, h.data_off);
+  } else {
+    used.emplace_back(0, kEngineHeaderSize);
+    used.emplace_back(h.meta_off, h.meta_off + h.meta_len);
+  }
   for (const auto& t : f.tensors()) {
     for (const auto& [name, seg] : t.segments()) used.emplace_back(seg->abs_off, seg->abs_off + seg->len);
   }

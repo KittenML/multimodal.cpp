@@ -108,12 +108,18 @@ class Runner(BaseHTTPRequestHandler):
         parts = {}
         for part in form.iter_parts():
             parts[part.get_param("name", header="content-disposition")] = part.get_payload(decode=True)
-        assert parts["model"] == b"fake-whisper" and parts["file"] == wav_bytes(), parts.keys()
+        assert parts["model"] in (b"fake-whisper", b"fake-kitten-asr-tiny") and parts["file"] == wav_bytes(), parts.keys()
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
             self.reply(b"1\n00:00:00,000 --> 00:00:01,000\nhello\n", "text/plain")
         else:
             assert parts["stream"] == b"true" and parts["response_format"] == b"text", parts
+            if parts["model"] == b"fake-kitten-asr-tiny":
+                delta = b'data: {"type":"transcript.text.delta","delta":"hello wrong"}\n\n'
+                snapshot = b'data: {"type":"transcript.text.snapshot","text":"hello world"}\n\n'
+                final = b'data: {"type":"transcript.text.done","text":"hello world again"}\n\n'
+                self.stream("text/event-stream", [delta, snapshot[:20], snapshot[20:], final])
+                return
             delta = b'data: {"type":"transcript.text.delta","delta":"hello"}\n\n'
             final = b'data: {"type":"transcript.text.done","text":"hello world"}\n\n'
             self.stream("text/event-stream", [delta[:12], delta[12:], final])
@@ -125,12 +131,17 @@ class Runner(BaseHTTPRequestHandler):
             assert body["task"] == "i2v" and base64.b64decode(body["image"]) == PNG, body
             self.json_reply({"video_b64": base64.b64encode(MP4).decode()})
         else:
-            assert body["model"] == "fake-image" and body["seed"] == 42, body
+            assert body["model"] == "fake-image" and body["seed"] in (42, -1), body
+            if body.get("size") == "auto":
+                assert "width" not in body and "output_resolution" not in body, body
+            else:
+                assert ("width" in body) == (body["output_resolution"] == 1024), body
             if self.path == "/v1/images/edits":
                 assert base64.b64decode(body["image"]) == PNG, body
             else:
                 assert self.path == "/v1/images/generations" and "image" not in body, body
-            self.json_reply({"image_b64": base64.b64encode(PNG).decode()})
+            seed = 1234 if body["seed"] == -1 else body["seed"]
+            self.json_reply({"image_b64": base64.b64encode(PNG).decode(), "effective": {"seed": seed}})
 
 
 def manifest(directory, model, kind, route, tasks, inputs, params, formats, stream=False):
@@ -167,9 +178,13 @@ def fixtures(root):
              {"voice": dict(type="string", flag="--voice"), "speed": dict(type="float")}, ["wav", "pcm"], True)
     manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text", "srt"], True)
+    manifest(catalog, "kitten-asr-tiny", "transcription", "/v1/audio/transcriptions", ["transcribe"],
+             {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text"], True)
     manifest(catalog, "image", "image", "/v1/images/generations", ["t2i", "i2i"],
              {"prompt": text, "image": dict(image, tasks=["i2i"])},
-             {"seed": dict(type="int", flag="--seed")}, ["png"])
+             {"seed": dict(type="int", flag="--seed", default=42), "width": dict(type="int", default=512),
+              "height": dict(type="int", default=512), "output_resolution": dict(type="int", default=1024),
+              "size": dict(type="size", flag="--size", values=["auto"])}, ["png"])
     manifest(catalog, "video", "video", "/v1/clips", ["t2v", "i2v"],
              {"prompt": text, "image": dict(image, tasks=["i2v"])},
              {"frames": dict(type="int", server="num_frames")}, ["mp4"])
@@ -244,12 +259,29 @@ def test(executable, root):
     assert payload["text"] == "hello world" and payload["timings"]["first_output"] > 0
     print("PASS multipart translation and streamed transcription JSON")
 
+    result = cli("kitten-asr-tiny", "ref.wav", "--stream", "-o", "-")
+    assert result.stdout == b"hello world again\n", result.stdout
+    result = cli("kitten-asr-tiny", "ref.wav", "--stream", "--json", "-o", "-")
+    assert json.loads(result.stdout)["text"] == "hello world again"
+    cli("kitten-asr-tiny", "ref.wav", "--stream", "-o", "corrected.txt")
+    assert (root / "corrected.txt").read_bytes() == b"hello world again\n"
+    print("PASS revised KittenASR streaming output in stdout, JSON and file")
+
     cli("image", "a kite", "--seed", "42", "-o", "generated.png")
     cli("image", "a kite", "--task", "i2i", "--in", "image=ref.png", "--seed", "42", "-o", "edited.png")
     assert (root / "generated.png").read_bytes() == (root / "edited.png").read_bytes() == PNG
     cli("video", "a kite", "--task", "i2v", "--in", "image=ref.png", "--set", "frames=9", "-o", "video.mp4")
     assert (root / "video.mp4").read_bytes() == MP4
+    cli("video", "a kite", "--task", "i2v", "--in", "image=ref.png", "--set", "num_frames=9", "-o", "video.mp4")
     print("PASS image generation and editing and reference-guided video routes")
+
+    result = cli("image", "a kite", "--seed", "-1", "-o", "random.png")
+    assert b"\nseed     1234\n" in result.stderr, result.stderr
+    assert json.loads(cli("image", "a kite", "--seed", "-1", "--json", "-o", "random.png").stdout)["seed"] == 1234
+    result = cli("image", "a kite", "--json", "-o", "area.png", "--set", "output_resolution=256")
+    assert "seed" not in json.loads(result.stdout), result.stdout
+    cli("image", "a kite", "--size", "auto", "-o", "auto.png")
+    print("PASS random seed report, output area without a size and automatic size")
 
 
 def test_installed(executable, root, backend="cpu"):

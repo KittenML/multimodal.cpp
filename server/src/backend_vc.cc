@@ -455,16 +455,17 @@ class VcBackend final : public Backend {
     req->tts = false;
     req->asr_stream = stream;
     req->input_samples = p.pcm.size();
-    // Cohere copies the PCM in asr_submit. Other plugins may read it asynchronously.
+    // Cohere and KittenASR copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
-    if (cohere) submitted_pcm.swap(p.pcm);
+    const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-");
+    if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;
     const AsrParams& a = req->asr;
     mm_asr_params ap{};
     ap.struct_size = sizeof(ap);
     ap.model = model_;
-    ap.audio = cohere ? submitted_pcm.data() : a.pcm.data();
+    ap.audio = copies_pcm ? submitted_pcm.data() : a.pcm.data();
     ap.audio_len = req->input_samples * sizeof(float);
     ap.input = MM_AUDIO_IN_PCM_F32;
     ap.sample_rate = a.sample_rate;
@@ -742,8 +743,17 @@ class VcBackend final : public Backend {
                                   {"start", double(ev.t0_ms) / 1000.0},
                                   {"end", double(ev.t1_ms) / 1000.0},
                                   {"speaker", f["speaker"]}});
-          } else if ((r.asr_stream || r.asr.partial_text) && ev.text && *ev.text) {
-            r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", ev.text}});
+          } else if (r.asr_stream || r.asr.partial_text) {
+            if (f.is_object()) {
+              const auto snapshot = f.find("partial_snapshot");
+              if (snapshot != f.end() && snapshot->is_object() &&
+                  snapshot->contains("text") && (*snapshot)["text"].is_string()) {
+                r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", (*snapshot)["text"]},
+                                      {"audio_end_ms", ev.t1_ms}, {"snapshot", *snapshot}});
+                break;
+              }
+            }
+            if (ev.text && *ev.text) r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", ev.text}});
           }
           break;
         }

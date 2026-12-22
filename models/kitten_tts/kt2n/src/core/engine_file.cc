@@ -5,6 +5,7 @@
 #include <cstring>
 #include <unordered_set>
 
+#include "container.h"
 #include "json.h"
 #include "kt2n/platform.h"
 #include "kt2n/sha256.h"
@@ -289,21 +290,30 @@ EngineFile EngineFile::open(const std::string& path) {
   }
 
   FileHeader& h = impl->header;
-  std::memcpy(&h, impl->map, sizeof(FileHeader));
-  if (std::memcmp(h.magic, kEngineMagic, sizeof(kEngineMagic)) != 0) bad(path, "bad magic (not a KT2N engine file)");
-  if (h.version != kEngineFormatVersion) {
-    bad(path, "unsupported format version " + std::to_string(h.version) + " (this reader supports 1)");
-  }
-  if (h.flags != 0) bad(path, "flags must be 0, got " + std::to_string(h.flags));
-  for (uint8_t b : h.reserved) {
-    if (b != 0) bad(path, "reserved header bytes must be zero");
-  }
-  if (h.file_len != impl->size) {
-    bad(path, "header file_len " + std::to_string(h.file_len) + " != actual size " + std::to_string(impl->size) +
-                  " (truncated or padded file)");
-  }
-  if (h.meta_off < kEngineHeaderSize || !range_ok(h.meta_off, h.meta_len, impl->size)) {
-    bad(path, "meta region out of bounds");
+  if (container::is_gguf(impl->map, impl->size)) {
+    try {
+      const auto l = container::gguf_layout(impl->map, impl->size, {kEngineMagic, 8});
+      h = {{'G', 'G', 'U', 'F'}, kEngineFormatVersion, 0, l.meta_off, l.meta_len, l.data_off, l.data_len, impl->size, {}};
+    } catch (const std::exception& e) {
+      bad(path, e.what());
+    }
+  } else {
+    std::memcpy(&h, impl->map, sizeof(FileHeader));
+    if (std::memcmp(h.magic, kEngineMagic, sizeof(kEngineMagic)) != 0) bad(path, "bad magic (not a KT2N engine file)");
+    if (h.version != kEngineFormatVersion) {
+      bad(path, "unsupported format version " + std::to_string(h.version) + " (this reader supports 1)");
+    }
+    if (h.flags != 0) bad(path, "flags must be 0, got " + std::to_string(h.flags));
+    for (uint8_t b : h.reserved) {
+      if (b != 0) bad(path, "reserved header bytes must be zero");
+    }
+    if (h.file_len != impl->size) {
+      bad(path, "header file_len " + std::to_string(h.file_len) + " != actual size " + std::to_string(impl->size) +
+                    " (truncated or padded file)");
+    }
+    if (h.meta_off < kEngineHeaderSize || !range_ok(h.meta_off, h.meta_len, impl->size)) {
+      bad(path, "meta region out of bounds");
+    }
   }
   if (!range_ok(h.data_off, h.data_len, impl->size)) bad(path, "data region out of bounds");
   if (h.data_len > 0) {

@@ -63,6 +63,8 @@ On Linux CPU the text frontend splits long input into shorter pieces and joins t
 multimodal run mithi passage.txt -o long.wav
 ```
 
+The HTTP example uses `jq`.
+
 ```sh
 jq -Rs '{"model":"mithi","input":.,"response_format":"wav"}' < passage.txt \
   | curl -fsS http://127.0.0.1:8000/v1/audio/speech \

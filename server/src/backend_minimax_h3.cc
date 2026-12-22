@@ -2,9 +2,8 @@
 #include "buffered_media_queue.h"
 #include "minimax_h3_preprocess.h"
 #include "minimax_h3_runtime.h"
+#include "png_encode.h"
 #include "util.h"
-
-#include <png.h>
 
 #include <algorithm>
 #include <array>
@@ -44,19 +43,7 @@ std::string encode_png(const media::MiniMaxH3Image& data, size_t height, size_t 
     }
   }
   if (height != data.height || width != data.width) rgb = media::minimax_h3_resize_rgb(rgb, data.height, data.width, height, width);
-  png_image metadata{};
-  metadata.version = PNG_IMAGE_VERSION;
-  metadata.height = height;
-  metadata.width = width;
-  metadata.format = PNG_FORMAT_RGB;
-  png_alloc_size_t bytes = 0;
-  if (!png_image_write_to_memory(&metadata, nullptr, &bytes, 0, rgb.data(), 0, nullptr))
-    throw std::runtime_error(std::string("could not size MiniMax-H3 PNG: ") + metadata.message);
-  std::string result(bytes, '\0');
-  if (!png_image_write_to_memory(&metadata, result.data(), &bytes, 0, rgb.data(), 0, nullptr))
-    throw std::runtime_error(std::string("could not write MiniMax-H3 PNG: ") + metadata.message);
-  result.resize(bytes);
-  return result;
+  return vc::encode_png(rgb.data(), width, height, 3);
 }
 
 Error invalid(std::string field, std::string reason) {
@@ -73,7 +60,8 @@ class MiniMaxH3Backend final : public Backend {
         runtime_(root_, options_.value("device", "CUDA0"), options_.value("resident_activations", false),
                  (parse_offload(options_).mode == Offload::Mode::none ? size_t{50} : options_.value("resident_denoising_layers", size_t{})), options_.value("release_weight_pages", false),
                  options_.value("pin_denoising_weights", false), options_.value("threads", 0),
-                 options_.value("prompt_cache_entries", size_t{4}), parse_offload(options_).runtime_budget_mib()),
+                 options_.value("prompt_cache_entries", size_t{4}), parse_offload(options_).runtime_budget_mib(),
+                 options_.value("fused_attention", false)),
         worker_([this] { runtime_.request_cancel(); }) {
     const auto pack_identity = cfg.value("identity", json::object());
     identity_["dtype"] = pack_identity.value("dtype", "bf16");
@@ -101,6 +89,7 @@ class MiniMaxH3Backend final : public Backend {
     }
     if (const auto error = check_settings(settings)) return error;
     if (!request.reference.empty()) request.image_references.push_back(std::move(request.reference));
+    if (request.image_references.size() > 2) return invalid("image", "MiniMax-H3-Image accepts up to two references");
     return worker_.submit(request.deadline_ns, std::move(sink),
                           [this, p = std::move(request), settings = std::move(settings)]() { return run(p, settings); }, handle);
   }
@@ -116,6 +105,12 @@ class MiniMaxH3Backend final : public Backend {
     }
     const auto area = settings.at("min_generation_area").get<int64_t>();
     if (area < 1024 || area > 4096 * 4096) return invalid("min_generation_area", "min_generation_area must be between 1024 and 16777216");
+    const auto width = settings.at("width").get<int64_t>(), height = settings.at("height").get<int64_t>();
+    if (const auto canvas = media::minimax_h3_canvas(height, width, area); std::max(canvas.first, canvas.second) > 4096)
+      return invalid(width > height ? "width" : "height",
+                     "a " + std::to_string(width) + "x" + std::to_string(height) + " image is generated at " +
+                         std::to_string(canvas.second) + "x" + std::to_string(canvas.first) + " to reach min_generation_area " +
+                         std::to_string(area) + ", and no side may exceed 4096: lower min_generation_area or change width and height");
     if (settings.at("steps") != 6) return invalid("steps", "the released MiniMax-H3-Image model uses six steps");
     if (settings.at("guidance_scale") != 1.0) return invalid("guidance_scale", "the released MiniMax-H3-Image model uses guidance scale 1");
     if (!settings.at("negative_prompt").get_ref<const std::string&>().empty())

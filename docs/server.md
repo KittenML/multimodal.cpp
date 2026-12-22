@@ -44,7 +44,7 @@ curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 
 ## POST /v1/generate
 
-This endpoint takes a `model` and accepts `task`, `prompt`, `inputs` by role, and `params` by name. Supply inputs such as images or audio as base64 strings or public URLs. Check `/v1/models/{id}` for accepted tasks, input roles, and parameters. The response matches the model-specific route below.
+This endpoint takes a `model` and accepts `task`, `prompt`, `inputs` by role, and `params` by name. Supply inputs such as images or audio as base64 strings or public URLs. Check `/v1/models/{id}` for accepted tasks, input roles, and parameters. A parameter also goes by the name of its field on the model-specific route, such as `num_frames` for `frames`. The response matches the model-specific route below.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/generate \
@@ -80,19 +80,21 @@ Send the same multipart fields to translate speech into English with a model tha
 
 ## Image and video
 
-All three routes take a JSON `prompt` and `model`. Optional fields include `size` as `WIDTHxHEIGHT` or `width` and `height`, `steps`, `seed`, `guidance_scale` and `negative_prompt`. You can request one buffered result with `n:1` and `response_format:"b64_json"`. See the model guides for size and feature limits.
+All three routes take a JSON `prompt` and `model`. Optional fields include `size` as `WIDTHxHEIGHT` or `width` and `height`, `steps`, `seed`, `guidance_scale` and `negative_prompt`. You can request one buffered result with `n:1` and `response_format:"b64_json"`. See the model guides for the settings of each model and their limits.
+
+`seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. A field that the route does not use gets a 400 that names it and lists the accepted ones.
 
 ### POST /v1/images/generations
 
-Returns a PNG in `image_b64`. Some models accept `boxes` or `prompt_upsampling`.
+Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes`, `flow_shift`, `sigmas` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"`, `output_compression:100` and `stream:false`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.
 
 ### POST /v1/images/edits
 
-Send `image` as a base64 PNG or an ordered array of base64 PNGs. Some models accept `output_resolution`.
+Send `image` as a base64 PNG or an ordered array of base64 PNGs. OpenAI clients can upload `multipart/form-data` instead, with one `image` PNG file or several `image[]` files of up to 13.5 MiB each. `mask` is not supported. Some models accept `output_resolution`.
 
 ### POST /v1/clips and /v1/videos
 
-`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. The server infers `task` from the references. For generated audio where supported, set `audio` to true. See [LTX-2.5](models/ltx.md) for audio and guides and [Wan2.2](models/wan.md) for `flow_shift`.
+`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. The server infers `task` from the references. For generated audio where supported, set `audio` to true. See the model guides for the references and settings each model accepts.
 
 ## Streaming
 
@@ -111,7 +113,7 @@ For speech models that support NDJSON, send `Accept: application/x-ndjson` and i
 Use a WebSocket client and wait for `session.created` before sending input.
 
 - `GET /v1/audio/speech/stream`. Send `{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}` for a complete input. With a compatible model, send `session.config` with the model and voice, then `input_text.append` with each `text` fragment. Send `input_text.commit` to commit buffered text and `input_text.done` to end input. The server sends binary audio and a `speech.done` event.
-- `GET /v1/audio/transcriptions/stream`. Select a model and build that support live audio input. For native Qwen3-ASR on ROCm, send `{"type":"session.config","session":{"model":"qwen3-asr"}}`. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta` and `transcript.text.done`. A model that reports who spoke sends a `transcript.text.segment` event when a speaker turn ends, and `transcript.text.segment.partial` with the turn so far while someone is still talking. Send `{"type":"cancel"}` or close the socket to cancel.
+- `GET /v1/audio/transcriptions/stream`. Use a model whose guide lists live audio to get text while you speak. Send `{"type":"session.config","session":{"model":"MODEL"}}` with its ID. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta`, `transcript.text.snapshot` (replacement text), and `transcript.text.done`. A model that reports who spoke sends a `transcript.text.segment` event when a speaker turn ends, and `transcript.text.segment.partial` with the turn so far while someone is still talking. Send `{"type":"cancel"}` or close the socket to cancel.
 
 ## Errors
 

@@ -22,6 +22,12 @@ mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../mod
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
+if(WIN32)
+  add_library(mm_win_pipe_holder SHARED core/win_pipe_holder.cc)
+  target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
+  mm_target(mm_win_pipe_holder)
+  mm_add_test(mm_win_spawn_test SOURCES core/win_spawn_test.cc LIBS mm_core_iface mm_win_pipe_holder LABELS cpu)
+endif()
 
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
@@ -80,6 +86,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_catalog_manifest_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_catalog_manifest_test PROPERTIES LABELS cpu)
+  add_test(NAME mm_ready_gguf_revision_test COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_ready_gguf_revision.py")
+  set_tests_properties(mm_ready_gguf_revision_test PROPERTIES LABELS cpu)
   add_test(NAME mm_model_docs_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_model_docs.py" --root "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_model_docs_test PROPERTIES LABELS cpu)
@@ -104,6 +113,8 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
   mm_target(mm_catalog_test)
   add_test(NAME mm_catalog_test COMMAND mm_catalog_test "${PROJECT_SOURCE_DIR}/models/catalog")
   set_tests_properties(mm_catalog_test PROPERTIES LABELS cpu)
+  mm_add_test(mm_media_fields_test SOURCES media_fields_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
+  target_include_directories(mm_media_fields_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")
   if(Python3_Interpreter_FOUND)
     add_test(NAME mm_catalog_config_test COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}"

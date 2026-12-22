@@ -1,0 +1,216 @@
+LTX prompt cache keyed per prompt. The old key was "prompt + negative prompt", so every new prompt also re-encoded the
+unchanged negative prompt and re-ran its connector pass. Output is byte-identical: each prompt is encoded alone at a
+fixed padded length.
+
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index b6352b9..b56cf32 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -853,24 +853,13 @@ ed_status_t LTX2Pipeline::generate_image(const ed_image_generation_params_t*,
+ 
+ size_t LTX2Pipeline::condition_cache_capacity() {
+     const char* value = std::getenv("ED_LTX_CONDITION_CACHE");
+-    return value == nullptr || *value == '\0' ? 4 : static_cast<size_t>(std::max(0L, std::strtol(value, nullptr, 10)));
++    return value == nullptr || *value == '\0' ? 8 : static_cast<size_t>(std::max(0L, std::strtol(value, nullptr, 10)));
+ }
+ 
+-std::string LTX2Pipeline::condition_cache_key(const ed_video_generation_params_t& params) {
+-    const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
+-    std::string key = params.prompt != nullptr ? params.prompt : "";
+-    key.push_back('\0');
+-    if (cfg != 1.f) {  // the negative prompt is encoded only with guidance
+-        key += params.negative_prompt != nullptr ? params.negative_prompt : "";
+-        key.push_back('\1');
+-    }
+-    return key;
+-}
+-
+-LTX2Pipeline::CachedConditions* LTX2Pipeline::find_cached_conditions(const ed_video_generation_params_t& params) {
+-    const std::string key = condition_cache_key(params);
++LTX2Pipeline::CachedCondition* LTX2Pipeline::find_cached_condition(const char* prompt) {
++    const std::string_view text = prompt != nullptr ? prompt : "";
+     for (auto it = condition_cache_.begin(); it != condition_cache_.end(); ++it) {
+-        if (it->key == key) {
++        if (it->prompt == text) {
+             condition_cache_.splice(condition_cache_.begin(), condition_cache_, it);
+             return &condition_cache_.front();
+         }
+@@ -885,9 +874,18 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+         return set_error(error, "LTX-2.3 conditioner is not initialized");
+     }
+     const size_t cache_capacity = condition_cache_capacity();
++    const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
++    const bool guided = cfg != 1.f;  // the negative prompt is encoded only with guidance
+     if (cache_capacity > 0) {
+-        if (const auto* cached = find_cached_conditions(params)) {
+-            *conditions = cached->conditions;
++        if (const auto* cached = find_cached_condition(params.prompt)) {
++            conditions->cond = cached->condition;
++        }
++        if (guided) {
++            if (const auto* cached = find_cached_condition(params.negative_prompt)) {
++                conditions->uncond = cached->condition;
++            }
++        }
++        if (!conditions->cond.empty() && (!guided || !conditions->uncond.empty())) {
+             LOG_INFO("LTX-2.3 prompt conditioning cache hit");
+             return true;
+         }
+@@ -911,25 +909,32 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+                      budget / (1024.0 * 1024.0 * 1024.0));
+         }
+     }
+-    ConditionerParams prompt;
+-    prompt.text = params.prompt != nullptr ? params.prompt : "";
+-    conditions->cond = conditioner_->get_learned_condition(runtime_->n_threads(), prompt);
+-    if (conditions->cond.empty()) {
+-        return set_error(error, "LTX-2.3 positive prompt encoding failed");
+-    }
+-    const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
+-    if (cfg != 1.f) {
+-        prompt.text = params.negative_prompt != nullptr ? params.negative_prompt : "";
+-        conditions->uncond = conditioner_->get_learned_condition(runtime_->n_threads(), prompt);
+-        if (conditions->uncond.empty()) {
+-            return set_error(error, "LTX-2.3 negative prompt encoding failed");
++    const auto encode = [&](const char* text, SDCondition* condition) {
++        if (!condition->empty()) {
++            LOG_INFO("LTX-2.3 prompt conditioning cache hit");
++            return true;
+         }
+-    }
+-    if (cache_capacity > 0) {
+-        condition_cache_.push_front({condition_cache_key(params), *conditions, {}, {}});
+-        while (condition_cache_.size() > cache_capacity) {
+-            condition_cache_.pop_back();
++        const int64_t started = ggml_time_ms();
++        ConditionerParams prompt;
++        prompt.text = text != nullptr ? text : "";
++        *condition = conditioner_->get_learned_condition(runtime_->n_threads(), prompt);
++        if (condition->empty()) {
++            return false;
+         }
++        LOG_INFO("LTX-2.3 prompt encoded in %.3fs", (ggml_time_ms() - started) / 1000.0);
++        if (cache_capacity > 0) {
++            condition_cache_.push_front({prompt.text, *condition, {}});
++            if (condition_cache_.size() > cache_capacity) {
++                condition_cache_.pop_back();
++            }
++        }
++        return true;
++    };
++    if (!encode(params.prompt, &conditions->cond)) {
++        return set_error(error, "LTX-2.3 positive prompt encoding failed");
++    }
++    if (guided && !encode(params.negative_prompt, &conditions->uncond)) {
++        return set_error(error, "LTX-2.3 negative prompt encoding failed");
+     }
+     return true;
+ }
+@@ -963,19 +968,16 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     sd::Tensor<float> processed_uncond;
+     const char* prepare_context = std::getenv("ED_LTX_PREPARE_CONTEXT");
+     const bool prepare = prepare_context != nullptr && std::string_view(prepare_context) == "1" && audio_length > 0;
+-    CachedConditions* cached = prepare && condition_cache_capacity() > 0 ? find_cached_conditions(params) : nullptr;
+-    if (cached != nullptr && !cached->prepared_cond.empty() &&
+-        (conditions.uncond.empty() || !cached->prepared_uncond.empty())) {
+-        cond_context = &cached->prepared_cond;
+-        if (!conditions.uncond.empty()) {
+-            uncond_context = &cached->prepared_uncond;
+-        }
+-        LOG_INFO("LTX connector contexts reused from the prompt cache");
+-    } else if (prepare) {
++    const bool guided = !conditions.uncond.empty();
++    CachedCondition* cached_cond = prepare ? find_cached_condition(params.prompt) : nullptr;
++    CachedCondition* cached_uncond = prepare && guided ? find_cached_condition(params.negative_prompt) : nullptr;
++    if (prepare) {
++        const auto prepared = [](const CachedCondition* cached) { return cached != nullptr && !cached->prepared.empty(); };
+         const int64_t started = ggml_time_ms();
+         PhaseParamsGuard<LTXAVModel> connector_guard(diffusion_.get());
+         const char* stage_connector = std::getenv("ED_LTX_RESIDENT_CONNECTORS_ONLY");
+-        if (stage_connector != nullptr && std::string_view(stage_connector) == "1") {
++        const bool all_prepared = prepared(cached_cond) && (!guided || prepared(cached_uncond));
++        if (!all_prepared && stage_connector != nullptr && std::string_view(stage_connector) == "1") {
+             auto connector_weights = diffusion_->collect_connector_weights();
+             if (!connector_weights.empty()) {
+                 if (connector_guard.stage(connector_weights)) {
+@@ -985,24 +987,32 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                 }
+             }
+         }
+-        processed_cond = diffusion_->prepare_dual_context(runtime_->n_threads(), *cond_context);
+-        if (processed_cond.empty()) {
++        const auto prepare_one = [&](CachedCondition* cached, const sd::Tensor<float>*& context, sd::Tensor<float>& processed) {
++            if (prepared(cached)) {
++                LOG_INFO("LTX connector context reused from the prompt cache");
++                context = &cached->prepared;
++                return true;
++            }
++            processed = diffusion_->prepare_dual_context(runtime_->n_threads(), *context);
++            if (processed.empty()) {
++                return false;
++            }
++            context = &processed;
++            if (cached != nullptr) {
++                cached->prepared = processed;
++            }
++            return true;
++        };
++        if (!prepare_one(cached_cond, cond_context, processed_cond)) {
+             set_error(error, "LTX connector context precomputation failed");
+             return {};
+         }
+-        cond_context = &processed_cond;
+-        if (!conditions.uncond.empty()) {
+-            processed_uncond = diffusion_->prepare_dual_context(runtime_->n_threads(), *uncond_context);
+-            if (processed_uncond.empty()) {
+-                set_error(error, "LTX unconditional connector context precomputation failed");
+-                return {};
+-            }
+-            uncond_context = &processed_uncond;
++        if (guided && !prepare_one(cached_uncond, uncond_context, processed_uncond)) {
++            set_error(error, "LTX unconditional connector context precomputation failed");
++            return {};
+         }
+-        LOG_INFO("LTX connector contexts prepared in %.3fs", (ggml_time_ms() - started) / 1000.0);
+-        if (cached != nullptr) {
+-            cached->prepared_cond = processed_cond;
+-            cached->prepared_uncond = processed_uncond;
++        if (!all_prepared) {
++            LOG_INFO("LTX connector contexts prepared in %.3fs", (ggml_time_ms() - started) / 1000.0);
+         }
+     }
+     PhaseParamsGuard<LTXAVModel> phase_guard(diffusion_.get());
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index 8c47c63..88a2f8e 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -54,19 +54,18 @@ private:
+         SDCondition uncond;
+     };
+ 
+-    // Prompt-conditioning cache: the Gemma encode and the connector precompute are deterministic in the
+-    // prompt pair, so a repeated pair skips both (and the 14 GB text-encoder upload). Most recent first;
+-    // ED_LTX_CONDITION_CACHE sets the entry count (default 4, 0 disables).
+-    struct CachedConditions {
+-        std::string key;
+-        Conditions conditions;
+-        sd::Tensor<float> prepared_cond;
+-        sd::Tensor<float> prepared_uncond;
++    // Encoded prompts and their connector contexts, one entry per prompt text, so a repeated prompt or an unchanged
++    // negative prompt is not encoded again. Each prompt is encoded alone at a fixed padded length, so an entry does
++    // not depend on the prompt it was paired with. Most recent first; a guided clip uses two entries.
++    // ED_LTX_CONDITION_CACHE sets the entry count (default 8; 25 to 110 MB of host memory each, by prompt length; 0 disables).
++    struct CachedCondition {
++        std::string prompt;
++        SDCondition condition;
++        sd::Tensor<float> prepared;
+     };
+-    std::list<CachedConditions> condition_cache_;
++    std::list<CachedCondition> condition_cache_;
+     static size_t condition_cache_capacity();
+-    static std::string condition_cache_key(const ed_video_generation_params_t& params);
+-    CachedConditions* find_cached_conditions(const ed_video_generation_params_t& params);
++    CachedCondition* find_cached_condition(const char* prompt);
+ 
+     struct Latents {
+         sd::Tensor<float> init;

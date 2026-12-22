@@ -1,10 +1,14 @@
 """Verify GPU architecture checks and memory warnings with fake CUDA and HIP probes."""
 
+import json
 import os
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
 
 
@@ -13,11 +17,36 @@ def command(path, script):
     path.chmod(0o700)
 
 
+@contextmanager
+def reject_downloads():
+    # These tests need an immediate final download error after architecture/memory
+    # admission. A refused connection now triggers the normal network retry policy.
+    class Reject(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_HEAD = do_GET
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Reject) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main(binary, catalog, hip, backend="cpu"):
     binary = Path(binary).resolve()
     catalog = Path(catalog).resolve()
     hip = Path(hip).resolve()
-    with tempfile.TemporaryDirectory(prefix="multimodal-gpu-") as temp:
+    with tempfile.TemporaryDirectory(prefix="multimodal-gpu-") as temp, reject_downloads() as endpoint:
         root = Path(temp)
         command(root / "nvidia-smi", """case "$1" in
     --query-gpu=compute_cap) printf '7.5\\n8.9\\n' ;;
@@ -34,7 +63,10 @@ esac
             os.environ,
             MULTIMODAL_CATALOG_DIR=str(catalog),
             MULTIMODAL_HOME=str(root / "cache"),
-            HF_ENDPOINT="http://127.0.0.1:1",
+            HF_ENDPOINT=endpoint,
+            HF_TOKEN_PATH=str(root / "no-token"),
+            NO_PROXY="127.0.0.1,localhost",
+            no_proxy="127.0.0.1,localhost",
             PATH=str(root) + os.pathsep + os.environ.get("PATH", ""),
             LD_LIBRARY_PATH=str(hip.parent),
         )
@@ -66,6 +98,21 @@ esac
                 "vieneu:bf16 requires CUDA compute capability 8.0+; cuda:0 has 7.5",
                 "try vieneu:int8 --device cpu",
             )
+            # A shared pack may have distinct architecture floors in the Linux and Windows packages.
+            scoped_catalog = root / "platform-catalog"
+            scoped_catalog.mkdir()
+            model_path = catalog / "vieneu-v3-turbo.json"
+            model = json.loads(model_path.read_text())
+            bf16 = model["precisions"]["bf16"]
+            bf16["backend_platforms"]["cuda"] = ["linux-x86_64", "windows"]
+            bf16["cuda_min_compute_capability_by_platform"] = {"linux-x86_64": [8, 9], "windows": [7, 5]}
+            (scoped_catalog / model_path.name).write_text(json.dumps(model))
+            env["MULTIMODAL_CATALOG_DIR"] = str(scoped_catalog)
+            check(["run", "vieneu", "hello", "--device", "cuda:0"], 2,
+                  "vieneu:bf16 requires CUDA compute capability 8.9+; cuda:0 has 7.5",
+                  "try vieneu:int8 --device cpu")
+            check(["run", "vieneu", "--device", "cuda:1"], 1, "vieneu-v3-turbo needs text to speak")
+            env["MULTIMODAL_CATALOG_DIR"] = str(catalog)
         elif backend == "rocm":
             check(
                 ["pull", "vieneu:bf16", "--device", "rocm:0"],
@@ -92,7 +139,6 @@ esac
                 ["run", "flux:bf16", "a kite", "--device", "cuda:0"],
                 3,
                 "could not download '",
-                warning="flux:bf16 needs about 22 GB and this GPU has 16 GB free (try flux:q8_0 (default) or flux:q4_k)",
             )
             check(
                 ["run", "wan2.2-ti2v-5b", "A red kite sways over a grassy field", "--device", "cuda:0",

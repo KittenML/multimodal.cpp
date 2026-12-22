@@ -1,6 +1,7 @@
 #include "minimax_h3_weights.h"
 
 #include "json_lite.h"
+#include "registered_memory.h"
 
 #include <ggml-backend.h>
 #include <gguf.h>
@@ -18,6 +19,8 @@
 #if defined(__linux__)
 #include <sched.h>
 #include <sys/syscall.h>
+#include <sys/sysinfo.h>
+#include <sys/uio.h>
 #endif
 
 #include <algorithm>
@@ -31,15 +34,16 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 
 namespace vc::media {
 namespace {
 
-// Runs work(offset, count) over [0, total) in chunks on every CPU this process may use.
+// Runs work(offset, count) over [0, total) in chunks on every CPU this process may use, or on at most `limit` of them.
 template <class Work>
-void parallel_chunks(size_t total, size_t chunk, const Work& work) {
+void parallel_chunks(size_t total, size_t chunk, const Work& work, size_t limit = std::numeric_limits<size_t>::max()) {
   static const size_t cpus = [] {
 #if defined(__linux__)
     cpu_set_t set;
@@ -54,7 +58,10 @@ void parallel_chunks(size_t total, size_t chunk, const Work& work) {
     for (size_t index; (index = next++) < chunks;) work(index * chunk, std::min(chunk, total - index * chunk));
   };
   std::vector<std::thread> threads;
-  for (size_t i = 1; i < std::min(cpus, chunks); ++i) threads.emplace_back(run);
+  try {
+    for (size_t i = 1; i < std::min({cpus, chunks, limit}); ++i) threads.emplace_back(run);
+  } catch (const std::system_error&) {  // no more threads: the ones that run do the rest
+  }
   run();
   for (auto& thread : threads) thread.join();
 }
@@ -73,17 +80,21 @@ json::Value object(std::string_view contents, const std::filesystem::path& path)
   return result;
 }
 
+// A mapped weight file that stays open, so parts of it can also be read into other memory.
 struct Shard {
-  Shard(const std::filesystem::path& path, ggml_backend_buffer_type_t pinned_host) {
+  explicit Shard(const std::filesystem::path& file_path) : path(file_path) {
 #if defined(_WIN32)
-    vc::win::Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr));
+    file = vc::win::Handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr));
     LARGE_INTEGER bytes;
     if (!file || !GetFileSizeEx(file.get(), &bytes) || bytes.QuadPart < 8)
       throw std::runtime_error("could not open MiniMax-H3 shard " + path.string());
     size = size_t(bytes.QuadPart);
+    const vc::win::Handle map(CreateFileMappingW(file.get(), nullptr, PAGE_READONLY, 0, 0, nullptr));
+    const void* mapped = map ? MapViewOfFile(map.get(), FILE_MAP_READ, 0, 0, 0) : nullptr;
+    if (!mapped) throw std::runtime_error("could not map MiniMax-H3 shard " + path.string());
 #else
-    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) throw std::runtime_error("could not open MiniMax-H3 shard " + path.string());
     struct stat info{};
     if (fstat(fd, &info) != 0 || info.st_size < 8 || !S_ISREG(info.st_mode)) {
@@ -91,65 +102,66 @@ struct Shard {
       throw std::runtime_error("invalid MiniMax-H3 shard size " + path.string());
     }
     size = size_t(info.st_size);
-#endif
-    if (pinned_host) {
-      pinned.reset(ggml_backend_buft_alloc_buffer(pinned_host, size));
-      if (!pinned || ggml_backend_buffer_get_type(pinned.get()) != pinned_host) {
-#ifndef _WIN32
-        close(fd);
-#endif
-        throw std::runtime_error("could not pin MiniMax-H3 weight shard " + path.string());
-      }
-      // pread, not mmap + memcpy: mapped source pages would count in RSS alongside the pinned copy (a 66 GB GGUF doubled peak RSS).
-      auto* destination = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned.get()));
-      for (size_t done = 0; done < size;) {
-#if defined(_WIN32)
-        const DWORD count = static_cast<DWORD>(std::min(size - done, size_t(1) << 30));
-        DWORD got = 0;
-        if (!ReadFile(file.get(), destination + done, count, &got, nullptr) || got == 0)
-          throw std::runtime_error("could not read MiniMax-H3 weight shard " + path.string());
-#else
-        const ssize_t got = pread(fd, destination + done, std::min<size_t>(size - done, size_t(1) << 30), off_t(done));
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) {
-          close(fd);
-          throw std::runtime_error("could not read MiniMax-H3 weight shard " + path.string());
-        }
-#endif
-        done += size_t(got);
-      }
-#ifndef _WIN32
-      close(fd);
-#endif
-      data = destination;
-      return;
-    }
-#if defined(_WIN32)
-    const vc::win::Handle map(CreateFileMappingW(file.get(), nullptr, PAGE_READONLY, 0, 0, nullptr));
-    const void* mapped = map ? MapViewOfFile(map.get(), FILE_MAP_READ, 0, 0, 0) : nullptr;
-    if (!mapped) throw std::runtime_error("could not map MiniMax-H3 shard " + path.string());
-#else
     const void* mapped = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (mapped == MAP_FAILED) throw std::runtime_error("could not map MiniMax-H3 shard " + path.string());
+    if (mapped == MAP_FAILED) {
+      close(fd);
+      throw std::runtime_error("could not map MiniMax-H3 shard " + path.string());
+    }
 #endif
     data = static_cast<const uint8_t*>(mapped);
   }
 
   ~Shard() {
-    if (pinned) return;
 #if defined(_WIN32)
     UnmapViewOfFile(data);
 #else
     munmap(const_cast<uint8_t*>(data), size);
+    close(fd);
 #endif
   }
   Shard(const Shard&) = delete;
   Shard& operator=(const Shard&) = delete;
 
+  // A read, not a copy from the mapping: mapped source pages would count in RSS beside the copy. Any thread may call it.
+  bool read(size_t offset, uint8_t* destination, size_t bytes) const {
+    while (bytes) {
+#if defined(_WIN32)
+      OVERLAPPED position{};
+      position.Offset = static_cast<DWORD>(offset);
+      position.OffsetHigh = static_cast<DWORD>(uint64_t(offset) >> 32);
+      DWORD got = 0;
+      if (!ReadFile(file.get(), destination, static_cast<DWORD>(std::min(bytes, size_t(1) << 30)), &got, &position) || got == 0)
+        return false;
+#else
+      const ssize_t got = pread(fd, destination, std::min(bytes, size_t(1) << 30), off_t(offset));
+      if (got < 0 && errno == EINTR) continue;
+      if (got <= 0) return false;
+#endif
+      offset += size_t(got), destination += got, bytes -= size_t(got);
+    }
+    return true;
+  }
+
+  // Whether a byte of the file is in the page cache. True where the system does not say.
+  bool cached(size_t offset) const {
+#if defined(__linux__) && !defined(__ANDROID__)  // Bionic has preadv2 only from Android 13 on
+    char byte;
+    const iovec part{&byte, 1};
+    return preadv2(fd, &part, 1, off_t(offset), RWF_NOWAIT) >= 0 || errno != EAGAIN;
+#else
+    (void)offset;
+    return true;
+#endif
+  }
+
+  std::filesystem::path path;
   const uint8_t* data = nullptr;
   size_t size = 0;
-  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> pinned{nullptr, ggml_backend_buffer_free};
+#if defined(_WIN32)
+  vc::win::Handle file{nullptr};
+#else
+  int fd = -1;
+#endif
 };
 
 }  // namespace
@@ -178,12 +190,10 @@ std::map<std::string, GgufRecord, std::less<>> read_gguf_records(const std::file
 
 class MiniMaxH3Weights::Mapping {
  public:
-  explicit Mapping(ggml_backend_buffer_type_t pinned_host) : pinned_host_(pinned_host) {}
-
   void read(const std::filesystem::path& path) {
     if (path.extension() == ".gguf") {
       const auto records = read_gguf_records(path);
-      auto shard = std::make_unique<Shard>(path, pinned_host_);
+      auto shard = std::make_unique<Shard>(path);
       for (const auto& [name, record] : records)
         tensors.emplace(name, MiniMaxH3Weight{record.type, record.dimensions, record.shape, shard->data + record.offset, record.bytes});
       shards_.push_back(std::move(shard));
@@ -218,11 +228,88 @@ class MiniMaxH3Weights::Mapping {
     }
   }
 
+  // Moves the selected tensors into page-locked memory. Several threads read, because one cannot keep up with a fast disk
+  // or the page cache.
+  void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected) {
+    constexpr size_t kPart = size_t(64) << 20;
+    struct Part {
+      const Shard* shard;
+      size_t offset, target, bytes;
+    };
+    const size_t alignment = ggml_backend_buft_get_alignment(type);
+    std::vector<std::pair<MiniMaxH3Weight*, size_t>> places;
+    std::vector<Part> parts;
+    size_t total = 0;
+    for (auto& [name, weight] : tensors) {
+      if (selected && !selected(name)) continue;
+      const auto* shard = shard_of(weight);
+      const size_t offset = size_t(weight.data - shard->data);
+      for (size_t done = 0; done < weight.bytes; done += kPart)
+        parts.push_back({shard, offset + done, total + done, std::min(kPart, weight.bytes - done)});
+      places.emplace_back(&weight, total);
+      total += GGML_PAD(weight.bytes, alignment);
+    }
+    if (places.empty()) return;
+    const auto fill = [&](void* base) {
+      std::atomic<bool> good{true};
+      parallel_chunks(parts.size(), 1, [&](size_t index, size_t) {
+        const auto& part = parts[index];
+        if (good && !part.shard->read(part.offset, static_cast<uint8_t*>(base) + part.target, part.bytes)) good = false;
+      }, 8);
+      if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string());
+    };
+    // NVIDIA's allocator of page-locked memory clears it on one thread first. Locking memory that has its contents is faster.
+    arena_.reset(ggml_init({ggml_tensor_overhead(), nullptr, true}));
+    auto* arena = ggml_new_tensor_1d(arena_.get(), GGML_TYPE_I8, int64_t(total));
+    registered_ = RegisteredMemory::create(arena_.get(), ggml_backend_buft_get_device(type));
+    if (registered_) {
+#if defined(__linux__)
+      // It asks for huge pages. With most of the memory holding file pages the kernel would have to clear room for each of
+      // them, at a tenth of the speed.
+      struct sysinfo memory{};
+      if (sysinfo(&memory) == 0 && uint64_t(memory.freeram) * memory.mem_unit < total + total / 4)
+        madvise(arena->data, total, MADV_NOHUGEPAGE);
+#endif
+      fill(arena->data);
+      if (!registered_->lock()) registered_.reset();
+    }
+    auto* base = static_cast<uint8_t*>(arena->data);
+    if (!registered_) {
+      pinned_.reset(ggml_backend_buft_alloc_buffer(type, total));
+      if (!pinned_ || ggml_backend_buffer_get_type(pinned_.get()) != type)
+        throw std::runtime_error("could not pin MiniMax-H3 weights of " + shards_.front()->path.string());
+      base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
+      fill(base);
+    }
+    for (auto& [weight, offset] : places) weight->data = base + offset;
+  }
+
+  // Brings a mapped tensor into the page cache with large reads. Faults of the mapping read 4 KiB at a time once the kernel
+  // has given up reading ahead, which happens when the memory is too small for the whole model.
+  void read_ahead(const MiniMaxH3Weight& weight) const {
+    const auto* shard = shard_of(weight);
+    if (!shard) return;  // page-locked
+    const size_t offset = size_t(weight.data - shard->data);
+    if (shard->cached(offset) && shard->cached(offset + weight.bytes / 2) && shard->cached(offset + weight.bytes - 1)) return;
+    constexpr size_t kPart = size_t(16) << 20, kReaders = 4;
+    const std::unique_ptr<uint8_t[]> unused(new uint8_t[std::min(kReaders * kPart, weight.bytes)]);
+    parallel_chunks(kReaders, 1, [&](size_t reader, size_t) {
+      for (size_t begin = reader * kPart; begin < weight.bytes; begin += kReaders * kPart)
+        shard->read(offset + begin, unused.get() + reader * kPart, std::min(kPart, weight.bytes - begin));
+    });  // an error shows when the tensor is used
+  }
+
   std::map<std::string, MiniMaxH3Weight, std::less<>> tensors;
 
  private:
+  const Shard* shard_of(const MiniMaxH3Weight& weight) const {
+    for (const auto& shard : shards_)
+      if (weight.data >= shard->data && weight.data < shard->data + shard->size) return shard.get();
+    return nullptr;
+  }
+
   void add_shard(const std::filesystem::path& path) {
-    auto shard = std::make_unique<Shard>(path, pinned_host_);
+    auto shard = std::make_unique<Shard>(path);
     uint64_t header_size = 0;
     for (int i = 0; i < 8; ++i) header_size |= uint64_t(shard->data[i]) << (8 * i);
     constexpr size_t kMaxHeader = 16 << 20;
@@ -262,7 +349,10 @@ class MiniMaxH3Weights::Mapping {
   }
 
   std::vector<std::unique_ptr<Shard>> shards_;
-  ggml_backend_buffer_type_t pinned_host_;
+  // Page-locked weights: registered_, or pinned_ where the system cannot lock existing memory.
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> arena_{nullptr, ggml_free};
+  std::unique_ptr<RegisteredMemory> registered_;
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> pinned_{nullptr, ggml_backend_buffer_free};
 };
 
 namespace {
@@ -273,9 +363,11 @@ constexpr int kPreferredNode = 1;  // MPOL_PREFERRED from <linux/mempolicy.h>, w
 
 }  // namespace
 
-MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool release_pages, ggml_backend_buffer_type_t pinned_host)
-    : mapping_(std::make_unique<Mapping>(pinned_host)), release_pages_(release_pages), mapped_(!pinned_host) {
+MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool release_pages, ggml_backend_buffer_type_t pinned_host,
+                                 const std::function<bool(std::string_view)>& pinned)
+    : mapping_(std::make_unique<Mapping>()), release_pages_(release_pages), mapped_(!pinned_host) {
   mapping_->read(path);
+  if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
 MiniMaxH3Weights::~MiniMaxH3Weights() = default;
 
@@ -307,6 +399,21 @@ void MiniMaxH3Weights::discard(const MiniMaxH3Weight& source) const {
     throw std::runtime_error("could not release uploaded Safetensors mapping pages");
 #endif
 }
+
+void MiniMaxH3Weights::discard_piece(const uint8_t* data, size_t bytes) noexcept {
+#if defined(_WIN32)
+  (void)data, (void)bytes;
+#else
+  // Both ends round down, so a page that two pieces share is released with the second one. A reader that still needs it
+  // faults it back from the page cache.
+  static const auto page_size = uintptr_t(sysconf(_SC_PAGESIZE));
+  const auto first = reinterpret_cast<uintptr_t>(data);
+  const auto start = first / page_size * page_size, end = (first + bytes) / page_size * page_size;
+  if (end > start) (void)madvise(reinterpret_cast<void*>(start), end - start, MADV_DONTNEED);
+#endif
+}
+
+void MiniMaxH3Weights::read_ahead(const MiniMaxH3Weight& source) const { mapping_->read_ahead(source); }
 
 void MiniMaxH3Weights::upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages) const {
   for (int dim = 0; dim < GGML_MAX_DIMS; ++dim) {
