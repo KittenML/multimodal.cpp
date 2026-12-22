@@ -321,6 +321,8 @@ struct FluxImage3Text::Model {
       }
     } const drain{uploader.get(), stream_device};
     for (size_t i = 0; i < layers.size(); ++i) {
+      // Queue a layer when its weights have room, not all layers at once: a cancelled request then stops at the next layer
+      if (i > 0) ggml_backend_event_synchronize(halves[0].computed.get());
       if (check_cancel) check_cancel();
       for (auto& half : halves) {
         if (i > 0) ggml_backend_event_wait(uploader.get(), half.computed.get());
