@@ -223,7 +223,11 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         # The async segment ring swaps weights into their slot before execute_graph; re-derive the views built over
         # them there too, so no kernel reads a host or mapped-file address (illegal memory access with mapped weights).
         patches+=(edge_ltx_async_view_refresh.patch)
+        # Read back only the prompt's real tokens from the text encoder, not its padding to 1,024: less host memory.
+        patches+=(edge_ltx_gemma_trim_hidden.patch)
     fi
+    # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
+    patches+=(edge_ltx_prompt_cache.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
