@@ -165,11 +165,13 @@ class Block {
   }
 
   ggml_tensor* feed_forward(ggml_tensor* input) const {
-    auto* expanded = round(project(ctx_, weights_.feed_forward_input, input));
+    auto* expanded = project(ctx_, weights_.feed_forward_input, input);
+    if (!fused_) expanded = round(expanded);
     auto* up = ggml_view_2d(ctx_, expanded, kGatedInner, expanded->ne[1], expanded->nb[1], 0);
     auto* gate = ggml_view_2d(ctx_, expanded, kGatedInner, expanded->ne[1], expanded->nb[1],
                              kGatedInner * expanded->nb[0]);
-    auto* gated = multiply(up, round(ggml_silu(ctx_, as_float(ctx_, gate))));
+    // In one kernel these wide rows are read and written once, in FP32 until the result is rounded.
+    auto* gated = fused_ ? round(ggml_swiglu_split(ctx_, gate, up)) : multiply(up, round(ggml_silu(ctx_, as_float(ctx_, gate))));
     return round(project(ctx_, weights_.feed_forward_output, gated));
   }
 
