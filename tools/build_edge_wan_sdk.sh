@@ -165,7 +165,8 @@ elif [[ $gpu == rocm ]]; then
     ggml_patches=(edge_wan_hip_ggml.patch edge_ggml_hip_fa_mma.patch edge_ggml_hip_im2col_3d.patch edge_ggml_hip_cpy_index32.patch
         edge_ggml_conv_transpose_1d_taps.patch)
 elif [[ $gpu == cuda && $ltx_compact == 1 ]]; then
-    ggml_patches=(edge_ltx_cuda_bounded_transpose.patch)
+    # im2col_3d (video VAE) fills 16 neighbouring output columns per thread; same output bytes.
+    ggml_patches=(edge_ltx_cuda_bounded_transpose.patch edge_ggml_cuda_im2col_3d.patch)
 fi
 # LTX audio-to-video conditioning applies on top of every backend's patch set.
 patches+=(edge_ltx_audio_conditioning.patch)
@@ -357,6 +358,7 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
         edge_ggml_conv_transpose_1d_taps.patch) printf 'ggml_conv_transpose_1d_taps enabled\n' ;;
         edge_ggml_hip_fa_mma.patch) printf 'hip_fa_mma available (ED_HIP_FA_MMA=1)\n' ;;
         edge_ggml_hip_im2col_3d.patch) printf 'hip_im2col_3d_columns enabled\n' ;;
+        edge_ggml_cuda_im2col_3d.patch) printf 'cuda_im2col_3d_columns enabled\n' ;;
         edge_ggml_hip_mmq_bias.patch) printf 'hip_mmq_bias_fusion enabled\n' ;;
         edge_ggml_hip_cpy_index32.patch) printf 'hip_cpy_index32 enabled\n' ;;
         *) continue ;;
