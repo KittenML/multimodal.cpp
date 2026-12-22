@@ -250,13 +250,14 @@ std::vector<float> Model::run(const std::vector<float>& patches) {
     ggml_tensor* a;
     if (exact_attention_) {
       ggml_tensor* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
-      // A quarter of the queries at a time, so only that part of the [tokens, tokens, heads] weights exists at once.
-      const int64_t step = std::max<int64_t>((queries + 3) / 4, 64);
+      // Half of the queries at a time, so only that part of the [tokens, tokens, heads] weights exists at once.
+      const int64_t step = std::max<int64_t>((queries + 1) / 2, 64);
       a = nullptr;
       for (int64_t at = 0; at < queries; at += step) {
         ggml_tensor* some = ggml_cont(
             c, ggml_view_3d(c, q, kHeadDim, std::min(step, queries - at), kHeads, q->nb[1], q->nb[2], at * q->nb[1]));
-        ggml_tensor* weights = ggml_soft_max_inplace(c, ggml_scale_inplace(c, ggml_mul_mat(c, k, some), scale));
+        // Scale the queries, not the much larger weights: 1/8 is a power of two, so the result is bit for bit the same.
+        ggml_tensor* weights = ggml_soft_max_inplace(c, ggml_mul_mat(c, k, ggml_scale_inplace(c, some, scale)));
         ggml_tensor* part = ggml_mul_mat(c, vt, weights);
         a = a ? ggml_concat(c, a, part, 1) : part;
       }
@@ -276,7 +277,12 @@ std::vector<float> Model::run(const std::vector<float>& patches) {
 
   ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
   ggml_build_forward_expand(graph, logits);
-  if (!ggml_gallocr_alloc_graph(allocator_, graph)) throw std::runtime_error("cannot allocate the AST graph");
+  if (!ggml_gallocr_alloc_graph(allocator_, graph)) {
+    // A failed reserve keeps the graph's shape without a buffer, and the next run would use it: start over.
+    ggml_gallocr_free(allocator_);
+    allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+    throw std::runtime_error("cannot allocate the AST graph");
+  }
   ggml_backend_tensor_set(input, patches.data(), 0, ggml_nbytes(input));
   if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) {
     throw std::runtime_error("AST graph compute failed");
