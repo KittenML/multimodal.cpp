@@ -92,6 +92,12 @@ class Runner(BaseHTTPRequestHandler):
             assert body.get("reference_text", "own recording") == body["input"], body
             return self.reply(wav_bytes(), "audio/wav")
         assert body["model"] == "fake-voice", body
+        if body["input"] in ("say this", "say it slowly", "say it in a second"):
+            if body["input"] != "say this":
+                Path("speaking").touch()
+                time.sleep(30 if body["input"] == "say it slowly" else 1)
+            assert body.get("voice", "calm") == "calm", body
+            return self.reply(wav_bytes(), "audio/wav")
         assert body["stream_format"] == "audio", body
         if body["input"] == "broken":
             self.stream("audio/pcm", [PCM[:2]], complete=False)
@@ -118,6 +124,8 @@ class Runner(BaseHTTPRequestHandler):
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
             self.reply(b"1\n00:00:00,000 --> 00:00:01,000\nhello\n", "text/plain")
+        elif parts["stream"] == b"false":
+            self.reply(b"hello world", "text/plain")
         else:
             assert parts["stream"] == b"true" and parts["response_format"] == b"text", parts
             if parts["model"] == b"fake-kitten-asr-tiny":
@@ -326,6 +334,129 @@ def test(executable, root):
         print("PASS a terminal shows the steps of a video")
 
 
+def test_mcp(executable, root):
+    catalog, home = root / "catalog-mcp", root / "home"
+    shutil.copytree(root / "catalog", catalog)
+    for model in ("copy", "voice", "whisper", "image", "video"):
+        path = catalog / (model + ".json")
+        value = dict(json.loads(path.read_text()), source="convert", convert_command="tools/get_model.py")
+        value["precisions"]["q8"] = dict(value["precisions"]["f32"], default_on=[])
+        path.write_text(json.dumps(value))
+        if model != "video":
+            pack = root / "cache" / "converted" / model / "f32"
+            pack.mkdir(parents=True)
+            (pack / "weights").touch()
+    # A model that names sounds comes first in the list, and is not the one that writes down speech.
+    sounds = dict(json.loads((catalog / "whisper.json").read_text()), id="hear", aliases=[], runner="none", inputs={}, features=dict(audio_classification="now"))
+    (catalog / "hear.json").write_text(json.dumps(sounds))
+    shutil.copytree(root / "cache" / "converted" / "whisper", root / "cache" / "converted" / "hear")
+    (home / "Downloads").mkdir(parents=True)
+    (root / "tmp").mkdir()
+    env = dict(os.environ, HOME=str(home), TMPDIR=str(root / "tmp"), MULTIMODAL_HOME=str(root / "cache"), MULTIMODAL_RUNNER_DIR=str(root),
+               MULTIMODAL_CATALOG_DIR=str(catalog), MULTIMODAL_FFMPEG=shutil.which("true") or "/bin/true")
+
+    def start():
+        return subprocess.Popen([executable, "mcp"], cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def write(process, method, params=None, number=None):
+        message = dict(jsonrpc="2.0", method=method, params=params or {})
+        process.stdin.write(json.dumps(message if number is None else dict(message, id=number)) + "\n")
+        process.stdin.flush()
+
+    def answer(process):
+        assert select.select([process.stdout], [], [], 20)[0], "no answer"
+        return json.loads(process.stdout.readline())
+
+    def runners():
+        found = subprocess.run(["ps", "-A", "-o", "args="], stdout=subprocess.PIPE, text=True, check=True).stdout
+        return [line for line in found.splitlines() if str(root / "multimodal-server") in line]
+
+    def stopped():
+        deadline = time.monotonic() + 10
+        while runners() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return not runners()
+
+    def slow(process, number, text="say it slowly", **arguments):
+        (root / "speaking").unlink(missing_ok=True)
+        write(process, "tools/call", dict(name="speak", arguments=dict(arguments, text=text)), number)
+        deadline = time.monotonic() + 15
+        while not list(root.glob("**/speaking")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert runners(), "the model did not start"
+
+    with start() as process:
+        def ask(method, params=None, number=[0]):
+            number[0] += 1
+            write(process, method, params, number[0])
+            reply = answer(process)
+            assert reply["id"] == number[0], reply
+            return reply
+
+        def call(tool, failed=False, **arguments):
+            result = ask("tools/call", dict(name=tool, arguments=arguments))["result"]
+            assert result["isError"] == failed, result
+            return result["content"][0]["text"]
+
+        for asked, given in (("2025-06-18", "2025-06-18"), ("2025-03-26", "2024-11-05"), ("2099-01-01", "2025-11-25")):
+            hello = ask("initialize", dict(protocolVersion=asked, capabilities={}, clientInfo=dict(name="test", version="1")))["result"]
+            assert hello["protocolVersion"] == given and "tools" in hello["capabilities"], hello
+        write(process, "notifications/initialized")
+        assert ask("ping")["result"] == {}
+        listed = {tool["name"]: tool["inputSchema"] for tool in ask("tools/list")["result"]["tools"]}
+        assert list(listed) == ["list_models", "speak", "transcribe", "make_image", "make_video"], listed
+        assert listed["speak"]["required"] == ["text"] and listed["speak"]["properties"]["model"]["enum"] == ["copy", "voice"], listed
+        assert "enum" not in listed["make_video"]["properties"]["model"], listed
+        models = {model["model"]: model for model in json.loads(call("list_models"))}
+        assert list(models) == ["copy", "hear", "image", "voice", "whisper"] and models["voice"]["voices"] == ["anna"], models
+
+        spoken = Path(call("speak", text="say this", voice="calm"))
+        assert spoken.parent == home / "Downloads" and spoken.suffix == ".wav" and spoken.read_bytes() == wav_bytes(), spoken
+        assert call("speak", text="say this", save_as="mine.wav", voice=None, settings=None) == str(root / "mine.wav")
+        assert "exists already" in call("speak", True, text="say this", save_as="mine.wav")
+        assert call("transcribe", audio="ref.wav") == "hello world"
+        (root / "a kite").write_text("a prompt is never read as the name of a file")
+        for pictures in ([], ["ref.png"]):
+            picture = Path(call("make_image", prompt="a kite", images=pictures, settings=dict(seed=42, width=None)))
+            assert picture.suffix == ".png" and picture.read_bytes() == PNG, picture
+        assert "valid --set keys: " in call("speak", True, text="say this", settings=dict(sped=2))
+        assert "speak needs 'text'" in call("speak", True)
+        assert "multimodal list --all" in call("make_video", True, prompt="a kite")
+        assert "multimodal pull video" in call("make_video", True, prompt="a kite", model="video")
+        assert "multimodal pull voice:q8" in call("speak", True, text="say this", model="voice:q8")
+        assert "whisper is a model for transcription" in call("speak", True, text="say this", model="whisper")
+        assert ask("tools/call", dict(name="format_disk"))["error"]["code"] == -32602
+        assert ask("resources/list")["error"]["code"] == -32601
+        process.stdin.write("not json\n")
+        process.stdin.flush()
+        assert answer(process)["error"]["code"] == -32700
+        print("PASS an assistant lists and calls the tools")
+
+        slow(process, 100)
+        write(process, "ping", number=101)
+        assert answer(process)["id"] == 101, "a running model blocks other requests"
+        write(process, "notifications/cancelled", dict(requestId=100))
+        assert stopped(), runners()
+        assert call("transcribe", audio="ref.wav") == "hello world"
+        slow(process, 103, "say it in a second", save_as="late.wav")
+        (root / "late.wav").write_text("a new file of the user")
+        assert answer(process)["result"]["isError"] and (root / "late.wav").read_text() == "a new file of the user"
+        slow(process, 102)
+        process.stdin.close()
+        assert process.wait(timeout=10) == 0 and stopped(), runners()
+        assert process.stdout.read() == "" and not list((home / "Downloads").glob("*.part-*"))
+        assert not list((root / "tmp").iterdir()), "a finished call leaves files"
+    with start() as process:
+        slow(process, 1)
+        process.terminate()
+        assert process.wait(timeout=10) == 0 and stopped() and not list((root / "tmp").iterdir()), runners()
+    with start() as process:
+        slow(process, 1)
+        process.kill()
+        assert stopped(), runners()
+    print("PASS a model stops when its call is cancelled and when the assistant is gone")
+
+
 def test_installed(executable, root, backend="cpu"):
     bundle = root / "bundle"
     bin_dir = bundle / "bin"
@@ -404,4 +535,5 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
             executable = str(Path(sys.argv[1]).resolve())
             test(executable, Path(temp))
+            test_mcp(executable, Path(temp))
             test_installed(executable, Path(temp), *sys.argv[2:])

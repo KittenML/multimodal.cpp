@@ -39,6 +39,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 - Many models offer `f32`, `bf16`, `f16`, `q8_0` and `q4_k` weights. Pick one with `model:precision`.
 - Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket.
 - Voice cloning from a reference clip with Qwen3-TTS Base, OmniVoice, BreezeTTS 2 and Chatterbox Turbo, and preset voices for Kokoro, Qwen3-TTS CustomVoice, Chatterbox Turbo and Sano.
+- `multimodal mcp` lets assistants such as Claude and Cursor [use the downloaded models as tools](docs/cli.md#use-from-an-assistant).
 - `multimodal pull` downloads weights once, resumes interrupted downloads, checks SHA-256 and caches them for offline use.
 - No Python at run time, except Mithi's text frontend. Each download bundles its runtimes, eSpeak NG and FFmpeg.
 
