@@ -1,0 +1,247 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index 0342d18..cecf627 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -1952,7 +1952,8 @@ struct LTXAVEmbedder : public Conditioner {
+     }
+ 
+     size_t get_params_buffer_size() override {
+-        return llm->get_params_buffer_size() + projector->get_params_buffer_size();
++        const ggml_tensor* table = llm->host_embed_weight();
++        return llm->get_params_buffer_size() + projector->get_params_buffer_size() - (table != nullptr ? ggml_nbytes(table) : 0);
+     }
+ 
+     void set_max_graph_vram_bytes(size_t bytes) override {
+@@ -1971,7 +1972,10 @@ struct LTXAVEmbedder : public Conditioner {
+     }
+ 
+     bool stage_params_for_phase() {
+-        if (!llm->stage_params_for_phase()) {
++        // A host-gathered token table is never read by the GPU, so it is neither staged nor counted below.
++        const bool staged = llm->host_embed_weight() != nullptr ? llm->stage_params_for_phase(llm->gpu_weights())
++                                                                : llm->stage_params_for_phase();
++        if (!staged) {
+             return false;
+         }
+         if (!projector->stage_params_for_phase()) {
+diff --git a/src/dit_models/components/text_encoders/llm.hpp b/src/dit_models/components/text_encoders/llm.hpp
+index cb772b1..aca06ad 100644
+--- a/src/dit_models/components/text_encoders/llm.hpp
++++ b/src/dit_models/components/text_encoders/llm.hpp
+@@ -252,6 +252,40 @@ namespace LLM {
+         return arch == LLMArch::GEMMA3_12B || arch == LLMArch::GEMMA4_12B;
+     }
+ 
++    // LTX Gemma token embeddings gathered on the host (default; ED_LTX_GEMMA_HOST_EMBED=0 restores the old path).
++    // The old path widens Gemma's token table (262,144 x 3,840; Q4_K 540 MiB in the Q4 pack, BF16 1,920 MiB in the BF16
++    // pack) to F32 at load (3,840 MiB of anonymous memory, not the read-only GGUF mapping) and copies the whole table to
++    // the GPU for a get_rows of the prompt's rows. Here the table keeps its file type (file-mapped with mapped_weights)
++    // and the prompt's rows are widened to F32 on the host with the same ggml to_float routine the loader uses, then
++    // passed in as the input embeddings: the same values the widened table's get_rows returns.
++    static bool gemma_host_embed_enabled() {
++        static const bool on = [] {
++            const char* e = std::getenv("ED_LTX_GEMMA_HOST_EMBED");
++            return !(e != nullptr && e[0] == '0');
++        }();
++        return on;
++    }
++
++    // Embedding that keeps a table in its file type when host gathering is on (any type ggml can widen to F32);
++    // otherwise the same type rule as Embedding (types without get_rows support are widened to F32).
++    class HostGatherEmbedding : public Embedding {
++    protected:
++        bool keep_file_type;
++        void init_params(ggml_context* ctx, const String2TensorStorage& tensor_storage_map, const std::string prefix = "") override {
++            enum ggml_type wtype = get_type(prefix + "weight", tensor_storage_map, GGML_TYPE_F32);
++            const bool keep = keep_file_type && (wtype == GGML_TYPE_F32 || ggml_get_type_traits(wtype)->to_float != nullptr);
++            if (!keep && !support_get_rows(wtype)) {
++                wtype = GGML_TYPE_F32;
++            }
++            params["weight"] = ggml_new_tensor_2d(ctx, wtype, embedding_dim, num_embeddings);
++        }
++
++    public:
++        HostGatherEmbedding(int64_t num_embeddings, int64_t embedding_dim, bool keep_file_type)
++            : Embedding(num_embeddings, embedding_dim), keep_file_type(keep_file_type) {
++        }
++    };
++
+     enum class MLPActivation {
+         SILU,
+         GELU_TANH,
+@@ -294,6 +328,7 @@ namespace LLM {
+         bool final_norm           = true;
+         bool rms_norm_add         = false;
+         bool normalize_input      = false;
++        bool host_weights         = false;  // weights live in host memory and are staged to the GPU per phase
+         int64_t max_position_embeddings   = 128000;
+         MLPActivation mlp_activation      = MLPActivation::SILU;
+         std::vector<float> rope_thetas     = {1000000.f};
+@@ -1642,7 +1677,8 @@ namespace LLM {
+               final_norm(params.final_norm),
+               normalize_input(params.normalize_input) {
+             const bool cast_rms_output_to_input_type = params.arch == LLMArch::QWEN2_5_VL;
+-            blocks["embed_tokens"] = std::shared_ptr<GGMLBlock>(new Embedding(params.vocab_size, params.hidden_size));
++            blocks["embed_tokens"] = std::shared_ptr<GGMLBlock>(new HostGatherEmbedding(
++                params.vocab_size, params.hidden_size, params.host_weights && uses_gemma_attention(params.arch) && gemma_host_embed_enabled()));
+             for (int i = 0; i < num_layers; i++) {
+                 blocks["layers." + std::to_string(i)] = std::shared_ptr<GGMLBlock>(new TransformerBlock(params, i));
+             }
+@@ -1661,7 +1697,8 @@ namespace LLM {
+                              const std::vector<std::vector<std::pair<int, ggml_tensor*>>>& deepstack_image_embeds,
+                              std::set<int> out_layers,
+                              const std::string& debug_target = "",
+-                             int64_t first_output_token = 0) {
++                             int64_t first_output_token = 0,
++                             ggml_tensor* inputs_embeds = nullptr) {
+             // input_ids: [N, n_token]
+             // return: [N, n_token, hidden_size]
+ 
+@@ -1670,9 +1707,10 @@ namespace LLM {
+                                     ? std::dynamic_pointer_cast<RMSNorm>(blocks["norm"])
+                                     : nullptr;
+ 
+-            auto x = embed_tokens->forward(ctx, input_ids);
++            auto x = inputs_embeds != nullptr ? inputs_embeds : embed_tokens->forward(ctx, input_ids);
+             if (normalize_input) {
+-                x = ggml_ext_scale(ctx->ggml_ctx, x, std::sqrt(static_cast<float>(hidden_size)), true);
++                // not in place on host-gathered embeddings (a graph input); same multiply either way
++                x = ggml_ext_scale(ctx->ggml_ctx, x, std::sqrt(static_cast<float>(hidden_size)), inputs_embeds == nullptr);
+             }
+             if (diffusers_text_dtype && x->type != GGML_TYPE_BF16) {
+                 x = ggml_cast(ctx->ggml_ctx, x, GGML_TYPE_BF16);
+@@ -1819,12 +1857,14 @@ namespace LLM {
+                              const std::vector<std::vector<std::pair<int, ggml_tensor*>>>& deepstack_image_embeds,
+                              std::set<int> out_layers,
+                              const std::string& debug_target = "",
+-                             int64_t first_output_token = 0) {
++                             int64_t first_output_token = 0,
++                             ggml_tensor* inputs_embeds = nullptr) {
+             // input_ids: [N, n_token]
+             auto model = std::dynamic_pointer_cast<TextModel>(blocks["model"]);
+ 
+             auto x = model->forward(ctx, input_ids, input_pos, attention_mask, sliding_attention_mask,
+-                                    image_embeds, deepstack_image_embeds, out_layers, debug_target, first_output_token);
++                                    image_embeds, deepstack_image_embeds, out_layers, debug_target, first_output_token,
++                                    inputs_embeds);
+             return x;
+         }
+ 
+@@ -1881,7 +1921,8 @@ namespace LLM {
+                   const std::string prefix,
+                   bool enable_vision_ = false)
+             : GGMLRunner(backend, offload_params_to_cpu), enable_vision(enable_vision_) {
+-            params.arch = arch;
++            params.arch         = arch;
++            params.host_weights = offload_params_to_cpu;
+             if (arch == LLMArch::MISTRAL_SMALL_3_2 || arch == LLMArch::MINISTRAL_3_3B) {
+                 params.head_dim     = 128;
+                 params.num_heads    = 32;
+@@ -2030,12 +2071,55 @@ namespace LLM {
+                              const std::vector<std::vector<std::pair<int, ggml_tensor*>>>& deepstack_image_embeds,
+                              std::set<int> out_layers,
+                              const std::string& debug_target = "",
+-                             int64_t first_output_token = 0) {
++                             int64_t first_output_token = 0,
++                             ggml_tensor* inputs_embeds = nullptr) {
+             auto hidden_states = model.forward(ctx, input_ids, input_pos, attention_mask, sliding_attention_mask,
+-                                               image_embeds, deepstack_image_embeds, out_layers, debug_target, first_output_token);  // [N, n_token, hidden_size]
++                                               image_embeds, deepstack_image_embeds, out_layers, debug_target, first_output_token,
++                                               inputs_embeds);  // [N, n_token, hidden_size]
+             return hidden_states;
+         }
+ 
++        // Host-gathered token embeddings (gemma_host_embed_enabled): the table must be in host-readable memory and the
++        // graph must run on a non-CPU backend (on the CPU backend get_rows already reads the table in place).
++        std::vector<float> host_embeds_vec;
++        bool host_embed_logged = false;
++        ggml_tensor* host_embed_weight() {
++            if (!uses_gemma_attention(params.arch) || !gemma_host_embed_enabled() || ggml_backend_is_cpu(runtime_backend)) {
++                return nullptr;
++            }
++            std::map<std::string, ggml_tensor*> tensors;
++            model.get_param_tensors(tensors, "");
++            ggml_tensor* w = nullptr;
++            for (auto& kv : tensors) {
++                const std::string& name = kv.first;
++                if (name.size() >= 19 && name.compare(name.size() - 19, 19, "embed_tokens.weight") == 0) {
++                    w = kv.second;
++                    break;
++                }
++            }
++            if (w == nullptr || w->data == nullptr || w->buffer == nullptr || !ggml_backend_buffer_is_host(w->buffer)) {
++                return nullptr;
++            }
++            if (w->type != GGML_TYPE_F32 && ggml_get_type_traits(w->type)->to_float == nullptr) {
++                return nullptr;
++            }
++            return w;
++        }
++
++        // The weights the GPU reads: all of them, except a token table whose rows are gathered on the host.
++        std::vector<ggml_tensor*> gpu_weights() {
++            const ggml_tensor* table = host_embed_weight();
++            std::map<std::string, ggml_tensor*> tensors;
++            model.get_param_tensors(tensors, "");
++            std::vector<ggml_tensor*> out;
++            for (const auto& kv : tensors) {
++                if (kv.second != nullptr && kv.second != table) {
++                    out.push_back(kv.second);
++                }
++            }
++            return out;
++        }
++
+         ggml_tensor* vision_forward(GGMLRunnerContext* ctx,
+                                     ggml_tensor* pixel_values,
+                                     ggml_tensor* input_pos,
+@@ -2156,8 +2240,37 @@ namespace LLM {
+                                  const std::vector<LLMImageEmbedInfo>& image_embed_infos = {},
+                                  const std::string& debug_target = "",
+                                  int64_t first_output_token = 0) {
+-            ggml_cgraph* gf        = new_graph_custom(LLM_GRAPH_SIZE);
+-            ggml_tensor* input_ids = make_input(input_ids_tensor);
++            ggml_cgraph* gf            = new_graph_custom(LLM_GRAPH_SIZE);
++            ggml_tensor* input_ids     = nullptr;
++            ggml_tensor* inputs_embeds = nullptr;
++            if (ggml_tensor* w = host_embed_weight()) {
++                // shape-only ids tensor (no data binding, not in the graph); the rows are gathered here
++                input_ids             = sd::make_ggml_tensor(compute_ctx, input_ids_tensor, false);
++                const int64_t dim     = w->ne[0];
++                const int64_t n_ids   = input_ids_tensor.numel();
++                const int32_t* ids    = input_ids_tensor.data();
++                const auto* traits    = ggml_get_type_traits(w->type);
++                host_embeds_vec.resize(static_cast<size_t>(dim * n_ids));
++                for (int64_t i = 0; i < n_ids; ++i) {
++                    GGML_ASSERT(ids[i] >= 0 && ids[i] < w->ne[1]);
++                    const char* row = static_cast<const char*>(w->data) + static_cast<size_t>(ids[i]) * w->nb[1];
++                    float* dst      = host_embeds_vec.data() + i * dim;
++                    if (w->type == GGML_TYPE_F32) {
++                        std::memcpy(dst, row, static_cast<size_t>(dim) * sizeof(float));
++                    } else {
++                        traits->to_float(row, dst, dim);
++                    }
++                }
++                inputs_embeds = ggml_new_tensor_3d(compute_ctx, GGML_TYPE_F32, dim, input_ids->ne[0], input_ids->ne[1]);
++                set_backend_tensor_data(inputs_embeds, host_embeds_vec.data());
++                if (!host_embed_logged) {
++                    host_embed_logged = true;
++                    LOG_INFO("llm: token embeddings gathered on the host (%s table %.1f MiB stays in host memory)",
++                             ggml_type_name(w->type), ggml_nbytes(w) / (1024.0 * 1024.0));
++                }
++            } else {
++                input_ids = make_input(input_ids_tensor);
++            }
+             std::vector<std::pair<int, ggml_tensor*>> image_embeds;
+             image_embeds.reserve(image_embeds_tensor.size());
+             for (const auto& [idx, embed_tensor] : image_embeds_tensor) {
+@@ -2249,7 +2362,8 @@ namespace LLM {
+                                                  deepstack_image_embeds,
+                                                  out_layers,
+                                                  debug_target,
+-                                                 first_output_token);
++                                                 first_output_token,
++                                                 inputs_embeds);
+ 
+             ggml_build_forward_expand(gf, hidden_states);
+ 
