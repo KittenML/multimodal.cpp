@@ -123,6 +123,49 @@ Workspace allocate_graph(ggml_backend_t backend, ggml_cgraph* graph) {
   return memory;
 }
 
+// Accelerator memory for one phase's tensors and graph scratch, kept for the next phase and the next request: under WSL the
+// driver takes 0.5 to 4 s to allocate the few GB an image needs. A new placement overwrites the previous one.
+class RequestMemory {
+ public:
+  explicit RequestMemory(ggml_backend_t backend) : backend_(backend) {}
+
+  // Gives every tensor of `context` its place.
+  void place(ggml_context* context) {
+    ggml_backend_synchronize(backend_);  // a cancelled request may still be running in this memory
+    auto* type = ggml_backend_get_default_buffer_type(backend_);
+    const size_t bytes = ggml_backend_alloc_ctx_tensors_from_buft_size(context, type);
+    if (!tensors_ || ggml_backend_buffer_get_size(tensors_.get()) < bytes) {
+      tensors_.reset();
+      tensors_.reset(ggml_backend_buft_alloc_buffer(type, bytes));
+      if (!tensors_) {
+        scratch_.reset();
+        tensors_.reset(ggml_backend_buft_alloc_buffer(type, bytes));
+      }
+      if (!tensors_) throw std::runtime_error("Qwen Image tensor allocation failed");
+    }
+    auto places = ggml_tallocr_new(tensors_.get());
+    for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor))
+      if (ggml_tallocr_alloc(&places, tensor) != GGML_STATUS_SUCCESS) throw std::runtime_error("Qwen Image tensor allocation failed");
+  }
+
+  // Scratch for graphs that run one after another; the results they pass on live in placed tensors.
+  void plan(std::span<ggml_cgraph* const> graphs) {
+    if (!scratch_) scratch_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)));
+    bool planned = bool(scratch_);
+    for (auto* graph : graphs) planned = planned && ggml_gallocr_reserve(scratch_.get(), graph);  // grows to the largest
+    for (auto* graph : graphs)
+      planned = planned && ggml_gallocr_reserve(scratch_.get(), graph) && ggml_gallocr_alloc_graph(scratch_.get(), graph);
+    if (planned) return;
+    scratch_.reset();
+    throw std::runtime_error("Qwen Image graph workspace allocation failed");
+  }
+
+ private:
+  ggml_backend_t backend_;
+  Buffer tensors_{nullptr, &ggml_backend_buffer_free};
+  Workspace scratch_{nullptr, &ggml_gallocr_free};
+};
+
 // Keeps each CPU thread on its own core. A container's CPUs can be scattered over a large host, where Linux leaves two
 // threads on the two hardware threads of one core while other cores idle (256x256 on 16 such cores: 20.4 s, bound 12.1 s).
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -345,11 +388,12 @@ struct VisionWeights {
 class TextEncoder {
  public:
   TextEncoder(const std::filesystem::path& index, ggml_backend_t backend, bool discard_converted_pages,
-              ggml_backend_t stream_device, ggml_backend_t vision_device, bool stream_weights, ggml_backend_t text_device)
+              ggml_backend_t stream_device, ggml_backend_t vision_device, bool stream_weights, ggml_backend_t text_device,
+              RequestMemory* memory)
       : weights_(index), embedding_(weights_.at("model.language_model.embed_tokens.weight")),
         constants_(tensor_context(1 << 20)), buffer_(nullptr, &ggml_backend_buffer_free), backend_(backend),
         discard_converted_pages_(discard_converted_pages), stream_device_(stream_device), vision_device_(vision_device),
-        stream_weights_(stream_weights || text_device), text_device_(text_device) {
+        stream_weights_(stream_weights || text_device), text_device_(text_device), memory_(memory) {
     if (stream_device_ == backend_) throw std::invalid_argument("Qwen Image edit text streaming requires an accelerator");
     if (text_device_) ring_ = std::make_unique<WeightRing>(ggml_backend_get_device(text_device_));
     direct_ = stream_weights_ && !text_device_ && !stream_device_ && is_cpu_backend(backend_) && qwen_image_21_cpu_gemm_available();
@@ -418,8 +462,15 @@ class TextEncoder {
       vision_ = std::move(loading);
     }
     auto* graph = build_graph(operations.get(), features.embedded, false, false, features.deepstack);
-    auto storage = allocate(data.get(), device);
-    auto workspace = allocate_graph(device, graph);
+    Buffer storage(nullptr, &ggml_backend_buffer_free);
+    Workspace workspace(nullptr, &ggml_gallocr_free);
+    if (memory_ && vision_device_) {
+      memory_->place(data.get());
+      memory_->plan({&graph, 1});
+    } else {
+      storage = allocate(data.get(), device);
+      workspace = allocate_graph(device, graph);
+    }
     std::vector<float> pixels(count * patch_elements), positions(count * hidden);
     std::vector<float> cosines(count * frequencies), sines(count * frequencies);
     const auto& position_table = weights_.at("model.visual.pos_embed.weight");
@@ -638,7 +689,6 @@ class TextEncoder {
                                            const std::function<void()>& check_cancel) const {
     struct Half {
       ggml_cgraph* graph{};
-      Workspace workspace{nullptr, &ggml_gallocr_free};
       Event loaded{nullptr, &ggml_backend_event_free}, computed{nullptr, &ggml_backend_event_free};
     };
     auto operations = tensor_context(16 << 20);
@@ -663,17 +713,17 @@ class TextEncoder {
     halves[0].graph = graph(ggml_cpy(ctx, qwen3_vl_text_attention(ctx, inputs.hidden, inputs.cosine, inputs.sine, inputs.mask, staged), residual));
     halves[1].graph = graph(ggml_cpy(ctx, qwen3_vl_text_mlp(ctx, residual, staged), inputs.hidden));
     auto* device = ggml_backend_get_device(text_device_);
-    const auto storage = allocate(data.get(), text_device_);
     for (auto& half : halves) {
-      half.workspace = allocate_graph(text_device_, half.graph);
       half.loaded.reset(ggml_backend_event_new(device));
       half.computed.reset(ggml_backend_event_new(device));
       if (!half.loaded || !half.computed) throw std::runtime_error("Qwen Image text events are unavailable");
     }
-    Workspace sums(nullptr, &ggml_gallocr_free);
-    if (!additions.empty()) sums = allocate_graph(text_device_, additions.front());
-    for (size_t i = 1; i < additions.size(); ++i)
-      if (!ggml_gallocr_alloc_graph(sums.get(), additions[i])) throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    RequestMemory own(text_device_);
+    auto& memory = memory_ ? *memory_ : own;
+    memory.place(data.get());
+    std::vector<ggml_cgraph*> graphs{halves[0].graph, halves[1].graph};
+    graphs.insert(graphs.end(), additions.begin(), additions.end());
+    memory.plan(graphs);
     fill(inputs, tokens, references);
     std::vector<float> values(deepstack.empty() ? 0 : ggml_nelements(inputs.hidden));
     for (size_t layer = 0; layer < deepstack.size(); ++layer) {
@@ -721,6 +771,7 @@ class TextEncoder {
   ggml_backend_t vision_device_;
   bool stream_weights_;
   ggml_backend_t text_device_;
+  RequestMemory* memory_;  // of the accelerator; null when every request allocates its own
   std::unique_ptr<WeightRing> ring_;  // with text_device_
   bool direct_ = false;
   std::vector<Qwen3VLTextWeights> layers_;
@@ -748,11 +799,12 @@ struct QwenImage21Pipeline::Model {
                     &ggml_backend_free),
         blas(cpu_blas_backend(cpu_blas, threads, device)),
         backend(device == "CPU" ? text_backend.get() : accelerator.get()),
+        memory(flash_attention && accelerator ? std::make_unique<RequestMemory>(backend) : nullptr),
         tokenizer(shared_checkpoint / "processor/tokenizer.json"),
         text(weights_file(shared_checkpoint, "text_encoder.gguf", "text_encoder/model.safetensors.index.json"),
              text_backend.get(), discard_text_pages,
              stream_edit_text ? compute_device() : nullptr, accelerator_vision ? compute_device() : nullptr,
-             stream_text_weights, accelerator_text ? compute_device() : nullptr),
+             stream_text_weights, accelerator_text ? compute_device() : nullptr, memory.get()),
         transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
                     device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks),
         // With the AVX2 GEMM, im2col convolutions beat the direct ones (VAE decode 256x256 ~1.7 s vs ~2.6 s).
@@ -780,6 +832,21 @@ struct QwenImage21Pipeline::Model {
     if (!slot) slot.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
     if (!slot || !ggml_gallocr_alloc_graph(slot.get(), graph)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
     return Workspace(nullptr, &ggml_gallocr_free);
+  }
+
+  struct Placement {
+    Buffer storage{nullptr, &ggml_backend_buffer_free};
+    Workspace workspace{nullptr, &ggml_gallocr_free};
+  };
+
+  // Memory for the VAE's tensors and graph. Hold the result while it runs.
+  Placement place_vae(ggml_context* data, ggml_cgraph* graph) const {
+    if (memory) {
+      memory->place(data);
+      memory->plan({&graph, 1});
+      return {};
+    }
+    return {allocate(data, backend), workspace_for(vae_workspace_, graph)};
   }
 
   ggml_backend_t compute_device() const {
@@ -1028,7 +1095,6 @@ struct QwenImage21Pipeline::Model {
       QwenImage21Conditioning conditioning{};
       ggml_cgraph* begin{};
       std::vector<ggml_cgraph*> blocks;
-      Workspace begin_workspace{nullptr, &ggml_gallocr_free}, block_workspace{nullptr, &ggml_gallocr_free};
     };
     const auto graph = [&](std::span<ggml_tensor* const> outputs, size_t nodes) {
       return build_graph(ctx, outputs.front(), float_denoise_inputs, cast_denoise_weights, outputs.subspan(1), bf16_denoise_gemm, nodes);
@@ -1081,18 +1147,11 @@ struct QwenImage21Pipeline::Model {
     ggml_tensor* const next[] = {ggml_cpy(ctx, ggml_add(ctx, target, ggml_mul(ctx, prediction, delta)), target)};
     auto* end = graph(next, kBlockNodes);
 
-    auto storage = allocate(data.get(), backend);
-    const auto reserve = [&](Rows& rows) {
-      rows.begin_workspace = allocate_graph(backend, rows.begin);
-      rows.block_workspace = allocate_graph(backend, rows.blocks.front());
-      // The blocks have one shape, so they get the same addresses in the first block's buffer.
-      for (size_t block = 1; block < blocks; ++block)
-        if (!ggml_gallocr_alloc_graph(rows.block_workspace.get(), rows.blocks[block]))
-          throw std::runtime_error("Qwen Image graph workspace allocation failed");
-    };
-    reserve(image);
-    reserve(prefix);
-    auto end_workspace = allocate_graph(backend, end);
+    memory->place(data.get());
+    std::vector<ggml_cgraph*> graphs{prefix.begin, image.begin, end};
+    graphs.insert(graphs.end(), prefix.blocks.begin(), prefix.blocks.end());
+    graphs.insert(graphs.end(), image.blocks.begin(), image.blocks.end());
+    memory->plan(graphs);
     std::unique_ptr<vc::GgmlWeightStream> stream;
     if (slot) {
       stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
@@ -1138,8 +1197,7 @@ struct QwenImage21Pipeline::Model {
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, extent.width, extent.height, 4);
     auto* output = vae.encode(operations.get(), input);
     auto* graph = build_graph(operations.get(), output, true);
-    auto storage = allocate(data.get(), backend);
-    auto workspace = workspace_for(vae_workspace_, graph);
+    const auto placement = place_vae(data.get(), graph);
     const size_t pixels = size_t(extent.width) * extent.height;
     std::vector<float> planar(pixels * 4);
     for (size_t channel = 0; channel < 4; ++channel)
@@ -1162,8 +1220,7 @@ struct QwenImage21Pipeline::Model {
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width, height, 64);
     auto* output = vae.decode(operations.get(), input);
     auto* graph = build_graph(operations.get(), output, true);
-    auto storage = allocate(data.get(), backend);
-    auto workspace = workspace_for(vae_workspace_, graph);
+    const auto placement = place_vae(data.get(), graph);
     const size_t plane = size_t(width) * height;
     std::vector<float> planar(latents.size());
     for (size_t channel = 0; channel < 64; ++channel)
@@ -1189,6 +1246,7 @@ struct QwenImage21Pipeline::Model {
   Backend accelerator;
   Backend blas;
   ggml_backend_t backend;
+  std::unique_ptr<RequestMemory> memory;  // with flash_attention, whose denoiser runs in it
   QwenImageTokenizer tokenizer;
   TextEncoder text;
   QwenImage21Checkpoint transformer;
