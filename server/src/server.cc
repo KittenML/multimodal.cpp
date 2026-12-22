@@ -644,6 +644,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     };
     if (const auto ref = body.find("image"); ref != body.end()) {
       if (task == "image" && ref->is_array()) {
+        if (ref->size() > 10) return send_error(invalid("image", "at most 10 reference images"));
         for (const auto& item : *ref) {
           std::string image;
           if (!item.is_string() || !picture(item.get_ref<const std::string&>(), image))

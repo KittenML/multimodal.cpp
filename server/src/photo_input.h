@@ -4,6 +4,7 @@
 #include <png.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -11,6 +12,10 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_ONLY_JPEG
+// Zeroed: stb accepts a truncated JPEG and never writes the planes it did not reach, which would send heap contents out.
+#define STBI_MALLOC(size) std::calloc(1, size)
+#define STBI_REALLOC(pointer, size) std::realloc(pointer, size)
+#define STBI_FREE(pointer) std::free(pointer)
 #include <stb_image.h>
 
 namespace vc {
@@ -31,7 +36,7 @@ inline int jpeg_orientation(const std::string& jpeg) {
       };
       const auto u32 = [&](size_t o) { return little ? u16(o) | u16(o + 2) << 16 : u16(o) << 16 | u16(o + 2); };
       const size_t directory = u32(4);
-      if (directory + 2 > size) break;
+      if (directory > size - 2) break;
       for (size_t i = 0; i < u16(directory) && directory + 14 + 12 * i <= size; ++i) {
         if (u16(directory + 2 + 12 * i) != 0x0112) continue;
         const auto value = u16(directory + 10 + 12 * i);
@@ -45,9 +50,13 @@ inline int jpeg_orientation(const std::string& jpeg) {
 }
 
 // Replaces a JPEG with an upright PNG and leaves anything else for the engine's PNG decoder.
-// False: a JPEG that cannot be decoded or has a side over 4096 pixels.
+// False: a JPEG that cannot be decoded, has a side over 4096 pixels or more than 100 scans.
 inline bool jpeg_to_png(std::string& bytes) {
   if (bytes.compare(0, 3, "\xff\xd8\xff") != 0) return true;
+  // Each progressive scan walks the whole image, so thousands of tiny scans would hold the thread for minutes.
+  int scans = 0;
+  for (auto at = bytes.find("\xff\xda"); at != std::string::npos; at = bytes.find("\xff\xda", at + 2))
+    if (++scans > 100) return false;
   const auto* data = reinterpret_cast<const stbi_uc*>(bytes.data());
   const int size = static_cast<int>(bytes.size());
   int w = 0, h = 0, channels = 0;
@@ -78,8 +87,7 @@ inline bool jpeg_to_png(std::string& bytes) {
   png_alloc_size_t length = PNG_IMAGE_PNG_SIZE_MAX(image);
   std::string png(length, '\0');
   if (!png_image_write_to_memory(&image, png.data(), &length, 0, upright.data(), 0, nullptr)) return false;
-  png.resize(length);
-  bytes = std::move(png);
+  bytes = std::string(png.data(), length);  // not move: the buffer is sized for the worst case
   return true;
 }
 
