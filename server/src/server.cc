@@ -727,6 +727,12 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
         return send_error(invalid(key, "expected a supported positive number"));
       p.settings[key] = value.get<double>();
     }
+    if (body.contains("strength")) {  // how closely a clip keeps its reference images
+      const auto& value = body["strength"];
+      if (!value.is_number() || !(value.get<double>() >= 0 && value.get<double>() <= 1))
+        return send_error(invalid("strength", "expected a number from 0 to 1"));
+      p.settings["strength"] = value.get<double>();
+    }
     if (body.contains("audio")) p.settings["audio"] = body.at("audio").get<bool>();
     if (task == "image" && body.contains("boxes")) {  // layout boxes; the backend validates their fields
       const auto& boxes = body.at("boxes");

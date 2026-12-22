@@ -1503,6 +1503,8 @@ def flux(backend, destination, precision=None, *, convert=False):
         options.update(device="ROCm0", weight_storage="packed", float16_activations=True)
     if backend in ("cuda", "rocm"):
         options.update(fused_attention=True, direct_vae_encode=True, bfloat16_conditioning=True)
+    if backend == "cuda":  # short F16 sums on GeForce GPUs (GGML with tools/ggml_cuda_f16_sums.patch)
+        options.update(float16_sums=True)
     if os.name == "nt" and backend == "cuda" and precision in (None, "q8_0"):
         options.update(device="CUDA0", weight_storage="packed", pin_text_weights=False, float32_compute=False)
     options["prompt_cache_mb"] = 64
@@ -1634,7 +1636,7 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
             model["options"].update(stream_edit_text=True, accelerator_vision=True)
         if backend == "cuda":  # same as the CLI catalog
             model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True,
-                                    direct_vae_convolution=True, flash_attention=True)
+                                    direct_vae_convolution=True, flash_attention=True, float16_sums=True)
             if precision in (None, "bf16"):
                 model["options"]["bf16_denoise_gemm"] = True
         if backend == "metal":

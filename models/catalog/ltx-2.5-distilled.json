@@ -1,0 +1,162 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "ltx-2.5-distilled",
+  "aliases": ["ltx-distilled"],
+  "name": "LTX-2.5 distilled (fast version)",
+  "kind": "video",
+  "runner": "video",
+  "server_model": "ltx-2.5-distilled",
+  "license": "LTX-2.x Community License",
+  "license_url": "https://huggingface.co/Lightricks/LTX-2.5",
+  "gated": true,
+  "tasks": ["t2v", "i2v"],
+  "inputs": {
+    "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
+    "image": {"types": ["png"], "tasks": ["i2v"], "required": true, "server": "image"}
+  },
+  "params": {
+    "width": {"type": "int", "min": 64, "max": 4096, "step": 64, "default": 768, "server": "width"},
+    "height": {"type": "int", "min": 64, "max": 4096, "step": 64, "default": 448, "server": "height"},
+    "size": {
+      "type": "size",
+      "min": 64,
+      "max": 4096,
+      "step": 64,
+      "default": "768x448",
+      "flag": "--size",
+      "server": "size"
+    },
+    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 49, "server": "num_frames"},
+    "fps": {"type": "int", "min": 1, "max": 120, "default": 24, "server": "fps"},
+    "seed": {
+      "type": "int",
+      "min": -1,
+      "max": 9223372036854775807,
+      "default": 84037,
+      "flag": "--seed",
+      "server": "seed"
+    },
+    "strength": {"type": "float", "min": 0, "max": 1, "default": 0.75, "server": "strength"},
+    "audio": {"type": "bool", "default": true, "server": "audio"}
+  },
+  "outputs": {
+    "formats": ["mp4"],
+    "default": "mp4",
+    "stream": false
+  },
+  "route": "/v1/clips",
+  "precisions": {
+    "bf16": {
+      "backends": ["cuda"],
+      "default_on": [],
+      "files": [
+        "LTX-2.5-GGUF/ltx-2.5-22b-distilled-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-latent-spatial-upscaler-x2-bf16.gguf",
+        "LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
+      ],
+      "memory_gb": 0.0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 38.9697265625,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "ltx-2.5-distilled",
+        "backend": "edge-ltx",
+        "max_inflight": 1,
+        "identity": {"model_revision": "69ecadd4932572caf956135d41cbcdbd697aa442", "dtype": "bf16", "quant": "none"},
+        "assets": {
+          "diffusion": "$file:LTX-2.5-GGUF/ltx-2.5-22b-distilled-bf16.gguf",
+          "latent_upscaler": "$file:LTX-2.5-GGUF/ltx-2.5-latent-spatial-upscaler-x2-bf16.gguf",
+          "text_encoder": "$file:LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-bf16.gguf",
+          "vae": "$file:LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+          "audio_vae": "$file:LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf"
+        },
+        "options": {
+          "threads": 4,
+          "max_vram_gb": 1000,
+          "dit_offload": true,
+          "vae_offload": true,
+          "mapped_weights": true,
+          "distilled": true
+        }
+      },
+      "runner_env": {
+        "ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json",
+        "$backend": {
+          "cuda": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1",
+            "ED_LTX_FUSED_DIT": "auto"
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": ["cuda"],
+      "default_on": ["cuda"],
+      "files": [
+        "LTX-2.5-GGUF/ltx-2.5-22b-distilled-q8_0.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-latent-spatial-upscaler-x2-bf16.gguf",
+        "LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-q8_0.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf",
+        "LTX-2.5-GGUF/ltx-2.5-tokenizer.json"
+      ],
+      "memory_gb": 0.0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 22.7763671875,
+          "memory_gb_source": "measured"
+        }
+      },
+      "server_config": {
+        "name": "ltx-2.5-distilled",
+        "backend": "edge-ltx",
+        "max_inflight": 1,
+        "identity": {"model_revision": "69ecadd4932572caf956135d41cbcdbd697aa442", "dtype": "mixed", "quant": "q8_0"},
+        "assets": {
+          "diffusion": "$file:LTX-2.5-GGUF/ltx-2.5-22b-distilled-q8_0.gguf",
+          "latent_upscaler": "$file:LTX-2.5-GGUF/ltx-2.5-latent-spatial-upscaler-x2-bf16.gguf",
+          "text_encoder": "$file:LTX-2.5-GGUF/gemma4-12b-with-proj-ltx-2.5-q8_0.gguf",
+          "vae": "$file:LTX-2.5-GGUF/ltx-2.5-video-vae-bf16.gguf",
+          "audio_vae": "$file:LTX-2.5-GGUF/ltx-2.5-audio-vae-bf16.gguf"
+        },
+        "options": {
+          "threads": 4,
+          "max_vram_gb": 23.3,
+          "dit_offload": true,
+          "vae_offload": true,
+          "mapped_weights": true,
+          "distilled": true
+        }
+      },
+      "runner_env": {
+        "ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json",
+        "$backend": {
+          "cuda": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1",
+            "ED_LTX_FUSED_DIT": "auto"
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "text_to_video": "now",
+    "image_to_video": "now",
+    "audio_output": "now",
+    "offload": "now",
+    "precisions": "now",
+    "stream": "future"
+  }
+}

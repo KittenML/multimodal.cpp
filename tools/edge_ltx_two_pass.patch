@@ -1,0 +1,231 @@
+Two-pass (hires) requests: the first pass leaves the denoiser's weights on the card for the second one when the latent
+upscaler or the second pass's buffer fits beside them and the VAE (with 1 GiB to
+spare). Before, they were freed and loaded again. Clips are byte for byte the same.
+The fused denoiser takes both passes too: it builds its tables for each pass, so size and schedule may differ.
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -7250,7 +7250,10 @@ public:
+         if (params_backend == runtime_backend || params_on_runtime_backend) {
+             return true;
+         }
+-        GGML_ASSERT(!phase_params_pinned_);
++        if (phase_params_pinned_) {  // kept from the pass before, which can have had another size: time the slices anew
++            restart_phase_timing();
++            return true;
++        }
+         const int64_t start_us = ggml_time_us();
+         const bool staged      = offload_partial_params(tensors);
+         if (staged && stream_others) {
+@@ -7264,15 +7267,21 @@ public:
+             const double per_byte    = (ggml_time_us() - start_us) * 1e-6 / bytes;
+             phase_upload_s_per_byte_ = phase_upload_s_per_byte_ > 0 ? std::min(phase_upload_s_per_byte_, per_byte) : per_byte;
+             phase_upload_s_          = phase_upload_s_per_byte_ * bytes;
+-            phase_params_displaced_  = false;
+-            phase_slice_s_.clear();
+-            phase_fastest_slice_s_ = 0;
+-            phase_stream_cost_s_   = phase_upload_s_;
+-            phase_lost_s_          = 0;
++            restart_phase_timing();
+         }
+         return staged;
+     }
+ 
++    void restart_phase_timing() {
++        phase_params_displaced_ = false;
++        phase_slice_s_.clear();
++        phase_fastest_slice_s_ = 0;
++        phase_stream_cost_s_   = phase_upload_s_;
++        phase_lost_s_          = 0;
++    }
++
++    bool phase_params_staged() const { return phase_params_pinned_; }
++
+     bool phase_params_displaced() const { return phase_params_displaced_; }
+ 
+     // Under WSL2 and Windows the driver moves staged weights out of GPU memory when another program needs it, and CUDA does
+diff --git a/src/dit_models/components/super_resolution/ltx_latent_upscaler.hpp b/src/dit_models/components/super_resolution/ltx_latent_upscaler.hpp
+--- a/src/dit_models/components/super_resolution/ltx_latent_upscaler.hpp
++++ b/src/dit_models/components/super_resolution/ltx_latent_upscaler.hpp
+@@ -484,6 +484,11 @@ namespace LTXVUpsampler {
+             return gf;
+         }
+ 
++        size_t measure_compute_buffer_at(int64_t latent_w, int64_t latent_h, int64_t frames) {
++            const auto x = sd::zeros<float>({latent_w, latent_h, frames, config.in_channels});
++            return measure_compute_buffer([&]() -> ggml_cgraph* { return build_graph(x); });
++        }
++
+         sd::Tensor<float> compute(const int n_threads,
+                                   const sd::Tensor<float>& x) {
+             if (!model) {
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -697,6 +697,7 @@ struct LTXAVModel : public DiffusionModel {
+     }
+     void release_params_after_phase() { ltx.release_params_after_phase(); }
+     bool phase_params_displaced() const { return ltx.phase_params_displaced(); }
++    bool phase_params_staged() const { return ltx.phase_params_staged(); }
+     void set_process_group(std::shared_ptr<edgedit::parallel::ProcessGroup> group) override { ltx.set_process_group(std::move(group)); }
+     int64_t get_adm_in_channels() override { return 0; }
+     void set_flash_attention_enabled(bool enabled) override { ltx.set_flash_attention_enabled(enabled); }
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -102,6 +102,9 @@ public:
+         return true;
+     }
+ 
++    // Leaves the weights on the GPU for the next phase.
++    void keep() { active_ = false; }
++
+ private:
+     Runner* runner_ = nullptr;
+     bool active_ = false;
+@@ -1042,7 +1045,6 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+                                    int audio_length,
+                                    float frame_rate,
+                                    const std::vector<float>& sigmas,
+-                                   bool two_pass,
+                                    const sd::Tensor<float>& cond,
+                                    const sd::Tensor<float>& uncond) {
+     if (fused_dit_ == nullptr) {
+@@ -1059,8 +1061,6 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+         reason = "audio conditioning";
+     } else if (!video_positions.empty()) {
+         reason = "keyframe conditioning";
+-    } else if (two_pass) {
+-        reason = "two-pass request";  // the upscaler between the passes needs the memory
+     } else if (parallel::cfg_parallel_available(runtime_->parallel_context())) {
+         reason = "guidance split over two devices";
+     } else if (!connected(cond) || (!uncond.empty() && (!connected(uncond) || cond.shape()[1] != uncond.shape()[1]))) {
+@@ -1148,6 +1148,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         PhaseParamsGuard<LTXAVModel> connector_guard(diffusion_.get());
+         const char* stage_connector = std::getenv("ED_LTX_RESIDENT_CONNECTORS_ONLY");
+         const bool all_prepared = prepared(cached_cond) && (!guided || prepared(cached_uncond));
++        if (!all_prepared) {
++            diffusion_->release_params_after_phase();  // the connectors take the place of weights kept from the pass before
++        }
+         if (!all_prepared && stage_connector != nullptr && std::string_view(stage_connector) == "1") {
+             auto connector_weights = diffusion_->collect_connector_weights();
+             if (!connector_weights.empty()) {
+@@ -1188,8 +1191,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     }
+     const float frame_rate = params.fps > 0 ? static_cast<float>(params.fps) : 24.f;
+     const bool fused = begin_fused_dit(init_latent, denoise_mask, video_positions, audio_length, frame_rate, sigmas,
+-                                       params.hires_enabled, *cond_context, *uncond_context);
++                                       *cond_context, *uncond_context);
++    const bool another_pass = params.hires_enabled && std::string_view(phase) == "base";
++    if (fused) {
++        diffusion_->release_params_after_phase();
++    }
+     PhaseParamsGuard<LTXAVModel> phase_guard(diffusion_.get());
++    bool keep_weights = false;
+     if (diffusion_offload_ && !fused) {
+         const auto context_tokens_for = [](const sd::Tensor<float>& context) {
+             const auto& shape = context.shape();
+@@ -1217,10 +1225,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                 *cond_context, conditions.uncond.empty() ? nullptr : uncond_context, denoise_weights);
+             LOG_INFO("LTX phase residency selects %zu denoising weights after connector precomputation", denoise_weights.size());
+         }
+-        size_t budget         = runtime_->phase_staging_budget_bytes();
++        // Weights that the pass before left on the card do not count as used memory.
++        const bool kept       = diffusion_->phase_params_staged();
++        size_t budget         = runtime_->phase_staging_budget_bytes() + (kept ? params_bytes : 0);
+         const size_t headroom = runtime_->phase_staging_headroom_bytes(measured_compute);
+         const auto fits       = [&](size_t bytes) { return params_bytes <= bytes && headroom <= bytes - params_bytes; };
+         if (!fits(budget)) {
++            diffusion_->release_params_after_phase();
+             // Earlier clips can leave graph-cut tensors (streamed), a compute buffer (cancelled) and the audio VAE's
+             // compute buffer allocated. Release them only when the weights miss the budget: the next clip has to
+             // allocate them again.
+@@ -1248,13 +1259,23 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         }
+         if (fits(budget)) {
+             if (phase_guard.stage(denoise_weights)) {
+-                LOG_INFO("LTX-2.3 %s phase staged %.2f GB of diffusion weights once for %d steps "
++                LOG_INFO("LTX-2.3 %s phase %s %.2f GB of diffusion weights once for %d steps "
+                          "(compute %.2f GB, reserve %.2f GB)",
+                          phase != nullptr ? phase : "base",
++                         kept ? "kept" : "staged",
+                          params_bytes / (1024.0 * 1024.0 * 1024.0),
+                          steps,
+                          measured_compute / (1024.0 * 1024.0 * 1024.0),
+                          headroom / (1024.0 * 1024.0 * 1024.0));
++                if (another_pass) {
++                    // The second pass has four times the video tokens, so up to four times the compute buffer.
++                    const size_t needed = between_passes_bytes(init_latent, 4 * measured_compute);
++                    keep_weights        = needed <= budget - params_bytes;
++                    LOG_INFO("LTX denoiser weights %s for the second pass: %.2f GB needed beside them, %.2f GB there",
++                             keep_weights ? "stay loaded" : "are loaded again",
++                             needed / (1024.0 * 1024.0 * 1024.0),
++                             (budget - params_bytes) / (1024.0 * 1024.0 * 1024.0));
++                }
+             } else {
+                 LOG_WARN("LTX-2.3 %s phase staging failed; using segmented offload",
+                          phase != nullptr ? phase : "base");
+@@ -1428,12 +1449,26 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     if (reuse_graph) {
+         diffusion_->free_compute_buffer();
+     }
+-    if (fused) {
++    if (fused && another_pass) {
++        ltx25_dit_make_room(fused_dit_.get(), between_passes_bytes(init_latent, 0));
++    } else if (fused) {
+         make_room_beside_fused_dit(params);
+     }
++    if (keep_weights && diffusion_->phase_params_staged()) {  // not when another program displaced them during the pass
++        phase_guard.keep();
++    }
+     return x;
+ }
+ 
++// Memory that the way to the second pass and that pass itself need beside the denoiser's weights: the latent upscaler, then the
++// pass's compute buffer, with 1 GiB to spare. The VAE is there all the time: its latent statistics are used before the upscaler.
++size_t LTX2Pipeline::between_passes_bytes(const sd::Tensor<float>& latent, size_t compute_bytes) {
++    const auto& shape     = latent.shape();
++    const size_t upscaler = latent_upscaler_->get_params_buffer_size() +
++                            latent_upscaler_->measure_compute_buffer_at(shape[0], shape[1], shape[2]);
++    return video_vae_->get_params_buffer_size() + std::max(upscaler, compute_bytes) + (size_t{1} << 30);
++}
++
+ std::vector<float> LTX2Pipeline::make_hires_sigmas(
+     const ed_video_generation_params_t& params,
+     const sd::Tensor<float>& latent,
+@@ -1497,6 +1532,7 @@ sd::Tensor<float> LTX2Pipeline::upscale_latent(const sd::Tensor<float>& packed_l
+         return {};
+     }
+     sd::Tensor<float> upscaled = latent_upscaler_->compute(runtime_->n_threads(), unnormalized);
++    latent_upscaler_->free_compute_buffer();  // with its weights: the second pass and the next clips need the memory
+     if (upscaled.empty()) {
+         set_error(error, "LTX-2.3 spatial latent upscale failed");
+         return {};
+@@ -1743,6 +1779,9 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+     if (!prepare_conditions(*params, &conditions, error)) {
+         return ED_STATUS_GENERATION_FAILED;
+     }
++    // The first of two passes can leave the denoiser's weights on the card. Nothing else may: release them on every way out.
++    std::unique_ptr<LTXAVModel, void (*)(LTXAVModel*)> release_kept_weights(
++        diffusion_.get(), [](LTXAVModel* model) { model->release_params_after_phase(); });
+     sd::Tensor<float> final_latent = sample(*params,
+                                             conditions,
+                                             latents.init,
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -122,13 +122,13 @@ private:
+                          std::string* error);
+     void open_fused_dit(const ed_context_params_t& params, const ModelRuntime& runtime, size_t resident_bytes);
+     void make_room_beside_fused_dit(const ed_video_generation_params_t& params);
++    size_t between_passes_bytes(const sd::Tensor<float>& latent, size_t compute_bytes);
+     bool begin_fused_dit(const sd::Tensor<float>& init_latent,
+                          const sd::Tensor<float>& denoise_mask,
+                          const sd::Tensor<float>& video_positions,
+                          int audio_length,
+                          float frame_rate,
+                          const std::vector<float>& sigmas,
+-                         bool two_pass,
+                          const sd::Tensor<float>& cond,
+                          const sd::Tensor<float>& uncond);
+     sd::Tensor<float> sample(const ed_video_generation_params_t& params,
