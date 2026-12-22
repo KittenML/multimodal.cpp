@@ -2,7 +2,7 @@
 
 ## Run it
 
-The weights are for non-commercial research and evaluation. On AMD GPUs, when the transformer does not fit on the card, the server keeps as many of its blocks there as the free memory allows and streams the others from system memory. On NVIDIA GPUs, use `--offload auto` for the same when BF16 generation exceeds device memory.
+The weights are for non-commercial research and evaluation. On AMD GPUs, when the transformer does not fit on the card, the server keeps as many of its blocks there as the free memory allows and streams the others from system memory. On NVIDIA GPUs, use `--offload auto` for the same when BF16 generation exceeds device memory. On Linux, ROCm does not count the GPU memory that the desktop, a browser or a game uses. If images get slow or the desktop stutters, start the server with `--offload 8GB`.
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 

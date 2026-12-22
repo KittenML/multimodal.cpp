@@ -919,7 +919,7 @@ index 0000000..9a2a79d
 +    const ggml_tensor * sum = cgraph->nodes[i + n - 2], * gated = cgraph->nodes[i + n - 1], * out = cgraph->nodes[i + n];
 +    const ggml_tensor * addend = !with_addend ? nullptr : sum->src[0] == product ? sum->src[1] : sum->src[0];
 +    const ggml_tensor * gate = gated->src[1], * residual = out->src[0];
-+    if (out->src[1] != gated) {
++    if (out->src[1] != gated || residual == gated || gate == sum || addend == product || product->ne[0] % 8 != 0) {
 +        return 0;
 +    }
 +    if (const ggml_tensor * copy = only_copy(cgraph, i + n)) {
@@ -1093,7 +1093,7 @@ index 0000000..9a2a79d
 +static int fuse_narrow_concat(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
 +    const ggml_tensor * prefix = nullptr, * x = cgraph->nodes[i]->src[0];
 +    void *              to     = nullptr;
-+    if (match_narrow(cgraph, i, x, prefix, to) != 2 || (uintptr_t) x->data % 16 != 0 || ggml_nelements(x) % 8 != 0) {
++    if (match_narrow(cgraph, i, x, prefix, to) != 2 || (uintptr_t) x->data % 16 != 0 || x->ne[0] % 8 != 0) {
 +        return 0;
 +    }
 +    const int64_t loads = ggml_nelements(x) / 8;
@@ -1216,7 +1216,7 @@ index 0000000..9a2a79d
 +        return 0;
 +    }
 +    const ggml_tensor * gated = cgraph->nodes[i], * x = gated->src[0], * gate = gated->src[1], * out = cgraph->nodes[i + 1], * residual = out->src[0];
-+    if (out->src[1] != gated) {
++    if (out->src[1] != gated || residual == gated) {
 +        return 0;
 +    }
 +    const ggml_tensor * copy = only_copy(cgraph, i + 1);
