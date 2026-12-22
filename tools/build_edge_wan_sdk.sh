@@ -226,6 +226,15 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_async_view_refresh.patch)
     fi
 fi
+# CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
+# does not take keeps ggml's operators.
+if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]; then
+    # VAE: each 3x3x3 causal convolution is one node (Winograd F(4x4,3x3) in W and H, cuBLAS batched GEMM, F32 sums) with
+    # its padding, feature cache, nearest upscale and bias, in place of im2col_3d + mul_mat + copies. ED_CUDA_CONV3D=0
+    # restores im2col_3d.
+    patches+=(edge_wan_cuda_conv3d.patch)
+    ggml_patches+=(edge_wan_cuda_conv3d_ggml.patch)
+fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
 # fused modulate / gated residual HIP kernels; audio VAE compute buffer released after decode; async weight upload stream
