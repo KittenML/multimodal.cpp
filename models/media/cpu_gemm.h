@@ -39,4 +39,9 @@ bool cpu_gemm_packed_input(const ggml_tensor* input);
 void cpu_gemm_pack_weight(CpuGemm kernel, ggml_tensor* weight);
 bool cpu_gemm_packed_weight(const ggml_tensor* weight);
 
+// 2D convolution on the same kernels: F32 weight [kw, kh, channels, outputs] and bias [outputs], contiguous F32 input
+// [width, height, channels] -> [width', height', outputs]. All in host memory.
+ggml_tensor* cpu_conv_2d(ggml_context* context, CpuGemm kernel, ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* input,
+                         int stride, int padding);
+
 }  // namespace vc::media

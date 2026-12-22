@@ -152,6 +152,38 @@ static void cpu_gemm_packed_weight_test(vc::media::CpuGemm kernel) {
   ggml_backend_free(cpu);
 }
 
+// The cache-blocked convolution against ggml's im2col followed by the same GEMM.
+static void cpu_conv_test(vc::media::CpuGemm kernel, int side, int stride, int padding) {
+  const int64_t width = 37, height = 21, channels = 40, outputs = 35;
+  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
+  auto* w = ggml_new_tensor_4d(inputs, GGML_TYPE_F32, side, side, channels, outputs);
+  auto* b = ggml_new_tensor_1d(inputs, GGML_TYPE_F32, outputs);
+  auto* x = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, height, channels);
+  auto* buffer = ggml_backend_alloc_ctx_tensors(inputs, cpu);
+  int seed = 0;
+  for (auto* tensor : {w, b, x})
+    for (int64_t i = 0; i < ggml_nelements(tensor); ++i) static_cast<float*>(tensor->data)[i] = std::sin(0.37f * float(++seed));
+  ggml_context* ops = ggml_init({16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
+  auto* y = vc::media::cpu_conv_2d(ops, kernel, w, b, x, stride, padding);
+  auto* columns = ggml_im2col(ops, w, x, stride, stride, padding, padding, 1, 1, true, GGML_TYPE_F32);
+  auto* rows = vc::media::cpu_gemm(ops, kernel, ggml_reshape_2d(ops, w, side * side * channels, outputs),
+                                   ggml_reshape_2d(ops, columns, columns->ne[0], columns->ne[1] * columns->ne[2]));
+  auto* expected = ggml_cont(ops, ggml_transpose(ops, ggml_add(ops, rows, b)));
+  auto* graph = ggml_new_graph(ops);
+  ggml_build_forward_expand(graph, y);
+  ggml_build_forward_expand(graph, expected);
+  auto* workspace = ggml_gallocr_new(ggml_backend_get_default_buffer_type(cpu));
+  CHECK(y->ne[0] == columns->ne[1] && y->ne[1] == columns->ne[2] && y->ne[2] == outputs);
+  CHECK(ggml_gallocr_alloc_graph(workspace, graph) && ggml_backend_graph_compute(cpu, graph) == GGML_STATUS_SUCCESS);
+  CHECK(std::memcmp(y->data, expected->data, ggml_nbytes(y)) == 0);
+  ggml_gallocr_free(workspace);
+  ggml_free(ops);
+  ggml_backend_buffer_free(buffer);
+  ggml_free(inputs);
+  ggml_backend_free(cpu);
+}
+
 // BF16 activations: the product of the rounded input, to FP32 accuracy.
 static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, int64_t tokens) {
   const int64_t depth = 2592, outputs = 64;
@@ -197,6 +229,9 @@ static void cpu_gemm_tests() {
     for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16})
       for (const int64_t tokens : {2, 13, 45}) cpu_gemm_test(kernel, type, tokens);
     cpu_gemm_packed_weight_test(kernel);
+    cpu_conv_test(kernel, 3, 1, 1);
+    cpu_conv_test(kernel, 3, 2, 0);
+    cpu_conv_test(kernel, 1, 1, 0);
     if (vc::media::cpu_gemm_rounds(kernel))
       for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, tokens);
   }

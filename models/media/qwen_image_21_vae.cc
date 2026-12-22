@@ -1,5 +1,6 @@
 #include "qwen_image_21_vae.h"
 
+#include "cpu_gemm.h"
 #include "minimax_h3_weights.h"
 #include "qwen_image_21.h"
 
@@ -118,6 +119,8 @@ class VaeGraph {
   ggml_tensor* convolution(ggml_tensor* input, const std::string& name, int stride = 1) const {
     auto* kernel = weights_.at(name + ".weight");
     const int padding = stride == 1 ? kernel->ne[0] / 2 : 0;
+    if (cpu_gemm_reads(kernel))
+      return cpu_conv_2d(context_, cpu_gemm_kernel(), kernel, weights_.at(name + ".bias"), input, stride, padding);
     if (direct_convolution_) {
       // Per-patch im2col plus tiled GEMM; the plain CPU im2col splits each patch row across threads.
       auto* result = ggml_conv_2d_direct(context_, kernel, input, stride, stride, padding, padding, 1, 1);

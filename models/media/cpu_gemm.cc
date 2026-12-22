@@ -620,6 +620,92 @@ void gemm_op(ggml_tensor* output, int thread, int threads, void* userdata) {
   else gemm<float>(output, mode, thread, threads);
 }
 
+// gemm_block for activations that only this thread reads. Adjacent rows (x.row == 1) are copied into one sliver per
+// register tile, so that the FMA kernels read them in order.
+void gemm_rows(Mode mode, const Weights<float>& weights, int64_t k0, int depth, Rows2D x, int64_t rows, int64_t first,
+               int64_t last, float* y, size_t y_stride) {
+  const char* tiles = nullptr;
+  if (!mode.tiles() && x.column != 1) {
+    const int height = blocking(mode).rows;
+    auto* slivers = scratch(0, (rows + height) * depth);
+    for (int64_t n = 0; n < rows; n += height)
+      for (int k = 0; k < depth; ++k)
+        std::memcpy(slivers + n * depth + k * height, x.data + n + k * x.column, std::min<int64_t>(height, rows - n) * sizeof(float));
+    x = {slivers, 1, size_t(height), size_t(depth)};
+  }
+#ifdef MM_CPU_GEMM_BF16
+  if (mode.tiles()) {
+    auto* packed = reinterpret_cast<char*>(scratch(0, (rows + kPanel - 1) / kPanel * kPanel * size_t(depth + kTileDepth)));
+    pack_activations(x, rows, depth, mode.terms(), packed);
+    tiles = packed;
+  }
+#endif
+  gemm_block(mode, weights, k0, depth, x, tiles, rows, first, last, y, y_stride);
+}
+
+struct ConvolutionParams {
+  uint32_t kernel : 8, stride : 8, padding : 8;
+};
+
+// Patches are gathered one cache block at a time, [k][pixel] in the kernel's depth order (channel, y, x), so no im2col
+// buffer of (kernel area x channels) values per pixel is ever written to memory.
+void convolution_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  ConvolutionParams params;
+  const auto bits = uint32_t(reinterpret_cast<uintptr_t>(userdata));
+  std::memcpy(&params, &bits, sizeof(params));
+  const Mode mode{CpuGemm(params.kernel), false};
+  const TileScope scope(mode.kernel);
+  const auto *weight = output->src[0], *bias = output->src[1], *input = output->src[2];
+  const int64_t kw = weight->ne[0], kh = weight->ne[1], channels = weight->ne[2], outputs = weight->ne[3];
+  const int64_t width = input->ne[0], height = input->ne[1], out_width = output->ne[0], pixels = out_width * output->ne[1];
+  const int64_t depth = kw * kh * channels, stride = params.stride, padding = params.padding;
+  const auto size = blocking(mode);
+  const auto* x = static_cast<const float*>(input->data);
+  const auto* b = static_cast<const float*>(bias->data);
+  auto* y = static_cast<float*>(output->data);
+  const Weights<float> weights{static_cast<const float*>(weight->data), size_t(depth), outputs, false};
+  // As in gemm(): small images with many channels are one pixel block, so threads also share out its output tiles.
+  const int64_t blocks = (pixels + size.tokens - 1) / size.tokens, columns = (outputs + size.outputs - 1) / size.outputs;
+  const int64_t items = blocks * columns, first = items * thread / threads, last = items * (thread + 1) / threads;
+  for (int64_t block = first / columns; block * columns < last; ++block) {
+    const int64_t n0 = block * size.tokens, count = std::min<int64_t>(size.tokens, pixels - n0);
+    const int64_t c0 = std::max(first, block * columns) - block * columns, c1 = std::min(last, (block + 1) * columns) - block * columns;
+    float* rows = scratch(1, size.tokens * outputs);
+    for (int64_t k0 = 0; k0 < depth; k0 += size.depth) {
+      const int block_depth = int(std::min<int64_t>(size.depth, depth - k0));
+      float* patches = scratch(2, size.tokens * size.depth);
+      for (int k = 0; k < block_depth; ++k) {
+        const int64_t c = (k0 + k) / (kw * kh), dy = (k0 + k) / kw % kh - padding, dx = (k0 + k) % kw - padding;
+        float* patch = patches + k * size.tokens;
+        for (int64_t n = 0; n < count;) {  // runs of pixels in one output row
+          const int64_t row = (n0 + n) / out_width, column = (n0 + n) % out_width;
+          const int64_t run = std::min(out_width - column, count - n), sy = row * stride + dy;
+          const float* source = x + (c * height + sy) * width;
+          const bool inside = sy >= 0 && sy < height;
+          if (inside && stride == 1) {
+            const int64_t left = std::clamp<int64_t>(-(column + dx), 0, run), right = std::clamp<int64_t>(width - (column + dx), left, run);
+            std::fill(patch + n, patch + n + left, 0.0f);
+            std::memcpy(patch + n + left, source + column + dx + left, (right - left) * sizeof(float));
+            std::fill(patch + n + right, patch + n + run, 0.0f);
+          } else {
+            for (int64_t i = 0; i < run; ++i) {
+              const int64_t sx = (column + i) * stride + dx;
+              patch[n + i] = inside && sx >= 0 && sx < width ? source[sx] : 0.0f;
+            }
+          }
+          n += run;
+        }
+      }
+      const Rows2D block_rows{patches, 1, size_t(size.tokens), 1};
+      gemm_rows(mode, weights, k0, block_depth, block_rows, count, c0, c1, rows, size_t(outputs));
+    }
+    constexpr int64_t kBlock = 16;
+    for (int64_t m0 = c0 * size.outputs; m0 < std::min(outputs, c1 * size.outputs); m0 += kBlock)
+      for (int64_t n = 0; n < count; ++n)
+        for (int64_t m = m0; m < std::min(outputs, m0 + kBlock); ++m) y[m * pixels + n0 + n] = rows[n * outputs + m] + b[m];
+  }
+}
+
 // 16 weight rows in place: [row][k] -> [k][row] for AVX2, with rows 4-7 and 8-11 swapped so that unpacking within 128-bit
 // lanes gives rows 0-7 and 8-15, or the pairs of pack_pairs.
 void pack_rows(CpuGemm kernel, ggml_bf16_t* rows, int64_t depth, std::vector<ggml_bf16_t>& copy) {
@@ -701,6 +787,17 @@ void cpu_gemm_pack_weight(CpuGemm kernel, ggml_tensor* weight) {
   weight->extra = const_cast<char*>(&kPacked);
 }
 
+ggml_tensor* cpu_conv_2d(ggml_context* context, CpuGemm kernel, ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* input,
+                         int stride, int padding) {
+  const auto side = [&](int axis) { return (input->ne[axis] + 2 * padding - weight->ne[axis]) / stride + 1; };
+  const ConvolutionParams params{uint32_t(kernel), uint32_t(stride), uint32_t(padding)};
+  uint32_t bits = 0;
+  std::memcpy(&bits, &params, sizeof(params));
+  ggml_tensor* args[] = {weight, bias, input};
+  return ggml_custom_4d(context, GGML_TYPE_F32, side(0), side(1), weight->ne[3], 1, args, 3, convolution_op,
+                        GGML_N_TASKS_MAX, reinterpret_cast<void*>(uintptr_t(bits)));
+}
+
 ggml_tensor* cpu_gemm(ggml_context* context, CpuGemm kernel, ggml_tensor* weight, ggml_tensor* input) {
   if (!cpu_gemm_packed_input(input)) input = cpu_gemm_pack_input(context, kernel, input);
   const auto* rows = input->src[0];
@@ -712,6 +809,7 @@ ggml_tensor* cpu_gemm(ggml_context* context, CpuGemm kernel, ggml_tensor* weight
 #else  // no kernels, so cpu_gemm_kernel() is none and the operations are never used
 ggml_tensor* cpu_gemm_pack_input(ggml_context*, CpuGemm, ggml_tensor*, bool) { return nullptr; }
 void cpu_gemm_pack_weight(CpuGemm, ggml_tensor*) {}
+ggml_tensor* cpu_conv_2d(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, int, int) { return nullptr; }
 ggml_tensor* cpu_gemm(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*) { return nullptr; }
 #endif
 
