@@ -386,12 +386,20 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     const bool compressed_speech = model->kind == "speech" && format != "pcm" && format != "wav";
     bool compressed_input = false;
     if (model->kind == "transcription") {
+      std::uintmax_t recorded = 0;
       for (const auto& [role, files] : inputs.items()) {
         for (const auto& file : files.is_array() ? files : json::array({files})) {
           if (!file.is_string()) continue;
+          std::error_code unreadable;  // said below, with the reason
+          const auto size = fs::file_size(utf8_path(file.get<std::string>()), unreadable);
+          if (!unreadable) recorded += size;
           const auto extension = utf8_path(file.get<std::string>()).extension().string();
           compressed_input |= extension != ".wav" && extension != ".WAV";
         }
+      }
+      if (recorded > max_recording_mb << 20) {
+        throw CliError(1, "one run takes recordings of up to " + format_size(max_recording_mb << 20) + ", and this is " + format_size(recorded),
+                       "convert it to MP3, which is about ten times smaller than a WAV file");
       }
     }
     if (compressed_speech || compressed_input) {

@@ -54,11 +54,12 @@ fs::path file_path(const std::string& path) {
 
 }  // namespace
 
-std::string read_input_file(const std::string& path) {
+std::string read_input_file(const std::string& path, std::size_t limit_mb) {
     std::ifstream file(file_path(path), std::ios::binary | std::ios::ate);
     const auto size = file.tellg();
     if (size < 0) throw std::runtime_error("could not read input file '" + path + "'");
-    if (size > 25 * 1024 * 1024) throw std::runtime_error("input file exceeds 25 MiB: '" + path + "'");
+    if (static_cast<std::uintmax_t>(size) > limit_mb << 20)
+        throw std::runtime_error("input file exceeds " + std::to_string(limit_mb) + " MiB: '" + path + "'");
     std::string data(static_cast<size_t>(size), '\0');
     file.seekg(0);
     if (!file.read(data.data(), size)) throw std::runtime_error("could not read input file '" + path + "'");
@@ -218,7 +219,7 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
         auto name = path.get<std::string>();
         name.erase(0, name.find_last_of("/\\") + 1);
         std::replace_if(name.begin(), name.end(), [](char c) { return c == '"' || c == '\r' || c == '\n'; }, '_');
-        form.push_back({"file", read_input_file(path.get<std::string>()), name, "application/octet-stream"});
+        form.push_back({"file", read_input_file(path.get<std::string>(), max_recording_mb), name, "application/octet-stream"});
     }
     json control = fields.value("control", json::object());
     for (const auto& [key, value] : fields.items()) {
