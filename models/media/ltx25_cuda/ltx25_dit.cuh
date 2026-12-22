@@ -518,6 +518,8 @@ class Blas {
         LTX_CK(cublasLtMatmulAlgoConfigSetAttribute(algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &parts, sizeof parts));
         LTX_CK(cublasLtMatmulAlgoConfigSetAttribute(algo, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME, &none, sizeof none));
         LTX_CK(cublasLtMatmulAlgoCheck(h_, p.op, p.w, p.x, p.y, p.y, algo, &p.best));  // counts the rounds again
+        // The check also sets the workspace anew. More than kWork would reach into the other stream's part.
+        if (p.best.workspaceSize > kWork) throw std::runtime_error("LTX-2.5: cuBLAS needs more workspace than there is");
         return p;
     }
     // How many tokens to multiply in a first call; N if one call is as good.
