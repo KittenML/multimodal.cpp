@@ -27,7 +27,7 @@ if ((git -C "$source/third_party/ggml" rev-parse HEAD) -ne $ggmlRevision) { thro
 $patches = @('edge_wan_sdk.patch', 'edge_ltx_sdk.patch', 'edge_ltx_av_timestep_scale.patch', 'edge_ltx_audio_stft_channels.patch', 'edge_wan_stage_weights.patch',
     'edge_loader_chunked.patch', 'edge_wan_stage_vae.patch', 'edge_wan_stage_all_bind.patch',
     'edge_loader_f16_pieces.patch', 'edge_umt5_real_prefix.patch', 'edge_ltx_start_image.patch',
-    'edge_wan_prompt_clean.patch')
+    'edge_wan_prompt_clean.patch', 'edge_ltx_tokenizer_thread.patch')
 if ($Backend -eq 'cpu') {
     $patches += @('edge_wan_cpu_attention.patch', 'edge_wan_context_cut.patch')
 }

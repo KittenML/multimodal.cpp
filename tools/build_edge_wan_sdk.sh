@@ -423,6 +423,7 @@ if [[ $gpu == rocm ]]; then
     # memory for the next request.
     patches+=(edge_wan_hip_full_card.patch)
 fi
+patches+=(edge_ltx_tokenizer_thread.patch)  # LTX's text tokenizer is built on its own thread while the weights load
 if [[ ($gpu == cuda || $gpu == rocm) && $ltx_compact == 1 ]]; then
     cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
 fi
