@@ -457,7 +457,7 @@ async function speak(text = $("#text").value.trim()) {
     let sound;
     const mix = lines.length ? joined(rate, add) : {line() {}, hear: add, end() {}};
     if (piecewise) for (const line of lines.length ? lines : [{text}]) {
-      mix.line();
+      mix.line(line.pause);
       const response = await request(line);
       if (!stream) { mix.hear((await decode(await response.blob(), rate)).pcm); continue; }
       let odd = new Uint8Array(0);
@@ -637,7 +637,7 @@ function drawCast() { // who will read the text
   const el = $("#cast"), m = S.manifests[S.model];
   if (!el || !m) return;
   const lines = cast(box.value, names(m));
-  el.textContent = lines.length ? `${readers(m, lines)} will read this.` : `For several voices, start lines with a name, like “${voices(m).length ? voiceName(voices(m)[0])[0] : S.saved[0]}: Hello.”`;
+  el.textContent = lines.length ? `${readers(m, lines)} will read this.` : `For several voices, start lines with a name, like “${voices(m).length ? voiceName(voices(m)[0])[0] : S.saved[0]}: Hello.” [pause:2s] makes a pause.`;
 }
 const drawBox = () => { drawDock(); drawVoices(); };
 const menu = $("#menu");
