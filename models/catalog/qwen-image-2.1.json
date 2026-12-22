@@ -102,6 +102,10 @@
       "memory_gb": 18,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 21.2,
+          "memory_gb_source": "measured"
+        },
         "rocm": {
           "memory_gb": 17.62001953125,
           "memory_gb_source": "measured"
@@ -163,6 +167,12 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 18.0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 21.2,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "qwen-image-2.1",
         "backend": "qwen-image-21",
