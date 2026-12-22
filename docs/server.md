@@ -52,6 +52,12 @@ curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 {"device":{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},"disk_free_gb":812.4,"models_gb":41.02,"ram_gb":67.19}
 ```
 
+`GET /v1/requests` lists the last 100 requests that used a model or were refused, newest first: when each started, its route, model, status, time in milliseconds, and the error if there was one. `loaded` is true when the model had to load first. An answer that broke off after it began keeps status 200 and has an `error`. Texts, sounds and pictures are not kept. The route follows the access rule of the download routes below.
+
+```json
+{"data":[{"loaded":false,"method":"POST","model":"kokoro:f32","ms":412.7,"path":"/v1/audio/speech","status":200,"time":1798000000000}],"object":"list"}
+```
+
 ### Download and delete models
 
 ```sh
