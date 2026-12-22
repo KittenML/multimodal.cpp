@@ -327,6 +327,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     ggml_patches+=(edge_ltx_cuda_release_scratch_ggml.patch)
     # Less host work per clip: noise without an allocation per number, the plan of the last clip size, threads for the frames.
     patches+=(edge_ltx_host_work.patch)
+    # When every part fits, the text encoder and the VAEs come from the mapped files with the first clip, through the
+    # threaded uploader, and stay. Start to first clip 18.1 -> 15.3 s on an H100, and no second copy in host memory.
+    patches+=(edge_ltx_staged_start.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
