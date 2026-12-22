@@ -1,5 +1,7 @@
 #include "qwen_image_21_checkpoint.h"
 
+#include "cpu_gemm.h"
+#include "ggml_cpu_backend.h"
 #include "minimax_h3_weights.h"
 
 #include <ggml.h>
@@ -226,6 +228,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   std::vector<uint32_t> bits;
   std::vector<uint16_t> narrowed;
   bool announced_narrow = false;
+  const bool pack_weights = is_cpu_backend(backend) && !stream_blocks;
   for (const auto& location : locations) {
     auto& file = *location.file;
     file.seekg(location.offset);
@@ -275,6 +278,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
       }
       position += count;
     }
+    if (pack_weights) cpu_gemm_pack_weight(cpu_gemm_kernel(), location.tensor);
   }
 }
 

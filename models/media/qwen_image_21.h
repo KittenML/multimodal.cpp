@@ -10,8 +10,8 @@ struct ggml_tensor;
 
 namespace vc::media {
 
-// True when the CPU projection GEMM (AVX2 + FMA, FP32 accumulation) runs host-resident weight matmuls. It reads
-// BF16 weights directly, so the CPU transformer then keeps its GGUF BF16 weights instead of expanding them to F32.
+// True when the CPU GEMM (cpu_gemm.h) runs the products of host-resident weights. It reads BF16 weights directly, so the
+// CPU transformer then keeps its GGUF BF16 weights instead of expanding them to F32.
 // Set MM_QWEN_IMAGE_CPU_GEMM=0 before launch to force ggml's CPU matmul.
 bool qwen_image_21_cpu_gemm_available();
 
@@ -108,7 +108,7 @@ struct QwenImage21PrefixKV {
 };
 
 // transpose_values (CPU only) computes the attention-value product with queries as GEMM rows (padded to 16), and runs
-// both attention products through the CPU projection GEMM when it is available (FP32 accumulation).
+// both attention products through the CPU GEMM when it is available (FP32 accumulation).
 // Positions hold integer frame, height, and width coordinates for each token.
 // Scale and gate are the (1 + scale) and tanh(gate) rows from qwen_image_21_condition.
 // The additive mask uses [key, query] dimensions and covers text and image blocks.
