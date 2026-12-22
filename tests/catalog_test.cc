@@ -1,6 +1,8 @@
 #include "catalog.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <stdexcept>
@@ -341,6 +343,28 @@ int main(int argc, char** argv) {
         const auto voice = model->params.find("voice");
         require(model->kind != "speech" || voice == model->params.end() || !voice->second.values.empty(),
                 "a speech model with a voice parameter should list its preset voices");
+    }
+    // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
+    // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.
+    {
+      const auto root = std::filesystem::temp_directory_path() / "mm_catalog_test_mithi_python";
+      const auto pack = root / "models" / "mithi";
+      const auto environment = root / ".setup" / "mithi-cpu-runtime";
+      std::filesystem::remove_all(root);
+      std::filesystem::create_directories(pack);
+      const auto& mithi = find(catalog, "mithi");
+      const auto helper = [&] {
+        return std::filesystem::path(mm::runner_config(mithi, mithi.precisions.at("f32"), "cpu", pack)
+                                         .at("models").at(0).at("options").at("helper_python").get<std::string>());
+      };
+      require(helper() == (environment / "bin" / "python").lexically_normal(), "Mithi without an environment");
+      std::filesystem::create_directories(environment / "Scripts");
+      std::ofstream(environment / "Scripts" / "python.exe").put('\n');
+      require(helper() == environment / "Scripts" / "python.exe", "Mithi should use Scripts/python.exe on Windows");
+      std::filesystem::create_directories(environment / "bin");
+      std::ofstream(environment / "bin" / "python").put('\n');
+      require(helper() == environment / "bin" / "python", "Mithi should prefer bin/python when it exists");
+      std::filesystem::remove_all(root);
     }
     std::cout << "Loaded " << catalog.all().size() << " models and checked aliases, requests and rendering.\n";
     return 0;

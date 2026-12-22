@@ -244,6 +244,16 @@ unsigned cpu_limit(std::string_view limit) {
   return std::min(cpus, maximum);
 }
 
+// The catalog names a Python environment's interpreter bin/python. uv and venv put it at Scripts/python.exe on
+// Windows, so use that file when bin/python is not there and Scripts/python.exe is.
+std::filesystem::path venv_python(const std::filesystem::path& path) {
+  std::error_code error;
+  if (path.filename() != "python" || path.parent_path().filename() != "bin" || std::filesystem::exists(path, error))
+    return path;
+  const auto windows = path.parent_path().parent_path() / "Scripts" / "python.exe";
+  return std::filesystem::exists(windows, error) ? windows : path;
+}
+
 void resolve_config(json& value, const std::filesystem::path& files_dir) {
   if (value.is_object() || value.is_array()) {
     for (auto& item : value) resolve_config(item, files_dir);
@@ -253,7 +263,7 @@ void resolve_config(json& value, const std::filesystem::path& files_dir) {
     if (token.starts_with("$file:") || token.starts_with("$dir:")) {
       const bool parent = token.starts_with("$dir:");
       const auto path = files_dir / std::filesystem::path(token.substr(parent ? 5 : 6));
-      value = parent ? path.parent_path().string() : path.lexically_normal().string();
+      value = parent ? path.parent_path().string() : venv_python(path.lexically_normal()).string();
     } else if (token.starts_with("$cpu_limit:")) {
       value = cpu_limit(token.substr(11));
     }
