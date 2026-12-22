@@ -599,14 +599,15 @@ struct QwenImage21Pipeline::Model {
         transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
                     device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks),
         // With the AVX2 GEMM, im2col convolutions beat the direct ones (VAE decode 256x256 ~1.7 s vs ~2.6 s).
+        // On accelerators ggml's direct convolution builds each patch inside the kernel, so no im2col buffer exists.
         vae(weights_file(shared_checkpoint, "vae.gguf", "vae/diffusion_pytorch_model.safetensors"), compute_device(),
-            direct_vae_convolution && !qwen_image_21_cpu_gemm_available(),
+            direct_vae_convolution && (device != "CPU" || !qwen_image_21_cpu_gemm_available()),
             stream_denoise_blocks && !transformer.uses_mapped_blocks()),
         float_denoise_inputs(float_denoise_inputs), cast_denoise_weights(cast_denoise_weights && !bf16_denoise_gemm),
         cache_edit_prefix(cache_edit_prefix), transpose_attention_values(transpose_attention_values),
         bf16_denoise_gemm(bf16_denoise_gemm), flash_attention(flash_attention) {
-    if ((cache_edit_prefix || transpose_attention_values || direct_vae_convolution) && device != "CPU")
-      throw std::invalid_argument("Qwen Image cache_edit_prefix, transpose_attention_values and direct_vae_convolution require the CPU device");
+    if ((cache_edit_prefix || transpose_attention_values) && device != "CPU")
+      throw std::invalid_argument("Qwen Image cache_edit_prefix and transpose_attention_values require the CPU device");
     if ((bf16_denoise_gemm || flash_attention) && device == "CPU")
       throw std::invalid_argument("Qwen Image bf16_denoise_gemm and flash_attention require an accelerator device");
     std::ifstream config(shared_checkpoint / "vae/config.json");
