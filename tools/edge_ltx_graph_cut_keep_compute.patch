@@ -5,7 +5,7 @@
          free_compute_buffer();
          reset_graph_cut_run_cache();
 +        // Segmented passes: block segments share one activation footprint, so one compute buffer can serve the
-+        // whole pass instead of a device malloc + free per segment (~7 ms each under WSL2, 50 per pass).
++        // whole pass instead of a device malloc + free per segment (about 11 ms each on an RTX 3060 under WSL2, 50 per pass).
 +        static const bool graph_cut_keep_compute = [] {
 +            const char* v = std::getenv("ED_GRAPH_CUT_KEEP_COMPUTE");
 +            return v != nullptr && v[0] == '1';
@@ -13,8 +13,13 @@
  
          std::optional<sd::Tensor<T>> output = sd::Tensor<T>();
  
-@@ -6961,7 +6967,7 @@
+@@ -6961,7 +6967,12 @@
  #endif
++            // The allocator reuses its last plan for any graph of equal sizes, whatever the tensor lifetimes: plan every segment.
++            // The device buffer is replaced only when it has to grow.
++            if (compute_allocr != nullptr && !ggml_gallocr_reserve(compute_allocr, segment_graph)) {
++                free_compute_buffer();  // execute_graph allocates a new one or fails the pass
++            }
              auto segment_output             = execute_graph<T>(segment_graph,
                                         n_threads,
 -                                       true,
@@ -22,7 +27,7 @@
                                         runtime_param_tensors,
                                         true,
                                         !is_last_segment || no_return,
-@@ -7018,6 +7024,9 @@
+@@ -7018,6 +7029,9 @@
              }
          }
  
