@@ -58,8 +58,8 @@ main>section{grid-row:2;min-height:0}
 .chip .i{width:17px;height:17px}
 .chip span{overflow:hidden;text-overflow:ellipsis}
 .chip.danger,.acts .danger{background:var(--bad);color:var(--on)}
-#theme{display:grid;place-items:center;width:44px;height:44px;margin-top:-6px;border-radius:14px;color:var(--dim)}
-#theme:hover{color:var(--ink);background:var(--soft)}
+#theme,#search{display:grid;place-items:center;width:44px;height:44px;margin-top:-6px;border-radius:14px;color:var(--dim)}
+#search{margin-block:-10px}#theme:hover,#search:hover,#search[aria-expanded=true]{color:var(--ink);background:var(--soft)}
 .glyph{width:30px;height:20px;fill:none;stroke:var(--tone);stroke-width:2.8;stroke-linecap:round}
 .round{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;background:var(--act);color:var(--on)}
 .i.full{fill:currentColor;stroke:none}
@@ -177,11 +177,12 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 #menu{position:fixed;inset:auto;margin:0;padding:6px;width:min(370px,calc(100vw - 24px));overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--press);border-radius:18px;background:var(--menu);color:var(--ink);box-shadow:0 18px 50px -14px light-dark(#0005,#000c)}
 #menu.code{width:min(620px,calc(100vw - 24px))}
 #menu.memory{width:min(310px,calc(100vw - 24px))}
-#menu>button{display:flex;align-items:center;gap:10px;width:100%;padding:7px 11px;border-radius:12px;text-align:left}
-#menu>button:hover,#menu>[aria-pressed=true]{background:var(--press)}
+#menu>button,#places button{display:flex;align-items:center;gap:10px;width:100%;padding:7px 11px;border-radius:12px;text-align:left}
+#menu>button:hover,#menu>[aria-pressed=true],#places button:hover,#places [aria-selected=true]{background:var(--press)}
 #menu b{font-weight:550}
-#menu>button small{margin-left:auto;color:var(--dim);white-space:nowrap}
+#menu>button small,#places small{margin-left:auto;color:var(--dim);white-space:nowrap}
 #menu h2{margin:10px 11px 2px}
+#go-to{width:100%;margin-bottom:6px}#places p{padding:7px 11px;color:var(--dim)}
 .fields{display:grid;gap:14px;padding:10px}
 .fields p{display:flex;gap:6px}.fields p small{margin-left:auto;color:var(--dim)}.fields .dim{color:var(--dim);font-size:14px}#menu .fields h2{margin:0}
 .cmd{display:grid;gap:8px;padding:6px}
@@ -270,7 +271,7 @@ button,.ref,#tabs a{transition:background-color .12s,color .12s}
 @media(max-width:720px){
 body{grid-template:minmax(0,1fr) auto auto/minmax(0,1fr)}
 main{grid-row:1}#player{grid-area:2/1;padding:10px 14px 6px;gap:0 12px}
-nav{grid-area:3/1;flex-direction:row;justify-content:space-around;gap:4px;padding:5px 8px max(5px,env(safe-area-inset-bottom));border-top:1px solid var(--line)}nav .cat{display:none}
+nav{grid-area:3/1;flex-direction:row;justify-content:space-around;gap:4px;padding:5px 8px max(5px,env(safe-area-inset-bottom));border-top:1px solid var(--line)}nav :is(.cat,#search){display:none}
 #tabs{order:1;display:flex;justify-content:space-around;gap:4px}#tabs a{flex:1;min-width:0;max-width:110px;padding:6px 0 4px}#tabs small{right:calc(50% - 26px)}
 #create{display:block;overflow-y:auto}#left{padding:16px;overflow:visible}#left h1{display:none}#results{padding:10px 6px 16px;overflow:visible}#empty{height:auto}
 /* five entries fill the bar; memory and theme sit in a row above it on Models */

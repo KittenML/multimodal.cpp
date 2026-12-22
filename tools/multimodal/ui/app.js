@@ -631,14 +631,41 @@ const MENU = {
     return `<div class="fields">${saved.length ? `<h2>Saved settings</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${m.tasks.includes("translate") ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}<label>Precision${precisions(entry)}</label>${S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="Name of these settings" placeholder="Name these settings to keep them" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">Save</button></div>${set || saved.some(p => p.name === S.preset) ? `<div class="chips">${set ? `<button type="button" class="chip" data-act="defaults">Use the defaults</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">Delete ${esc(S.preset)}</button>` : ""}</div>` : ""}</div>`;
   },
   save: saveMenu,
+  go: () => `<input type="text" role="combobox" id="go-to" autocomplete="off" aria-expanded="true" aria-controls="places" placeholder="Go to a screen, model, voice" aria-label="Go to a screen, model, voice or saved settings"><div id="places" role="listbox" aria-label="Results">${drawPlaces("")}</div>`,
 };
+// Ctrl+K: every screen, model, voice and saved set of settings by its name.
+const pageOf = kind => Object.keys(PAGES).find(page => PAGES[page][1] === kind);
+const use = async id => { await choose(id); location.hash = pageOf(S.models.get(id).kind); };
+let places = [];
+function drawPlaces(text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean), models = [...S.models.values()].filter(m => m.kind in FIRST_MODEL), speech = S.manifests[S.speech.model];
+  places = [
+    ...Object.entries(PAGES).map(([page, [name]]) => [name, "Screen", () => location.hash = page]),
+    ...presets().map(p => [p.name, "Saved settings", async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = pageOf(p.kind); } }]),
+    ...models.filter(m => m.pulled).map(m => [m.name, KIND[m.kind], () => use(m.id)]),
+    ["Light or dark look", "Page", () => theme(true)],
+    // The rest shows once something is typed.
+    ...words.length ? [
+      ...(speech ? voices(speech) : []).map(x => [voiceName(x)[0], "Voice of " + S.models.get(speech.id).name, () => { (S.values[speech.id] ??= {}).voice = x; location.hash = "create"; if (S.kind === "speech") drawBox(); }]),
+      ...models.filter(m => !m.pulled && usable(m).length).map(m => [m.name, "Download", () => { S.find = m.name; S.filter = "all"; $("#models").innerHTML = ""; if (S.page === "models") drawModels(); else location.hash = "models"; }]),
+    ] : [],
+  ].filter(([name, about]) => words.every(word => `${name} ${about}`.toLowerCase().includes(word)));
+  return places.map(([name, about], i) => `<button type="button" role="option" tabindex="-1" id="place-${i}" data-place="${i}" aria-selected="${!i}"><b>${esc(name)}</b><small>${esc(about)}</small></button>`).join("") || "<p>Nothing has that name.</p>";
+}
+function markPlace(step) {
+  const all = $$("#places button"), at = all.findIndex(el => el.ariaSelected === "true"), next = all[(at + step + all.length) % all.length];
+  for (const el of all) el.ariaSelected = String(el === next);
+  next?.scrollIntoView({block: "nearest"});
+  $("#go-to").setAttribute("aria-activedescendant", next?.id ?? "");
+}
+function goTo(i) { const place = places[i]; if (place) { closeMenu("go"); place[2](); } }
 const ram = models => models.reduce((sum, m) => sum + (m.ram_gb ?? 0), 0) * 1e9;
 const opener = kind => $(`[data-menu="${kind}"]`);
 function openMenu(kind) {
   S.menu = kind;
   menu.innerHTML = MENU[kind]();
   menu.className = kind;
-  menu.setAttribute("aria-label", {model: "Choose a model", settings: "Settings", memory: "Memory", code: "Command and API request", save: "Save"}[kind]);
+  menu.setAttribute("aria-label", {model: "Choose a model", settings: "Settings", memory: "Memory", code: "Command and API request", save: "Save", go: "Go to"}[kind]);
   if (!menu.matches(":popover-open")) menu.showPopover();
   const from = opener(kind).getBoundingClientRect(), low = from.top > innerHeight / 2;
   menu.style.left = Math.max(12, Math.min(from.left, innerWidth - menu.offsetWidth - 12)) + "px";
@@ -649,7 +676,7 @@ function openMenu(kind) {
   menu.scrollTop = 0;
   $('[aria-pressed="true"]', menu)?.scrollIntoView({block: "nearest"});
   // On a touch screen, a focused field would open the keyboard over the menu.
-  if (matchMedia("(pointer:fine)").matches) ($("input,select", menu) ?? $('[aria-pressed="true"]', menu) ?? $("button", menu))?.focus({preventScroll: true});
+  if (kind === "go" || matchMedia("(pointer:fine)").matches) ($("input,select", menu) ?? $('[aria-pressed="true"]', menu) ?? $("button", menu))?.focus({preventScroll: true});
 }
 function closeMenu(focus) {
   if (!S.menu) return;
@@ -657,7 +684,8 @@ function closeMenu(focus) {
   S.menu = null;
   menu.hidePopover();
   from?.setAttribute("aria-expanded", "false");
-  if (focus) from?.focus();
+  if (focus) (S.back ?? from)?.focus();
+  S.back = null;
 }
 
 // Models
@@ -687,7 +715,7 @@ function drawComputer() {
 }
 function drawModels() {
   if ($("#rows")) return drawRows();
-  $("#models").innerHTML = `<h1>Models</h1><dl id="computer"></dl><div class="find"><input type="search" id="find" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div><details id="requests"><summary>Recent requests</summary><ul></ul></details>`;
+  $("#models").innerHTML = `<h1>Models</h1><dl id="computer"></dl><div class="find"><input type="search" id="find" value="${esc(S.find)}" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div><details id="requests"><summary>Recent requests</summary><ul></ul></details>`;
   drawComputer();
 }
 let lastRequests = "";
@@ -820,7 +848,7 @@ document.addEventListener("click", async event => {
   else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
   else if (d.voice) { (S.values[S.model] ??= {}).voice = d.voice; only("[data-voice]", button); }
   else if (d.pick) { await choose(d.pick); closeMenu(); drawBox(); $("#c-model").focus(); }
-  else if (d.open) { await choose(d.open); location.hash = Object.keys(PAGES).find(page => PAGES[page][1] === S.models.get(d.open).kind); }
+  else if (d.open) use(d.open);
   else if (d.filter) { S.filter = d.filter; only("[data-filter]", button); drawRows(); }
   else if (d.pull) pull(d.pull);
   else if (d.cancel) { S.after = null; pull(d.cancel, true); }
@@ -838,6 +866,7 @@ document.addEventListener("click", async event => {
   else if (d.voices) useVoices(d.voices, S.manifests[S.model]);
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
   else if (d.act === "theme") theme(true);
+  else if (d.place) goTo(d.place);
   else if (d.preset) usePreset(d.preset);
   else if (d.act === "preset-keep" || d.act === "preset-delete") keepPreset(d.act === "preset-delete");
   else if (d.act === "defaults") { const {voice} = S.values[S.model]; S.values[S.model] = voice ? {voice} : {}; S.preset = ""; drawBox(); openMenu("settings"); }
@@ -850,6 +879,7 @@ document.addEventListener("input", ({target: el}) => {
   else if (el.dataset.line) correct(el);
   else if (el.id === "look") search(el.value);
   else if (el.id === "find") { S.find = el.value; drawRows(); }
+  else if (el.id === "go-to") { $("#places").innerHTML = drawPlaces(el.value); markPlace(0); }
   else if (el.id === "voice-find") { const find = el.value.toLowerCase(); for (const b of $$("[data-voice]")) b.hidden = !(b.dataset.voice + b.textContent).toLowerCase().includes(find); }
   else if (el.id === "ref-text") S.refText = el.value;
   else if (el.id === "voice-name") S.ref.title = el.value;
@@ -879,6 +909,9 @@ document.addEventListener("pointerup", event => {
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Enter" && event.target.id === "preset") return keepPreset(false);
+  if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) { event.preventDefault(); if (S.menu === "go") return closeMenu("go"); S.back = document.activeElement; return openMenu("go"); }
+  if (event.target.id === "go-to" && event.key === "Enter" && !event.isComposing) { event.preventDefault(); return goTo($$("#places button").findIndex(el => el.ariaSelected === "true")); }
+  if (event.target.id === "go-to" && ["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); return markPlace(event.key === "ArrowDown" ? 1 : -1); }
   const slider = event.target.closest?.(".wave"), by = {ArrowLeft: -2, ArrowRight: 2}[event.key];
   if (event.key === "Escape" && S.menu) closeMenu(S.menu);
   else if (event.target.id === "voice-name" && event.key === "Enter") { event.preventDefault(); $("#voice-save").click(); }
