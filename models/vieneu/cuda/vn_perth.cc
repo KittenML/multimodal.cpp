@@ -7,6 +7,7 @@
 //   0-2 kHz sub-band, gated by the energy mask -> back to complex with the original phase -> torch.istft ->
 //   resample 32k -> 48k. fp32 throughout (tolerance tier vs torch/MKL: different FFT and conv summation order).
 #include "vn_perth.h"
+#include "../../turbo/gguf_table.h"
 
 #include <dlfcn.h>
 #include <immintrin.h>
@@ -215,32 +216,54 @@ std::string Perth::load(const std::string& dir) try {
   g_soxr.del = reinterpret_cast<decltype(g_soxr.del)>(dlsym(g_soxr.lib, "soxr_delete"));
   if (!g_soxr.io_spec || !g_soxr.quality_spec || !g_soxr.create || !g_soxr.process || !g_soxr.del)
     return "libsoxr lacks the expected symbols";
-  std::ifstream f(dir + "/perth.bin", std::ios::binary);
-  if (!f) return "cannot open " + dir + "/perth.bin";
-  char mg[4];
-  uint32_t ver = 0, n = 0;
-  f.read(mg, 4);
-  f.read(reinterpret_cast<char*>(&ver), 4);
-  f.read(reinterpret_cast<char*>(&n), 4);
-  if (std::memcmp(mg, "VNPT", 4) != 0 || ver != 1) return "not a perth.bin";
   g_pm.L.clear();
-  for (uint32_t i = 0; i < n; ++i) {
-    int32_t h[4];
-    f.read(reinterpret_cast<char*>(h), 16);
-    PerthModel::Layer l{h[0], h[1], h[2], h[3] != 0, {}, {}};
-    l.w.resize((size_t)l.out * l.in * l.k);
-    l.b.resize(l.out);
-    f.read(reinterpret_cast<char*>(l.w.data()), (std::streamsize)(l.w.size() * 4));
-    f.read(reinterpret_cast<char*>(l.b.data()), (std::streamsize)(l.b.size() * 4));
+  if (std::ifstream g{dir + "/perth.gguf", std::ios::binary}; g) {  // the published pack (tools/vieneu_to_gguf.py)
+    const std::string blob((std::istreambuf_iterator<char>(g)), std::istreambuf_iterator<char>());
+    turbo_gguf::Table t = turbo_gguf::table(reinterpret_cast<const uint8_t*>(blob.data()), blob.size(), blob.size());
+    const std::string act = t.kv["vieneu.perth.act"];  // one '0' or '1' per layer
+    for (size_t i = 0; i < act.size(); ++i) {
+      const std::string name = "layer" + std::to_string(i);
+      const auto w = t.tensors.find(name + ".w"), b = t.tensors.find(name + ".b");
+      if (w == t.tensors.end() || b == t.tensors.end() || w->second.type != 0 || w->second.shape.size() != 3 ||
+          b->second.type != 0 || b->second.nbytes != (uint64_t)w->second.shape[0] * 4)
+        return "perth.gguf: missing or bad " + name;
+      PerthModel::Layer l{(int)w->second.shape[0], (int)w->second.shape[1], (int)w->second.shape[2], act[i] == '1', {}, {}};
+      l.w.resize(w->second.nbytes / 4);
+      l.b.resize(l.out);
+      std::memcpy(l.w.data(), blob.data() + w->second.offset, w->second.nbytes);
+      std::memcpy(l.b.data(), blob.data() + b->second.offset, b->second.nbytes);
+      g_pm.L.push_back(std::move(l));
+    }
+    if (g_pm.L.empty()) return "perth.gguf has no layers";
+  } else {
+    std::ifstream f(dir + "/perth.bin", std::ios::binary);
+    if (!f) return "cannot open " + dir + "/perth.bin";
+    char mg[4];
+    uint32_t ver = 0, n = 0;
+    f.read(mg, 4);
+    f.read(reinterpret_cast<char*>(&ver), 4);
+    f.read(reinterpret_cast<char*>(&n), 4);
+    if (std::memcmp(mg, "VNPT", 4) != 0 || ver != 1) return "not a perth.bin";
+    for (uint32_t i = 0; i < n; ++i) {
+      int32_t h[4];
+      f.read(reinterpret_cast<char*>(h), 16);
+      PerthModel::Layer l{h[0], h[1], h[2], h[3] != 0, {}, {}};
+      l.w.resize((size_t)l.out * l.in * l.k);
+      l.b.resize(l.out);
+      f.read(reinterpret_cast<char*>(l.w.data()), (std::streamsize)(l.w.size() * 4));
+      f.read(reinterpret_cast<char*>(l.b.data()), (std::streamsize)(l.b.size() * 4));
+      g_pm.L.push_back(std::move(l));
+    }
+    if (!f) return "perth.bin truncated";
+  }
+  for (auto& l : g_pm.L) {
     if (l.out % 16) return "perth layer width not a multiple of 16";
     l.wt.resize(l.w.size());  // packed [out/16][in][k][16]
     for (int o = 0; o < l.out; ++o)
       for (int ii = 0; ii < l.in; ++ii)
         for (int k = 0; k < l.k; ++k)
           l.wt[(((size_t)(o / 16) * l.in + ii) * l.k + k) * 16 + (o % 16)] = l.w[((size_t)o * l.in + ii) * l.k + k];
-    g_pm.L.push_back(std::move(l));
   }
-  if (!f) return "perth.bin truncated";
   g_pm.subband = g_pm.L.front().in;
   // torch.hann_window(2048) (periodic): 0.5 - 0.5 cos(2 pi n / N)
   g_pm.window.resize(g_pm.n_fft);
