@@ -26,9 +26,10 @@ inline bool ends_sentence(std::string_view text) {
   return false;
 }
 
-// DTW leaves no gaps, so a word after silence starts where the last one ended and absorbs the pause. As in
-// openai-whisper (timing.py add_word_timestamps), such a word is cut to twice the median word length (median capped at
-// 0.7 s): the first word of a segment after a long pause, and any word that follows a sentence end.
+// DTW leaves no gaps, so a word after silence starts where the last one ended and absorbs the pause. Such a word is cut
+// to twice the median word length (median capped at 0.7 s): the first word of a segment after a long pause, and any
+// word that follows a sentence end. A simpler form of openai-whisper's rule (timing.py add_word_timestamps): the median
+// is per segment, the second word after a pause is not adjusted, and a long sentence-ending mark is not cut.
 inline void trim_after_pauses(std::vector<TimedWord>& words, int64_t previous_end) {
   std::vector<int64_t> lengths;
   for (const auto& word : words)

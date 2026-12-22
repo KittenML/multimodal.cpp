@@ -680,7 +680,7 @@ class Instance final : public ModelInstance {
       (void)(context == words_context_.get() ? words_context_ : context_).release();
       beams = 1;
     } else if (rc == 0 && whisper_full_n_segments(context) > 0) {  // the decoder ran, so the cache holds this many
-      beams = std::max(beams, job.beam);
+      beams = std::max(beams, job.temperature > 0 ? 1 : job.beam);  // sampling uses one
     }
     if (const auto status = job.result(); status != MM_OK)
       return Status::Error(status, "Whisper transcription cancelled or expired");
