@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -641,7 +642,12 @@ std::map<std::string, std::string> runner_environment(const Precision& precision
   env.erase("$backend");
   apply_patch(env, patches, backend);
   resolve_config(env, std::filesystem::absolute(files_dir));
-  return env.get<std::map<std::string, std::string>>();
+  auto result = env.get<std::map<std::string, std::string>>();
+  // These are defaults: a variable that the user has set wins.
+  for (auto& [name, value] : result) {
+    if (const char* own = std::getenv(name.c_str())) value = own;
+  }
+  return result;
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,

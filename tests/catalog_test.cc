@@ -1,6 +1,7 @@
 #include "catalog.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -129,6 +130,12 @@ int main(int argc, char** argv) {
     require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
                 mm::runner_environment(ltx_bf16, "cuda", path) == cuda_env,
             "LTX Q8_0 and BF16 CUDA runner environments should also use the fused denoiser");
+#ifndef _WIN32
+    setenv("ED_LTX_FUSED_DIT", "0", 1);
+    require(mm::runner_environment(ltx_q8, "cuda", path).at("ED_LTX_FUSED_DIT") == "0",
+            "a variable that the user has set should win over the catalog's");
+    unsetenv("ED_LTX_FUSED_DIT");
+#endif
     require(mm::runner_environment(ltx_q4, "rocm", path) == common_env &&
                 mm::runner_environment(ltx_q8, "rocm", path) == common_env &&
                 mm::runner_environment(ltx_q8, "cpu", path) == common_env,
