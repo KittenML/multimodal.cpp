@@ -193,32 +193,43 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  const FluxImage3Positions& joint_positions,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
-                                 bool bfloat_compute, float spatial_rope_scale, bool fused) {
+                                 bool bfloat_compute, float spatial_rope_scale, bool fused, bool bfloat_conditioning) {
   constexpr int64_t width = kHeads * kWidth;
+  bfloat_conditioning |= bfloat_compute;
   ggml_tensor* reference_condition = nullptr;
   if (reference_time)
-    reference_condition = project_time(context, reference_time, weights.reference_time_in, weights.reference_time_out, bfloat_compute);
+    reference_condition = project_time(context, reference_time, weights.reference_time_in, weights.reference_time_out, bfloat_conditioning);
   const auto round = [&](ggml_tensor* value) { return rounded(context, value, bfloat_compute); };
+  // Time and modulation are one vector per stream, applied to every token: rounding them is a fixed gain error.
+  const auto condition = [&](ggml_tensor* value) { return rounded(context, value, bfloat_conditioning); };
+  const auto gain = [&](ggml_tensor* scale) { return condition(ggml_scale_bias(context, scale, 1.0f, 1.0f)); };
+  // The plain block adds 1 to the scale itself: hand it the rounded gain minus 1, which FP32 holds exactly.
+  const auto plain = [&](ggml_tensor* modulation) {
+    if (!bfloat_conditioning) return modulation;
+    auto* scale = ggml_scale_bias(context, gain(modulation_slice(context, modulation, width, 1)), 1.0f, -1.0f);
+    auto* start = ggml_concat(context, modulation_slice(context, modulation, width, 0), scale, 0);
+    return modulation->ne[0] == 2 * width ? start : ggml_concat(context, start, modulation_slice(context, modulation, width, 2), 0);
+  };
   ggml_tensor* latent_condition = nullptr;
   ggml_tensor* hidden = nullptr;
   ggml_tensor* joined_modulation = nullptr;
   std::vector<FluxImage3Segment> joint_segments;
   const auto segment = [&](ggml_tensor* modulation, int64_t tokens) {
     return FluxImage3Segment{tokens, modulation_slice(context, modulation, width, 0),
-                             ggml_scale_bias(context, modulation_slice(context, modulation, width, 1), 1.0f, 1.0f)};
+                             gain(modulation_slice(context, modulation, width, 1))};
   };
   for (size_t mode = 0; mode < streams.size(); ++mode) {
     const auto& stream = streams[mode];
     if (!stream.tokens) continue;
-    auto* time = project_time(context, stream.timesteps, weights.time_in, weights.time_out, bfloat_compute);
-    if (reference_condition) time = round(ggml_add(context, time, reference_condition));
+    auto* time = project_time(context, stream.timesteps, weights.time_in, weights.time_out, bfloat_conditioning);
+    if (reference_condition) time = condition(ggml_add(context, time, reference_condition));
     const auto* input = stream.tokens;
     // a null projection means the tokens are already projected (step-invariant text, done once per request)
     auto* projected = stream.projection ? round(ggml_mul_mat(context, stream.projection, round(stream.tokens))) : stream.tokens;
-    auto* nonlinear_time = round(ggml_silu(context, time));
-    auto* early = round(ggml_mul_mat(context, stream.early_modulation, nonlinear_time));
+    auto* nonlinear_time = condition(ggml_silu(context, time));
+    auto* early = condition(ggml_mul_mat(context, stream.early_modulation, nonlinear_time));
     auto* gate = modulation_slice(context, early, width, 2);
-    auto* joint = round(ggml_mul_mat(context, stream.joint_modulation, nonlinear_time));
+    auto* joint = condition(ggml_mul_mat(context, stream.joint_modulation, nonlinear_time));
     if (fused) {
       const auto early_segment = segment(early, input->ne[1]);
       for (const auto& block : stream.early_blocks)
@@ -231,6 +242,8 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
       if (mode == 0) latent_condition = nonlinear_time;
       continue;
     }
+    early = plain(early);
+    joint = plain(joint);
     auto* shift = modulation_slice(context, early, width, 0);
     auto* scale = modulation_slice(context, early, width, 1);
     for (const auto& block : stream.early_blocks)
@@ -241,7 +254,7 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
     joined_modulation = joined_modulation ? ggml_concat(context, joined_modulation, joint, 1) : joint;
     if (mode == 0) latent_condition = nonlinear_time;
   }
-  auto* target_modulation = round(ggml_mul_mat(context, weights.final_modulation, latent_condition));
+  auto* target_modulation = condition(ggml_mul_mat(context, weights.final_modulation, latent_condition));
   const auto target_tokens = streams[0].tokens->ne[1];
   const auto target = [&] { return ggml_view_2d(context, hidden, width, target_tokens, hidden->nb[1], 0); };
   if (fused) {
@@ -250,6 +263,7 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
     const auto last = segment(target_modulation, target_tokens);
     return ggml_mul_mat(context, weights.final_projection, modulate(context, target(), {&last, 1}));
   }
+  target_modulation = plain(target_modulation);
   auto* shift = modulation_slice(context, joined_modulation, width, 0);
   auto* scale = modulation_slice(context, joined_modulation, width, 1);
   auto* gate = modulation_slice(context, joined_modulation, width, 2);
@@ -259,6 +273,13 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
   auto* finished = modulate(context, target(), modulation_slice(context, target_modulation, width, 0),
                             modulation_slice(context, target_modulation, width, 1), bfloat_compute);
   return round(ggml_mul_mat(context, weights.final_projection, finished));
+}
+
+bool flux_image_3_bfloat_conditioning_supported(ggml_backend* backend) {
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> context(ggml_init({1 << 14, nullptr, true}), &ggml_free);
+  if (!context) return false;
+  auto* narrow = ggml_cast(context.get(), ggml_new_tensor_1d(context.get(), GGML_TYPE_F32, 256), GGML_TYPE_BF16);
+  return ggml_backend_supports_op(backend, narrow) && ggml_backend_supports_op(backend, ggml_cast(context.get(), narrow, GGML_TYPE_F32));
 }
 
 bool flux_image_3_fused_supported(ggml_backend* backend) {

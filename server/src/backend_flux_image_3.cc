@@ -191,6 +191,7 @@ media::FluxImage3Tuning flux_tuning(const json& options, ggml_backend* image_bac
           options.value("prompt_cache_mb", size_t(0)) << 20, options.value("prompt_upsampler", false),
           activation_planes(options), options.value("float16_activations", false), map_cpu_text};
   tuning.bfloat16_matmuls = options.value("bfloat16_matmuls", false);
+  tuning.bfloat16_conditioning = options.value("bfloat16_conditioning", false);
   tuning.direct_vae_encode = options.value("direct_vae_encode", false);
   tuning.fused_attention = options.value("fused_attention", false);
   tuning.cpu_repack = options.value("cpu_repack", false);

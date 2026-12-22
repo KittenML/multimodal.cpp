@@ -140,6 +140,16 @@ float schedule(int step, int steps) {
   return shift * time / (1.0f + (shift - 1.0f) * time);
 }
 
+// The time as the denoiser sees it. The published pipeline runs in BF16: it rounds the time before and after scaling it
+// to 0..1000 (984 where the schedule says 985.78), then the embedding. The step sizes stay exact.
+std::array<float, 256> time_embedding(float time, bool bfloat) {
+  if (!bfloat) return qwen_image_21_timestep(time);
+  const auto rounded = [](float value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16(value)); };
+  auto values = qwen_image_21_timestep(rounded(rounded(time) * 1000.0f) / 1000.0f);
+  std::transform(values.begin(), values.end(), values.begin(), rounded);
+  return values;
+}
+
 std::array<float, kPackedChannels> channel_stats(const MiniMaxH3Weights& weights, const std::string& name) {
   const auto& source = weights.at(name);
   std::array<float, kPackedChannels> values{};
@@ -171,6 +181,7 @@ struct FluxImage3Pipeline::Model {
         fused_attention(denoiser.fused()), vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
+        bfloat16_conditioning(tuning.bfloat16_conditioning && flux_image_3_bfloat_conditioning_supported(device)),
         prompt_cache_bytes(tuning.prompt_cache_bytes) {
     const MiniMaxH3Weights stats(vae_path);
     mean = channel_stats(stats, "bn.running_mean");
@@ -274,7 +285,7 @@ struct FluxImage3Pipeline::Model {
     auto* next_time = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
     auto* delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
     auto* velocity = flux_image_3_denoiser(operations.get(), streams, positions, next_time, denoiser.denoiser(), false, kSpatialRopeScale,
-                                           fused_attention);
+                                           fused_attention, bfloat16_conditioning);
     auto* next = ggml_add(operations.get(), streams[0].tokens, ggml_mul(operations.get(), velocity, delta));
     if (activation_planes > 1) flux_image_3_activation_planes(operations.get(), next, activation_planes, backend);
     if (float32_compute) {
@@ -309,8 +320,8 @@ struct FluxImage3Pipeline::Model {
       check_cancel();
       const auto current = schedule(step, steps);
       const auto following = schedule(step + 1, steps);
-      const auto current_embedding = qwen_image_21_timestep(current);
-      const auto next_embedding = qwen_image_21_timestep(following);
+      const auto current_embedding = time_embedding(current, bfloat16_conditioning);
+      const auto next_embedding = time_embedding(following, bfloat16_conditioning);
       const float size = following - current;
       set(streams[0].timesteps, current_embedding.data());
       set(next_time, next_embedding.data());
@@ -374,6 +385,7 @@ struct FluxImage3Pipeline::Model {
   int activation_planes;
   bool float16_activations;
   bool bfloat16_matmuls;
+  bool bfloat16_conditioning;
   size_t prompt_cache_bytes;
   mutable std::mutex cache_mutex;
   mutable std::list<std::pair<std::string, std::shared_ptr<const FluxImage3Prompt>>> cache;

@@ -108,7 +108,10 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  ggml_tensor* reference_time,
                                  const FluxImage3DenoiserWeights& weights,
                                  bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
-                                 bool fused = false);
+                                 bool fused = false, bool bfloat_conditioning = false);
+
+// Whether the backend can round to BF16 and back, which bfloat_conditioning needs.
+bool flux_image_3_bfloat_conditioning_supported(ggml_backend* backend);
 
 // Whether the backend runs the fused block (flash attention without a mask and the four-axis RoPE op).
 bool flux_image_3_fused_supported(ggml_backend* backend);
