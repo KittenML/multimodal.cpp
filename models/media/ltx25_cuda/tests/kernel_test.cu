@@ -233,7 +233,7 @@ int main() {
     ck(cudaFuncSetAttribute(ltx_gemm<EpiResid>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     ck(cudaFuncSetAttribute(ltx_gemm<EpiGelu>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     ck(cudaFuncSetAttribute(ltx_gemm<EpiProj>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
-    const int NT = kGemmThreads, D = 2048, N = 150, H = 32, DH = 64;
+    const int NT = gemm_threads(), D = 2048, N = 150, H = 32, DH = 64;
     // modulation: two rows, chosen per token; scale, shift and gate have their own tables
     std::vector<int> row(N);
     for (int i = 0; i < N; ++i) row[i] = i % 3 == 0;

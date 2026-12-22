@@ -397,7 +397,7 @@ inline void allow_shared_memory() {
 inline void run_block(const Block& b, const Cond& c, const Work& w, cudaStream_t st) {
     const int B = w.B, TV = w.TV, TA = w.TA, TC = w.TC, DV = kDV, DA = kDA, H = kH;
     auto gemm = [&](const Mat& a, XStage* x, int N, auto e) {
-        ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), kGemmThreads, sizeof(GemmSh), st>>>(a.w, x, a.M, N, a.K,
+        ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh), st>>>(a.w, x, a.M, N, a.K,
                                                                                                  e);
     };
     auto norm = [&](const float* x, int N, int D, NormOut o, NormOut p = {}) {

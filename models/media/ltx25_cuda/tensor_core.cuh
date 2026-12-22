@@ -74,3 +74,32 @@ __device__ void cpa_commit() {}
 template <int N>
 __device__ void cpa_wait() {}
 #endif
+
+#if __CUDA_ARCH__ >= 1200
+// Hardware bulk copies and the barrier objects that track them.
+__device__ __forceinline__ void mb_init(uint64_t* b, int n) {
+    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(sh(b)), "r"(n) : "memory");
+}
+__device__ __forceinline__ void mb_arrive(uint64_t* b) {
+    asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(sh(b)) : "memory");
+}
+__device__ __forceinline__ void mb_expect(uint64_t* b, uint32_t bytes) {
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(sh(b)), "r"(bytes) : "memory");
+}
+__device__ __forceinline__ void mb_wait(uint64_t* b, uint32_t parity) {
+    uint32_t ok;
+    do
+        asm volatile("{\n.reg .pred p;\nmbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2;\nselp.b32 %0, 1, 0, p;\n}"
+                     : "=r"(ok)
+                     : "r"(sh(b)), "r"(parity)
+                     : "memory");
+    while (!ok);
+}
+// The destination is .shared::cta, this block's own shared memory. With .shared::cluster the compiler adds a driver call
+// for other blocks' memory, and its stack makes the driver set aside 3.55 GB on an RTX 5090 until the process ends.
+__device__ __forceinline__ void bulk(void* s, const void* g, uint32_t bytes, uint64_t* b) {
+    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];" ::"r"(sh(s)),
+                 "l"(__cvta_generic_to_global(g)), "r"(bytes), "r"(sh(b))
+                 : "memory");
+}
+#endif

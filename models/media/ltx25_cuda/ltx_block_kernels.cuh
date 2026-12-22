@@ -167,36 +167,67 @@ struct EpiGelu {
 };
 
 // ---- 3. Q8_0 GEMM ----
-// 128 rows x 128 tokens per CTA, 8 warps of 64x32. Every thread loads its share of a stage with cp.async.
-// RTX 50 cards could load whole tiles with hardware bulk copies. They are not used here and follow separately.
-constexpr int kGemmST = 3, kGemmThreads = 256;
-union GemmSh {
-    struct {
-        WStage w[kGemmST];
-        XStage x[kGemmST];
-    } s;
-    float ep[8][32][64];
+// 128 rows x 128 tokens per CTA, 8 warps of 64x32. On RTX 50 cards (compute capability 12.0) a 9th warp issues hardware
+// bulk copies. On older cards every thread loads its share of a stage with cp.async.
+constexpr int kGemmST = 3;
+#if __CUDA_ARCH__ >= 1200
+constexpr int kGemmMaxThreads = 288;
+#else
+constexpr int kGemmMaxThreads = 256;
+#endif
+struct GemmSh {
+    union {
+        struct {
+            WStage w[kGemmST];
+            XStage x[kGemmST];
+        } s;
+        float ep[8][32][64];
+    };
+    uint64_t full[kGemmST], empty[kGemmST];
 };
 template <class Epi>
-__global__ __launch_bounds__(kGemmThreads, 1) void ltx_gemm(const WStage* __restrict__ W, const XStage* __restrict__ X,
-                                                            int M, int N, int K, Epi epi) {
+__global__ __launch_bounds__(kGemmMaxThreads, 1) void ltx_gemm(const WStage* __restrict__ W,
+                                                               const XStage* __restrict__ X, int M, int N, int K,
+                                                               Epi epi) {
     constexpr int ST = kGemmST;
     extern __shared__ __align__(16) char sm_[];
     GemmSh& s = *(GemmSh*)sm_;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nk = K / 64;
     const WStage* gw = W + (size_t)blockIdx.x * nk;
     const XStage* gx = X + (size_t)blockIdx.y * nk;
+#if __CUDA_ARCH__ >= 1200
+    if (tid == 0)
+#pragma unroll
+        for (int i = 0; i < ST; ++i) {
+            mb_init(&s.full[i], 1);
+            mb_init(&s.empty[i], 8);
+        }
+    __syncthreads();
+    if (warp == 8) {
+        if (lane == 0)
+            for (int k = 0; k < nk; ++k) {
+                const int i = k % ST;
+                if (k >= ST) mb_wait(&s.empty[i], (k / ST - 1) & 1);
+                mb_expect(&s.full[i], sizeof(WStage) + sizeof(XStage));
+                bulk(&s.s.w[i], gw + k, sizeof(WStage), &s.full[i]);
+                bulk(&s.s.x[i], gx + k, sizeof(XStage), &s.full[i]);
+            }
+        __syncthreads();
+        return;
+    }
+#else
     auto load = [&](int k) {
         char *dw = (char*)&s.s.w[k % ST], *dx = (char*)&s.s.x[k % ST];
         const char *pw = (const char*)(gw + k), *px = (const char*)(gx + k);
 #pragma unroll
-        for (int i = tid; i < (int)sizeof(WStage) / 16; i += kGemmThreads) cpa16(dw + i * 16, pw + i * 16);
+        for (int i = tid; i < (int)sizeof(WStage) / 16; i += 256) cpa16(dw + i * 16, pw + i * 16);
 #pragma unroll
-        for (int i = tid; i < (int)sizeof(XStage) / 16; i += kGemmThreads) cpa16(dx + i * 16, px + i * 16);
+        for (int i = tid; i < (int)sizeof(XStage) / 16; i += 256) cpa16(dx + i * 16, px + i * 16);
         cpa_commit();
     };
 #pragma unroll
     for (int k = 0; k < ST - 1; ++k) load(k);  // every K here is >= 2048, i.e. 32 stages
+#endif
     const int wm = (warp >> 2) * 64, wn = (warp & 3) * 32, r8 = lane >> 2, c4 = lane & 3, l8 = lane & 7,
               l16 = (lane >> 3) & 1, l32 = lane >> 4;
     float acc[4][4][4];
@@ -207,12 +238,16 @@ __global__ __launch_bounds__(kGemmThreads, 1) void ltx_gemm(const WStage* __rest
     for (int i = 0; i < 4; ++i) asm volatile("mov.b32 %0, %1;" : "=r"(magic[i]) : "n"(kMagicI));
     for (int k = 0; k < nk; ++k) {
         const int st = k % ST;
+#if __CUDA_ARCH__ >= 1200
+        mb_wait(&s.full[st], (k / ST) & 1);
+#else
         cpa_wait<ST - 2>();
         __syncthreads();
         if (k + ST - 1 < nk)
             load(k + ST - 1);
         else
             cpa_commit();
+#endif
         const WStage& w = s.s.w[st];
         const XStage& x = s.s.x[st];
 #pragma unroll
@@ -246,6 +281,10 @@ __global__ __launch_bounds__(kGemmThreads, 1) void ltx_gemm(const WStage* __rest
                 }
             }
         }
+#if __CUDA_ARCH__ >= 1200
+        __syncwarp();
+        if (lane == 0) mb_arrive(&s.empty[st]);
+#endif
     }
     __syncthreads();  // the operand buffers are free now: reuse them to hand each thread whole 32-row blocks
 #pragma unroll
@@ -264,6 +303,14 @@ __global__ __launch_bounds__(kGemmThreads, 1) void ltx_gemm(const WStage* __rest
             epi(m, n, y);
         }
     }
+}
+// Threads per block for the code that the driver picked for this card, which can be older than the card.
+inline int gemm_threads() {
+    static const int threads = [] {
+        cudaFuncAttributes built{};
+        return cudaFuncGetAttributes(&built, ltx_gemm<EpiProj>) == cudaSuccess && built.ptxVersion >= 120 ? 288 : 256;
+    }();
+    return threads;
 }
 
 // ---- 4. RMS norm (learned weight) + split rotary embedding + round to F16 [batch*head][t][d] ----
