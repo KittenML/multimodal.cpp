@@ -30,6 +30,12 @@
       "default_on": [],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 23.8,
+          "memory_gb_source": "estimate"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -73,6 +79,13 @@
       "default_on": ["cpu", "cuda", "rocm"],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 23.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak at 2048x2048 on a 24 GB card; denoising layers stay in the memory that is free, and 5.3 GB are enough"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -114,6 +127,12 @@
       "default_on": [],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 23.8,
+          "memory_gb_source": "estimate"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -157,6 +176,12 @@
       "default_on": [],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 23.8,
+          "memory_gb_source": "estimate"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -200,6 +225,12 @@
       "default_on": [],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 13.5,
+          "memory_gb_source": "estimate"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
