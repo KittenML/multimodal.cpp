@@ -658,6 +658,29 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
             httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
 }
 
+// The OpenAI SDK and Open WebUI upload image edits as a form. The runner takes JSON with base64 images.
+json image_form(const httplib::Request& request) {
+    constexpr std::string_view typed[] = {"n", "width", "height", "steps", "seed", "noise_seed", "guidance_scale",
+                                          "min_generation_area", "output_resolution", "prompt_upsampling", "boxes"};
+    json body = json::object(), images = json::array();
+    for (const auto& [name, field] : request.files) {
+        if (name == "image" || name == "image[]") {
+            images.push_back(httplib::detail::base64_encode(field.content));
+        } else if (name == "mask") {
+            invalid_proxy_input("masks are not supported", "describe the change in the prompt");
+        } else if (!field.filename.empty()) {
+            invalid_proxy_input("unexpected file field '" + name + "'", "send images in the image field");
+        } else if (std::find(std::begin(typed), std::end(typed), name) != std::end(typed)) {
+            auto value = json::parse(field.content, nullptr, false);
+            body[name] = value.is_discarded() ? json(field.content) : std::move(value);
+        } else {
+            body[name] = field.content;
+        }
+    }
+    if (!images.empty()) body["image"] = images.size() == 1 ? std::move(images[0]) : std::move(images);
+    return body;
+}
+
 constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
 
 bool public_input_address(const std::string& address) {
@@ -1083,12 +1106,22 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         if (phone) wav_upload_for_phone(form);
         return multipart_proxy(std::move(target), form);
     }
-    auto body = proxy_json(request);
+    auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
     body["model"] = model.server_model;
     if (speech)
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
             [&](const std::string& field, const json& value) { body[field] = value; });
-    return {std::move(target), body.dump(), "application/json"};
+    // OpenAI's "auto" size leaves the choice to the model, as omitting it does.
+    if (const auto size = body.find("size"); image && size != body.end() && *size == "auto") body.erase(size);
+    std::string content;
+    try {
+        content = body.dump();
+    } catch (const json::type_error&) {
+        invalid_proxy_input("form fields must be UTF-8 text", "encode the prompt as UTF-8");
+    }
+    if (content.size() > max_request_body)
+        throw ServeError{413, "images are too large to forward", "send smaller images", "request_too_large"};
+    return {std::move(target), std::move(content), "application/json"};
 }
 
 std::string_view authority_host(std::string_view authority) {
@@ -2031,7 +2064,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       auto type = req.get_header_value("Content-Type");
       if (const auto semicolon = type.find(';'); semicolon != type.npos) type.resize(semicolon);
       type.resize(type.find_last_not_of(" \t") + 1);
-      const auto expected = multipart ? "multipart/form-data" : "application/json";
+      const bool form = multipart || (req.path == "/v1/images/edits" &&
+                                      wire::case_ignore::equal(type, "multipart/form-data"));
+      const auto expected = form ? "multipart/form-data" : "application/json";
       if (req.get_header_value_count("Content-Type") != 1 || !wire::case_ignore::equal(type, expected)) {
         return reject(415, "unsupported Content-Type", std::string("send Content-Type: ") + expected,
                       "unsupported_media_type");

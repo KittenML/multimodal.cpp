@@ -32,6 +32,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -1314,6 +1315,11 @@ void HttpSession::deliver_done(int status, json info) {
   if (status == MM_OK) {
     if (media_) {
       active_ = false;
+      // OpenAI image clients (the SDK, Open WebUI) read data[0].b64_json.
+      if (const auto image = info.find("image_b64"); image != info.end()) {
+        info["data"] = json::array({{{"b64_json", *image}}});
+        info["created"] = std::time(nullptr);
+      }
       auto body = info.dump();
       bytes_ = body.size();
       log_done(200, "ok");
