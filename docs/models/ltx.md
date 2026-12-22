@@ -156,6 +156,8 @@ On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RT
 
 The two denoisers round differently, so the same request and seed can give a slightly different clip on the other one. When another program holds memory, or when a clip is close to the limit, the choice can change from one request to the next. Set `ED_LTX_FUSED_DIT=0` in the server's environment to always use edge-dit.cpp's denoiser.
 
+Under WSL2 our denoiser is off by default, because it does not notice when Windows moves its weights out of GPU memory to make room for another program, and the clip then takes much longer. If no other program uses much of the card, turn it on with `ED_LTX_FUSED_DIT=1`. The native Windows build does not contain it.
+
 Between clips our denoiser keeps its weights on the card if the text encoder and the video decoder also fit beside them, in free memory and under the limit: about 66 GiB in total for `bf16` and 38 GiB for `q8_0`, which its default limit rules out. The waiting server then holds that memory (about 36 GiB for `bf16`), and other programs cannot use it. A lower limit prevents this.
 
 On Apple silicon with 16 GB of memory, use `ltx-2.5:q4_k` with its default offload settings. It is the only Metal precision and uses about 7.7 GB of peak process memory.

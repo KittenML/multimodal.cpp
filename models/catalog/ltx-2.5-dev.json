@@ -181,7 +181,7 @@
             "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
-            "ED_LTX_FUSED_DIT": "1"
+            "ED_LTX_FUSED_DIT": "auto"
           }
         }
       }
@@ -289,7 +289,7 @@
             "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
-            "ED_LTX_FUSED_DIT": "1"
+            "ED_LTX_FUSED_DIT": "auto"
           }
         }
       }

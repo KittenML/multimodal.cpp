@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
     });
     require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
             "LTX Q4_K CUDA runner environment should keep the denoiser on the GPU between steps");
-    cuda_env.insert({"ED_LTX_FUSED_DIT", "1"});
+    cuda_env.insert({"ED_LTX_FUSED_DIT", "auto"});
     require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
                 mm::runner_environment(ltx_bf16, "cuda", path) == cuda_env,
             "LTX Q8_0 and BF16 CUDA runner environments should also use the fused denoiser");
