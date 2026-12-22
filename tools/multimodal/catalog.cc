@@ -104,6 +104,9 @@ Model load_model(const std::filesystem::path& path) {
     param.flag = entry.value("flag", "");
     param.server = entry.value("server", name);
     param.def = entry.value("default", json{});
+    const auto by_backend = entry.value("$backend", json::object());
+    for (const auto& [backend, patch] : by_backend.items())
+      param.backend_def[backend] = patch.at("default");
     if (entry.contains("min")) param.min = entry.at("min").get<double>();
     if (entry.contains("max")) param.max = entry.at("max").get<double>();
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
@@ -633,6 +636,11 @@ void select_gpu(json& config, std::string_view backend, int index) {
   }
 }
 
+json param_default(const Param& param, std::string_view backend) {
+  const auto own = param.backend_def.find(std::string(backend));
+  return own == param.backend_def.end() ? param.def : own->second;
+}
+
 std::map<std::string, std::string> runner_environment(const Precision& precision, std::string_view backend,
                                                       const std::filesystem::path& files_dir) {
   if (precision.runner_env.is_null() || precision.runner_env.empty()) return {};
@@ -854,6 +862,7 @@ std::string render_show(const Model& model) {
       auto default_value = param.def.is_string() ? param.def.get<std::string>() : param.def.dump();
       if (param.def.is_number_integer() && (param.type == "float" || param.type == "number"))
         default_value += ".0";
+      for (const auto& [backend, value] : param.backend_def) default_value += ", " + backend + " " + value.dump();
       params.push_back({param.status.empty() ? key : key + " (" + param.status + ")",
                        param.type, param.def.is_null() ? "-" : default_value,
                        values, param.flag});

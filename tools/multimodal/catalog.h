@@ -17,6 +17,7 @@ using json = nlohmann::json;
 struct Param {
   std::string name, type, flag, server;
   json def;
+  std::map<std::string, json> backend_def;  // backends whose default differs
   std::optional<double> min, max;
   std::vector<std::string> values;
   std::optional<double> step;
@@ -98,6 +99,7 @@ bool converted_any(const Precision&, const std::filesystem::path& dir);
 std::string conversion_hint(const Precision&, std::string_view backend, const std::filesystem::path& dir);
 // Point a runner config at GPU `index`: the multimodal engine entry and any "CUDA<n>"/"ROCm<n>" model device option.
 void select_gpu(json& config, std::string_view backend, int index);
+json param_default(const Param&, std::string_view backend);
 std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
                                                       const std::filesystem::path& files_dir);
 std::string validate_request(const Model&, const json& params, const json& inputs,
