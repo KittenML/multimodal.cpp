@@ -98,7 +98,7 @@ if [[ $gpu == ios ]]; then
     patches+=(edge_wan_ios_mmap_windows.patch edge_wan_apple_cpu_text.patch edge_wan_ios_cpu_vae.patch)
 fi
 patches+=(edge_umt5_real_prefix.patch)  # umT5 encodes only the real prompt tokens (padding is masked, then zeroed)
-patches+=(edge_wan_prompt_clean.patch)  # Wan prompts cleaned like the publisher's: white space, curly quotes, full-width ASCII, HTML entities
+patches+=(edge_wan_prompt_clean.patch)  # Wan prompts cleaned like the publisher's (white space, curly quotes, full-width ASCII, HTML entities) and cut at 512 tokens
 if [[ $gpu == cuda && ${MM_EDGE_LTX_COMPACT:-0} != 1 ]]; then
     # Not with MM_EDGE_LTX_COMPACT=1: the LTX residency patches rewrite the same ggml_extend.hpp code.
     # Offloaded umT5 on CUDA (measured RTX 4090, Wan2.2 TI2V-5B BF16): ED_T5_HOST_EMBED=1 gathers the token-embedding rows on
