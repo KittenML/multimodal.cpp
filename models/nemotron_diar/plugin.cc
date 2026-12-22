@@ -1,5 +1,5 @@
 // The nemotron-3-diarization plugin: who speaks when, offline and streamed. Each speaker turn is one final transcript
-// segment with a "speaker" field. One worker thread runs one step of each request that has audio ready, in turn.
+// segment with a "speaker" field. One worker thread batches one step of every request that has audio ready.
 #include "../cohere_asr/cpu_backend.h"
 #include "../nemotron_asr/host.h"
 #include "model.h"
@@ -38,6 +38,7 @@ using mm_nemotron::kSampleRate;
 constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_SEGMENT_TIMESTAMPS;
 constexpr size_t kMaxSamples = 4ull * 3600 * kSampleRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * kSampleRate;  // live audio that may wait to be scored
+constexpr int64_t kBatchFrames = 16384;  // 80 ms frames of all windows in one pass, which bounds the activations
 
 // The publisher's chunk, look-ahead, FIFO and cache update sizes, in 80 ms frames.
 struct Preset {
@@ -191,10 +192,19 @@ Status read_controls(const char* text, bool stream, Settings* out) {
   return Status::Ok();
 }
 
+// One request's part in a pass: what it computes and the audio that needs.
+struct Work {
+  std::shared_ptr<Job> job;
+  Step step;
+  std::vector<float> audio;
+  int64_t first_sample = 0;
+};
+
 class Instance final : public vc::ModelInstance {
  public:
-  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, bool exact, ggml_backend_t backend)
-      : sink_(sink), model_(path, threads, exact, backend), worker_([this] { work(); }) {}
+  Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, int batch, bool exact,
+           ggml_backend_t backend)
+      : sink_(sink), model_(path, threads, exact, backend), batch_(batch), worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -332,16 +342,14 @@ class Instance final : public vc::ModelInstance {
     sink_->publish(job.id, std::move(event));
   }
 
-  // shortcut: one request per forward pass, so concurrent streams take turns. Batch streams whose step has the same
-  // size once one stream's cost has been profiled.
   void work() {
     std::unique_lock lock(mutex_);
     std::vector<std::pair<std::shared_ptr<Job>, Status>> finished;
-    std::vector<float> audio;
+    std::vector<Work> batch;
     for (;;) {
       const int64_t now = vc::monotonic_ns();
-      std::shared_ptr<Job> job;
-      Step step;
+      batch.clear();
+      int64_t widest = 0;
       for (auto it = jobs_.begin(); it != jobs_.end();) {
         Job& each = **it;
         if (each.cancellation == MM_OK && each.deadline > 0 && now >= each.deadline) {
@@ -356,43 +364,48 @@ class Instance final : public vc::ModelInstance {
           it = jobs_.erase(it);
           continue;
         }
-        if (ready && !job) {
-          job = *it;
-          step = next;
+        // The first request with work is always taken; others join while the padded windows stay in the budget.
+        const int64_t window = std::max<int64_t>(widest, int64_t{each.cache.frames()} + next.fresh);
+        const auto count = static_cast<int64_t>(batch.size());
+        if (ready && count < batch_ && (count == 0 || window * (count + 1) <= kBatchFrames)) {
+          batch.push_back({*it, next, {}, 0});
+          widest = window;
         }
         ++it;
       }
-      if (finished.empty() && !job) {
+      if (finished.empty() && batch.empty()) {
         if (stopping_ && jobs_.empty()) return;
         ready_.wait_for(lock, std::chrono::milliseconds(200));  // wakes for deadlines of quiet streams
         continue;
       }
-      int64_t first_sample = 0;
-      if (job) {
+      for (Work& item : batch) {
+        Job& job = *item.job;
         // A served request goes to the back of the line.
-        jobs_.splice(jobs_.end(), jobs_, std::find(jobs_.begin(), jobs_.end(), job));
+        jobs_.splice(jobs_.end(), jobs_, std::find(jobs_.begin(), jobs_.end(), item.job));
         // The samples the step's mel frames read, and one before them for the pre-emphasis.
-        const int64_t at = job->past * kStack;
-        first_sample = std::clamp<int64_t>(at * kHop - kHalfWindow - 1, 0, job->samples());
+        const int64_t at = job.past * kStack;
+        item.first_sample = std::clamp<int64_t>(at * kHop - kHalfWindow - 1, 0, job.samples());
         const int64_t end =
-            std::clamp<int64_t>((at + step.mel - 1) * kHop + kHalfWindow, first_sample, job->samples());
-        audio.assign(job->pcm.begin() + (first_sample - job->base), job->pcm.begin() + (end - job->base));
-        if (job->stream) {  // no later window starts before this one
-          job->pcm.erase(job->pcm.begin(), job->pcm.begin() + (first_sample - job->base));
-          job->base = first_sample;
+            std::clamp<int64_t>((at + item.step.mel - 1) * kHop + kHalfWindow, item.first_sample, job.samples());
+        item.audio.assign(job.pcm.begin() + (item.first_sample - job.base), job.pcm.begin() + (end - job.base));
+        if (job.stream) {  // no later window starts before this one
+          job.pcm.erase(job.pcm.begin(), job.pcm.begin() + (item.first_sample - job.base));
+          job.base = item.first_sample;
         }
       }
       lock.unlock();
       for (const auto& [each, status] : finished) finish(*each, status);
       finished.clear();
-      if (job) {
+      if (!batch.empty()) {
         try {
-          forward(*job, step, audio, first_sample);
+          forward(batch);
         } catch (const std::exception& error) {
           const auto status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
           lock.lock();
-          jobs_.remove(job);
-          done(*job, status);
+          for (const Work& item : batch) {
+            jobs_.remove(item.job);
+            done(*item.job, status);
+          }
           continue;
         }
       }
@@ -400,16 +413,37 @@ class Instance final : public vc::ModelInstance {
     }
   }
 
-  void forward(Job& job, const Step& step, const std::vector<float>& audio, int64_t first_sample) {
-    std::vector<float> mel(static_cast<size_t>(step.fresh) * kStacked, 0.f);
-    mm_nemotron::log_mel(audio.data(), first_sample, static_cast<int64_t>(audio.size()), job.past * kStack, step.mel,
-                         mel.data());
-    const std::vector<float> cached = job.cache.state();
-    std::vector<float> embeds, probs;
-    model_.run(cached, mel, step.pad, &embeds, &probs);
+  // One forward pass over one step of each request in the batch.
+  void forward(std::vector<Work>& batch) {
+    std::vector<std::vector<float>> mel(batch.size()), cached(batch.size());
+    std::vector<mm_diar::Model::Pass> passes(batch.size());
+    {
+      std::vector<std::jthread> front;  // one per further request: the model waits for the slowest, not for the sum
+      for (size_t b = 0; b < batch.size(); ++b) {
+        const Work& item = batch[b];
+        mel[b].assign(static_cast<size_t>(item.step.fresh) * kStacked, 0.f);
+        cached[b] = item.job->cache.state();
+        const auto mel_of = [&item, to = mel[b].data()] {
+          mm_nemotron::log_mel(item.audio.data(), item.first_sample, static_cast<int64_t>(item.audio.size()),
+                               item.job->past * kStack, item.step.mel, to);
+        };
+        if (b + 1 < batch.size()) front.emplace_back(mel_of);
+        else mel_of();
+        passes[b] = {cached[b], mel[b], item.step.pad};
+      }
+    }  // waits for them
+    model_.run(passes);
+    for (size_t b = 0; b < batch.size(); ++b) {
+      score(*batch[b].job, batch[b].step, cached[b].size() / kDim, passes[b]);
+    }
+  }
+
+  // Updates a request's speaker cache and turns from the model's answer for its step.
+  void score(Job& job, const Step& step, size_t old, mm_diar::Model::Pass& pass) {
+    std::vector<float>& probs = pass.logits;
     for (float& p : probs) p = 1.f / (1.f + std::exp(-p));
 
-    const size_t old = cached.size() / kDim, scored = old + static_cast<size_t>(step.chunk);
+    const size_t scored = old + static_cast<size_t>(step.chunk);
     if (!step.last) {
       // The cache scores frames by the mean probability of their 10 ms frames.
       std::vector<float> pooled(scored * kSpeakers, 0.f);
@@ -417,7 +451,7 @@ class Instance final : public vc::ModelInstance {
         for (int k = 0; k < kSpeakers; ++k) pooled[t / kStack * kSpeakers + k] += probs[t * kSpeakers + k];
       }
       for (float& p : pooled) p /= kStack;
-      job.cache.update({embeds.data(), static_cast<size_t>(step.chunk) * kDim}, pooled, model_.silence());
+      job.cache.update({pass.embeds.data(), static_cast<size_t>(step.chunk) * kDim}, pooled, model_.silence());
     }
     std::vector<mm_diar::Turn> closed;
     job.turns.add({probs.data() + old * kStack * kSpeakers, static_cast<size_t>(step.emit) * kSpeakers}, &closed,
@@ -482,6 +516,7 @@ class Instance final : public vc::ModelInstance {
 
   vc::EventSink* sink_;
   mm_diar::Model model_;
+  const int batch_;
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;
@@ -509,16 +544,24 @@ class Plugin final : public vc::ModelPlugin {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "Nemotron options must be a JSON object", "options");
     }
     int threads = mm_nemotron::default_threads();
+    // Eight streams a pass on a GPU: its step is already compute bound, so larger batches spill the activations out of
+    // the L2 cache and cost more per stream. The CPU gains nothing from batching.
+    int batch = wanted ? 8 : 1;
     bool exact = false;
+    const auto whole = [](const vc::json::Value& v) {
+      return v.is_number() && v.num >= 1 && v.num <= 256 && std::floor(v.num) == v.num;
+    };
     for (const auto& [key, value] : options.obj) {
-      if (key == "threads" && value.is_number() && value.num >= 1 && value.num <= 256 &&
-          std::floor(value.num) == value.num) {
+      if (key == "threads" && whole(value)) {
         threads = static_cast<int>(value.num);
+      } else if (key == "batch" && whole(value)) {
+        batch = static_cast<int>(value.num);
       } else if (key == "attention" && value.is_string() && (value.str == "flash" || value.str == "exact")) {
         exact = value.str == "exact";
       } else {
         return Status::Error(MM_ERR_INVALID_ARGUMENT,
-                             "Nemotron diarization takes threads (1 to 256) and attention (flash or exact)", "options");
+                             "Nemotron diarization takes threads and batch (1 to 256) and attention (flash or exact)",
+                             "options");
       }
     }
 
@@ -537,7 +580,7 @@ class Plugin final : public vc::ModelPlugin {
     }
     try {
       *out = std::make_unique<Instance>(ctx.sink, std::filesystem::path(reinterpret_cast<const char8_t*>(ctx.desc->pack)),
-                                        threads, exact, backend);
+                                        threads, batch, exact, backend);
       return Status::Ok();
     } catch (const std::bad_alloc&) {
       return Status::Error(MM_ERR_GPU_MEMORY_LIMIT, "Not enough memory for the Nemotron weights", "backend");

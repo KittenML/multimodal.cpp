@@ -34,11 +34,17 @@ class Model {
 
   std::span<const float> silence() const { return silence_; }  // kDim values, for the speaker cache
 
-  // One step. cached holds the frames of the speaker cache and FIFO (kDim each), mel the new frames (kStacked each, mel
-  // bands within 10 ms frames). The last pad new frames are padding: no frame attends to them. embeds gets the new
-  // frames pre-encoded (kDim each) and logits kSpeakers values for each 10 ms frame of cached and new together.
-  void run(std::span<const float> cached, std::span<const float> mel, int pad, std::vector<float>* embeds,
-           std::vector<float>* logits);
+  // One step of one stream. cached holds the frames of the speaker cache and FIFO (kDim each), mel the new frames
+  // (kStacked each, mel bands within 10 ms frames). The last pad new frames are padding: no frame attends to them.
+  // embeds gets the new frames pre-encoded (kDim each) and logits kSpeakers values for each 10 ms frame of cached and
+  // new together.
+  struct Pass {
+    std::span<const float> cached{}, mel{};
+    int pad = 0;
+    std::vector<float> embeds{}, logits{};
+  };
+  // Runs the steps of several streams in one forward pass, padded to the longest window.
+  void run(std::span<Pass> passes);
 
  private:
   struct Weights;

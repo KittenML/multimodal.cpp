@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <new>
 #include <numeric>
 #include <stdexcept>
@@ -189,12 +190,30 @@ Model::~Model() {
   ggml_backend_free(backend_);
 }
 
-// shortcut: one stream per graph, built at every step because the frame count moves as the FIFO fills and drains.
-// Batch streams and reuse the graph once a profile shows where the time goes.
-void Model::run(std::span<const float> cached, std::span<const float> mel, int pad, std::vector<float>* embeds,
-                std::vector<float>* logits) {
-  const int64_t old = static_cast<int64_t>(cached.size() / kDim), fresh = static_cast<int64_t>(mel.size() / kStacked);
-  const int64_t n = old + fresh, keys = n - pad;
+// shortcut: the graph is built at every pass because the frame counts move as the FIFOs fill and drain. Reuse it once a
+// profile shows that building is a cost.
+void Model::run(std::span<Pass> passes) {
+  const int streams = static_cast<int>(passes.size());
+  // ggml's CUDA kernel for F32 multiplies by 4 to 16 columns rounds to TF32, whatever NVIDIA_TF32_OVERRIDE says. A
+  // streaming chunk is that small, and so is a stream's first window: on a GPU every multiply gets at least 17 columns.
+  const bool cpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+  const int64_t least = cpu ? 0 : 17;
+  // Every stream gets a window of the same size: its cached frames, then its new ones, then rows nobody reads.
+  std::vector<int64_t> old(streams), fresh(streams);
+  int64_t old_all = 0, fresh_all = 0, window = least, keys = 0;
+  for (int b = 0; b < streams; ++b) {
+    old[b] = static_cast<int64_t>(passes[b].cached.size() / kDim);
+    fresh[b] = static_cast<int64_t>(passes[b].mel.size() / kStacked);
+    old_all += old[b];
+    fresh_all += fresh[b];
+    window = std::max(window, old[b] + fresh[b]);
+    keys = std::max(keys, old[b] + fresh[b] - passes[b].pad);
+  }
+  bool masked = false, short_of_window = false;
+  for (int b = 0; b < streams; ++b) {
+    masked |= old[b] + fresh[b] - passes[b].pad < keys;
+    short_of_window |= old[b] + fresh[b] < window;
+  }
   constexpr size_t kNodes = 4096;
   static thread_local std::vector<uint8_t> arena(ggml_tensor_overhead() * kNodes +
                                                  ggml_graph_overhead_custom(kNodes, false));
@@ -202,7 +221,6 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
       ggml_init({arena.size(), arena.data(), true}), ggml_free);
   ggml_context* c = context.get();
 
-  // x . W^T + bias, plus residual when given: one node for the packed CPU GEMM.
   const auto linear = [&](const Linear& l, ggml_tensor* x, ggml_tensor* residual = nullptr) {
     if (l.cpu) {
       ggml_tensor* args[] = {x, residual};
@@ -221,17 +239,25 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
     return t;
   };
 
-  const bool cpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
-  // ggml's CUDA kernel for F32 multiplies by 4 to 16 columns rounds to TF32, whatever NVIDIA_TF32_OVERRIDE says, and
-  // a streaming chunk is that small. Columns past fresh are never read.
-  const int64_t columns_in = cpu ? fresh : std::max<int64_t>(fresh, 17);
-  ggml_tensor* frames = input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kStacked, columns_in));
+  // The new frames of all streams are pre-encoded together; get_rows then lays out every window from the cached and
+  // the new frames.
+  ggml_tensor* frames = input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kStacked, std::max(fresh_all, least)));
   ggml_tensor* embed = linear(w_->proj_in, frames);
   ggml_set_output(embed);
-  if (columns_in != fresh) embed = ggml_view_2d(c, embed, kDim, fresh, embed->nb[1], 0);  // [dim, fresh]
-  ggml_tensor* state = old ? input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kDim, old)) : nullptr;
-  ggml_tensor* positions = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, n));  // restart at 0 every step
-  ggml_tensor* x = norm(w_->input_norm, state ? ggml_concat(c, state, embed, 1) : embed);  // [dim, n]
+  ggml_tensor* state = old_all ? input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kDim, old_all)) : nullptr;
+  ggml_tensor* order = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, window * streams));
+  ggml_tensor* positions = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, window));  // restart at 0 every step
+  ggml_tensor* rows = state ? ggml_concat(c, state, embed, 1) : embed;
+  ggml_tensor* x = norm(w_->input_norm, ggml_get_rows(c, rows, order));  // [dim, window * streams]
+
+  // A stream with fewer keys than the widest one gets -inf attention bias on the rest.
+  ggml_tensor* bias = nullptr;
+  ggml_tensor* mask = nullptr;
+  if (masked) {
+    const ggml_type type = exact_attention_ ? GGML_TYPE_F32 : GGML_TYPE_F16;
+    bias = input(ggml_new_tensor_4d(c, type, keys, 1, 1, streams));
+    mask = exact_attention_ ? bias : ggml_repeat_4d(c, bias, keys, window, 1, streams);
+  }
 
   const float scale = 1.f / std::sqrt(static_cast<float>(kHeadDim));
   for (const Layer& layer : w_->layers) {
@@ -239,9 +265,10 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
     // Flash attention can read strided rows. On CUDA the copies are a tenth of the step; on the CPU reading contiguous
     // rows is slightly faster than not copying.
     const auto solid = [&](ggml_tensor* t) { return cpu || exact_attention_ ? ggml_cont(c, t) : t; };
-    // [dim, n] -> [head dim, heads, n], rotated for q and k (split halves, over the whole head) -> [head dim, n, heads]
+    // [dim, window * streams] -> [head dim, heads, window, streams], rotated for q and k (split halves, over the whole
+    // head) -> [head dim, window, heads, streams]
     const auto heads = [&](const Linear& l, bool rotate) {
-      ggml_tensor* t = ggml_reshape_3d(c, linear(l, normed), kHeadDim, kHeads, n);
+      ggml_tensor* t = ggml_reshape_4d(c, linear(l, normed), kHeadDim, kHeads, window, streams);
       if (rotate) {
         t = ggml_rope_ext(c, t, positions, nullptr, kHeadDim, GGML_ROPE_TYPE_NEOX, 0, 10000.f, 1.f, 0.f, 1.f, 0.f, 0.f);
       }
@@ -250,35 +277,45 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
     ggml_tensor* q = heads(layer.q, true);
     // Padding sits at the end, so attending to the first keys frames leaves it out.
     const auto kept = [&](ggml_tensor* t) {
-      return pad ? solid(ggml_view_3d(c, t, kHeadDim, keys, kHeads, t->nb[1], t->nb[2], 0)) : t;
+      return keys < window ? solid(ggml_view_4d(c, t, kHeadDim, keys, kHeads, streams, t->nb[1], t->nb[2], t->nb[3], 0))
+                           : t;
     };
     ggml_tensor* k = kept(heads(layer.k, true));
     ggml_tensor* v = kept(heads(layer.v, false));
     ggml_tensor* a;
     if (exact_attention_) {
       // Scale the queries, not the much larger weights: 1/8 is a power of two, so the result is bit for bit the same.
-      ggml_tensor* weights = ggml_soft_max_inplace(c, ggml_mul_mat(c, k, ggml_scale(c, q, scale)));  // [keys, n, heads]
+      ggml_tensor* scores = ggml_mul_mat(c, k, ggml_scale(c, q, scale));  // [keys, window, heads, streams]
+      if (mask) scores = ggml_add_inplace(c, scores, mask);
+      ggml_tensor* weights = ggml_soft_max_inplace(c, scores);
       ggml_tensor* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
       a = ggml_cont(c, ggml_permute(c, ggml_mul_mat(c, vt, weights), 0, 2, 1, 3));
     } else {
-      a = ggml_flash_attn_ext(c, q, k, v, nullptr, scale, 0.0f, 0.0f);  // [head dim, heads, n]
+      a = ggml_flash_attn_ext(c, q, k, v, mask, scale, 0.0f, 0.0f);  // [head dim, heads, window, streams]
     }
-    x = linear(layer.o, ggml_reshape_2d(c, a, kDim, n), x);
+    x = linear(layer.o, ggml_reshape_2d(c, a, kDim, window * streams), x);
     ggml_tensor* f = linear(layer.up, norm(layer.ffn_norm, x));
     f = cpu ? ggml_map_custom1(c, f, gelu_task, GGML_N_TASKS_MAX, nullptr) : ggml_gelu_erf(c, f);
     x = linear(layer.down, f, x);
   }
 
   // The head: a 3-tap convolution (zero padded) makes 8 sub-frames of each 80 ms frame, then a two-layer classifier.
-  ggml_tensor* h = linear(w_->head_proj, norm(w_->norm, x));  // [head, n]
-  h = ggml_reshape_3d(c, ggml_cont(c, ggml_transpose(c, h)), n, kHead, 1);
+  ggml_tensor* h = linear(w_->head_proj, norm(w_->norm, x));  // [head, window * streams]
+  // The convolution must see zeros after a stream's last frame.
+  ggml_tensor* real = nullptr;
+  if (short_of_window) {
+    real = input(ggml_new_tensor_2d(c, GGML_TYPE_F32, 1, window * streams));
+    h = ggml_mul(c, h, real);
+  }
+  h = ggml_reshape_3d(c, h, kHead, window, streams);
+  h = ggml_cont(c, ggml_permute(c, h, 1, 0, 2, 3));  // [window, head, streams]
   // An F32 im2col: ggml_conv_1d would round the activations to F16.
-  ggml_tensor* columns = ggml_im2col(c, w_->upsample.w, h, 1, 0, 1, 0, 1, 0, false, GGML_TYPE_F32);  // [3 head, n]
+  ggml_tensor* columns = ggml_im2col(c, w_->upsample.w, h, 1, 0, 1, 0, 1, 0, false, GGML_TYPE_F32);
   const Linear upsample{ggml_reshape_2d(c, w_->upsample.w, 3 * kHead, kStack * kHead), w_->upsample.b,
                         w_->upsample.cpu};
-  ggml_tensor* up = linear(upsample, ggml_reshape_2d(c, columns, 3 * kHead, n));  // [8 head, n]
-  up = ggml_reshape_2d(c, up, kHead, kStack * n);
-  ggml_tensor* out = linear(w_->out, ggml_relu(c, linear(w_->dense, ggml_relu(c, up))));  // [speakers, 8 n]
+  ggml_tensor* up = linear(upsample, ggml_reshape_2d(c, columns, 3 * kHead, window * streams));
+  up = ggml_reshape_2d(c, up, kHead, kStack * window * streams);
+  ggml_tensor* out = linear(w_->out, ggml_relu(c, linear(w_->dense, ggml_relu(c, up))));
   ggml_set_output(out);
 
   ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
@@ -289,18 +326,48 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
     allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
     throw std::runtime_error("cannot allocate the diarization graph");
   }
-  ggml_backend_tensor_set(frames, mel.data(), 0, mel.size_bytes());
-  if (state) ggml_backend_tensor_set(state, cached.data(), 0, ggml_nbytes(state));
-  std::vector<int32_t> index(static_cast<size_t>(n));
-  std::iota(index.begin(), index.end(), 0);
-  ggml_backend_tensor_set(positions, index.data(), 0, ggml_nbytes(positions));
+  std::vector<int32_t> index(static_cast<size_t>(window) * streams, 0), at(static_cast<size_t>(window));
+  std::iota(at.begin(), at.end(), 0);
+  ggml_backend_tensor_set(positions, at.data(), 0, ggml_nbytes(positions));
+  for (int64_t b = 0, o = 0, f = 0; b < streams; o += old[b], f += fresh[b], ++b) {
+    const Pass& pass = passes[b];
+    int32_t* row = index.data() + b * window;
+    std::iota(row, row + old[b], static_cast<int32_t>(o));
+    std::iota(row + old[b], row + old[b] + fresh[b], static_cast<int32_t>(old_all + f));
+    ggml_backend_tensor_set(frames, pass.mel.data(), f * kStacked * sizeof(float), pass.mel.size_bytes());
+    if (old[b]) ggml_backend_tensor_set(state, pass.cached.data(), o * kDim * sizeof(float), pass.cached.size_bytes());
+  }
+  ggml_backend_tensor_set(order, index.data(), 0, ggml_nbytes(order));
+  if (bias) {
+    std::vector<float> values(static_cast<size_t>(keys) * streams, 0.f);
+    for (int b = 0; b < streams; ++b) {
+      std::fill(values.begin() + b * keys + (old[b] + fresh[b] - passes[b].pad), values.begin() + (b + 1) * keys,
+                -std::numeric_limits<float>::infinity());
+    }
+    if (bias->type == GGML_TYPE_F32) {
+      ggml_backend_tensor_set(bias, values.data(), 0, ggml_nbytes(bias));
+    } else {
+      std::vector<ggml_fp16_t> half(values.size());
+      ggml_fp32_to_fp16_row(values.data(), half.data(), static_cast<int64_t>(values.size()));
+      ggml_backend_tensor_set(bias, half.data(), 0, ggml_nbytes(bias));
+    }
+  }
+  if (real) {
+    std::vector<float> ones(static_cast<size_t>(window) * streams, 0.f);
+    for (int b = 0; b < streams; ++b) std::fill_n(ones.begin() + b * window, old[b] + fresh[b], 1.f);
+    ggml_backend_tensor_set(real, ones.data(), 0, ggml_nbytes(real));
+  }
   if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) {
     throw std::runtime_error("diarization graph compute failed");
   }
-  embeds->resize(static_cast<size_t>(fresh) * kDim);
-  ggml_backend_tensor_get(embed, embeds->data(), 0, ggml_nbytes(embed));
-  logits->resize(static_cast<size_t>(kStack * n) * kSpeakers);
-  ggml_backend_tensor_get(out, logits->data(), 0, ggml_nbytes(out));
+  for (int64_t b = 0, f = 0; b < streams; f += fresh[b], ++b) {
+    Pass& pass = passes[b];
+    pass.embeds.resize(static_cast<size_t>(fresh[b]) * kDim);
+    ggml_backend_tensor_get(embed, pass.embeds.data(), f * kDim * sizeof(float), pass.embeds.size() * sizeof(float));
+    pass.logits.resize(static_cast<size_t>(kStack * (old[b] + fresh[b])) * kSpeakers);
+    ggml_backend_tensor_get(out, pass.logits.data(), b * kStack * window * kSpeakers * sizeof(float),
+                            pass.logits.size() * sizeof(float));
+  }
 }
 
 }  // namespace mm_diar

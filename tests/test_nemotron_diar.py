@@ -4,7 +4,8 @@
 
 meeting.wav is 100.015 s of the AMI Meeting Corpus recording EN2002a (headset mix, starting at 300 s), as
 16 kHz mono 16-bit PCM WAV: four people talking. The check covers an upload (chunked, long enough to compress the
-speaker cache), the same upload as a stream of events, frame probabilities, and a live stream at low latency.
+speaker cache), the same upload as a stream of events, frame probabilities, a live stream at low latency, and eight
+requests at once.
 """
 
 import argparse
@@ -12,6 +13,7 @@ import hashlib
 import io
 import json
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from test_nemotron_asr import events, post
@@ -103,6 +105,16 @@ def main():
     assert any(e["type"] == "transcript.text.segment.partial" for e in live), "no turn was shown while it was open"
     assert not any(e["type"] == "transcript.text.delta" for e in live)
     check("live stream", [turn(e) for e in live if e["type"] == "transcript.text.segment"], LIVE)
+
+    # Requests that run together share forward passes (the "batch" option) and must not see each other.
+    with ThreadPoolExecutor(8) as pool:
+        uploads = [pool.submit(upload, args.url, audio) for _ in range(5)]
+        streams = [pool.submit(lambda: list(events(args.url, audio, {"model": MODEL}))) for _ in range(3)]
+    for request in uploads:
+        check("concurrent upload", [turn(s) for s in json.loads(request.result())["segments"]], UPLOADED)
+    for request in streams:
+        final = [turn(e) for e in request.result() if e["type"] == "transcript.text.segment"]
+        check("concurrent live stream", final, LIVE)
     print("Nemotron diarization matches the publisher's speaker turns, uploaded and live")
 
 
