@@ -12,6 +12,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 
 namespace vc {
@@ -34,27 +35,50 @@ Error invalid(std::string field, std::string message) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_qwen_image_request", std::move(message), std::move(field));
 }
 
-// Shared offload option: stream the denoising blocks when the resident model does not fit.
-// shortcut: resident need = the whole transformer file + the measured rest of the largest 1024x1024 phase: 8,017 MiB for an
-// edit on an RX 7900 XTX with the direct VAE convolution; without it the im2col buffer needs the 16,204 MiB streamed peak of
-// an RTX 4090 + 2 GiB for edit references. Re-measure if the pack changes.
-// Blocks stream all-or-nothing (no partial residency yet).
-bool qwen_stream_blocks(const json& options, const std::string& device, const std::filesystem::path& root) {
-  const auto offload = parse_offload(options);
-  if (offload.mode == Offload::Mode::none || device == "CPU") return false;
-  if (!offload.streams()) return options.value("stream_denoise_blocks", false);
-  ggml_backend_load_all();
-  auto* dev = ggml_backend_dev_by_name(device.c_str());
-  if (!dev) throw std::invalid_argument("Qwen Image device not found: " + device);
-  size_t free = 0, total = 0;
-  ggml_backend_dev_memory(dev, &free, &total);
-  std::error_code missing;
-  const auto gguf = std::filesystem::file_size(root / "transformer.gguf", missing);
-  const size_t rest_mib = options.value("direct_vae_convolution", false) ? 8'192 : 16'204 + 2'048;
-  const size_t need = (rest_mib << 20) + (missing ? size_t(15) << 30 : size_t(gguf));
-  const size_t budget = offload.mode == Offload::Mode::budget ? std::min(free, size_t(offload.budget_mib) << 20) : free;
-  return need > budget;
-}
+// Shared offload option: stream the denoising blocks when the resident model does not fit. Blocks stream all-or-nothing.
+class Placement {
+ public:
+  Placement(const json& options, const std::string& device, const std::filesystem::path& root)
+      : offload_(parse_offload(options)), fixed_(options.value("stream_denoise_blocks", false)) {
+    if (device == "CPU") offload_.mode = Offload::Mode::none;
+    if (!offload_.streams()) return;
+    ggml_backend_load_all();
+    auto* dev = ggml_backend_dev_by_name(device.c_str());
+    if (!dev) throw std::invalid_argument("Qwen Image device not found: " + device);
+    size_t total = 0;
+    ggml_backend_dev_memory(dev, &available_, &total);
+    // Keep 1 GiB free: with two large references an RX 7900 XTX was 98% full, the driver paged and the denoiser took twice as long.
+    available_ -= std::min(available_, size_t(1) << 30);
+    if (offload_.mode == Offload::Mode::budget) available_ = std::min(available_, size_t(offload_.budget_mib) << 20);
+    std::error_code missing;
+    const auto gguf = std::filesystem::file_size(root / "transformer.gguf", missing);
+    // shortcut: resident need = the whole transformer file + the measured rest of the largest 1024x1024 phase: 8,017 MiB for
+    // an edit on an RX 7900 XTX with the direct VAE convolution; without it the im2col buffer needs the 16,204 MiB streamed
+    // peak of an RTX 4090 + 2 GiB for edit references. Re-measure if the pack changes.
+    const size_t rest_mib = options.value("direct_vae_convolution", false) ? 8'192 : 16'204 + 2'048;
+    resident_ = (rest_mib << 20) + (missing ? size_t(15) << 30 : size_t(gguf));
+  }
+
+  // resident_ covers one 1024x1024 reference. Each further cached reference token keeps its keys and values: 0.55 MiB (measured).
+  bool streams(size_t cached_tokens = 0) const {
+    if (offload_.mode == Offload::Mode::none) return false;
+    if (!offload_.streams()) return fixed_;
+    const size_t extra = cached_tokens > 4096 ? cached_tokens - 4096 : 0;
+    return resident_ + extra * ((size_t(1) << 20) * 55 / 100) > available_;
+  }
+
+  // A resident request did not fit after all, for example because another program took memory. False: nothing to change.
+  bool give_up_resident() {
+    if (!offload_.streams() || available_ == 0) return false;
+    available_ = 0;
+    return true;
+  }
+
+ private:
+  Offload offload_;
+  bool fixed_;
+  size_t resident_ = 0, available_ = 0;
+};
 
 class QwenImageBackend final : public Backend {
  public:
@@ -62,21 +86,9 @@ class QwenImageBackend final : public Backend {
       : name_(name), identity_(config.at("identity")),
         noise_path_(config.value("options", json::object()).value("benchmark_noise", "")),
         device_(config.value("options", json::object()).value("device", "CPU")),
-        runtime_(config.at("assets").at("root").get<std::string>(),
-                 config.at("assets").value("shared_root", config.at("assets").at("root").get<std::string>()),
-                 config.value("options", json::object()).value("threads", 4),
-                 device_, true, device_ != "CPU", config.value("options", json::object()).value("discard_text_pages", false),
-                 config.value("options", json::object()).value("stream_edit_text", false),
-                 config.value("options", json::object()).value("accelerator_vision", false),
-                 config.value("options", json::object()).value("stream_text_weights", false),
-                 config.value("options", json::object()).value("cpu_blas", false),
-                 qwen_stream_blocks(config.value("options", json::object()), device_, config.at("assets").at("root").get<std::string>()),
-                 config.value("options", json::object()).value("cache_edit_prefix", false),
-                 config.value("options", json::object()).value("transpose_attention_values", false),
-                 config.value("options", json::object()).value("direct_vae_convolution", false),
-                 config.value("options", json::object()).value("bf16_denoise_gemm", false),
-                 config.value("options", json::object()).value("flash_attention", false),
-                 config.value("options", json::object()).value("accelerator_text", false)),
+        config_(config),
+        placement_(options(), device_, config.at("assets").at("root").get<std::string>()),
+        streams_(placement_.streams()), runtime_(load()),
         queue_([this] { cancelled_.store(true); }) {
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = check(defaults_)) throw std::invalid_argument(error.message);
@@ -134,8 +146,8 @@ class QwenImageBackend final : public Backend {
     const auto deadline = request.deadline_ns;
     return queue_.submit(deadline, std::move(sink),
                          [this, prompt = std::move(request.prompt), settings = std::move(settings),
-                          references = std::move(references)] {
-                           return generate(prompt, settings, references);
+                          references = std::move(references), reference_tokens] {
+                           return generate(prompt, settings, references, reference_tokens);
                          }, handle);
   }
 
@@ -143,6 +155,20 @@ class QwenImageBackend final : public Backend {
   void shutdown() override { queue_.stop(); }
 
  private:
+  json options() const { return config_.value("options", json::object()); }
+
+  std::unique_ptr<media::QwenImage21Pipeline> load() const {
+    const auto& assets = config_.at("assets");
+    const auto root = assets.at("root").get<std::string>();
+    const auto set = options();
+    const auto on = [&](const char* name) { return set.value(name, false); };
+    return std::make_unique<media::QwenImage21Pipeline>(
+        root, assets.value("shared_root", root), set.value("threads", 4), device_, true, device_ != "CPU", on("discard_text_pages"),
+        on("stream_edit_text"), on("accelerator_vision"), on("stream_text_weights"), on("cpu_blas"), streams_,
+        on("cache_edit_prefix"), on("transpose_attention_values"), on("direct_vae_convolution"), on("bf16_denoise_gemm"),
+        on("flash_attention"), on("accelerator_text"));
+  }
+
   static Error check(const json& settings) {
     for (const char* axis : {"width", "height"}) {
       const auto& value = settings.at(axis);
@@ -165,7 +191,7 @@ class QwenImageBackend final : public Backend {
   }
 
   json generate(const std::string& prompt, const json& settings,
-                const std::vector<media::QwenImage21Reference>& references) {
+                const std::vector<media::QwenImage21Reference>& references, size_t reference_tokens) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -183,8 +209,28 @@ class QwenImageBackend final : public Backend {
     std::optional<std::string_view> negative_prompt;
     if (negative.is_string()) negative_prompt = negative.get_ref<const std::string&>();
     const auto guidance = negative_prompt ? settings.at("guidance_scale").get<float>() : 1.0f;
-    auto image = runtime_.generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel,
-                                   noise, references, settings.at("output_resolution").get<int>(), negative_prompt, guidance);
+    const auto render = [&] {
+      return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
+                                references, settings.at("output_resolution").get<int>(), negative_prompt, guidance);
+    };
+    const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
+    const auto place = [&] {
+      const bool streams = placement_.streams(cached_tokens);
+      if (runtime_ && streams == streams_) return;
+      runtime_.reset();  // free the old placement first
+      streams_ = streams;
+      runtime_ = load();
+    };
+    const auto image = [&] {
+      place();
+      try {
+        return render();
+      } catch (const media::QwenImage21OutOfMemory&) {
+        if (streams_ || !placement_.give_up_resident()) throw;
+      }
+      place();
+      return render();
+    }();
     check_cancel();
     auto effective = identity_;
     effective.update(settings);
@@ -203,7 +249,10 @@ class QwenImageBackend final : public Backend {
                  {"output_resolution", 1024}, {"negative_prompt", nullptr}};
   std::string noise_path_;
   std::string device_;
-  media::QwenImage21Pipeline runtime_;
+  json config_;
+  Placement placement_;
+  bool streams_;  // the loaded model takes its denoising blocks from host memory
+  std::unique_ptr<media::QwenImage21Pipeline> runtime_;
   std::atomic<bool> cancelled_{false};
   BufferedMediaQueue queue_;
 };

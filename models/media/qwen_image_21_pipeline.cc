@@ -82,7 +82,7 @@ Context tensor_context(size_t bytes) {
 
 Buffer allocate(ggml_context* context, ggml_backend_t backend) {
   Buffer buffer(ggml_backend_alloc_ctx_tensors(context, backend), &ggml_backend_buffer_free);
-  if (!buffer) throw std::runtime_error("Qwen Image tensor allocation failed");
+  if (!buffer) throw QwenImage21OutOfMemory("Qwen Image tensor allocation failed");
   return buffer;
 }
 
@@ -120,7 +120,7 @@ ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_
 Workspace allocate_graph(ggml_backend_t backend, ggml_cgraph* graph) {
   Workspace memory(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
   if (!memory || !ggml_gallocr_alloc_graph(memory.get(), graph))
-    throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    throw QwenImage21OutOfMemory("Qwen Image graph workspace allocation failed");
   return memory;
 }
 
@@ -148,13 +148,13 @@ class RequestMemory {
         (available() < kFull && ggml_backend_buffer_get_size(tensors_.get()) > bytes)) {
       release();
       forget_places();
-      if (!place(context, bytes)) throw std::runtime_error("Qwen Image tensor allocation failed");
-      if (!reserve(graphs)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
-      if (!pool_.fits(graphs)) throw std::runtime_error("Qwen Image graph scratch allocation failed");
+      if (!place(context, bytes)) throw QwenImage21OutOfMemory("Qwen Image tensor allocation failed");
+      if (!reserve(graphs)) throw QwenImage21OutOfMemory("Qwen Image graph workspace allocation failed");
+      if (!pool_.fits(graphs)) throw QwenImage21OutOfMemory("Qwen Image graph scratch allocation failed");
     }
     for (auto* graph : graphs)
       if (!ggml_gallocr_reserve(scratch_.get(), graph) || !ggml_gallocr_alloc_graph(scratch_.get(), graph))
-        throw std::runtime_error("Qwen Image graph workspace allocation failed");
+        throw QwenImage21OutOfMemory("Qwen Image graph workspace allocation failed");
   }
 
   // Frees the memory. Only between phases: the results of the last one must have been read.
@@ -876,7 +876,7 @@ struct QwenImage21Pipeline::Model {
     if (!slot) slot.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
     if (!slot || !ggml_gallocr_alloc_graph(slot.get(), graph)) {
       slot.reset();  // a failed allocator must not serve the next request
-      throw std::runtime_error("Qwen Image graph workspace allocation failed");
+      throw QwenImage21OutOfMemory("Qwen Image graph workspace allocation failed");
     }
     return Workspace(nullptr, &ggml_gallocr_free);
   }
