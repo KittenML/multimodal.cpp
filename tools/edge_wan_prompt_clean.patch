@@ -1,5 +1,5 @@
 diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
-index be2fd58..a669a35 100644
+index 9fb849f..51f57b6 100644
 --- a/src/dit_models/components/text_encoders/conditioner.hpp
 +++ b/src/dit_models/components/text_encoders/conditioner.hpp
 @@ -17,6 +17,7 @@
@@ -18,12 +18,22 @@ index be2fd58..a669a35 100644
          auto parsed_attention = parse_prompt_attention(text);
  
          {
+@@ -1601,7 +1603,8 @@ struct T5CLIPEmbedder : public Conditioner {
+                 t5_weights.insert(t5_weights.end(), curr_tokens.size(), curr_weight);
+             }
+ 
+-            t5_tokenizer.pad_tokens(t5_tokens, &t5_weights, &t5_mask, min_length, max_length, true);
++            // A longer prompt is cut like the publisher's (truncation to 512 tokens, end token kept), not split into chunks.
++            t5_tokenizer.pad_tokens(t5_tokens, &t5_weights, &t5_mask, min_length, max_length, false);
+             for (auto& mask_value : t5_mask) {
+                 mask_value = mask_value > 0.0f ? 0.0f : -HUGE_VALF;
+             }
 diff --git a/src/dit_models/components/text_encoders/wan_prompt_clean.hpp b/src/dit_models/components/text_encoders/wan_prompt_clean.hpp
 new file mode 100644
-index 0000000..fcaea0d
+index 0000000..9f183f1
 --- /dev/null
 +++ b/src/dit_models/components/text_encoders/wan_prompt_clean.hpp
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,140 @@
 +#pragma once
 +
 +#include <cstdint>
@@ -34,7 +44,8 @@ index 0000000..fcaea0d
 +// The Wan publisher cleans a prompt before tokenizing it (wan/modules/tokenizers.py: ftfy.fix_text, html.unescape,
 +// runs of white space become one space, ends trimmed). Without this a line break, a curly quote or a full-width comma
 +// reaches umT5 as other tokens than the model's own pipeline produces. Plain single-spaced text passes unchanged.
-+// Not covered: ftfy's repair of wrongly decoded text, NFC composition, half-width kana and rarely used HTML names.
++// Not covered, all rare: ftfy's repair of wrongly decoded text, NFC composition, half-width kana, full-width currency
++// signs, terminal escape codes, other HTML names and entities without a semicolon.
 +namespace wan_prompt {
 +
 +inline void append_utf8(std::string& out, uint32_t c) {
@@ -83,10 +94,10 @@ index 0000000..fcaea0d
 +        {"ldquo", 0x201C}, {"rdquo", 0x201D}, {"hellip", 0x2026}, {"trade", 0x2122}};
 +    std::string out;
 +    for (size_t i = 0; i < s.size();) {
-+        const size_t end = s[i] == '&' ? s.find(';', i) : std::string::npos;
-+        uint32_t c       = 0;
-+        if (end != std::string::npos && end - i <= 10) {
-+            const std::string name = s.substr(i + 1, end - i - 1);
++        const size_t length = s[i] == '&' ? s.substr(i, 11).find(';') : std::string::npos;  // "&#x10FFFF;" is the longest
++        uint32_t c          = 0;
++        if (length != std::string::npos) {
++            const std::string name = s.substr(i + 1, length - 1);
 +            if (name.size() > 1 && name[0] == '#') {
 +                const bool hex = name[1] == 'x' || name[1] == 'X';
 +                char* rest     = nullptr;
@@ -103,7 +114,7 @@ index 0000000..fcaea0d
 +        }
 +        if (c != 0) {
 +            append_utf8(out, c);
-+            i = end + 1;
++            i += length + 1;
 +        } else {
 +            out += s[i++];
 +        }
