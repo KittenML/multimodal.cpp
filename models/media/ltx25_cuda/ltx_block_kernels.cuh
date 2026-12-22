@@ -583,16 +583,32 @@ __device__ __forceinline__ void attn90(AttnSh90<DH>& s, const half* __restrict__
         const int r = i / NC, c = i % NC;
         cpa16(&s.q[r >> 6][c >> 3][r & 63][((c & 7) ^ (r & 7)) * 8], gq + (size_t)min(q0 + r, Tq - 1) * DH + c * 8);
     }
+    // This thread copies the 16-byte column c0 of the rows r0, r0 + RS, ..., so its addresses are one address plus
+    // constants. From a loop over all pieces the compiler computed each address: 280 of the 650 instructions of a stage.
+    constexpr int RS = 256 / NC, kStage = 64 * DH;
+    const int c0 = tid % NC, r0 = tid / NC;
+    half* const d0 = &s.s.k[0][c0 >> 3][r0][((c0 & 7) ^ (r0 & 7)) * 8];
     auto load = [&](int k) {
+        half *dk = d0 + k % kAttnST * kStage, *dv = dk + kAttnST * kStage;
+        if ((k + 1) * 64 <= Tk) {
+            const size_t g = (size_t)(k * 64 + r0) * DH + c0 * 8;
+            const half *pk = gk + g, *pv = gv + g;
 #pragma unroll
-        for (int i = tid; i < 64 * NC; i += 256) {
-            const int r = i / NC, c = i % NC;
-            const size_t g = (size_t)min(k * 64 + r, Tk - 1) * DH + c * 8;
-            cpa16(&s.s.k[k % kAttnST][c >> 3][r][((c & 7) ^ (r & 7)) * 8], gk + g);
-            cpa16(&s.s.v[k % kAttnST][c >> 3][r][((c & 7) ^ (r & 7)) * 8], gv + g);
+            for (int i = 0; i < 64; i += RS) {
+                cpa16(dk + i * 64, pk + i * DH);
+                cpa16(dv + i * 64, pv + i * DH);
+            }
+        } else {  // rows past the end repeat the last one, and the softmax leaves them out
+#pragma unroll
+            for (int i = 0; i < 64; i += RS) {
+                const size_t g = (size_t)min(k * 64 + r0 + i, Tk - 1) * DH + c0 * 8;
+                cpa16(dk + i * 64, gk + g);
+                cpa16(dv + i * 64, gv + g);
+            }
         }
         cpa_commit();
     };
+    const uint64_t dq = wg_desc(&s.q[wg][0][0][0]);
     float o[NJ * 4], mx[2] = {-1e30f, -1e30f}, sum[2] = {0.f, 0.f};
 #pragma unroll
     for (int i = 0; i < NJ * 4; ++i) o[i] = 0.f;
@@ -603,12 +619,15 @@ __device__ __forceinline__ void attn90(AttnSh90<DH>& s, const half* __restrict__
         asm volatile("fence.proxy.async;" ::: "memory");  // what the threads copied is visible to WGMMA
         __syncthreads();
         if (k + 1 < nst) load(k + 1);
-        const int st = k % kAttnST;
+        const uint64_t dk = wg_desc(&s.s.k[k % kAttnST][0][0][0]),
+                       dv = wg_desc(&s.s.v[k % kAttnST][0][0][0], sizeof s.s.v[0][0]);
         float c[32];
         wg_fence();
 #pragma unroll
-        for (int i = 0; i < KK; ++i)
-            wg_qk(c, wg_desc(&s.q[wg][i >> 2][0][(i & 3) * 16]), wg_desc(&s.s.k[st][i >> 2][0][(i & 3) * 16]), i > 0);
+        for (int i = 0; i < KK; ++i) {  // 16 columns each: 32 bytes further, or in the next unit of 64 x 64
+            const int at = ((i >> 2) * (int)sizeof s.q[0][0] + (i & 3) * 32) >> 4;
+            wg_qk(c, dq + at, dk + at, i > 0);
+        }
         wg_finish();
         const bool tail = (k + 1) * 64 > Tk;
         float nm[2] = {mx[0], mx[1]}, ns[2] = {0.f, 0.f};
@@ -641,10 +660,10 @@ __device__ __forceinline__ void attn90(AttnSh90<DH>& s, const half* __restrict__
         }
         wg_fence();
 #pragma unroll
-        for (int i = 0; i < 4; ++i) wg_pv(o, pf[i], wg_desc(&s.s.v[st][0][i * 16][0], sizeof s.s.v[0][0]));
+        for (int i = 0; i < 4; ++i) wg_pv(o, pf[i], dv + (i * 16 * 128 >> 4));
         wg_finish();
-        __syncthreads();
     }
+    __syncthreads();  // attn_store writes over the last stage
     attn_store<X, DH>(s.ep, o, sum, gate, out, Tq, H);
 }
 #else
