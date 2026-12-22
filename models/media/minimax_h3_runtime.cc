@@ -46,6 +46,11 @@ using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 using Workspace = std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)>;
 
+// Thrown before a stage changes anything, so that it can be tried again with more room on the device.
+struct OutOfDeviceMemory : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 void check_cancelled(const std::atomic_bool& cancelled) {
   if (cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("MiniMax-H3 generation was cancelled");
 }
@@ -105,7 +110,7 @@ class Graph {
     }
     storage_.reset(ggml_backend_alloc_ctx_tensors(constants_.get(), backend_));
     if (!storage_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
-      throw std::runtime_error("could not allocate MiniMax-H3 tensors on the requested device");
+      throw OutOfDeviceMemory("could not allocate MiniMax-H3 tensors on the requested device");
     if (load_weights) {
       for (const auto& spec : initial_) place(*spec.model, spec.tensor, *spec.source);
     }
@@ -328,7 +333,7 @@ class RequestModulation {
     entry_ = ggml_view_2d(context_.get(), table_, target->ne[0], target->ne[1], table_->nb[1], 0);
     storage_.reset(ggml_backend_alloc_ctx_tensors(context_.get(), backend));
     if (!storage_ || values.size() != ggml_nbytes(table_))
-      throw std::runtime_error("could not allocate the MiniMax-H3 modulation on the requested device");
+      throw OutOfDeviceMemory("could not allocate the MiniMax-H3 modulation on the requested device");
     ggml_backend_tensor_set(table_, values.data(), 0, values.size());
   }
 
@@ -401,7 +406,7 @@ class DenoisingLayers {
     }
   }
 
-  // Gives up kept layers until the device has `bytes` free. Between requests only.
+  // Gives up kept layers until the device has `bytes` free. Not while a request uses them.
   void make_room(size_t bytes) {
     for (size_t free = 0, total = 0; !resident_.empty(); resident_.pop_back()) {
       ggml_backend_dev_memory(ggml_backend_get_device(compute_), &free, &total);
@@ -578,7 +583,7 @@ std::vector<float> encode_text(ggml_backend_t backend, const MiniMaxH3Weights& m
       place.loaded.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
       place.computed.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
       if (!place.allocate(backend, model, kConditionerKeys, layer_prefix(0)) || !place.loaded || !place.computed)
-        throw std::runtime_error("could not allocate MiniMax-H3 text layers on the requested device");
+        throw OutOfDeviceMemory("could not allocate MiniMax-H3 text layers on the requested device");
     }
     streamed.create(places[0]);
   }
@@ -1119,7 +1124,7 @@ class MiniMaxH3ImageRuntime::Impl {
       check_cancelled(cancelled_);
       const size_t index = vision.size();
       auto embedded = cached ? ReferenceEmbeddings{cached->grids[index][0], cached->grids[index][1], cached->grids[index][2], {}, {}}
-                             : encode_vision(backend_.get(), text_, reference);
+                             : with_room([&] { return encode_vision(backend_.get(), text_, reference); });
       const size_t vision_rows = embedded.height * embedded.width;
       if (embedded.offset == 0 || embedded.offset >= tokens.size() || vision_rows >= tokens.size() - embedded.offset ||
           tokens[embedded.offset - 1] != 151652 || tokens[embedded.offset + vision_rows] != 151653)
@@ -1127,7 +1132,7 @@ class MiniMaxH3ImageRuntime::Impl {
       std::fill_n(text_modalities.begin() + embedded.offset - 1, vision_rows + 2, 0);
       vision.push_back(std::move(embedded));
 
-      if (!cached) computed.moments.push_back(encode_reference(backend_.get(), vae_, reference, cancelled_));
+      if (!cached) computed.moments.push_back(with_room([&] { return encode_reference(backend_.get(), vae_, reference, cancelled_); }));
       const auto& encoded = cached ? cached->moments[index] : computed.moments.back();
       const size_t reference_h = reference.height / kCompression;
       const size_t reference_w = reference.width / kCompression;
@@ -1158,7 +1163,7 @@ class MiniMaxH3ImageRuntime::Impl {
     }
     if (noise.size() != count) throw std::invalid_argument("MiniMax-H3 initial noise has the wrong shape");
     if (!cached) {
-      computed.text = encode_text(backend_.get(), text_, tokens, vision, ring_.get(), cancelled_);
+      computed.text = with_room([&] { return encode_text(backend_.get(), text_, tokens, vision, ring_.get(), cancelled_); });
       for (const auto& ref : vision) computed.grids.push_back({ref.height, ref.width, ref.offset});
     }
     const auto& text = cached ? cached->text : computed.text;
@@ -1173,9 +1178,11 @@ class MiniMaxH3ImageRuntime::Impl {
       for (size_t x = 0; x < grid.width; ++x)
         for (size_t c = 0; c < kChannels; ++c)
           patches[offset + packed(grid, c, y, x)] = noise[c * plane + y * grid.width + x];
-    prepare_modulation();
-    diffusion(backend_.get(), transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
-              resident_denoising_layers_, offload_budget_mib_, cancelled_);
+    with_room([&] {
+      prepare_modulation();
+      diffusion(backend_.get(), transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
+                resident_denoising_layers_, offload_budget_mib_, cancelled_);
+    });
     if (!cached && prompt_cache_entries_) {
       computed.key = std::move(key);
       conditioning_.push_front(std::move(computed));
@@ -1186,13 +1193,25 @@ class MiniMaxH3ImageRuntime::Impl {
         for (size_t c = 0; c < kChannels; ++c)
           latent[(y * grid.width + x) * kChannels + c] = patches[offset + packed(grid, c, y, x)] * std_[c] + mean_[c];
     if (layers_) layers_->make_room(kOtherStages);
-    return decode(backend_.get(), vae_, grid.height, grid.width, latent, cancelled_);
+    return with_room([&] { return decode(backend_.get(), vae_, grid.height, grid.width, latent, cancelled_); });
   }
 
   void set_cancelled(bool value) noexcept { cancelled_.store(value, std::memory_order_relaxed); }
 
  private:
   using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
+
+  // Runs a stage, and once more without the kept layers when the device has no room for it beside them.
+  template<class Stage>
+  auto with_room(Stage&& stage) -> decltype(stage()) {
+    try {
+      return stage();
+    } catch (const OutOfDeviceMemory&) {
+      if (!layers_ || !layers_->kept_bytes()) throw;
+    }
+    layers_->make_room(std::numeric_limits<size_t>::max());
+    return stage();
+  }
 
   void prepare_modulation() {
     if (!modulation_) modulation_ = std::make_unique<ModulationTable>(backend_.get(), transformer_, ring_.get(), resident_activations_);
