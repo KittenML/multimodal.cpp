@@ -1,0 +1,502 @@
+#include "model.h"
+
+#include "cpu.h"
+#include "fbank.h"
+
+#include "vc/cpu/kernels.h"
+#include "vc/platform/cpu_features.h"
+#include "vc/platform/thread_pool.h"
+
+#include <gguf.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <condition_variable>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <new>
+#include <stdexcept>
+#include <string>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
+
+namespace mm_wespeaker {
+
+const Kernels* cpu_kernels() {
+#if defined(__x86_64__) || defined(_M_X64)
+  // best_isa() reports at most AVX2 (the shared kernels have no AVX-512 form), so ask for AVX-512 here.
+  if (vc::platform::best_isa() == vc::platform::Isa::kAvx2Fma) {
+    return vc::platform::cpu_features().avx512f ? &avx512_kernels() : &avx2_kernels();
+  }
+#endif
+  return nullptr;
+}
+
+namespace {
+
+constexpr int kStageBlocks[] = {3, 4, 6, 3};
+constexpr int kStatistics = 2 * 256 * (kMels / 8);
+
+[[noreturn]] void fail(const std::string& what) { throw std::runtime_error("WeSpeaker pack: " + what); }
+
+// One convolution with its batch normalisation folded in: conv(x) + bias.
+struct Layer {
+  int in = 0, out = 0, k = 3, stride = 1;
+  std::vector<float> weights, bias;  // weights [out][in][k][k], as the publisher stores them
+  vc::cpu::FloatBuf packed;          // for the CPU kernels, as Conv::weights describes
+
+  bool winograd() const { return k == 3 && stride == 1; }
+  ggml_tensor *w = nullptr, *b = nullptr;  // for a ggml backend
+};
+
+struct Block {
+  Layer first, second;
+  std::unique_ptr<Layer> shortcut;
+};
+
+// Under load the activations are what a process holds, so long recordings queue for them: together, the recordings
+// being computed have at most this many frames (about 300 MB of activations), except that one always runs. Half of
+// this saved 120 MB at 265 users and more than doubled their p95.
+constexpr int kFramesAtOnce = 8000;
+constexpr size_t kKeptFloats = size_t{32} << 20;  // activation buffers kept for reuse, all callers together
+
+// Activation buffers are pages of their own (on Windows, its allocator's), so freeing one returns it to the system:
+// glibc keeps freed blocks of up to 32 MB in per-thread arenas, which doubled the memory held under load.
+struct Release {
+  size_t bytes = 0;
+  void operator()(float* p) const {
+#ifdef _WIN32
+    ::operator delete(p, std::align_val_t{64});
+#else
+    munmap(p, bytes);
+#endif
+  }
+};
+
+std::unique_ptr<float, Release> pages(size_t floats) {
+  const size_t bytes = floats * sizeof(float);
+#ifdef _WIN32
+  return {static_cast<float*>(::operator new(bytes, std::align_val_t{64})), Release{bytes}};
+#else
+  void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) throw std::bad_alloc();
+  return {static_cast<float*>(p), Release{bytes}};
+#endif
+}
+
+// The activation buffers of one request, in one allocation: two feature maps that alternate, the first
+// convolution's output, and the shortcut's (which the input shares, being read before any shortcut runs).
+struct Scratch {
+  std::unique_ptr<float, Release> data;
+  size_t size = 0, main = 0;
+  vc::cpu::FloatBuf patches;  // kScratch floats per pool thread
+
+  void reserve(int frames) {
+    size_t side = Map{nullptr, 1, kMels, frames}.floats();
+    main = 0;
+    for (int stage = 0, w = frames; stage < 4; ++stage, w = (w - 1) / 2 + 1) {
+      const size_t floats = Map{nullptr, 2 << stage, kMels >> stage, w}.floats();
+      main = std::max(main, floats);
+      if (stage > 0) side = std::max(side, floats);
+    }
+    if (size < 3 * main + side) {
+      data.reset();
+      size = 0;
+      data = pages(3 * main + side);
+      size = 3 * main + side;
+    }
+  }
+
+  // A map in slot i (0 and 1 alternate, 2 the middle, 3 the shortcut) with its zero border in place. The inside is
+  // left as it was: every convolution writes all of it.
+  Map map(int i, int blocks, int h, int w) {
+    const Map m{data.get() + static_cast<size_t>(i) * main, blocks, h, w};
+    for (int block = 0; block < blocks; ++block) {
+      std::fill_n(m.at(block, -1, -1), m.row_step(), 0.f);
+      std::fill_n(m.at(block, h, -1), 2 * m.row_step(), 0.f);
+      for (int r = 0; r < h; ++r) {
+        std::fill_n(m.at(block, r, -1), kBlock, 0.f);
+        std::fill_n(m.at(block, r, w), 2 * kBlock, 0.f);
+      }
+    }
+    return m;
+  }
+};
+
+// Holds a request's share of kFramesAtOnce, taken in arrival order so that a long recording is not starved.
+class Admission {
+ public:
+  struct Queue {
+    std::mutex mutex;
+    std::condition_variable turn;
+    uint64_t next = 0, serving = 0;
+    int frames = 0;
+  };
+  Admission(Queue& q, int frames) : q_(q), frames_(frames) {
+    std::unique_lock lock(q_.mutex);
+    const uint64_t ticket = q_.next++;
+    q_.turn.wait(lock, [&] {
+      return q_.serving == ticket && (q_.frames == 0 || q_.frames + frames_ <= kFramesAtOnce);
+    });
+    ++q_.serving;
+    q_.frames += frames_;
+    q_.turn.notify_all();
+  }
+  ~Admission() {
+    std::lock_guard lock(q_.mutex);
+    q_.frames -= frames_;
+    q_.turn.notify_all();
+  }
+  Admission(const Admission&) = delete;
+  Admission& operator=(const Admission&) = delete;
+
+ private:
+  Queue& q_;
+  int frames_;
+};
+
+}  // namespace
+
+struct Model::Net {
+  Layer stem;
+  std::vector<Block> blocks;
+  std::vector<float> head, head_bias;  // [256][5120]
+
+  // CPU kernels
+  const Kernels* kernels = nullptr;
+  std::unique_ptr<vc::platform::ThreadPool> pool;
+  int lanes = 1;  // the most threads one request uses
+  vc::cpu::PackedB head_packed;
+  std::mutex scratch_mutex;
+  std::vector<std::unique_ptr<Scratch>> scratch;  // the last returned is reused first, so one user touches one set
+  size_t kept_floats = 0;
+  Admission::Queue admission;
+
+  // ggml backend
+  std::mutex graph_mutex;  // one graph at a time: they share the backend and the allocator
+  ggml_backend_t backend = nullptr;
+  ggml_context* weights_context = nullptr;
+  ggml_backend_buffer_t weights_buffer = nullptr;
+  ggml_gallocr_t allocator = nullptr;
+  ggml_tensor *head_w = nullptr, *head_b = nullptr;
+
+  ~Net() {
+    if (allocator) ggml_gallocr_free(allocator);
+    if (weights_buffer) ggml_backend_buffer_free(weights_buffer);
+    if (weights_context) ggml_free(weights_context);
+    if (backend) ggml_backend_free(backend);
+  }
+
+  template <class F>
+  void each_layer(F&& f) {
+    f(stem);
+    for (auto& block : blocks) {
+      f(block.first);
+      f(block.second);
+      if (block.shortcut) f(*block.shortcut);
+    }
+  }
+
+  void read(const std::filesystem::path& pack) {
+    struct Gguf {
+      gguf_context* p = nullptr;
+      ggml_context* data = nullptr;
+      ~Gguf() {
+        if (p) gguf_free(p);
+        if (data) ggml_free(data);
+      }
+    } gguf;
+    const auto utf8 = pack.u8string();
+    gguf.p = gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {false, &gguf.data});
+    if (!gguf.p) fail("not a GGUF file");
+    const auto arch = gguf_find_key(gguf.p, "general.architecture");
+    if (arch < 0 || gguf_get_kv_type(gguf.p, arch) != GGUF_TYPE_STRING ||
+        std::strcmp(gguf_get_val_str(gguf.p, arch), "wespeaker_resnet")) {
+      fail("not a WeSpeaker ResNet pack");
+    }
+    const auto tensor = [&](const std::string& name, std::array<int64_t, 4> shape) {
+      const ggml_tensor* t = ggml_get_tensor(gguf.data, name.c_str());
+      if (!t || t->type != GGML_TYPE_F32 || t->ne[0] != shape[0] || t->ne[1] != shape[1] || t->ne[2] != shape[2] ||
+          t->ne[3] != shape[3]) {
+        fail("tensor " + name + " is missing or has the wrong type or shape");
+      }
+      const float* data = static_cast<const float*>(t->data);
+      return std::vector<float>(data, data + ggml_nelements(t));
+    };
+    const auto layer = [&](Layer* l, const std::string& conv, const std::string& norm, int in, int out, int k,
+                           int stride) {
+      l->in = in;
+      l->out = out;
+      l->k = k;
+      l->stride = stride;
+      l->weights = tensor(conv + ".weight", {k, k, in, out});
+      const auto gamma = tensor(norm + ".weight", {out, 1, 1, 1});
+      const auto beta = tensor(norm + ".bias", {out, 1, 1, 1});
+      const auto mean = tensor(norm + ".running_mean", {out, 1, 1, 1});
+      const auto variance = tensor(norm + ".running_var", {out, 1, 1, 1});
+      l->bias.resize(out);
+      const size_t each = l->weights.size() / out;
+      for (int c = 0; c < out; ++c) {
+        const float scale = gamma[c] / std::sqrt(variance[c] + 1e-5f);
+        for (size_t i = 0; i < each; ++i) l->weights[c * each + i] *= scale;
+        l->bias[c] = beta[c] - mean[c] * scale;
+      }
+    };
+
+    layer(&stem, "conv1", "bn1", 1, 32, 3, 1);
+    int in = 32;
+    for (int stage = 0; stage < 4; ++stage) {
+      const int out = 32 << stage;
+      for (int i = 0; i < kStageBlocks[stage]; ++i) {
+        const std::string p = "layer" + std::to_string(stage + 1) + "." + std::to_string(i) + ".";
+        const int stride = stage > 0 && i == 0 ? 2 : 1;
+        Block block;
+        layer(&block.first, p + "conv1", p + "bn1", in, out, 3, stride);
+        layer(&block.second, p + "conv2", p + "bn2", out, out, 3, 1);
+        if (in != out) {
+          block.shortcut = std::make_unique<Layer>();
+          layer(block.shortcut.get(), p + "shortcut.0", p + "shortcut.1", in, out, 1, stride);
+        }
+        blocks.push_back(std::move(block));
+        in = out;
+      }
+    }
+    head = tensor("seg_1.weight", {kStatistics, kEmbedding, 1, 1});
+    head_bias = tensor("seg_1.bias", {kEmbedding, 1, 1, 1});
+  }
+
+  // [out / 16][in][k * k][16]
+  static void pack_direct(Layer& l) {
+    const int tap = l.k * l.k;
+    l.packed = vc::cpu::alloc_floats(l.weights.size());
+    float* to = l.packed.get();
+    for (int block = 0; block < l.out / kBlock; ++block) {
+      for (int ic = 0; ic < l.in; ++ic) {
+        for (int t = 0; t < tap; ++t) {
+          for (int lane = 0; lane < kBlock; ++lane) {
+            *to++ = l.weights[(static_cast<size_t>(block * kBlock + lane) * l.in + ic) * tap + t];
+          }
+        }
+      }
+    }
+  }
+
+  // G of F(2, 3) applied to three values, written `step` apart.
+  static void transform(float a, float b, float c, float* to, int step) {
+    to[0] = a;
+    to[step] = .5f * (a + b + c);
+    to[2 * step] = .5f * (a - b + c);
+    to[3 * step] = c;
+  }
+
+  // Each 3x3 kernel w as F(2x2, 3x3) wants it, G w G^T (4x4): [out / 16][16][in][16]. Columns first, then rows: a
+  // quarter of the work of the two matrix products, which was most of the model's load time.
+  static void pack_winograd(Layer& l) {
+    l.packed = vc::cpu::alloc_floats(static_cast<size_t>(l.out) * l.in * 16);
+    const float* w = l.weights.data();
+    for (int out = 0; out < l.out; ++out) {
+      float* to = l.packed.get() + static_cast<size_t>(out / kBlock) * 16 * l.in * kBlock + out % kBlock;
+      for (int ic = 0; ic < l.in; ++ic, w += 9) {
+        float columns[12], both[16];  // G w (4x3), then (G w) G^T
+        for (int j = 0; j < 3; ++j) transform(w[j], w[3 + j], w[6 + j], &columns[j], 3);
+        for (int i = 0; i < 4; ++i) transform(columns[3 * i], columns[3 * i + 1], columns[3 * i + 2], &both[4 * i], 1);
+        for (int v = 0; v < 16; ++v) to[(static_cast<size_t>(v) * l.in + ic) * kBlock] = both[v];
+      }
+    }
+  }
+
+  void prepare_cpu(int threads) {
+    each_layer([](Layer& l) {
+      if (l.winograd()) pack_winograd(l);
+      else pack_direct(l);
+      l.weights = {};
+    });
+    head_packed = vc::cpu::pack_b(head.data(), kStatistics, kEmbedding, kStatistics, true);
+    head = {};
+    vc::platform::PoolOptions options;
+    options.n_threads = threads;
+    // One request's kernels leave a core to the HTTP threads: when one wakes on a core a kernel thread holds, that
+    // layer waits out a time slice (p95 for 2 s of audio was 30-50 ms on 8 of 8 cores, 14 ms on 7). Several
+    // requests share all the cores.
+    lanes = threads > 4 ? threads - 1 : threads;
+    options.pin_caller = false;
+    pool = std::make_unique<vc::platform::ThreadPool>(options);
+  }
+
+  void prepare_ggml() {
+    weights_context = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
+    std::vector<std::pair<ggml_tensor*, const std::vector<float>*>> values;
+    each_layer([&](Layer& l) {
+      l.w = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, l.k, l.k, l.in, l.out);
+      l.b = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 1, 1, l.out, 1);
+      values.emplace_back(l.w, &l.weights);
+      values.emplace_back(l.b, &l.bias);
+    });
+    head_w = ggml_new_tensor_2d(weights_context, GGML_TYPE_F32, kStatistics, kEmbedding);
+    head_b = ggml_new_tensor_1d(weights_context, GGML_TYPE_F32, kEmbedding);
+    values.emplace_back(head_w, &head);
+    values.emplace_back(head_b, &head_bias);
+    weights_buffer = ggml_backend_alloc_ctx_tensors(weights_context, backend);
+    if (!weights_buffer) throw std::bad_alloc();
+    ggml_backend_buffer_set_usage(weights_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    for (const auto& [t, data] : values) ggml_backend_tensor_set(t, data->data(), 0, ggml_nbytes(t));
+    ggml_backend_synchronize(backend);
+    each_layer([](Layer& l) { l.weights = {}; });
+    head = {};
+    allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+  }
+
+  void conv(const Layer& l, const Map& x, const Map& y, const Map* residual, bool relu, float* patches) {
+    const Conv c{l.in, l.out, l.k, l.stride, l.packed.get(), l.bias.data()};
+    if (!l.winograd()) {
+      pool->parallel_for(static_cast<int64_t>(y.blocks) * y.h, [&](int64_t task, int) {
+        const int row = static_cast<int>(task % y.h);
+        kernels->conv(c, x, y, residual, relu, static_cast<int>(task / y.h), row, row + 1);
+      }, lanes);
+      return;
+    }
+    const int rows = (y.h + 1) / 2, chunks = ((y.w + 1) / 2 + kernels->tiles - 1) / kernels->tiles;
+    // A short recording has few rows and chunks: split the output blocks too (each part transforms its input again).
+    const int groups = std::clamp((2 * lanes + rows * chunks - 1) / (rows * chunks), 1, y.blocks);
+    pool->parallel_for(static_cast<int64_t>(rows) * chunks * groups, [&](int64_t task, int lane) {
+      const int group = static_cast<int>(task % groups);
+      kernels->winograd(c, x, y, residual, relu, group * y.blocks / groups, (group + 1) * y.blocks / groups,
+                        static_cast<int>(task / groups / chunks), static_cast<int>(task / groups % chunks),
+                        patches + static_cast<size_t>(lane) * kScratch);
+    }, lanes);
+  }
+
+  std::vector<float> embed_cpu(const std::vector<float>& feats, int frames) {
+    const Admission admitted(admission, frames);
+    std::unique_ptr<Scratch> s;
+    {
+      std::lock_guard lock(scratch_mutex);
+      if (!scratch.empty()) {
+        s = std::move(scratch.back());
+        scratch.pop_back();
+        kept_floats -= s->size;
+      }
+    }
+    if (!s) s = std::make_unique<Scratch>();
+    s->reserve(frames);
+    if (!s->patches) s->patches = vc::cpu::alloc_floats(static_cast<size_t>(lanes) * kScratch);
+    float* patches = s->patches.get();
+    const vc::platform::ThreadPool::RequestScope scope(*pool);
+
+    const Map input = s->map(3, 1, kMels, frames);  // one channel: lane 0 of each position
+    std::fill_n(input.data, input.floats(), 0.f);
+    for (int m = 0; m < kMels; ++m) {
+      float* row = input.at(0, m, 0);
+      for (int t = 0; t < frames; ++t) row[t * kBlock] = feats[static_cast<size_t>(t) * kMels + m];
+    }
+    int x_at = 0, y_at = 1;
+    Map x = s->map(x_at, stem.out / kBlock, kMels, frames);
+    conv(stem, input, x, nullptr, true, patches);
+    for (const auto& block : blocks) {
+      const int h = (x.h - 1) / block.first.stride + 1, w = (x.w - 1) / block.first.stride + 1;
+      const Map middle = s->map(2, block.first.out / kBlock, h, w);
+      conv(block.first, x, middle, nullptr, true, patches);
+      Map residual = x;
+      if (block.shortcut) {
+        residual = s->map(3, block.shortcut->out / kBlock, h, w);
+        conv(*block.shortcut, x, residual, nullptr, false, patches);
+      }
+      const Map y = s->map(y_at, block.second.out / kBlock, h, w);
+      conv(block.second, middle, y, &residual, true, patches);
+      x = y;
+      std::swap(x_at, y_at);
+    }
+
+    std::vector<float> statistics(kStatistics), out(kEmbedding);
+    kernels->statistics(x, statistics.data(), statistics.data() + kStatistics / 2);
+    vc::cpu::Epilogue epilogue;
+    epilogue.bias = head_bias.data();
+    vc::cpu::gemm(statistics.data(), kStatistics, head_packed, out.data(), kEmbedding, 1, epilogue, nullptr);
+
+    std::lock_guard lock(scratch_mutex);
+    if (kept_floats + s->size <= kKeptFloats) {
+      kept_floats += s->size;
+      scratch.push_back(std::move(s));
+    }
+    return out;
+  }
+
+  std::vector<float> embed_ggml(const std::vector<float>& feats, int frames) {
+    const std::lock_guard lock(graph_mutex);
+    constexpr size_t kNodes = 512;
+    static thread_local std::vector<uint8_t> arena(ggml_tensor_overhead() * kNodes +
+                                                   ggml_graph_overhead_custom(kNodes, false));
+    std::unique_ptr<ggml_context, void (*)(ggml_context*)> context(ggml_init({arena.size(), arena.data(), true}),
+                                                                   ggml_free);
+    ggml_context* c = context.get();
+
+    ggml_tensor* input = ggml_new_tensor_4d(c, GGML_TYPE_F32, frames, kMels, 1, 1);
+    ggml_set_input(input);
+    const auto apply = [&](const Layer& l, ggml_tensor* x) {
+      const int pad = l.k / 2;
+      ggml_tensor* y = ggml_conv_2d_direct(c, l.w, x, l.stride, l.stride, pad, pad, 1, 1);
+      return ggml_add(c, y, l.b);
+    };
+    ggml_tensor* x = ggml_relu(c, apply(stem, input));
+    for (const auto& block : blocks) {
+      ggml_tensor* middle = ggml_relu(c, apply(block.first, x));
+      ggml_tensor* residual = block.shortcut ? apply(*block.shortcut, x) : x;
+      x = ggml_relu(c, ggml_add(c, apply(block.second, middle), residual));
+    }
+    const int64_t time = x->ne[0], values = x->ne[1] * x->ne[2];
+    ggml_tensor* rows = ggml_reshape_2d(c, x, time, values);  // channel major, as the publisher flattens
+    ggml_tensor* mean = ggml_mean(c, rows);
+    ggml_tensor* spread = ggml_sum_rows(c, ggml_sqr(c, ggml_sub(c, rows, mean)));
+    spread = ggml_sqrt(c, ggml_scale_bias(c, spread, 1.0f / static_cast<float>(time - 1), 1e-7f));
+    ggml_tensor* statistics = ggml_reshape_2d(c, ggml_concat(c, mean, spread, 1), kStatistics, 1);
+    ggml_tensor* out = ggml_add(c, ggml_mul_mat(c, head_w, statistics), head_b);
+    ggml_set_output(out);
+
+    ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
+    ggml_build_forward_expand(graph, out);
+    if (!ggml_gallocr_alloc_graph(allocator, graph)) {
+      // A failed reserve keeps the graph's shape without a buffer, and the next run would use it: start over.
+      ggml_gallocr_free(allocator);
+      allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+      throw std::runtime_error("cannot allocate the WeSpeaker graph");
+    }
+    std::vector<float> mels(static_cast<size_t>(frames) * kMels);
+    for (int m = 0; m < kMels; ++m) {
+      for (int t = 0; t < frames; ++t) {
+        mels[static_cast<size_t>(m) * frames + t] = feats[static_cast<size_t>(t) * kMels + m];
+      }
+    }
+    ggml_backend_tensor_set(input, mels.data(), 0, ggml_nbytes(input));
+    if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+      throw std::runtime_error("WeSpeaker graph compute failed");
+    }
+    std::vector<float> result(kEmbedding);
+    ggml_backend_tensor_get(out, result.data(), 0, result.size() * sizeof(float));
+    return result;
+  }
+};
+
+Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int threads) : net_(std::make_unique<Net>()) {
+  net_->backend = backend;  // owned from here on
+  net_->read(pack);
+  if (backend) {
+    net_->prepare_ggml();
+  } else {
+    net_->kernels = cpu_kernels();
+    if (!net_->kernels) throw std::runtime_error("WeSpeaker has no CPU kernel for this processor");
+    net_->prepare_cpu(threads);
+  }
+}
+
+Model::~Model() = default;
+
+std::vector<float> Model::embed(const std::vector<float>& feats) {
+  const int frames = static_cast<int>(feats.size() / kMels);
+  if (frames < kMinFrames || feats.size() % kMels) throw std::invalid_argument("WeSpeaker needs at least 9 frames");
+  return net_->backend ? net_->embed_ggml(feats, frames) : net_->embed_cpu(feats, frames);
+}
+
+}  // namespace mm_wespeaker

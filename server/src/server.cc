@@ -192,6 +192,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   std::vector<FileRequest> files_;
   size_t files_left_ = 0;
   uint64_t file_batch_ = 0;  // numbers each several-file request, so late events of an earlier one are ignored
+  bool similarity_ = false;  // several-file requests: score every later file's embedding against the first one's
   uint64_t id_ = 0;
   int64_t t0_ = 0, t_first_ = 0, bytes_ = 0, chars_ = 0;
   double audio_s_ = 0;
@@ -1014,6 +1015,14 @@ void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::
   if (files.size() > kMaxFiles)
     return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                       "send at most " + std::to_string(kMaxFiles) + " files in one request", "file"));
+  similarity_ = false;
+  if (const auto it = p.control.find("similarity"); it != p.control.end()) {
+    if (!it->is_boolean() || (it->get<bool>() && asr_format_ != "json"))
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                        "similarity must be true or false and needs response_format json", "control"));
+    similarity_ = it->get<bool>();
+    p.control.erase("similarity");  // the models do not see it: each embeds one file
+  }
   std::vector<vc::AsrParams> requests(files.size(), p);
   double seconds = 0;
   for (size_t i = 0; i < files.size(); ++i) {
@@ -1059,6 +1068,30 @@ void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::
   start_deadline(deadline_ns);
 }
 
+// The WeSpeaker publisher's score, (cosine + 1) / 2, of each later file's embedding against the first file's.
+// False unless every transcript is an array of numbers of one length.
+static bool add_similarity(json& transcripts) {
+  std::vector<double> first;
+  for (size_t i = 0; i < transcripts.size(); ++i) {
+    const json values = json::parse(transcripts[i]["text"].get<std::string>(), nullptr, false);
+    if (!values.is_array() || values.empty() ||
+        !std::all_of(values.begin(), values.end(), [](const json& v) { return v.is_number(); }))
+      return false;
+    const auto embedding = values.get<std::vector<double>>();
+    if (!i) first = embedding;
+    if (embedding.size() != first.size()) return false;
+    if (!i) continue;
+    double dot = 0, a = 0, b = 0;
+    for (size_t j = 0; j < first.size(); ++j) {
+      dot += first[j] * embedding[j];
+      a += first[j] * first[j];
+      b += embedding[j] * embedding[j];
+    }
+    transcripts[i]["similarity"] = (dot / std::max(std::sqrt(a * b), 1e-12) + 1) / 2;
+  }
+  return true;
+}
+
 void HttpSession::deliver_file_done(uint64_t batch, size_t index, int status, json info) {
   if (batch != file_batch_ || files_.empty() || done_ || closed_ || !active_) return;
   if (status != MM_OK) {
@@ -1073,6 +1106,12 @@ void HttpSession::deliver_file_done(uint64_t batch, size_t index, int status, js
   for (const auto& file : files_) {
     transcripts.push_back({{"file", file.name}, {"text", file.text}});
     lines += file.text + "\n";
+  }
+  if (similarity_ && !add_similarity(transcripts)) {
+    files_.clear();
+    return deliver_done(MM_ERR_INVALID_REQUEST,
+                        vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                        "similarity needs a speaker embedding model", "control").to_json());
   }
   files_.clear();
   done_ = true;

@@ -167,6 +167,10 @@ const LanesTable& LanesTable::builtin() {
     add("cohere-transcribe-2.0-nano", "nvidia", "cohere-asr-ggml-cuda", "X", "bf16", "");
     add("cohere-transcribe-2.0-nano", "amd", "cohere-asr-ggml-rocm", "X", "bf16", "");
 #endif
+#if defined(MM_HAVE_MODEL_WESPEAKER)
+    add("wespeaker-resnet34-lm", "cpu-x86_64", "wespeaker-cpu", "X", "fp32", "");
+    add("wespeaker-resnet34-lm", "nvidia", "wespeaker-ggml-cuda", "X", "fp32", "");
+#endif
     return t;
   }();
   return table;
