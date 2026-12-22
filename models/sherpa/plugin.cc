@@ -993,14 +993,18 @@ class Instance final : public vc::ModelInstance {
   }
 
   // Tries a recording with a second or more of sound without words again, with silence around it, if the deadline leaves
-  // time for a try as long as the first one, which `took` nanoseconds.
+  // time for a try twice as long as the first one, which `took` nanoseconds. A try that fails changes nothing.
   void find_missed_speech(Job& job, std::string& text, std::vector<vc::EventRecord>& segments, const Moments& words,
                           int64_t took) {
     double missed = missed_speech(job.pcm, job.rate, words);
     if (missed <= 1) return;
     const auto pcm = job.pcm;
     for (const auto& [before, after] : kSilences) {
-      if (missed <= 1 || (job.deadline > 0 && vc::monotonic_ns() + took >= job.deadline)) return;
+      if (missed <= 1 || (job.deadline > 0 && vc::monotonic_ns() + 2 * took >= job.deadline)) return;
+      {
+        std::lock_guard lock(mutex_);
+        if (job.cancellation) return;
+      }
       job.recording = {before, double(pcm.size()) / job.rate};
       job.pcm.assign(size_t(before * job.rate), 0.0f);
       job.pcm.insert(job.pcm.end(), pcm.begin(), pcm.end());
@@ -1008,7 +1012,12 @@ class Instance final : public vc::ModelInstance {
       std::vector<vc::EventRecord> found_segments;
       std::string fields;
       Moments found;
-      auto found_text = transcribe(job, found_segments, fields, found);
+      std::string found_text;
+      try {
+        found_text = transcribe(job, found_segments, fields, found);
+      } catch (const std::exception&) {
+        return;
+      }
       const double left = missed_speech(pcm, job.rate, found);
       if (left >= missed) continue;
       missed = left;
