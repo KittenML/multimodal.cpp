@@ -2,8 +2,10 @@
 
 #include "flux_image_3.h"
 #include "minimax_h3_weights.h"
+#include "parallel_load.h"
 #include "qwen3_vl_text.h"
 #include "qwen_image_tokenizer.h"
+#include "registered_memory.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -145,12 +147,26 @@ struct FluxImage3Text::Model {
       // Page-locked host weights let each streamed layer copy run at full PCIe bandwidth.
       auto* pinned = stream_device ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(stream_device)) : nullptr;
       if (!pinned) throw std::invalid_argument("FLUX pinned text weights require streamed text on an accelerator");
-      buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(parameters.get(), pinned));
-      if (!buffer) throw std::runtime_error("FLUX pinned text buffer allocation failed");
+      const auto read = [&] {
+        parallel_load(uploads.size(), 8, [&] {
+          return [&](size_t i) { weights.upload(uploads[i].first, *uploads[i].second, true); };
+        });
+      };
+      registered = RegisteredMemory::create(parameters.get(), ggml_backend_get_device(stream_device));
+      if (registered) {
+        read();
+        if (!registered->lock()) registered.reset();
+      }
+      if (!registered) {
+        buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(parameters.get(), pinned));
+        if (!buffer) throw std::runtime_error("FLUX pinned text buffer allocation failed");
+        ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        read();
+      }
       uploader = copy_queue(stream_device);
-    } else if (!uploads.empty()) {
-      buffer = allocate(parameters.get(), backend);
+      return;
     }
+    if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
     if (buffer) ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     for (const auto& [tensor, from] : uploads) weights.upload(tensor, *from, true);
   }
@@ -336,6 +352,7 @@ struct FluxImage3Text::Model {
   const MiniMaxH3Weight& embedding;
   Context parameters;
   Buffer buffer;
+  std::unique_ptr<RegisteredMemory> registered;  // pinned weights, in place of buffer
   Backend uploader;  // copies streamed layers while stream_device computes
   ggml_backend* backend;
   ggml_backend* stream_device;

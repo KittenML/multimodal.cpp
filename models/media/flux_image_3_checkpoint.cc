@@ -1,5 +1,8 @@
 #include "flux_image_3_checkpoint.h"
 
+#include "parallel_load.h"
+#include "registered_memory.h"
+
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -199,67 +202,69 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->tensors.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("FLUX.3 weights do not fit on the selected backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  std::ifstream input(path, std::ios::binary);
+  // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight.
+  const size_t readers = is_cuda(ggml_backend_get_device(backend)) ? 8 : 1;
   constexpr size_t kScratch = 4 * 1024 * 1024;
-  std::vector<char> bytes(kScratch), whole;
-  std::vector<float> decoded;
-  std::vector<ggml_bf16_t> bfloat;
-  for (const auto& location : locations) {
-    const auto source_type = location.stored->type;
-    const auto target_type = location.tensor->type;
-    const auto* traits = ggml_get_type_traits(source_type);
-    const int64_t width = location.stored->ne[0];
-    const size_t source_row = ggml_row_size(source_type, width);
-    const size_t target_row = ggml_row_size(target_type, width);
-    const size_t bytes_total = ggml_nbytes(location.stored);
-    input.seekg(location.offset);
-    if (storage_->repacked && location.tensor->buffer == storage_->repacked.get()) {
-      // The repack buffer converts a tensor in one set call, so read it whole.
-      whole.resize(bytes_total);
-      if (!input.read(whole.data(), std::streamsize(bytes_total))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
-      ggml_backend_tensor_set(location.tensor, whole.data(), 0, bytes_total);
-      continue;
-    }
-    int64_t first_row = 0;
-    const auto store = [&](const char* source, int64_t rows) {
-      const auto elements = rows * width;
-      const void* converted = source;
-      if (target_type != source_type) {
-        decoded.resize(elements);
-        if (source_type == GGML_TYPE_F32) {
-          std::memcpy(decoded.data(), source, elements * sizeof(float));
-        } else {
-          if (!traits || !traits->to_float) throw std::runtime_error("cannot expand FLUX.3 GGUF tensor to FP32");
-          traits->to_float(source, decoded.data(), elements);
-        }
-        converted = decoded.data();
-        if (target_type == GGML_TYPE_BF16) {
-          bfloat.resize(elements);
-          ggml_fp32_to_bf16_row(decoded.data(), bfloat.data(), elements);
-          converted = bfloat.data();
-        }
+  parallel_load(locations.size(), readers, [&] {
+    return [&, input = std::ifstream(path, std::ios::binary), bytes = std::vector<char>(kScratch), whole = std::vector<char>(),
+            decoded = std::vector<float>(), bfloat = std::vector<ggml_bf16_t>()](size_t index) mutable {
+      const auto& location = locations[index];
+      const auto source_type = location.stored->type;
+      const auto target_type = location.tensor->type;
+      const auto* traits = ggml_get_type_traits(source_type);
+      const int64_t width = location.stored->ne[0];
+      const size_t source_row = ggml_row_size(source_type, width);
+      const size_t target_row = ggml_row_size(target_type, width);
+      const size_t bytes_total = ggml_nbytes(location.stored);
+      input.seekg(location.offset);
+      if (storage_->repacked && location.tensor->buffer == storage_->repacked.get()) {
+        // The repack buffer converts a tensor in one set call, so read it whole.
+        whole.resize(bytes_total);
+        if (!input.read(whole.data(), std::streamsize(bytes_total))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
+        ggml_backend_tensor_set(location.tensor, whole.data(), 0, bytes_total);
+        return;
       }
-      ggml_backend_tensor_set(location.tensor, converted, first_row * target_row, rows * target_row);
-      first_row += rows;
+      int64_t first_row = 0;
+      const auto store = [&](const char* source, int64_t rows) {
+        const auto elements = rows * width;
+        const void* converted = source;
+        if (target_type != source_type) {
+          decoded.resize(elements);
+          if (source_type == GGML_TYPE_F32) {
+            std::memcpy(decoded.data(), source, elements * sizeof(float));
+          } else {
+            if (!traits || !traits->to_float) throw std::runtime_error("cannot expand FLUX.3 GGUF tensor to FP32");
+            traits->to_float(source, decoded.data(), elements);
+          }
+          converted = decoded.data();
+          if (target_type == GGML_TYPE_BF16) {
+            bfloat.resize(elements);
+            ggml_fp32_to_bf16_row(decoded.data(), bfloat.data(), elements);
+            converted = bfloat.data();
+          }
+        }
+        ggml_backend_tensor_set(location.tensor, converted, first_row * target_row, rows * target_row);
+        first_row += rows;
+      };
+      if (location.rotary) {
+        whole.resize(2 * bytes_total);
+        if (!input.read(whole.data(), std::streamsize(bytes_total))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
+        // a projection holds one feature per row, a norm scale one per element
+        const auto rows = location.stored->ne[1];
+        const auto features = size_t(rows > 1 ? rows : width);
+        half_split_pairs(whole.data(), whole.data() + bytes_total, features, bytes_total / features);
+        store(whole.data() + bytes_total, rows);
+        return;
+      }
+      for (int64_t row = 0; row < location.stored->ne[1];) {
+        const auto rows = std::min<int64_t>(std::max<size_t>(1, kScratch / source_row), location.stored->ne[1] - row);
+        if (bytes.size() < rows * source_row) bytes.resize(rows * source_row);
+        if (!input.read(bytes.data(), std::streamsize(rows * source_row))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
+        store(bytes.data(), rows);
+        row += rows;
+      }
     };
-    if (location.rotary) {
-      whole.resize(2 * bytes_total);
-      if (!input.read(whole.data(), std::streamsize(bytes_total))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
-      // a projection holds one feature per row, a norm scale one per element
-      const auto rows = location.stored->ne[1];
-      const auto features = size_t(rows > 1 ? rows : width);
-      half_split_pairs(whole.data(), whole.data() + bytes_total, features, bytes_total / features);
-      store(whole.data() + bytes_total, rows);
-      continue;
-    }
-    for (int64_t row = 0; row < location.stored->ne[1];) {
-      const auto rows = std::min<int64_t>(std::max<size_t>(1, kScratch / source_row), location.stored->ne[1] - row);
-      if (bytes.size() < rows * source_row) bytes.resize(rows * source_row);
-      if (!input.read(bytes.data(), std::streamsize(rows * source_row))) throw std::runtime_error("FLUX.3 GGUF tensor read failed");
-      store(bytes.data(), rows);
-      row += rows;
-    }
-  }
+  });
 }
 
 FluxImage3Checkpoint::~FluxImage3Checkpoint() = default;
