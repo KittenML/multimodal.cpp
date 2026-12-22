@@ -646,17 +646,10 @@ def ps_stop(router):
     cli = lambda *args, **kwargs: router_cli(router, *args, **kwargs)
     loaded = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
 
-    def settled():
-        # A request's lease is released just after its last byte reaches the client.
-        deadline = time.monotonic() + 3
-        while loaded()[0]["state"] != "idle" and time.monotonic() < deadline:
-            time.sleep(0.02)
-        return loaded()
-
     key = VOICE + ":q8_0"
     assert loaded() == [] and cli("ps") == "No models loaded.\n"
     first = speech(router)
-    [model] = settled()
+    [model] = loaded()
     assert model["id"] == key and model["state"] == "idle", model
     assert model["memory_gb"] > 0 and 0 < model["expires_in"] <= 300, model
     assert key in cli("ps") and json.loads(cli("ps", "--json"))["data"][0]["id"] == key
@@ -672,7 +665,13 @@ def ps_stop(router):
             (router.state / "release").touch()
         assert response.read() == b"last", "stop interrupted a request"
 
-    settled()
+    # A model is idle as soon as a client has the whole answer, of a known length or in chunks.
+    for _ in range(200):
+        speech(router)
+        assert loaded()[0]["state"] == "idle", "a finished request kept the model busy"
+        with closing(router.stream("pcm")) as conn:
+            assert conn.getresponse().read() == b"firstlast"
+        assert loaded()[0]["state"] == "idle", "a finished stream kept the model busy"
     assert cli("stop", "test-voice:q8_0") == f"Stopped {key}.\n"  # an alias names the same model
     assert loaded() == [] and not router.healthy(first["port"]), "stop left the runner running"
     assert cli("stop", VOICE) == f"{VOICE} is not loaded.\n"
@@ -828,6 +827,9 @@ def main():
         "websocket_deferred": (websocket_deferred, [], {}),
     }
     check, args, options = checks[case]
+    if case == "ps_stop" and hasattr(os, "sched_setaffinity"):
+        # On one core the client often goes on before the router does, which shows what is still busy after an answer.
+        os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.
     with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:
