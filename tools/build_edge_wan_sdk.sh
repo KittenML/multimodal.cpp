@@ -227,6 +227,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_async_view_refresh.patch)
         # Read back only the prompt's real tokens from the text encoder, not its padding to 1,024: less host memory.
         patches+=(edge_ltx_gemma_trim_hidden.patch)
+        # Decode the video in one piece instead of overlapping tiles when that fits in the memory that is free then.
+        patches+=(edge_ltx_vae_one_piece.patch)
         # A text encoder that runs out of GPU memory fails its request, not the server.
         patches+=(edge_ltx_gemma_allocation_failure.patch)
         # Keep the DiT on the GPU between steps in more cases: size the I2V residency check from the per-frame graph that
@@ -258,6 +260,10 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
+    # ED_LTX_FUSED_DIT=1: run Q8_0 and BF16 LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in
+    # below); auto (set by the catalog): the same, but not under WSL2. Off when unset. Requests it does not support, or that
+    # do not fit in memory, stay on the route above. The patch does not apply on the route that streams BF16 weights.
+    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
@@ -318,6 +324,9 @@ if [[ $gpu == rocm ]]; then
     ggml_patches+=(edge_ggml_bf16_gemm_f32_out.patch edge_ggml_hip_bf16_blaslt.patch edge_ggml_bf16_round_fusion.patch
                    edge_ggml_hip_bf16_vec.patch edge_ggml_hip_bf16_batched_cvt.patch
                    edge_ggml_hip_blaslt_bias_fusion.patch)
+fi
+if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
+    cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
 fi
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"

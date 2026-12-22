@@ -1,0 +1,319 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f472f74..9b75cdd 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -399,6 +399,12 @@ if(ED_ENABLE_CUDNN_SDPA)
+     target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDNN_SDPA ED_ENABLE_CUDNN_CONV2D ED_ENABLE_CUDNN_CONV3D ED_ENABLE_CUDNN_CONV_TRANSPOSE_1D)
+ endif()
+ 
++if(ED_GGML_CUDA)
++    # Built here and not in ggml-cuda, whose -use_fast_math would change its results.
++    target_sources(edgedit PRIVATE src/dit_models/ltx25_cuda/ltx25_dit_api.cu)
++    target_link_libraries(edgedit PRIVATE CUDA::cublas CUDA::cublasLt)
++endif()
++
+ if(ED_ENABLE_CUDA_MODULATION AND ED_GGML_CUDA)
+     target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDA_MODULATION)
+ endif()
+diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
+index bd0a7dc..3da142f 100644
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -142,6 +142,7 @@ public:
+     // VAE should offload (weights on CPU, staged to GPU per decode) when either the
+     // global offload flag or the VAE-specific flag is set.
+     bool vae_offload_params_to_cpu() const { return offload_params_to_cpu_ || vae_offload_; }
++    void keep_text_encoder_and_vae_loaded() { text_encoder_offload_ = vae_offload_ = false; }
+     bool auto_allocate() const { return auto_allocate_; }
+     bool auto_fit() const { return auto_fit_; }
+     bool free_params_immediately() const { return free_params_immediately_; }
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index c4afe80..17020aa 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -12,6 +12,8 @@
+ #include <string_view>
+ #include <vector>
+ 
++#include <unistd.h>
++
+ #define STB_IMAGE_RESIZE_IMPLEMENTATION
+ #define STB_IMAGE_RESIZE_STATIC
+ #include "stb_image_resize.h"
+@@ -530,6 +532,26 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+     size_t remaining = budget;
+     const bool diffusion_offload = runtime.dit_offload_params_to_cpu() ||
+         runtime.plan_component_offload(loader, "model.diffusion_model", remaining);
++    // ED_LTX_FUSED_DIT=auto: when the card can hold every part at once, keep the text encoder and the VAEs loaded too, even
++    // if the options offload them. 12 GiB: decoding 49 frames at 768x448 in one piece takes 10.7, and the fused denoiser
++    // keeps its weights only with 1.25 to spare.
++    const char* fused_setting = std::getenv("ED_LTX_FUSED_DIT");
++    if (fused_setting != nullptr && std::string_view(fused_setting) == "auto" && access("/dev/dxg", F_OK) != 0 &&
++        runtime.dit_offload_params_to_cpu() && runtime.auto_allocate()) {
++        size_t needed = size_t{12} << 30;
++        for (const char* part : {"model.diffusion_model", "text_encoders.llm", "first_stage_model", "audio_vae"}) {
++            if (has_prefix(loader, part)) {
++                needed += estimate_ltx_materialized_component_bytes(runtime.backend(), loader, {part});
++            }
++        }
++        if (needed <= budget) {
++            runtime.keep_text_encoder_and_vae_loaded();
++        }
++        LOG_INFO("LTX text encoder and VAEs %s: with the denoiser and a clip %.2f GB, budget %.2f GB",
++                 needed <= budget ? "stay loaded" : "are placed by the offload options",
++                 needed / (1024.0 * 1024.0 * 1024.0),
++                 budget / (1024.0 * 1024.0 * 1024.0));
++    }
+     const bool text_offload = runtime.clip_offload_params_to_cpu() ||
+         runtime.plan_component_offload(loader,
+                                        std::vector<std::string>{"text_encoders.llm",
+@@ -551,6 +573,7 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+ 
+     conditioner_ = std::make_shared<LTXAVEmbedder>(runtime.clip_backend(), text_offload, storage);
+     diffusion_ = std::make_shared<LTXAVModel>(runtime.backend(), diffusion_offload, storage);
++    open_fused_dit(params, runtime, budget - remaining);
+     video_vae_ = std::make_shared<LTXVideoVAE>(runtime.vae_backend(),
+                                                 video_vae_offload,
+                                                 storage,
+@@ -965,6 +988,123 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+     return true;
+ }
+ 
++// ED_LTX_FUSED_DIT=1 runs supported requests on the fused denoiser, auto does so except under WSL2. It gets what the
++// components that stay on the card (resident_bytes) leave of the memory limit.
++void LTX2Pipeline::open_fused_dit(const ed_context_params_t& params, const ModelRuntime& runtime, size_t resident_bytes) {
++    const char* setting = std::getenv("ED_LTX_FUSED_DIT");
++    const bool automatic = setting != nullptr && std::string_view(setting) == "auto";
++    if (setting == nullptr || (!automatic && std::atoi(setting) <= 0)) {
++        return;
++    }
++    // Under WSL2 (/dev/dxg) the driver moves weights out of GPU memory for other programs and CUDA does not report it. The
++    // staged route notices the lost time and streams (compute_with_staged_params); the fused denoiser does not.
++    if (automatic && access("/dev/dxg", F_OK) == 0) {
++        LOG_INFO("LTX fused denoiser is off under WSL2; ED_LTX_FUSED_DIT=1 turns it on");
++        return;
++    }
++    int device = 0;
++    char message[256] = "it needs a CUDA device, an offloaded denoiser, a separate denoiser file and no segment size";
++    const char* segment = std::getenv("ED_LTX_DIT_SEGMENT_MB");
++    if (diffusion_offload_ && (segment == nullptr || std::atoi(segment) <= 0) &&
++        params.diffusion_model_path != nullptr && params.diffusion_model_path[0] != '\0' &&
++        std::sscanf(ggml_backend_name(runtime.backend()), "CUDA%d", &device) == 1) {
++        const size_t limit = static_cast<size_t>(std::max(runtime.max_vram(), 0.f) * 1024.0 * 1024.0 * 1024.0);
++        // 0 stands for no limit, so a limit that is used up becomes 1
++        fused_dit_.reset(ltx25_dit_open(params.diffusion_model_path, device,
++                                        limit > resident_bytes ? limit - resident_bytes : std::min<size_t>(limit, 1),
++                                        message, sizeof(message)));
++    }
++    if (fused_dit_ == nullptr) {
++        LOG_WARN("LTX fused denoiser is off: %s", message);
++    }
++}
++
++// The fused denoiser keeps its weights for the next clip when everything else that a request needs fits beside them: the
++// text encoder or the video decode in one piece, whichever is larger, with 1 GiB to spare (the start image, the
++// connectors and the sound need less). Asked after the last step, and again when a request starts, because another
++// program can have taken memory in between.
++void LTX2Pipeline::make_room_beside_fused_dit(const ed_video_generation_params_t& params) {
++    if (fused_dit_ == nullptr) {
++        return;
++    }
++    const size_t text = runtime_->phase_staging_headroom_bytes() +
++                        (text_offload_ ? conditioner_->get_params_buffer_size() : 0);
++    const size_t decode = video_vae_->get_params_buffer_size() +
++                          video_vae_->measure_decode_compute_buffer_at(params.width / 32, params.height / 32,
++                                                                       (params.frames - 1) / 8 + 1);
++    ltx25_dit_make_room(fused_dit_.get(), std::max(text, decode) + (size_t{1} << 30));
++}
++
++bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
++                                   const sd::Tensor<float>& denoise_mask,
++                                   const sd::Tensor<float>& video_positions,
++                                   int audio_length,
++                                   float frame_rate,
++                                   const std::vector<float>& sigmas,
++                                   bool two_pass,
++                                   const sd::Tensor<float>& cond,
++                                   const sd::Tensor<float>& uncond) {
++    if (fused_dit_ == nullptr) {
++        return false;
++    }
++    // Connector output (ED_LTX_PREPARE_CONTEXT=1): 4096 video + 2048 audio channels, padded to at least 1024 tokens.
++    const auto connected = [](const sd::Tensor<float>& context) {
++        return context.shape().size() >= 2 && context.shape()[0] == 6144 && context.shape()[1] >= 1024;
++    };
++    const char* reason = nullptr;
++    if (audio_length <= 0) {
++        reason = "no audio";
++    } else if (frozen_audio_) {
++        reason = "audio conditioning";
++    } else if (!video_positions.empty()) {
++        reason = "keyframe conditioning";
++    } else if (two_pass) {
++        reason = "two-pass request";  // the upscaler between the passes needs the memory
++    } else if (parallel::cfg_parallel_available(runtime_->parallel_context())) {
++        reason = "guidance split over two devices";
++    } else if (!connected(cond) || (!uncond.empty() && (!connected(uncond) || cond.shape()[1] != uncond.shape()[1]))) {
++        reason = "text contexts are not prepared";
++    }
++    if (reason == nullptr) {
++        std::vector<float> token_scale;
++        if (!denoise_mask.empty()) {
++            const sd::Tensor<float> scale = make_video_timesteps(init_latent, denoise_mask, 1.f);
++            token_scale.assign(scale.data(), scale.data() + scale.numel());
++        }
++        ltx25_request request{};
++        request.width = static_cast<int>(init_latent.shape()[0]);
++        request.height = static_cast<int>(init_latent.shape()[1]);
++        request.frames = static_cast<int>(init_latent.shape()[2]);
++        request.audio_length = audio_length;
++        request.context_tokens = static_cast<int>(cond.shape()[1]);
++        request.steps = static_cast<int>(sigmas.size()) - 1;
++        request.fps = frame_rate;
++        request.sigmas = sigmas.data();
++        request.cond = cond.data();
++        request.uncond = uncond.empty() ? nullptr : uncond.data();  // without guidance: one pass per step
++        request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
++        int status = ltx25_dit_begin(fused_dit_.get(), &request);
++        if (status == 2) {
++            // It may not fit because of what earlier clips left allocated (see the residency check in sample()).
++            diffusion_->ltx.free_cache_ctx_and_buffer();
++            diffusion_->free_compute_buffer();
++            if (audio_vae_) {
++                audio_vae_->free_compute_buffer();
++            }
++            conditioner_->llm->free_cache_ctx_and_buffer();
++            status = ltx25_dit_begin(fused_dit_.get(), &request);
++        }
++        reason = ltx25_dit_message(fused_dit_.get());
++        if (status == 0) {
++            LOG_INFO("LTX fused denoiser: %s", reason);
++            return true;
++        }
++    }
++    LOG_INFO("LTX fused denoiser not used: %s", reason);
++    ltx25_dit_release(fused_dit_.get());
++    return false;
++}
++
+ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& params,
+                                        const Conditions& conditions,
+                                        const sd::Tensor<float>& init_latent,
+@@ -1041,8 +1181,11 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             LOG_INFO("LTX connector contexts prepared in %.3fs", (ggml_time_ms() - started) / 1000.0);
+         }
+     }
++    const float frame_rate = params.fps > 0 ? static_cast<float>(params.fps) : 24.f;
++    const bool fused = begin_fused_dit(init_latent, denoise_mask, video_positions, audio_length, frame_rate, sigmas,
++                                       params.hires_enabled, *cond_context, *uncond_context);
+     PhaseParamsGuard<LTXAVModel> phase_guard(diffusion_.get());
+-    if (diffusion_offload_) {
++    if (diffusion_offload_ && !fused) {
+         const auto context_tokens_for = [](const sd::Tensor<float>& context) {
+             const auto& shape = context.shape();
+             return shape.size() > 1 && shape[1] > 0 ? static_cast<int>(shape[1]) : 0;
+@@ -1124,7 +1267,6 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     }
+     sd::Tensor<float> x = denoiser_->noise_scaling(sigmas.front(), noise, init_latent);
+     const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
+-    const float frame_rate = params.fps > 0 ? static_cast<float>(params.fps) : 24.f;
+     GenerationControl* control = runtime_->generation_control();
+     // With graph reuse the compute buffer (and the reused step graph) lives for the whole loop; free it
+     // first so a graph left by an earlier request is never reused.
+@@ -1187,7 +1329,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         const bool use_cfg_parallel = !conditions.uncond.empty() &&
+                                       parallel::cfg_parallel_available(runtime_->parallel_context());
+         sd::Tensor<float> prediction;
+-        if (use_cfg_parallel) {
++        if (fused) {
++            prediction = sd::zeros<float>(model_input.shape());
++            if (ltx25_dit_velocity(fused_dit_.get(), step, model_input.data(), cfg, prediction.data()) != 0) {
++                set_error(error, std::string("LTX fused denoiser: ") + ltx25_dit_message(fused_dit_.get()));
++                return {};
++            }
++        } else if (use_cfg_parallel) {
+             const int cfg_rank = parallel::cfg_parallel_rank(runtime_->parallel_context());
+             const bool local_is_uncond = cfg_rank == 0;
+             LOG_INFO("LTX-2.3 CFG parallel phase=%s step=%d/%d rank=%d/2 branch=%s",
+@@ -1261,6 +1409,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     if (reuse_graph) {
+         diffusion_->free_compute_buffer();
+     }
++    if (fused) {
++        make_room_beside_fused_dit(params);
++    }
+     return x;
+ }
+ 
+@@ -1537,6 +1688,9 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+         set_error(error, "LTX-2.3 hires requires a latent upscaler in the context");
+         return ED_STATUS_INVALID_ARGUMENT;
+     }
++    // A clip that fails or is cancelled takes the fused denoiser's weights off the card.
++    std::unique_ptr<ltx25_dit, decltype(&ltx25_dit_release)> drop_on_failure(fused_dit_.get(), ltx25_dit_release);
++    make_room_beside_fused_dit(*params);
+     const int64_t seed = resolve_seed(params->seed);
+     rng_->manual_seed(seed);
+     Latents latents;
+@@ -1646,12 +1800,16 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+     }
+     LOG_INFO("LTX-2.3 rank=%d executing video/audio VAE decode and output writing",
+              runtime_->parallel_context() != nullptr ? runtime_->parallel_context()->rank() : 0);
+-    return decode(final_latent,
+-                  latents.audio_length,
+-                  params->frames,
+-                  target_latent_frames,
+-                  out,
+-                  error);
++    const ed_status_t status = decode(final_latent,
++                                      latents.audio_length,
++                                      params->frames,
++                                      target_latent_frames,
++                                      out,
++                                      error);
++    if (status == ED_STATUS_OK) {
++        drop_on_failure.release();
++    }
++    return status;
+ }
+ 
+ }  // namespace edgedit
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index cd53c5c..0959e97 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -11,6 +11,7 @@
+ #include "dit_models/components/scheduler/denoiser.hpp"
+ #include "dit_models/components/super_resolution/ltx_latent_upscaler.hpp"
+ #include "dit_models/components/text_encoders/conditioner.hpp"
++#include "dit_models/ltx25_cuda/ltx25_dit_api.h"
+ 
+ struct RNG;
+ 
+@@ -87,6 +88,8 @@ private:
+ 
+     std::shared_ptr<LTXAVEmbedder> conditioner_;
+     std::shared_ptr<LTXAVModel> diffusion_;
++    // The fused denoiser (ED_LTX_FUSED_DIT). Requests it does not support, or that do not fit, use diffusion_.
++    std::unique_ptr<ltx25_dit, decltype(&ltx25_dit_close)> fused_dit_{nullptr, ltx25_dit_close};
+     std::shared_ptr<LTXVideoVAE> video_vae_;
+     std::shared_ptr<LTXV::LTXAudioVAERunner> audio_vae_;
+     std::shared_ptr<LTXVUpsampler::LatentUpsamplerRunner> latent_upscaler_;
+@@ -117,6 +120,17 @@ private:
+                          int conditioning_height,
+                          Latents* latents,
+                          std::string* error);
++    void open_fused_dit(const ed_context_params_t& params, const ModelRuntime& runtime, size_t resident_bytes);
++    void make_room_beside_fused_dit(const ed_video_generation_params_t& params);
++    bool begin_fused_dit(const sd::Tensor<float>& init_latent,
++                         const sd::Tensor<float>& denoise_mask,
++                         const sd::Tensor<float>& video_positions,
++                         int audio_length,
++                         float frame_rate,
++                         const std::vector<float>& sigmas,
++                         bool two_pass,
++                         const sd::Tensor<float>& cond,
++                         const sd::Tensor<float>& uncond);
+     sd::Tensor<float> sample(const ed_video_generation_params_t& params,
+                              const Conditions& conditions,
+                              const sd::Tensor<float>& init_latent,
