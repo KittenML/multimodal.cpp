@@ -1,4 +1,5 @@
 #include "offload_option.h"
+#include "png_encode.h"
 #include "buffered_media_queue.h"
 #include "qwen_image_21_pipeline.h"
 #include "util.h"
@@ -27,22 +28,6 @@ media::QwenImage21Reference decode_reference(const std::string& bytes) {
   media::QwenImage21Reference reference{{int(image.width), int(image.height)}, std::vector<uint8_t>(PNG_IMAGE_SIZE(image))};
   if (!png_image_finish_read(&image, nullptr, reference.rgba.data(), 0, nullptr)) throw std::invalid_argument(image.message);
   return reference;
-}
-
-std::string encode_png(const std::vector<uint8_t>& rgba, int width, int height) {
-  png_image image{};
-  image.version = PNG_IMAGE_VERSION;
-  image.width = width;
-  image.height = height;
-  image.format = PNG_FORMAT_RGBA;
-  png_alloc_size_t size = 0;
-  if (!png_image_write_to_memory(&image, nullptr, &size, 0, rgba.data(), 0, nullptr))
-    throw std::runtime_error(image.message);
-  std::string result(size, '\0');
-  if (!png_image_write_to_memory(&image, result.data(), &size, 0, rgba.data(), 0, nullptr))
-    throw std::runtime_error(image.message);
-  result.resize(size);
-  return result;
 }
 
 Error invalid(std::string field, std::string message) {
@@ -88,7 +73,8 @@ class QwenImageBackend final : public Backend {
                  config.value("options", json::object()).value("transpose_attention_values", false),
                  config.value("options", json::object()).value("direct_vae_convolution", false),
                  config.value("options", json::object()).value("bf16_denoise_gemm", false),
-                 config.value("options", json::object()).value("flash_attention", false)),
+                 config.value("options", json::object()).value("flash_attention", false),
+                 config.value("options", json::object()).value("accelerator_text", false)),
         queue_([this] { cancelled_.store(true); }) {
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = check(defaults_)) throw std::invalid_argument(error.message);
@@ -205,7 +191,7 @@ class QwenImageBackend final : public Backend {
     if (references.empty()) effective.erase("output_resolution");
     effective["model"] = name_;
     effective["steps_run"] = steps;
-    return {{"image_b64", base64(encode_png(image.rgba, width, height))},
+    return {{"image_b64", base64(encode_png(image.rgba.data(), width, height, 4))},
             {"format", "png"}, {"effective", std::move(effective)}, {"cache", json::array()}};
   }
 

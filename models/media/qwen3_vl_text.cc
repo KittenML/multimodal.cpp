@@ -20,7 +20,7 @@ class TextLayer {
         bf16_(!float32_activations && !widen_bf16_weights && weights.query->type == GGML_TYPE_BF16),
         widen_(widen_bf16_weights) {}
 
-  ggml_tensor* run(ggml_tensor* hidden, ggml_tensor* cosine, ggml_tensor* sine, ggml_tensor* mask) const {
+  ggml_tensor* attention(ggml_tensor* hidden, ggml_tensor* cosine, ggml_tensor* sine, ggml_tensor* mask) const {
     auto* input = norm(hidden, weights_.input_norm);
     auto* query = query_or_key(input, weights_.query, weights_.query_norm, query_heads_, cosine, sine);
     auto* key = query_or_key(input, weights_.key, weights_.key_norm, kv_heads_, cosine, sine);
@@ -32,7 +32,10 @@ class TextLayer {
     attention = ggml_cont(context_, ggml_permute(context_, attention, 0, 2, 1, 3));
     attention = ggml_reshape_2d(context_, attention, head_width_ * query_heads_, hidden->ne[1]);
     auto* attention_output = project(weights_.projection, attention);
-    auto* residual = rounded(ggml_add(context_, hidden, attention_output));
+    return rounded(ggml_add(context_, hidden, attention_output));
+  }
+
+  ggml_tensor* mlp(ggml_tensor* residual) const {
     auto* normalized = norm(residual, weights_.output_norm);
     auto* gate = rounded(ggml_silu(context_, project(weights_.gate, normalized)));
     auto* up = project(weights_.up, normalized);
@@ -95,7 +98,18 @@ ggml_tensor* qwen3_vl_text_layer(ggml_context* context, ggml_tensor* hidden,
                                  ggml_tensor* cosine, ggml_tensor* sine,
                                  ggml_tensor* causal_mask, const Qwen3VLTextWeights& weights,
                                  bool float32_activations, bool widen_bf16_weights) {
-  return TextLayer(context, weights, float32_activations, widen_bf16_weights).run(hidden, cosine, sine, causal_mask);
+  const TextLayer layer(context, weights, float32_activations, widen_bf16_weights);
+  return layer.mlp(layer.attention(hidden, cosine, sine, causal_mask));
+}
+
+ggml_tensor* qwen3_vl_text_attention(ggml_context* context, ggml_tensor* hidden, ggml_tensor* cosine, ggml_tensor* sine,
+                                     ggml_tensor* causal_mask, const Qwen3VLTextWeights& weights, bool float32_activations) {
+  return TextLayer(context, weights, float32_activations, false).attention(hidden, cosine, sine, causal_mask);
+}
+
+ggml_tensor* qwen3_vl_text_mlp(ggml_context* context, ggml_tensor* residual, const Qwen3VLTextWeights& weights,
+                               bool float32_activations) {
+  return TextLayer(context, weights, float32_activations, false).mlp(residual);
 }
 
 ggml_tensor* qwen3_vl_text_prefill(ggml_context* context, ggml_tensor* embeddings,

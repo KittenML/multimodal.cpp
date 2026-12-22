@@ -54,6 +54,7 @@
           "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
         },
         "options": {"threads": 4},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
             "options": {
@@ -66,7 +67,14 @@
             }
           },
           "cuda": {
-            "options": {"stream_edit_text": true, "accelerator_vision": true, "device": "CUDA0"}
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "direct_vae_convolution": true,
+              "flash_attention": true
+            }
           },
           "rocm": {
             "options": {
@@ -94,6 +102,10 @@
       "memory_gb": 18,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 21.2,
+          "memory_gb_source": "measured"
+        },
         "rocm": {
           "memory_gb": 17.62001953125,
           "memory_gb_source": "measured"
@@ -109,6 +121,7 @@
           "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
         },
         "options": {"threads": 4},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
             "options": {
@@ -121,7 +134,15 @@
             }
           },
           "cuda": {
-            "options": {"stream_edit_text": true, "accelerator_vision": true, "device": "CUDA0"}
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "bf16_denoise_gemm": true
+            }
           },
           "rocm": {
             "options": {
@@ -146,6 +167,12 @@
         "Qwen-Image-2.1-GGUF/shared/vae/config.json"
       ],
       "memory_gb": 18.0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 21.2,
+          "memory_gb_source": "measured"
+        }
+      },
       "server_config": {
         "name": "qwen-image-2.1",
         "backend": "qwen-image-21",
@@ -156,6 +183,7 @@
           "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
         },
         "options": {"threads": 4},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
             "options": {
@@ -168,7 +196,14 @@
             }
           },
           "cuda": {
-            "options": {"stream_edit_text": true, "accelerator_vision": true, "device": "CUDA0"}
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "direct_vae_convolution": true,
+              "flash_attention": true
+            }
           },
           "rocm": {
             "options": {
@@ -211,6 +246,7 @@
           "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
         },
         "options": {"threads": 4},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
             "options": {
@@ -267,6 +303,7 @@
           "shared_root": "$dir:Qwen-Image-2.1-GGUF/shared/text_encoder.gguf"
         },
         "options": {"threads": 4},
+        "$cpu_platform": {"linux": {"options": {"threads": "$cpu_limit:cores"}}},
         "$backend": {
           "cpu": {
             "options": {

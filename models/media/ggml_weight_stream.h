@@ -40,6 +40,12 @@ class GgmlWeightStream {
 
   bool overlapped() const { return !staging_.empty(); }
 
+  // Gives the staging copy's memory back. take() then uploads by itself. Call it before the first prefetch().
+  void drop_staging() {
+    staging_.clear();
+    buffer_.reset();
+  }
+
   // sources[i] holds ggml_nbytes(slot[i]) bytes, ideally in pinned host memory (pageable memory still works, slower).
   void prefetch(std::vector<const void*> sources) {
     if (sources.size() != slot_.size()) throw std::invalid_argument("weight stream source count differs from its slot");
@@ -55,6 +61,7 @@ class GgmlWeightStream {
   void take() {
     if (pending_.empty()) throw std::logic_error("weight stream take() without prefetch()");
     if (!overlapped()) {
+      ggml_backend_synchronize(compute_);  // a submitted graph may still read the slot, and tensor_set does not wait for it
       for (size_t i = 0; i < slot_.size(); ++i) ggml_backend_tensor_set(slot_[i], pending_[i], 0, ggml_nbytes(slot_[i]));
     } else {
       ggml_backend_event_wait(compute_, uploaded_.get());
