@@ -225,6 +225,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_async_view_refresh.patch)
         # Read back only the prompt's real tokens from the text encoder, not its padding to 1,024: less host memory.
         patches+=(edge_ltx_gemma_trim_hidden.patch)
+        # Keep the DiT on the GPU between steps in more cases: size the I2V residency check from the per-frame graph that
+        # runs and, when the weights still miss the budget, release what earlier clips left allocated.
+        patches+=(edge_ltx_residency_fit.patch)
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
