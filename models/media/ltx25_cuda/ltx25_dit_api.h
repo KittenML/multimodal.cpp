@@ -11,9 +11,9 @@ typedef struct {
     int context_tokens;         // tokens of cond and uncond: [tokens][4096 video + 2048 audio], connector output
     int steps;
     float fps;
-    const float* sigmas;  // [steps]
-    const float *cond, *uncond;
-    const float* token_scale;  // [tokens] timestep factor of each video token (image conditioning), or null for 1
+    const float* sigmas;         // [steps]
+    const float *cond, *uncond;  // uncond null: no guidance, one pass per step instead of two
+    const float* token_scale;    // [tokens] timestep factor of each video token (image conditioning), or null for 1
 } ltx25_request;
 // All return 0 on success, 1 on error (see ltx25_dit_message), 2 when this request is not supported or does not fit:
 // use another engine.
@@ -21,7 +21,7 @@ typedef struct {
 ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, char* error, size_t error_size);
 int ltx25_dit_begin(ltx25_dit*, const ltx25_request*);
 // x and velocity: [128][tokens] video, then [8][audio_length][16] audio, as F32. velocity = uncond + guidance * (cond -
-// uncond).
+// uncond), or cond without uncond.
 int ltx25_dit_velocity(ltx25_dit*, int step, const float* x, float guidance, float* velocity);
 // Call one of these after the last step. Both free the clip's device memory. make_room keeps the weights for the next
 // ltx25_dit_begin if `others` more bytes fit beside them, in free memory and under memory_limit; release always frees

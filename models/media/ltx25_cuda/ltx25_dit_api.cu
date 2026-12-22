@@ -54,7 +54,7 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
 int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
     return guard(d, [&] {
         if (!q || q->width < 1 || q->height < 1 || q->frames < 1 || q->audio_length < 1 || q->context_tokens < 1 ||
-            q->steps < 1 || q->fps <= 0 || !q->sigmas || !q->cond || !q->uncond) {
+            q->steps < 1 || q->fps <= 0 || !q->sigmas || !q->cond) {
             d->message = "unsupported request";
             return 2;
         }
@@ -62,6 +62,7 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         c.tv = q->width * q->height * q->frames;
         c.ta = q->audio_length;
         c.tc = q->context_tokens;
+        c.passes = q->uncond ? 2 : 1;
         c.sigmas.assign(q->sigmas, q->sigmas + q->steps);
         // positions are [start, end) in seconds and pixels; the first latent frame covers one video frame
         auto frame = [](int i) { return std::max(0.f, (float)(i * 8 - 7)); };
@@ -94,8 +95,8 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                 }
             }
         }
-        std::vector<float> vc((size_t)2 * c.tc * kDV), ac((size_t)2 * c.tc * kDA);
-        for (int b = 0; b < 2; ++b)
+        std::vector<float> vc((size_t)c.passes * c.tc * kDV), ac((size_t)c.passes * c.tc * kDA);
+        for (int b = 0; b < c.passes; ++b)
             for (int t = 0; t < c.tc; ++t) {
                 const float* s = (b ? q->uncond : q->cond) + (size_t)t * (kDV + kDA);
                 memcpy(&vc[((size_t)b * c.tc + t) * kDV], s, kDV * 4);
@@ -141,8 +142,8 @@ int ltx25_dit_velocity(ltx25_dit* d, int step, const float* x, float g, float* o
         if (step < 0 || step >= d->steps || !m.v_lat) throw std::runtime_error("no such step");
         d->v.resize((size_t)tv * 128);
         d->a.resize((size_t)ta * 128);
-        d->vv.resize((size_t)2 * tv * 128);
-        d->av.resize((size_t)2 * ta * 128);
+        d->vv.resize((size_t)m.w.B * tv * 128);
+        d->av.resize((size_t)m.w.B * ta * 128);
         const float* xa = x + (size_t)tv * 128;
         for (int c = 0; c < 128; ++c)
             for (int t = 0; t < tv; ++t) d->v[(size_t)t * 128 + c] = x[(size_t)c * tv + t];
@@ -154,7 +155,9 @@ int ltx25_dit_velocity(ltx25_dit* d, int step, const float* x, float g, float* o
         LTX_CK(cudaMemcpyAsync(d->vv.data(), m.v_vel, d->vv.size() * 4, cudaMemcpyDeviceToHost, m.st));
         LTX_CK(cudaMemcpyAsync(d->av.data(), m.a_vel, d->av.size() * 4, cudaMemcpyDeviceToHost, m.st));
         LTX_CK(cudaStreamSynchronize(m.st));
-        const float *vc = d->vv.data(), *vu = vc + (size_t)tv * 128, *ac = d->av.data(), *au = ac + (size_t)ta * 128;
+        // One pass: "unconditional" is the same row, so the guidance below adds 0.
+        const size_t second = m.w.B - 1;
+        const float *vc = d->vv.data(), *vu = vc + second * tv * 128, *ac = d->av.data(), *au = ac + second * ta * 128;
         float* oa = out + (size_t)tv * 128;
         for (int c = 0; c < 128; ++c)
             for (int t = 0; t < tv; ++t) {

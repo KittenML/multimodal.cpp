@@ -6,6 +6,7 @@
 #include <cublasLt.h>
 #include <cublas_v2.h>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -109,6 +110,19 @@ int main(int argc, char** argv) {
     };
     std::vector<float> want, got;
     if (clip(0, want)) return 2;
+    // One pass must give what two passes with equal contexts give. Not to the bit: cuBLASLt can pick another algorithm
+    // for another number of rows.
+    const std::vector<float> uncond = u;
+    u = c;
+    if (clip(0, got)) return 2;
+    std::vector<float> one(n);
+    ltx25_request alone{W, H, F, A, T, S, 25.f, sigmas.data(), c.data(), nullptr, nullptr};
+    expect(!ltx25_dit_begin(e, &alone) && !ltx25_dit_velocity(e, 0, x.data(), 3.f, one.data()), "one pass failed");
+    double off = 0, size = 0;
+    for (size_t i = 0; i < n; ++i) off += std::pow(one[i] - got[i], 2), size += std::pow(got[i], 2);
+    printf("one pass against two equal ones: %.1e of the size\n", std::sqrt(off / size));
+    expect(size > 0 && off <= 1e-6 * size, "one pass is different");
+    u = uncond;
     unsigned long long graph_memory = 0;
     cudaDeviceGetGraphMemAttribute(0, cudaGraphMemAttrReservedMemHigh, &graph_memory);
     ltx25_dit_release(e);

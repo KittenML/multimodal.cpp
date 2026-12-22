@@ -644,6 +644,7 @@ __global__ void ltx_out_norm(float* x, const float* table, const float* emb, con
 // audio.
 struct Clip {
     int tv, ta, tc;
+    int passes = 2;  // conditional, or conditional and unconditional in one batch
     std::vector<float> v_pos, a_pos;
     std::vector<float> sigmas;  // sigma of every step
     std::vector<float> v_scale{1.f};
@@ -802,7 +803,7 @@ class Dit {
     // Everything that does not depend on the latents: rotary tables, and the modulation of every step (the timestep
     // networks are 1.8 GB, so they run once per schedule and leave).
     void prepare(const Clip& r, const float* v_ctx, const float* a_ctx) {
-        const int B = 2, S = (int)r.sigmas.size(), K = (int)r.v_scale.size();
+        const int B = r.passes, S = (int)r.sigmas.size(), K = (int)r.v_scale.size();
         Uploader& U = up_;
         Pool& P = clip;
         auto up = [&](const void* s, size_t n) {
