@@ -1371,7 +1371,8 @@ private:
     }
 
     // Closing a socket with unread bytes resets the connection, and the client can lose an answer it has not read yet.
-    // So end our side, then read what the client still sends until it closes, for at most a second.
+    // So end our side, then read what the client still sends until it closes. This stops after one to two seconds, so
+    // a client that uploads longer than that can still lose the answer.
     static void drain(socket_t socket) {
 #ifdef _WIN32
         ::shutdown(socket, SD_SEND);
