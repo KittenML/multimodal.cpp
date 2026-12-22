@@ -174,6 +174,14 @@ multimodal ps
 multimodal stop kokoro
 ```
 
+## Pauses in speech
+
+`[pause:4s]`, `[pause:1.5s]` and `[pause:500ms]` leave that much silence, with every speech model.
+
+```sh
+multimodal run kokoro "Breathe in. [pause:4s] And out." -o calm.wav
+```
+
 ## Saved voices
 
 Models that copy a voice take the name of a saved one. Save it on the [local page](server.md), over [HTTP](server.md#save-a-voice), or by copying two files to `~/.multimodal/voices`: `anna.wav`, a mono 16-bit recording of 5 to 30 seconds, and `anna.txt` with its words.

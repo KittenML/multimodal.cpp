@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "multimodal.h"  // the core C ABI (core/include): status codes shared with every plugin
+#include "vc/split_audio.h"
 
 namespace vc {
 
@@ -66,6 +67,10 @@ struct TtsParams {
   int64_t deadline_ns = 0;
   static Error parse(const json& body, TtsParams* out, size_t max_input_chars);
 };
+
+// Cuts a text at its "[pause:1.5s]" marks: the parts with words in them, and the seconds of silence before each part and
+// after the last. Both stay empty for a text without a mark.
+Error split_pauses(const std::string& text, std::vector<AudioPiece>* parts, std::vector<double>* pauses);
 
 struct AsrParams {
   std::string model, language, prompt, request_id;
