@@ -1,6 +1,7 @@
 #include "qwen_image_21_checkpoint.h"
 
 #include "cpu_gemm.h"
+#include "fast_f16_sums.h"
 #include "ggml_cpu_backend.h"
 #include "minimax_h3_weights.h"
 #include "weight_ring.h"
@@ -171,7 +172,8 @@ struct QwenImage21Checkpoint::Storage {
 };
 
 QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transformer,
-                                             ggml_backend* backend, bool widen_cpu_weights, bool stream_blocks)
+                                             ggml_backend* backend, bool widen_cpu_weights, bool stream_blocks,
+                                             bool float16_blocks)
     : storage_(std::make_unique<Storage>()) {
   if (!storage_->context) throw std::runtime_error("could not allocate Qwen Image 2.1 checkpoint metadata");
   // transformer is either a converted GGUF file or the publisher's Safetensors directory.
@@ -196,6 +198,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   // (checked exact while loading) and the graph widens them back to F32 on the device before each FP32 matmul
   // (cast_denoise_weights). This halves the pinned host memory and the upload bytes; the FP32 arithmetic is unchanged.
   bool narrow_streamed = false;
+  bool float16 = false;  // for the matrices of the blocks
   // On the CPU, such an F32 file is held as BF16 too when the CPU GEMM reads it: half the memory and the same products.
   const bool cpu = is_cpu_backend(backend) && !stream_blocks;
   bool narrow_cpu = cpu && !widen_cpu_weights && cpu_gemm_kernel() != CpuGemm::none;
@@ -214,6 +217,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     const auto type_for = [&](bool one_dimensional, ggml_type stored) {
       if ((narrow_streamed || narrow_cpu) && !one_dimensional && stored == GGML_TYPE_F32) return GGML_TYPE_BF16;
       if (one_dimensional) return GGML_TYPE_F32;
+      if (float16 && stored == GGML_TYPE_BF16) return GGML_TYPE_F16;
       return widen_cpu_weights ? qwen_image_21_cpu_weight_type(stored) : stored;
     };
     const size_t bytes = width * rows * sizeof(ggml_bf16_t);
@@ -274,6 +278,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     const auto* backend_name = backend ? ggml_backend_name(backend) : nullptr;
     narrow_streamed = gguf && !widen_cpu_weights && backend_name && std::string_view(backend_name).starts_with("ROCm");
   }
+  float16 = float16_blocks && !stream_blocks;
   blocks_.reserve(kBlocks);
   for (int index = 0; index < kBlocks; ++index) {
     const auto prefix = "transformer_blocks." + std::to_string(index) + '.';
@@ -320,6 +325,14 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     load_to_host(locations);
     return;
   }
+  // BF16 values that become F16 on the device cross the bus as they are.
+  std::vector<ggml_tensor*> bfloat16_bytes;
+  const auto as_stored = [](const WeightLocation& location) {
+    return location.tensor->type == location.stored ||
+           (location.tensor->type == GGML_TYPE_F16 && location.stored == GGML_TYPE_BF16);
+  };
+  for (const auto& location : locations)
+    if (as_stored(location) && location.tensor->type != location.stored) bfloat16_bytes.push_back(location.tensor);
   auto* accelerator = ggml_backend_get_device(backend);
   if (gguf && WeightRing::available(accelerator)) {
     // Device weights kept at their stored type cross the bus from several reader threads; the loop below does the rest.
@@ -327,7 +340,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     std::vector<std::vector<WeightRing::Copy>> groups;
     std::vector<const MiniMaxH3Weight*> sources;
     const auto direct = [&](const WeightLocation& location) {
-      return location.tensor->buffer == storage_->buffer.get() && location.tensor->type == location.stored;
+      return location.tensor->buffer == storage_->buffer.get() && as_stored(location);
     };
     for (const auto& location : locations) {
       if (!direct(location)) continue;
@@ -349,7 +362,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     const size_t unit = ggml_type_size(location.stored), chunk = kChunk / unit * unit;
     // Streamed F32 blocks are stored as BF16: every value must have a zero low half, so the narrowing is exact.
     const bool narrow = location.stored == GGML_TYPE_F32 && location.tensor->type == GGML_TYPE_BF16;
-    const bool widen = !narrow && location.tensor->type != location.stored;  // F32 weights are filled from the stored type
+    const bool widen = !narrow && !as_stored(location);  // F32 weights are filled from the stored type
     if (narrow && !announced_narrow) {
       announced_narrow = true;
       std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"streamed transformer blocks "
@@ -393,6 +406,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
       position += count;
     }
   }
+  bfloat16_to_float16_in_place(backend, bfloat16_bytes);
 }
 
 QwenImage21Checkpoint::~QwenImage21Checkpoint() = default;

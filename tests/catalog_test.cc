@@ -286,6 +286,8 @@ int main(int argc, char** argv) {
       require(options.at("offload") == "auto", "Qwen Image on AMD GPUs should stream the transformer when it does not fit");
       require(options.value("bf16_denoise_gemm", false) == (std::string(tag) == "bf16"),
               "Only the BF16 Qwen Image transformer uses BF16 matrix products");
+      const auto cuda = mm::runner_config(qwen_image, qwen_image.precisions.at(tag), "cuda", path).at("models").at(0).at("options");
+      require(cuda.value("float16_sums", false), "Qwen Image may add up products in F16 on NVIDIA GPUs");
     }
     const auto image_shared = std::filesystem::path("Qwen-Image-2.1-GGUF/shared");
     for (const auto& [tag, precision] : qwen_image.precisions) {

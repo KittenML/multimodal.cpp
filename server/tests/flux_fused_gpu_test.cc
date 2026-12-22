@@ -1,5 +1,6 @@
 // FLUX fused block on the GPU: its matmul and attention kernels must give the CPU's FP32 result for every weight type of the
-// packs. The token counts leave partly filled tiles in every kernel.
+// packs, and with F16 sums where the GPU has them. The token counts leave partly filled tiles in every kernel.
+#include "fast_f16_sums.h"
 #include "flux_image_3.h"
 
 #include <ggml.h>
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -28,7 +30,10 @@ struct Inputs {
   std::vector<int32_t> positions;
 };
 
-std::vector<float> run(ggml_backend_t backend, const Inputs& in, ggml_type type) {
+// The packs ask for F16 activations on AMD GPUs only.
+bool reads_float16_activations(ggml_backend_t backend) { return std::string_view(ggml_backend_name(backend)).starts_with("ROCm"); }
+
+std::vector<float> run(ggml_backend_t backend, const Inputs& in, ggml_type type, bool float16_sums = false) {
   ggml_context* ctx = ggml_init({size_t(8) << 20, nullptr, true});
   vc::media::FluxImage3BlockWeights weights{};
   std::array<ggml_tensor*, 3> matrices;
@@ -47,7 +52,8 @@ std::vector<float> run(ggml_backend_t backend, const Inputs& in, ggml_type type)
   const std::array segments{vc::media::FluxImage3Segment{in.tokens, row(0), row(1)}};
   auto* output = vc::media::flux_image_3_fused_block(ctx, hidden, segments, row(2), positions, weights);
   vc::media::flux_image_3_bfloat16_matmuls(ctx, output);
-  vc::media::flux_image_3_float16_activations(ctx, output);
+  if (reads_float16_activations(backend)) vc::media::flux_image_3_float16_activations(ctx, output);
+  if (float16_sums) vc::media::flux_image_3_float16_sums(ctx, output);
   auto* graph = ggml_new_graph(ctx);
   ggml_build_forward_expand(graph, output);
   auto* buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
@@ -111,17 +117,26 @@ int main() {
       }
       const auto want = run(cpu, in, GGML_TYPE_F32);
       for (size_t i = 0; i < 3; ++i) in.matrices[i] = matrices[i];
-      const auto got = run(gpu, in, type);
-      double error = 0, change = 0;
-      for (size_t i = 0; i < std::min(want.size(), got.size()); ++i) {
-        error += std::pow(double(got[i]) - want[i], 2);
-        change += std::pow(double(want[i]) - in.hidden[i], 2);
+      double plain = 0;
+      for (const bool float16_sums : {false, true}) {
+        if (float16_sums && !vc::media::has_fast_f16_sums(gpu)) continue;
+        const auto got = run(gpu, in, type, float16_sums);
+        double error = 0, change = 0;
+        for (size_t i = 0; i < std::min(want.size(), got.size()); ++i) {
+          error += std::pow(double(got[i]) - want[i], 2);
+          change += std::pow(double(want[i]) - in.hidden[i], 2);
+        }
+        const double relative = std::sqrt(error / change);
+        const bool float16 = reads_float16_activations(gpu) ? type != GGML_TYPE_BF16 : type == GGML_TYPE_F16 && float16_sums;
+        // F16 activations keep 11 bits; BF16 ones 8, and so do those that a quantized matmul rounds to 8 bits per 32 values
+        double limit = float16 ? 2e-3 : type == GGML_TYPE_BF16 ? 1e-2 : 1.5e-2;
+        if (float16_sums) limit = std::min(limit, 1.05 * plain);  // F16 sums must not cost accuracy
+        else plain = relative;
+        const bool pass = !got.empty() && want.size() == got.size() && relative <= limit;
+        std::printf("%s %s%s, %d tokens: error %.2e of the block's update\n", pass ? "PASS" : "FAIL", ggml_type_name(type),
+                    float16_sums ? " with F16 sums" : "", int(tokens), relative);
+        ok &= pass;
       }
-      const double relative = std::sqrt(error / change);
-      // BF16 keeps 8 significant bits of every activation, the other packs read F16 activations
-      const bool pass = !got.empty() && want.size() == got.size() && relative <= (type == GGML_TYPE_BF16 ? 1e-2 : 2e-3);
-      std::printf("%s %s, %d tokens: error %.2e of the block's update\n", pass ? "PASS" : "FAIL", ggml_type_name(type), int(tokens), relative);
-      ok &= pass;
     }
   }
   ggml_backend_free(cpu);
