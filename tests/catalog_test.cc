@@ -122,6 +122,17 @@ int main(int argc, char** argv) {
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};
     require(mm::runner_config(ltx, ltx_q4, "metal", path).at("models").at(0).at("options") == metal_options,
             "LTX Metal runner options should match the verified preset");
+    for (const auto* backend : {"cuda", "rocm", "cpu", "metal"}) {
+      const bool slow = std::string_view(backend) == "cpu" || std::string_view(backend) == "metal";
+      const int frames = slow ? 9 : 49, steps = slow ? 6 : 20;
+      require(mm::param_default(ltx.params.at("frames"), backend) == frames &&
+                  mm::param_default(ltx.params.at("steps"), backend) == steps,
+              "LTX should default to a short test clip on CPU and Metal only");
+      const auto defaults = mm::runner_config(ltx, ltx_q4, backend, path).at("models").at(0).at("defaults");
+      require(defaults.value("num_frames", 49) == frames && defaults.value("steps", 20) == steps &&
+                  defaults.contains("negative_prompt"),
+              "the LTX server defaults should match the command line's");
+    }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",
             "LTX Metal should show a measured 7.7 GB process footprint");
