@@ -435,7 +435,11 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     const bool raw_pcm = speech && format == "pcm";
     if (stream_wav || raw_pcm) result.sample_rate = speech_rate(client, model.server_model, verbose);
     const bool text_stdout = asr && (output.empty() || output == "-");
-    const bool live_text = asr && stream && (!text_stdout || !json_output);
+    // KittenASR may replace a hypothesis. Emit its authoritative final text on plain stdout;
+    // the temporary output file can instead receive and replace live hypotheses safely.
+    const bool revisable_stdout = text_stdout && (model.id.starts_with("kitten-asr-") ||
+                                                   model.server_model.starts_with("kitten-asr-"));
+    const bool live_text = asr && stream && (!text_stdout || (!json_output && !revisable_stdout));
     Output destination(live_text && text_stdout ? "-" : (text_stdout ? "" : output));
     if (stream_wav) destination.write(vc::wav_header(result.sample_rate, 0), true);
 
@@ -499,6 +503,15 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             const auto type = event.value("type", "");
             if (type == "error") throw std::runtime_error(error_field(event, "message", "runner reported a streaming error"));
             if (type == "transcript.text.delta") text_delta(event.value("delta", ""));
+            if (type == "transcript.text.snapshot") {
+                const auto replacement = event.value("text", "");
+                if (replacement.starts_with(streamed_text)) text_delta(replacement.substr(streamed_text.size()));
+                else if (!text_stdout || revisable_stdout) {
+                    first_output();
+                    if (live_text) destination.replace_text(replacement);
+                    streamed_text = replacement;
+                }
+            }
             if (type == "transcript.text.done") {
                 result.text = event.value("text", "");
                 stream_done = true;

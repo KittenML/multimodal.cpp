@@ -1,0 +1,66 @@
+diff --git a/ggml/src/ggml-cpu/quants.c b/ggml/src/ggml-cpu/quants.c
+--- a/ggml/src/ggml-cpu/quants.c
++++ b/ggml/src/ggml-cpu/quants.c
+@@ -509,6 +509,8 @@
+     float dc = 0.f;
+ #if defined(__AVX2__)
+     __m256 sums = _mm256_setzero_ps();
++#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
++    float32x4_t sums = vdupq_n_f32(0.0f);
+ #endif
+     for (int i = 0; i < n / QK8_1; ++i) {
+         const float dx = GGML_CPU_FP16_TO_FP32(x[i].d);
+@@ -522,6 +524,11 @@
+         const __m256i pair = _mm256_maddubs_epi16(_mm256_abs_epi8(qx), _mm256_sign_epi8(qy, qx));
+         const __m256 prod = _mm256_cvtepi32_ps(_mm256_madd_epi16(pair, _mm256_set1_epi16(1)));
+         sums = _mm256_add_ps(sums, _mm256_mul_ps(prod, _mm256_set1_ps(dx * dy)));
++#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
++        int32x4_t products = vdupq_n_s32(0);
++        products = vdotq_s32(products, vld1q_s8(x[i].qs), vld1q_s8(y[i].qs));
++        products = vdotq_s32(products, vld1q_s8(x[i].qs + 16), vld1q_s8(y[i].qs + 16));
++        sums = vmlaq_n_f32(sums, vcvtq_f32_s32(products), dx * dy);
+ #else
+         int sum = 0;
+         for (int j = 0; j < QK8_1; ++j) {
+@@ -536,6 +543,8 @@
+     for (int j = 0; j < 8; ++j) {
+         dc += lanes[j];
+     }
++#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
++    dc += vaddvq_f32(sums);
+ #endif
+     *s = dc;
+ }
+@@ -555,6 +564,8 @@
+     const __m128i mask = _mm_set1_epi8(15);
+     const __m256i ones = _mm256_set1_epi16(1);
+     __m256 sums = _mm256_setzero_ps();
++#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
++    float32x4_t sums = vdupq_n_f32(0.0f);
+ #endif
+     for (int i = 0; i < n / QK8_1; ++i) {
+         const float dx = GGML_CPU_FP16_TO_FP32(x[i].d);
+@@ -570,6 +581,14 @@
+         const __m256i pair = _mm256_maddubs_epi16(qx, qy);
+         const __m256 prod = _mm256_cvtepi32_ps(_mm256_madd_epi16(pair, ones));
+         sums = _mm256_add_ps(sums, _mm256_mul_ps(prod, _mm256_set1_ps(dx * dy)));
++#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
++        const uint8x16_t packed = vld1q_u8(x[i].qs);
++        const int8x16_t low = vreinterpretq_s8_u8(vandq_u8(packed, vdupq_n_u8(15)));
++        const int8x16_t high = vreinterpretq_s8_u8(vshrq_n_u8(packed, 4));
++        int32x4_t products = vdupq_n_s32(0);
++        products = vdotq_s32(products, low, vld1q_s8(y[i].qs));
++        products = vdotq_s32(products, high, vld1q_s8(y[i].qs + 16));
++        sums = vmlaq_n_f32(sums, vcvtq_f32_s32(products), dx * dy);
+ #else
+         int sum = 0;
+         for (int j = 0; j < QK8_1/2; ++j) {
+@@ -585,6 +604,8 @@
+     for (int j = 0; j < 8; ++j) {
+         dc += lanes[j];
+     }
++#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
++    dc += vaddvq_f32(sums);
+ #endif
+     *s = dc;
+ }
