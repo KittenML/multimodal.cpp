@@ -87,6 +87,6 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ## Precision and memory
 
-CPU, CUDA and ROCm default to mixed F16 and Q8_0 weights, with an estimated 24 GB memory budget. Metal defaults to Q4_K, with an estimated 8.6 GB of unified memory. The BF16 pack takes about 23 GB of disk. BF16 used about 18 GB of CUDA device memory and 16 GB on ROCm. See `multimodal show wan2.2-ti2v-5b` for available precisions and [Build from source](../build.md#development-builds) for development builds.
+CPU, CUDA and ROCm default to mixed F16 and Q8_0 weights, with an estimated 24 GB memory budget. Metal defaults to Q4_K, with an estimated 8.6 GB of unified memory. The BF16 pack takes about 23 GB of disk. At 768x448 and 49 frames, a 24 GB card uses about 22 GB with the default weights and 17 GB with BF16. See `multimodal show wan2.2-ti2v-5b` for available precisions and [Build from source](../build.md#development-builds) for development builds.
 
 On ROCm, the video build adds switches that you set in the server's environment. `ED_BF16_ACT_ROUND=1` stores activations at BF16 precision, as the PyTorch pipeline does. `ED_ATTN_BF16_GEMM=1` also computes attention in BF16 with F32 accumulation, as PyTorch does, but runs slower than the default attention. On Instinct GPUs, `ED_BF16_GEMM_F32_OUT=1 ED_HIP_BLASLT=1` makes BF16 matrix products faster. Leave both off on Radeon RX 7000 GPUs, where they are about 2.5 times slower.

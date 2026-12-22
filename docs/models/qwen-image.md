@@ -65,7 +65,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `size`, or `width` and `height` | 32 to 1024, multiples of 32. `auto` gives an edit the shape of its last reference | 512x512 |
+| `size`, or `width` and `height` | 32 to 1024, multiples of 32. `auto` gives an edit the shape of its last reference | 512x512; an edit over HTTP: `auto` |
 | `output_resolution` | 32 to 1024, at least 256 for edits. Scales the references of an edit. Without a size, it also sets the size of the picture and must be a multiple of 32 | 1024 |
 | `steps` | 1 to 100 | 12 |
 | `seed` | 0 or more; -1 picks one and reports it | 417 |

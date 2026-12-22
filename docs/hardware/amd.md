@@ -72,7 +72,9 @@ Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benc
 | Whisper large-v3-turbo | RX 7900 XTX · ROCm | **298.9 ms** | CTranslate2 618.3 ms · OpenAI PyTorch 535.0 ms |
 | Qwen3-ASR 0.6B | RX 7900 XTX · ROCm | **408.5 ms** | audio.cpp 776.9 ms · Official PyTorch 1,217.5 ms |
 | IndicConformer 600M | RX 7900 XTX · ROCm | **57.68 ms** | IndicConformer.cpp 124.68 ms · Official NeMo 443.20 ms |
-| FLUX.3 Klein | RX 7900 XTX · ROCm (Ryzen 9 3900X) | 1,732.9 ms (opt-in BF16 matrix inputs) · 3,537.2 ms (default FP32 matrix route) | Official PyTorch eager **1,631.4 ms** |
+| FLUX.3 Klein | RX 7900 XTX · ROCm | **10,171 ms** | stable-diffusion.cpp 13,847 ms · Official PyTorch (torch.compile) 13,120 ms |
+| Qwen Image 2.1 | RX 7900 XTX · ROCm | 17,901 ms | stable-diffusion.cpp 33,387 ms · Official PyTorch (torch.compile) **17,594 ms** |
+| Wan2.2 TI2V-5B | RX 7900 XTX · ROCm | **29,170 ms** (default weights) · **30,880 ms** (BF16) | stable-diffusion.cpp 68,360 ms (default weights) · Official PyTorch (torch.compile) 57,630 ms (BF16) |
 | LTX-2.5 | Instinct MI350X · ROCm (EPYC 9755) | **14,686.3 ms** | stable-diffusion.cpp 32,178.2 ms |
 | LTX-2.5 | Instinct MI350X · ROCm (EPYC 9755) | 20,062.7 ms (BF16 activations and attention) | Official PyTorch (baseline default precision) **11,684.1 ms** |
 
