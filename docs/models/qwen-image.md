@@ -59,6 +59,30 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > transparent.png
 ```
 
+### Generation settings
+
+Set any of these with `--set name=value`, or under the same name in the HTTP request. `size`, `steps` and `seed` also have flags of their own.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `size`, or `width` and `height` | 32 to 1024, multiples of 32. `auto` gives an edit the shape of its last reference | 512x512 |
+| `output_resolution` | 32 to 1024, at least 256 for edits. Scales the references of an edit. Without a size, it also sets the size of the picture | 1024 |
+| `steps` | 1 to 100 | 12 |
+| `seed` | 0 or more; -1 picks one and reports it | 417 |
+| `negative_prompt` | text | none |
+| `guidance_scale` | above 0, up to 100. Works together with a negative prompt | 1 |
+
+```sh
+multimodal run qwen-image-2.1 'A red kite over a grassy field' --size 512x384 --steps 20 --seed -1 --set guidance_scale=4 --set negative_prompt=blurry -o settings.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","size":"512x384","steps":20,"seed":-1,"guidance_scale":4,"negative_prompt":"blurry"}' \
+  | jq -er .image_b64 | base64 -d > settings.png
+```
+
 ## Precision and memory
 
 BF16 is the default and uses about 34 GB of disk. The ready precisions share a text encoder, VAE and tokenizer. On NVIDIA GPUs, budget about 18 GB of GPU memory for BF16 generation and 23 GB for editing one image at 1024x1024. On AMD GPUs, a 16 GB card is enough. When the whole model does not fit, the transformer stays in system memory (about 16 GB of it), and 1024x1024 generation needs about 5 GB of GPU memory and editing one image about 9 GB. On Apple silicon, Q8_0 (the default there) and Q4_K run on Metal and the CPU; Metal reads the transformer blocks from the mapped file, so a 16 GB Mac is enough. Q8_0 downloads about 25 GB and Q4_K about 20 GB. See `multimodal show qwen-image-2.1` for available precisions. For conversion and runtime builds, see [Build from source](../build.md#development-builds).

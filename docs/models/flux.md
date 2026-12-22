@@ -63,6 +63,31 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > layout.png
 ```
 
+### Generation settings
+
+Set any of these with `--set name=value`, or under the same name in the HTTP request. `size`, `steps` and `seed` also have flags of their own.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `size`, or `width` and `height` | 64 to 1024, multiples of 16; `auto` leaves the size to the model | 512x512 |
+| `steps` | 1 to 100 | 16 |
+| `seed` | 0 or more; -1 picks one and reports it | 417 |
+| `boxes` | a list of [layout boxes](#layout-boxes) | none |
+| `guidance_scale` | 1, the value this distilled model was made for | 1 |
+
+```sh
+multimodal run flux 'A red kite over a grassy field' --size 768x512 --steps 8 --seed -1 -o settings.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"flux","prompt":"A red kite over a grassy field","size":"768x512","steps":8,"seed":-1}' \
+  | jq -er .image_b64 | base64 -d > settings.png
+```
+
+For `--offload`, FLUX treats a size such as `12GB` like `auto`.
+
 ## Precision and memory
 
 Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 uses about 10 GB of device memory at 1024×1024, and Q4_K uses about 7.5 GB; ROCm uses about the same. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.

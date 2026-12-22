@@ -96,10 +96,10 @@ void json_response(httplib::Response& response, int status, const json& value) {
 }
 
 void error_response(httplib::Response& response, int status, std::string message,
-                    std::string hint, std::string code) {
-  json_response(response, status, {{"error", {{"message", std::move(message)},
-                                             {"hint", std::move(hint)},
-                                             {"code", std::move(code)}}}});
+                    std::string hint, std::string code, const std::string& param = {}) {
+  json error{{"message", std::move(message)}, {"hint", std::move(hint)}, {"code", std::move(code)}};
+  if (!param.empty()) error["param"] = param;
+  json_response(response, status, {{"error", std::move(error)}});
 }
 
 double quantity(const std::string& text, const std::string& flag,
@@ -241,7 +241,7 @@ class RunnerPool {
         auto config = runner_config(model, precision, device.backend, files);
         select_gpu(config, device.backend, device.index);
         auto& entry = config["models"].at(0);
-        if (options_.threads) entry["options"]["threads"] = options_.threads;
+        if (options_.threads) set_threads(entry, options_.threads);
         if (!offload.is_null()) entry["options"]["offload"] = offload;
         std::ofstream output(path);
         output << config.dump(2) << '\n';
@@ -662,7 +662,8 @@ constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
 // The OpenAI SDK and Open WebUI upload image edits as a form. The runner takes JSON with base64 images.
 json image_form(const httplib::Request& request) {
     constexpr std::string_view typed[] = {"n", "width", "height", "steps", "seed", "noise_seed", "guidance_scale",
-                                          "min_generation_area", "output_resolution", "prompt_upsampling", "boxes"};
+                                          "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
+                                          "stream", "output_compression"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
@@ -910,9 +911,22 @@ std::string proxy_text(const json& value) {
 ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
     const auto body = proxy_json(request);
     auto inputs = body.value("inputs", json::object());
-    auto params = body.value("params", json::object());
-    if (!inputs.is_object() || !params.is_object())
+    const auto given = body.value("params", json::object());
+    if (!inputs.is_object() || !given.is_object())
         invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name");
+    if (model.kind == "image" || model.kind == "video") {
+        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params"};
+        for (const auto& [key, value] : body.items()) {
+            if (!value.is_null() && std::find(accepted.begin(), accepted.end(), key) == accepted.end())
+                invalid_proxy_input("'" + key + "' is not a field of this request",
+                                    "send settings in params and files in inputs; see GET /v1/models/" + model.id);
+        }
+    }
+    auto params = json::object();
+    for (const auto& [key, value] : given.items()) {
+        if (!params.emplace(param_name(model, key), value).second)
+            invalid_proxy_input("'" + key + "' sets a param that is already set under its other name", "send one of the two");
+    }
 
     for (auto field : {"task", "prompt"}) {
         if (body.contains(field) && !body.at(field).is_string())
@@ -1540,10 +1554,13 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
     response.headers = end_to_end_headers(runner.response.headers);
     response.headers.erase("Content-Encoding");
     const int status = runner.response.status;
+    const auto param = lookup("param", "");
     error_response(response, status,
                    lookup("message", "The model runner returned HTTP " + std::to_string(status) + "."),
-                   lookup("hint", status >= 500 ? "Check the runner log and retry." : "Check the request and model parameters."),
-                   lookup("code", "runner_error"));
+                   lookup("hint", status >= 500 ? "Check the runner log and retry."
+                                  : param.empty() ? "Check the request and model parameters."
+                                                  : "Check the value of '" + param + "'."),
+                   lookup("code", "runner_error"), param);
 }
 
 void proxy_http(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,

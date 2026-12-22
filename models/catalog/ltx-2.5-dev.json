@@ -43,13 +43,13 @@
     "steps": {"type": "int", "min": 1, "max": 250, "default": 6, "flag": "--steps", "server": "steps"},
     "seed": {
       "type": "int",
-      "min": 0,
+      "min": -1,
       "max": 9223372036854775807,
       "default": 84037,
       "flag": "--seed",
       "server": "seed"
     },
-    "guidance": {"type": "float", "max": 100, "default": 3, "server": "guidance_scale"},
+    "guidance": {"type": "float", "min": 0.01, "max": 100, "default": 3, "server": "guidance_scale"},
     "flow_shift": {"type": "float", "status": "planned", "min": 0, "max": 20, "server": "flow_shift"},
     "audio": {"type": "bool", "default": true, "server": "audio"},
     "audio_start_time": {"type": "float", "min": 0, "max": 3600, "server": "audio_start_time"},

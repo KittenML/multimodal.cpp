@@ -111,6 +111,8 @@ if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
   mm_target(mm_catalog_test)
   add_test(NAME mm_catalog_test COMMAND mm_catalog_test "${PROJECT_SOURCE_DIR}/models/catalog")
   set_tests_properties(mm_catalog_test PROPERTIES LABELS cpu)
+  mm_add_test(mm_media_fields_test SOURCES media_fields_test.cc LIBS nlohmann_json::nlohmann_json LABELS cpu)
+  target_include_directories(mm_media_fields_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")
   if(Python3_Interpreter_FOUND)
     add_test(NAME mm_catalog_config_test COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_multimodal_catalog.py" --root "${PROJECT_SOURCE_DIR}"

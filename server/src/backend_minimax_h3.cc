@@ -101,6 +101,7 @@ class MiniMaxH3Backend final : public Backend {
     }
     if (const auto error = check_settings(settings)) return error;
     if (!request.reference.empty()) request.image_references.push_back(std::move(request.reference));
+    if (request.image_references.size() > 2) return invalid("image", "MiniMax-H3-Image accepts up to two references");
     return worker_.submit(request.deadline_ns, std::move(sink),
                           [this, p = std::move(request), settings = std::move(settings)]() { return run(p, settings); }, handle);
   }

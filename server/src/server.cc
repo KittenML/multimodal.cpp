@@ -38,6 +38,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -54,6 +55,7 @@
 #endif
 
 #include "host.h"
+#include "media_fields.h"
 #include "metrics.h"
 #include "util.h"
 
@@ -628,6 +630,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   try {
     const auto body = json::parse(req_.body());
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
+    if (const auto refused = vc::refused_media_field(body, task)) return send_error(invalid(refused->first, refused->second));
     p.model = body.value("model", srv_.host->sole_media_model(task));
     p.prompt = body.value("prompt", "");
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
@@ -686,7 +689,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     };
     for (const auto* axis : {"width", "height"})
       if (const auto error = numeric(axis, 32, 4096)) return send_error(error);
-    if (body.contains("size")) {
+    // "auto" leaves the size to the model, as no size does.
+    if (body.contains("size") && !(task == "image" && body.at("size") == "auto")) {
       const auto size = body.at("size").get<std::string>();
       const auto split = size.find('x');
       if (split == std::string::npos) return send_error(invalid("size", "expected width and height separated by x"));
@@ -703,13 +707,18 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       }
     }
     if (const auto error = numeric("steps", 1, 250)) return send_error(error);
-    if (const auto error = numeric("seed", 0, INT64_MAX)) return send_error(error);
+    if (const auto error = numeric("seed", -1, INT64_MAX)) return send_error(error);
     if (task == "image") {
       if (const auto error = numeric("min_generation_area", 1024, 4096 * 4096)) return send_error(error);
       if (const auto error = numeric("output_resolution", 32, 4096)) return send_error(error);
     }
     if (const auto error = numeric("num_frames", 1, 625)) return send_error(error);
     if (const auto error = numeric("noise_seed", 0, INT64_MAX)) return send_error(error);
+    // -1 draws a seed, unless noise_seed already names one. The reply's "effective" block reports it.
+    if (const auto seed = p.settings.find("seed"); seed != p.settings.end() && *seed == -1) {
+      if (p.settings.contains("noise_seed")) p.settings.erase(seed);
+      else *seed = int64_t(std::random_device{}());
+    }
     for (const auto& [key, max] : std::array<std::pair<const char*, double>, 3>{{{"guidance_scale", 100}, {"fps", 120}, {"flow_shift", 20}}}) {
       if (!body.contains(key)) continue;
       const auto& value = body[key];

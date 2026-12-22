@@ -15,26 +15,27 @@
     "image": {"types": ["png"], "tasks": ["i2v"], "required": true, "server": "image"}
   },
   "params": {
-    "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 4096},
-    "height": {"type": "int", "server": "height", "default": 320, "min": 32, "max": 4096},
-    "frames": {"type": "int", "server": "num_frames", "default": 9, "min": 1, "max": 625},
+    "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 4096, "step": 32},
+    "height": {"type": "int", "server": "height", "default": 320, "min": 32, "max": 4096, "step": 32},
+    "size": {"type": "size", "server": "size", "min": 32, "max": 4096, "step": 32, "flag": "--size"},
+    "frames": {"type": "int", "server": "num_frames", "default": 9, "min": 1, "max": 625, "step": 4},
     "fps": {"type": "int", "server": "fps", "default": 24, "min": 1, "max": 120},
     "steps": {"type": "int", "server": "steps", "default": 6, "min": 1, "max": 250, "flag": "--steps"},
     "seed": {
       "type": "int",
       "server": "seed",
       "default": 84037,
-      "min": 0,
+      "min": -1,
       "max": 9223372036854775807,
       "flag": "--seed"
     },
-    "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 6, "min": 0, "max": 100},
+    "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 6, "min": 0.01, "max": 100},
     "negative_prompt": {
       "type": "string",
       "server": "negative_prompt",
       "default": "text, subtitles, distorted shapes, frozen motion, clipping"
     },
-    "flow_shift": {"type": "float", "server": "flow_shift", "default": 3, "min": 0, "max": 20}
+    "flow_shift": {"type": "float", "server": "flow_shift", "default": 3, "min": 0.01, "max": 20}
   },
   "outputs": {"formats": ["mp4"], "default": "mp4", "stream": false},
   "route": "/v1/clips",
