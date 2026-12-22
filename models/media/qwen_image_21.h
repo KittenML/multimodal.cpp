@@ -10,10 +10,12 @@ struct ggml_tensor;
 
 namespace vc::media {
 
-// True when the CPU projection GEMM (AVX2 + FMA, FP32 accumulation) runs host-resident weight matmuls. It reads
-// BF16 weights directly, so the CPU transformer then keeps its GGUF BF16 weights instead of expanding them to F32.
+// True when the CPU GEMM (cpu_gemm.h) runs the products of host-resident weights. It reads BF16 weights directly, so the
+// CPU transformer then keeps its GGUF BF16 weights instead of expanding them to F32.
 // Set MM_QWEN_IMAGE_CPU_GEMM=0 before launch to force ggml's CPU matmul.
 bool qwen_image_21_cpu_gemm_available();
+// True when round_inputs below makes the CPU GEMM faster.
+bool qwen_image_21_cpu_gemm_rounds();
 
 // weight [in, out] x input [in, tokens] -> [out, tokens] with FP32 accumulation: the CPU projection GEMM for
 // host-resident F32/BF16 weights when available, ggml_mul_mat otherwise.
@@ -68,7 +70,7 @@ struct QwenImage21Conditioning {
   std::array<ggml_tensor*, 4> modulation;
 };
 
-// Joint indices select projected text rows followed by projected image rows.
+// Joint indices select projected text rows followed by projected image rows. Without an image the text rows are the result.
 ggml_tensor* qwen_image_21_project_input(ggml_context* context,
                                        ggml_tensor* text,
                                        ggml_tensor* image,
@@ -79,11 +81,13 @@ ggml_tensor* qwen_image_21_project_input(ggml_context* context,
 // timestep used by the text and reference-image tokens.
 std::array<float, 256> qwen_image_21_timestep(float timestep);
 
+// Without timestep indices every token shares the single timestep: the modulation is one broadcast row.
 QwenImage21Conditioning qwen_image_21_condition(ggml_context* context,
                                                ggml_tensor* timesteps,
                                                ggml_tensor* timestep_indices,
                                                const QwenImage21ProjectionWeights& weights);
 
+// Without timestep indices the hidden rows are the target rows of one timestep.
 ggml_tensor* qwen_image_21_project_output(ggml_context* context,
                                         ggml_tensor* hidden,
                                         ggml_tensor* embedding,
@@ -100,21 +104,24 @@ struct QwenImage21AttentionWeights {
   ggml_tensor* key_norm;
 };
 
-// Keys and values of the target-independent edit prefix (text and reference tokens), per block.
+// Keys and values of the target-independent prefix (text and reference tokens), per block.
 // keys: [head width, prefix tokens, heads]; values: [prefix tokens, head width, heads].
+// With flash attention both are F16 [head width, heads, prefix tokens].
 struct QwenImage21PrefixKV {
   ggml_tensor* keys;
   ggml_tensor* values;
 };
 
-// transpose_values (CPU only) computes the attention-value product with queries as GEMM rows (padded to 16), and runs
-// both attention products through the CPU projection GEMM when it is available (FP32 accumulation).
+// transpose_values (CPU only) has queries as GEMM rows (padded to 16) in the attention-value product.
+// rotary_table (CPU GEMM only, from cpu_rotary_table) replaces the graph of small operations by the fused ones in
+// cpu_gemm.h; transpose_values is then unused.
+// round_inputs (CPU only) rounds the inputs of BF16 projections to BF16 where that is faster (cpu_gemm_rounds).
 // Positions hold integer frame, height, and width coordinates for each token.
 // Scale and gate are the (1 + scale) and tanh(gate) rows from qwen_image_21_condition.
 // The additive mask uses [key, query] dimensions and covers text and image blocks.
-// flash_queries > 0 (accelerators): the last flash_queries query rows, whose mask rows are all zero (the target image),
-// run through ggml_flash_attn_ext without a mask (F16 keys and values, F32 softmax and accumulation); earlier rows keep
-// the masked F32 path on their own mask rows. Not combined with prefix or transpose_values.
+// flash (accelerators) runs ggml_flash_attn_ext with F16 keys and values and an F32 softmax: with a capture the rows are the
+// whole masked prefix, with a prefix they are target rows, which see every key and need no mask (GGML HIP has its
+// cooperative-matrix kernel only for that case). Not combined with transpose_values.
 ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    ggml_tensor* hidden,
                                    ggml_tensor* scale,
@@ -125,7 +132,9 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    const QwenImage21PrefixKV* prefix = nullptr,
                                    std::span<ggml_tensor*> capture = {},
                                    bool transpose_values = false,
-                                   int64_t flash_queries = 0);
+                                   bool flash = false,
+                                   bool round_inputs = false,
+                                   ggml_tensor* rotary_table = nullptr);
 
 struct QwenImage21FeedForwardWeights {
   ggml_tensor* projection;
@@ -138,7 +147,8 @@ ggml_tensor* qwen_image_21_feed_forward(ggml_context* context,
                                       ggml_tensor* hidden,
                                       ggml_tensor* scale,
                                       ggml_tensor* gate,
-                                      const QwenImage21FeedForwardWeights& weights);
+                                      const QwenImage21FeedForwardWeights& weights,
+                                      bool round_inputs = false);
 
 struct QwenImage21BlockWeights {
   QwenImage21AttentionWeights attention;
@@ -159,6 +169,6 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
                                      std::span<const QwenImage21PrefixKV> prefixes = {},
                                      std::span<ggml_tensor*> capture = {},
                                      bool transpose_values = false,
-                                     bool flash_attention = false);
+                                     bool round_inputs = false);
 
 }  // namespace vc::media

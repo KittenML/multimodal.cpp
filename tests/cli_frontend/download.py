@@ -11,7 +11,7 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import time
 
 
@@ -27,6 +27,7 @@ def main(executable):
     seen = []
     mode = "resume"
     broken = {"count": 0}
+    held, release_held = Event(), Event()
 
     class Mirror(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -82,6 +83,10 @@ def main(executable):
                 status = 401
             elif authorization not in (None, "Bearer loopback-test-token"):
                 status, body = 403, b"Permission denied for wrong-loopback-token"
+            elif mode == "hold" and not release_held.is_set():
+                held.set()
+                release_held.wait(20)
+                status, body = 200, payload
             elif mode == "bad checksum":
                 status, body = 200, b"bad"
             elif mode == "resume" and byte_range == "bytes=19-":
@@ -221,6 +226,41 @@ def main(executable):
                 old_record.write_text(json.dumps([asset]), encoding="utf-8")
                 cli("rm", "fixture-old")
                 assert not dest.exists() and not old_record.exists()
+
+                # `rm` of another model finishes while a pull is running, and keeps a file the pull claimed.
+                other = "layout-map.json"
+                manifest["id"] = "fixture-other"
+                manifest["precisions"]["q8_0"].update(files=[other, asset], aliases=[])
+                (catalog / "fixture-other.json").write_text(json.dumps(manifest), encoding="utf-8")
+                dest.with_name(other).write_bytes(b"other weights")
+                mode = "hold"
+                pulling = subprocess.Popen([executable, "pull", "fixture-one"], env={**env, "HF_TOKEN": token},
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    assert held.wait(10), "the pull did not start"
+                    partial.write_bytes(payload[:19])
+                    cli("rm", "fixture-other", timeout=8)
+                    assert not dest.with_name(other).exists() and partial.exists()
+                    release_held.set()
+                    _, error = pulling.communicate(timeout=20)
+                finally:
+                    release_held.set()
+                    pulling.kill()
+                    pulling.wait()
+                assert pulling.returncode == 0 and dest.read_bytes() == payload, error
+
+                # A pull that fails gives up its claim, and keeps the reference of an earlier pull of the same model.
+                cli("pull", "fixture-two")
+                manifest["id"] = "fixture-two"
+                (catalog / "fixture-two.json").write_text(json.dumps(manifest), encoding="utf-8")
+                assert "HTTP 404" in cli("pull", "fixture-two", token=token, code=3).stderr
+                cli("rm", "fixture-one")
+                assert dest.exists(), "a failed second pull lost the reference of the first"
+                manifest["precisions"]["q8_0"]["files"] = [asset]
+                (catalog / "fixture-two.json").write_text(json.dumps(manifest), encoding="utf-8")
+                assert "HTTP 404" in cli("pull", "fixture-other", token=token, code=3).stderr
+                cli("rm", "fixture-two")
+                assert not dest.exists(), "a failed pull kept its claim"
 
                 mode = "bad checksum"
                 failure = cli("pull", "fixture-one", token=token, code=3)

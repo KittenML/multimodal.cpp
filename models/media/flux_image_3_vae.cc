@@ -55,6 +55,13 @@ class VaeGraph {
   }
 
   ggml_tensor* normalize(ggml_tensor* input, const std::string& name) const {
+    if (direct_convolution_) {  // GPU ops broadcast per channel: same values without two transposed copies
+      const auto channels = [&](const char* suffix) {
+        return ggml_reshape_3d(context_, weights_.at(name + suffix), 1, 1, input->ne[2]);
+      };
+      auto* norm = ggml_mul(context_, ggml_group_norm(context_, input, 32, 1e-6f), channels(".weight"));
+      return ggml_add(context_, norm, channels(".bias"));
+    }
     auto* norm = channels_first(ggml_group_norm(context_, input, 32, 1e-6f));
     return spatial_first(ggml_add(context_, ggml_mul(context_, norm, weights_.at(name + ".weight")),
                                   weights_.at(name + ".bias")));
@@ -135,8 +142,8 @@ struct FluxImage3Vae::Storage {
   Tensors weights;
 };
 
-FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode)
-    : storage_(std::make_unique<Storage>()), direct_decode_(direct_decode) {
+FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode)
+    : storage_(std::make_unique<Storage>()), direct_decode_(direct_decode), direct_encode_(direct_encode) {
   MiniMaxH3Weights checkpoint_weights(checkpoint);
   if (!storage_->context) throw std::runtime_error("FLUX VAE tensor context allocation failed");
   const auto add = [&](const std::string& name) {
@@ -184,7 +191,7 @@ ggml_tensor* FluxImage3Vae::encode(ggml_context* context, ggml_tensor* pixels, g
   if (pixels->type != GGML_TYPE_F32 || pixels->ne[2] != 3 || pixels->ne[3] != 1 ||
       pixels->ne[0] % 8 != 0 || pixels->ne[1] % 8 != 0)
     throw std::invalid_argument("FLUX VAE needs one RGB FP32 image with dimensions divisible by eight");
-  return VaeGraph(context, storage_->weights, false, graph).encode(pixels);
+  return VaeGraph(context, storage_->weights, direct_encode_, graph).encode(pixels);
 }
 
 ggml_tensor* FluxImage3Vae::decode(ggml_context* context, ggml_tensor* latent, ggml_cgraph* graph) const {

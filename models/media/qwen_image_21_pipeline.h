@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -31,6 +32,12 @@ struct QwenImage21Reference {
 // The edit model preserves the source aspect ratio at the requested reference area.
 QwenImage21Extent qwen_image_21_reference_extent(QwenImage21Extent source, int output_resolution);
 
+// The device cannot hold what a request needs. With streamed denoising blocks a request needs about 13 GB less.
+class QwenImage21OutOfMemory : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
 class QwenImage21Pipeline {
  public:
   explicit QwenImage21Pipeline(const std::filesystem::path& checkpoint,
@@ -41,7 +48,8 @@ class QwenImage21Pipeline {
                                bool stream_text_weights = false, bool cpu_blas = false,
                                bool stream_denoise_blocks = false, bool cache_edit_prefix = false,
                                bool transpose_attention_values = false, bool direct_vae_convolution = false,
-                               bool bf16_denoise_gemm = false, bool flash_attention = false);
+                               bool bf16_denoise_gemm = false, bool flash_attention = false,
+                               bool accelerator_text = false);
   ~QwenImage21Pipeline();
 
   QwenImage21Output generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
