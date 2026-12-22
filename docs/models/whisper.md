@@ -128,16 +128,22 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Word timestamps
 
-Start the [standalone Whisper server](../build.md#development-builds) with `"word_timestamps": true` and `"flash_attention": false` in the model's `server.json` options. Word timestamps remain unverified on ROCm.
+Request start and end times for each word in verbose JSON. The first such request loads a second copy of the model for alignment, which stays loaded. It needs free device memory (host memory on CPU) for the model file plus 1 GiB, about 2.5 GiB for F16, and `multimodal serve` does not count it when it plans memory for other models. If it does not fit, the request fails and other requests keep working. Word timestamps do not use VAD, and `vad=true` with them is refused. Android and iOS need the load option below. Word timestamps remain unverified on ROCm.
+
+```sh
+multimodal run whisper-large-v3-turbo speech.wav --set timestamps=word -o words.verbose_json
+```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
-  -F model=whisper-turbo -F file=@speech.wav -F response_format=verbose_json \
-  -F 'timestamp_granularities[]=word' -o words.verbose_json
+  -F model=whisper-large-v3-turbo -F file=@speech.wav \
+  -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
 ```
+
+On a [standalone server](../build.md#development-builds), the load option `"word_timestamps": true` loads the aligning model at start instead (one copy, but every request then runs the alignment), and `false` refuses word timestamps.
 
 ## Precisions and memory
 
-Available tags are `f16` (default), `f32`, `bf16`, `q8_0` and `q4_k`. F16 used about 2.4 GB of CUDA device memory and 1.9 GB of process memory with Metal. See `multimodal show whisper-large-v3-turbo` for other memory figures.
+Available tags are `f16` (default), `f32`, `bf16`, `q8_0` and `q4_k`. F16 used about 2.4 GB of CUDA device memory and 1.9 GB of process memory with Metal. See `multimodal show whisper-large-v3-turbo` for other memory figures. A request with a larger `beam_size` than any before is refused when there is no room for the larger cache (70 MiB at the default beam size of 5), because whisper.cpp cannot recover if growing it fails.
 
 [Build from source](../build.md) · [iPhone setup](../hardware/iphone.md)

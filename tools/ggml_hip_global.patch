@@ -1,0 +1,15 @@
+diff --git a/src/ggml-backend-dl.cpp b/src/ggml-backend-dl.cpp
+index a65cf00..f39bcfa 100644
+--- a/src/ggml-backend-dl.cpp
++++ b/src/ggml-backend-dl.cpp
+@@ -32,7 +32,9 @@ const char * dl_error() {
+ #else
+ 
+ dl_handle * dl_load_library(const fs::path & path) {
+-    dl_handle * handle = dlopen(path.string().c_str(), RTLD_NOW | RTLD_LOCAL);
++    // ROCm on WSL2: librocdxg looks up HSA symbols globally, so the HIP backend and its runtime cannot be local.
++    const bool hip = path.filename().string().find("ggml-hip") != std::string::npos;
++    dl_handle * handle = dlopen(path.string().c_str(), RTLD_NOW | (hip ? RTLD_GLOBAL : RTLD_LOCAL));
+     return handle;
+ }
+ 

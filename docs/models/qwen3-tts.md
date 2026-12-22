@@ -33,6 +33,8 @@ Base clones a voice from a reference recording. Save a mono PCM WAV up to 60 sec
 multimodal run qwen3-tts-base 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
 ```
 
+The HTTP examples use `jq`.
+
 ```sh
 base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
   '{"model":"qwen3-tts-base","input":"Hello there.","reference_text":$transcript,"response_format":"wav","reference_audio_b64":.}' |

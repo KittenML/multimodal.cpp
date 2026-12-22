@@ -38,7 +38,7 @@ if(MM_VIENEU_CPU AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
       VERBATIM)
     add_custom_target(mm_vieneu_frontend DEPENDS "${_vn_fe_lib}")
     add_dependencies(mm_model_vieneu mm_vieneu_frontend)
-    set(_vn_src "${_vn}/plugin_cpu.cc" "${_vn}/perth.cc" "${_vn}/vieneu_cpu.cpp" "${_vn}/codec/moss_codec.cpp")
+    set(_vn_src "${_vn}/plugin_cpu.cc" "${_vn}/perth.cc" "${_vn}/vieneu_cpu.cpp" "${_vn}/codec/moss_codec.cpp" "${_vn}/vcpk.cc")
     target_sources(mm_model_vieneu PRIVATE ${_vn_src})
     # Exactness: no FMA contraction outside the explicit intrinsics (the LM is bit-identical to its initial build;
     # prompt embeddings repeat numpy's fp32 adds). MWAITX is compiled in and used only when CPUID reports it.

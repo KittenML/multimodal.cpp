@@ -37,6 +37,19 @@ typedef struct kasr_params {
     int32_t repack;           /* 1: let ggml repack weights for this CPU (default), 0: keep the file layout */
 } kasr_params;
 
+/* Optional per-context load configuration. Existing kasr_params and kasr_load
+ * remain unchanged. Initialise each field through kasr_default_load_tuning;
+ * -1 inherits the existing process environment/default for that field. */
+typedef struct kasr_load_tuning {
+    uint32_t struct_size;
+    int32_t conv_group_chunks;  /* -1 inherit, 0 whole convolution group, 1..16 bounded group */
+    int32_t adaptive_ctx;       /* -1 inherit, 0 off, 1 file growth, 2 live and file growth */
+    int32_t initial_ctx;        /* -1 inherit, 512/768/1024 initial adaptive capacity */
+    int32_t ctx_step;           /* -1 inherit, 0 original full-tier growth, 256 bounded growth */
+    int32_t ubatch;             /* -1 inherit, 1 through n_batch physical prompt microbatch */
+    int32_t demand_encoder;     /* -1 inherit, 0 ordinary warmup, 1 demand-sized encoder */
+} kasr_load_tuning;
+
 typedef struct kasr_result {
     const int32_t * tokens;   /* generated token ids (owned by the context until the next call) */
     int32_t n_tokens;
@@ -68,8 +81,16 @@ KASR_API const char * kasr_info(kasr_ctx * ctx);
 
 KASR_API kasr_params  kasr_default_params(void);
 KASR_API kasr_ctx *   kasr_load(const char * decoder_gguf, const char * encoder_gguf, const kasr_params * params);
+KASR_API kasr_load_tuning kasr_default_load_tuning(void);
+KASR_API kasr_ctx *   kasr_load_with_tuning(const char * decoder_gguf, const char * encoder_gguf,
+                                            const kasr_params * params, const kasr_load_tuning * tuning);
 KASR_API void         kasr_free(kasr_ctx * ctx);
+/* Change decoder thread counts between calls. The caller serializes context operations.
+ * Encoder threads remain fixed at load. A true change discards cached decoding state. */
 KASR_API int32_t      kasr_set_threads(kasr_ctx * ctx, int32_t n_threads, int32_t n_threads_batch);
+/* Select prompt-boundary cancellation callbacks for live progress calls on this context.
+ * -1 retains the legacy diagnostic environment, 0 disables, 1 enables. Set between calls. */
+KASR_API int32_t      kasr_set_stream_preempt(kasr_ctx * ctx, int32_t enabled);
 
 /* Transcribes one window of 16 kHz mono float audio with greedy decoding.
  * The prompt is head + <audio> + tail, where <audio> is the encoded audio between the model's audio start and end
@@ -81,6 +102,17 @@ KASR_API int32_t      kasr_transcribe(kasr_ctx * ctx, const float * pcm, int32_t
                                       const char * head, const char * tail,
                                       const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
                                       kasr_result * out);
+
+/* Optional progress callback while processing a whole or growing window. The token array is borrowed
+ * for the callback only, and may be NULL with zero tokens before decoding; return zero to stop.
+ * draft has the same verified-prefix behavior as kasr_transcribe.
+ * stream_id = 0 uses ordinary whole-window decoding. */
+typedef int32_t (*kasr_progress_callback)(const int32_t * tokens, int32_t n_tokens, void * user_data);
+KASR_API int32_t      kasr_transcribe_progress(kasr_ctx * ctx, const float * pcm, int32_t n_samples,
+                                              const char * head, const char * tail,
+                                              const int32_t * draft, int32_t n_draft, int32_t max_new_tokens,
+                                              int64_t stream_id, kasr_progress_callback progress, void * user_data,
+                                              kasr_result * out);
 
 /* Transcribes n windows of 16 kHz mono float audio with greedy decoding, decoding up to n_slots of them together:
  * one decode step advances every window in flight by one token, so the decoder's weights are read once per step

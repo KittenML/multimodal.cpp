@@ -1,5 +1,6 @@
 // Voices: voices.kt2n in memory (see voice_blob.h). CPU only.
 #include "voice_blob.h"
+#include "../core/container.h"
 
 #include <algorithm>
 #include <charconv>
@@ -328,15 +329,27 @@ std::vector<uint8_t> write_voices_blob(const VoicesBlob& blob) {
 VoicesBlob parse_voices_blob(const void* data, size_t len, bool verify_sha256) {
   const uint8_t* p = static_cast<const uint8_t*>(data);
   if (!p || len < kHeader) fail("shorter than the 64-byte header");
-  if (std::memcmp(p, kMagic, 8) != 0) fail("bad magic");
-  if (rd<uint32_t>(p + 8) != 1 || rd<uint32_t>(p + 12) != 0) fail("unsupported version/flags");
-  for (int i = 56; i < 64; ++i)
-    if (p[i]) fail("reserved header bytes are not zero");
-  uint64_t meta_off = rd<uint64_t>(p + 16), meta_len = rd<uint64_t>(p + 24), data_off = rd<uint64_t>(p + 32),
-           data_len = rd<uint64_t>(p + 40), file_len = rd<uint64_t>(p + 48);
-  if (meta_off != kHeader || meta_len > len || data_off != align_up(kHeader + meta_len) || data_len % kAlign ||
-      file_len != len || data_off > file_len || data_off + data_len != file_len)
-    fail("bad offsets/lengths");
+  uint64_t meta_off, meta_len, data_off, data_len;
+  const bool gguf = kt2n::container::is_gguf(p, len);
+  if (gguf) {
+    try {
+      const auto l = kt2n::container::gguf_layout(p, len, {kMagic, 8});
+      meta_off = l.meta_off, meta_len = l.meta_len, data_off = l.data_off, data_len = l.data_len;
+    } catch (const std::exception& e) {
+      fail(e.what());
+    }
+  } else {
+    if (std::memcmp(p, kMagic, 8) != 0) fail("bad magic");
+    if (rd<uint32_t>(p + 8) != 1 || rd<uint32_t>(p + 12) != 0) fail("unsupported version/flags");
+    for (int i = 56; i < 64; ++i)
+      if (p[i]) fail("reserved header bytes are not zero");
+    meta_off = rd<uint64_t>(p + 16), meta_len = rd<uint64_t>(p + 24), data_off = rd<uint64_t>(p + 32),
+    data_len = rd<uint64_t>(p + 40);
+    const uint64_t file_len = rd<uint64_t>(p + 48);
+    if (meta_off != kHeader || meta_len > len || data_off != align_up(kHeader + meta_len) || data_len % kAlign ||
+        file_len != len || data_off > file_len || data_off + data_len != file_len)
+      fail("bad offsets/lengths");
+  }
   std::string_view mb(reinterpret_cast<const char*>(p + meta_off), meta_len);
   json::Value meta;
   try {
@@ -345,7 +358,7 @@ VoicesBlob parse_voices_blob(const void* data, size_t len, bool verify_sha256) {
     fail(std::string("metadata: ") + e.what());
   }
   if (!meta.is_object() || canonical_json(meta) != mb) fail("metadata is not canonical JSON");
-  for (uint64_t i = meta_off + meta_len; i < data_off; ++i)
+  for (uint64_t i = meta_off + meta_len; !gguf && i < data_off; ++i)
     if (p[i]) fail("non-zero padding after the metadata");
   const json::Value& fmt = need(meta, "format", "metadata");
   const json::Value& ver = need(meta, "version", "metadata");

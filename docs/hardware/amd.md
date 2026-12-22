@@ -28,7 +28,7 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 The installer picks ROCm when it finds an AMD GPU and `/dev/kfd`. To choose ROCm explicitly, run this instead.
 
 ```sh
-sh install.sh --backend rocm
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --backend rocm
 ```
 
 ### WSL2
@@ -37,7 +37,7 @@ Install the compatible Windows driver and ROCDXG. [ROCm on WSL2](https://rocm.do
 
 ```sh
 export HSA_ENABLE_DXG_DETECTION=1
-sh install.sh --backend rocm
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --backend rocm
 ```
 
 ## Run
