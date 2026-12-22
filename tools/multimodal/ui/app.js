@@ -81,7 +81,7 @@ function advice(m) {
   return other ? `${why} ${other.id} should fit.` : why;
 }
 const load = p => p.download_bytes ? `Download ${size(p.missing_bytes || p.download_bytes)}` : "Download";
-const manifest = async id => S.manifests[id] ??= await (await api("/v1/models/" + encodeURIComponent(id))).json();
+const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
@@ -181,7 +181,35 @@ async function remove(key) {
 }
 const problem = error => `<p class="problem"><b>${esc(error.message)}</b>${esc(error.hint ?? "")}</p>`;
 
-// Settings of the chosen model
+// Settings of the chosen model. They stay for the next visit, so some may no longer fit after an update.
+try { [S.values, S.format, S.picked = {}] = JSON.parse(store.get("settings")) ?? [{}, "wav"]; } catch { /* first visit */ }
+function tidy(m) {
+  for (const [name, set] of Object.entries(S.values[m.id] ?? {})) {
+    const p = m.params[name];
+    if (p?.values && !(name === "voice" && refRole(m)) && !p.values.some(v => String(v) === String(set)) || set > p?.max || set < p?.min) delete S.values[m.id][name];
+  }
+  return m;
+}
+// Settings saved under a name, with their model. They are read anew each time, because another tab may have saved some.
+const presets = () => { try { return JSON.parse(store.get("presets")) ?? []; } catch { return []; } };
+const presetsHere = () => presets().filter(p => p.kind === S.kind);
+function keepPreset(remove) {
+  const field = $("#preset"), name = field.value.trim(), kind = S.kind;
+  if (!name) return field.focus();
+  const rest = presets().filter(p => p.kind !== kind || p.name !== name);
+  if (!remove) rest.push({kind, name, model: S.model, key: keyOf(S.model), values: {...S.values[S.model]}, format: S.format});
+  store.set("presets", JSON.stringify(rest));
+  if (presetsHere().some(p => p.name === name) === remove) return note("The browser could not keep this change.");
+  S.preset = remove ? "" : name;
+  note(remove ? `${name} is deleted.` : `${name} is saved.`);
+  openMenu("settings");
+}
+async function usePreset(name) {
+  const preset = presetsHere().find(p => p.name === name);
+  if (preset && !await restore(preset, true)) return;
+  S.preset = preset ? name : "";
+  openMenu("settings");
+}
 const LABEL = {timestamps: "Times for every", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", duration_sec: "Length in seconds", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an edited picture"};
 const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height"]; // the shape and size set those
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
@@ -599,7 +627,8 @@ const MENU = {
   },
   settings() {
     const m = S.manifests[S.model], entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !(name in m.inputs) && !fixed(m.params[name]) && name !== "frames");
-    return `<div class="fields">${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${m.tasks.includes("translate") ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}<label>Precision${precisions(entry)}</label>${S.kind === "transcription" || formats(m).length < 2 ? "</div>" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label></div>`}`;
+    const saved = presetsHere(), set = Object.keys(S.values[m.id] ?? {}).some(name => name !== "voice");
+    return `<div class="fields">${saved.length ? `<h2>Saved settings</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${m.tasks.includes("translate") ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}<label>Precision${precisions(entry)}</label>${S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="Name of these settings" placeholder="Name these settings to keep them" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">Save</button></div>${set || saved.some(p => p.name === S.preset) ? `<div class="chips">${set ? `<button type="button" class="chip" data-act="defaults">Use the defaults</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">Delete ${esc(S.preset)}</button>` : ""}</div>` : ""}</div>`;
   },
   save: saveMenu,
 };
@@ -729,8 +758,9 @@ async function restore(take, edit) { // the model and settings a result was made
   if (S.ref && S.saved.includes(voice)) return note("Save the new recording first, or remove it.");
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values};
-  S.format = take.format;
+  if (take.kind === "speech") S.format = take.format;
   await choose(take.model);
+  if (S.manifests[take.model]) tidy(S.manifests[take.model]);
   const lost = S.manifests[take.model] && gone(S.manifests[take.model], voice);
   if (lost) { delete S.values[take.model].voice; note(`The voice ${voice} was deleted.`); }
   drawBox();
@@ -808,6 +838,9 @@ document.addEventListener("click", async event => {
   else if (d.voices) useVoices(d.voices, S.manifests[S.model]);
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
   else if (d.act === "theme") theme(true);
+  else if (d.preset) usePreset(d.preset);
+  else if (d.act === "preset-keep" || d.act === "preset-delete") keepPreset(d.act === "preset-delete");
+  else if (d.act === "defaults") { const {voice} = S.values[S.model]; S.values[S.model] = voice ? {voice} : {}; S.preset = ""; drawBox(); openMenu("settings"); }
   else if (d.act === "earlier") { S.shown += 50; drawTakes(); }
   else if (d.act === "copy") navigator.clipboard.writeText($("pre", menu).textContent).then(() => note("Copied."), () => note("Select the text to copy it."));
 });
@@ -845,6 +878,7 @@ document.addEventListener("pointerup", event => {
   play(take, Math.max(0, Math.min(.999, (event.clientX - left) / width)) * take.seconds);
 });
 document.addEventListener("keydown", event => {
+  if (event.key === "Enter" && event.target.id === "preset") return keepPreset(false);
   const slider = event.target.closest?.(".wave"), by = {ArrowLeft: -2, ArrowRight: 2}[event.key];
   if (event.key === "Escape" && S.menu) closeMenu(S.menu);
   else if (event.target.id === "voice-name" && event.key === "Enter") { event.preventDefault(); $("#voice-save").click(); }
@@ -861,10 +895,16 @@ for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(
   if (S.kind in PICTURES) addRefs([...event.dataTransfer.files]); else if (S.kind === "transcription") useFile(sound); else if (refRole(m)) useRecording(sound);
 });
 document.addEventListener("paste", ({clipboardData: {files}}) => { if (S.kind in PICTURES && S.page !== "models" && files.length) addRefs([...files]); });
-addEventListener("resize", () => { if (S.menu) closeMenu(); grow(); });
+// The keyboard of a phone changes the size too, and must not close the menu someone types in.
+addEventListener("resize", () => { if (S.menu && (matchMedia("(pointer:fine)").matches || !menu.contains(document.activeElement))) closeMenu(); grow(); });
 addEventListener("hashchange", route);
 // A browser allows six connections to one server. A tab nobody looks at gives its event stream back.
-document.addEventListener("visibilitychange", () => { if (document.hidden) { events?.close(); events = null; } else follow(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return follow();
+  events?.close();
+  events = null;
+  store.set("settings", JSON.stringify([S.values, S.format, S.picked]));
+});
 
 theme();
 matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
