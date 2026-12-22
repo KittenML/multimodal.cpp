@@ -1183,7 +1183,7 @@ void HttpSession::deliver_headers(const json& h) {
     active_ = false;
     log_done(500, "error", json{{"code", "encoder_unavailable"}});
     return send_error(vc::Error::make(MM_ERR_INTERNAL, 500, "encoder_unavailable",
-                                      "response_format " + format_ + " needs the server's encoder (ffmpeg), which failed"),
+                                      "response_format " + format_ + " needs FFmpeg, which failed; install it on the server or use wav"),
                       false);
   }
   begin_stream(ctype_);
