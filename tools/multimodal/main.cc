@@ -283,6 +283,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (error) throw CliError(3, "could not remove " + dir.string(), error.message());
       if (fs::is_empty(dir.parent_path(), error) && !error) fs::remove(dir.parent_path(), error);
     } else {
+      // An older release recorded this precision under its own model name; drop that record too.
+      for (const auto& old : model->manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
+        remove_files(files_dir, {}, {}, old + "--" + precision.tag);
       removed = remove_files(files_dir, precision.files, {}, key);
     }
     if (options.json) {
