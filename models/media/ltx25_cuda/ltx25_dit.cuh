@@ -1,0 +1,850 @@
+// LTX-2.5 video+audio denoiser on CUDA. Written from Lightricks' LTX-2 reference (c3a7efb): model.py, transformer.py,
+// transformer_args.py, rope.py. Precision: Q8_0 weights with Q8_0-quantized inputs and F32 sums; attention F16 q/k/v
+// with F32 sums; everything else F32.
+#pragma once
+#include "ltx_block_kernels.cuh"
+#include <cublas_v2.h>
+#include <gguf.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <cstring>
+#include <exception>
+#include <functional>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace ltx25 {
+struct OutOfMemory : std::runtime_error {
+    explicit OutOfMemory(const char* s = "this clip does not fit in free device memory") : std::runtime_error(s) {}
+};
+// CUDA keeps each thread's last error until it is read. After an error we hand the clip over, and ggml would take ours
+// for its own and abort, so read it before throwing.
+inline void ck(cudaError_t e, const char* f, int l) {
+    if (e == cudaSuccess) return;
+    cudaGetLastError();
+    if (e == cudaErrorMemoryAllocation) throw OutOfMemory();
+    throw std::runtime_error(std::string(f) + ":" + std::to_string(l) + ": " + cudaGetErrorString(e));
+}
+inline void ck(cublasStatus_t e, const char* f, int l) {
+    if (e == CUBLAS_STATUS_SUCCESS) return;
+    cudaGetLastError();
+    if (e == CUBLAS_STATUS_ALLOC_FAILED) throw OutOfMemory();
+    throw std::runtime_error(std::string(f) + ":" + std::to_string(l) + ": " + cublasGetStatusString(e));
+}
+#define LTX_CK(x) ::ltx25::ck((x), __FILE__, __LINE__)
+constexpr int kH = 32, kDV = 4096, kDA = 2048, kBlocks = 48;
+
+struct Src {  // a tensor in the GGUF file; ggml type and dimension order
+    int type;
+    int64_t ne[4];
+    size_t bytes;
+    int fd;
+    size_t off;
+};
+using Find = std::function<Src(const std::string&)>;
+
+// ---- device memory, freed together ----
+// Free memory is checked first: Windows and WSL do not fail an allocation that is too big, they move some process's
+// memory to system RAM and everything slows down.
+constexpr size_t kMargin = 256u << 20;
+inline void* device_alloc(size_t n) {
+    size_t f, t;
+    LTX_CK(cudaMemGetInfo(&f, &t));
+    if (f < n + kMargin) throw OutOfMemory();
+    void* d;
+    LTX_CK(cudaMalloc(&d, n));
+    return d;
+}
+struct Pool {
+    Pool() = default;
+    Pool(const Pool&) = delete;
+    std::vector<void*> p;
+    size_t bytes = 0;
+    char* arena = nullptr;
+    size_t used = 0, cap = 0;
+    bool plan = false;  // plan: only add up sizes, so one exact arena can follow
+    void* raw(size_t n) {
+        n = (std::max<size_t>(n, 16) + 255) & ~size_t(255);
+        bytes += n;
+        if (plan) return nullptr;
+        if (arena) {
+            if (used + n > cap) throw std::runtime_error("LTX-2.5: weight arena is too small");
+            void* d = arena + used;
+            used += n;
+            return d;
+        }
+        void* d = device_alloc(n);
+        p.push_back(d);
+        return d;
+    }
+    void reserve(size_t n) {
+        arena = (char*)device_alloc(n);
+        p.push_back(arena);
+        cap = n;
+        used = bytes = 0;
+        plan = false;
+    }
+    template <class T>
+    T* get(size_t n) {
+        T* d = (T*)raw(n * sizeof(T));
+        if (d) LTX_CK(cudaMemsetAsync(d, 0, n * sizeof(T)));
+        return d;
+    }
+    void clear() {
+        for (void* d : p) cudaFree(d);
+        p.clear();
+        bytes = used = cap = 0;
+        arena = nullptr;
+        plan = false;
+    }
+    ~Pool() { clear(); }
+};
+
+// Q8_0 rows (34-byte groups: F16 scale + 32 int8) -> the GEMM's 128-row x 64-column tiles. One CTA per row.
+__global__ void ltx_tile_rows(const uint16_t* __restrict__ q, WStage* __restrict__ out, int m0, int K) {
+    const int m = m0 + blockIdx.x, l = m & 127, nk = K / 64;
+    for (int k = threadIdx.x; k < K / 32; k += blockDim.x) {
+        const uint16_t* s = q + ((size_t)blockIdx.x * (K / 32) + k) * 17;
+        WStage& w = out[(size_t)(m >> 7) * nk + (k >> 1)];
+        *(uint16_t*)&w.s[l][k & 1] = s[0];
+        for (int h = 0; h < 2; ++h) {
+            uint16_t* d = (uint16_t*)&w.v[swz(l, (k & 1) * 2 + h)];
+            for (int i = 0; i < 8; ++i) d[i] = s[1 + h * 8 + i];
+        }
+    }
+}
+
+// Host -> device. Each thread reads 2 MB into its own pinned buffer and sends it while it reads the next 2 MB. Pieces
+// this small stay in the CPU cache: 30 GB/s from the page cache on a Ryzen 9950X3D, against 21 GB/s with two 64 MB
+// buffers, which go out to RAM and back.
+struct Uploader {
+    Uploader(const Uploader&) = delete;
+    static constexpr int kThreads = 4;
+    static constexpr size_t kPiece = 2u << 20;
+    struct Piece {
+        char* dst;
+        const char* mem;
+        int fd;
+        size_t off, n;
+    };
+    char *pin = nullptr, *scratch = nullptr;
+    size_t cap = 0;
+    cudaStream_t st[kThreads];
+    cudaEvent_t ev[kThreads][2];
+    std::vector<Piece> todo;
+    std::vector<Src> want;
+    std::map<size_t, char*> held;  // file offset -> tensor in scratch
+    Uploader() {
+        LTX_CK(cudaHostAlloc((void**)&pin, kThreads * 2 * kPiece, 0));
+        for (int i = 0; i < kThreads; ++i) {
+            LTX_CK(cudaStreamCreate(&st[i]));
+            for (auto& e : ev[i]) LTX_CK(cudaEventCreate(&e));
+        }
+    }
+    ~Uploader() {
+        release();
+        for (int i = 0; i < kThreads; ++i) {
+            cudaStreamDestroy(st[i]);
+            for (auto& e : ev[i]) cudaEventDestroy(e);
+        }
+        cudaFreeHost(pin);
+    }
+    void release() {
+        cudaDeviceSynchronize();
+        cudaFree(scratch);
+        scratch = nullptr;
+        cap = 0;
+    }
+    char* tmp(size_t n) {
+        if (n > cap) {
+            release();
+            scratch = (char*)device_alloc(n);
+            cap = n;
+        }
+        return scratch;
+    }
+    void add(void* dst, const void* mem, size_t n, int fd = -1, size_t off = 0) {
+        for (size_t o = 0; o < n; o += kPiece)
+            todo.push_back(
+                {(char*)dst + o, mem ? (const char*)mem + o : nullptr, fd, off + o, std::min(kPiece, n - o)});
+    }
+    void run() {  // returns when every added piece is on the device
+        LTX_CK(cudaDeviceSynchronize());
+        int gpu;
+        LTX_CK(cudaGetDevice(&gpu));
+        std::atomic<size_t> next{0};
+        std::exception_ptr failed[kThreads];
+        auto work = [&](int w) {
+            try {
+                LTX_CK(cudaSetDevice(gpu));
+                for (int b = 0;; b ^= 1) {
+                    const size_t i = next++;
+                    if (i >= todo.size()) break;
+                    const Piece& p = todo[i];
+                    char* d = pin + (w * 2 + b) * kPiece;
+                    LTX_CK(cudaEventSynchronize(ev[w][b]));
+                    if (p.mem)
+                        memcpy(d, p.mem, p.n);
+                    else
+                        for (size_t g = 0; g < p.n;) {
+                            const ssize_t k = pread(p.fd, d + g, p.n - g, p.off + g);
+                            if (k < 0 && errno == EINTR) continue;
+                            if (k <= 0) throw std::runtime_error("LTX-2.5: cannot read the weights file");
+                            g += k;
+                        }
+                    LTX_CK(cudaMemcpyAsync(p.dst, d, p.n, cudaMemcpyHostToDevice, st[w]));
+                    LTX_CK(cudaEventRecord(ev[w][b], st[w]));
+                }
+                LTX_CK(cudaStreamSynchronize(st[w]));
+            } catch (...) {
+                failed[w] = std::current_exception();
+                next = todo.size();
+            }
+        };
+        std::vector<std::thread> t;
+        if (todo.size() > 1)
+            for (int w = 1; w < kThreads; ++w) t.emplace_back(work, w);
+        work(0);
+        for (auto& x : t) x.join();
+        todo.clear();
+        for (auto& e : failed)
+            if (e) {
+                cudaDeviceSynchronize();
+                std::rethrow_exception(e);
+            }
+    }
+    void copy(void* dst, const void* mem, size_t n) {
+        add(dst, mem, n);
+        run();
+    }
+    // Reads all tensors in `want` into device scratch together: a block has 84, many of them tiny.
+    void fetch() {
+        size_t n = 0;
+        for (auto& t : want) n += (t.bytes + 255) & ~size_t(255);
+        char* d = tmp(n);
+        held.clear();
+        for (auto& t : want) {
+            held[t.off] = d;
+            add(d, nullptr, t.bytes, t.fd, t.off);
+            d += (t.bytes + 255) & ~size_t(255);
+        }
+        want.clear();
+        run();
+    }
+    const char* get(const Src& t) {
+        auto i = held.find(t.off);
+        if (i != held.end()) return i->second;
+        char* d = tmp(t.bytes);
+        add(d, nullptr, t.bytes, t.fd, t.off);
+        run();
+        return d;
+    }
+};
+
+struct Mat {
+    WStage* w = nullptr;
+    int M = 0, K = 0;
+};
+inline float* load_f32(Pool& P, Uploader& U, std::initializer_list<Src> ts) {  // concatenated
+    size_t n = 0;
+    for (auto& t : ts) {
+        if (t.type != GGML_TYPE_F32) throw std::runtime_error("LTX-2.5: expected an F32 tensor");
+        n += t.bytes;
+    }
+    float* d = (float*)P.raw(n);
+    if (P.plan) {
+        U.want.insert(U.want.end(), ts);
+        return d;
+    }
+    size_t o = 0;
+    for (auto& t : ts) {
+        LTX_CK(cudaMemcpyAsync((char*)d + o, U.get(t), t.bytes, cudaMemcpyDeviceToDevice));
+        o += t.bytes;
+    }
+    return d;
+}
+inline Mat load_q8(Pool& P, Uploader& U, std::initializer_list<Src> ts) {  // concatenated along rows
+    Mat a;
+    for (auto& t : ts) {
+        if (t.type != GGML_TYPE_Q8_0 || (a.K && a.K != t.ne[0]) || t.ne[0] % 64)
+            throw std::runtime_error("LTX-2.5: expected matching Q8_0 tensors");
+        a.K = (int)t.ne[0];
+        a.M += (int)t.ne[1];
+    }
+    a.w = P.get<WStage>((size_t)((a.M + 127) / 128) * (a.K / 64));
+    if (P.plan) {
+        U.want.insert(U.want.end(), ts);
+        return a;
+    }
+    int m = 0;
+    for (auto& t : ts) {
+        const char* s = U.get(t);
+        ltx_tile_rows<<<(int)t.ne[1], 64>>>((const uint16_t*)s, a.w, m, a.K);
+        m += (int)t.ne[1];
+    }
+    LTX_CK(cudaGetLastError());
+    return a;
+}
+
+struct Proj {
+    Mat all, qg, kv, out;
+    float *b_all = nullptr, *b_qg = nullptr, *b_kv = nullptr, *b_out = nullptr, *qn = nullptr, *kn = nullptr;
+    int D = 0, DH = 0;
+};
+struct Block {
+    Proj v1, v2, a1, a2, av, va;
+    Mat f1, f2, g1, g2;
+    float *bg1, *bg2, *sv, *sa, *pv, *pa, *cv, *ca;
+    static Block load(Pool& P, Uploader& U, const Find& w) {
+        auto proj = [&](const std::string& p, int D, bool self) {
+            Proj o;
+            o.D = D;
+            o.DH = D / kH;
+            auto W = [&](const char* s) { return w(p + s + ".weight"); };
+            auto B = [&](const char* s) { return w(p + s + ".bias"); };
+            if (self) {
+                o.all = load_q8(P, U, {W("to_q"), W("to_k"), W("to_v"), W("to_gate_logits")});
+                o.b_all = load_f32(P, U, {B("to_q"), B("to_k"), B("to_v"), B("to_gate_logits")});
+            } else {
+                o.qg = load_q8(P, U, {W("to_q"), W("to_gate_logits")});
+                o.b_qg = load_f32(P, U, {B("to_q"), B("to_gate_logits")});
+                o.kv = load_q8(P, U, {W("to_k"), W("to_v")});
+                o.b_kv = load_f32(P, U, {B("to_k"), B("to_v")});
+            }
+            o.qn = load_f32(P, U, {W("q_norm")});
+            o.kn = load_f32(P, U, {W("k_norm")});
+            o.out = load_q8(P, U, {W("to_out.0")});
+            o.b_out = load_f32(P, U, {B("to_out.0")});
+            return o;
+        };
+        Block b;
+        b.v1 = proj("attn1.", kDV, true);
+        b.v2 = proj("attn2.", kDV, false);
+        b.a1 = proj("audio_attn1.", kDA, true);
+        b.a2 = proj("audio_attn2.", kDA, false);
+        b.av = proj("audio_to_video_attn.", kDA, false);
+        b.va = proj("video_to_audio_attn.", kDA, false);
+        b.f1 = load_q8(P, U, {w("ff.net.0.proj.weight")});
+        b.f2 = load_q8(P, U, {w("ff.net.2.weight")});
+        b.g1 = load_q8(P, U, {w("audio_ff.net.0.proj.weight")});
+        b.g2 = load_q8(P, U, {w("audio_ff.net.2.weight")});
+        b.bg1 = load_f32(P, U, {w("audio_ff.net.0.proj.bias")});
+        b.bg2 = load_f32(P, U, {w("audio_ff.net.2.bias")});
+        b.sv = load_f32(P, U, {w("scale_shift_table")});
+        b.sa = load_f32(P, U, {w("audio_scale_shift_table")});
+        b.pv = load_f32(P, U, {w("prompt_scale_shift_table")});
+        b.pa = load_f32(P, U, {w("audio_prompt_scale_shift_table")});
+        b.cv = load_f32(P, U, {w("scale_shift_table_a2v_ca_video")});
+        b.ca = load_f32(P, U, {w("scale_shift_table_a2v_ca_audio")});
+        return b;
+    }
+};
+
+// What every block reads besides its weights. Modulation tables are [rows][params*D]. idx_v: the row of each video
+// token; idx_0: all zeros, for tables with one row.
+struct Cond {
+    const float *v_ctx, *a_ctx, *v_mod, *a_mod, *v_pmod, *a_pmod, *v_cmod, *a_cmod, *v_cgate, *a_cgate, *v_cos, *v_sin,
+        *a_cos, *a_sin, *vc_cos, *vc_sin, *ac_cos, *ac_sin;
+    const int *idx_v, *idx_0;
+};
+
+struct Work {  // buffers shared by all blocks
+    int B, TV, TA, TC;
+    XStage *X1, *X2, *Xc, *Xf, *XA1, *XA2;
+    float *q, *k, *g, *vx, *ax;
+    half *hq, *hk, *hv;
+    void init(Pool& P, int b, int tv, int ta, int tc) {
+        B = b;
+        TV = tv;
+        TA = ta;
+        TC = tc;
+        // Both streams use q, k, v and g, and a small or slow clip has more audio than video tokens.
+        const int Tq = std::max(tv, ta), T = std::max(Tq, tc);
+        auto xs = [&](int N, int K) { return P.get<XStage>((size_t)(N + 127) / 128 * (K / 64)); };
+        X1 = xs(B * TV, kDV);
+        X2 = xs(B * TV, kDV);
+        Xc = xs(B * TC, kDV);
+        Xf = xs(B * std::max(TV, TA), 16384);
+        XA1 = xs(B * TA, kDV);
+        XA2 = xs(B * TA, kDV);
+        q = P.get<float>((size_t)B * Tq * kDV);
+        k = P.get<float>((size_t)B * T * kDV);
+        g = P.get<float>((size_t)B * Tq * kH);
+        hq = P.get<half>((size_t)B * Tq * kDV);
+        hk = P.get<half>((size_t)B * T * kDV);
+        hv = P.get<half>((size_t)B * T * kDV);
+        vx = P.get<float>((size_t)B * TV * kDV);
+        ax = P.get<float>((size_t)B * TA * kDA);
+    }
+};
+inline void allow_shared_memory() {
+    LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiProj>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
+    LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiResid>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
+    LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiGelu>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
+}
+
+// One transformer block for a batch of w.B; updates w.vx and w.ax in place.
+inline void run_block(const Block& b, const Cond& c, const Work& w, cudaStream_t st) {
+    const int B = w.B, TV = w.TV, TA = w.TA, TC = w.TC, DV = kDV, DA = kDA, H = kH;
+    auto gemm = [&](const Mat& a, XStage* x, int N, auto e) {
+        ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), kGemmThreads, sizeof(GemmSh), st>>>(a.w, x, a.M, N, a.K,
+                                                                                                 e);
+    };
+    auto norm = [&](const float* x, int N, int D, NormOut o, NormOut p = {}) {
+        ltx_norm_mod_quant<true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
+    };
+    auto context = [&](const float* x, int N, int D, NormOut o) {
+        ltx_norm_mod_quant<false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
+    };
+    // Normalised, rotated q and k, then attention; the output goes to Y, quantized.
+    auto attention = [&](const Proj& p, XStage* Y, int Tq, int Tk, const float* qc, const float* qs, const float* kc,
+                         const float* ks) {
+        const NormRope a{w.q, p.qn, qc, qs, w.hq, B * Tq, Tq}, e{w.k, p.kn, kc, ks, w.hk, B * Tk, Tk};
+        const dim3 grid((Tq + 127) / 128, B * H);
+        if (p.DH == 128) {
+            ltx_qk_norm_rope<128><<<B*(Tq + Tk), 128, 0, st>>>(a, e, p.D);
+            ltx_attn<128><<<grid, 256, sizeof(AttnSh<128>), st>>>(w.hq, w.hk, w.hv, w.g, Y, Tq, Tk, H);
+        } else {
+            ltx_qk_norm_rope<64><<<B*(Tq + Tk), 128, 0, st>>>(a, e, p.D);
+            ltx_attn<64><<<grid, 256, sizeof(AttnSh<64>), st>>>(w.hq, w.hk, w.hv, w.g, Y, Tq, Tk, H);
+        }
+    };
+    auto self = [&](const Proj& p, float* x, int T, XStage* X, XStage* Y, Ada shift, Ada scale, Ada gate,
+                    const float* cs, const float* sn) {
+        const int D = p.D;
+        norm(x, B * T, D, {scale, shift, X});
+        gemm(p.all, X, B * T, EpiProj{0, D, 2 * D, 3 * D, D, p.DH, T, w.q, w.k, w.g, w.hv, p.b_all});
+        attention(p, Y, T, T, cs, sn, cs, sn);
+        gemm(p.out, Y, B * T, EpiResid{x, D, p.b_out, gate});
+    };
+    // X and C: query and context inputs, already normalised, modulated and quantized
+    auto cross = [&](const Proj& p, float* x, int DX, int Tq, int Tk, XStage* X, XStage* C, XStage* Y, Ada gate,
+                     const float* qc, const float* qs, const float* kc, const float* ks) {
+        const int D = p.D;
+        gemm(p.qg, X, B * Tq, EpiProj{0, -1, -1, D, D, p.DH, Tq, w.q, nullptr, w.g, nullptr, p.b_qg});
+        gemm(p.kv, C, B * Tk, EpiProj{-1, 0, D, -1, D, p.DH, Tk, nullptr, w.k, nullptr, w.hv, p.b_kv});
+        attention(p, Y, Tq, Tk, qc, qs, kc, ks);
+        gemm(p.out, Y, B * Tq, EpiResid{x, DX, p.b_out, gate});
+    };
+    auto V = [&](int p) { return Ada{b.sv + p * DV, c.v_mod + p * DV, 9 * DV, c.idx_v}; };
+    auto A = [&](int p) { return Ada{b.sa + p * DA, c.a_mod + p * DA, 9 * DA, c.idx_0}; };
+    auto CV = [&](int p) { return Ada{b.cv + p * DV, c.v_cmod + p * DV, 4 * DV, c.idx_v}; };
+    auto CA = [&](int p) { return Ada{b.ca + p * DA, c.a_cmod + p * DA, 4 * DA, c.idx_0}; };
+
+    // video self-attention, then video to text
+    self(b.v1, w.vx, TV, w.X1, w.X2, V(0), V(1), V(2), c.v_cos, c.v_sin);
+    norm(w.vx, B * TV, DV, {V(7), V(6), w.X1});
+    context(c.v_ctx, B * TC, DV,
+            {Ada{b.pv + DV, c.v_pmod + DV, 2 * DV, c.idx_0}, Ada{b.pv, c.v_pmod, 2 * DV, c.idx_0}, w.Xc});
+    cross(b.v2, w.vx, DV, TV, TC, w.X1, w.Xc, w.X2, V(8), nullptr, nullptr, nullptr, nullptr);
+    // audio self-attention, then audio to text
+    self(b.a1, w.ax, TA, w.XA1, w.XA2, A(0), A(1), A(2), c.a_cos, c.a_sin);
+    norm(w.ax, B * TA, DA, {A(7), A(6), w.XA1});
+    context(c.a_ctx, B * TC, DA,
+            {Ada{b.pa + DA, c.a_pmod + DA, 2 * DA, c.idx_0}, Ada{b.pa, c.a_pmod, 2 * DA, c.idx_0}, w.Xc});
+    cross(b.a2, w.ax, DA, TA, TC, w.XA1, w.Xc, w.XA2, A(8), nullptr, nullptr, nullptr, nullptr);
+    // Both directions read the state from before audio-to-video, so the two inputs of each stream are made in one pass.
+    norm(w.vx, B * TV, DV, {CV(0), CV(1), w.X1}, {CV(2), CV(3), w.Xf});
+    norm(w.ax, B * TA, DA, {CA(0), CA(1), w.XA1}, {CA(2), CA(3), w.XA2});
+    cross(b.av, w.vx, DV, TV, TA, w.X1, w.XA1, w.X2, Ada{b.cv + 4 * DV, c.v_cgate, DV, c.idx_0}, c.vc_cos, c.vc_sin,
+          c.ac_cos, c.ac_sin);
+    cross(b.va, w.ax, DA, TA, TV, w.XA2, w.Xf, w.XA1, Ada{b.ca + 4 * DA, c.a_cgate, DA, c.idx_0}, c.ac_cos, c.ac_sin,
+          c.vc_cos, c.vc_sin);
+    // feed-forward, video then audio
+    norm(w.vx, B * TV, DV, {V(4), V(3), w.X1});
+    gemm(b.f1, w.X1, B * TV, EpiGelu{w.Xf, 256, nullptr});
+    gemm(b.f2, w.Xf, B * TV, EpiResid{w.vx, DV, nullptr, V(5)});
+    norm(w.ax, B * TA, DA, {A(4), A(3), w.XA1});
+    gemm(b.g1, w.XA1, B * TA, EpiGelu{w.Xf, 128, b.bg1});
+    gemm(b.g2, w.Xf, B * TA, EpiResid{w.ax, DA, b.bg2, A(5)});
+}
+
+// ---- outside the blocks ----
+__global__ void ltx_bias_silu(float* y, const float* bias, int D, int silu) {
+    for (int i = threadIdx.x; i < D; i += blockDim.x) {
+        float v = y[(size_t)blockIdx.x * D + i] + (bias ? bias[i] : 0.f);
+        y[(size_t)blockIdx.x * D + i] = silu ? v / (1.f + expf(-v)) : v;
+    }
+}
+// Projected latent -> state, for every batch row, plus the keyframe marker on marked tokens.
+__global__ void ltx_embed(const float* y, const float* bias, const float* key, const uint8_t* mark, float* x, int D,
+                          int T) {
+    const int t = blockIdx.x % T;
+    const float m = mark && mark[t];
+    for (int i = threadIdx.x; i < D; i += blockDim.x)
+        x[(size_t)blockIdx.x * D + i] = y[(size_t)t * D + i] + bias[i] + (key ? m * key[i] : 0.f);
+}
+// LayerNorm (no weights, eps 1e-6), then x * (1 + scale) + shift; table rows: 0 shift, 1 scale. In place.
+__global__ void ltx_out_norm(float* x, const float* table, const float* emb, const int* idx, int D) {
+    __shared__ float r[2][4];
+    float* p = x + (size_t)blockIdx.x * D;
+    const float* e = emb + (size_t)idx[blockIdx.x] * D;
+    const int s = threadIdx.x >> 5;
+    float a = 0.f, b = 0.f;
+    for (int i = threadIdx.x; i < D; i += 128) a += p[i];
+    for (int i = 16; i; i >>= 1) a += __shfl_xor_sync(~0u, a, i);
+    if (!(threadIdx.x & 31)) r[0][s] = a;
+    __syncthreads();
+    const float mean = (r[0][0] + r[0][1] + r[0][2] + r[0][3]) / D;
+    for (int i = threadIdx.x; i < D; i += 128) {
+        const float v = p[i] - mean;
+        b += v * v;
+    }
+    for (int i = 16; i; i >>= 1) b += __shfl_xor_sync(~0u, b, i);
+    if (!(threadIdx.x & 31)) r[1][s] = b;
+    __syncthreads();
+    const float inv = rsqrtf((r[1][0] + r[1][1] + r[1][2] + r[1][3]) / D + 1e-6f);
+    for (int i = threadIdx.x; i < D; i += 128)
+        p[i] = (p[i] - mean) * inv * (1.f + table[D + i] + e[i]) + table[i] + e[i];
+}
+
+// One request's fixed inputs. Positions are [axis][token][start,end] as in the reference; axes: 3 for video, 1 for
+// audio.
+struct Clip {
+    int tv, ta, tc;
+    std::vector<float> v_pos, a_pos;
+    std::vector<float> sigmas;  // sigma of every step
+    std::vector<float> v_scale{1.f};
+    std::vector<int> v_row;
+    std::vector<uint8_t> v_mark;  // per-token timestep = sigma * v_scale[v_row[token]]; keyframe marker
+};
+
+class Dit {
+    int fd_ = -1;
+    gguf_context* g_ = nullptr;
+    std::map<std::string, Src> t_;
+    cublasHandle_t bl_ = nullptr;
+    cudaGraph_t graph_ = nullptr;
+    cudaGraphExec_t exec_ = nullptr;
+    std::vector<Block> b_{kBlocks};
+    Uploader up_;
+    size_t total_ = 0;  // bytes of all weights on the device
+    size_t limit_;      // of the caller, 0 for none
+    // modulation of every step, kept in host memory: it depends only on the sigmas and token scales
+    std::vector<float> table_key_, table_host_;
+
+ public:
+    float *vin_, *vinb_, *vkey_, *vout_, *voutb_, *vtab_, *ain_, *ainb_, *aout_, *aoutb_, *atab_, *slot_, *table_,
+        *tmp_;
+    size_t slot_n_ = 0;
+    uint8_t* mark_;
+    float *v_emb_, *a_emb_;
+    Pool weights, clip;
+    Work w;
+    Cond c{};
+    // latents [T][128]; velocities [B][T][128], row 0 conditional
+    float *v_lat = nullptr, *a_lat = nullptr, *v_vel = nullptr, *a_vel = nullptr;
+    cudaStream_t st = nullptr;
+    Src find(const std::string& n) const {
+        auto i = t_.find(n);
+        if (i == t_.end()) throw std::runtime_error("LTX-2.5: the GGUF has no tensor " + n);
+        return i->second;
+    }
+    explicit Dit(size_t limit) : limit_(limit) {}
+    Dit(const char* path, size_t limit) : Dit(limit) {  // delegates, so the destructor cleans up if this throws
+        fd_ = open(path, O_RDONLY);
+        struct stat s;
+        if (fd_ < 0 || fstat(fd_, &s)) throw std::runtime_error(std::string("cannot open ") + path);
+        ggml_context* gc = nullptr;
+        g_ = gguf_init_from_file(path, {true, &gc});
+        if (!g_) throw std::runtime_error("not a GGUF file");
+        const size_t base = gguf_get_data_offset(g_);
+        for (int64_t i = 0; i < gguf_get_n_tensors(g_); ++i) {
+            const char* n = gguf_get_tensor_name(g_, i);
+            ggml_tensor* t = ggml_get_tensor(gc, n);
+            Src r{t->type,
+                  {t->ne[0], t->ne[1], t->ne[2], t->ne[3]},
+                  ggml_nbytes(t),
+                  fd_,
+                  base + gguf_get_tensor_offset(g_, i)};
+            if (r.off + r.bytes > (size_t)s.st_size) throw std::runtime_error("the GGUF file is truncated");
+            t_[n] = r;
+        }
+        ggml_free(gc);
+        LTX_CK(cublasCreate(&bl_));
+        LTX_CK(cudaStreamCreate(&st));
+        LTX_CK(cublasSetStream(bl_, st));
+        allow_shared_memory();
+        Pool all;  // sizes only; also finds a missing tensor or a wrong type before the first clip
+        all.plan = true;
+        load_outer(all);
+        for (int i = 0; i < kBlocks; ++i) load_block(all, i);
+        up_.want.clear();
+        total_ = all.bytes;
+    }
+    ~Dit() {
+        drop_request();
+        if (bl_) cublasDestroy(bl_);
+        if (st) cudaStreamDestroy(st);
+        gguf_free(g_);
+        close(fd_);
+    }
+    // All weights, the buffer they are read through and the clip's own buffers must fit in free memory and stay under
+    // the caller's limit. Asked before and after the clip's buffers are allocated, so weights are never loaded in vain.
+    void check_room() const {
+        const size_t need = total_ + total_ / kBlocks;
+        if (limit_ && need + clip.bytes > limit_) throw OutOfMemory("this clip needs more than the memory limit");
+        if (vram_free() < need + kMargin) throw OutOfMemory();
+    }
+    // One allocation for all weights, filled block by block: each block's tensors are read together.
+    void load_weights() {
+        weights.reserve(total_);
+        const auto load = [&](auto part) {
+            Pool list;
+            list.plan = true;
+            part(list);
+            up_.fetch();
+            part(weights);
+        };
+        load([&](Pool& P) { load_outer(P); });
+        for (int i = 0; i < kBlocks; ++i) load([&](Pool& P) { b_[i] = load_block(P, i); });
+        up_.held.clear();
+        up_.release();
+    }
+    Block load_block(Pool& P, int i) {
+        const std::string p = "transformer_blocks." + std::to_string(i) + ".";
+        return Block::load(P, up_, [&](const std::string& n) { return find(p + n); });
+    }
+    void load_outer(Pool& P) {
+        auto f = [&](const char* n) { return load_f32(P, up_, {find(n)}); };
+        vin_ = f("patchify_proj.weight");
+        vinb_ = f("patchify_proj.bias");
+        vkey_ = f("keyframes_abs_pos_embedding");
+        vout_ = f("proj_out.weight");
+        voutb_ = f("proj_out.bias");
+        vtab_ = f("scale_shift_table");
+        ain_ = f("audio_patchify_proj.weight");
+        ainb_ = f("audio_patchify_proj.bias");
+        aout_ = f("audio_proj_out.weight");
+        aoutb_ = f("audio_proj_out.bias");
+        atab_ = f("audio_scale_shift_table");
+    }
+    static size_t vram_free() {
+        size_t f, t;
+        LTX_CK(cudaMemGetInfo(&f, &t));
+        return f;
+    }
+    void drop_request() {  // also called by the destructor, so it must not throw
+        cudaDeviceSynchronize();
+        if (exec_) cudaGraphExecDestroy(exec_);
+        if (graph_) cudaGraphDestroy(graph_);
+        exec_ = nullptr;
+        graph_ = nullptr;
+        int gpu;
+        if (cudaGetDevice(&gpu) == cudaSuccess) cudaDeviceGraphMemTrim(gpu);
+        clip.clear();
+        v_lat = nullptr;
+    }
+    void drop_all() {
+        drop_request();
+        weights.clear();
+        up_.release();
+    }
+    // y[n][M] = W[M][K] x[n][K]
+    void linear(const float* W, const float* x, float* y, int M, int K, int n) {
+        const float one = 1.f, zero = 0.f;
+        LTX_CK(cublasSgemm(bl_, CUBLAS_OP_T, CUBLAS_OP_N, M, n, K, &one, W, K, x, K, &zero, y, M));
+    }
+
+    // Everything that does not depend on the latents: rotary tables, and the modulation of every step (the timestep
+    // networks are 1.8 GB, so they run once per schedule and leave).
+    void prepare(const Clip& r, const float* v_ctx, const float* a_ctx) {
+        const int B = 2, S = (int)r.sigmas.size(), K = (int)r.v_scale.size();
+        Uploader& U = up_;
+        Pool& P = clip;
+        auto up = [&](const void* s, size_t n) {
+            void* d = P.raw(n);
+            U.copy(d, s, n);
+            return d;
+        };
+        // timestep networks: [S][K] video timesteps, [S] shared sigma
+        std::vector<float> ev((size_t)S * K * 256), es((size_t)S * 256);
+        auto wave = [](float* e, float t) {
+            for (int i = 0; i < 128; ++i) {
+                const float a = t * std::exp(-std::log(10000.f) * i / 128.f);
+                e[i] = std::cos(a);
+                e[128 + i] = std::sin(a);
+            }
+        };
+        for (int s = 0; s < S; ++s) {
+            wave(&es[(size_t)s * 256], r.sigmas[s] * 1000.f);
+            for (int k = 0; k < K; ++k) wave(&ev[((size_t)s * K + k) * 256], r.sigmas[s] * r.v_scale[k] * 1000.f);
+        }
+        struct Net {
+            const char* n;
+            int D, P;
+            bool own;
+            size_t off, eoff;
+        };
+        const int DV = kDV, DA = kDA;  // own: uses the video tokens' timesteps
+        Net nets[] = {{"adaln_single", DV, 9, true},
+                      {"audio_adaln_single", DA, 9, false},
+                      {"prompt_adaln_single", DV, 2, false},
+                      {"audio_prompt_adaln_single", DA, 2, false},
+                      {"av_ca_video_scale_shift_adaln_single", DV, 4, true},
+                      {"av_ca_audio_scale_shift_adaln_single", DA, 4, false},
+                      {"av_ca_a2v_gate_adaln_single", DV, 1, false},
+                      {"av_ca_v2a_gate_adaln_single", DA, 1, false}};
+        slot_n_ = 0;
+        for (Net& n : nets) {
+            const int k = n.own ? K : 1;
+            n.off = slot_n_;
+            slot_n_ += (size_t)k * n.P * n.D;
+            if (&n - nets < 2) {
+                n.eoff = slot_n_;
+                slot_n_ += (size_t)k * n.D;
+            }
+        }
+        table_ = P.get<float>(slot_n_ * S);
+        slot_ = P.get<float>(slot_n_);
+        std::vector<float> key = r.sigmas;
+        key.push_back(-1.f);
+        key.insert(key.end(), r.v_scale.begin(), r.v_scale.end());
+        if (key == table_key_)
+            U.copy(table_, table_host_.data(), table_host_.size() * 4);
+        else {
+            Pool T;
+            float *dv = (float*)T.raw(ev.size() * 4), *ds = (float*)T.raw(es.size() * 4);
+            U.copy(dv, ev.data(), ev.size() * 4);
+            U.copy(ds, es.data(), es.size() * 4);
+            LTX_CK(cudaDeviceSynchronize());
+            for (Net& n : nets) {
+                Pool Q;
+                const int k = n.own ? K : 1, N = S * k;
+                const std::string p = n.n;
+                auto f = [&](const char* s) { return load_f32(Q, U, {find(p + s)}); };
+                float *w1 = f(".emb.timestep_embedder.linear_1.weight"),
+                      *b1 = f(".emb.timestep_embedder.linear_1.bias"),
+                      *w2 = f(".emb.timestep_embedder.linear_2.weight"),
+                      *b2 = f(".emb.timestep_embedder.linear_2.bias"), *w3 = f(".linear.weight"),
+                      *b3 = f(".linear.bias");
+                float *h = Q.get<float>((size_t)N * n.D), *e = Q.get<float>((size_t)N * n.D),
+                      *a = Q.get<float>((size_t)N * n.D), *o = Q.get<float>((size_t)N * n.P * n.D);
+                LTX_CK(cudaDeviceSynchronize());
+                linear(w1, n.own ? dv : ds, h, n.D, 256, N);
+                ltx_bias_silu<<<N, 128, 0, st>>>(h, b1, n.D, 1);
+                linear(w2, h, e, n.D, n.D, N);
+                ltx_bias_silu<<<N, 128, 0, st>>>(e, b2, n.D, 0);
+                LTX_CK(cudaMemcpyAsync(a, e, (size_t)N * n.D * 4, cudaMemcpyDeviceToDevice, st));
+                ltx_bias_silu<<<N, 128, 0, st>>>(a, nullptr, n.D, 1);
+                linear(w3, a, o, n.P * n.D, n.D, N);
+                ltx_bias_silu<<<N, 128, 0, st>>>(o, b3, n.P * n.D, 0);
+                const size_t row = (size_t)k * n.P * n.D * 4;
+                LTX_CK(cudaMemcpy2DAsync(table_ + n.off, slot_n_ * 4, o, row, row, S, cudaMemcpyDeviceToDevice, st));
+                if (&n - nets < 2) {
+                    const size_t er = (size_t)k * n.D * 4;
+                    LTX_CK(cudaMemcpy2DAsync(table_ + n.eoff, slot_n_ * 4, e, er, er, S, cudaMemcpyDeviceToDevice, st));
+                }
+                LTX_CK(cudaGetLastError());  // of the launches: a bad table must not be kept for the next clip
+                LTX_CK(cudaStreamSynchronize(st));
+            }
+            table_host_.resize(slot_n_ * S);
+            LTX_CK(cudaMemcpy(table_host_.data(), table_, table_host_.size() * 4, cudaMemcpyDeviceToHost));
+            table_key_ = key;
+        }
+        c.v_mod = slot_ + nets[0].off;
+        v_emb_ = slot_ + nets[0].eoff;
+        c.a_mod = slot_ + nets[1].off;
+        a_emb_ = slot_ + nets[1].eoff;
+        c.v_pmod = slot_ + nets[2].off;
+        c.a_pmod = slot_ + nets[3].off;
+        c.v_cmod = slot_ + nets[4].off;
+        c.a_cmod = slot_ + nets[5].off;
+        c.v_cgate = slot_ + nets[6].off;
+        c.a_cgate = slot_ + nets[7].off;
+        std::vector<int> iv((size_t)B * r.tv), z((size_t)B * std::max({r.tv, r.ta, r.tc}), 0);
+        for (size_t i = 0; i < iv.size(); ++i) iv[i] = r.v_row.empty() ? 0 : r.v_row[i % r.tv];
+        c.idx_v = (int*)up(iv.data(), iv.size() * 4);
+        c.idx_0 = (int*)up(z.data(), z.size() * 4);
+        mark_ = r.v_mark.empty() ? nullptr : (uint8_t*)up(r.v_mark.data(), r.v_mark.size());
+        // rotary tables, [head][token][DH/2]
+        auto rope = [&](const std::vector<float>& pos, int axes, int stride, int T, int D, const float*& cs,
+                        const float*& sn) {
+            static const float maxp[3] = {20.f, 2048.f, 2048.f};
+            const int n = D / (2 * axes), pad = D / 2 - n * axes, h2 = D / kH / 2;
+            std::vector<float> f(n), C((size_t)T * D / 2), Z(C.size());
+            for (int i = 0; i < n; ++i) f[i] = (float)(std::pow(10000.0, n > 1 ? (double)i / (n - 1) : 0.0) * M_PI / 2);
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < D / 2; ++d) {
+                    float co = 1.f, si = 0.f;
+                    if (d >= pad) {
+                        const int i = (d - pad) / axes, a = (d - pad) % axes;
+                        const float *q = &pos[((size_t)a * stride + t) * 2],
+                                    v = f[i] * ((q[0] + q[1]) / 2.f / maxp[a] * 2.f - 1.f);
+                        co = std::cos(v);
+                        si = std::sin(v);
+                    }
+                    const size_t o = ((size_t)(d / h2) * T + t) * h2 + d % h2;
+                    C[o] = co;
+                    Z[o] = si;
+                }
+            cs = (float*)up(C.data(), C.size() * 4);
+            sn = (float*)up(Z.data(), Z.size() * 4);
+        };
+        rope(r.v_pos, 3, r.tv, r.tv, kDV, c.v_cos, c.v_sin);
+        rope(r.a_pos, 1, r.ta, r.ta, kDA, c.a_cos, c.a_sin);
+        rope(r.v_pos, 1, r.tv, r.tv, kDA, c.vc_cos, c.vc_sin);
+        rope(r.a_pos, 1, r.ta, r.ta, kDA, c.ac_cos, c.ac_sin);
+        c.v_ctx = (float*)up(v_ctx, (size_t)B * r.tc * kDV * 4);
+        c.a_ctx = (float*)up(a_ctx, (size_t)B * r.tc * kDA * 4);
+        w.init(P, B, r.tv, r.ta, r.tc);
+        v_lat = P.get<float>((size_t)r.tv * 128);
+        a_lat = P.get<float>((size_t)r.ta * 128);
+        v_vel = P.get<float>((size_t)B * r.tv * 128);
+        a_vel = P.get<float>((size_t)B * r.ta * 128);
+        tmp_ = P.get<float>((size_t)std::max(r.tv, r.ta) * kDV);
+        LTX_CK(cudaDeviceSynchronize());
+        up_.release();  // the read buffer: check_room() counts it again for the weights
+    }
+    void enqueue() {
+        linear(vin_, v_lat, tmp_, kDV, 128, w.TV);
+        ltx_embed<<<w.B * w.TV, 128, 0, st>>>(tmp_, vinb_, vkey_, mark_, w.vx, kDV, w.TV);
+        linear(ain_, a_lat, tmp_, kDA, 128, w.TA);
+        ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, w.ax, kDA, w.TA);
+        for (const Block& b : b_) run_block(b, c, w, st);
+        ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(w.vx, vtab_, v_emb_, c.idx_v, kDV);
+        linear(vout_, w.vx, v_vel, 128, kDV, w.B * w.TV);
+        ltx_bias_silu<<<w.B * w.TV, 128, 0, st>>>(v_vel, voutb_, 128, 0);
+        ltx_out_norm<<<w.B * w.TA, 128, 0, st>>>(w.ax, atab_, a_emb_, c.idx_0, kDA);
+        linear(aout_, w.ax, a_vel, 128, kDA, w.B * w.TA);
+        ltx_bias_silu<<<w.B * w.TA, 128, 0, st>>>(a_vel, aoutb_, 128, 0);
+    }
+    void select_step(int s) {
+        LTX_CK(cudaMemcpyAsync(slot_, table_ + slot_n_ * s, slot_n_ * 4, cudaMemcpyDeviceToDevice, st));
+    }
+    // Records one whole step as a CUDA graph; after this a step allocates nothing.
+    void record() {
+        if (exec_) return;
+        LTX_CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
+        try {
+            enqueue();
+            LTX_CK(cudaGetLastError());
+        } catch (...) {
+            cudaStreamEndCapture(st,
+                                 &graph_);  // else this thread stays in capture mode, where cudaMalloc is not allowed
+            throw;
+        }
+        LTX_CK(cudaStreamEndCapture(st, &graph_));
+        LTX_CK(cudaGraphInstantiate(&exec_, graph_, 0));
+        LTX_CK(
+            cudaGraphUpload(exec_, st));  // cuBLAS allocates 32 MB inside the graph: fail here, not in the first step
+    }
+    // Velocity of step s for v_lat and a_lat; asynchronous on st.
+    void step(int s) {
+        select_step(s);
+        record();
+        LTX_CK(cudaGraphLaunch(exec_, st));
+        LTX_CK(cudaGetLastError());
+    }
+};
+}  // namespace ltx25

@@ -1,0 +1,33 @@
+// C interface of the LTX-2.5 CUDA denoiser. Not thread-safe; one request at a time.
+#pragma once
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct ltx25_dit ltx25_dit;
+typedef struct {
+    int width, height, frames;  // video latent size; tokens = width * height * frames
+    int audio_length;           // audio latent frames
+    int context_tokens;         // tokens of cond and uncond: [tokens][4096 video + 2048 audio], connector output
+    int steps;
+    float fps;
+    const float* sigmas;  // [steps]
+    const float *cond, *uncond;
+    const float* token_scale;  // [tokens] timestep factor of each video token (image conditioning), or null for 1
+} ltx25_request;
+// All return 0 on success, 1 on error (see ltx25_dit_message), 2 when this request is not supported or does not fit:
+// use another engine.
+// memory_limit: most device memory the weights and buffers may use, 0 for no limit.
+ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, char* error, size_t error_size);
+int ltx25_dit_begin(ltx25_dit*, const ltx25_request*);
+// x and velocity: [128][tokens] video, then [8][audio_length][16] audio, as F32. velocity = uncond + guidance * (cond -
+// uncond).
+int ltx25_dit_velocity(ltx25_dit*, int step, const float* x, float guidance, float* velocity);
+// Frees the device memory of the weights and the clip. Call it after the last step; the next ltx25_dit_begin loads the
+// weights again.
+void ltx25_dit_release(ltx25_dit*);
+const char* ltx25_dit_message(const ltx25_dit*);  // why the last call failed, or what begin loaded
+void ltx25_dit_close(ltx25_dit*);
+#ifdef __cplusplus
+}
+#endif

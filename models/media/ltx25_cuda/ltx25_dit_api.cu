@@ -1,0 +1,174 @@
+#include "ltx25_dit_api.h"
+#include "ltx25_dit.cuh"
+#include <chrono>
+#include <memory>
+using namespace ltx25;
+struct ltx25_dit {
+    std::unique_ptr<Dit> m;
+    std::string message;
+    int device = 0;
+    int steps = 0;
+    std::vector<float> v, a, vv, av;
+};
+template <class F>
+static int guard(ltx25_dit* d, F f) {
+    int r = 1;
+    try {
+        d->message.clear();
+        LTX_CK(cudaSetDevice(d->device));
+        if ((r = f()) == 0) LTX_CK(cudaGetLastError());
+    } catch (const std::exception& e) {
+        d->message = e.what();
+        r = 1;
+    }
+    if (r) cudaGetLastError();  // leave no error behind for the engine that takes over
+    return r;
+}
+static double now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, char* error, size_t n) {
+    try {
+        std::unique_ptr<ltx25_dit> d(new ltx25_dit);
+        d->device = device;
+        LTX_CK(cudaSetDevice(device));
+        int major, minor;
+        LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
+        LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
+        // The kernels need 8.0. Add a version here once tests/kernel_test.cu and a clip pass on such a card.
+        if (major * 10 + minor != 89 && major * 10 + minor != 120)
+            throw std::runtime_error("not tested on compute capability " + std::to_string(major) + "." +
+                                     std::to_string(minor));
+        cudaFuncAttributes built;
+        LTX_CK(cudaFuncGetAttributes(&built, ltx_gemm<EpiProj>));
+        if (built.ptxVersion < 80) throw std::runtime_error("built without code for compute capability 8.0 or higher");
+        d->m.reset(new Dit(gguf, memory_limit));
+        return d.release();
+    } catch (const std::exception& e) {
+        cudaGetLastError();
+        if (error && n) snprintf(error, n, "%s", e.what());
+        return nullptr;
+    }
+}
+int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
+    return guard(d, [&] {
+        if (!q || q->width < 1 || q->height < 1 || q->frames < 1 || q->audio_length < 1 || q->context_tokens < 1 ||
+            q->steps < 1 || q->fps <= 0 || !q->sigmas || !q->cond || !q->uncond) {
+            d->message = "unsupported request";
+            return 2;
+        }
+        Clip c;
+        c.tv = q->width * q->height * q->frames;
+        c.ta = q->audio_length;
+        c.tc = q->context_tokens;
+        c.sigmas.assign(q->sigmas, q->sigmas + q->steps);
+        // positions are [start, end) in seconds and pixels; the first latent frame covers one video frame
+        auto frame = [](int i) { return std::max(0.f, (float)(i * 8 - 7)); };
+        c.v_pos.resize((size_t)c.tv * 6);
+        c.v_mark.resize(c.tv);
+        for (int t = 0, i = 0; t < q->frames; ++t)
+            for (int h = 0; h < q->height; ++h)
+                for (int w = 0; w < q->width; ++w, ++i) {
+                    const float p[3][2] = {{frame(t) / q->fps, frame(t + 1) / q->fps},
+                                           {h * 32.f, (h + 1) * 32.f},
+                                           {w * 32.f, (w + 1) * 32.f}};
+                    for (int k = 0; k < 3; ++k)
+                        for (int e = 0; e < 2; ++e) c.v_pos[((size_t)k * c.tv + i) * 2 + e] = p[k][e];
+                    c.v_mark[i] = t == 0;
+                }
+        auto sec = [](int i) { return std::max(0.f, (float)(i * 4 - 3)) * 160.f / 16000.f; };
+        for (int i = 0; i < c.ta; ++i) {
+            c.a_pos.push_back(sec(i));
+            c.a_pos.push_back(sec(i + 1));
+        }
+        if (q->token_scale) {
+            c.v_scale.clear();
+            for (int i = 0; i < c.tv; ++i) {
+                auto f = std::find(c.v_scale.begin(), c.v_scale.end(), q->token_scale[i]);
+                c.v_row.push_back((int)(f - c.v_scale.begin()));
+                if (f == c.v_scale.end()) c.v_scale.push_back(q->token_scale[i]);
+                if (c.v_scale.size() > 64) {
+                    d->message = "too many distinct token timesteps";
+                    return 2;
+                }
+            }
+        }
+        std::vector<float> vc((size_t)2 * c.tc * kDV), ac((size_t)2 * c.tc * kDA);
+        for (int b = 0; b < 2; ++b)
+            for (int t = 0; t < c.tc; ++t) {
+                const float* s = (b ? q->uncond : q->cond) + (size_t)t * (kDV + kDA);
+                memcpy(&vc[((size_t)b * c.tc + t) * kDV], s, kDV * 4);
+                memcpy(&ac[((size_t)b * c.tc + t) * kDA], s + kDV, kDA * 4);
+            }
+        d->steps = q->steps;
+        const double t0 = now();
+        double t1 = 0;
+        Dit& m = *d->m;
+        m.drop_all();
+        try {
+            m.check_room();
+            m.prepare(c, vc.data(), ac.data());
+            m.check_room();
+            t1 = now();
+            m.load_weights();
+            m.record();
+        } catch (const OutOfMemory& e) {
+            m.drop_all();
+            d->message = e.what();
+            return 2;
+        } catch (...) {
+            m.drop_all();
+            throw;
+        }
+        char text[200];
+        snprintf(text, sizeof text, "tables %.0f ms, weights %.0f ms, %.2f GB weights + %.2f GB buffers",
+                 (t1 - t0) * 1e3, (now() - t1) * 1e3, m.weights.bytes / 1e9, m.clip.bytes / 1e9);
+        d->message = text;
+        return 0;
+    });
+}
+int ltx25_dit_velocity(ltx25_dit* d, int step, const float* x, float g, float* out) {
+    return guard(d, [&] {
+        Dit& m = *d->m;
+        const int tv = m.w.TV, ta = m.w.TA;
+        if (step < 0 || step >= d->steps || !m.v_lat) throw std::runtime_error("no such step");
+        d->v.resize((size_t)tv * 128);
+        d->a.resize((size_t)ta * 128);
+        d->vv.resize((size_t)2 * tv * 128);
+        d->av.resize((size_t)2 * ta * 128);
+        const float* xa = x + (size_t)tv * 128;
+        for (int c = 0; c < 128; ++c)
+            for (int t = 0; t < tv; ++t) d->v[(size_t)t * 128 + c] = x[(size_t)c * tv + t];
+        for (int c = 0; c < 8; ++c)
+            for (int t = 0; t < ta; ++t) memcpy(&d->a[(size_t)t * 128 + c * 16], xa + ((size_t)c * ta + t) * 16, 64);
+        LTX_CK(cudaMemcpyAsync(m.v_lat, d->v.data(), d->v.size() * 4, cudaMemcpyHostToDevice, m.st));
+        LTX_CK(cudaMemcpyAsync(m.a_lat, d->a.data(), d->a.size() * 4, cudaMemcpyHostToDevice, m.st));
+        m.step(step);
+        LTX_CK(cudaMemcpyAsync(d->vv.data(), m.v_vel, d->vv.size() * 4, cudaMemcpyDeviceToHost, m.st));
+        LTX_CK(cudaMemcpyAsync(d->av.data(), m.a_vel, d->av.size() * 4, cudaMemcpyDeviceToHost, m.st));
+        LTX_CK(cudaStreamSynchronize(m.st));
+        const float *vc = d->vv.data(), *vu = vc + (size_t)tv * 128, *ac = d->av.data(), *au = ac + (size_t)ta * 128;
+        float* oa = out + (size_t)tv * 128;
+        for (int c = 0; c < 128; ++c)
+            for (int t = 0; t < tv; ++t) {
+                const size_t i = (size_t)t * 128 + c;
+                out[(size_t)c * tv + t] = vu[i] + g * (vc[i] - vu[i]);
+            }
+        for (int c = 0; c < 8; ++c)
+            for (int t = 0; t < ta; ++t)
+                for (int f = 0; f < 16; ++f) {
+                    const size_t i = (size_t)t * 128 + c * 16 + f;
+                    oa[((size_t)c * ta + t) * 16 + f] = au[i] + g * (ac[i] - au[i]);
+                }
+        return 0;
+    });
+}
+void ltx25_dit_release(ltx25_dit* d) {
+    guard(d, [&] {
+        d->m->drop_all();
+        return 0;
+    });
+}
+const char* ltx25_dit_message(const ltx25_dit* d) { return d->message.c_str(); }
+void ltx25_dit_close(ltx25_dit* d) { delete d; }
