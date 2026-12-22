@@ -31,7 +31,7 @@ WEIGHTS = {
     VOICE: "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-q8_0.gguf",
     "whisper": "Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q8_0.gguf",
     "ltx": "LTX-2.5-GGUF/ltx-2.5-22b-dev-q8_0.gguf",
-    "flux": "FLUX-GGUF/flux-q8_0.gguf",
+    "flux": "FLUX.3-Image-Klein-GGUF/flux-3-image-klein-q8_0.gguf",
 }
 FIXTURES = (
     (VOICE, ["test-voice"], "speech", SPEECH, ["tts", "clone"], "text"),
