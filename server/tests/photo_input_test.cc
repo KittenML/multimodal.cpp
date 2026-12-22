@@ -186,6 +186,17 @@ int main() {
   CHECK(vc::jpeg_scans(allowed) == 100 && vc::photo_to_png(allowed));
   std::string refused = many + scan + "\xff\xd9";
   CHECK(!vc::photo_to_png(refused));
+  // Sides cut to multiples of 4 around the centre; sides that fit already stay as they are.
+  int w = 10, h = 7;
+  std::string small(70, '\0');
+  small[2 * 10 + 3] = 7;
+  vc::cut_sides(small, w, h, 1, 4);  // starts at column 1, row 1
+  CHECK(w == 8 && h == 4 && small.size() == 32 && small[1 * 8 + 2] == 7);
+  const std::string same = small;
+  vc::cut_sides(small, w, h, 1, 4);
+  vc::fit_side(small, w, h, 1, 8);
+  CHECK(small == same && w == 8 && h == 4);
+
   // Scan markers in a comment, or after the image as in a motion photo, are not scans.
   std::string markers;
   for (int i = 0; i < 101; ++i) markers += std::string("\xff\xda\x00\x02", 4);

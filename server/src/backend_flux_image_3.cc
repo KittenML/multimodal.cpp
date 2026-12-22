@@ -1,6 +1,7 @@
 #include "offload_option.h"
 #include "buffered_media_queue.h"
 #include "flux_image_3_pipeline.h"
+#include "image_scale.h"
 #include "png_encode.h"
 #include "util.h"
 
@@ -50,17 +51,23 @@ struct RgbImage {
   std::vector<uint8_t> pixels;
 };
 
+// A picture of any size: scaled down to the 1024 pixels a side this engine takes, then cut around its centre to multiples
+// of 16, as the publisher does (flux2/sampling.py default_prep).
 RgbImage read_png(const std::string& bytes) {
   png_image png{};
   png.version = PNG_IMAGE_VERSION;
   if (!png_image_begin_read_from_memory(&png, bytes.data(), bytes.size())) throw std::invalid_argument(png.message);
   const std::unique_ptr<png_image, decltype(&png_image_free)> release(&png, &png_image_free);
-  if (png.width < 64 || png.width > 1024 || png.height < 64 || png.height > 1024 || png.width % 16 || png.height % 16)
-    throw std::invalid_argument("FLUX Image references must have sides from 64 to 1024 and divisible by 16");
+  if (png.width > 4096 || png.height > 4096) throw std::invalid_argument("FLUX Image references may have up to 4096 pixels a side");
   png.format = PNG_FORMAT_RGB;
-  RgbImage image{png.width, png.height, std::vector<uint8_t>(PNG_IMAGE_SIZE(png))};
-  if (!png_image_finish_read(&png, nullptr, image.pixels.data(), 0, nullptr)) throw std::invalid_argument(png.message);
-  return image;
+  std::string pixels(PNG_IMAGE_SIZE(png), '\0');
+  if (!png_image_finish_read(&png, nullptr, pixels.data(), 0, nullptr)) throw std::invalid_argument(png.message);
+  int width = int(png.width), height = int(png.height);
+  fit_side(pixels, width, height, 3, 1024);
+  cut_sides(pixels, width, height, 3, 16);
+  if (width < 64 || height < 64)
+    throw std::invalid_argument("FLUX Image references need at least 64 pixels a side once the longest is scaled down to 1024");
+  return {unsigned(width), unsigned(height), {pixels.begin(), pixels.end()}};
 }
 
 Error invalid(std::string field, std::string detail) {
