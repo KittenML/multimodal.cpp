@@ -29,6 +29,13 @@ if(WIN32)
   mm_add_test(mm_win_spawn_test SOURCES core/win_spawn_test.cc LIBS mm_core_iface mm_win_pipe_holder LABELS cpu)
 endif()
 
+if(TARGET mm_model_nemotron_diar AND MM_GPU STREQUAL "CUDA")
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS gpu)
+  # 77: this ggml has no fused F32 attention, or there is no GPU.
+  set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 if(TARGET mm_model_cohere_asr)
   find_package(ggml 1.2 CONFIG REQUIRED)
   mm_add_test(mm_cohere_decoder_io_test

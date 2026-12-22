@@ -26,7 +26,7 @@ constexpr int kStacked = kStack * mm_nemotron::kMels;  // values of one stacked 
 class Model {
  public:
   // Takes ownership of backend. On the CPU the weights are the mapped pack itself. exact_attention computes softmax
-  // attention in F32; otherwise ggml's flash attention runs, which keeps keys and values in F16 on CUDA.
+  // attention in F32 (attention.h); otherwise ggml's flash attention runs, which keeps keys and values in F16 on CUDA.
   Model(const std::filesystem::path& pack, int threads, bool exact_attention, ggml_backend_t backend);
   ~Model();
   Model(const Model&) = delete;

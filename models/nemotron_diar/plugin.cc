@@ -2,6 +2,7 @@
 // segment with a "speaker" field. One worker thread batches one step of every request that has audio ready.
 #include "../cohere_asr/cpu_backend.h"
 #include "../nemotron_asr/host.h"
+#include "attention.h"
 #include "model.h"
 #include "turns.h"
 
@@ -563,9 +564,10 @@ class Plugin final : public vc::ModelPlugin {
       }
     }
 
-    // Four streams a pass with flash attention on a GPU: its step is already compute bound, so larger batches spill the
-    // activations out of the L2 cache and cost more per stream. Exact attention and the CPU gain nothing from batching.
-    if (!batch) batch = wanted && !exact ? 4 : 1;
+    // Four streams a pass with a fused attention kernel on a GPU: the step is already compute bound, so larger batches
+    // spill the activations out of the L2 cache and cost more per stream. Exact attention by separate matrix multiplies
+    // and the CPU gain nothing from batching.
+    if (!batch) batch = wanted && (!exact || mm_diar::kFusedF32) ? 4 : 1;
 
     // Release packages build ggml with its backends as modules: load them before looking one up.
     mm_cohere_asr::load_backends();

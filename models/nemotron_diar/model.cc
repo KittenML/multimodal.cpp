@@ -1,5 +1,7 @@
 #include "model.h"
 
+#include "attention.h"
+
 #include "../cohere_asr/pack_file.h"
 #include "gelu.h"
 
@@ -250,21 +252,27 @@ void Model::run(std::span<Pass> passes) {
   ggml_tensor* rows = state ? ggml_concat(c, state, embed, 1) : embed;
   ggml_tensor* x = norm(w_->input_norm, ggml_get_rows(c, rows, order));  // [dim, window * streams]
 
+  // Exact attention is the fused F32 kernel where ggml has one, separate matrix multiplies otherwise.
+  const Attention attention = !exact_attention_ ? Attention::kFlash
+                              : kFusedF32 && !cpu ? Attention::kFusedF32
+                                                  : Attention::kMatmul;
+  const bool matmul = attention == Attention::kMatmul;
+
   // A stream with fewer keys than the widest one gets -inf attention bias on the rest.
   ggml_tensor* bias = nullptr;
-  ggml_tensor* mask = nullptr;
+  ggml_tensor* mask = nullptr;  // [keys, window, 1, streams]: every attention path wants a row per query
   if (masked) {
-    const ggml_type type = exact_attention_ ? GGML_TYPE_F32 : GGML_TYPE_F16;
+    const ggml_type type = matmul ? GGML_TYPE_F32 : GGML_TYPE_F16;
     bias = input(ggml_new_tensor_4d(c, type, keys, 1, 1, streams));
-    mask = exact_attention_ ? bias : ggml_repeat_4d(c, bias, keys, window, 1, streams);
+    mask = ggml_repeat_4d(c, bias, keys, window, 1, streams);
   }
 
   const float scale = 1.f / std::sqrt(static_cast<float>(kHeadDim));
   for (const Layer& layer : w_->layers) {
     ggml_tensor* normed = norm(layer.attn_norm, x);
-    // Flash attention can read strided rows. On CUDA the copies are a tenth of the step; on the CPU reading contiguous
-    // rows is slightly faster than not copying.
-    const auto solid = [&](ggml_tensor* t) { return cpu || exact_attention_ ? ggml_cont(c, t) : t; };
+    // The fused kernels can read strided rows. On CUDA the copies are a tenth of the step; on the CPU reading
+    // contiguous rows is slightly faster than not copying.
+    const auto solid = [&](ggml_tensor* t) { return cpu || matmul ? ggml_cont(c, t) : t; };
     // [dim, window * streams] -> [head dim, heads, window, streams], rotated for q and k (split halves, over the whole
     // head) -> [head dim, window, heads, streams]
     const auto heads = [&](const Linear& l, bool rotate) {
@@ -282,17 +290,7 @@ void Model::run(std::span<Pass> passes) {
     };
     ggml_tensor* k = kept(heads(layer.k, true));
     ggml_tensor* v = kept(heads(layer.v, false));
-    ggml_tensor* a;
-    if (exact_attention_) {
-      // Scale the queries, not the much larger weights: 1/8 is a power of two, so the result is bit for bit the same.
-      ggml_tensor* scores = ggml_mul_mat(c, k, ggml_scale(c, q, scale));  // [keys, window, heads, streams]
-      if (mask) scores = ggml_add_inplace(c, scores, mask);
-      ggml_tensor* weights = ggml_soft_max_inplace(c, scores);
-      ggml_tensor* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
-      a = ggml_cont(c, ggml_permute(c, ggml_mul_mat(c, vt, weights), 0, 2, 1, 3));
-    } else {
-      a = ggml_flash_attn_ext(c, q, k, v, mask, scale, 0.0f, 0.0f);  // [head dim, heads, window, streams]
-    }
+    ggml_tensor* a = attend(c, q, k, v, mask, scale, attention);  // [head dim, heads, window, streams]
     x = linear(layer.o, ggml_reshape_2d(c, a, kDim, window * streams), x);
     ggml_tensor* f = linear(layer.up, norm(layer.ffn_norm, x));
     f = cpu ? ggml_map_custom1(c, f, gelu_task, GGML_N_TASKS_MAX, nullptr) : ggml_gelu_erf(c, f);
