@@ -139,7 +139,6 @@ esac
                 ["run", "flux:bf16", "a kite", "--device", "cuda:0"],
                 3,
                 "could not download '",
-                warning="flux:bf16 needs about 22 GB and this GPU has 16 GB free (try flux:q8_0 (default) or flux:q4_k)",
             )
             check(
                 ["run", "wan2.2-ti2v-5b", "A red kite sways over a grassy field", "--device", "cuda:0",
