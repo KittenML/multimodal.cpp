@@ -165,6 +165,10 @@ const LanesTable& LanesTable::builtin() {
     add("cohere-transcribe-2.0-nano", "nvidia", "cohere-asr-ggml-cuda", "X", "bf16", "");
     add("cohere-transcribe-2.0-nano", "amd", "cohere-asr-ggml-rocm", "X", "bf16", "");
 #endif
+#if defined(MM_HAVE_MODEL_NEMOTRON_ASR)
+    add("nemotron-3.5-asr-streaming", "cpu-x86_64", "nemotron-asr-ggml-cpu", "X", "fp32", "");
+    add("nemotron-3.5-asr-streaming", "nvidia", "nemotron-asr-ggml-cuda", "X", "fp32", "");
+#endif
     return t;
   }();
   return table;

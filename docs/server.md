@@ -109,7 +109,7 @@ For speech models that support NDJSON, send `Accept: application/x-ndjson` and i
 Use a WebSocket client and wait for `session.created` before sending input.
 
 - `GET /v1/audio/speech/stream`. Send `{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}` for a complete input. With a compatible model, send `session.config` with the model and voice, then `input_text.append` with each `text` fragment. Send `input_text.commit` to commit buffered text and `input_text.done` to end input. The server sends binary audio and a `speech.done` event.
-- `GET /v1/audio/transcriptions/stream`. Select a model and build that support live audio input. For native Qwen3-ASR on ROCm, send `{"type":"session.config","session":{"model":"qwen3-asr"}}`. The session also accepts `language`, `prompt` and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta` and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
+- `GET /v1/audio/transcriptions/stream`. Select a model and build that support live audio input. For native Qwen3-ASR on ROCm, send `{"type":"session.config","session":{"model":"qwen3-asr"}}`. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta` and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
 
 ## Errors
 

@@ -93,3 +93,6 @@ install(FILES include/multimodal.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPO
 if(TARGET mm_model_cohere_asr)
   set_property(SOURCE src/registry/lanes.cc APPEND PROPERTY COMPILE_DEFINITIONS MM_HAVE_MODEL_COHERE_ASR)
 endif()
+if(TARGET mm_model_nemotron_asr)
+  set_property(SOURCE src/registry/lanes.cc APPEND PROPERTY COMPILE_DEFINITIONS MM_HAVE_MODEL_NEMOTRON_ASR)
+endif()
