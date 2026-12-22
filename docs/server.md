@@ -84,7 +84,7 @@ All three routes take a JSON `prompt` and `model`. Optional fields include `size
 
 ### POST /v1/images/generations
 
-Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"`, `output_compression:100` and `stream:false`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.
+Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes`, `flow_shift`, `sigmas` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"`, `output_compression:100` and `stream:false`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.
 
 ### POST /v1/images/edits
 

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace vc::media {
@@ -16,6 +17,9 @@ struct MiniMaxH3Request {
   size_t height;
   size_t width;
 };
+
+// The size a request is generated at, as {height, width}: at least min_generation_area pixels, sides in multiples of 32.
+std::pair<int64_t, int64_t> minimax_h3_canvas(int64_t height, int64_t width, int64_t min_generation_area);
 
 // C++ port of the publisher preprocessing (tokenizer, canvas, Pillow resizes and normalisation).
 // `reference_images` are encoded PNGs in prompt order.

@@ -307,7 +307,9 @@ class EdgeVideoBackend final : public Backend {
       params.auto_allocate = true;
       params.max_vram_gb = float(offload.budget_mib) / 1024.0f;
       params.dit_offload = params.text_encoder_offload = params.vae_offload = false;
-      params.stage_weights = false;
+      // On a CPU there is no device memory to place weights in: staging keeps the peak low.
+      const char* device = std::getenv("ED_BACKEND");
+      params.stage_weights = params.stage_weights && device && std::string_view(device) == "cpu";
       // LTX DiT larger than the budget: keep as many blocks resident as fit, stream the rest through the async
       // prefetch ring (edge_ltx_stream_resident.patch; ignored by SDK builds without it).
       if (ltx_) {

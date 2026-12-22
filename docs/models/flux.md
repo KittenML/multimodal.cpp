@@ -72,17 +72,18 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `size`, or `width` and `height` | 64 to 1024, multiples of 16; `auto` leaves the size to the model | 512x512 |
 | `steps` | 1 to 100 | 16 |
 | `seed` | 0 or more; -1 picks one and reports it | 417 |
+| `flow_shift` | above 0, up to 20. Higher values spend more of the steps on the layout, lower values on detail | 16 |
 | `boxes` | a list of [layout boxes](#layout-boxes) | none |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 
 ```sh
-multimodal run flux 'A red kite over a grassy field' --size 768x512 --steps 8 --seed -1 -o settings.png
+multimodal run flux 'A red kite over a grassy field' --size 768x512 --steps 8 --seed -1 --set flow_shift=8 -o settings.png
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"model":"flux","prompt":"A red kite over a grassy field","size":"768x512","steps":8,"seed":-1}' \
+  -d '{"model":"flux","prompt":"A red kite over a grassy field","size":"768x512","steps":8,"seed":-1,"flow_shift":8}' \
   | jq -er .image_b64 | base64 -d > settings.png
 ```
 

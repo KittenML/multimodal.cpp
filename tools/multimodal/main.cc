@@ -401,7 +401,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     const bool auto_size = explicit_size && params.at("size") == "auto";
     for (const auto& [name, param] : model->params) {
       if (((explicit_size || explicit_area) && (name == "width" || name == "height")) ||
-          (explicit_axes && name == "size") || (auto_size && name == "output_resolution")) continue;
+          (explicit_axes && name == "size") || (auto_size && name == "output_resolution") ||
+          (name == "steps" && params.contains("sigmas"))) continue;
       if (!params.contains(name) && !param.def.is_null()) params[name] = param.def;
     }
     warn_low_memory(*model, precision, device, options.offload, id);

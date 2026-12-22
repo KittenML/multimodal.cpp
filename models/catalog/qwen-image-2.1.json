@@ -29,7 +29,8 @@
     },
     "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 0.01, "max": 100},
     "negative_prompt": {"type": "string", "server": "negative_prompt"},
-    "output_resolution": {"type": "int", "server": "output_resolution", "default": 1024, "min": 32, "max": 1024}
+    "output_resolution": {"type": "int", "server": "output_resolution", "default": 1024, "min": 32, "max": 1024},
+    "sigmas": {"type": "array", "server": "sigmas"}
   },
   "outputs": {"formats": ["png"], "default": "png", "stream": false},
   "route": "/v1/images/generations",

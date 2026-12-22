@@ -71,6 +71,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `seed` | 0 or more; -1 picks one and reports it | 417 |
 | `negative_prompt` | text | none |
 | `guidance_scale` | above 0, up to 100. Works together with a negative prompt | 1 |
+| `sigmas` | your own noise schedule: 1 to 100 numbers from 1 down to above 0. Their count sets the steps | even steps |
 
 ```sh
 multimodal run qwen-image-2.1 'A red kite over a grassy field' --size 512x384 --steps 20 --seed -1 --set guidance_scale=4 --set negative_prompt=blurry -o settings.png
@@ -81,6 +82,19 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H 'Content-Type: application/json' \
   -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","size":"512x384","steps":20,"seed":-1,"guidance_scale":4,"negative_prompt":"blurry"}' \
   | jq -er .image_b64 | base64 -d > settings.png
+```
+
+A schedule of your own takes the place of `steps`.
+
+```sh
+multimodal run qwen-image-2.1 'A red kite over a grassy field' --set 'sigmas=[1,0.9,0.75,0.5,0.25]' -o sigmas.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-image-2.1","prompt":"A red kite over a grassy field","sigmas":[1,0.9,0.75,0.5,0.25]}' \
+  | jq -er .image_b64 | base64 -d > sigmas.png
 ```
 
 ## Precision and memory
