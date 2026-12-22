@@ -821,7 +821,11 @@ struct QwenImage21Pipeline::Model {
 
   // The VAE's weights when they are staged. What the denoiser leaves in memory makes room for them.
   std::shared_ptr<void> acquire_vae() const {
-    return vae.acquire([this] { if (memory) memory->release(); });
+    try {
+      return vae.acquire([this] { if (memory) memory->release(); });
+    } catch (const std::runtime_error& error) {
+      throw QwenImage21OutOfMemory(error.what());  // the request can run again with every block streamed
+    }
   }
 
   // Memory for the VAE's tensors and graphs. Hold the result while they run.

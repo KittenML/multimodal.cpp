@@ -70,8 +70,19 @@ class Placement {
     return partial_ ? streamed_within(available_, need(cached_tokens, edit)) : kBlocks;
   }
 
-  // Call it after a load for streaming: notes what the model holds on the device besides copies of blocks.
-  void loaded() { idle_ = offload_.streams() ? used_memory() : 0; }
+  // Call them before and after a load for streaming: note what the model holds on the device besides copies of blocks.
+  void unloaded() { others_ = offload_.streams() ? used_memory() : 0; }
+  void loaded() {
+    const size_t used = offload_.streams() ? used_memory() : 0;
+    idle_ = used > others_ ? used - others_ : 0;
+  }
+
+  // Another program took memory after the copies were made. Linux and CUDA then show a full device. Windows moves the copies
+  // out, so less is in use than they take.
+  bool crowded(int streamed) const {
+    const size_t copies = (kBlocks - streamed) * (transformer_ / kBlocks);
+    return offload_.streams() && copies > 0 && (free_memory() < (size_t(7) << 28) || used_memory() < copies);
+  }
 
   // The same for such a model without copies of blocks or request memory on the device. GGML keeps scratch memory of earlier
   // requests, more after an edit than after an image.
@@ -117,7 +128,7 @@ class Placement {
   bool fixed_, partial_;
   ggml_backend_dev_t device_ = nullptr;
   size_t transformer_ = 0, resident_ = 0, available_ = 0, measured_ = 0;
-  size_t free_at_start_ = 0, idle_ = 0;
+  size_t free_at_start_ = 0, others_ = 0, idle_ = 0;
 };
 
 class QwenImageBackend final : public Backend {
@@ -277,6 +288,7 @@ class QwenImageBackend final : public Backend {
     constexpr int all = media::QwenImage21Pipeline::kDenoiseBlocks;
     const auto reload = [&](bool streams) {
       runtime_.reset();  // free the old placement first
+      placement_.unloaded();
       streams_ = streams;
       staged_blocks_ = wanted_blocks_ = all;
       try {
@@ -297,7 +309,7 @@ class QwenImageBackend final : public Backend {
           return reload(true);
         }
       }
-      if (!streams_ || streamed == wanted_blocks_) return;
+      if (!streams_ || (streamed == wanted_blocks_ && !placement_.crowded(staged_blocks_))) return;
       wanted_blocks_ = streamed;
       staged_blocks_ = runtime_->stream_denoise_blocks(all);  // frees the copies, to see what there is room for
       if (streamed < all)
