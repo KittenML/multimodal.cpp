@@ -1,5 +1,6 @@
 #include "qwen_image_21_pipeline.h"
 
+#include "fast_f16_sums.h"
 #include "gpu_scratch.h"
 #include "minimax_h3_vision.h"
 #include "minimax_h3_weights.h"
@@ -89,9 +90,10 @@ Buffer allocate(ggml_context* context, ggml_backend_t backend) {
 // bf16_weight_gemm: products with a BF16 weight keep the default precision, so GGML CUDA/HIP rounds the activations to
 // BF16 and runs the tensor-core GEMM with FP32 accumulation (cuBLAS/hipBLAS COMPUTE_32F) instead of widening the
 // weights and running an FP32 GEMM. Activation-by-activation products (attention) keep the FP32 flags.
+// float16_sums: products with an F16 weight and flash attention may add up products in F16 (fast_f16_sums.h).
 ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_inputs, bool cast_weights = false,
                          std::span<ggml_tensor* const> extra_outputs = {}, bool bf16_weight_gemm = false,
-                         size_t nodes = 8192) {
+                         size_t nodes = 8192, bool float16_sums = false) {
   const auto expand = [&] {
     auto* graph = ggml_new_graph_custom(context, nodes, false);
     ggml_set_output(output);
@@ -112,6 +114,7 @@ ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_
       ggml_prec_set_acc(node, GGML_PREC_F32);
       if (float_inputs) ggml_prec_set_src(node, GGML_PREC_F32, 1);
     }
+    if (float16_sums) allow_float16_sums(node);
   }
   if (cast_weights) graph = expand();
   return graph;
@@ -836,7 +839,7 @@ struct QwenImage21Pipeline::Model {
         bool cast_denoise_weights, bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
         bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks, bool cache_edit_prefix,
         bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
-        bool accelerator_text)
+        bool accelerator_text, bool fast_float16_sums)
       : text_backend(cpu_backend(threads)),
         accelerator(device == "CPU" ? nullptr : ggml_backend_init_by_name(std::string(device).c_str(), nullptr),
                     &ggml_backend_free),
@@ -848,8 +851,9 @@ struct QwenImage21Pipeline::Model {
              text_backend.get(), discard_text_pages,
              stream_edit_text ? compute_device() : nullptr, accelerator_vision ? compute_device() : nullptr,
              stream_text_weights, accelerator_text ? compute_device() : nullptr, memory.get()),
+        float16_sums(fast_float16_sums && flash_attention && accelerator && has_fast_f16_sums(backend)),
         transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
-                    device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks),
+                    device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks, float16_sums),
         // With the AVX2 GEMM, im2col convolutions beat the direct ones (VAE decode 256x256 ~1.7 s vs ~2.6 s).
         // On accelerators ggml's direct convolution builds each patch inside the kernel, so no im2col buffer exists.
         vae(weights_file(shared_checkpoint, "vae.gguf", "vae/diffusion_pytorch_model.safetensors"), compute_device(),
@@ -1148,7 +1152,8 @@ struct QwenImage21Pipeline::Model {
       std::vector<ggml_cgraph*> blocks;
     };
     const auto graph = [&](std::span<ggml_tensor* const> outputs, size_t nodes) {
-      return build_graph(ctx, outputs.front(), float_denoise_inputs, cast_denoise_weights, outputs.subspan(1), bf16_denoise_gemm, nodes);
+      return build_graph(ctx, outputs.front(), float_denoise_inputs, cast_denoise_weights, outputs.subspan(1), bf16_denoise_gemm, nodes,
+                         float16_sums);
     };
     std::vector<PrefixInput> prompts{prefix_input(data.get(), positive, blocks)};
     if (negative) prompts.push_back(prefix_input(data.get(), *negative, blocks));
@@ -1332,6 +1337,7 @@ struct QwenImage21Pipeline::Model {
   std::unique_ptr<RequestMemory> memory;  // with flash_attention, whose denoiser runs in it
   QwenImageTokenizer tokenizer;
   TextEncoder text;
+  bool float16_sums;
   QwenImage21Checkpoint transformer;
   QwenImage21Vae vae;
   bool float_denoise_inputs;
@@ -1354,12 +1360,13 @@ QwenImage21Pipeline::QwenImage21Pipeline(const std::filesystem::path& checkpoint
                                          bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks,
                                          bool cache_edit_prefix, bool transpose_attention_values,
                                          bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
-                                         bool accelerator_text)
+                                         bool accelerator_text, bool float16_sums)
     : model_(std::make_unique<Model>(checkpoint, shared_checkpoint, threads, device,
                                     float_denoise_inputs, cast_denoise_weights,
                                     discard_text_pages, stream_edit_text, accelerator_vision, stream_text_weights,
                                     cpu_blas, stream_denoise_blocks, cache_edit_prefix, transpose_attention_values,
-                                    direct_vae_convolution, bf16_denoise_gemm, flash_attention, accelerator_text)) {}
+                                    direct_vae_convolution, bf16_denoise_gemm, flash_attention, accelerator_text,
+                                    float16_sums)) {}
 
 QwenImage21Pipeline::~QwenImage21Pipeline() = default;
 

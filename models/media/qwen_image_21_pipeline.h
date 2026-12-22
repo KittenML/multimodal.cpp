@@ -49,7 +49,7 @@ class QwenImage21Pipeline {
                                bool stream_denoise_blocks = false, bool cache_edit_prefix = false,
                                bool transpose_attention_values = false, bool direct_vae_convolution = false,
                                bool bf16_denoise_gemm = false, bool flash_attention = false,
-                               bool accelerator_text = false);
+                               bool accelerator_text = false, bool float16_sums = false);
   ~QwenImage21Pipeline();
 
   // sigmas, before the resolution shift, replace the even schedule of `steps` steps.

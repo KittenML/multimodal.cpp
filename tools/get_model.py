@@ -1636,7 +1636,7 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
             model["options"].update(stream_edit_text=True, accelerator_vision=True)
         if backend == "cuda":  # same as the CLI catalog
             model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True,
-                                    direct_vae_convolution=True, flash_attention=True)
+                                    direct_vae_convolution=True, flash_attention=True, float16_sums=True)
             if precision in (None, "bf16"):
                 model["options"]["bf16_denoise_gemm"] = True
         if backend == "metal":

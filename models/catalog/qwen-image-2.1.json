@@ -75,7 +75,8 @@
               "accelerator_vision": true,
               "device": "CUDA0",
               "direct_vae_convolution": true,
-              "flash_attention": true
+              "flash_attention": true,
+              "float16_sums": true
             }
           },
           "rocm": {
@@ -147,6 +148,7 @@
               "device": "CUDA0",
               "direct_vae_convolution": true,
               "flash_attention": true,
+              "float16_sums": true,
               "bf16_denoise_gemm": true
             }
           },
@@ -211,7 +213,8 @@
               "accelerator_vision": true,
               "device": "CUDA0",
               "direct_vae_convolution": true,
-              "flash_attention": true
+              "flash_attention": true,
+              "float16_sums": true
             }
           },
           "rocm": {
