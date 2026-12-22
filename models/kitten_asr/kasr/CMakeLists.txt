@@ -68,6 +68,23 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 add_subdirectory("${KASR_LLAMA_DIR}" llama.cpp)
 
+# Intel Skylake to Cascade Lake (JCC erratum): a jump that crosses a 32-byte boundary skips the uop cache, so a size
+# change in unrelated code could slow the packed decoder kernels by 10%. Keep every jump inside those boundaries.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    if(MSVC)
+        target_compile_options(ggml-cpu PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:/QIntel-jcc-erratum>")
+    elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(ggml-cpu PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-Wa,-mbranches-within-32B-boundaries>")
+    else()
+        target_compile_options(ggml-cpu PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-mbranches-within-32B-boundaries>")
+    endif()
+endif()
+
+# Explicit math fixture target. Does not add a binary to ordinary SDK builds/install.
+add_executable(kasr-packed-math-test EXCLUDE_FROM_ALL tests/packed_math.cpp)
+target_compile_features(kasr-packed-math-test PRIVATE cxx_std_17)
+target_link_libraries(kasr-packed-math-test PRIVATE ggml ggml-cpu)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_library(kasr STATIC src/kasr.cpp)
 else()
