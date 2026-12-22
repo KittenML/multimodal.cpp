@@ -14,6 +14,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "../../../turbo/gguf_read.h"  // header-only GGUF cursor
+
 namespace mm_kyutai {
 
 namespace {
@@ -23,6 +25,64 @@ size_t dtype_size(const std::string& d) {
   if (d == "F64" || d == "I64") return 8;
   if (d == "U8" || d == "I8" || d == "BOOL") return 1;
   throw std::runtime_error("safetensors: unsupported dtype " + d);
+}
+// The same tensors from a GGUF (tools/safetensors_to_gguf.py): names, bytes and __metadata__ strings unchanged.
+void read_gguf(const uint8_t* base, size_t size, std::map<std::string, TensorView>& tensors,
+               std::map<std::string, std::string>& meta) {
+  turbo_gguf::detail::Cursor c{base + 4, base + size};
+  const uint32_t version = c.get<uint32_t>();
+  if (version != 2 && version != 3) throw std::runtime_error("unsupported GGUF version");
+  const uint64_t n_tensors = c.get<uint64_t>(), n_kv = c.get<uint64_t>();
+  uint64_t alignment = 32;
+  for (uint64_t i = 0; i < n_kv; ++i) {
+    const std::string key(c.str());
+    const uint32_t type = c.get<uint32_t>();
+    if (type == 8) {
+      const std::string value(c.str());
+      if (key.rfind("general.", 0) != 0) meta[key] = value;
+    } else if (type == 4 && key == "general.alignment") {
+      alignment = c.get<uint32_t>();
+    } else {  // the converter writes no other value types; arrays throw here
+      const size_t n = turbo_gguf::detail::scalar_size(type);
+      c.need(n);
+      c.p += n;
+    }
+  }
+  std::vector<std::pair<std::string, std::pair<TensorView, uint64_t>>> infos;
+  for (uint64_t i = 0; i < n_tensors; ++i) {
+    const std::string name(c.str());
+    const uint32_t nd = c.get<uint32_t>();
+    if (nd < 1 || nd > 4) throw std::runtime_error("bad GGUF tensor rank: " + name);
+    TensorView v;
+    v.shape.resize(nd);
+    uint64_t values = 1;
+    for (uint32_t d = 0; d < nd; ++d) {
+      const uint64_t n = c.get<uint64_t>();
+      if (n > size || (n && values > size / n)) throw std::runtime_error("bad GGUF shape: " + name);
+      values *= n;
+      v.shape[nd - 1 - d] = static_cast<int64_t>(n);
+    }
+    switch (c.get<uint32_t>()) {
+      case 0: v.dtype = "F32"; break;
+      case 1: v.dtype = "F16"; break;
+      case 24: v.dtype = "I8"; break;
+      case 26: v.dtype = "I32"; break;
+      case 27: v.dtype = "I64"; break;
+      case 30: v.dtype = "BF16"; break;
+      default: throw std::runtime_error("unsupported GGUF tensor type: " + name);
+    }
+    v.nbytes = values * dtype_size(v.dtype);
+    infos.push_back({name, {std::move(v), c.get<uint64_t>()}});
+  }
+  if (!alignment) throw std::runtime_error("bad GGUF alignment");
+  const uint64_t data = (static_cast<uint64_t>(c.p - base) + alignment - 1) / alignment * alignment;
+  for (auto& [name, info] : infos) {
+    auto& [v, offset] = info;
+    if (data > size || offset > size - data || v.nbytes > size - data - offset)
+      throw std::runtime_error("tensor out of range: " + name);
+    v.data = base + data + offset;
+    tensors[name] = std::move(v);
+  }
 }
 }  // namespace
 
@@ -69,6 +129,10 @@ SafeTensors::SafeTensors(const std::string& path) : path_(path) {
   map_.reset(view, [size = size_](void* p) { ::munmap(p, size); });
 #endif
   const uint8_t* base = static_cast<const uint8_t*>(map_.get());
+  if (turbo_gguf::is_gguf(base, size_)) {
+    read_gguf(base, size_, t_, meta_);
+    return;
+  }
   uint64_t hlen = 0;
   std::memcpy(&hlen, base, 8);
   if (hlen > size_ - 8 || hlen > (100u << 20)) throw std::runtime_error("bad safetensors header: " + path);
