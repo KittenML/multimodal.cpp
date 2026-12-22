@@ -2,7 +2,7 @@
 
 ## Run it
 
-The weights are for non-commercial research and evaluation. Use `--offload auto` when BF16 generation exceeds device memory.
+The weights are for non-commercial research and evaluation. On AMD GPUs, the server streams the transformer from system memory when it does not fit on the card. On NVIDIA GPUs, use `--offload auto` when BF16 generation exceeds device memory.
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 

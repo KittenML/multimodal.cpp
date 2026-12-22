@@ -1637,7 +1637,7 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
             model["options"].update(stream_text_weights=True, discard_text_pages=True, accelerator_vision=False)
         if backend == "rocm":
             # Same as the CLI catalog.
-            model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True,
+            model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True, offload="auto",
                                     direct_vae_convolution=True, flash_attention=True)
             if precision in (None, "bf16"):
                 model["options"]["bf16_denoise_gemm"] = True
@@ -1645,6 +1645,7 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
         if backend != "cpu":
             # Low-memory setting: denoising blocks and VAE staged from page-locked host memory, vision encoder on CPU.
             # RTX 4090: about 1.9 GB (generation) and 2.8 GB (edit) of device memory, pixel-identical within one value.
+            model["options"].pop("offload", None)  # it would take precedence
             model["options"].update(stream_denoise_blocks=True, accelerator_vision=False)
             (pack / "server-low-memory.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         pack.rename(destination)

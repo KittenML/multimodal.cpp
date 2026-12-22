@@ -81,6 +81,7 @@
               "accelerator_text": true,
               "accelerator_vision": true,
               "device": "ROCm0",
+              "offload": "auto",
               "discard_text_pages": true,
               "direct_vae_convolution": true,
               "flash_attention": true
@@ -109,8 +110,9 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 17.62001953125,
-          "memory_gb_source": "measured"
+          "memory_gb": 4.62890625,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak at 1024x1024 with the transformer streamed from system memory; it stays on the GPU when about 22 GB is free"
         }
       },
       "server_config": {
@@ -151,6 +153,7 @@
               "accelerator_text": true,
               "accelerator_vision": true,
               "device": "ROCm0",
+              "offload": "auto",
               "discard_text_pages": true,
               "direct_vae_convolution": true,
               "flash_attention": true,
@@ -214,6 +217,7 @@
               "accelerator_text": true,
               "accelerator_vision": true,
               "device": "ROCm0",
+              "offload": "auto",
               "discard_text_pages": true,
               "direct_vae_convolution": true,
               "flash_attention": true

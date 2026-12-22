@@ -35,8 +35,9 @@ Error invalid(std::string field, std::string message) {
 }
 
 // Shared offload option: stream the denoising blocks when the resident model does not fit.
-// shortcut: resident need = the measured 1024x1024 streamed peak on an RTX 4090 (16,204 MiB) + 2 GiB for edit
-// references + the whole transformer file (over-counts the two streamed block slots); re-measure if the pack changes.
+// shortcut: resident need = the whole transformer file + the measured rest of the largest 1024x1024 phase: 8,017 MiB for an
+// edit on an RX 7900 XTX with the direct VAE convolution; without it the im2col buffer needs the 16,204 MiB streamed peak of
+// an RTX 4090 + 2 GiB for edit references. Re-measure if the pack changes.
 // Blocks stream all-or-nothing (no partial residency yet).
 bool qwen_stream_blocks(const json& options, const std::string& device, const std::filesystem::path& root) {
   const auto offload = parse_offload(options);
@@ -49,7 +50,8 @@ bool qwen_stream_blocks(const json& options, const std::string& device, const st
   ggml_backend_dev_memory(dev, &free, &total);
   std::error_code missing;
   const auto gguf = std::filesystem::file_size(root / "transformer.gguf", missing);
-  const size_t need = (size_t(16'204) << 20) + (size_t(2) << 30) + (missing ? size_t(15) << 30 : size_t(gguf));
+  const size_t rest_mib = options.value("direct_vae_convolution", false) ? 8'192 : 16'204 + 2'048;
+  const size_t need = (rest_mib << 20) + (missing ? size_t(15) << 30 : size_t(gguf));
   const size_t budget = offload.mode == Offload::Mode::budget ? std::min(free, size_t(offload.budget_mib) << 20) : free;
   return need > budget;
 }
