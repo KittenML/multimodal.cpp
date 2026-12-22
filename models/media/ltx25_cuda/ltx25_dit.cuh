@@ -664,8 +664,8 @@ class Dit {
     size_t limit_;      // of the caller, 0 for none
     int type_ = 0;      // of the blocks' matrices: Q8_0 or BF16
     Blas blas_;
-    // modulation of every step, kept in host memory: it depends only on the sigmas and token scales
-    std::vector<float> table_key_, table_host_;
+    // modulation of every step, kept in host memory (8 to 13 MB): it depends only on the sigmas and token scales
+    std::map<std::vector<float>, std::vector<float>> tables_;
 
     bool bf16_weights() const { return type_ == GGML_TYPE_BF16; }
 
@@ -853,8 +853,9 @@ class Dit {
         std::vector<float> key = r.sigmas;
         key.push_back(-1.f);
         key.insert(key.end(), r.v_scale.begin(), r.v_scale.end());
-        if (key == table_key_)
-            U.copy(table_, table_host_.data(), table_host_.size() * 4);
+        const auto known = tables_.find(key);
+        if (known != tables_.end())
+            U.copy(table_, known->second.data(), known->second.size() * 4);
         else {
             Pool T;
             float *dv = (float*)T.raw(ev.size() * 4), *ds = (float*)T.raw(es.size() * 4);
@@ -891,9 +892,10 @@ class Dit {
                 LTX_CK(cudaGetLastError());  // of the launches: a bad table must not be kept for the next clip
                 LTX_CK(cudaStreamSynchronize(st));
             }
-            table_host_.resize(slot_n_ * S);
-            LTX_CK(cudaMemcpy(table_host_.data(), table_, table_host_.size() * 4, cudaMemcpyDeviceToHost));
-            table_key_ = key;
+            std::vector<float> host(slot_n_ * S);
+            LTX_CK(cudaMemcpy(host.data(), table_, host.size() * 4, cudaMemcpyDeviceToHost));
+            if (tables_.size() == 4) tables_.clear();  // T2V and I2V of two sizes
+            tables_[key] = std::move(host);
         }
         c.v_mod = slot_ + nets[0].off;
         v_emb_ = slot_ + nets[0].eoff;
@@ -915,22 +917,32 @@ class Dit {
                         const float*& sn) {
             static const float maxp[3] = {20.f, 2048.f, 2048.f};
             const int n = D / (2 * axes), pad = D / 2 - n * axes, h2 = D / kH / 2;
-            std::vector<float> f(n), C((size_t)T * D / 2), Z(C.size());
+            std::vector<float> f(n), C, Z;
             for (int i = 0; i < n; ++i) f[i] = (float)(std::pow(10000.0, n > 1 ? (double)i / (n - 1) : 0.0) * M_PI / 2);
+            // An axis has few distinct positions (frames, rows or columns): take their cos and sin once, then copy.
+            std::map<std::pair<int, float>, std::vector<float>> seen;
+            std::vector<const float*> row((size_t)T * axes);
             for (int t = 0; t < T; ++t)
-                for (int d = 0; d < D / 2; ++d) {
-                    float co = 1.f, si = 0.f;
-                    if (d >= pad) {
-                        const int i = (d - pad) / axes, a = (d - pad) % axes;
-                        const float *q = &pos[((size_t)a * stride + t) * 2],
-                                    v = f[i] * ((q[0] + q[1]) / 2.f / maxp[a] * 2.f - 1.f);
-                        co = std::cos(v);
-                        si = std::sin(v);
+                for (int a = 0; a < axes; ++a) {
+                    const float *q = &pos[((size_t)a * stride + t) * 2], sum = q[0] + q[1];
+                    std::vector<float>& r = seen[{a, sum}];
+                    for (int i = r.size() / 2; i < n; ++i) {
+                        const float v = f[i] * (sum / 2.f / maxp[a] * 2.f - 1.f);
+                        r.push_back(std::cos(v));
+                        r.push_back(std::sin(v));
                     }
-                    const size_t o = ((size_t)(d / h2) * T + t) * h2 + d % h2;
-                    C[o] = co;
-                    Z[o] = si;
+                    row[(size_t)t * axes + a] = r.data();
                 }
+            C.reserve((size_t)T * D / 2);
+            Z.reserve((size_t)T * D / 2);
+            for (int h = 0; h < kH; ++h)
+                for (int t = 0; t < T; ++t)
+                    for (int d = h * h2; d < (h + 1) * h2; ++d) {
+                        const float* r =
+                            d < pad ? nullptr : row[(size_t)t * axes + (d - pad) % axes] + (d - pad) / axes * 2;
+                        C.push_back(r ? r[0] : 1.f);
+                        Z.push_back(r ? r[1] : 0.f);
+                    }
             cs = (float*)up(C.data(), C.size() * 4);
             sn = (float*)up(Z.data(), Z.size() * 4);
         };
