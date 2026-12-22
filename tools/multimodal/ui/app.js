@@ -406,7 +406,7 @@ async function speak(text = $("#text").value.trim()) {
   } catch (error) {
     endLive();
     drop(take);
-    if (!$("#text").value) { $("#text").value = text; grow(); }
+    giveBack("speech", text);
     if (error.name !== "AbortError") at.problem = error.message ? error : {message: String(error), hint: ""};
   }
   at.job = null;
@@ -459,6 +459,10 @@ function drawTakes() {
 function drawEmpty() {
   $("#empty").hidden = S.takes.some(t => t.kind === S.kind);
   $("#empty h2").textContent = PICTURES[S.kind] ?? (S.kind === "speech" ? "Type something and hear it" : "Drop a recording and read it");
+}
+function giveBack(kind, text) { // the words of something that failed or was cancelled, if nothing new was typed
+  if (S.typing !== kind) S[kind].text ||= text;
+  else if (!box.value) { box.value = text; grow(); }
 }
 function drop(take) {
   S.takes = S.takes.filter(t => t !== take);
@@ -768,6 +772,7 @@ document.addEventListener("change", ({target: el}) => {
   else if (el.id === "format") S.format = el.value;
   else if (el.dataset.ref && el.files.length) addRefs([...el.files], el.dataset.ref);
   else if (el.id === "size" || el.id === "frames") pickSize(S.manifests[S.model], {[el.id]: el.value});
+  else if (S.kind in PICTURES && ["fps", "height", "width"].includes(el.dataset.param)) drawBox(); // Shape, Size and Length follow
   else if (el.dataset.precision) { S.picked[el.dataset.precision] = el.value; drawPulls(); }
 });
 document.addEventListener("submit", event => event.preventDefault());
@@ -810,4 +815,4 @@ drawTakes();
 route();
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawDock, drawEmpty, drawTake, drop, esc, eventsOf, fields, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tick, tool, value, wavHeader};
+export {$, $$, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drop, esc, eventsOf, fields, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tick, tool, value, wavHeader};
