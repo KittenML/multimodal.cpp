@@ -244,6 +244,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         # Under WSL2 and Windows another program can keep displacing the DiT from GPU memory. Time each pass in slices of four
         # blocks and stream the rest of the clip once the time lost exceeds what streaming costs.
         patches+=(edge_ltx_paging_check.patch)
+        # Use the ring only when its weights and the compute buffer fit in the memory that is free at the start of the clip. On a
+        # nearly full card plain streaming needs less memory and is faster than a ring whose buffers are refused.
+        patches+=(edge_ltx_ring_if_it_fits.patch)
         # Keep Gemma's token table in its file type in host memory and send only the prompt's rows to the GPU, as Metal does
         # (3,840 MiB F32 for the Q4_K pack), and leave it out of the staged weights.
         patches+=(edge_ltx_gemma_host_embed_cuda.patch)
