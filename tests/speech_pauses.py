@@ -1,0 +1,79 @@
+"""[pause:1.5s] in a text for speech leaves that much silence, in every way to ask for speech."""
+
+import base64
+import http.client
+import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+RATE = 24000
+
+
+def post(port, text, status=200, **fields):
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    body = dict({"model": "stub-tts", "input": text, "response_format": "pcm", "seed": 7}, **fields)
+    client.request("POST", "/v1/audio/speech", json.dumps(body), {"Content-Type": "application/json"})
+    response = client.getresponse()
+    raw = response.read()
+    assert response.status == status, raw[:500]
+    return raw
+
+
+def silence(seconds):
+    return bytes(2 * round(seconds * RATE))
+
+
+def main(server):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with tempfile.TemporaryDirectory() as folder:
+        config = Path(folder) / "server.json"
+        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second")},
+                                      "models": [{"name": "stub-tts", "backend": "multimodal", "max_inflight": 1},
+                                                 {"name": "slow", "plugin": "stub-tts", "backend": "multimodal",
+                                                  "engine": "second", "options": {"chunk_delay_ms": 1200}}]}))
+        process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port),
+                                    "--request-timeout-s", "2"])
+        try:
+            for _ in range(100):
+                assert process.poll() is None, "the server did not start"
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            hello, bye = post(port, "Hello."), post(port, "Bye now.")
+            assert hello != bye and any(hello), "the stub makes sound"
+            for text, sound in {
+                "Hello. [pause:1.5s] Bye now.": hello + silence(1.5) + bye,
+                "Hello.\n[PAUSE: 250ms]\nBye now.": hello + silence(0.25) + bye,
+                "[pause:1]Hello.[pause:0.5s] ... [pause:2s]Bye now.[pause:3s]": silence(1) + hello + silence(2.5) + bye + silence(3),
+                "Hello.[pause:0s]Bye now.": hello + bye,
+                "\u3002[pause:1s]Hello.[pause:0.5s]\u00a0\u2022\u060c\U0001f44d[pause:1s]\u200b": silence(1) + hello + silence(1.5),
+                "Hello.[pause:1s]\u00e9t\u00e9": hello + silence(1) + post(port, "\u00e9t\u00e9"),
+            }.items():
+                for stream in (True, False):
+                    assert post(port, text, stream=stream) == sound, (text, stream)
+                wav = post(port, text, response_format="wav")
+                assert wav[:4] == b"RIFF" and wav[44:] == sound, text
+                events = [json.loads(line[5:]) for line in post(port, text, stream_format="sse").decode().splitlines()
+                          if line.startswith("data: {")]
+                assert b"".join(base64.b64decode(e["audio"]) for e in events if e["type"] == "speech.audio.delta") == sound, text
+            for text in ("Hello [pause] there", "Hello [pause:x] there", "Hello [pause:-1s] there", "[1] Hello", "[pause:1" + " " * 500):
+                assert len(post(port, text)) == len(text) * RATE // 20 * 2, "text without a pause changed: " + text
+            assert b"no words" in post(port, "[pause:2s] ...", status=400)
+            assert b"deadline" in post(port, "a[pause:1s]b", status=504, model="slow", stream=False), "the second part takes too long"
+            for text in ("a[pause:61s]b", "a[pause:40s][pause:40s]b", "a[pause:60s]" * 11):
+                assert b"10 minutes" in post(port, text, status=400), text
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
