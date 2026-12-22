@@ -56,7 +56,7 @@ multimodal run ast-audioset --in audio=speech.wav --in audio=speech.wav
 
 ## Precisions and memory
 
-`ast-audioset` is `f32` and downloads about 350 MB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit throughout, set the load option `attention` to `exact` in the model's server `options`; it is slower and uses a little more memory.
+`ast-audioset` is `f32` and downloads about 350 MB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit throughout, set the load option `attention` to `exact` in the model's server `options`; it is slower.
 
 The weights are [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593). [Licences](../licences.md)
 
