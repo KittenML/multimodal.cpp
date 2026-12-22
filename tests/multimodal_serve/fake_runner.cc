@@ -35,9 +35,11 @@ void wait_for_release(const fs::path& state) {
     std::this_thread::sleep_for(10ms);
 }
 
-void stream(tcp::socket& socket, bool sse, const fs::path& state) {
+void stream(tcp::socket& socket, const std::string& kind, const fs::path& state) {
+  const bool sse = kind != "pcm";
   const std::string first = sse ? "data: first\n\n" : "first";
-  const std::string last = sse ? "data: last\n\n" : "last";
+  const std::string last = kind == "sse-error" ? "data: {\"error\":{\"message\":\"no memory left\"},\"type\":\"error\"}\n\n"
+                           : sse ? "data: last\n\n" : "last";
   http::response<http::empty_body> res{http::status::ok, 11};
   res.set(http::field::content_type, sse ? "text/event-stream" : "audio/pcm");
   res.set("X-Fake-Runner", "streaming");
@@ -49,6 +51,7 @@ void stream(tcp::socket& socket, bool sse, const fs::path& state) {
 
   wait_for_release(state);
 
+  if (kind == "sse-stop") return;
   net::write(socket, http::make_chunk(net::buffer(last)));
   net::write(socket, http::make_chunk_last());
 }
@@ -75,8 +78,8 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     json body = json::parse(req.body(), nullptr, false);
     const auto input = body.is_object() && body.contains("input") && body["input"].is_string()
         ? body["input"].get<std::string>() : "";
-    if (input == "sse" || input == "pcm") {
-      stream(socket, input == "sse", state);
+    if (input == "pcm" || input.starts_with("sse")) {
+      stream(socket, input, state);
       return;
     }
     if (body.is_object() && body.value("prompt", json()) == "hold") wait_for_release(state);
