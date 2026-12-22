@@ -1,0 +1,102 @@
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -112,10 +112,11 @@ private:
+ 
+ // A streamed denoiser uses small segments, prefetched through the async ring, unless the user set one of the two. The server's
+ // "offload" option sets ED_ASYNC_OFFLOAD as well, together with ED_LTX_STREAM_RESIDENT, but does not choose a segment size.
+-void stream_through_ring(LTXAVModel& diffusion, PhaseParamsGuard<LTXAVModel>& phase_guard) {
++// Returns whether the ring is used.
++bool stream_through_ring(LTXAVModel& diffusion, PhaseParamsGuard<LTXAVModel>& phase_guard) {
+     if (std::getenv("ED_LTX_DIT_SEGMENT_MB") != nullptr ||
+         (std::getenv("ED_ASYNC_OFFLOAD") != nullptr && std::getenv("ED_LTX_STREAM_RESIDENT") == nullptr)) {
+-        return;
++        return false;
+     }
+     diffusion.ltx.set_async_offload_default(3);
+     diffusion.set_max_graph_vram_bytes(size_t{600} << 20);
+@@ -124,6 +125,7 @@ void stream_through_ring(LTXAVModel& diffusion, PhaseParamsGuard<LTXAVModel>& ph
+     if (!phase_guard.stage(diffusion.ltx.collect_weights_outside_blocks(), true)) {
+         LOG_WARN("LTX weights outside the transformer blocks do not fit; streaming them in every pass");
+     }
++    return true;
+ }
+ 
+ size_t estimate_ltx_materialized_component_bytes(ggml_backend_t backend,
+@@ -1165,6 +1167,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     }
+     PhaseParamsGuard<LTXAVModel> phase_guard(diffusion_.get());
+     bool keep_weights = false;
++    bool ring      = false;
++    bool pair_fits = false;  // the activations of both guidance passes next to the ring's weights
++    bool paired    = false;
+     if (diffusion_offload_ && !fused) {
+         const auto context_tokens_for = [](const sd::Tensor<float>& context) {
+             const auto& shape = context.shape();
+@@ -1221,8 +1226,10 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         }
+         diffusion_->ltx.set_async_offload_default(0);
+         // measured_compute is for the whole graph, an upper bound for one segment (0.5 against 0.3 GB at 768x448, 49 frames).
+-        if (!fits(budget) && diffusion_->ltx.ring_weight_bytes() + measured_compute <= budget) {
+-            stream_through_ring(*diffusion_, phase_guard);
++        const size_t ring_weights = diffusion_->ltx.ring_weight_bytes();
++        pair_fits                 = ring_weights + 2 * measured_compute <= budget;
++        if (!fits(budget) && ring_weights + measured_compute <= budget) {
++            ring = stream_through_ring(*diffusion_, phase_guard);
+         }
+         if (fits(budget)) {
+             if (phase_guard.stage(denoise_weights)) {
+@@ -1246,7 +1253,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             } else {
+                 LOG_WARN("LTX-2.3 %s phase staging failed; using segmented offload",
+                          phase != nullptr ? phase : "base");
+-                stream_through_ring(*diffusion_, phase_guard);
++                ring = stream_through_ring(*diffusion_, phase_guard);
+             }
+         } else {
+             LOG_INFO("LTX-2.3 %s phase staging skipped: weights %.2f GB + reserve %.2f GB exceed %.2f GB budget "
+@@ -1267,16 +1274,15 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     if (reuse_graph) {
+         diffusion_->free_compute_buffer();
+     }
+-    // ED_LTX_CFG_PAIR=1: run the conditional and unconditional passes in one graph so the
+-    // segmented weight offload uploads each weight once per step instead of twice.
++    // Run the conditional and unconditional passes in one graph so the segmented weight offload uploads each weight once
++    // per step instead of twice: with the ring when both fit, and always with ED_LTX_CFG_PAIR=1 (0: never).
+     const char* cfg_pair_env = std::getenv("ED_LTX_CFG_PAIR");
+     // Only for connector-prepared contexts: both then have the same token count and no per-call
+     // connector RoPE buffers, which the runner keeps in one member.
+     const auto prepared = [](const sd::Tensor<float>* context) {
+         return context != nullptr && context->shape().size() >= 2 && context->shape()[1] >= 1024;
+     };
+-    const bool cfg_pair = cfg_pair_env != nullptr && std::string_view(cfg_pair_env) == "1" &&
+-                          prepared(cond_context) && prepared(uncond_context);
++    const bool can_pair = prepared(cond_context) && prepared(uncond_context) && cond_context->shape() == uncond_context->shape();
+ 
+     // Runs one pass. When another program keeps displacing the staged weights, the pass stops: repeat it streamed, like the
+     // rest of the clip.
+@@ -1285,8 +1291,8 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         if (phase_guard.release_if_displaced()) {
+             LOG_WARN("LTX-2.3 %s phase streams its weights for the rest of this clip: another program keeps displacing them from GPU memory",
+                      phase != nullptr ? phase : "base");
+-            stream_through_ring(*diffusion_, phase_guard);
+-            out = pass();
++            ring = stream_through_ring(*diffusion_, phase_guard);
++            out  = pass();
+         }
+         return out;
+     };
+@@ -1355,7 +1361,12 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                 return {};
+             }
+             prediction = gathered[0] + (gathered[1] - gathered[0]) * cfg;
+-        } else if (cfg_pair && !conditions.uncond.empty()) {
++        } else if (can_pair && !conditions.uncond.empty() &&
++                   (cfg_pair_env != nullptr ? std::string_view(cfg_pair_env) == "1" : ring && pair_fits)) {
++            if (!paired) {
++                LOG_INFO("LTX guidance passes share each upload");
++                paired = true;
++            }
+             auto pair = predict([&] { return diffusion_->compute_cfg_pair(runtime_->n_threads(), diffusion_params, *uncond_context); });
+             if (pair.first.empty() || pair.second.empty()) {
+                 set_error(error, "LTX-2.3 paired guidance diffusion compute failed");
