@@ -120,6 +120,10 @@ def main(executable):
             manifest["id"] = name
             manifest["precisions"]["q8_0"]["aliases"] = old_names
             (catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # More than any disk holds: the largest file of the release, a thousand times.
+        manifest["id"] = "fixture-huge"
+        manifest["precisions"]["q8_0"].update(aliases=[], files=[max(release["sizes"], key=release["sizes"].get)] * 1000)
+        (catalog / "fixture-huge.json").write_text(json.dumps(manifest), encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
         )
@@ -157,6 +161,10 @@ def main(executable):
                 partial = dest.with_name(dest.name + ".part")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 partial.write_bytes(payload[:19])
+                full = cli("pull", "fixture-huge", code=3).stderr
+                assert re.fullmatch(r"error: not enough disk space in .+: 79976\.4 GB needed, \S+ [GMk]?B free" "\n"
+                                    "hint: free space, or set MULTIMODAL_HOME to a folder on another disk\n", full), full
+                assert not seen, "a download that cannot fit reached the network"
                 unavailable = f"error: fixture-one files are unavailable (HTTP 401); set HF_TOKEN if {repo} is private.\n"
                 assert cli("pull", "fixture-one", code=3).stderr == unavailable
                 assert cli("run", "fixture-one", "Hello", code=3).stderr == unavailable
