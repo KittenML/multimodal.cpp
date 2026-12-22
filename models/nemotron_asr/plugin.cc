@@ -434,7 +434,6 @@ class Instance final : public vc::ModelInstance {
   // Greedy transducer search over each request's valid frames of the block, all requests at once. One run of the
   // prediction network and joint scores a window of frames, so runs of blanks cost one run, not one per frame.
   void search(std::vector<Work>& batch, const std::vector<float>& encoded, int64_t frames) {
-    const int window = model_.gpu() ? 8 : 2;
     const int streams = static_cast<int>(batch.size());
     std::vector<int64_t> at(streams, 0);
     std::vector<int> symbols(streams, 0), active;
@@ -451,6 +450,8 @@ class Instance final : public vc::ModelInstance {
         }
       }
       if (active.empty()) return;
+      // ggml's CUDA multiply for 4 to 16 columns is fixed at TF32, which can change a word: give the joint 17 or more.
+      const int window = model_.gpu() ? std::max(8, 16 / static_cast<int>(active.size()) + 1) : 2;
       scored.assign(static_cast<size_t>(kState) * window * active.size(), 0.f);
       ids.resize(static_cast<size_t>(window) * active.size());
       for (size_t a = 0; a < active.size(); ++a) {
