@@ -44,6 +44,8 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > guided.mp4
 ```
 
+`strength` sets how closely the clip keeps its first and last frame, from 0 (it ignores them) to 1 (it holds them fixed). The default is 0.75. Use `--set strength=0.9` or the JSON field `"strength":0.9`.
+
 ### Last-frame guidance
 
 Save a PNG as `night.png` to guide the last frame. Pair it with `day.png` to guide both ends of the clip.
@@ -105,6 +107,27 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   -d '{"model":"ltx-2.5:q4_k","prompt":"A red kite sways over a grassy field","size":"768x448","num_frames":49,"fps":24,"steps":20,"seed":42,"guidance_scale":3,"negative_prompt":"blurry"}' \
   | jq -er .video_b64 | base64 -d > settings.mp4
 ```
+
+### Fast version (distilled)
+
+`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, makes text-to-video and image-to-video clips with sound, and needs fewer steps than `ltx-2.5`. On 200 prompts we found no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker a little more.
+
+```sh
+multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o fast.mp4
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"ltx-2.5-distilled","prompt":"A red kite sways over a grassy field"}' \
+  | jq -er .video_b64 | base64 -d > fast.mp4
+```
+
+It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Last-frame guidance and audio guidance need `ltx-2.5`.
+
+The model stays loaded for a whole clip when about 23 GB of graphics memory is free for `q8_0`, or about 39 GB for `bf16`. With less, it streams its weights and a clip takes several times longer. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
+
+The files of the two versions look the same from outside. The server therefore checks the weights when it loads them and refuses a distilled file under `ltx-2.5-dev`, or the reverse. Weights that match neither, such as a fine-tune, load with a warning in the log.
 
 ### Offload
 

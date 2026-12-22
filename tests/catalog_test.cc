@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
     require(mm::validate_request(ltx, {}, {{"image", "frame.png"}, {"end_image", "last.png"}}, "flf2v").empty(),
             "LTX rejected a first/last frame request");
     require(mm::validate_request(ltx, {{"size", "768x448"}, {"frames", 121}, {"fps", 24}, {"steps", 20},
-                                      {"seed", 7}, {"guidance", 3.0}, {"negative", "blurry"}},
+                                      {"seed", 7}, {"guidance", 3.0}, {"strength", 0.5}, {"negative", "blurry"}},
                                  no_inputs, "t2v").empty(),
             "LTX rejected the documented video parameters");
     require(mm::validate_request(ltx, {}, {{"audio", "beat.wav"}}, "a2v").empty(),
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
       const auto& model = find(catalog, id);
       return mm::validate_request(model, params, no_inputs, model.tasks.front());
     };
-    for (const auto* id : {"wan2.2-ti2v-5b", "ltx-2.5", "qwen-image-2.1", "flux", "minimax-h3-image"}) {
+    for (const auto* id : {"wan2.2-ti2v-5b", "ltx-2.5", "ltx-2.5-distilled", "qwen-image-2.1", "flux", "minimax-h3-image"}) {
       require(media_error(id, {{"seed", -1}, {"size", "512x320"}}).empty(), std::string(id) + " refused a random seed or a size");
       require(!media_error(id, {{"seed", -2}}).empty(), std::string(id) + " accepted seed -2");
       const bool image = find(catalog, id).kind == "image";
@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
     for (const auto& [id, params] : std::initializer_list<std::pair<const char*, json>>{
              {"wan2.2-ti2v-5b", {{"frames", 10}}}, {"wan2.2-ti2v-5b", {{"width", 500}}}, {"wan2.2-ti2v-5b", {{"size", "512x300"}}},
              {"wan2.2-ti2v-5b", {{"guidance_scale", 0}}}, {"wan2.2-ti2v-5b", {{"flow_shift", 0}}},
+             {"ltx-2.5", {{"strength", 1.5}}}, {"ltx-2.5-distilled", {{"strength", -0.1}}},
              {"qwen-image-2.1", {{"size", "520x512"}}}, {"qwen-image-2.1", {{"guidance_scale", 0}}}, {"flux", {{"height", 520}}}})
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
@@ -115,6 +116,15 @@ int main(int argc, char** argv) {
                 std::string::npos,
             "Whisper should report that live microphone input is planned");
     const auto path = std::filesystem::absolute("release with spaces");
+    const auto& ltx_fast = find(catalog, "ltx-2.5-distilled");
+    for (const auto& [tag, precision] : ltx_fast.precisions) {
+      const auto entry = mm::runner_config(ltx_fast, precision, "cuda", path).at("models").at(0);
+      require(entry.at("options").at("distilled") == true && entry.at("assets").contains("latent_upscaler") &&
+                  entry.at("assets").at("diffusion").get<std::string>().find("distilled") != std::string::npos,
+              "the distilled LTX entry must run the distilled weights with their own steps and upscaler: " + tag);
+    }
+    require(!ltx_fast.params.contains("steps") && !ltx_fast.params.contains("guidance"),
+            "the distilled LTX model has fixed steps and no guidance");
     const auto& ltx_q4 = ltx.precisions.at("q4_k");
     require(mm::default_precision(ltx, "metal") == "q4_k", "LTX Metal should default to Q4_K");
     for (const auto& [tag, precision] : ltx.precisions) {
@@ -142,13 +152,11 @@ int main(int argc, char** argv) {
         {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
         {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
         {"ED_LTX_COMPACT_MODULATION", "1"},
+        {"ED_LTX_FUSED_DIT", "auto"},
     });
-    require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
-            "LTX Q4_K CUDA runner environment should keep the denoiser on the GPU between steps");
-    cuda_env.insert({"ED_LTX_FUSED_DIT", "auto"});
-    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
-                mm::runner_environment(ltx_bf16, "cuda", path) == cuda_env,
-            "LTX Q8_0 and BF16 CUDA runner environments should also use the fused denoiser");
+    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+      require(mm::runner_environment(ltx.precisions.at(tag), "cuda", path) == cuda_env,
+              "LTX CUDA runner environment should keep the denoiser on the GPU between steps and use the fused one");
 #ifndef _WIN32
     setenv("ED_LTX_FUSED_DIT", "0", 1);
     require(mm::runner_environment(ltx_q8, "cuda", path).at("ED_LTX_FUSED_DIT") == "0",
@@ -286,6 +294,8 @@ int main(int argc, char** argv) {
       require(options.at("offload") == "auto", "Qwen Image on AMD GPUs should stream the transformer when it does not fit");
       require(options.value("bf16_denoise_gemm", false) == (std::string(tag) == "bf16"),
               "Only the BF16 Qwen Image transformer uses BF16 matrix products");
+      const auto cuda = mm::runner_config(qwen_image, qwen_image.precisions.at(tag), "cuda", path).at("models").at(0).at("options");
+      require(cuda.value("float16_sums", false), "Qwen Image may add up products in F16 on NVIDIA GPUs");
     }
     const auto image_shared = std::filesystem::path("Qwen-Image-2.1-GGUF/shared");
     for (const auto& [tag, precision] : qwen_image.precisions) {

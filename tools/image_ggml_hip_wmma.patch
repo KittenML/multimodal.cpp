@@ -66,10 +66,10 @@ index eebd3d9..2a5de94 100644
          ggml_cuda_mul_mat_q8f16(ctx, src0, src1, dst);
 diff --git a/src/ggml-cuda/wmma-image.cu b/src/ggml-cuda/wmma-image.cu
 new file mode 100644
-index 0000000..557d2fa
+index 0000000..9a2a79d
 --- /dev/null
 +++ b/src/ggml-cuda/wmma-image.cu
-@@ -0,0 +1,606 @@
+@@ -0,0 +1,1250 @@
 +#include "wmma-image.cuh"
 +#include "convert.cuh"
 +
@@ -136,6 +136,8 @@ index 0000000..557d2fa
 +        asm volatile("" : "+v"(acc[i]) :: "memory");
 +    }
 +}
++#else
++static __device__ __forceinline__ void lds_barrier() { __syncthreads(); }  // never runs here
 +#endif  // RDNA3 || RDNA4
 +
 +template <typename T, typename S>
@@ -177,20 +179,43 @@ index 0000000..557d2fa
 +    }
 +};
 +
++// Rows of inputs in the type of the product, with the same at().
++template <typename T>
++struct plain_inputs {
++    const T * data;
++    int64_t   K;
++    __device__ __forceinline__ vec<T, 8> at(const int64_t r, const int k) const { return load8<T>(data + r * K + k); }
++};
++// Row r is the patch that a convolution reads for output pixel r. The image is [row][column][channel], and a patch goes
++// through its rows, columns and channels in that order. Zeros outside the image and after the patch.
++struct patch_inputs {
++    const f16_t * data;
++    int width, height, channels, out_width, kernel_width, kernel_height, stride_x, stride_y, pad_x, pad_y;
++    __device__ __forceinline__ vec<f16_t, 8> at(const int r, const int k) const {
++        const int cell = k / channels, c = k - cell * channels, row = r / out_width, ky = cell / kernel_width;
++        const int x = (r - row * out_width) * stride_x + cell - ky * kernel_width - pad_x, y = row * stride_y + ky - pad_y;
++        const bool inside = ky < kernel_height && x >= 0 && x < width && y >= 0 && y < height;
++        return inside ? load8<f16_t>(data + ((int64_t) y * width + x) * channels + c) : vec<f16_t, 8>(0);
++    }
++};
++
 +struct linear_params {
 +    int     M, N, K;
 +    int64_t ldy;
-+    // Y = residual + (product + addend) * gate when residual is set; rows are M apart, gate has one row or N
++    // Y = residual + (product + addend) * gate when residual is set, where addend may be null; rows are M apart, gate has one row or N
 +    const float * residual, * addend, * gate;
 +    int64_t       gate_stride;
++    // For a convolution: Y [M][N] = product * range + addend, which has one value per row
++    float         range;
 +};
 +
 +// Y [N][M] = X [N][K] * W [M][K]^T. A workgroup computes TM x TN outputs with WM x WN waves of SGM x SGN each; K streams
 +// through a double-buffered window of KC values. Each window is requested two windows ahead and waits in registers, which
 +// hides the memory latency.
-+template <typename W, bool TAIL, int KC, int SGM, int SGN, int WM, int WN>
++enum tail { TAIL_NONE, TAIL_GATED, TAIL_ADDEND_GATED, TAIL_CONVOLUTION };
++template <typename W, typename IN, tail TAIL, int KC, int SGM, int SGN, int WM, int WN>
 +static __global__ void __launch_bounds__(32 * WM * WN) linear_wmma(
-+        const W weights, const typename W::type * __restrict__ X, float * __restrict__ Y, const linear_params p) {
++        const W weights, const IN inputs, float * __restrict__ Y, const linear_params p) {
 +#if defined(WMMA_IMAGE)
 +    typedef typename W::type TA;
 +    constexpr int T = 32 * WM * WN, TM = SGM * WM, TN = SGN * WN, C = KC / 8;
@@ -220,7 +245,7 @@ index 0000000..557d2fa
 +#pragma unroll
 +        for (int q = 0; q < QX; ++q) {
 +            const int i = tid + q * T, r = n0 + i / C;
-+            rx[q] = r < p.N ? load8<TA>(X + (int64_t) r * p.K + k0 + i % C * 8) : TA8(0);
++            rx[q] = r < p.N ? inputs.at(r, k0 + i % C * 8) : TA8(0);
 +        }
 +    };
 +    auto store = [&](const int b) {
@@ -299,29 +324,44 @@ index 0000000..557d2fa
 +                    break;
 +                }
 +                float v = acc[j][i][l];
-+                if constexpr (TAIL) {
-+                    const int64_t o = (int64_t) n * p.M + m;
++                const int64_t o = (int64_t) n * p.M + m;
++                if constexpr (TAIL == TAIL_ADDEND_GATED) {
 +                    v = p.residual[o] + (v + p.addend[o]) * p.gate[n * p.gate_stride + m];
++                } else if constexpr (TAIL == TAIL_GATED) {
++                    v *= p.gate[n * p.gate_stride + m];
++                    asm volatile("" : "+v"(v));  // round here, as the separate operations do
++                    v += p.residual[o];
++                } else if constexpr (TAIL == TAIL_CONVOLUTION) {
++                    Y[(int64_t) m * p.N + n] = v * p.range + p.addend[m];
++                    continue;
 +                }
 +                Y[n * p.ldy + m] = v;
 +            }
 +        }
 +    }
 +#else
-+    GGML_UNUSED_VARS(weights, X, Y, p);
++    GGML_UNUSED_VARS(weights, inputs, Y, p);
 +    NO_DEVICE_CODE;
 +#endif  // WMMA_IMAGE
 +}
 +
-+template <int SGM, int SGN, int WM, int WN, typename W>
-+static void launch_tiles(const W & weights, const typename W::type * x, float * y, const linear_params & p, const int groups, cudaStream_t stream) {
-+    const auto go = [&](auto kernel) { kernel<<<groups, 32 * WM * WN, 0, stream>>>(weights, x, y, p); };
-+    p.residual ? go(linear_wmma<W, true, 32, SGM, SGN, WM, WN>) : go(linear_wmma<W, false, 32, SGM, SGN, WM, WN>);
++template <int SGM, int SGN, int WM, int WN, typename W, typename IN>
++static void launch_tiles(const W & weights, const IN & inputs, float * y, const linear_params & p, const int groups, cudaStream_t stream) {
++    const auto go = [&](auto kernel) { kernel<<<groups, 32 * WM * WN, 0, stream>>>(weights, inputs, y, p); };
++    if constexpr (std::is_same_v<IN, patch_inputs>) {
++        go(linear_wmma<W, IN, TAIL_CONVOLUTION, 32, SGM, SGN, WM, WN>);
++    } else if (!p.residual) {
++        go(linear_wmma<W, IN, TAIL_NONE, 32, SGM, SGN, WM, WN>);
++    } else if (p.addend) {
++        go(linear_wmma<W, IN, TAIL_ADDEND_GATED, 32, SGM, SGN, WM, WN>);
++    } else {
++        go(linear_wmma<W, IN, TAIL_GATED, 32, SGM, SGN, WM, WN>);
++    }
 +}
 +
 +// Larger tiles load less per product, but few of them leave a part of the GPU idle: take the largest that gives enough workgroups.
-+template <typename W>
-+static void launch_linear(const W & weights, const typename W::type * x, void * y, const linear_params & p, cudaStream_t stream) {
++template <typename W, typename IN>
++static void launch_linear(const W & weights, const IN & x, void * y, const linear_params & p, cudaStream_t stream) {
 +    const auto groups = [&](const int tm, const int tn) { return (p.M + tm - 1) / tm * ((p.N + tn - 1) / tn); };
 +    const int  large = groups(256, 128), medium = groups(128, 128), small = groups(128, 64);
 +    if (large >= 256) {
@@ -333,10 +373,10 @@ index 0000000..557d2fa
 +    }
 +}
 +
-+// D [N][K] = X [N][K], or silu(X [N][k]) * X [N][K + k] with GLU
++// D [N][K] = X [N][K], or silu(X) * U with GLU; the rows of U are as far apart as those of X
 +template <typename T, bool GLU>
 +static __global__ void __launch_bounds__(256) narrow_rows(
-+        const float * __restrict__ X, T * __restrict__ D, const int64_t ldx, const int K, const int64_t loads) {
++        const float * __restrict__ X, const float * __restrict__ U, T * __restrict__ D, const int64_t ldx, const int K, const int64_t loads) {
 +    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
 +    if (i >= loads) {
 +        return;
@@ -344,7 +384,7 @@ index 0000000..557d2fa
 +    const int64_t row = i / (K / 8), k = i % (K / 8) * 8;
 +    vec<float, 8> v   = load8<float>(X + row * ldx + k);
 +    if constexpr (GLU) {
-+        const vec<float, 8> up = load8<float>(X + row * ldx + K + k);
++        const vec<float, 8> up = load8<float>(U + row * ldx + k);
 +#pragma unroll
 +        for (int l = 0; l < 8; ++l) {
 +            v[l] = v[l] / (1.0f + expf(-v[l])) * up[l];
@@ -353,9 +393,245 @@ index 0000000..557d2fa
 +    *(vec<T, 8> *) (D + row * K + k) = __builtin_convertvector(v, vec<T, 8>);
 +}
 +
++// D [N][K] = layer norm of X [N][K] * scale [K]. The sums add in the same order as ggml's norm.
++static __global__ void __launch_bounds__(1024) norm_rows(
++        const float * __restrict__ X, bf16_t * __restrict__ D, const float * __restrict__ scale, const int64_t ldx, const int K, const float eps) {
++    __shared__ float2 sums[32];
++    const float * x   = X + blockIdx.x * ldx;
++    float2        sum = make_float2(0.0f, 0.0f);
++    for (int k = threadIdx.x; k < K; k += 1024) {
++        const float v = x[k];
++        sum.x += v;
++        sum.y += v * v;
++    }
++    // block_reduce(), but its barrier does not wait for local memory on Radeon
++    sum = warp_reduce_sum(sum);
++    if (threadIdx.x % 32 == 0) {
++        sums[threadIdx.x / 32] = sum;
++    }
++    lds_barrier();
++    sum = warp_reduce_sum(sums[threadIdx.x % 32]);
++    const float mean = sum.x / K, variance = sum.y / K - mean * mean, inverse = rsqrtf(variance + eps);
++    for (int k = threadIdx.x; k < K; k += 1024) {
++        float v = (x[k] - mean) * inverse;
++        v *= scale[k];
++        D[(int64_t) blockIdx.x * K + k] = (bf16_t) v;
++    }
++}
++
++// D [M][K] = the weights in F16
++static __global__ void __launch_bounds__(256) unpack_rows(const q8_0_weights W, f16_t * __restrict__ D, const int K, const int64_t loads) {
++    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
++    if (i < loads) {
++        const int64_t row = i / (K / 8);
++        const int     k   = i % (K / 8) * 8;
++        *(vec<f16_t, 8> *) (D + row * K + k) = W.at(row, k);
++    }
++}
++
++// Y = R + (X + A) * gate, all [N][M]; A may be null, gate has one row (stride 0) or N
++static __global__ void __launch_bounds__(256) gated_add(const float * X, const float * A, const float * R, const float * __restrict__ gate, float * Y, const int M,
++                                                        const int64_t gate_stride, const int64_t loads) {
++    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
++    if (i >= loads) {
++        return;
++    }
++    const int64_t row = i / (M / 8), m = i % (M / 8) * 8;
++    vec<float, 8> v   = load8<float>(X + row * M + m);
++    if (A) {
++        v = v + load8<float>(A + row * M + m);
++    }
++    v = v * load8<float>(gate + row * gate_stride + m);
++    asm volatile("" : "+v"(v));  // round here, as the separate operations do
++    *(vec<float, 8> *) (Y + row * M + m) = v + load8<float>(R + row * M + m);
++}
++
++// Heads [token][head][HEAD_DIM]: RMS norm, scale and up to three rotations of separate channels (rows, columns, frames), in one pass.
++constexpr int HEAD_DIM = 128, ROPES = 3, HEADS_AT_ONCE = 8, MULTI_PAIRS = 16;
++
++struct rotary_params {
++    int             tokens, heads;
++    int64_t         x1, x2;  // values between heads and between tokens
++    float           eps;
++    const float *   scale;
++    int             first[ROPES], width[ROPES];  // channels
++    float           theta_scale[ROPES];
++    const int32_t * positions[ROPES];
++    const float *   factors;  // with MULTI, of the HEAD_DIM / 2 pairs; positions[0] then holds the tokens of one axis after the other
++};
++
++// A wave owns a token: 4 channels per lane, one head after the other. The sum of squares adds in the same order as the
++// separate norm, so the results are the same to the last bit. MULTI turns channel i together with i + HEAD_DIM / 2, with
++// MULTI_PAIRS pairs per axis (GGML_ROPE_TYPE_MROPE).
++template <typename T, bool MULTI>
++static __global__ void __launch_bounds__(256) rotary_heads(const float * __restrict__ X, T * __restrict__ Y, const rotary_params p) {
++#if defined(WMMA_IMAGE)
++    const int lane = threadIdx.x % 32, token = blockIdx.x * 8 + threadIdx.x / 32;
++    if (token >= p.tokens) {
++        return;
++    }
++    constexpr int PAIRS = MULTI ? 4 : 2;
++    float c[PAIRS], s[PAIRS];  // of the lane's channel pairs
++#pragma unroll
++    for (int j = 0; j < PAIRS; ++j) {
++        if constexpr (MULTI) {
++            const int   i     = 4 * (lane % 16) + j;
++            const float theta = p.positions[0][i / MULTI_PAIRS * p.tokens + token] * powf(p.theta_scale[0], (float) i) / p.factors[i];
++            c[j] = cosf(theta);
++            s[j] = sinf(theta);
++            continue;
++        }
++        int   at    = 0, position = 0;
++        float theta = 1.0f;
++#pragma unroll
++        for (int r = 0; r < ROPES; ++r) {
++            const int i = 4 * lane + 2 * j - p.first[r];
++            if (i >= 0 && i < p.width[r]) {
++                at       = i;
++                theta    = p.theta_scale[r];
++                position = p.positions[r][token];
++            }
++        }
++        theta = position * powf(theta, at / 2.0f);
++        c[j]  = cosf(theta);
++        s[j]  = sinf(theta);
++    }
++    const float4 scale = ((const float4 *) p.scale)[lane];
++    const auto other_half = [](const float v) {
++        const uint32_t u = __float_as_uint(v);
++        return __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false));
++    };
++    const auto square_sum = [&](const float v) {  // of the channels i and i + HEAD_DIM / 2
++        const float o = other_half(v), a = lane < 16 ? v : o, b = lane < 16 ? o : v;
++        return __builtin_fmaf(b, b, a * a);
++    };
++#pragma clang loop unroll(disable)
++    for (int first = 0; first < p.heads; first += HEADS_AT_ONCE) {
++        float4 v[HEADS_AT_ONCE];
++#pragma unroll
++        for (int h = 0; h < HEADS_AT_ONCE; ++h) {
++            v[h] = ((const float4 *) (X + token * p.x2 + (first + h) * p.x1))[lane];
++        }
++#pragma unroll
++        for (int h = 0; h < HEADS_AT_ONCE; ++h) {
++            const float4 a   = v[h];
++            const float  sum = warp_reduce_sum<16>((square_sum(a.x) + square_sum(a.y)) + (square_sum(a.z) + square_sum(a.w)));
++            const float  n   = rsqrtf(sum / HEAD_DIM + p.eps);
++            const float  x0 = n * a.x * scale.x, x1 = n * a.y * scale.y, x2 = n * a.z * scale.z, x3 = n * a.w * scale.w;
++            // rounded as in ggml's rope kernels, where the second product is the exact one, and once more for F16
++            vec<float, 4> y;
++            if constexpr (MULTI) {
++                const float x[4] = {x0, x1, x2, x3};
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    const float o = other_half(x[j]);
++                    y[j] = __builtin_fmaf(x[j], c[j], lane < 16 ? -(o * s[j]) : o * s[j]);
++                }
++            } else {
++                y = {__builtin_fmaf(x0, c[0], -(x1 * s[0])), __builtin_fmaf(x1, c[0], x0 * s[0]),
++                     __builtin_fmaf(x2, c[1], -(x3 * s[1])), __builtin_fmaf(x3, c[1], x2 * s[1])};
++            }
++            asm volatile("" : "+v"(y));
++            ((vec<T, 4> *) (Y + ((int64_t) token * p.heads + first + h) * HEAD_DIM))[lane] = __builtin_convertvector(y, vec<T, 4>);
++        }
++    }
++#else
++    GGML_UNUSED_VARS(X, Y, p);
++    NO_DEVICE_CODE;
++#endif  // WMMA_IMAGE
++}
++
++static __global__ void __launch_bounds__(256) copy16(const float4 * __restrict__ from, float4 * __restrict__ to, const int64_t count) {
++    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
++    if (i < count) {
++        to[i] = from[i];
++    }
++}
++
++// Y = X / rms(X over the channels) * scale [channel], then SiLU with it. Images are [channel][pixel]; a lane owns four pixels.
++template <bool SILU>
++static __global__ void __launch_bounds__(256) channel_norm(
++        const float * X, float * Y, const float * __restrict__ scale, const int64_t pixels, const int channels, const float eps) {
++    constexpr int AT_ONCE = 8;
++    const int64_t i = ((int64_t) blockIdx.x * 256 + threadIdx.x) * 4;
++    if (i >= pixels) {
++        return;
++    }
++    typedef vec<float, 4> f4;
++    f4 sum = 0.0f;
++#pragma clang loop unroll(disable)
++    for (int c = 0; c < channels; c += AT_ONCE) {
++        f4 v[AT_ONCE];
++#pragma unroll
++        for (int j = 0; j < AT_ONCE; ++j) {
++            v[j] = *(const f4 *) (X + (c + j) * pixels + i);
++        }
++#pragma unroll
++        for (int j = 0; j < AT_ONCE; j += 2) {
++            v[j / 2] = v[j] * v[j] + v[j + 1] * v[j + 1];
++        }
++        sum += (v[0] + v[1]) + (v[2] + v[3]);
++    }
++    f4 n;
++#pragma unroll
++    for (int l = 0; l < 4; ++l) {
++        n[l] = rsqrtf(sum[l] / channels + eps);
++    }
++#pragma clang loop unroll(disable)
++    for (int c = 0; c < channels; c += AT_ONCE) {
++        f4 v[AT_ONCE];
++#pragma unroll
++        for (int j = 0; j < AT_ONCE; ++j) {
++            v[j] = *(const f4 *) (X + (c + j) * pixels + i);
++        }
++#pragma unroll
++        for (int j = 0; j < AT_ONCE; ++j) {
++            f4 y = n * v[j] * scale[c + j];
++            if constexpr (SILU) {
++#pragma unroll
++                for (int l = 0; l < 4; ++l) {
++                    y[l] = y[l] / (1.0f + expf(-y[l]));
++                }
++            }
++            *(f4 *) (Y + (c + j) * pixels + i) = y;
++        }
++    }
++}
++
++// F32 image [channel][row][column] to F16 [row][column][channel]. A workgroup turns 32 columns by 32 channels.
++static __global__ void __launch_bounds__(256) pack_image(
++        const float * __restrict__ X, f16_t * __restrict__ D, const int width, const int height, const int channels) {
++    __shared__ __attribute__((aligned(16))) f16_t turned[32][32];
++    const int tid = threadIdx.x, across = (width + 31) / 32, y = blockIdx.x / across, x0 = blockIdx.x % across * 32, c0 = blockIdx.y * 32;
++    const int c = tid / 8, x = tid % 8 * 4;
++    if (c0 + c < channels && x0 + x < width) {
++        const vec<float, 4> v = *(const vec<float, 4> *) (X + ((int64_t) (c0 + c) * height + y) * width + x0 + x);
++#pragma unroll
++        for (int l = 0; l < 4; ++l) {
++            turned[x + l][c] = (f16_t) v[l];
++        }
++    }
++    lds_barrier();
++    const int column = tid / 4, first = tid % 4 * 8;
++    if (tid < 128 && x0 + column < width && c0 + first < channels) {
++        *(vec<f16_t, 8> *) (D + ((int64_t) y * width + x0 + column) * channels + c0 + first) = *(const vec<f16_t, 8> *) &turned[column][first];
++    }
++}
++
++// F32 kernels [out][in][cell] to F16 rows [out][cell][in] with zeros up to the row size.
++static __global__ void __launch_bounds__(256) pack_kernel(
++        const float * __restrict__ W, f16_t * __restrict__ D, const int out, const int in, const int cells, const int row) {
++    const int64_t i = (int64_t) blockIdx.x * 256 + threadIdx.x;
++    if (i >= (int64_t) out * row) {
++        return;
++    }
++    const int k = i % row, cell = k / in;
++    D[i] = cell < cells ? (f16_t) W[(i / row * in + k - cell * in) * cells + cell] : (f16_t) 0;
++}
++
 +// Attention. Keys and values are packed per chunk of 32 keys, in the order the kernel reads them:
 +// keys [head][chunk][dim / 8][key % 32][dim % 8], values [head][chunk][2 * (key % 32 / 16) + hi][dim][l] for key % 16 = result_row(l, hi).
-+constexpr int HEAD_DIM = 128, KEY_CHUNK = 32, CHUNK_VALUES = KEY_CHUNK * HEAD_DIM;
++constexpr int KEY_CHUNK = 32, CHUNK_VALUES = KEY_CHUNK * HEAD_DIM;
 +
 +struct attn_params {
 +    int   heads, nq, nk;
@@ -535,46 +811,82 @@ index 0000000..557d2fa
 +}  // namespace
 +
 +bool ggml_cuda_should_use_linear_wmma(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, const int cc) {
-+    const bool bf16 = src0->type == GGML_TYPE_BF16 && ggml_prec_get_acc(dst) == GGML_PREC_BF16;
-+    const bool f16  = (src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type)) && ggml_prec_get_src(dst, 1) == GGML_PREC_F16;
-+    return has_wmma(cc) && (bf16 || f16) && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++    // For inputs that are in BF16 already, rocBLAS is as fast on RDNA4 (RX 9070 XT). On RDNA3 it is slower and rounds the results to BF16.
++    const bool ready = src0->type == GGML_TYPE_BF16 && src1->type == GGML_TYPE_BF16 && GGML_CUDA_CC_IS_RDNA3(cc) && ggml_is_contiguous(src1);
++    const bool bf16  = src0->type == GGML_TYPE_BF16 && src1->type == GGML_TYPE_F32 && ggml_prec_get_acc(dst) == GGML_PREC_BF16;
++    const bool f16   = (src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type)) && src1->type == GGML_TYPE_F32 && ggml_prec_get_src(dst, 1) == GGML_PREC_F16;
++    return has_wmma(cc) && (ready || bf16 || f16) && dst->type == GGML_TYPE_F32 &&
 +        ggml_is_contiguous(src0) && src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 &&
 +        src0->ne[0] % 32 == 0 && src0->ne[1] >= 1024 && src1->ne[1] >= 16 && aligned_rows(src1) && dst->nb[0] == sizeof(float) &&
 +        (!ggml_is_quantized(src0->type) || src0->type == GGML_TYPE_Q8_0 || ggml_get_to_fp16_cuda(src0->type) != nullptr);
 +}
 +
-+// glu: src1 is the result of this SWIGLU node, which is computed here as well. out: the end of the chain
-+// out = residual + (product + addend) * gate, or null when dst is the result.
++// Y = residual + (product + addend) * gate, or just the product. On RDNA4 the kernels of rocBLAS run faster than linear_wmma, by a quarter
++// for the large FLUX.3 product on an RX 9070 XT. On RDNA3 they take six times as long. scratch has room for the product when Y is a sum.
++template <typename T>
++static void multiply(ggml_backend_cuda_context & ctx, const T * W, const T * X, void * Y, const linear_params & p, float * scratch) {
++    cudaStream_t stream = ctx.stream();
++    if (!GGML_CUDA_CC_IS_RDNA4(ggml_cuda_info().devices[ctx.device].cc) || (p.residual && !scratch)) {
++        launch_linear(plain_weights<T>{W, p.K}, plain_inputs<T>{X, p.K}, Y, p, stream);
++        return;
++    }
++    const cudaDataType_t type = std::is_same_v<T, f16_t> ? CUDA_R_16F : CUDA_R_16BF;
++    const float one = 1.0f, zero = 0.0f;
++    float * product = p.residual ? scratch : (float *) Y;
++    CUBLAS_CHECK(cublasGemmEx(ctx.cublas_handle(), CUBLAS_OP_T, CUBLAS_OP_N, p.M, p.N, p.K, &one, W, type, p.K, X, type, p.K, &zero, product, CUDA_R_32F, p.ldy,
++                              CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++    if (p.residual) {
++        const int64_t loads = (int64_t) p.N * p.M / 8;
++        gated_add<<<(loads + 255) / 256, 256, 0, stream>>>(product, p.addend, p.residual, p.gate, (float *) Y, p.M, p.gate_stride, loads);
++    }
++}
++
++// glu: src1 is the result of this SWIGLU node, which is computed here as well. dst: the end of the chain
++// residual + (product + addend) * gate, or the product.
 +static void linear(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * glu,
-+                   ggml_tensor * dst, const linear_params & p) {
++                   ggml_tensor * dst, const linear_params & p, float * scratch = nullptr) {
 +    cudaStream_t        stream = ctx.stream();
 +    const ggml_tensor * x      = glu ? glu->src[0] : src1;
++    const float *       up     = glu && glu->src[1] ? (const float *) glu->src[1]->data : (const float *) x->data + p.K;
 +    const int64_t       loads  = (int64_t) p.N * p.K / 8;
-+    const auto run = [&](const auto & weights) {
-+        typedef typename std::decay_t<decltype(weights)>::type T;
-+        ggml_cuda_pool_alloc<T> narrow(ctx.pool(), (size_t) p.N * p.K);
++    if (x->type == GGML_TYPE_BF16) {
++        multiply(ctx, (const bf16_t *) src0->data, (const bf16_t *) x->data, dst->data, p, scratch);
++        CUDA_CHECK(cudaGetLastError());
++        return;
++    }
++    const auto narrowed = [&](auto * to) {
++        typedef std::remove_pointer_t<decltype(to)> T;
 +        const auto go = [&](auto kernel) {
-+            kernel<<<(loads + 255) / 256, 256, 0, stream>>>((const float *) x->data, narrow.get(), x->nb[1] / sizeof(float), p.K, loads);
++            kernel<<<(loads + 255) / 256, 256, 0, stream>>>((const float *) x->data, up, to, x->nb[1] / sizeof(float), p.K, loads);
 +        };
 +        glu ? go(narrow_rows<T, true>) : go(narrow_rows<T, false>);
-+        launch_linear(weights, narrow.get(), dst->data, p, stream);
++        return (const T *) to;
 +    };
++    const size_t inputs = (size_t) p.N * p.K;
 +    if (src0->type == GGML_TYPE_BF16) {
-+        run(plain_weights<bf16_t>{(const bf16_t *) src0->data, p.K});
++        ggml_cuda_pool_alloc<bf16_t> narrow(ctx.pool(), inputs);
++        multiply(ctx, (const bf16_t *) src0->data, narrowed(narrow.get()), dst->data, p, scratch);
 +    } else if (src0->type == GGML_TYPE_F16) {
-+        run(plain_weights<f16_t>{(const f16_t *) src0->data, p.K});
-+    } else if (src0->type == GGML_TYPE_Q8_0) {
-+        run(q8_0_weights{(const uint8_t *) src0->data, (int64_t) src0->nb[1]});
++        ggml_cuda_pool_alloc<f16_t> narrow(ctx.pool(), inputs);
++        multiply(ctx, (const f16_t *) src0->data, narrowed(narrow.get()), dst->data, p, scratch);
++    } else if (src0->type == GGML_TYPE_Q8_0 && GGML_CUDA_CC_IS_RDNA3(ggml_cuda_info().devices[ctx.device].cc)) {
++        ggml_cuda_pool_alloc<f16_t> narrow(ctx.pool(), inputs);
++        launch_linear(q8_0_weights{(const uint8_t *) src0->data, (int64_t) src0->nb[1]}, plain_inputs<f16_t>{narrowed(narrow.get()), p.K}, dst->data, p, stream);
 +    } else {
-+        ggml_cuda_pool_alloc<half> wide(ctx.pool(), ggml_nelements(src0));
-+        ggml_get_to_fp16_cuda(src0->type)(src0->data, wide.get(), ggml_nelements(src0), stream);
-+        run(plain_weights<f16_t>{(const f16_t *) wide.get(), p.K});
++        ggml_cuda_pool_alloc<f16_t> wide(ctx.pool(), ggml_nelements(src0)), narrow(ctx.pool(), inputs);
++        if (src0->type == GGML_TYPE_Q8_0) {
++            const int64_t values = ggml_nelements(src0) / 8;
++            unpack_rows<<<(values + 255) / 256, 256, 0, stream>>>(q8_0_weights{(const uint8_t *) src0->data, (int64_t) src0->nb[1]}, wide.get(), p.K, values);
++        } else {
++            ggml_get_to_fp16_cuda(src0->type)(src0->data, (half *) wide.get(), ggml_nelements(src0), stream);
++        }
++        multiply(ctx, (const f16_t *) wide.get(), narrowed(narrow.get()), dst->data, p, scratch);
 +    }
 +    CUDA_CHECK(cudaGetLastError());
 +}
 +
 +static linear_params params_of(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst) {
-+    return {(int) src0->ne[1], (int) src1->ne[1], (int) src0->ne[0], (int64_t) (dst->nb[1] / sizeof(float)), nullptr, nullptr, nullptr, 0};
++    return {(int) src0->ne[1], (int) src1->ne[1], (int) src0->ne[0], (int64_t) (dst->nb[1] / sizeof(float)), nullptr, nullptr, nullptr, 0, 1.0f};
 +}
 +
 +void ggml_cuda_mul_mat_linear_wmma(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
@@ -586,43 +898,375 @@ index 0000000..557d2fa
 +    return pa < pb + ggml_nbytes(b) && pb < pa + ggml_nbytes(a);
 +}
 +
-+int ggml_cuda_try_fuse_linear_wmma(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
-+    const int     cc  = ggml_cuda_info().devices[ctx.device].cc;
-+    ggml_tensor * glu = cgraph->nodes[i];
-+    if (!has_wmma(cc) || glu->op != GGML_OP_GLU || ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU || glu->src[1] ||
-+            ggml_get_op_params_i32(glu, 1) != 0 || glu->type != GGML_TYPE_F32 || !aligned_rows(glu->src[0]) ||
-+            !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GLU, GGML_OP_MUL_MAT }, { i + 1 })) {
++// The copy of node i to where it is wanted, if it is the next node and the only user; null otherwise.
++static ggml_tensor * only_copy(const ggml_cgraph * cgraph, const int i) {
++    const ggml_tensor * from = cgraph->nodes[i];
++    if (i + 1 >= cgraph->n_nodes || cgraph->nodes[i + 1]->op != GGML_OP_CPY || (from->flags & GGML_TENSOR_FLAG_OUTPUT) || ggml_node_get_use_count(cgraph, i) != 1) {
++        return nullptr;
++    }
++    ggml_tensor * copy = cgraph->nodes[i + 1];
++    return copy->src[0] == from && copy->type == from->type && ggml_is_contiguous(copy) && ggml_are_same_shape(copy, from) ? copy : nullptr;
++}
++
++// product, + addend, * gate, + residual: fills p and returns the number of nodes after the product, 0 without such a chain
++static int match_tail(const ggml_cgraph * cgraph, const int i, linear_params & p) {
++    const ggml_tensor * product = cgraph->nodes[i];
++    const bool with_addend = ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_MUL, GGML_OP_ADD }, { i + 3 });
++    if (!with_addend && !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_MUL, GGML_OP_ADD }, { i + 2 })) {
 +        return 0;
 +    }
-+    ggml_tensor * product = cgraph->nodes[i + 1];
-+    if (product->src[1] != glu || !ggml_cuda_should_use_linear_wmma(product->src[0], glu, product, cc)) {
++    int                 n   = with_addend ? 3 : 2;
++    const ggml_tensor * sum = cgraph->nodes[i + n - 2], * gated = cgraph->nodes[i + n - 1], * out = cgraph->nodes[i + n];
++    const ggml_tensor * addend = !with_addend ? nullptr : sum->src[0] == product ? sum->src[1] : sum->src[0];
++    const ggml_tensor * gate = gated->src[1], * residual = out->src[0];
++    if (out->src[1] != gated || residual == gated || gate == sum || addend == product || product->ne[0] % 8 != 0) {
 +        return 0;
 +    }
-+    linear_params p = params_of(product->src[0], glu, product);
-+    if (ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GLU, GGML_OP_MUL_MAT, GGML_OP_ADD, GGML_OP_MUL, GGML_OP_ADD }, { i + 4 })) {
-+        const ggml_tensor * sum = cgraph->nodes[i + 2], * gated = cgraph->nodes[i + 3];
-+        ggml_tensor *       out = cgraph->nodes[i + 4];
-+        const ggml_tensor * addend = sum->src[0] == product ? sum->src[1] : sum->src[0], * gate = gated->src[1], * residual = out->src[0];
-+        const auto plain = [&](const ggml_tensor * t) { return t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && ggml_are_same_shape(t, product); };
-+        // in place on an input is fine, a shifted overlap is not
-+        const auto apart = [&](const ggml_tensor * t) { return t->data == out->data || !overlap(t, out); };
-+        const bool row   = gate->type == GGML_TYPE_F32 && gate->ne[0] == product->ne[0] && ggml_nelements(gate) == gate->ne[0] && ggml_is_contiguous(gate);
-+        if ((sum->src[0] == product || sum->src[1] == product) && gated->src[0] == sum && out->src[1] == gated && plain(addend) && plain(residual) &&
-+                plain(out) && (row || plain(gate)) && apart(addend) && apart(residual) && (row ? !overlap(gate, out) : apart(gate)) && !overlap(glu->src[0], out)) {
-+            p.residual    = (const float *) residual->data;
-+            p.addend      = (const float *) addend->data;
-+            p.gate        = (const float *) gate->data;
-+            p.gate_stride = row ? 0 : p.M;
-+            p.ldy         = p.M;
-+            linear(ctx, product->src[0], nullptr, glu, out, p);
-+            return 4;
++    if (const ggml_tensor * copy = only_copy(cgraph, i + n)) {
++        out = copy;
++        ++n;
++    }
++    const auto plain = [&](const ggml_tensor * t) { return t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && ggml_are_same_shape(t, product); };
++    // in place on an input is fine, a shifted overlap is not
++    const auto apart = [&](const ggml_tensor * t) { return t->data == out->data || !overlap(t, out); };
++    const bool row   = gate->type == GGML_TYPE_F32 && gate->ne[0] == product->ne[0] && ggml_nelements(gate) == gate->ne[0] && ggml_is_contiguous(gate);
++    if ((with_addend && ((sum->src[0] != product && sum->src[1] != product) || !plain(addend) || !apart(addend))) || gated->src[0] != sum ||
++            !plain(residual) || !plain(out) || !apart(residual) || !(row ? !overlap(gate, out) : plain(gate) && apart(gate))) {
++        return 0;
++    }
++    p.residual    = (const float *) residual->data;
++    p.addend      = addend ? (const float *) addend->data : nullptr;
++    p.gate        = (const float *) gate->data;
++    p.gate_stride = row ? 0 : p.M;
++    p.ldy         = p.M;
++    return n;
++}
++
++static int fuse_linear(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i, const int cc) {
++    ggml_tensor * glu     = cgraph->nodes[i]->op == GGML_OP_GLU ? cgraph->nodes[i] : nullptr;
++    const int     skipped = glu ? 1 : 0;
++    if (glu) {
++        const ggml_tensor * up = glu->src[1];
++        if (ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU || ggml_get_op_params_i32(glu, 1) != 0 || glu->type != GGML_TYPE_F32 ||
++                !aligned_rows(glu->src[0]) || (up && (!aligned_rows(up) || up->nb[1] != glu->src[0]->nb[1])) ||
++                !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GLU, GGML_OP_MUL_MAT }, { i + 1 }) || cgraph->nodes[i + 1]->src[1] != glu) {
++            return 0;
 +        }
 +    }
-+    if (overlap(glu->src[0], product)) {
++    ggml_tensor * product = cgraph->nodes[i + skipped];
++    if (!ggml_cuda_should_use_linear_wmma(product->src[0], product->src[1], product, cc)) {
 +        return 0;
 +    }
-+    linear(ctx, product->src[0], nullptr, glu, product, p);
++    linear_params p = params_of(product->src[0], product->src[1], product);
++    const int     n = match_tail(cgraph, i + skipped, p);
++    if (!glu && n == 0) {
++        return 0;
++    }
++    // F32 inputs are converted into a buffer of their own first, so the output may lie over them
++    if (n > 0 && product->src[1]->type == GGML_TYPE_BF16 && overlap(product->src[1], cgraph->nodes[i + skipped + n])) {
++        return 0;
++    }
++    ggml_tensor * out = cgraph->nodes[i + skipped + n];
++    linear(ctx, product->src[0], product->src[1], glu, out, p, product->data == out->data || !overlap(product, out) ? (float *) product->data : nullptr);
++    return skipped + n;
++}
++
++// The last node of i.. that takes F32 heads to F16 (a copy, then behind the cached heads of a prefix), and where its first new value goes.
++// Leaves out what would lie over from, which is still being read then.
++static int match_narrow(const ggml_cgraph * cgraph, const int i, const ggml_tensor * from, const ggml_tensor *& prefix, void *& to) {
++    const ggml_tensor * copy = i < cgraph->n_nodes ? cgraph->nodes[i] : nullptr;
++    prefix = nullptr;
++    if (!copy || copy->op != GGML_OP_CPY || copy->src[0]->type != GGML_TYPE_F32 || copy->type != GGML_TYPE_F16 || !ggml_is_contiguous(copy) ||
++            !ggml_is_contiguous(copy->src[0]) || !ggml_are_same_shape(copy, copy->src[0]) || (uintptr_t) copy->data % 16 != 0) {
++        return 0;
++    }
++    // a cast counts as a user of itself, so ggml_can_fuse_subgraph() would not let it go
++    if (i + 1 < cgraph->n_nodes && cgraph->nodes[i + 1]->op == GGML_OP_CONCAT && !(copy->flags & GGML_TENSOR_FLAG_OUTPUT) && copy->src[1] == copy &&
++            ggml_node_get_use_count(cgraph, i) == 2) {
++        const ggml_tensor * joined = cgraph->nodes[i + 1], * head = joined->src[0];
++        if (joined->src[1] == copy && ggml_get_op_params_i32(joined, 0) == 2 && copy->ne[3] == 1 && head->type == GGML_TYPE_F16 && ggml_is_contiguous(head) &&
++                ggml_is_contiguous(joined) && (uintptr_t) head->data % 16 == 0 && (uintptr_t) joined->data % 16 == 0 && ggml_nbytes(head) % 16 == 0 &&
++                !overlap(joined, from) && !overlap(joined, head)) {
++            prefix = head;
++            to     = (char *) joined->data + ggml_nbytes(head);
++            return 2;
++        }
++    }
++    to = copy->data;
++    return overlap(copy, from) ? 0 : 1;
++}
++
++static void copy_prefix(const ggml_tensor * prefix, void * end, cudaStream_t stream) {
++    const int64_t bytes = ggml_nbytes(prefix);
++    copy16<<<(bytes / 16 + 255) / 256, 256, 0, stream>>>((const float4 *) prefix->data, (float4 *) ((char *) end - bytes), bytes / 16);
++}
++
++// Views between i and the next operation, plus that operation if it takes heads that lie in longer rows to F16, which is done
++// here: ggml's copy between different strides is slow. 0 for any other operation.
++static int narrow_next(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, const int i) {
++    int j = i + 1;
++    const auto moves_nothing = [](const ggml_op op) { return op == GGML_OP_VIEW || op == GGML_OP_RESHAPE || op == GGML_OP_PERMUTE || op == GGML_OP_TRANSPOSE; };
++    while (j < cgraph->n_nodes && moves_nothing(cgraph->nodes[j]->op)) {
++        ++j;
++    }
++    const ggml_tensor * copy = j < cgraph->n_nodes ? cgraph->nodes[j] : nullptr, * x = copy ? copy->src[0] : nullptr;
++    if (!copy || copy->op != GGML_OP_CPY || x->type != GGML_TYPE_F32 || copy->type != GGML_TYPE_F16 || !aligned_rows(x) || !ggml_is_contiguous(copy) ||
++            !ggml_are_same_shape(copy, x) || (uintptr_t) copy->data % 16 != 0 || x->nb[1] != x->ne[0] * sizeof(float) || x->ne[0] % 8 != 0 || x->ne[3] != 1 || overlap(copy, x)) {
++        return 0;
++    }
++    const int64_t loads = ggml_nelements(x) / 8;
++    narrow_rows<f16_t, false><<<(loads + 255) / 256, 256, 0, ctx.stream()>>>((const float *) x->data, nullptr, (f16_t *) copy->data, x->nb[2] / sizeof(float),
++        (int) (x->ne[0] * x->ne[1]), loads);
++    return j - i;
++}
++
++static bool match_rotations(const ggml_cgraph * cgraph, const int i, const ggml_tensor * out, rotary_params & p) {
++    int end = 0;
++    for (int r = 0; r < ROPES; ++r) {
++        const ggml_tensor * rope = cgraph->nodes[i + 2 + r];
++        const int32_t *     o    = rope->op_params;  // 1: channels, 2: mode, 5: base, 6: frequency scale, 7: extrapolation, 8: magnitude, 11: channels per axis, 15: first channel
++        float f[4];
++        memcpy(f, o + 5, sizeof(f));
++        const bool multi = rope->src[2] != nullptr;
++        if (rope->src[0] != cgraph->nodes[i + 1 + r] || rope->src[1]->type != GGML_TYPE_I32 || o[1] % 2 != 0 || o[1] <= 0 || o[15] < end || f[1] != 1.0f ||
++                f[2] != 0.0f || f[3] != 1.0f || overlap(rope->src[1], out)) {
++            return false;
++        }
++        p.first[r]       = o[15];
++        p.width[r]       = o[1];
++        p.theta_scale[r] = powf(f[0], -2.0f / o[1]);
++        p.positions[r]   = (const int32_t *) rope->src[1]->data;
++        end              = o[15] + o[1];
++        if (multi) {
++            p.factors = (const float *) rope->src[2]->data;
++            return r == 0 && o[2] == GGML_ROPE_TYPE_MROPE && o[1] == HEAD_DIM && rope->src[2]->type == GGML_TYPE_F32 && !overlap(rope->src[2], out) &&
++                std::all_of(o + 11, o + 15, [](const int32_t pairs) { return pairs == MULTI_PAIRS; });
++        }
++        if (o[2] != GGML_ROPE_TYPE_NORMAL) {
++            return false;
++        }
++    }
++    return true;
++}
++
++static int fuse_rotary(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    const bool multi = i + 2 < cgraph->n_nodes && cgraph->nodes[i + 2]->op == GGML_OP_ROPE && cgraph->nodes[i + 2]->src[2];
++    const int  end   = i + (multi ? 2 : 4);
++    if (!(multi ? ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE }, { end }) :
++                  ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_ROPE, GGML_OP_ROPE }, { end }))) {
++        return 0;
++    }
++    const ggml_tensor * norm = cgraph->nodes[i], * scaled = cgraph->nodes[i + 1], * x = norm->src[0], * scale = scaled->src[1];
++    ggml_tensor *       last = cgraph->nodes[end];
++    rotary_params p = {(int) x->ne[2], (int) x->ne[1], (int64_t) (x->nb[1] / sizeof(float)), (int64_t) (x->nb[2] / sizeof(float)), 0, (const float *) scale->data, {}, {}, {}, {}, nullptr};
++    memcpy(&p.eps, norm->op_params, sizeof(float));
++    if (scaled->src[0] != norm || x->type != GGML_TYPE_F32 || x->ne[0] != HEAD_DIM || x->ne[1] % HEADS_AT_ONCE != 0 || x->ne[3] != 1 || !aligned_rows(x) ||
++            scale->type != GGML_TYPE_F32 || ggml_nelements(scale) != HEAD_DIM || !ggml_is_contiguous(scale) || (uintptr_t) scale->data % 16 != 0 ||
++            last->type != GGML_TYPE_F32 || !ggml_is_contiguous(last) || overlap(scale, last) || !match_rotations(cgraph, i, last, p)) {
++        return 0;
++    }
++    const int           groups = (p.tokens + 7) / 8;
++    const ggml_tensor * prefix = nullptr;
++    void *              to     = nullptr;
++    int                 n      = ggml_can_fuse_subgraph(cgraph, end, { GGML_OP_ROPE, GGML_OP_CPY }, { end + 1 }) ? match_narrow(cgraph, end + 1, x, prefix, to) : 0;
++    const auto rotate = [&](auto * out) {
++        typedef std::remove_pointer_t<decltype(out)> T;
++        const auto go = [&](auto kernel) { kernel<<<groups, 256, 0, ctx.stream()>>>((const float *) x->data, out, p); };
++        multi ? go(rotary_heads<T, true>) : go(rotary_heads<T, false>);
++    };
++    if (n > 0) {
++        rotate((f16_t *) to);
++        if (prefix) {
++            copy_prefix(prefix, to, ctx.stream());
++        }
++        n += narrow_next(ctx, cgraph, end + n);
++    } else {
++        if (x->data == last->data ? !ggml_is_contiguous(x) : overlap(x, last)) {
++            return 0;
++        }
++        rotate((float *) last->data);
++    }
++    CUDA_CHECK(cudaGetLastError());
++    return end - i + n;
++}
++
++static int fuse_narrow_concat(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    const ggml_tensor * prefix = nullptr, * x = cgraph->nodes[i]->src[0];
++    void *              to     = nullptr;
++    if (match_narrow(cgraph, i, x, prefix, to) != 2 || (uintptr_t) x->data % 16 != 0 || x->ne[0] % 8 != 0) {
++        return 0;
++    }
++    const int64_t loads = ggml_nelements(x) / 8;
++    narrow_rows<f16_t, false><<<(loads + 255) / 256, 256, 0, ctx.stream()>>>((const float *) x->data, nullptr, (f16_t *) to, x->ne[0], x->ne[0], loads);
++    copy_prefix(prefix, to, ctx.stream());
++    CUDA_CHECK(cudaGetLastError());
 +    return 1;
++}
++
++// The copies around an RMS norm over the channels of an image, the norm, its scale and a SiLU.
++static int fuse_channel_norm(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    if (!ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_CONT, GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_PERMUTE, GGML_OP_CONT }, { i + 4 })) {
++        return 0;
++    }
++    const ggml_tensor * rows = cgraph->nodes[i], * norm = cgraph->nodes[i + 1], * scaled = cgraph->nodes[i + 2], * turned = cgraph->nodes[i + 3];
++    const ggml_tensor * x = rows->src[0], * scale = scaled->src[1];
++    ggml_tensor *       out = cgraph->nodes[i + 4];
++    const int64_t channels = x->ne[0], pixels = x->ne[1] * x->ne[2];
++    if (x->type != GGML_TYPE_F32 || x->ne[3] != 1 || x->nb[1] != sizeof(float) || x->nb[2] != x->ne[1] * sizeof(float) || x->nb[0] != pixels * sizeof(float) ||
++            rows->type != GGML_TYPE_F32 || norm->src[0] != rows || scaled->src[0] != norm || scale->type != GGML_TYPE_F32 || ggml_nelements(scale) != channels ||
++            !ggml_is_contiguous(scale) || turned->src[0] != scaled || turned->nb[2] != sizeof(float) || turned->nb[0] != channels * sizeof(float) ||
++            turned->nb[1] != channels * x->ne[1] * sizeof(float) || out->src[0] != turned || out->type != GGML_TYPE_F32 ||
++            channels % 8 != 0 || pixels % 4 != 0 || (uintptr_t) x->data % 16 != 0) {
++        return 0;
++    }
++    const bool silu = ggml_can_fuse_subgraph(cgraph, i + 4, { GGML_OP_CONT, GGML_OP_UNARY }, { i + 5 }) &&
++        ggml_get_unary_op(cgraph->nodes[i + 5]) == GGML_UNARY_OP_SILU && cgraph->nodes[i + 5]->type == GGML_TYPE_F32;
++    if (silu) {
++        out = cgraph->nodes[i + 5];
++    }
++    const char * from = (const char *) x->data, * to = (const char *) out->data;
++    const size_t bytes = ggml_nbytes(out);
++    if (!ggml_is_contiguous(out) || (uintptr_t) out->data % 16 != 0 || overlap(scale, out) || (from != to && from < to + bytes && to < from + bytes)) {
++        return 0;
++    }
++    float eps;
++    memcpy(&eps, norm->op_params, sizeof(float));
++    (silu ? channel_norm<true> : channel_norm<false>)<<<(pixels / 4 + 255) / 256, 256, 0, ctx.stream()>>>(
++        (const float *) x->data, (float *) out->data, (const float *) scale->data, pixels, (int) channels, eps);
++    CUDA_CHECK(cudaGetLastError());
++    return silu ? 5 : 4;
++}
++
++// A convolution with its bias, and with a factor in between.
++static int fuse_convolution(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    const bool scaled = ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_CONV_2D, GGML_OP_SCALE, GGML_OP_ADD }, { i + 2 });
++    if (!scaled && !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_CONV_2D, GGML_OP_ADD }, { i + 1 })) {
++        return 0;
++    }
++    const int           n    = scaled ? 2 : 1;
++    const ggml_tensor * conv = cgraph->nodes[i], * kernel = conv->src[0], * x = conv->src[1];
++    ggml_tensor *       out  = cgraph->nodes[i + n];
++    const ggml_tensor * bias = out->src[1];
++    const int32_t *     o    = conv->op_params;  // stride, padding and dilation in x and y
++    const int in = x->ne[2], filters = kernel->ne[3], cells = kernel->ne[0] * kernel->ne[1];
++    if (x->type != GGML_TYPE_F32 || kernel->type != GGML_TYPE_F32 || out->type != GGML_TYPE_F32 || x->ne[3] != 1 || !ggml_is_contiguous(x) ||
++            !ggml_is_contiguous(kernel) || !ggml_is_contiguous(out) || o[4] != 1 || o[5] != 1 || o[6] != 0 || o[0] < 1 || o[1] < 1 || o[2] < 0 || o[3] < 0 ||
++            in % 8 != 0 || in * cells < 256 || filters < 64 || x->ne[0] % 4 != 0 || (uintptr_t) x->data % 16 != 0 || out->ne[0] * out->ne[1] > INT_MAX / 2 ||
++            out->src[0] != cgraph->nodes[i + n - 1] || bias->type != GGML_TYPE_F32 || !ggml_is_contiguous(bias) || bias->ne[2] != filters ||
++            ggml_nelements(bias) != filters || overlap(bias, out)) {
++        return 0;
++    }
++    float factor[2] = {1.0f, 0.0f};  // and an offset
++    if (scaled) {
++        memcpy(factor, cgraph->nodes[i + 1]->op_params, sizeof(factor));
++        if (factor[1] != 0.0f) {
++            return 0;
++        }
++    }
++    const int    width = x->ne[0], height = x->ne[1], row = (in * cells + 31) / 32 * 32;
++    cudaStream_t stream = ctx.stream();
++    ggml_cuda_pool_alloc<f16_t> image(ctx.pool(), ggml_nelements(x)), rows(ctx.pool(), (size_t) filters * row);
++    pack_image<<<dim3((width + 31) / 32 * height, (in + 31) / 32), 256, 0, stream>>>((const float *) x->data, image.get(), width, height, in);
++    pack_kernel<<<((int64_t) filters * row + 255) / 256, 256, 0, stream>>>((const float *) kernel->data, rows.get(), filters, in, cells, row);
++    const patch_inputs patches = {image.get(), width, height, in, (int) out->ne[0], (int) kernel->ne[0], (int) kernel->ne[1], o[0], o[1], o[2], o[3]};
++    const linear_params p = {filters, (int) (out->ne[0] * out->ne[1]), row, 0, nullptr, (const float *) bias->data, nullptr, 0, factor[0]};
++    launch_linear(plain_weights<f16_t>{rows.get(), row}, patches, out->data, p, stream);
++    CUDA_CHECK(cudaGetLastError());
++    return n;
++}
++
++static bool contiguous_bf16_cast(const ggml_tensor * copy, const ggml_tensor * from) {
++    return copy->src[0] == from && copy->type == GGML_TYPE_BF16 && ggml_is_contiguous(copy) && ggml_are_same_shape(copy, from) &&
++        (uintptr_t) copy->data % 16 == 0 && from->ne[2] == 1 && from->ne[3] == 1;
++}
++
++// SwiGLU, or a layer norm and its scale, straight to the BF16 that the next products read.
++static int fuse_glu_cast(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    const ggml_tensor * glu = cgraph->nodes[i], * x = glu->src[0], * up = glu->src[1];
++    if (!ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GLU, GGML_OP_CPY }, { i + 1 }) || ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU ||
++            ggml_get_op_params_i32(glu, 1) != 0 || x->type != GGML_TYPE_F32 || !aligned_rows(x) || (up && (!aligned_rows(up) || up->nb[1] != x->nb[1])) ||
++            glu->ne[0] % 8 != 0 || !contiguous_bf16_cast(cgraph->nodes[i + 1], glu) || overlap(x, cgraph->nodes[i + 1]) || (up && overlap(up, cgraph->nodes[i + 1]))) {
++        return 0;
++    }
++    const int64_t K = glu->ne[0], loads = ggml_nelements(glu) / 8;
++    narrow_rows<bf16_t, true><<<(loads + 255) / 256, 256, 0, ctx.stream()>>>((const float *) x->data, up ? (const float *) up->data : (const float *) x->data + K,
++        (bf16_t *) cgraph->nodes[i + 1]->data, x->nb[1] / sizeof(float), (int) K, loads);
++    CUDA_CHECK(cudaGetLastError());
++    return 1;
++}
++
++static int fuse_norm_cast(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    if (!ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_NORM, GGML_OP_MUL, GGML_OP_CPY }, { i + 2 })) {
++        return 0;
++    }
++    const ggml_tensor * norm = cgraph->nodes[i], * scaled = cgraph->nodes[i + 1], * copy = cgraph->nodes[i + 2], * x = norm->src[0], * scale = scaled->src[1];
++    if (scaled->src[0] != norm || x->type != GGML_TYPE_F32 || x->nb[0] != sizeof(float) || x->ne[0] < 1024 || scale->type != GGML_TYPE_F32 ||
++            ggml_nelements(scale) != x->ne[0] || !ggml_is_contiguous(scale) || !contiguous_bf16_cast(copy, scaled) || overlap(x, copy) || overlap(scale, copy)) {
++        return 0;
++    }
++    float eps;
++    memcpy(&eps, norm->op_params, sizeof(float));
++    norm_rows<<<x->ne[1], 1024, 0, ctx.stream()>>>((const float *) x->data, (bf16_t *) copy->data, (const float *) scale->data, x->nb[1] / sizeof(float), (int) x->ne[0], eps);
++    CUDA_CHECK(cudaGetLastError());
++    return 2;
++}
++
++static int fuse_gated_add(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    if (!ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_MUL, GGML_OP_ADD }, { i + 1 })) {
++        return 0;
++    }
++    const ggml_tensor * gated = cgraph->nodes[i], * x = gated->src[0], * gate = gated->src[1], * out = cgraph->nodes[i + 1], * residual = out->src[0];
++    if (out->src[1] != gated || residual == gated) {
++        return 0;
++    }
++    const ggml_tensor * copy = only_copy(cgraph, i + 1);
++    if (copy) {
++        out = copy;
++    }
++    const auto plain = [&](const ggml_tensor * t) {
++        return t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && ggml_are_same_shape(t, gated) && (uintptr_t) t->data % 16 == 0;
++    };
++    const auto apart = [&](const ggml_tensor * t) { return t->data == out->data || !overlap(t, out); };
++    const bool row   = gate->type == GGML_TYPE_F32 && gate->ne[0] == x->ne[0] && ggml_nelements(gate) == gate->ne[0] && ggml_is_contiguous(gate) && (uintptr_t) gate->data % 16 == 0;
++    if (x->ne[0] % 8 != 0 || x->ne[2] != 1 || x->ne[3] != 1 || !plain(x) || !plain(residual) || !plain(out) || !apart(x) || !apart(residual) ||
++            !(row ? !overlap(gate, out) : plain(gate) && apart(gate))) {
++        return 0;
++    }
++    const int64_t loads = ggml_nelements(x) / 8;
++    gated_add<<<(loads + 255) / 256, 256, 0, ctx.stream()>>>((const float *) x->data, nullptr, (const float *) residual->data, (const float *) gate->data, (float *) out->data,
++        (int) x->ne[0], row ? 0 : x->ne[0], loads);
++    CUDA_CHECK(cudaGetLastError());
++    return copy ? 2 : 1;
++}
++
++int ggml_cuda_try_fuse_linear_wmma(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, const int i) {
++    const int cc = ggml_cuda_info().devices[ctx.device].cc;
++    if (!has_wmma(cc)) {
++        return 0;
++    }
++    switch (cgraph->nodes[i]->op) {
++        case GGML_OP_GLU:
++            if (const int n = fuse_glu_cast(ctx, cgraph, i)) {
++                return n;
++            }
++            return fuse_linear(ctx, cgraph, i, cc);
++        case GGML_OP_MUL_MAT:
++            return fuse_linear(ctx, cgraph, i, cc);
++        case GGML_OP_NORM:
++            return fuse_norm_cast(ctx, cgraph, i);
++        case GGML_OP_MUL:
++            return fuse_gated_add(ctx, cgraph, i);
++        case GGML_OP_RMS_NORM:
++            return fuse_rotary(ctx, cgraph, i);
++        case GGML_OP_CPY:
++            return fuse_narrow_concat(ctx, cgraph, i);
++        case GGML_OP_CONT:
++            return fuse_channel_norm(ctx, cgraph, i);
++        case GGML_OP_CONV_2D:
++            return fuse_convolution(ctx, cgraph, i);
++        default:
++            return 0;
++    }
 +}
 +
 +bool ggml_cuda_should_use_attn_wmma(const ggml_tensor * dst, const int cc) {
@@ -678,10 +1322,10 @@ index 0000000..557d2fa
 +#endif  // GGML_USE_HIP
 diff --git a/src/ggml-cuda/wmma-image.cuh b/src/ggml-cuda/wmma-image.cuh
 new file mode 100644
-index 0000000..3434a07
+index 0000000..540ff80
 --- /dev/null
 +++ b/src/ggml-cuda/wmma-image.cuh
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,21 @@
 +#pragma once
 +
 +#include "common.cuh"
@@ -695,8 +1339,9 @@ index 0000000..3434a07
 +bool ggml_cuda_should_use_linear_wmma(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
 +void ggml_cuda_mul_mat_linear_wmma(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
 +
-+// Runs SWIGLU + MUL_MAT, or SWIGLU + MUL_MAT + ADD + MUL + ADD (the gated residual of a transformer block), from node i on as
-+// one product. Returns the number of nodes to skip, 0 if the nodes do not match.
++// Runs the nodes from i on in one pass if they are one of the chains that image transformers repeat in every block: SWIGLU and the
++// product after it, the gated residual after a product or on its own, the norm, scale and rotations of attention heads and their cast to
++// F16, a layer norm or SWIGLU and its cast to BF16. The same for the channel norms and convolutions of a VAE decoder. Returns the number of nodes to skip, 0 if the nodes do not match.
 +int ggml_cuda_try_fuse_linear_wmma(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, int i);
 +
 +// FLASH_ATTN_EXT with 128-wide heads, F16 keys and values and no mask.
