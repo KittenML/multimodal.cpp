@@ -33,9 +33,9 @@ int main() {
   std::vector<ggml_tensor*> results;
   std::vector<ggml_cgraph*> graphs;
   for (int l = 0; l < kLayers; ++l) {
-    ggml_tensor* sum = a;
-    for (int i = 0; i < kRepeats; ++i) sum = ggml_add(context, sum, b);
-    results.push_back(sum);
+    results.push_back(ggml_new_tensor_1d(context, GGML_TYPE_F32, n));
+    ggml_tensor* sum = ggml_cpy(context, a, results.back());
+    for (int i = 0; i < kRepeats; ++i) sum = ggml_add_inplace(context, sum, b);
     graphs.push_back(ggml_new_graph(context));
     ggml_build_forward_expand(graphs.back(), sum);
   }
@@ -46,7 +46,7 @@ int main() {
     for (int64_t i = 0; i < n; ++i) layers[l][i] = float(l * 1000 + i % 977);
   std::vector<float> out(n);
   for (const bool staging : {true, false}) {  // the stream must end before the backend it streams to
-    vc::GgmlWeightStream stream(backend, {a, b});
+    vc::GgmlWeightStream stream(backend, {b, a});  // b first: every addition reads it
     if (!staging) stream.drop_staging();
     std::printf("device %s overlapped %d\n", ggml_backend_dev_name(device), int(stream.overlapped()));
     stream.prefetch({layers[0].data(), layers[1].data()});
@@ -59,7 +59,7 @@ int main() {
     for (int l = 0; l < kLayers; ++l) {
       ggml_backend_tensor_get(results[l], out.data(), 0, n * sizeof(float));
       for (int64_t i = 0; i < n; ++i)
-        if (out[i] != layers[2 * l][i] + kRepeats * layers[2 * l + 1][i])
+        if (out[i] != kRepeats * layers[2 * l][i] + layers[2 * l + 1][i])
           return std::printf("FAIL: staging %d layer %d element %lld\n", int(staging), l, (long long)i), 1;
     }
   }
