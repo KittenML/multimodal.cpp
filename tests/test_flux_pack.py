@@ -66,6 +66,27 @@ class FluxPackTest(unittest.TestCase):
                 entry = json.loads((destination / "server.json").read_text())["models"][0]
                 self.assertEqual(entry.get("queue_timeout_ms"), expected)
 
+    def test_rocm_pack_options_match_the_catalog(self):
+        root = Path(__file__).resolve().parents[1]
+        catalog = json.loads((root / "models/catalog/flux-3-image-klein.json").read_text())["precisions"]
+        for precision in ("bf16", "f16", "f32", "q8_0", "q4_k"):
+            with self.subTest(precision=precision), TemporaryDirectory() as folder:
+                destination = Path(folder) / "flux/rocm"
+                destination.parent.mkdir()
+
+                def download(files):
+                    for path in files.values():
+                        path.write_bytes(b"GGUF")
+                    return True
+
+                with patch.object(get_model, "fetch_ready_pack", download), \
+                        patch.object(get_model, "ready_pack_available", return_value=True):
+                    get_model.flux("rocm", destination, precision)
+
+                options = json.loads((destination / "server.json").read_text())["models"][0]["options"]
+                expected = catalog[precision]["server_config"]["$backend"]["rocm"]["options"]
+                self.assertEqual({key: options.get(key) for key in expected}, expected)
+
     def test_prepared_bf16_pack_uses_no_converter(self):
         with TemporaryDirectory() as folder:
             destination = Path(folder) / "flux/cpu-bf16"

@@ -52,6 +52,8 @@ class MiniMaxH3Weights {
   void upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages = false) const;
   // Releases the tensor's mapped pages (MADV_DONTNEED); a later read faults them back from the page cache.
   void discard(const MiniMaxH3Weight& source) const;
+  // The same for one piece of a tensor whose pieces are released one after the other, from any thread.
+  static void discard_piece(const uint8_t* data, size_t bytes) noexcept;
   bool release_after_upload() const noexcept { return release_pages_; }
   void release(const MiniMaxH3Weight& source) const { discard(source); }
   // Anonymous copy of a tensor made on first use by the calling thread, so the kernel places it on that thread's NUMA
