@@ -1627,6 +1627,11 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
                                     transpose_attention_values=True, direct_vae_convolution=True)
         else:
             model["options"].update(stream_edit_text=True, accelerator_vision=True)
+        if backend == "cuda":  # same as the CLI catalog
+            model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True,
+                                    direct_vae_convolution=True, flash_attention=True)
+            if precision in (None, "bf16"):
+                model["options"]["bf16_denoise_gemm"] = True
         if backend == "metal":
             # Same as the CLI catalog: the 17.5 GB BF16 text encoder loaded whole swapped a 16 GB Mac to death.
             model["options"].update(stream_text_weights=True, discard_text_pages=True, accelerator_vision=False)
