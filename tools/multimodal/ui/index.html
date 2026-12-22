@@ -12,6 +12,7 @@
 <link rel="modulepreload" href="/ui/transcribe.js">
 <link rel="modulepreload" href="/ui/voices.js">
 <link rel="modulepreload" href="/ui/pictures.js">
+<link rel="modulepreload" href="/ui/library.js">
 <script type="module" blocking="render" src="/ui/app.js"></script>
 </head>
 <body>
@@ -31,6 +32,7 @@
 <div id="voices"></div>
 </form>
 <div id="results" tabindex="-1" aria-label="Results">
+<div id="library" role="group" aria-label="Earlier results" hidden></div>
 <div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button></div>
 <div data-for="image video" hidden><figure id="stage"></figure><ul id="tiles"></ul></div>
 <article id="paper" data-for="transcription" hidden></article>

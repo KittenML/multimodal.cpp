@@ -227,6 +227,21 @@ input[type=range]{width:100%;height:24px;margin:0;accent-color:var(--tone)}
 .acts button.quiet:hover{color:var(--ink)}
 .acts progress{width:100px}
 .rows .problem{grid-column:2/-1}
+#library{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:1080px;margin:0 auto 12px}
+#library input{flex:1 1 180px;width:auto;height:42px}
+#library b{flex:1 1 auto;padding:0 6px;font-weight:550}
+#library .chip{min-height:42px}
+#library p{flex-basis:100%;color:var(--dim)}
+#library p:empty{display:none}
+#left #library{width:100%;margin:0}
+#library [aria-pressed=true],#tool-star[aria-pressed=true]{color:var(--tone)}
+#tool-star[aria-pressed=true] .i{fill:currentColor}
+.take .pick small .i,.cards b .i{display:inline;width:14px;height:14px;margin:0 5px -2px 0;color:var(--tone)}
+#tiles li .i.full{position:absolute;top:6px;left:6px;width:22px;height:22px;padding:4px;border-radius:7px;background:#000b;color:#fff}
+.take[data-chosen],.cards [data-chosen]{outline:3px solid var(--tone);outline-offset:-3px}
+#tiles [data-chosen] img{opacity:.45}
+#tiles [data-chosen]::after{content:"\2713";position:absolute;top:6px;right:6px;width:26px;border-radius:7px;background:var(--tone);color:var(--on);font-weight:700;text-align:center}
+#tiles li{position:relative}
 #requests{margin-top:30px}
 #requests summary{width:max-content;padding:10px 0;color:var(--dim);font-weight:550;cursor:pointer}
 #requests summary:hover{color:var(--ink)}

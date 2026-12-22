@@ -1,5 +1,5 @@
 // Voices to copy: saved ones, and a new one from a file or the microphone.
-import {$, S, TONES, api, clock, decode, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, note, path, ready, records, refRequired, refRole, select, wavHeader} from "./app.js";
+import {$, S, TONES, amend, api, clock, decode, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, note, path, ready, refRequired, refRole, select, wavHeader} from "./app.js";
 import {micOpen, openMic} from "./transcribe.js";
 
 const RATE = 24000, LONGEST = 60; // what speech models take
@@ -116,7 +116,7 @@ async function saveVoice() {
     for (const take of ref.takes.filter(t => S.takes.includes(t))) { // what was made with the recording now names the saved voice
       take.voice = take.values.voice = take.set.voice = name;
       take.ref = "";
-      if (take.done) { drawTake(take); if (S.on === take.id) select(take); records("readwrite", takes => takes.put(take)).catch(() => {}); }
+      if (take.done) { drawTake(take); if (S.on === take.id) select(take); amend(take, {voice: name, values: take.values, set: take.set, ref: ""}); }
     }
     note(`${name} is saved.`);
     drawBox();
