@@ -1,40 +1,46 @@
-// Minimal reader for the lane's VCPK tensor packs (format written by tools/vcpk.py, convert_pack.py and
-// codec/convert_codec.py): "VCPKv001", u64 count, then count entries {char name[64]; u32 dtype; u32 ndim;
-// u64 shape[4]; u64 offset; u64 nbytes}, then 64-byte aligned blobs. dtype 0 = float32 (others are
-// pack-specific). The file is memory-mapped read-only.
+// Tensor packs of the VieNeu CPU and Perth code, memory-mapped read-only. The published packs are GGUF
+// (tools/vieneu_to_gguf.py); packs converted on this machine are VCPK (format written by tools/vcpk.py,
+// convert_pack.py and codec/convert_codec.py): "VCPKv001", u64 count, then count entries {char name[64]; u32 dtype;
+// u32 ndim; u64 shape[4]; u64 offset; u64 nbytes}, then 64-byte aligned blobs. dtype 0 = float32 (others are
+// pack-specific: 1 is GGUF BF16 or I32, 2 is I8).
 #pragma once
 #include "mapped_pack.h"
 
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace vcvn {
 
+struct VcpkEntry {
+  char name[64];
+  uint32_t dtype, ndim;
+  uint64_t shape[4];
+  uint64_t offset, nbytes;  // offset from the file start
+};
+
+// "<dir>/<stem>.gguf" if present, else "<dir>/<stem>.vcpk".
+inline std::string vcpk_file(const std::string& dir, const std::string& stem) {
+  const std::string gguf = dir + "/" + stem + ".gguf";
+  return std::ifstream(std::filesystem::u8path(gguf)).good() ? gguf : dir + "/" + stem + ".vcpk";
+}
+
+// Every entry of a mapped VCPK or GGUF pack, each range checked against the file. False sets *why.
+// Defined in vcpk.cc so that the GGUF reader is not compiled into the kernel translation units.
+bool vcpk_entries(const char* b, size_t size, std::vector<VcpkEntry>* out, std::string* why);
+
 class Vcpk {
  public:
-  struct Entry {
-    char name[64];
-    uint32_t dtype, ndim;
-    uint64_t shape[4];
-    uint64_t offset, nbytes;
-  };
+  using Entry = VcpkEntry;
   bool open(const std::string& path, std::string* err) {
     if (!mapping_.open(path)) return fail(err, "cannot map " + path);
-    const char* b = mapping_.data();
-    const size_t size = mapping_.size();
-    if (std::memcmp(b, "VCPKv001", 8) != 0) return fail(err, "not a VCPK pack: " + path);
-    uint64_t n = 0;
-    std::memcpy(&n, b + 8, 8);
-    if (16 + n * sizeof(Entry) > size) return fail(err, "truncated pack: " + path);
-    for (uint64_t i = 0; i < n; ++i) {
-      Entry e;
-      std::memcpy(&e, b + 16 + i * sizeof(Entry), sizeof(Entry));
-      if (e.offset + e.nbytes > size) return fail(err, "tensor out of range in " + path);
-      e.name[63] = 0;
-      idx_[e.name] = e;
-    }
+    std::vector<Entry> entries;
+    std::string why;
+    if (!vcpk_entries(mapping_.data(), mapping_.size(), &entries, &why)) return fail(err, why + " " + path);
+    for (const Entry& e : entries) idx_[e.name] = e;
     return true;
   }
   const Entry* find(const std::string& name) const {

@@ -2,14 +2,14 @@
 // vc::ModelInstance over the CUDA engine (vn_engine), the conductor (vn_conductor) and the native front end
 // (vn_frontend). No Python anywhere on this path.
 //
-// Load: mm_model_desc.pack = the weight pack (`*.bin`, built by tools/convert_pack.py). Options (options_json):
+// Load: mm_model_desc.pack = the weight pack (published `.gguf`, or `*.bin` from tools/convert_pack.py). Options (options_json):
 //   "bmax": 64          decode slots (largest row bucket)          "maxlen": 1024   backbone KV positions per slot
 //   "max_admit": 8      admissions per tick while rows generate     "graphs": true
 //   "g2p_library": "libsea_g2p_rs.so" (sea-g2p C ABI)   "g2p_dict": "sea_g2p.bin"   "perth_dir": ""
 //   "frontends": 4      concurrent front-end workers (sea-g2p handles are per thread)
 //   "output_threads": 4 Perth + PCM workers (requests sharded by id; in order within a request)
 //   "codec_align": 4    steady codec blocks of all rows are decoded together every this many ticks
-//   "perth_dir": dir with perth.bin (tools/convert_perth.py) + libsoxr.so.0 (python-soxr's bundled libsoxr)
+//   "perth_dir": dir with perth.gguf or perth.bin (tools/convert_perth.py) + libsoxr.so.0 (python-soxr's bundled libsoxr)
 // Request controls: vendor sampler (temperature, top_k, top_p, repetition_penalty; defaults = vendor pins
 // 0.8 / 25 / 0.95 / 1.2), max_new_tokens = frame budget per chunk (default 300), seed (MM_REQ_SEED).
 #include <execinfo.h>
