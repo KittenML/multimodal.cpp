@@ -16,6 +16,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace vc::media {
@@ -37,9 +38,9 @@ ggml_tensor* spatial_first(ggml_context* context, ggml_tensor* input) {
 class VaeGraph {
  public:
   VaeGraph(ggml_context* context, const std::map<std::string, ggml_tensor*>& weights,
-              const std::array<ggml_tensor*, 4>& shortcut_indices, bool direct_convolution)
+              const std::array<ggml_tensor*, 4>& shortcut_indices, bool direct_convolution, bool fp16_convolution)
       : context_(context), weights_(weights), shortcut_indices_(shortcut_indices),
-        direct_convolution_(direct_convolution) {}
+        direct_convolution_(direct_convolution), fp16_convolution_(fp16_convolution) {}
 
   ggml_tensor* decode(ggml_tensor* latent) const {
     auto* hidden = convolution(convolution(latent, "post_quant_conv"), "decoder.conv_in");
@@ -57,7 +58,7 @@ class VaeGraph {
         const auto width = hidden->ne[0];
         const auto height = hidden->ne[1];
         hidden = ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST);
-        hidden = convolution(hidden, name + ".upsampler.resample.1");
+        hidden = wide_convolution(hidden, name + ".upsampler.resample.1");
         auto* rows = ggml_reshape_2d(context_, shortcut, width * height, shortcut->ne[2]);
         auto* subpixels = ggml_get_rows(context_, rows, shortcut_indices_[level]);
         subpixels = ggml_reshape_4d(context_, subpixels, width, height, 2, 2 * hidden->ne[2]);
@@ -81,7 +82,7 @@ class VaeGraph {
       for (int layer = 0; layer < 2; ++layer)
         hidden = residual(hidden, name + ".resnets." + std::to_string(layer));
       if (level + 1 < kTemporalDownscale.size()) {
-        hidden = convolution(ggml_pad(context_, hidden, 1, 1, 0, 0), name + ".downsampler.resample.1", 2);
+        hidden = wide_convolution(ggml_pad(context_, hidden, 1, 1, 0, 0), name + ".downsampler.resample.1", 2);
         shortcut = downsample_shortcut(shortcut, kEncoderWidths[level + 1], kTemporalDownscale[level]);
       }
       hidden = ggml_add(context_, hidden, shortcut);
@@ -116,14 +117,22 @@ class VaeGraph {
     return spatial_first(context_, ggml_mul(context_, normalized, weights_.at(name + ".gamma")));
   }
 
-  ggml_tensor* convolution(ggml_tensor* input, const std::string& name, int stride = 1) const {
+  // For inputs without a norm in front. They reach millions in the last levels, and FP16 ends at 65504: past it the pixels
+  // turn into NaN. A convolution is linear, so scaling by a power of two around it changes nothing else.
+  ggml_tensor* wide_convolution(ggml_tensor* input, const std::string& name, int stride = 1) const {
+    return convolution(input, name, stride, fp16_convolution_ ? 1024.0f : 1.0f);
+  }
+
+  ggml_tensor* convolution(ggml_tensor* input, const std::string& name, int stride = 1, float range = 1.0f) const {
     auto* kernel = weights_.at(name + ".weight");
     const int padding = stride == 1 ? kernel->ne[0] / 2 : 0;
     if (cpu_gemm_reads(kernel))
       return cpu_conv_2d(context_, cpu_gemm_kernel(), kernel, weights_.at(name + ".bias"), input, stride, padding);
     if (direct_convolution_) {
       // Per-patch im2col plus tiled GEMM; the plain CPU im2col splits each patch row across threads.
+      if (range != 1.0f) input = ggml_scale(context_, input, 1.0f / range);
       auto* result = ggml_conv_2d_direct(context_, kernel, input, stride, stride, padding, padding, 1, 1);
+      if (range != 1.0f) result = ggml_scale(context_, result, range);
       return ggml_add(context_, result, ggml_reshape_3d(context_, weights_.at(name + ".bias"), 1, 1, kernel->ne[3]));
     }
     const auto columns = ggml_im2col(context_, kernel, input, stride, stride, padding, padding, 1, 1, true, GGML_TYPE_F32);
@@ -136,7 +145,7 @@ class VaeGraph {
   ggml_tensor* residual(ggml_tensor* input, const std::string& name) const {
     auto* hidden = convolution(ggml_silu(context_, normalize(input, name + ".norm1")), name + ".conv1");
     hidden = convolution(ggml_silu(context_, normalize(hidden, name + ".norm2")), name + ".conv2");
-    auto* skip = input->ne[2] == hidden->ne[2] ? input : convolution(input, name + ".conv_shortcut");
+    auto* skip = input->ne[2] == hidden->ne[2] ? input : wide_convolution(input, name + ".conv_shortcut");
     return ggml_add(context_, hidden, skip);
   }
 
@@ -160,6 +169,7 @@ class VaeGraph {
   const std::map<std::string, ggml_tensor*>& weights_;
   const std::array<ggml_tensor*, 4>& shortcut_indices_;
   bool direct_convolution_;
+  bool fp16_convolution_;
 };
 
 }  // namespace
@@ -171,6 +181,7 @@ struct QwenImage21Vae::Storage {
   std::map<std::string, ggml_tensor*> weights;
   std::array<ggml_tensor*, 4> shortcut_indices{};
   bool direct_convolution = false;
+  bool fp16_convolution = false;  // the backend's direct convolution reads its input as FP16
   ggml_backend* backend = nullptr;
   std::vector<ggml_tensor*> host_tensors;  // staged: page-locked sources, weights then shortcut indices
 };
@@ -186,6 +197,9 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
                                bool stage_weights)
     : storage_(std::make_unique<Storage>()) {
   storage_->direct_convolution = direct_convolution;
+  auto* device = ggml_backend_get_device(backend);
+  storage_->fp16_convolution = direct_convolution && ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU &&
+                               std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device))) != "MTL";
   storage_->backend = backend;
   // One record per checkpoint tensor (publisher Safetensors or converted GGUF): outermost-first shape and the
   // absolute offset of its float32 bytes.
@@ -296,14 +310,16 @@ std::shared_ptr<void> QwenImage21Vae::acquire() const {
 ggml_tensor* QwenImage21Vae::decode(ggml_context* context, ggml_tensor* latent) const {
   if (latent->type != GGML_TYPE_F32 || latent->ne[2] != 64 || latent->ne[3] != 1)
     throw std::invalid_argument("Qwen Image 2.1 VAE expects one float32 latent with 64 channels");
-  return VaeGraph(context, storage_->weights, storage_->shortcut_indices, storage_->direct_convolution).decode(latent);
+  return VaeGraph(context, storage_->weights, storage_->shortcut_indices, storage_->direct_convolution,
+                  storage_->fp16_convolution).decode(latent);
 }
 
 ggml_tensor* QwenImage21Vae::encode(ggml_context* context, ggml_tensor* image) const {
   if (image->type != GGML_TYPE_F32 || image->ne[0] % 16 != 0 || image->ne[1] % 16 != 0 ||
       image->ne[2] != 4 || image->ne[3] != 1)
     throw std::invalid_argument("Qwen Image 2.1 VAE expects one RGBA image with side lengths divisible by 16");
-  return VaeGraph(context, storage_->weights, storage_->shortcut_indices, storage_->direct_convolution).encode(image);
+  return VaeGraph(context, storage_->weights, storage_->shortcut_indices, storage_->direct_convolution,
+                  storage_->fp16_convolution).encode(image);
 }
 
 }  // namespace vc::media
