@@ -378,7 +378,7 @@ class DenoisingLayers {
  public:
   DenoisingLayers(ggml_backend_t backend, const MiniMaxH3Weights& model) : compute_(backend), model_(model) {
     auto* device = ggml_backend_get_device(backend);
-    if (!is_cuda(device) || model.release_after_upload()) return;  // those uploads release mapped pages when they finish
+    if (model.release_after_upload()) return;  // those uploads release mapped pages when they finish
     if (const Event event(ggml_backend_event_new(device)); event) copy_.reset(ggml_backend_dev_init(device, nullptr));
   }
   ~DenoisingLayers() {

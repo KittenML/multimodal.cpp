@@ -32,7 +32,7 @@
       "memory_gb": 0,
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 23.8,
+          "memory_gb": 22.2,
           "memory_gb_source": "estimate"
         }
       },
@@ -81,7 +81,7 @@
       "memory_gb": 0,
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 23.8,
+          "memory_gb": 22.2,
           "memory_gb_source": "measured",
           "memory_gb_scope": "device peak at 2048x2048 on a 24 GB card; denoising layers stay in the memory that is free, and 5.3 GB are enough"
         }
@@ -129,7 +129,7 @@
       "memory_gb": 0,
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 23.8,
+          "memory_gb": 22.2,
           "memory_gb_source": "estimate"
         }
       },
@@ -178,7 +178,7 @@
       "memory_gb": 0,
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 23.8,
+          "memory_gb": 22.2,
           "memory_gb_source": "estimate"
         }
       },
@@ -227,7 +227,7 @@
       "memory_gb": 0,
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 13.5,
+          "memory_gb": 12.6,
           "memory_gb_source": "estimate"
         }
       },
