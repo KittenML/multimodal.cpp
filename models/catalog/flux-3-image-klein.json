@@ -80,7 +80,7 @@
           },
           "rocm": {
             "queue_timeout_ms": 60000,
-            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false}
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
           "cuda": {
             "options": {"weight_storage": "packed", "float16_activations": false, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
@@ -109,8 +109,8 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 19,
-          "memory_gb_source": "estimate"
+          "memory_gb": 14.4,
+          "memory_gb_source": "measured"
         }
       },
       "server_config": {
@@ -150,7 +150,7 @@
           },
           "rocm": {
             "queue_timeout_ms": 60000,
-            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false}
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false, "bfloat16_matmuls": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
           "cuda": {
             "options": {"weight_storage": "packed", "float16_activations": false, "bfloat16_matmuls": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
@@ -205,7 +205,7 @@
           },
           "rocm": {
             "queue_timeout_ms": 60000,
-            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false}
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
           "cuda": {
             "options": {"weight_storage": "packed", "float16_activations": false, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
@@ -234,8 +234,8 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 7,
-          "memory_gb_source": "estimate"
+          "memory_gb": 9.7,
+          "memory_gb_source": "measured"
         },
         "metal": {
           "memory_gb": 12.2492,
@@ -284,7 +284,7 @@
           },
           "rocm": {
             "queue_timeout_ms": 60000,
-            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true}
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
           "cuda": {"options": {"weight_storage": "packed", "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}},
           "metal": {
@@ -311,8 +311,8 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 7.8984375,
-          "memory_gb_source": "estimate"
+          "memory_gb": 7.3,
+          "memory_gb_source": "measured"
         },
         "metal": {
           "memory_gb": 9.7963,
@@ -357,7 +357,7 @@
           },
           "rocm": {
             "queue_timeout_ms": 60000,
-            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true}
+            "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
           "cuda": {"options": {"weight_storage": "packed", "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}},
           "metal": {

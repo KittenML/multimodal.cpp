@@ -250,6 +250,12 @@ int main(int argc, char** argv) {
                          {v1 + "cpu.cfs_period_us", "100000"}}) == 64, "a cgroup v1 quota of -1 is not a limit");
       std::filesystem::remove_all(system_root);
     }
+    for (const char* tag : {"bf16", "f16", "f32"}) {
+      const auto options = mm::runner_config(qwen_image, qwen_image.precisions.at(tag), "rocm", path).at("models").at(0).at("options");
+      require(options.at("offload") == "auto", "Qwen Image on AMD GPUs should stream the transformer when it does not fit");
+      require(options.value("bf16_denoise_gemm", false) == (std::string(tag) == "bf16"),
+              "Only the BF16 Qwen Image transformer uses BF16 matrix products");
+    }
     const auto image_shared = std::filesystem::path("Qwen-Image-2.1-GGUF/shared");
     for (const auto& [tag, precision] : qwen_image.precisions) {
       const auto assets = mm::runner_config(qwen_image, precision, "cpu", path).at("models").at(0).at("assets");

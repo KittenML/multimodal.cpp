@@ -1,0 +1,535 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f472f7436ccf79be29d1c88ea50ae86ac1a08f89..4584f382739aa5d664fcda07e159efa55cb60f04 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -273,6 +273,11 @@ if(ED_GGML_CUDA)
+     )
+ endif()
+ 
++if(ED_GGML_CUDA)
++    target_sources(ggml-cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu)
++    target_compile_definitions(ggml-cuda PRIVATE ED_ENABLE_CUDA_CONV3D)
++endif()
++
+ if(ED_ENABLE_CUDA_SAGE_ATTN AND ED_GGML_CUDA)
+     find_package(CUDAToolkit REQUIRED)
+     target_sources(ggml-cuda
+@@ -404,7 +409,7 @@ if(ED_ENABLE_CUDA_MODULATION AND ED_GGML_CUDA)
+ endif()
+ 
+ if(ED_GGML_CUDA)
+-    target_compile_definitions(edgedit PRIVATE ED_ENABLE_ASYNC_OFFLOAD)
++    target_compile_definitions(edgedit PRIVATE ED_ENABLE_ASYNC_OFFLOAD ED_ENABLE_CUDA_CONV3D)
+     target_include_directories(edgedit PRIVATE
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda)
+ endif()
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu b/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
+new file mode 100644
+index 0000000000000000000000000000000000000000..921410046bcae3da12c0f6c7da517d23ba33afc1
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/ed_cuda_conv3d.cu
+@@ -0,0 +1,333 @@
++#include "ed_cuda_conv3d.h"
++
++#include "common.cuh"
++
++#include <algorithm>
++
++namespace {
++
++// 1-D transforms of Winograd F(M, 3), M + 2 points each. The rows are scaled by powers of two so that the F16 operands
++// can neither overflow (input rows have an L1 norm of at most 1) nor sink into subnormals (kernel rows are of order 1).
++template <int M> struct winograd;
++
++// Points 0, +-3/4, +-3/2, infinity: 6.6 dB less F16 rounding noise than the usual 0, +-1, +-2, infinity.
++template <> struct winograd<4> {
++    static constexpr int N = 6;
++    static constexpr int R = 3;
++    static __device__ __forceinline__ void input(const float (&d)[N], float (&v)[N]) {
++        const float p = (2.0f/9.0f)*d[1] - (8.0f/81.0f)*d[3];
++        const float q = (8.0f/27.0f)*d[2] - (32.0f/243.0f)*d[4];
++        const float r = (16.0f/81.0f)*d[3] - (1.0f/9.0f)*d[1];
++        const float s = (32.0f/243.0f)*d[4] - (2.0f/27.0f)*d[2];
++        v[0] = 0.125f*d[0] - (5.0f/18.0f)*d[2] + (8.0f/81.0f)*d[4];
++        v[1] = q + p;
++        v[2] = q - p;
++        v[3] = s + r;
++        v[4] = s - r;
++        v[5] = 0.158203125f*d[1] - 0.3515625f*d[3] + 0.125f*d[5];
++    }
++    static __device__ __forceinline__ void kernel(const float (&g)[R], float (&u)[N]) {
++        u[0] = g[0];
++        u[1] = g[0] + 0.75f*g[1] + 0.5625f*g[2];
++        u[2] = g[0] - 0.75f*g[1] + 0.5625f*g[2];
++        u[3] = 0.25f*g[0] + 0.375f*g[1] + 0.5625f*g[2];
++        u[4] = 0.25f*g[0] - 0.375f*g[1] + 0.5625f*g[2];
++        u[5] = g[2];
++    }
++    static __device__ __forceinline__ void output(const float (&m)[N], float (&y)[4]) {
++        const float a = m[1] + m[2], b = m[1] - m[2], c = m[3] + m[4], e = m[3] - m[4];
++        y[0] = 8.0f*m[0] + 4.0f*(a + c);
++        y[1] = 3.0f*b + 6.0f*e;
++        y[2] = 2.25f*a + 9.0f*c;
++        y[3] = 1.6875f*b + 13.5f*e + 8.0f*m[5];
++    }
++};
++
++// 1x1 in height and width: no transform.
++template <> struct winograd<1> {
++    static constexpr int N = 1;
++    static constexpr int R = 1;
++    static __device__ __forceinline__ void input(const float (&d)[1], float (&v)[1]) { v[0] = d[0]; }
++    static __device__ __forceinline__ void kernel(const float (&g)[1], float (&u)[1]) { u[0] = g[0]; }
++    static __device__ __forceinline__ void output(const float (&m)[1], float (&y)[1]) { y[0] = m[0]; }
++};
++
++struct conv3d_shape {
++    int W, H;        // output (= upscaled input) size
++    int T_in, T_out; // frames after and before the temporal kernel
++    int IC, OC;
++    int tw;          // blocks per row
++};
++
++struct conv3d_source {
++    const float * x;
++    const float * front;
++    int T_zero, T_front, T_x;
++    int upscale; // log2
++};
++
++__device__ __forceinline__ float to_float(half v)  { return __half2float(v); }
++__device__ __forceinline__ float to_float(float v) { return v; }
++
++// Kernel [OC][IC][kt][R][R] -> [point][OC][kt][IC], one thread per (OC, kt, IC).
++template <int M, typename T>
++__global__ void conv3d_kernel_transform(const T * __restrict__ w, half * __restrict__ u, const int IC, const int kt_n, const int64_t total) {
++    using P = winograd<M>;
++    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
++    if (i >= total) {
++        return;
++    }
++    const int     ic = i % IC;
++    const int64_t j  = i / IC;
++    const int     kt = j % kt_n;
++    const int64_t oc = j / kt_n;
++    const T * g = w + ((oc*IC + ic)*kt_n + kt)*(P::R*P::R);
++
++    float rows[P::R][P::N];
++#pragma unroll
++    for (int y = 0; y < P::R; ++y) {
++        float in[P::R];
++#pragma unroll
++        for (int x = 0; x < P::R; ++x) {
++            in[x] = to_float(g[y*P::R + x]);
++        }
++        P::kernel(in, rows[y]);
++    }
++#pragma unroll
++    for (int x = 0; x < P::N; ++x) {
++        float in[P::R], out[P::N];
++#pragma unroll
++        for (int y = 0; y < P::R; ++y) {
++            in[y] = rows[y][x];
++        }
++        P::kernel(in, out);
++#pragma unroll
++        for (int y = 0; y < P::N; ++y) {
++            u[(y*P::N + x)*total + i] = __float2half(out[y]);
++        }
++    }
++}
++
++constexpr int CONV3D_COLS  = 8;  // blocks along W per CUDA block
++constexpr int CONV3D_CHANS = 32; // channels per CUDA block: one warp, so that channel-contiguous accesses coalesce
++
++// Input -> [point][block][frame][IC] F16. One thread per (block column, channel); y = block row, z = frame.
++template <int M>
++__global__ void conv3d_input_transform(const conv3d_source src, half * __restrict__ v, const conv3d_shape s, const int row0, const int64_t stride) {
++    using P = winograd<M>;
++    const int cols = (s.tw + CONV3D_COLS - 1)/CONV3D_COLS;
++    const int tx = (blockIdx.x % cols)*CONV3D_COLS + threadIdx.y;
++    const int ic = (blockIdx.x / cols)*CONV3D_CHANS + threadIdx.x;
++    if (tx >= s.tw || ic >= s.IC) {
++        return;
++    }
++    const int t  = blockIdx.z;
++    const int h0 = (row0 + (int) blockIdx.y)*M - (P::R - 1)/2;
++    const int w0 = tx*M - (P::R - 1)/2;
++    const int W  = s.W >> src.upscale;
++    const int H  = s.H >> src.upscale;
++
++    const float * frame = nullptr;
++    if (t >= src.T_zero + src.T_front) {
++        frame = src.x + ((int64_t) ic*src.T_x + (t - src.T_zero - src.T_front))*W*H;
++    } else if (t >= src.T_zero) {
++        frame = src.front + ((int64_t) ic*src.T_front + (t - src.T_zero))*W*H;
++    }
++
++    float rows[P::N][P::N];
++#pragma unroll
++    for (int y = 0; y < P::N; ++y) {
++        float in[P::N];
++        const int h = h0 + y;
++        const bool row_ok = frame != nullptr && h >= 0 && h < s.H;
++#pragma unroll
++        for (int x = 0; x < P::N; ++x) {
++            const int w = w0 + x;
++            in[x] = row_ok && w >= 0 && w < s.W ? frame[(int64_t) (h >> src.upscale)*W + (w >> src.upscale)] : 0.0f;
++        }
++        P::input(in, rows[y]);
++    }
++    half * out = v + (((int64_t) blockIdx.y*s.tw + tx)*s.T_in + t)*s.IC + ic;
++#pragma unroll
++    for (int x = 0; x < P::N; ++x) {
++        float in[P::N], col[P::N];
++#pragma unroll
++        for (int y = 0; y < P::N; ++y) {
++            in[y] = rows[y][x];
++        }
++        P::input(in, col);
++#pragma unroll
++        for (int y = 0; y < P::N; ++y) {
++            out[(y*P::N + x)*stride] = __float2half(col[y]);
++        }
++    }
++}
++
++// [point][block][OC] -> output frame t, plus the bias.
++template <int M>
++__global__ void conv3d_output_transform(const float * __restrict__ p, const float * __restrict__ bias, float * __restrict__ dst, const conv3d_shape s,
++                                        const int row0, const int t, const int64_t stride) {
++    using P = winograd<M>;
++    const int cols = (s.tw + CONV3D_COLS - 1)/CONV3D_COLS;
++    const int tx = (blockIdx.x % cols)*CONV3D_COLS + threadIdx.y;
++    const int oc = (blockIdx.x / cols)*CONV3D_CHANS + threadIdx.x;
++    if (tx >= s.tw || oc >= s.OC) {
++        return;
++    }
++    const float * in0 = p + ((int64_t) blockIdx.y*s.tw + tx)*s.OC + oc;
++    const float b = bias != nullptr ? bias[oc] : 0.0f;
++
++    float rows[P::N][M];
++#pragma unroll
++    for (int y = 0; y < P::N; ++y) {
++        float in[P::N];
++#pragma unroll
++        for (int x = 0; x < P::N; ++x) {
++            in[x] = in0[(y*P::N + x)*stride];
++        }
++        P::output(in, rows[y]);
++    }
++    float out[M][M];
++#pragma unroll
++    for (int x = 0; x < M; ++x) {
++        float in[P::N], col[M];
++#pragma unroll
++        for (int y = 0; y < P::N; ++y) {
++            in[y] = rows[y][x];
++        }
++        P::output(in, col);
++#pragma unroll
++        for (int y = 0; y < M; ++y) {
++            out[y][x] = col[y] + b;
++        }
++    }
++    float * frame = dst + ((int64_t) oc*s.T_out + t)*s.W*s.H;
++#pragma unroll
++    for (int y = 0; y < M; ++y) {
++        const int h = (row0 + (int) blockIdx.y)*M + y;
++        if (h >= s.H) {
++            break;
++        }
++#pragma unroll
++        for (int x = 0; x < M; ++x) {
++            const int w = tx*M + x;
++            if (w < s.W) {
++                frame[(int64_t) h*s.W + w] = out[y][x];
++            }
++        }
++    }
++}
++
++template <int M>
++void conv3d_run(ggml_backend_cuda_context & ctx, const conv3d_shape & s, const conv3d_source & src, const ggml_tensor * w, const float * bias, float * dst) {
++    using P = winograd<M>;
++    constexpr int points = P::N*P::N;
++    const int     kt     = s.T_in - s.T_out + 1;
++    const int64_t K      = (int64_t) kt*s.IC;
++    const int     th     = (s.H + M - 1)/M;
++    cudaStream_t  stream = ctx.stream();
++
++    // Rows of blocks per pass: bounded scratch (at least one row), whatever the video size.
++    constexpr int64_t scratch_bytes = 512ll << 20;
++    const int64_t row_bytes = (int64_t) points*s.tw*((int64_t) s.T_in*s.IC*sizeof(half) + (int64_t) s.OC*sizeof(float));
++    const int     rows      = (int) std::min<int64_t>(th, std::max<int64_t>(1, scratch_bytes/row_bytes));
++    const int64_t stride_u  = K*s.OC;
++    const int64_t stride_v  = (int64_t) rows*s.tw*s.T_in*s.IC;
++    const int64_t stride_y  = (int64_t) rows*s.tw*s.OC;
++
++    ggml_cuda_pool_alloc<half>  u(ctx.pool(), points*stride_u);
++    ggml_cuda_pool_alloc<half>  v(ctx.pool(), points*stride_v);
++    ggml_cuda_pool_alloc<float> y(ctx.pool(), points*stride_y);
++
++    const dim3 kernel_grid((unsigned) ((stride_u + 255)/256));
++    if (w->type == GGML_TYPE_F16) {
++        conv3d_kernel_transform<M, half><<<kernel_grid, 256, 0, stream>>>((const half *) w->data, u.get(), s.IC, kt, stride_u);
++    } else {
++        conv3d_kernel_transform<M, float><<<kernel_grid, 256, 0, stream>>>((const float *) w->data, u.get(), s.IC, kt, stride_u);
++    }
++    CUDA_CHECK(cudaGetLastError());
++
++    const float one = 1.0f, zero = 0.0f;
++    cublasHandle_t handle = ctx.cublas_handle();
++    CUBLAS_CHECK(cublasSetStream(handle, stream));
++
++    const int cols = (s.tw + CONV3D_COLS - 1)/CONV3D_COLS;
++    const dim3 threads(CONV3D_CHANS, CONV3D_COLS);
++    for (int row0 = 0; row0 < th; row0 += rows) {
++        const int n = std::min(rows, th - row0);
++        conv3d_input_transform<M><<<dim3(cols*((s.IC + CONV3D_CHANS - 1)/CONV3D_CHANS), n, s.T_in), threads, 0, stream>>>(src, v.get(), s, row0, stride_v);
++        CUDA_CHECK(cudaGetLastError());
++        for (int t = 0; t < s.T_out; ++t) {
++            // Consecutive output frames read overlapping windows of the same transformed input: no copy per time step.
++            CUBLAS_CHECK(cublasGemmStridedBatchedEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, s.OC, n*s.tw, (int) K,
++                &one, u.get(), CUDA_R_16F, (int) K, stride_u,
++                v.get() + (int64_t) t*s.IC, CUDA_R_16F, s.T_in*s.IC, stride_v,
++                &zero, y.get(), CUDA_R_32F, s.OC, stride_y, points, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP));
++            conv3d_output_transform<M><<<dim3(cols*((s.OC + CONV3D_CHANS - 1)/CONV3D_CHANS), n), threads, 0, stream>>>(y.get(), bias, dst, s, row0, t, stride_y);
++            CUDA_CHECK(cudaGetLastError());
++        }
++    }
++}
++
++} // namespace
++
++bool ed_cuda_conv3d_supported(const ggml_tensor * dst) {
++    if (dst == nullptr || dst->op != GGML_OP_CONV_3D || dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(dst)) {
++        return false;
++    }
++    const ggml_tensor * w = dst->src[0], * x = dst->src[1], * b = dst->src[2], * f = dst->src[3];
++    const int32_t * p = dst->op_params;
++    if (w == nullptr || x == nullptr || (w->type != GGML_TYPE_F16 && w->type != GGML_TYPE_F32) || !ggml_is_contiguous(w) ||
++        x->type != GGML_TYPE_F32 || !ggml_is_contiguous(x)) {
++        return false;
++    }
++    const int64_t k = w->ne[0], IC = p[9], OC = p[11];
++    const bool kernel_ok = (k == 1 || k == 3) && w->ne[1] == k && (w->ne[2] == 1 || w->ne[2] == 3) && w->ne[3] == IC*OC;
++    const bool unit      = p[0] == 1 && p[1] == 1 && p[2] == 1 && p[6] == 1 && p[7] == 1 && p[8] == 1 && p[10] == 1;
++    const bool padding   = p[3] == (k - 1)/2 && p[4] == (k - 1)/2 && p[5] == 0 && p[12] >= 0 && (p[13] == 0 || p[13] == 1);
++    if (!kernel_ok || !unit || !padding || x->ne[3] != IC || dst->ne[3] != OC) {
++        return false;
++    }
++    if (b != nullptr && (b->type != GGML_TYPE_F32 || ggml_nelements(b) != OC || !ggml_is_contiguous(b))) {
++        return false;
++    }
++    if (f != nullptr && (f->type != GGML_TYPE_F32 || !ggml_is_contiguous(f) || f->ne[0] != x->ne[0] || f->ne[1] != x->ne[1] || f->ne[3] != IC)) {
++        return false;
++    }
++    return dst->ne[0] == x->ne[0] << p[13] && dst->ne[1] == x->ne[1] << p[13] &&
++           dst->ne[2] == p[12] + (f != nullptr ? f->ne[2] : 0) + x->ne[2] - w->ne[2] + 1 && dst->ne[2] >= 1;
++}
++
++bool ed_cuda_conv3d_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    if (!ed_cuda_conv3d_supported(dst)) {
++        return false;
++    }
++    const ggml_tensor * w = dst->src[0], * x = dst->src[1], * b = dst->src[2], * f = dst->src[3];
++    const int32_t * p = dst->op_params;
++
++    conv3d_source src;
++    src.x       = (const float *) x->data;
++    src.front   = f != nullptr ? (const float *) f->data : nullptr;
++    src.T_zero  = p[12];
++    src.T_front = f != nullptr ? (int) f->ne[2] : 0;
++    src.T_x     = (int) x->ne[2];
++    src.upscale = p[13];
++
++    conv3d_shape s;
++    s.W     = (int) dst->ne[0];
++    s.H     = (int) dst->ne[1];
++    s.T_out = (int) dst->ne[2];
++    s.T_in  = src.T_zero + src.T_front + src.T_x;
++    s.IC    = p[9];
++    s.OC    = p[11];
++
++    const float * bias = b != nullptr ? (const float *) b->data : nullptr;
++    if (w->ne[0] == 1) {
++        s.tw = s.W;
++        conv3d_run<1>(ctx, s, src, w, bias, (float *) dst->data);
++    } else {
++        s.tw = (s.W + 3)/4;
++        conv3d_run<4>(ctx, s, src, w, bias, (float *) dst->data);
++    }
++    return true;
++}
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_conv3d.h b/src/core/backend/ggml/cuda/ed_cuda_conv3d.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..11340311d735df4f18c9f7a83af0c040c0bec488
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/ed_cuda_conv3d.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++#include "ggml.h"
++
++struct ggml_backend_cuda_context;
++
++// GGML_OP_CONV_3D without im2col, for the causal video VAEs.
++//
++// Kernels of size (1 or 3, 3, 3) run as a Winograd F(4x4, 3x3) convolution over height and width and a plain sum over
++// time: every 4x4 output block needs 36 products per channel pair instead of 144. Kernels of size (1 or 3, 1, 1) run
++// as one matrix multiply. The products are F16 with an F32 sum (cuBLAS), the transforms are F32.
++//
++//   src[0] kernel  [kw, kh, kt, IC*OC] F16 or F32      src[1] x  [W, H, T, IC] F32, contiguous
++//   src[2] bias    [OC] F32, optional                  src[3] frames in front of x [W, H, Tf, IC] F32, optional
++//   op_params[0..11] as ggml_conv_3d_direct, [12] zero frames in front of src[3], [13] nearest upscale of W and H (log2)
++bool ed_cuda_conv3d_supported(const ggml_tensor * dst);
++bool ed_cuda_conv3d_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+diff --git a/src/core/backend/ggml/ed_ggml_conv3d_ext.hpp b/src/core/backend/ggml/ed_ggml_conv3d_ext.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..944cac14875d907a3701f74832788fa0fb233cda
+--- /dev/null
++++ b/src/core/backend/ggml/ed_ggml_conv3d_ext.hpp
+@@ -0,0 +1,44 @@
++#pragma once
++
++#include "ggml.h"
++#include "ggml-backend.h"
++
++#include <string>
++
++namespace edgedit::ggml_ext {
++
++// Causal 3-D convolution as one GGML_OP_CONV_3D node with its bias, the frames in front of x and an optional 2x nearest
++// upscale (layout in ed_cuda_conv3d.h). Stride 1, "same" padding in W and H. Returns nullptr when the backend has no
++// kernel for it, and the caller then uses im2col_3d.
++//   w [kw, kh, kt, IC*OC], x [W, H, T, IC], b [OC] or null, front [W, H, Tf, IC] or null -> [W << up, H << up, T', OC]
++inline ggml_tensor * causal_conv3d(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * w, ggml_tensor * x, ggml_tensor * b,
++                                   ggml_tensor * front, int zero_frames, int upscale_log2, int64_t IC) {
++#if defined(ED_ENABLE_CUDA_CONV3D) && !defined(ED_ENABLE_CUDNN_CONV3D)
++    const int64_t frames = zero_frames + (front != nullptr ? front->ne[2] : 0) + x->ne[2] - w->ne[2] + 1;
++    if (backend == nullptr || frames < 1) {
++        return nullptr;
++    }
++    const int64_t OC = w->ne[3] / IC;
++    ggml_tensor * y  = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, x->ne[0] << upscale_log2, x->ne[1] << upscale_log2, frames, OC);
++    const int32_t params[14] = {1, 1, 1, (int32_t) (w->ne[0] - 1) / 2, (int32_t) (w->ne[1] - 1) / 2, 0, 1, 1, 1,
++                                (int32_t) IC, 1, (int32_t) OC, zero_frames, upscale_log2};
++    for (int i = 0; i < 14; ++i) {
++        y->op_params[i] = params[i];
++    }
++    y->op     = GGML_OP_CONV_3D;
++    y->src[0] = w;
++    y->src[1] = x;
++    y->src[2] = b;
++    y->src[3] = front;
++    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
++    const char * name = dev != nullptr ? ggml_backend_dev_name(dev) : nullptr;
++    if (name != nullptr && std::string(name).find("CUDA") != std::string::npos && ggml_backend_supports_op(backend, y)) {
++        return y;
++    }
++#else
++    (void) ctx; (void) backend; (void) w; (void) x; (void) b; (void) front; (void) zero_frames; (void) upscale_log2; (void) IC;
++#endif
++    return nullptr;
++}
++
++} // namespace edgedit::ggml_ext
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index 34b2ea8ec7596054e1a0b736508235d9329437b0..e2c93beff6ab0eb5da0e75dd926d93c54e9ec534 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -17,6 +17,7 @@
+ #include "dit_models/components/common/rope.hpp"
+ #include "backend/ggml/ed_ggml_attention_ext.hpp"
+ #include "backend/ggml/ed_ggml_modulation_ext.hpp"
++#include "backend/ggml/ed_ggml_conv3d_ext.hpp"
+ #include "backend/ggml/ed_ggml_norm_ext.hpp"
+ #include "parallel/sp_parallel.hpp"
+ 
+@@ -2090,6 +2091,16 @@ namespace WAN {
+         return attn;
+     }
+ 
++    // The VAE's convolutions run as one CUDA node each (ed_cuda_conv3d.cu) instead of im2col_3d + mul_mat.
++    // ED_CUDA_CONV3D=0 restores im2col_3d.
++    static inline bool wan_cuda_conv3d_enabled(GGMLRunnerContext* ctx) {
++        static const bool enabled = [] {
++            const char* value = std::getenv("ED_CUDA_CONV3D");
++            return value == nullptr || value[0] != '0';
++        }();
++        return enabled && !ctx->circular_x_enabled && !ctx->circular_y_enabled;
++    }
++
+     class CausalConv3d : public GGMLBlock {
+     protected:
+         int64_t in_channels;
+@@ -2146,6 +2157,15 @@ namespace WAN {
+             int conv_p0 = 0;
+             int conv_p1 = 0;
+ 
++            if (wan_cuda_conv3d_enabled(ctx) && stride == std::tuple<int, int, int>{1, 1, 1} && dilation == std::tuple<int, int, int>{1, 1, 1} &&
++                lp0 == (w->ne[0] - 1) / 2 && lp1 == (w->ne[1] - 1) / 2) {
++                ggml_tensor* front = lp2 > 0 ? cache_x : nullptr;
++                const int zeros    = lp2 - (front != nullptr ? (int)front->ne[2] : 0);
++                if (auto y = edgedit::ggml_ext::causal_conv3d(ctx->ggml_ctx, ctx->backend, w, x, b, front, zeros, 0, in_channels)) {
++                    return y;
++                }
++            }
++
+             if (cache_x != nullptr && lp2 > 0) {
+                 x = ggml_concat(ctx->ggml_ctx, cache_x, x, 2);
+                 lp2 -= (int)cache_x->ne[2];
+@@ -2222,6 +2242,18 @@ namespace WAN {
+         }
+     };
+ 
++    // Conv2d of the upsampling blocks: also runs on [C, T, H, W] tensors, with the 2x nearest upscale inside the convolution.
++    class ResampleConv2d : public Conv2d {
++    public:
++        using Conv2d::Conv2d;
++
++        ggml_tensor* upscale_forward(GGMLRunnerContext* ctx, ggml_tensor* x) {
++            ggml_tensor* w = params["weight"];
++            w              = ggml_reshape_4d(ctx->ggml_ctx, w, w->ne[0], w->ne[1], 1, w->ne[2] * w->ne[3]);
++            return edgedit::ggml_ext::causal_conv3d(ctx->ggml_ctx, ctx->backend, w, x, params["bias"], nullptr, 0, 1, in_channels);
++        }
++    };
++
+     class Resample : public GGMLBlock {
+     protected:
+         int64_t dim;
+@@ -2232,15 +2264,15 @@ namespace WAN {
+             : dim(dim), mode(mode) {
+             if (mode == "upsample2d") {
+                 if (wan2_2) {
+-                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new Conv2d(dim, dim, {3, 3}, {1, 1}, {1, 1}));
++                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new ResampleConv2d(dim, dim, {3, 3}, {1, 1}, {1, 1}));
+                 } else {
+-                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new Conv2d(dim, dim / 2, {3, 3}, {1, 1}, {1, 1}));
++                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new ResampleConv2d(dim, dim / 2, {3, 3}, {1, 1}, {1, 1}));
+                 }
+             } else if (mode == "upsample3d") {
+                 if (wan2_2) {
+-                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new Conv2d(dim, dim, {3, 3}, {1, 1}, {1, 1}));
++                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new ResampleConv2d(dim, dim, {3, 3}, {1, 1}, {1, 1}));
+                 } else {
+-                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new Conv2d(dim, dim / 2, {3, 3}, {1, 1}, {1, 1}));
++                    blocks["resample.1"] = std::shared_ptr<GGMLBlock>(new ResampleConv2d(dim, dim / 2, {3, 3}, {1, 1}, {1, 1}));
+                 }
+                 blocks["time_conv"] = std::shared_ptr<GGMLBlock>(new CausalConv3d(dim, dim * 2, {3, 1, 1}, {1, 1, 1}, {1, 0, 0}));
+             } else if (mode == "downsample2d") {
+@@ -2302,6 +2334,13 @@ namespace WAN {
+                 }
+             }
+ 
++            if ((mode == "upsample2d" || mode == "upsample3d") && wan_cuda_conv3d_enabled(ctx)) {
++                auto resample_1 = std::dynamic_pointer_cast<ResampleConv2d>(blocks["resample.1"]);
++                if (auto y = resample_1->upscale_forward(ctx, x)) {
++                    return y;
++                }
++            }
++
+             t = x->ne[2];
+             if (mode != "none") {
+                 auto resample_1 = std::dynamic_pointer_cast<Conv2d>(blocks["resample.1"]);

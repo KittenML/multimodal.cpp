@@ -1,0 +1,59 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 0439047559c3ad27ff27d3836ccc353fb507a55f..6418e90c3759e4c6513ccd51240de6feafd1fcc7 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -6656,11 +6656,7 @@ protected:
+ 
+         if (!ggml_gallocr_alloc_graph(compute_allocr, gf)) {
+             LOG_ERROR("%s alloc compute graph failed", get_desc().c_str());
+-            if (free_compute_buffer_immediately) {
+-                free_compute_buffer();
+-            } else if (use_partial_param_offload) {
+-                restore_partial_params();
+-            }
++            free_compute_buffer();  // the allocator has lost its buffer: the next run needs a new one
+             return std::nullopt;
+         }
+         int64_t t_alloc_end = ggml_time_ms();
+@@ -6707,11 +6703,7 @@ protected:
+         int64_t t_compute_end   = ggml_time_ms();
+         if (status != GGML_STATUS_SUCCESS) {
+             LOG_ERROR("%s compute failed: %s", get_desc().c_str(), ggml_status_to_string(status));
+-            if (free_compute_buffer_immediately) {
+-                free_compute_buffer();
+-            } else if (use_partial_param_offload) {
+-                restore_partial_params();
+-            }
++            free_compute_buffer();  // on a full card the text encoder of the next request needs this memory
+             return std::nullopt;
+         }
+         if (profile_out != nullptr) {
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index 51f57b6d86d6b644b108b4d8264c05ac0508b71c..771e6d8541f7a2851236134873cfa529c6d7d047 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -1683,7 +1683,9 @@ struct T5CLIPEmbedder : public Conditioner {
+             auto chunk_hidden_states = t5->compute(n_threads,
+                                                    input_ids,
+                                                    t5_attn_mask_chunk);
+-            GGML_ASSERT(!chunk_hidden_states.empty());
++            if (chunk_hidden_states.empty()) {
++                return {};  // for example no memory: the caller reports it
++            }
+             chunk_hidden_states = apply_token_weights(std::move(chunk_hidden_states), chunk_weights);
+ 
+             if (zero_out_masked) {
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 10b4672ca5fb231358148d75c8ecbc17b4538134..164deb3c2da87a8eb38fe2a1bc4970182b6c8622 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1014,6 +1014,9 @@ bool WanPipeline::prepare_text_conditions(const ed_video_generation_params_t* pa
+         conditions->uncond = conditioner_->get_learned_condition(runtime_->n_threads(), condition_params);
+         conditions->uncond.c_concat = concat_latent;
+         conditions->uncond.c_vector = clip_vision_output;
++        if (conditions->uncond.c_crossattn.empty()) {
++            return set_error(error, "Wan negative text condition is empty");
++        }
+     }
+ 
+     const int64_t end_ms = ggml_time_ms();
