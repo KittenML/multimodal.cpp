@@ -1,6 +1,7 @@
 #include "offload_option.h"
 #include "buffered_media_queue.h"
 #include "flux_image_3_pipeline.h"
+#include "png_encode.h"
 #include "util.h"
 
 #include <ggml-backend.h>
@@ -60,20 +61,6 @@ RgbImage read_png(const std::string& bytes) {
   RgbImage image{png.width, png.height, std::vector<uint8_t>(PNG_IMAGE_SIZE(png))};
   if (!png_image_finish_read(&png, nullptr, image.pixels.data(), 0, nullptr)) throw std::invalid_argument(png.message);
   return image;
-}
-
-std::string write_png(const std::vector<uint8_t>& pixels, int width, int height) {
-  png_image png{};
-  png.version = PNG_IMAGE_VERSION;
-  png.width = width;
-  png.height = height;
-  png.format = PNG_FORMAT_RGB;
-  // A size probe encodes the PNG. Reserve libpng's bound to encode it once.
-  png_alloc_size_t bytes = PNG_IMAGE_PNG_SIZE_MAX(png);
-  std::string result(bytes, '\0');
-  if (!png_image_write_to_memory(&png, result.data(), &bytes, 0, pixels.data(), 0, nullptr)) throw std::runtime_error(png.message);
-  result.resize(bytes);
-  return result;
 }
 
 Error invalid(std::string field, std::string detail) {
@@ -329,7 +316,7 @@ class FluxImageBackend final : public Backend {
     if (caption != prompt) effective["prompt"] = caption;  // the caption the image model received, as the publisher reports it
     effective["model"] = name_;
     effective["steps_run"] = steps;
-    return {{"image_b64", base64(write_png(output.rgb, width, height))}, {"format", "png"},
+    return {{"image_b64", base64(encode_png(output.rgb.data(), width, height, 3))}, {"format", "png"},
             {"effective", std::move(effective)}, {"cache", json::array()}};
   }
 
