@@ -47,10 +47,28 @@ constexpr size_t kMaxSamples = 4ull * 3600 * kSampleRate;
 constexpr size_t kMaxBacklog = 30ull * 60 * kSampleRate;  // live audio that may wait to be transcribed
 constexpr int kBlockFrames = 256;    // encoder frames (20 s) one request computes in one step
 constexpr int kBatchFrames = 2048;   // and all requests of a step together, which bounds the activations
+constexpr int kLiveBlockFrames = 64;  // recordings take shorter steps (5 s) beside a live stream
 
 struct Token {
   int id;
   int64_t frame;
+};
+
+// A sentence of the transcript.
+struct Segment {
+  size_t begin = 0;             // its first byte of the text
+  int64_t first = -1, last = 0;  // frames of its first and last word
+  std::string words{};          // JSON objects, comma separated
+};
+
+struct Transcript {
+  std::string text, language;
+  std::vector<Segment> segments{Segment{}};  // never empty; the last one may still grow
+  // The word and sentence being read.
+  std::string word{};
+  int64_t begin = 0, end = 0;
+  int closed = 0;  // 1: the sentence ends at the next word, 2: at the next piece
+  bool spaced = false, first = true;
 };
 
 struct Job {
@@ -70,21 +88,10 @@ struct Job {
   int slot = -1;
   int64_t past = 0;  // encoder frames computed
   mm_nemotron::DecoderState state;
-  std::vector<Token> tokens;
+  std::vector<Token> tokens;  // decoded and not yet read into the transcript
+  Transcript heard{};
   size_t sent = 0;       // bytes of the transcript already published as deltas
   size_t published = 0;  // sentences already published as segments
-};
-
-// A sentence of the transcript.
-struct Segment {
-  size_t begin = 0;             // its first byte of the text
-  int64_t first = -1, last = 0;  // frames of its first and last word
-  std::string words{};          // JSON objects, comma separated
-};
-
-struct Transcript {
-  std::string text, language;
-  std::vector<Segment> segments;  // never empty; the last one may still grow
 };
 
 // What one step computes for one request, copied out so that audio can keep arriving.
@@ -263,6 +270,7 @@ class Instance final : public vc::ModelInstance {
       job->prompt = found->second;
       if (found->second != mm_nemotron::kDefaultPrompt) job->language = found->first;
     }
+    job->heard.language = job->language;
     if (params.control_json && *params.control_json) {
       vc::json::Value control;
       std::string error;
@@ -314,6 +322,7 @@ class Instance final : public vc::ModelInstance {
     std::unique_lock lock(mutex_);
     std::vector<std::pair<std::shared_ptr<Job>, Status>> finished;
     std::vector<Work> batch;
+    bool recordings_turn = false;  // the last step served live audio while a recording waited
     for (;;) {
       // Cancelled, expired and fully transcribed requests end here.
       const int64_t now = vc::monotonic_ns();
@@ -331,11 +340,12 @@ class Instance final : public vc::ModelInstance {
           ++it;
         }
       }
-      // The first request with work picks the chunk size; others with the same one may join its step. Live streams are
-      // picked first, so a long recording cannot hold them up.
+      // The first request with work picks the chunk size; others with the same one may join its step. Live streams
+      // pick first, and every other step is the recordings' own while they wait, so neither can starve the other.
       int chunk = 0;
       batch.clear();
-      for (const bool live : {true, false}) {
+      for (const bool live : {!recordings_turn, recordings_turn}) {
+        if (recordings_turn && live && !batch.empty()) break;
         for (const auto& job : jobs_) {
           const int64_t ready = ready_frames(*job);
           if (job->stream != live || (chunk && job->chunk != chunk) || ready < (job->closed ? 1 : job->chunk)) continue;
@@ -352,7 +362,10 @@ class Instance final : public vc::ModelInstance {
       if (!batch.empty()) {
         // A step pads every request to its longest one, so after the first take those nearest its length. The first
         // is always taken, so none waits for ever.
-        const int64_t block = std::max(1, kBlockFrames / chunk);
+        const bool listening = std::any_of(jobs_.begin(), jobs_.end(),
+                                           [](const auto& job) { return job->stream; });
+        const int64_t block = std::max(1, (listening ? kLiveBlockFrames : kBlockFrames) / chunk);
+        const int64_t budget = listening ? kBatchFrames / 4 : kBatchFrames;
         const auto length = [](const Work& item) { return std::min<int64_t>(ready_frames(*item.job), kBlockFrames); };
         const int64_t first = length(batch[0]);
         std::stable_sort(batch.begin() + 1, batch.end(), [&](const Work& a, const Work& b) {
@@ -367,12 +380,15 @@ class Instance final : public vc::ModelInstance {
           const int64_t least = job.closed ? open : std::min(open, ready / chunk);
           const int64_t most = job.closed ? std::max(closed, (ready + chunk - 1) / chunk) : closed;
           const int64_t next = std::min(least < std::numeric_limits<int64_t>::max() ? least : most, block);
-          if (taken > 0 && static_cast<int64_t>(taken + 1) * chunk * next > kBatchFrames) break;
+          if (taken > 0 && static_cast<int64_t>(taken + 1) * chunk * next > budget) break;
           open = least;
           closed = most;
           chunks = static_cast<int>(next);
         }
         batch.resize(taken);
+        recordings_turn = batch[0].job->stream && std::any_of(jobs_.begin(), jobs_.end(), [](const auto& job) {
+          return !job->stream && ready_frames(*job) > 0;
+        });
         // A served stream goes to the back of the line; recordings finish in the order they came.
         for (const auto& item : batch) {
           if (item.job->stream) jobs_.splice(jobs_.end(), jobs_, std::find(jobs_.begin(), jobs_.end(), item.job));
@@ -417,6 +433,21 @@ class Instance final : public vc::ModelInstance {
 
   // Encodes and decodes one block of each request in the batch.
   void step(std::vector<Work>& batch, int chunk, int chunks) {
+    // A request that cannot get a cache slot fails alone: the others keep theirs.
+    std::erase_if(batch, [this](const Work& item) {
+      Job& job = *item.job;
+      if (job.slot >= 0) return false;
+      try {
+        job.slot = model_.acquire_slot();
+        return false;
+      } catch (const std::exception& error) {
+        std::lock_guard lock(mutex_);
+        jobs_.remove(item.job);
+        done(job, Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what()));
+        return true;
+      }
+    });
+    if (batch.empty()) return;
     const int streams = static_cast<int>(batch.size());
     const int64_t frames = static_cast<int64_t>(chunk) * chunks, mel_frames = 8 * frames + 7;
     std::vector<float> mel(static_cast<size_t>(mel_frames * kMels) * streams, 0.f);
@@ -425,7 +456,6 @@ class Instance final : public vc::ModelInstance {
     for (int b = 0; b < streams; ++b) {
       Work& item = batch[b];
       Job& job = *item.job;
-      if (job.slot < 0) job.slot = model_.acquire_slot();
       float* out = mel.data() + static_cast<size_t>(mel_frames * kMels) * b;
       // Mel frames of this window the stream has: all complete ones, or those of the whole recording once it ended.
       const int64_t first = 8 * job.past - 14, available = item.closed ? item.samples / kHop : complete_frames(item.samples);
@@ -502,26 +532,25 @@ class Instance final : public vc::ModelInstance {
     return piece.size() > 2 && piece.front() == '<' && piece.back() == '>' && piece != "<unk>";
   }
 
-  // The words and sentences of the tokens so far. A word starts where a piece carries the word mark, and a sentence
+  // Reads the new tokens into the transcript. A word starts where a piece carries the word mark, and a sentence
   // ends after a word ending in . ? or ! (as NeMo cuts its segment timestamps) or after a full-width one.
-  Transcript transcript(const Job& job) const {
+  // With `all`, the word still open ends too.
+  void read(Job& job, bool all) const {
     static const std::string mark = "\xe2\x96\x81";  // U+2581
     static const char* const kEnds[] = {".", "?", "!", "\xe3\x80\x82", "\xef\xbc\x9f", "\xef\xbc\x81"};
-    Transcript out{{}, job.language, {Segment{}}};
-    std::string word;
-    int64_t begin = 0, end = 0;
-    int closed = 0;  // 1: the sentence ends at the next word, 2: at the next piece
-    bool spaced = false, first = true;
+    Transcript& out = job.heard;
     const auto flush = [&] {
-      if (word.empty()) return;
-      char times[64];
-      std::snprintf(times, sizeof(times), ",\"start\":%.2f,\"end\":%.2f}", begin * kFrameMs / 1000.0,
-                    (end + 1) * kFrameMs / 1000.0);
+      if (out.word.empty()) return;
       Segment& segment = out.segments.back();
-      segment.words += (segment.words.empty() ? "{\"word\":" : ",{\"word\":") + vc::json::quote(word) + times;
-      if (segment.first < 0) segment.first = begin;
-      segment.last = end;
-      word.clear();
+      if (job.words) {
+        char times[64];
+        std::snprintf(times, sizeof(times), ",\"start\":%.2f,\"end\":%.2f}", out.begin * kFrameMs / 1000.0,
+                      (out.end + 1) * kFrameMs / 1000.0);
+        segment.words += (segment.words.empty() ? "{\"word\":" : ",{\"word\":") + vc::json::quote(out.word) + times;
+      }
+      if (segment.first < 0) segment.first = out.begin;
+      segment.last = out.end;
+      out.word.clear();
     };
     for (const auto& token : job.tokens) {
       std::string piece = model_.pieces()[token.id];
@@ -534,33 +563,34 @@ class Instance final : public vc::ModelInstance {
       if (piece.rfind(mark, 0) == 0) {
         flush();
         piece.erase(0, mark.size());
-        if (!first) out.text += ' ';  // the tokenizer drops the mark of the first piece
-        spaced = true;
+        if (!out.first) out.text += ' ';  // the tokenizer drops the mark of the first piece
+        out.spaced = true;
       }
-      first = false;
+      out.first = false;
       if (piece.empty()) continue;
-      if (closed == 2 || (closed == 1 && spaced)) {
+      if (out.closed == 2 || (out.closed == 1 && out.spaced)) {
         flush();
         out.segments.push_back(Segment{out.text.size()});
       }
-      closed = 0;
+      out.closed = 0;
       for (size_t i = 0; i < std::size(kEnds); ++i) {
         const size_t n = std::strlen(kEnds[i]);
-        if (piece.size() >= n && piece.compare(piece.size() - n, n, kEnds[i]) == 0) closed = i < 3 ? 1 : 2;
+        if (piece.size() >= n && piece.compare(piece.size() - n, n, kEnds[i]) == 0) out.closed = i < 3 ? 1 : 2;
       }
-      spaced = false;
-      if (word.empty()) begin = token.frame;
-      word += piece;
-      end = token.frame;
+      out.spaced = false;
+      if (out.word.empty()) out.begin = token.frame;
+      out.word += piece;
+      out.end = token.frame;
       out.text += piece;
     }
-    flush();
-    return out;
+    job.tokens.clear();
+    if (all) flush();
   }
 
   // Publishes the text not sent yet and the sentences that are complete; with `all`, the last sentence too.
   void publish(Job& job, bool all) {
-    const Transcript heard = transcript(job);
+    read(job, all);
+    const Transcript& heard = job.heard;
     const auto delta = [&](size_t upto) {
       if (!job.partial || upto <= job.sent) return;
       vc::EventRecord event;

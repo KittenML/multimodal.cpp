@@ -3,13 +3,19 @@
   python3 tests/test_nemotron_asr.py speech.wav [--url http://127.0.0.1:8000]
 
 speech.wav is the sample from docs/models/nemotron-asr.md. The server batches concurrent requests, so the check also
-sends requests of different lengths and lookaheads at once and compares each with the same request sent alone.
+sends requests of different lengths and lookaheads at once, then uploads beside a live WebSocket stream, and compares
+each with the same request sent alone.
 """
 
 import argparse
+import array
+import base64
 import hashlib
 import io
 import json
+import os
+import socket
+import urllib.parse
 import urllib.request
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -46,8 +52,57 @@ def resized(audio, seconds):
     out = io.BytesIO()
     with wave.open(out, "wb") as target:
         target.setparams(params)
-        target.writeframes((frames * 3)[:int(seconds * params.framerate) * params.sampwidth * params.nchannels])
+        target.writeframes((frames * 6)[:int(seconds * params.framerate) * params.sampwidth * params.nchannels])
     return out.getvalue()
+
+
+def live(url, audio, lookahead):
+    """Sends a 16-bit mono WAV over the live route as fast as it can and returns the final transcript."""
+    with wave.open(io.BytesIO(audio)) as source:
+        pcm = array.array("f", (x / 32768 for x in array.array("h", source.readframes(source.getnframes())))).tobytes()
+    target = urllib.parse.urlsplit(url)
+    with socket.create_connection((target.hostname, target.port or 80), timeout=360) as sock, sock.makefile("rb") as replies:
+        sock.sendall((f"GET /v1/audio/transcriptions/stream HTTP/1.1\r\nHost: {target.netloc}\r\nUpgrade: websocket\r\n"
+                      "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                      f"Sec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\n\r\n").encode())
+        assert b" 101 " in replies.readline()
+        while replies.readline() != b"\r\n":
+            pass
+
+        def send(opcode, data):  # one client frame, masked as the protocol requires
+            n, mask = len(data), os.urandom(4)
+            size = bytes([0x80 | n]) if n < 126 else b"\xfe" + n.to_bytes(2, "big") if n < 65536 else b"\xff" + n.to_bytes(8, "big")
+            key = (mask * (n // 4 + 1))[:n]
+            sock.sendall(bytes([0x80 | opcode]) + size + mask +
+                         (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(n, "big"))
+
+        def receive():
+            message = b""
+            while True:
+                first, second = replies.read(2)
+                n = second & 0x7F
+                if n >= 126:
+                    n = int.from_bytes(replies.read(2 if n == 126 else 8), "big")
+                data = replies.read(n)
+                if first & 0x0F == 9:  # ping
+                    send(10, data)
+                    continue
+                assert first & 0x0F in (0, 1), data
+                message += data
+                if first & 0x80:
+                    return json.loads(message)
+
+        assert receive()["type"] == "session.created"
+        session = {"model": "nemotron-3.5-asr-streaming", "control": {"num_lookahead_tokens": lookahead}}
+        send(1, json.dumps({"type": "session.config", "session": session}).encode())
+        for start in range(0, len(pcm), 128000):  # 2 s a message
+            send(2, pcm[start:start + 128000])
+        send(1, json.dumps({"type": "input_audio.done"}).encode())
+        while True:
+            event = receive()
+            assert event["type"] != "error", event
+            if event["type"] == "transcript.text.done":
+                return event["text"]
 
 
 def main():
@@ -70,7 +125,13 @@ def main():
     with ThreadPoolExecutor(18) as pool:
         together = list(pool.map(lambda job: (job, transcribe(args.url, clips[job[0]], job[1])["text"]), jobs * 2))
     assert all(text == alone[job] for job, text in together), together
-    print("Nemotron matches the publisher's transcript and word times, alone and batched")
+    minute = resized(audio, 60)
+    with ThreadPoolExecutor(8) as pool:
+        stream = pool.submit(live, args.url, minute, 0)
+        uploads = list(pool.map(lambda _: transcribe(args.url, clips["25 s"], 3)["text"], range(6)))
+        assert stream.result() == transcribe(args.url, minute, 0)["text"], stream.result()
+    assert uploads == [alone[("25 s", 3)]] * 6, uploads
+    print("Nemotron matches the publisher's transcript and word times, alone, batched and beside a live stream")
 
 
 if __name__ == "__main__":

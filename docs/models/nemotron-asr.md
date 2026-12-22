@@ -19,7 +19,7 @@ multimodal serve
 
 ### Transcription
 
-Give Nemotron a recording of up to four hours. Over HTTP a request is limited to 25 MB, about 13 minutes of 16 kHz WAV.
+Give Nemotron a recording. `multimodal run` and the HTTP API take files up to 25 MB, about 13 minutes of 16 kHz WAV. Send longer audio, up to four hours, over the [WebSocket route](#streaming).
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming speech.wav
@@ -61,7 +61,7 @@ For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live
 
 ### Latency
 
-The model reads audio in chunks. `num_lookahead_tokens` sets the chunk: `0`, `1`, `3` (default), `6` or `13` for 80, 160, 320, 560 or 1120 ms. Shorter chunks return text sooner and are less accurate.
+The model reads audio in chunks. `num_lookahead_tokens` sets the chunk: `0`, `1`, `3` (default), `6` or `13` for 80, 160, 320, 560 or 1120 ms. Shorter chunks are less accurate. On live audio they also return text sooner.
 
 ```sh
 multimodal run nemotron-3.5-asr-streaming speech.wav --set num_lookahead_tokens=13
