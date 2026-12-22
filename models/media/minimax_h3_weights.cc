@@ -34,6 +34,7 @@
 #include <map>
 #include <set>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -57,7 +58,10 @@ void parallel_chunks(size_t total, size_t chunk, const Work& work, size_t limit 
     for (size_t index; (index = next++) < chunks;) work(index * chunk, std::min(chunk, total - index * chunk));
   };
   std::vector<std::thread> threads;
-  for (size_t i = 1; i < std::min({cpus, chunks, limit}); ++i) threads.emplace_back(run);
+  try {
+    for (size_t i = 1; i < std::min({cpus, chunks, limit}); ++i) threads.emplace_back(run);
+  } catch (const std::system_error&) {  // no more threads: the ones that run do the rest
+  }
   run();
   for (auto& thread : threads) thread.join();
 }
@@ -287,11 +291,12 @@ class MiniMaxH3Weights::Mapping {
     if (!shard) return;  // page-locked
     const size_t offset = size_t(weight.data - shard->data);
     if (shard->cached(offset) && shard->cached(offset + weight.bytes / 2) && shard->cached(offset + weight.bytes - 1)) return;
-    parallel_chunks(weight.bytes, size_t(16) << 20, [&](size_t begin, size_t count) {
-      thread_local std::vector<uint8_t> unused;
-      unused.resize(count);
-      shard->read(offset + begin, unused.data(), count);  // an error shows when the tensor is used
-    }, 4);
+    constexpr size_t kPart = size_t(16) << 20, kReaders = 4;
+    const std::unique_ptr<uint8_t[]> unused(new uint8_t[std::min(kReaders * kPart, weight.bytes)]);
+    parallel_chunks(kReaders, 1, [&](size_t reader, size_t) {
+      for (size_t begin = reader * kPart; begin < weight.bytes; begin += kReaders * kPart)
+        shard->read(offset + begin, unused.get() + reader * kPart, std::min(kPart, weight.bytes - begin));
+    });  // an error shows when the tensor is used
   }
 
   std::map<std::string, MiniMaxH3Weight, std::less<>> tensors;

@@ -1,5 +1,6 @@
 #include "minimax_h3_runtime.h"
 
+#include "gpu_scratch.h"
 #include "json_lite.h"
 #include "minimax_h3_conditioner.h"
 #include "minimax_h3_image.h"
@@ -73,9 +74,18 @@ void place(const MiniMaxH3Weights& model, ggml_tensor* tensor, const MiniMaxH3We
   tensor->data = const_cast<uint8_t*>(model.local(source));
 }
 
+// A backend and what its graphs have made it allocate so far.
+struct Device {
+  explicit Device(ggml_backend_t handle) : backend(handle), scratch(handle) {}
+  operator ggml_backend_t() const { return backend; }
+
+  ggml_backend_t backend;
+  mutable GpuScratch scratch;
+};
+
 class Graph {
  public:
-  explicit Graph(ggml_backend_t backend)
+  explicit Graph(const Device& backend)
       : backend_(backend), constants_(make_context(2 << 20)), operations_(make_context(8 << 20)),
         graph_(ggml_new_graph_custom(operations_.get(), 4096, false)), storage_(nullptr, ggml_backend_buffer_free),
         workspace_(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), ggml_gallocr_free) {
@@ -111,9 +121,15 @@ class Graph {
     storage_.reset(ggml_backend_alloc_ctx_tensors(constants_.get(), backend_));
     if (!storage_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
       throw OutOfDeviceMemory("could not allocate MiniMax-H3 tensors on the requested device");
+    require_scratch();
     if (load_weights) {
       for (const auto& spec : initial_) place(*spec.model, spec.tensor, *spec.source);
     }
+  }
+
+  // GGML ends the process when an operation finds no room for its scratch.
+  void require_scratch() const {
+    if (!backend_.scratch.fits(graph_)) throw OutOfDeviceMemory("no room for MiniMax-H3 scratch memory on the requested device");
   }
 
   void run() const {
@@ -133,6 +149,8 @@ class Graph {
     }
     if (ggml_backend_graph_compute_async(backend_, graph_) != GGML_STATUS_SUCCESS)
       throw std::runtime_error("MiniMax-H3 graph execution failed");
+    if (!ran_) backend_.scratch.ran(graph_);
+    ran_ = true;
   }
 
  private:
@@ -142,13 +160,14 @@ class Graph {
     const MiniMaxH3Weights* model;
   };
 
-  ggml_backend_t backend_;
+  const Device& backend_;
   Context constants_;
   Context operations_;
   ggml_cgraph* graph_;
   Buffer storage_;
   Workspace workspace_;
   std::vector<InitialWeight> initial_;
+  mutable bool ran_ = false;
 };
 
 template<class T>
@@ -242,7 +261,7 @@ MiniMaxH3ImageBlockWeights image_block(const ImageLayer& w) {
 // there are reference rows (their timestep is a second one), not on the request.
 class ModulationTable {
  public:
-  ModulationTable(ggml_backend_t backend, const MiniMaxH3Weights& model, WeightRing* ring, bool bf16_activations) {
+  ModulationTable(const Device& backend, const MiniMaxH3Weights& model, WeightRing* ring, bool bf16_activations) {
     Graph time(backend), modulation(backend);
     const auto input = linear(time, model, "time_embedder.linear_1");
     const auto output = linear(time, model, "time_embedder.linear_2");
@@ -406,11 +425,12 @@ class DenoisingLayers {
     }
   }
 
-  // Gives up kept layers until the device has `bytes` free. Not while a request uses them.
-  void make_room(size_t bytes) {
+  // Gives up kept layers until the device has `bytes` free, within the budget if there is one. Not while a request uses them.
+  void make_room(size_t bytes, int64_t budget_mib) {
     for (size_t free = 0, total = 0; !resident_.empty(); resident_.pop_back()) {
       ggml_backend_dev_memory(ggml_backend_get_device(compute_), &free, &total);
-      if (free >= bytes) return;
+      const size_t used = total - free;
+      if (free >= bytes && (budget_mib <= 0 || used + bytes <= size_t(budget_mib) << 20)) return;
     }
   }
 
@@ -465,7 +485,7 @@ class DenoisingLayers {
 
   void load(Place& place, size_t layer) const {
     if (place.layer == layer) return;
-    place.layer = layer;
+    place.layer = kLayerCount;  // until every part is there or on its way
     for (size_t part = 0; part < place.tensors.size(); ++part) {
       const auto& source = model_.at(kImagePrefix + std::to_string(layer) + "." + kImageKeys[part]);
       auto* tensor = place.tensors[part];
@@ -475,6 +495,7 @@ class DenoisingLayers {
         model_.upload(tensor, source);  // converts
     }
     if (copy_) ggml_backend_event_record(place.uploaded.get(), copy_.get());
+    place.layer = layer;
   }
 
   ggml_backend_t compute_;
@@ -503,7 +524,7 @@ struct ReferenceEmbeddings {
   std::array<std::vector<float>, 3> deepstack;
 };
 
-ReferenceEmbeddings encode_vision(ggml_backend_t backend, const MiniMaxH3Weights& model,
+ReferenceEmbeddings encode_vision(const Device& backend, const MiniMaxH3Weights& model,
                                   const MiniMaxH3ImageReference& reference) {
   constexpr size_t hidden = 1152;
   constexpr size_t patch_size = 3 * 2 * 16 * 16;
@@ -561,7 +582,7 @@ ReferenceEmbeddings encode_vision(ggml_backend_t backend, const MiniMaxH3Weights
           {read_tensor(result.deepstack[0]), read_tensor(result.deepstack[1]), read_tensor(result.deepstack[2])}};
 }
 
-std::vector<float> encode_text(ggml_backend_t backend, const MiniMaxH3Weights& model,
+std::vector<float> encode_text(const Device& backend, const MiniMaxH3Weights& model,
                                std::span<const int32_t> tokens, std::span<const ReferenceEmbeddings> references,
                                WeightRing* ring, const std::atomic_bool& cancelled) {
   Graph graph(backend);
@@ -708,7 +729,7 @@ size_t offload_resident_layers(ggml_backend_t backend, size_t layer_bytes, size_
   return std::min(kLayerCount, layer_bytes ? room / layer_bytes : kLayerCount);
 }
 
-void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const ModulationTable& modulation,
+void diffusion(const Device& backend, const MiniMaxH3Weights& model, const ModulationTable& modulation,
                std::span<float> patches, std::span<const float> text, const MiniMaxH3ImageLayout& layout, bool resident_activations,
                bool fused_attention, DenoisingLayers* layers, size_t resident_denoising_layers, int64_t offload_budget_mib,
                const std::atomic_bool& cancelled) {
@@ -773,6 +794,7 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
   auto* velocity = minimax_h3_image_velocity(head.operations(), converted(head, final_state, GGML_TYPE_F32), final_time, time_rows,
                                              layout.text_rows, output);
   head.prepare({velocity});
+  block.require_scratch();  // the memory of the third graph has come since it was checked
   if (layers) {
     const bool automatic = offload_budget_mib >= 0;
     if (automatic)
@@ -829,7 +851,7 @@ Tiles tiled_axis(size_t latent_length) {
 // Decodes a row of tiles at a time: more work for each of the many small kernels.
 class VaeTiles {
  public:
-  VaeTiles(ggml_backend_t backend, const MiniMaxH3Weights& model, size_t height, size_t width, size_t count)
+  VaeTiles(const Device& backend, const MiniMaxH3Weights& model, size_t height, size_t width, size_t count)
       : graph_(backend), backend_(backend), height_(height), width_(width) {
     const auto rows = height * width;
     latent_ = graph_.image(GGML_TYPE_F32, kChannels, rows, count);
@@ -889,7 +911,7 @@ class VaeTiles {
   ggml_tensor* output_ = nullptr;
 };
 
-MiniMaxH3Image decode(ggml_backend_t backend, const MiniMaxH3Weights& model, size_t height, size_t width,
+MiniMaxH3Image decode(const Device& backend, const MiniMaxH3Weights& model, size_t height, size_t width,
                       std::span<const float> latent, const std::atomic_bool& cancelled) {
   const auto ys = tiled_axis(height);
   const auto xs = tiled_axis(width);
@@ -950,7 +972,7 @@ MiniMaxH3Image decode(ggml_backend_t backend, const MiniMaxH3Weights& model, siz
   return result;
 }
 
-std::vector<float> encode_reference(ggml_backend_t backend, const MiniMaxH3Weights& model,
+std::vector<float> encode_reference(const Device& backend, const MiniMaxH3Weights& model,
                                     const MiniMaxH3ImageReference& reference, const std::atomic_bool& cancelled) {
   if (reference.height < 32 || reference.width < 32 || reference.normalized_pixels.size() != 3 * reference.height * reference.width)
     throw std::invalid_argument("invalid MiniMax-H3 reference pixels");
@@ -1047,6 +1069,7 @@ class MiniMaxH3ImageRuntime::Impl {
        size_t resident_denoising_layers, bool release_weight_pages, bool pin_denoising_weights, int threads,
        size_t prompt_cache_entries, int64_t offload_budget_mib, bool fused_attention)
       : backend_(open_backend(backend, threads)),
+        device_(backend_.get()),
         text_(weights(model / "text_encoder", "model.safetensors.index.json"), release_weight_pages),
         transformer_(weights(model / "transformer_diffusers", "diffusion_pytorch_model.safetensors.index.json"),
                      release_weight_pages && !pin_denoising_weights,
@@ -1119,12 +1142,12 @@ class MiniMaxH3ImageRuntime::Impl {
     std::vector<int32_t> text_modalities(tokens.size(), 1);
     // The kept layers give way to the stages before and after them.
     constexpr size_t kOtherStages = size_t(3) << 30, kReferenceStages = size_t(8) << 30;
-    if (layers_) layers_->make_room(references.empty() ? kOtherStages : kReferenceStages);
+    if (layers_) layers_->make_room(references.empty() ? kOtherStages : kReferenceStages, offload_budget_mib_);
     for (const auto& reference : references) {
       check_cancelled(cancelled_);
       const size_t index = vision.size();
       auto embedded = cached ? ReferenceEmbeddings{cached->grids[index][0], cached->grids[index][1], cached->grids[index][2], {}, {}}
-                             : with_room([&] { return encode_vision(backend_.get(), text_, reference); });
+                             : with_room([&] { return encode_vision(device_, text_, reference); });
       const size_t vision_rows = embedded.height * embedded.width;
       if (embedded.offset == 0 || embedded.offset >= tokens.size() || vision_rows >= tokens.size() - embedded.offset ||
           tokens[embedded.offset - 1] != 151652 || tokens[embedded.offset + vision_rows] != 151653)
@@ -1132,7 +1155,7 @@ class MiniMaxH3ImageRuntime::Impl {
       std::fill_n(text_modalities.begin() + embedded.offset - 1, vision_rows + 2, 0);
       vision.push_back(std::move(embedded));
 
-      if (!cached) computed.moments.push_back(with_room([&] { return encode_reference(backend_.get(), vae_, reference, cancelled_); }));
+      if (!cached) computed.moments.push_back(with_room([&] { return encode_reference(device_, vae_, reference, cancelled_); }));
       const auto& encoded = cached ? cached->moments[index] : computed.moments.back();
       const size_t reference_h = reference.height / kCompression;
       const size_t reference_w = reference.width / kCompression;
@@ -1163,7 +1186,7 @@ class MiniMaxH3ImageRuntime::Impl {
     }
     if (noise.size() != count) throw std::invalid_argument("MiniMax-H3 initial noise has the wrong shape");
     if (!cached) {
-      computed.text = with_room([&] { return encode_text(backend_.get(), text_, tokens, vision, ring_.get(), cancelled_); });
+      computed.text = with_room([&] { return encode_text(device_, text_, tokens, vision, ring_.get(), cancelled_); });
       for (const auto& ref : vision) computed.grids.push_back({ref.height, ref.width, ref.offset});
     }
     const auto& text = cached ? cached->text : computed.text;
@@ -1180,7 +1203,7 @@ class MiniMaxH3ImageRuntime::Impl {
           patches[offset + packed(grid, c, y, x)] = noise[c * plane + y * grid.width + x];
     with_room([&] {
       prepare_modulation();
-      diffusion(backend_.get(), transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
+      diffusion(device_, transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
                 resident_denoising_layers_, offload_budget_mib_, cancelled_);
     });
     if (!cached && prompt_cache_entries_) {
@@ -1192,8 +1215,8 @@ class MiniMaxH3ImageRuntime::Impl {
       for (size_t x = 0; x < grid.width; ++x)
         for (size_t c = 0; c < kChannels; ++c)
           latent[(y * grid.width + x) * kChannels + c] = patches[offset + packed(grid, c, y, x)] * std_[c] + mean_[c];
-    if (layers_) layers_->make_room(kOtherStages);
-    return with_room([&] { return decode(backend_.get(), vae_, grid.height, grid.width, latent, cancelled_); });
+    if (layers_) layers_->make_room(kOtherStages, offload_budget_mib_);
+    return with_room([&] { return decode(device_, vae_, grid.height, grid.width, latent, cancelled_); });
   }
 
   void set_cancelled(bool value) noexcept { cancelled_.store(value, std::memory_order_relaxed); }
@@ -1209,12 +1232,12 @@ class MiniMaxH3ImageRuntime::Impl {
     } catch (const OutOfDeviceMemory&) {
       if (!layers_ || !layers_->kept_bytes()) throw;
     }
-    layers_->make_room(std::numeric_limits<size_t>::max());
+    layers_->make_room(std::numeric_limits<size_t>::max(), 0);
     return stage();
   }
 
   void prepare_modulation() {
-    if (!modulation_) modulation_ = std::make_unique<ModulationTable>(backend_.get(), transformer_, ring_.get(), resident_activations_);
+    if (!modulation_) modulation_ = std::make_unique<ModulationTable>(device_, transformer_, ring_.get(), resident_activations_);
   }
 
   static Backend open_backend(const std::string& name, int threads) {
@@ -1243,6 +1266,7 @@ class MiniMaxH3ImageRuntime::Impl {
   };
 
   Backend backend_;
+  Device device_;
   MiniMaxH3Weights text_;
   MiniMaxH3Weights transformer_;
   std::unique_ptr<ModulationTable> modulation_;
