@@ -37,9 +37,10 @@ class GgmlWeightStream {
   }
 
   ~GgmlWeightStream() {
-    if (!copy_) return;
-    ggml_backend_synchronize(copy_);  // no upload or staging copy may outlive the buffers
-    ggml_backend_synchronize(compute_);
+    // No upload or staging copy may outlive the buffers. Do not wait for a queue without work: GGML creates a CUDA or HIP
+    // queue on first use, and ends the process when a full card has no memory for it.
+    if (uploading_) ggml_backend_synchronize(copy_);
+    if (computing_) ggml_backend_synchronize(compute_);
   }
   GgmlWeightStream(const GgmlWeightStream&) = delete;
   GgmlWeightStream& operator=(const GgmlWeightStream&) = delete;
@@ -57,6 +58,7 @@ class GgmlWeightStream {
     if (sources.size() != slot_.size()) throw std::invalid_argument("weight stream source count differs from its slot");
     pending_ = std::move(sources);
     if (!overlapped()) return;
+    uploading_ = true;
     if (taken_) ggml_backend_event_wait(copy_, consumed_.get());  // staging is free once the last take() copied it
     for (size_t i = 0; i < staging_.size(); ++i)
       ggml_backend_tensor_set_async(copy_, staging_[i], pending_[i], 0, ggml_nbytes(staging_[i]));
@@ -66,6 +68,7 @@ class GgmlWeightStream {
   // Ordered on the compute backend before the next graph that reads the slot.
   void take() {
     if (pending_.empty()) throw std::logic_error("weight stream take() without prefetch()");
+    computing_ = true;
     if (!overlapped()) {
       ggml_backend_synchronize(compute_);  // a submitted graph may still read the slot, and tensor_set does not wait for it
       for (size_t i = 0; i < slot_.size(); ++i) ggml_backend_tensor_set(slot_[i], pending_[i], 0, ggml_nbytes(slot_[i]));
@@ -93,7 +96,7 @@ class GgmlWeightStream {
   std::unique_ptr<ggml_backend_buffer, BufferFree> buffer_;
   std::vector<ggml_tensor*> staging_;
   std::vector<const void*> pending_;
-  bool taken_ = false;
+  bool taken_ = false, uploading_ = false, computing_ = false;
 };
 
 }  // namespace vc
