@@ -38,9 +38,9 @@
       "flag": "--size",
       "server": "size"
     },
-    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 9, "server": "num_frames"},
+    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 49, "server": "num_frames"},
     "fps": {"type": "int", "min": 1, "max": 120, "default": 24, "server": "fps"},
-    "steps": {"type": "int", "min": 1, "max": 250, "default": 6, "flag": "--steps", "server": "steps"},
+    "steps": {"type": "int", "min": 1, "max": 250, "default": 20, "flag": "--steps", "server": "steps"},
     "seed": {
       "type": "int",
       "min": 0,
