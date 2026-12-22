@@ -217,29 +217,36 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
     return t;
   };
 
-  ggml_tensor* frames = input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kStacked, fresh));
-  ggml_tensor* embed = linear(w_->proj_in, frames);  // [dim, fresh]
+  const bool cpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+  // ggml's CUDA kernel for F32 multiplies by 4 to 16 columns rounds to TF32, whatever NVIDIA_TF32_OVERRIDE says, and
+  // a streaming chunk is that small. Columns past fresh are never read.
+  const int64_t columns_in = cpu ? fresh : std::max<int64_t>(fresh, 17);
+  ggml_tensor* frames = input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kStacked, columns_in));
+  ggml_tensor* embed = linear(w_->proj_in, frames);
   ggml_set_output(embed);
+  if (columns_in != fresh) embed = ggml_view_2d(c, embed, kDim, fresh, embed->nb[1], 0);  // [dim, fresh]
   ggml_tensor* state = old ? input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kDim, old)) : nullptr;
   ggml_tensor* positions = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, n));  // restart at 0 every step
   ggml_tensor* x = norm(w_->input_norm, state ? ggml_concat(c, state, embed, 1) : embed);  // [dim, n]
 
   const float scale = 1.f / std::sqrt(static_cast<float>(kHeadDim));
-  const bool cpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
   for (const Layer& layer : w_->layers) {
     ggml_tensor* normed = norm(layer.attn_norm, x);
+    // Flash attention can read strided rows. On CUDA the copies are a tenth of the step; on the CPU reading contiguous
+    // rows is slightly faster than not copying.
+    const auto solid = [&](ggml_tensor* t) { return cpu || exact_attention_ ? ggml_cont(c, t) : t; };
     // [dim, n] -> [head dim, heads, n], rotated for q and k (split halves, over the whole head) -> [head dim, n, heads]
     const auto heads = [&](const Linear& l, bool rotate) {
       ggml_tensor* t = ggml_reshape_3d(c, linear(l, normed), kHeadDim, kHeads, n);
       if (rotate) {
         t = ggml_rope_ext(c, t, positions, nullptr, kHeadDim, GGML_ROPE_TYPE_NEOX, 0, 10000.f, 1.f, 0.f, 1.f, 0.f, 0.f);
       }
-      return ggml_cont(c, ggml_permute(c, t, 0, 2, 1, 3));
+      return solid(ggml_permute(c, t, 0, 2, 1, 3));
     };
     ggml_tensor* q = heads(layer.q, true);
     // Padding sits at the end, so attending to the first keys frames leaves it out.
     const auto kept = [&](ggml_tensor* t) {
-      return pad ? ggml_cont(c, ggml_view_3d(c, t, kHeadDim, keys, kHeads, t->nb[1], t->nb[2], 0)) : t;
+      return pad ? solid(ggml_view_3d(c, t, kHeadDim, keys, kHeads, t->nb[1], t->nb[2], 0)) : t;
     };
     ggml_tensor* k = kept(heads(layer.k, true));
     ggml_tensor* v = kept(heads(layer.v, false));
@@ -278,7 +285,7 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
     allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
     throw std::runtime_error("cannot allocate the diarization graph");
   }
-  ggml_backend_tensor_set(frames, mel.data(), 0, ggml_nbytes(frames));
+  ggml_backend_tensor_set(frames, mel.data(), 0, mel.size_bytes());
   if (state) ggml_backend_tensor_set(state, cached.data(), 0, ggml_nbytes(state));
   std::vector<int32_t> index(static_cast<size_t>(n));
   std::iota(index.begin(), index.end(), 0);
