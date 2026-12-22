@@ -166,10 +166,11 @@ struct FluxImage3Pipeline::Model {
                               stream_text ? (tuning.map_cpu_text ? text_device : device) : nullptr,
                               tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8,
                               tuning.prompt_upsampler),
-        denoiser(diffusion, device, storage, tuning.cpu_repack), vae(vae_path, device, direct_vae_decode), blas(denoiser_blas),
+        denoiser(diffusion, device, storage, tuning.cpu_repack,
+                 tuning.fused_attention && !denoiser_blas && flux_image_3_fused_supported(device)),
+        fused_attention(denoiser.fused()), vae(vae_path, device, direct_vae_decode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
-        fused_attention(tuning.fused_attention),
         prompt_cache_bytes(tuning.prompt_cache_bytes) {
     const MiniMaxH3Weights stats(vae_path);
     mean = channel_stats(stats, "bn.running_mean");
@@ -245,15 +246,29 @@ struct FluxImage3Pipeline::Model {
     streams[2].projection = nullptr;
     const std::array<int64_t, 3> channels{kPackedChannels, kPackedChannels, model_width};
     const std::array<std::span<const float>, 3> input_values{noise, reference_tokens, text_hidden};
-    std::array<ggml_tensor*, 4> positions{};
-    for (auto*& value : positions) value = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, counts[0] + counts[1] + counts[2]);
+    FluxImage3Positions positions;
+    const int64_t total = counts[0] + counts[1] + counts[2];
+    // Fused: one table per stream and one for the joint blocks, each with its four axes back to back.
+    const auto position_table = [&](int64_t tokens) {
+      return FluxImage3Positions{{ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, 4 * tokens)}, positions.factors};
+    };
+    if (fused_attention) {
+      positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 64);
+      positions = position_table(total);
+    } else {
+      for (auto*& value : positions.axes) value = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, total);
+    }
     int64_t offset = 0;
     for (size_t i = 0; i < streams.size(); ++i) {
       if (counts[i] == 0) continue;
       streams[i].tokens = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, channels[i], counts[i]);
       streams[i].timesteps = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
-      for (size_t axis = 0; axis < 4; ++axis)
-        streams[i].positions[axis] = ggml_view_1d(data.get(), positions[axis], counts[i], offset * sizeof(int32_t));
+      if (fused_attention) {
+        streams[i].positions = position_table(counts[i]);
+      } else {
+        for (size_t axis = 0; axis < 4; ++axis)
+          streams[i].positions.axes[axis] = ggml_view_1d(data.get(), positions.axes[axis], counts[i], offset * sizeof(int32_t));
+      }
       offset += counts[i];
     }
     auto* next_time = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
@@ -275,7 +290,21 @@ struct FluxImage3Pipeline::Model {
       set(streams[i].tokens, input_values[i].data());
       if (i) set(streams[i].timesteps, zero.data());
     }
-    for (size_t axis = 0; axis < 4; ++axis) set(positions[axis], position[axis].data());
+    if (fused_attention) {
+      const auto fill = [&](const FluxImage3Positions& table, int64_t first, int64_t tokens) {
+        for (size_t axis = 0; axis < 4; ++axis)
+          ggml_backend_tensor_set(table.axes[0], position[axis].data() + first, axis * tokens * sizeof(int32_t),
+                                  tokens * sizeof(int32_t));
+      };
+      const auto factors = flux_image_3_rope_factors(kSpatialRopeScale);
+      set(positions.factors, factors.data());
+      fill(positions, 0, total);
+      offset = 0;
+      for (size_t i = 0; i < streams.size(); offset += counts[i++])
+        if (streams[i].tokens) fill(streams[i].positions, offset, counts[i]);
+    } else {
+      for (size_t axis = 0; axis < 4; ++axis) set(positions.axes[axis], position[axis].data());
+    }
     for (int step = 0; step < steps; ++step) {
       check_cancel();
       const auto current = schedule(step, steps);
@@ -313,6 +342,7 @@ struct FluxImage3Pipeline::Model {
   ggml_backend* backend;
   FluxImage3Text text;
   FluxImage3Checkpoint denoiser;
+  bool fused_attention;
   FluxImage3Vae vae;
   // Same prompt -> same encoding, so a hit returns the identical tensor the encoder would compute.
   std::shared_ptr<const FluxImage3Prompt> encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
@@ -344,7 +374,6 @@ struct FluxImage3Pipeline::Model {
   int activation_planes;
   bool float16_activations;
   bool bfloat16_matmuls;
-  bool fused_attention;
   size_t prompt_cache_bytes;
   mutable std::mutex cache_mutex;
   mutable std::list<std::pair<std::string, std::shared_ptr<const FluxImage3Prompt>>> cache;
