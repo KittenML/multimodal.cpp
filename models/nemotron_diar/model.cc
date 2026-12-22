@@ -51,8 +51,12 @@ void linear_task(ggml_tensor* dst, int ith, int nth, void* data) {
     epilogue.residual = static_cast<const float*>(residual->data);
     epilogue.ld_residual = dst->ne[0];
   }
-  vc::cpu::gemm_rank(static_cast<const float*>(x->data), x->ne[0], packed.b, static_cast<float*>(dst->data), dst->ne[0],
-                     static_cast<int>(x->ne[1]), epilogue, ith, nth);
+  // Two shares a thread: with one, the kernel's task grid can leave half the threads only the few rows past its 288
+  // row block (300 rows x 512 x 512 then took twice as long).
+  for (int share = ith; share < 2 * nth; share += nth) {
+    vc::cpu::gemm_rank(static_cast<const float*>(x->data), x->ne[0], packed.b, static_cast<float*>(dst->data),
+                       dst->ne[0], static_cast<int>(x->ne[1]), epilogue, share, 2 * nth);
+  }
 }
 
 // One thread's share of a CPU GELU node.
