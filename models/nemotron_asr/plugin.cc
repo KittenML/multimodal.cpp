@@ -331,19 +331,15 @@ class Instance final : public vc::ModelInstance {
           ++it;
         }
       }
-      // The first request with work picks the chunk size; others with the same one join its step. Live streams are
+      // The first request with work picks the chunk size; others with the same one may join its step. Live streams are
       // picked first, so a long recording cannot hold them up.
       int chunk = 0;
-      int64_t open_chunks = std::numeric_limits<int64_t>::max(), closed_chunks = 0;
       batch.clear();
       for (const bool live : {true, false}) {
         for (const auto& job : jobs_) {
-          if (static_cast<int>(batch.size()) >= batch_) break;
           const int64_t ready = ready_frames(*job);
           if (job->stream != live || (chunk && job->chunk != chunk) || ready < (job->closed ? 1 : job->chunk)) continue;
           chunk = job->chunk;
-          if (job->closed) closed_chunks = std::max(closed_chunks, (ready + chunk - 1) / chunk);
-          else open_chunks = std::min(open_chunks, ready / chunk);
           batch.push_back({job});
         }
       }
@@ -354,11 +350,29 @@ class Instance final : public vc::ModelInstance {
       }
       int chunks = 0;
       if (!batch.empty()) {
-        chunks = static_cast<int>(std::min<int64_t>(
-            open_chunks < std::numeric_limits<int64_t>::max() ? open_chunks : closed_chunks,
-            std::max(1, kBlockFrames / chunk)));
-        const int most = std::max(1, kBatchFrames / (chunk * chunks));
-        if (static_cast<int>(batch.size()) > most) batch.resize(most);
+        // A step pads every request to its longest one, so after the first take those nearest its length. The first
+        // is always taken, so none waits for ever.
+        const int64_t block = std::max(1, kBlockFrames / chunk);
+        const auto length = [](const Work& item) { return std::min<int64_t>(ready_frames(*item.job), kBlockFrames); };
+        const int64_t first = length(batch[0]);
+        std::stable_sort(batch.begin() + 1, batch.end(), [&](const Work& a, const Work& b) {
+          return std::pair(!a.job->stream, std::abs(length(a) - first)) <
+                 std::pair(!b.job->stream, std::abs(length(b) - first));
+        });
+        int64_t open = std::numeric_limits<int64_t>::max(), closed = 0;  // chunks the step may or must cover
+        size_t taken = 0;
+        for (; taken < std::min(batch.size(), static_cast<size_t>(batch_)); ++taken) {
+          const Job& job = *batch[taken].job;
+          const int64_t ready = ready_frames(job);
+          const int64_t least = job.closed ? open : std::min(open, ready / chunk);
+          const int64_t most = job.closed ? std::max(closed, (ready + chunk - 1) / chunk) : closed;
+          const int64_t next = std::min(least < std::numeric_limits<int64_t>::max() ? least : most, block);
+          if (taken > 0 && static_cast<int64_t>(taken + 1) * chunk * next > kBatchFrames) break;
+          open = least;
+          closed = most;
+          chunks = static_cast<int>(next);
+        }
+        batch.resize(taken);
         // A served stream goes to the back of the line; recordings finish in the order they came.
         for (const auto& item : batch) {
           if (item.job->stream) jobs_.splice(jobs_.end(), jobs_, std::find(jobs_.begin(), jobs_.end(), item.job));
@@ -407,6 +421,7 @@ class Instance final : public vc::ModelInstance {
     const int64_t frames = static_cast<int64_t>(chunk) * chunks, mel_frames = 8 * frames + 7;
     std::vector<float> mel(static_cast<size_t>(mel_frames * kMels) * streams, 0.f);
     std::vector<mm_nemotron::EncoderInput> inputs(streams);
+    std::vector<std::jthread> front;  // one for each further request: the GPU waits for the slowest, not for the sum
     for (int b = 0; b < streams; ++b) {
       Work& item = batch[b];
       Job& job = *item.job;
@@ -416,11 +431,16 @@ class Instance final : public vc::ModelInstance {
       const int64_t first = 8 * job.past - 14, available = item.closed ? item.samples / kHop : complete_frames(item.samples);
       const int64_t begin = std::max<int64_t>(first, 0), end = std::min(first + mel_frames, available);
       if (end > begin) {
-        mm_nemotron::log_mel(item.audio.data(), item.first_sample, static_cast<int64_t>(item.audio.size()), begin,
-                             end - begin, out + (begin - first) * kMels);
+        const auto mel_of = [&item, begin, count = end - begin, to = out + (begin - first) * kMels] {
+          mm_nemotron::log_mel(item.audio.data(), item.first_sample, static_cast<int64_t>(item.audio.size()), begin,
+                               count, to);
+        };
+        if (b + 1 < streams) front.emplace_back(mel_of);
+        else mel_of();
       }
       inputs[b] = {job.slot, job.past, item.closed ? item.samples / kHop : -1, out, job.prompt};
     }
+    front.clear();  // waits for them
     std::vector<float> encoded(static_cast<size_t>(kState * frames) * streams);
     model_.encode(inputs, chunk, chunks, encoded.data());
     search(batch, encoded, frames);
@@ -433,44 +453,39 @@ class Instance final : public vc::ModelInstance {
 
   // Greedy transducer search over each request's valid frames of the block, all requests at once. One run of the
   // prediction network and joint scores a window of frames, so runs of blanks cost one run, not one per frame.
+  // Finished requests stay in the run (their state does not change): dropping them would rebuild the graph each time.
   void search(std::vector<Work>& batch, const std::vector<float>& encoded, int64_t frames) {
     const int streams = static_cast<int>(batch.size());
+    // ggml's CUDA multiply for 4 to 16 columns is fixed at TF32, which can change a word: give the joint 17 or more.
+    const int window = model_.gpu() ? std::max(8, 16 / streams + 1) : 2;
     std::vector<int64_t> at(streams, 0);
-    std::vector<int> symbols(streams, 0), active;
-    std::vector<float> scored;
-    std::vector<int32_t> ids;
+    std::vector<int> symbols(streams, 0);
+    std::vector<float> scored(static_cast<size_t>(kState) * window * streams);
+    std::vector<int32_t> ids(static_cast<size_t>(window) * streams);
     std::vector<mm_nemotron::DecoderState*> states;
+    for (auto& item : batch) states.push_back(&item.job->state);
     for (;;) {
-      active.clear();
-      states.clear();
+      bool left = false;
+      std::fill(scored.begin(), scored.end(), 0.f);
       for (int b = 0; b < streams; ++b) {
-        if (at[b] < batch[b].valid) {
-          active.push_back(b);
-          states.push_back(&batch[b].job->state);
-        }
-      }
-      if (active.empty()) return;
-      // ggml's CUDA multiply for 4 to 16 columns is fixed at TF32, which can change a word: give the joint 17 or more.
-      const int window = model_.gpu() ? std::max(8, 16 / static_cast<int>(active.size()) + 1) : 2;
-      scored.assign(static_cast<size_t>(kState) * window * active.size(), 0.f);
-      ids.resize(static_cast<size_t>(window) * active.size());
-      for (size_t a = 0; a < active.size(); ++a) {
-        const int b = active[a];
         const int64_t count = std::min<int64_t>(window, batch[b].valid - at[b]);
+        if (count <= 0) continue;
+        left = true;
         std::copy_n(encoded.data() + static_cast<size_t>((b * frames + at[b]) * kState), count * kState,
-                    scored.data() + a * window * kState);
+                    scored.data() + static_cast<size_t>(b) * window * kState);
       }
+      if (!left) return;
       model_.decode(states, scored.data(), window, ids.data());
-      for (size_t a = 0; a < active.size(); ++a) {
-        const int b = active[a];
-        Job& job = *batch[b].job;
+      for (int b = 0; b < streams; ++b) {
         const int64_t count = std::min<int64_t>(window, batch[b].valid - at[b]);
+        if (count <= 0) continue;
+        Job& job = *batch[b].job;
         int64_t w = 0;
-        while (w < count && ids[a * window + w] == kBlank) ++w;
+        while (w < count && ids[b * window + w] == kBlank) ++w;
         if (w > 0) symbols[b] = 0;
         at[b] += w;
         if (w == count) continue;
-        const int token = ids[a * window + w];
+        const int token = ids[b * window + w];
         job.tokens.push_back({token, job.past + at[b]});
         job.state.token = token;
         job.state.update = true;

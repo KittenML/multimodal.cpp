@@ -3,13 +3,15 @@
   python3 tests/test_nemotron_asr.py speech.wav [--url http://127.0.0.1:8000]
 
 speech.wav is the sample from docs/models/nemotron-asr.md. The server batches concurrent requests, so the check also
-sends requests with different lookaheads at once and compares each with the same request sent alone.
+sends requests of different lengths and lookaheads at once and compares each with the same request sent alone.
 """
 
 import argparse
 import hashlib
+import io
 import json
 import urllib.request
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -38,6 +40,16 @@ def transcribe(url, audio, lookahead=3):
         return json.load(response)
 
 
+def resized(audio, seconds):
+    with wave.open(io.BytesIO(audio)) as source:
+        params, frames = source.getparams(), source.readframes(source.getnframes())
+    out = io.BytesIO()
+    with wave.open(out, "wb") as target:
+        target.setparams(params)
+        target.writeframes((frames * 3)[:int(seconds * params.framerate) * params.sampwidth * params.nchannels])
+    return out.getvalue()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("sample", type=Path)
@@ -52,10 +64,12 @@ def main():
     assert len(starts) == len(WORD_STARTS), got["words"]
     # One 80 ms frame of slack: CUDA multiplies in TF32 by default, which moves one word of this sample by a frame.
     assert max(abs(a - b) for a, b in zip(starts, WORD_STARTS)) < 0.09, got["words"]
-    alone = {n: transcribe(args.url, audio, n)["text"] for n in (0, 3, 13)}
-    with ThreadPoolExecutor(12) as pool:
-        together = list(pool.map(lambda n: (n, transcribe(args.url, audio, n)["text"]), [0, 3, 13] * 4))
-    assert all(text == alone[n] for n, text in together), together
+    clips = {"3 s": resized(audio, 3), "11 s": audio, "25 s": resized(audio, 25)}  # 25 s is more than one block
+    jobs = [(length, n) for length in clips for n in (0, 3, 13)]
+    alone = {job: transcribe(args.url, clips[job[0]], job[1])["text"] for job in jobs}
+    with ThreadPoolExecutor(18) as pool:
+        together = list(pool.map(lambda job: (job, transcribe(args.url, clips[job[0]], job[1])["text"]), jobs * 2))
+    assert all(text == alone[job] for job, text in together), together
     print("Nemotron matches the publisher's transcript and word times, alone and batched")
 
 
