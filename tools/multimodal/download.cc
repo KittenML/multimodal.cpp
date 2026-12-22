@@ -144,7 +144,7 @@ std::string sha256(const fs::path& path, const DownloadOptions& options) {
 
 // The next try at a lock comes after 0.1 s. After a second of that, says why nothing happens.
 void wait_for_lock(const DownloadOptions& options, int& tries) {
-  check_interrupt(options);
+  if (interrupted(options)) throw DownloadError("interrupted while waiting for another download", "run the command again", true);
   if (++tries == 10 && options.progress) std::cerr << "waiting  for another download to finish" << std::endl;
   std::this_thread::sleep_for(100ms);
 }
@@ -1015,14 +1015,15 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
 }
 
 std::size_t remove_files(const fs::path& files_dir, const std::vector<std::string>& files,
-                         const std::vector<std::string>& retain, const std::string& cache_key) {
+                         const std::vector<std::string>& retain, const std::string& cache_key,
+                         const DownloadOptions& options) {
   try {
     if (!fs::exists(files_dir)) return 0;
     const auto marker = cache_key.empty() ? fs::path() : marker_path(files_dir, cache_key);
     const auto claim = marker.empty() ? fs::path() : claim_path(marker);
     std::optional<CacheLock> model_lock;
-    if (!marker.empty()) model_lock.emplace(model_lock_path(marker));
-    CacheLock lock(refs_lock_path(files_dir));
+    if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
+    CacheLock lock(refs_lock_path(files_dir), options);
     std::set<std::string> kept(retain.begin(), retain.end());
     const auto refs = files_dir / ".refs";
     if (fs::exists(refs)) {

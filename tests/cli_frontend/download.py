@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -264,6 +265,12 @@ def main(executable):
                         raise AssertionError("a changed file was not checked")
                     except subprocess.TimeoutExpired:
                         pass
+                    if os.name != "nt":  # Ctrl-C ends an `rm` that waits for the download of its own model.
+                        removing = subprocess.Popen([executable, "rm", "fixture-other"], env=env, stderr=subprocess.PIPE, text=True)
+                        time.sleep(1)
+                        assert removing.poll() is None, "rm did not wait for the download"
+                        removing.send_signal(signal.SIGINT)
+                        assert "waiting for another download" in removing.communicate(timeout=5)[1] and removing.returncode == 130
                 finally:
                     release_held.set()
                     pulling.wait(20)
