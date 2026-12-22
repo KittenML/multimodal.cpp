@@ -10,7 +10,7 @@
 namespace vc {
 
 // 8-bit sRGB PNG from packed rows; channels is 3 (RGB) or 4 (RGBA). Adaptive filters leave generated images as noise plus
-// runs of zeros, so run-length matching comes within 2% of the size of zlib's default search in about a fifth of its time.
+// runs of zeros: run-length matching takes about a fifth of zlib's default search, for files 1% (RGB) to 8% (RGBA) larger.
 inline std::string encode_png(const uint8_t* pixels, unsigned width, unsigned height, int channels) {
   std::string result;
   const size_t stride = size_t(width) * channels;
