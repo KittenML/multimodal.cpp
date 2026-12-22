@@ -1252,66 +1252,66 @@ void causal_attn_core_fp32(
     float* score_buf = scratch + (size_t)N * nqkv * hd;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) collapse(2) if(!omp_in_parallel())
+#pragma omp parallel for schedule(static) if(!omp_in_parallel())
 #endif
-    for (int t = 0; t < N; ++t) {
-        for (int qh = 0; qh < nq; ++qh) {
-            const float* q_t = rope_buf + (size_t)t * nqkv * hd;
-            float* out_t     = output   + (size_t)t * q_stride;
-            float* scores_t  = score_buf + (size_t)t * (size_t)nq * total_kv_len;
-            const int causal_kv_end = cache_pos + t + 1;
-            const int kvh = qh / group_size;
-            const float* q_vec = q_t + qh * hd;
-            float* s = scores_t + qh * total_kv_len;
+    // One flat signed loop: OpenMP 2.0 (MSVC) has no collapse(2). The same static split as collapse(2), so the output is the same.
+    for (int i = 0; i < N * nq; ++i) {
+        const int t = i / nq, qh = i % nq;
+        const float* q_t = rope_buf + (size_t)t * nqkv * hd;
+        float* out_t     = output   + (size_t)t * q_stride;
+        float* scores_t  = score_buf + (size_t)t * (size_t)nq * total_kv_len;
+        const int causal_kv_end = cache_pos + t + 1;
+        const int kvh = qh / group_size;
+        const float* q_vec = q_t + qh * hd;
+        float* s = scores_t + qh * total_kv_len;
 
-            for (int kp = 0; kp < causal_kv_end; ++kp) {
-                const float* k_vec = kv_k + (size_t)kp * kv_stride + kvh * hd;
-                float dot = 0.0f;
-                int d = 0;
+        for (int kp = 0; kp < causal_kv_end; ++kp) {
+            const float* k_vec = kv_k + (size_t)kp * kv_stride + kvh * hd;
+            float dot = 0.0f;
+            int d = 0;
 #ifdef __ARM_NEON
-                { float32x4_t vs = vdupq_n_f32(0.f);
-                  for (; d + 4 <= hd; d += 4) vs = vfmaq_f32(vs, vld1q_f32(q_vec + d), vld1q_f32(k_vec + d));
-                  dot = vaddvq_f32(vs); }
+            { float32x4_t vs = vdupq_n_f32(0.f);
+              for (; d + 4 <= hd; d += 4) vs = vfmaq_f32(vs, vld1q_f32(q_vec + d), vld1q_f32(k_vec + d));
+              dot = vaddvq_f32(vs); }
 #elif defined(__AVX2__)
-                { __m256 vs = _mm256_setzero_ps();
-                  for (; d + 8 <= hd; d += 8) vs = _mm256_fmadd_ps(_mm256_loadu_ps(q_vec + d), _mm256_loadu_ps(k_vec + d), vs);
-                  __m128 lo = _mm256_castps256_ps128(vs); __m128 hi = _mm256_extractf128_ps(vs, 1);
-                  lo = _mm_add_ps(lo, hi); lo = _mm_hadd_ps(lo, lo); lo = _mm_hadd_ps(lo, lo);
-                  dot = _mm_cvtss_f32(lo); }
+            { __m256 vs = _mm256_setzero_ps();
+              for (; d + 8 <= hd; d += 8) vs = _mm256_fmadd_ps(_mm256_loadu_ps(q_vec + d), _mm256_loadu_ps(k_vec + d), vs);
+              __m128 lo = _mm256_castps256_ps128(vs); __m128 hi = _mm256_extractf128_ps(vs, 1);
+              lo = _mm_add_ps(lo, hi); lo = _mm_hadd_ps(lo, lo); lo = _mm_hadd_ps(lo, lo);
+              dot = _mm_cvtss_f32(lo); }
 #endif
-                for (; d < hd; ++d) dot += q_vec[d] * k_vec[d];
-                s[kp] = dot * scale;
-            }
-            // Causal masking: positions beyond causal_kv_end are -inf
-            for (int kp = causal_kv_end; kp < total_kv_len; ++kp) s[kp] = -1e30f;
+            for (; d < hd; ++d) dot += q_vec[d] * k_vec[d];
+            s[kp] = dot * scale;
+        }
+        // Causal masking: positions beyond causal_kv_end are -inf
+        for (int kp = causal_kv_end; kp < total_kv_len; ++kp) s[kp] = -1e30f;
 
-            // Softmax over [0, total_kv_len)
-            float max_s = s[0];
-            for (int kp = 1; kp < causal_kv_end; ++kp) if (s[kp] > max_s) max_s = s[kp];
-            float sum = 0.0f;
-            for (int kp = 0; kp < causal_kv_end; ++kp) { s[kp] = expf(s[kp] - max_s); sum += s[kp]; }
-            const float inv_sum = (sum > 0.f) ? 1.0f / sum : 0.0f;
-            for (int kp = 0; kp < causal_kv_end; ++kp) s[kp] *= inv_sum;
+        // Softmax over [0, total_kv_len)
+        float max_s = s[0];
+        for (int kp = 1; kp < causal_kv_end; ++kp) if (s[kp] > max_s) max_s = s[kp];
+        float sum = 0.0f;
+        for (int kp = 0; kp < causal_kv_end; ++kp) { s[kp] = expf(s[kp] - max_s); sum += s[kp]; }
+        const float inv_sum = (sum > 0.f) ? 1.0f / sum : 0.0f;
+        for (int kp = 0; kp < causal_kv_end; ++kp) s[kp] *= inv_sum;
 
-            // Weighted sum of V: out_t[qh, :] = sum_kp(s[kp] * V_cache[kp, kvh, :])
-            float* out_h = out_t + qh * hd;
-            memset(out_h, 0, hd * sizeof(float));
-            for (int kp = 0; kp < causal_kv_end; ++kp) {
-                const float* v_vec = kv_v + (size_t)kp * kv_stride + kvh * hd;
-                float w = s[kp];
-                int d2 = 0;
+        // Weighted sum of V: out_t[qh, :] = sum_kp(s[kp] * V_cache[kp, kvh, :])
+        float* out_h = out_t + qh * hd;
+        memset(out_h, 0, hd * sizeof(float));
+        for (int kp = 0; kp < causal_kv_end; ++kp) {
+            const float* v_vec = kv_v + (size_t)kp * kv_stride + kvh * hd;
+            float w = s[kp];
+            int d2 = 0;
 #ifdef __ARM_NEON
-                { float32x4_t vw = vdupq_n_f32(w);
-                  for (; d2 + 4 <= hd; d2 += 4)
-                      vst1q_f32(out_h + d2, vfmaq_f32(vld1q_f32(out_h + d2), vw, vld1q_f32(v_vec + d2))); }
+            { float32x4_t vw = vdupq_n_f32(w);
+              for (; d2 + 4 <= hd; d2 += 4)
+                  vst1q_f32(out_h + d2, vfmaq_f32(vld1q_f32(out_h + d2), vw, vld1q_f32(v_vec + d2))); }
 #elif defined(__AVX2__)
-                { __m256 vw = _mm256_set1_ps(w);
-                  for (; d2 + 8 <= hd; d2 += 8)
-                      _mm256_storeu_ps(out_h + d2, _mm256_fmadd_ps(vw, _mm256_loadu_ps(v_vec + d2),
-                                                                     _mm256_loadu_ps(out_h + d2))); }
+            { __m256 vw = _mm256_set1_ps(w);
+              for (; d2 + 8 <= hd; d2 += 8)
+                  _mm256_storeu_ps(out_h + d2, _mm256_fmadd_ps(vw, _mm256_loadu_ps(v_vec + d2),
+                                                                 _mm256_loadu_ps(out_h + d2))); }
 #endif
-                for (; d2 < hd; ++d2) out_h[d2] += w * v_vec[d2];
-            }
+            for (; d2 < hd; ++d2) out_h[d2] += w * v_vec[d2];
         }
     }
     g_lm_attn_ms += now_ms() - t0_attn;

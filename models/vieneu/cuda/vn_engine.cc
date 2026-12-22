@@ -1,5 +1,6 @@
 // models/vieneu/cuda/vn_engine.cc: see vn_engine.h.
 #include "vn_engine.h"
+#include "../../turbo/gguf_table.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -75,24 +76,44 @@ std::string Engine::load(const std::string& path, const EngineOptions& opt, int 
   if (!f) return "cannot open pack " + path;
   char pre[16];
   f.read(pre, 16);
-  if (std::memcmp(pre, "VNPK", 4) != 0) return "not a vieneu pack: " + path;
-  uint64_t hlen = 0;
-  std::memcpy(&hlen, pre + 8, 8);
-  std::string hj(hlen, '\0');
-  f.read(&hj[0], (std::streamsize)hlen);
-  std::string err;
+  std::vector<char> host;
+  std::string hj, err;
+  turbo_gguf::Table gguf;
+  size_t skip = 0, total = 0;  // the tensor block is host[skip, skip + total)
+  if (turbo_gguf::is_gguf(pre, 16)) {  // the published pack (tools/vieneu_to_gguf.py): the header is a KV
+    f.seekg(0, std::ios::end);
+    host.resize((size_t)f.tellg());
+    f.seekg(0);
+    f.read(host.data(), (std::streamsize)host.size());
+    if (!f) return "pack truncated";
+    gguf = turbo_gguf::table(reinterpret_cast<const uint8_t*>(host.data()), host.size(), host.size());
+    hj = gguf.kv["vieneu.header"];
+    skip = host.size();
+    for (const auto& [name, s] : gguf.tensors) skip = std::min(skip, (size_t)s.offset);
+    total = host.size() - skip;
+  } else {
+    if (std::memcmp(pre, "VNPK", 4) != 0) return "not a vieneu pack: " + path;
+    uint64_t hlen = 0;
+    std::memcpy(&hlen, pre + 8, 8);
+    hj.resize(hlen);
+    f.read(&hj[0], (std::streamsize)hlen);
+    const size_t base = (16 + hlen + 255) / 256 * 256;
+    f.seekg(0, std::ios::end);
+    total = (size_t)f.tellg() - base;
+    host.resize(total);
+    f.seekg((std::streamoff)base);
+    f.read(host.data(), (std::streamsize)total);
+    if (!f) return "pack truncated";
+  }
   if (!vc::json::parse(hj, &header_, &err)) return "pack header: " + err;
-  const size_t base = (16 + hlen + 255) / 256 * 256;
-  f.seekg(0, std::ios::end);
-  const size_t total = (size_t)f.tellg() - base;
-  std::vector<char> host(total);
-  f.seekg((std::streamoff)base);
-  f.read(host.data(), (std::streamsize)total);
-  if (!f) return "pack truncated";
   VN_CK(cudaMalloc(&dev_weights_, total));
-  VN_CK(cudaMemcpy(dev_weights_, host.data(), total, cudaMemcpyHostToDevice));
-  for (const auto& m : header_.get("tensors")->obj)
-    tensors_[m.first] = {(size_t)m.second.get("offset")->num, (size_t)m.second.get("nbytes")->num};
+  VN_CK(cudaMemcpy(dev_weights_, host.data() + skip, total, cudaMemcpyHostToDevice));
+  if (gguf.tensors.empty()) {
+    for (const auto& m : header_.get("tensors")->obj)
+      tensors_[m.first] = {(size_t)m.second.get("offset")->num, (size_t)m.second.get("nbytes")->num};
+  } else {
+    for (const auto& [name, s] : gguf.tensors) tensors_[name] = {(size_t)s.offset - skip, (size_t)s.nbytes};
+  }
 
   const vc::json::Value* cfg = header_.get("config");
   L_ = num(cfg, "num_hidden_layers");

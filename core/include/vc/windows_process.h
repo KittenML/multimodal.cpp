@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -72,7 +73,9 @@ inline std::wstring quote_argument(const std::string& arg) {
 
 inline bool make_pipe(bool parent_writes, Handle* parent, Handle* child) {
   static std::atomic_uint64_t sequence{0};
+  // The EXE and every DLL that includes this header have their own copy of `sequence`; its address keeps their names apart.
   const auto name = std::wstring(L"\\\\.\\pipe\\multimodal-cpp-") + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                    std::to_wstring(reinterpret_cast<std::uintptr_t>(&sequence)) + L"-" +
                     std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed));
   const DWORD access = parent_writes ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND;
   parent->reset(CreateNamedPipeW(name.c_str(), access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,

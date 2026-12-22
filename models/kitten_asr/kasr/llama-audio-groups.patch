@@ -1,0 +1,259 @@
+diff --git a/tools/mtmd/models/models.h b/tools/mtmd/models/models.h
+index 5e55e29..9ccd8af 100644
+--- a/tools/mtmd/models/models.h
++++ b/tools/mtmd/models/models.h
+@@ -344,7 +344,9 @@ struct mtmd_graph_mobilenetv5 : mtmd_graph {
+ };
+
+ struct mtmd_graph_qwen3a : mtmd_graph {
+-    mtmd_graph_qwen3a(mtmd_subcontext * ctx, const mtmd_image_f32 & img) : mtmd_graph(ctx, img) {}
++    const int32_t configured_group_chunks;
++    mtmd_graph_qwen3a(mtmd_subcontext * ctx, const mtmd_image_f32 & img)
++        : mtmd_graph(ctx, img), configured_group_chunks(ctx->kitten_conv_group_chunks) {}
+     ggml_cgraph * build() override;
+ };
+
+diff --git a/tools/mtmd/models/qwen3a.cpp b/tools/mtmd/models/qwen3a.cpp
+index 5d4f161..c5b1a86 100644
+--- a/tools/mtmd/models/qwen3a.cpp
++++ b/tools/mtmd/models/qwen3a.cpp
+@@ -1,4 +1,10 @@
+ #include "models.h"
++#include "ggml-backend.h"
++
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++
+
+ ggml_cgraph * mtmd_graph_qwen3a::build() {
+     // Ref implementation: https://github.com/QwenLM/Qwen3-ASR/blob/main/qwen_asr/core/transformers_backend/modeling_qwen3_asr.py
+@@ -24,10 +30,70 @@ ggml_cgraph * mtmd_graph_qwen3a::build() {
+     inp = ggml_cont(ctx0, inp);
+     cb(inp, "inp_chunks", -1);
+
+-    // 3 x conv2d + gelu
+-    {
+-        // conv output [OW, OH, C_out, n_chunks]
++    // Each 100-frame convolution window is independent. An opt-in bounded group size
++    // reduces intermediate convolution workspace while preserving all projected frames
++    // and the full transformer attention over their original time order.
++    int64_t group_size = n_chunks;
++    int64_t requested = configured_group_chunks;
++    // -2, the accelerator default: group only BF16 attention weights; with quantized ones grouping changed the text.
++    if (requested == -2) requested = !model.layers.empty() && model.layers[0].q_w && model.layers[0].q_w->type == GGML_TYPE_BF16 ? 8 : 0;
++    // -3, the CPU default: one block at a time, but not with a quantized projection (tiny INT2), which gets slower.
++    if (requested == -3) requested = model.conv_out_w->type == GGML_TYPE_F16 ? 1 : 0;
++    if (requested == -1) {
++        if (const char * env = std::getenv("KITTEN_ASR_CONV_GROUP_CHUNKS")) {
++            char * end = nullptr;
++            const long value = std::strtol(env, &end, 10);
++            if (end != env && *end == '\0' && value > 0 && value <= 16) requested = value;
++        }
++    }
++    if (requested > 0 && requested <= 16) {
++        group_size = std::min<int64_t>(requested, n_chunks);
++        LOG_INF("%s: Qwen3A conv group size %lld of %lld chunks\n", __func__,
++                static_cast<long long>(group_size), static_cast<long long>(n_chunks));
++    }
++
++    // This opt-in preserves the original full-width GEMM shape and avoids
++    // materializing the channel/batch permutation between convolution layers.
++    // Restrict it to the fully resident, ungrouped accelerator encoder.
++    const char * layout_env = std::getenv("KITTEN_ASR_CONV_LAYOUT");
++    const bool layout_requested = layout_env && std::strcmp(layout_env, "1") == 0;
++    auto gpu_device = [](ggml_tensor * weight) -> ggml_backend_dev_t {
++        if (!weight || weight->type != GGML_TYPE_F16 || !weight->buffer ||
++            ggml_backend_buffer_is_host(weight->buffer)) {
++            return nullptr;
++        }
++        const auto buft = ggml_backend_buffer_get_type(weight->buffer);
++        const auto device = ggml_backend_buft_get_device(buft);
++        const auto reg = device ? ggml_backend_dev_backend_reg(device) : nullptr;
++        const char * name = reg ? ggml_backend_reg_name(reg) : "";
++        return std::strcmp(name, "CUDA") == 0 || std::strcmp(name, "ROCm") == 0 ? device : nullptr;
++    };
++    bool view_layout = false;
++    if (layout_requested && group_size == n_chunks) {
++        const auto device = gpu_device(model.conv2d_1_w);
++        view_layout = device && gpu_device(model.conv2d_2_w) == device &&
++                        gpu_device(model.conv2d_3_w) == device;
++    }
++    if (layout_requested) {
++        LOG_INF("%s: Qwen3A spatial convolution view resolved %s\n", __func__, view_layout ? "on" : "off");
++    }
++
++    auto conv_project = [&](ggml_tensor * group, int group_index) {
+         auto conv_block = [&](ggml_tensor * x, ggml_tensor * w, ggml_tensor * b) {
++            if (view_layout) {
++                // Same im2col and matrix multiply as ggml_conv_2d. Apply the
++                // elementwise operations in the original GEMM storage layout.
++                auto * columns = ggml_im2col(ctx0, w, x, 2, 2, 1, 1, 1, 1, true, GGML_TYPE_F16);
++                x = ggml_mul_mat(ctx0,
++                    ggml_reshape_2d(ctx0, columns, columns->ne[0], columns->ne[1] * columns->ne[2] * columns->ne[3]),
++                    ggml_reshape_2d(ctx0, w, w->ne[0] * w->ne[1] * w->ne[2], w->ne[3]));
++                x = ggml_reshape_4d(ctx0, x, columns->ne[1], columns->ne[2], columns->ne[3], w->ne[3]);
++                if (b) {
++                    x = ggml_add_inplace(ctx0, x, ggml_reshape_4d(ctx0, b, 1, 1, 1, w->ne[3]));
++                }
++                x = ggml_gelu_erf_inplace(ctx0, x);
++                return ggml_permute(ctx0, x, 0, 1, 3, 2);
++            }
+             x = ggml_conv_2d(ctx0, w, x, 2, 2, 1, 1, 1, 1);
+             if (b) {
+                 x = ggml_add(ctx0, x, ggml_reshape_4d(ctx0, b, 1, 1, x->ne[2], 1));
+@@ -35,25 +99,46 @@ ggml_cgraph * mtmd_graph_qwen3a::build() {
+             return ggml_gelu_erf(ctx0, x);
+         };
+
+-        inp = conv_block(inp, model.conv2d_1_w, model.conv2d_1_b);
+-        inp = conv_block(inp, model.conv2d_2_w, model.conv2d_2_b);
+-        inp = conv_block(inp, model.conv2d_3_w, model.conv2d_3_b);
+-        // inp: [OW=13, OH=16, OC=480, n_chunks]
+-        cb(inp, "after_conv_blocks", -1);
+-    }
++        group = conv_block(group, model.conv2d_1_w, model.conv2d_1_b);
++        group = conv_block(group, model.conv2d_2_w, model.conv2d_2_b);
++        group = conv_block(group, model.conv2d_3_w, model.conv2d_3_b);
++        cb(group, "after_conv_blocks", group_index);
+
+-    // permute [OW=25, OH=16, OC=480, n_chunks] -> [OH=16, OC=480, OW=25, n_chunks]
+-    // reshape to [OH*OC=7680, OW*n_chunks]
+-    // feature index h+16*c = c*16+f (matches python code)
+-    inp = ggml_cont(ctx0, ggml_permute(ctx0, inp, 2, 0, 1, 3));
+-    inp = ggml_reshape_2d(ctx0, inp, inp->ne[0] * inp->ne[1], inp->ne[2] * inp->ne[3]);
++        // [OW, OH, OC, chunks] -> [OH * OC, OW * chunks], preserving the frame order.
++        group = ggml_cont(ctx0, ggml_permute(ctx0, group, 2, 0, 1, 3));
++        group = ggml_reshape_2d(ctx0, group, group->ne[0] * group->ne[1], group->ne[2] * group->ne[3]);
++        group = ggml_mul_mat(ctx0, model.conv_out_w, group);
++        if (model.conv_out_b) {
++            group = ggml_add(ctx0, group, model.conv_out_b);
++        }
++        cb(group, "after_conv_out", group_index);
++        return group;
++    };
+
+-    // Project to d_model: [d_model, 25*n_chunks]
+-    inp = ggml_mul_mat(ctx0, model.conv_out_w, inp);
+-    if (model.conv_out_b) {
+-        inp = ggml_add(ctx0, inp, model.conv_out_b);
++    if (group_size == n_chunks) {
++        inp = conv_project(inp, -1);
++    } else {
++        std::vector<ggml_tensor *> projected;
++        for (int64_t start = 0; start < n_chunks; start += group_size) {
++            const int64_t count = std::min(group_size, n_chunks - start);
++            ggml_tensor * group = ggml_view_4d(ctx0, inp,
++                inp->ne[0], inp->ne[1], inp->ne[2], count,
++                inp->nb[1], inp->nb[2], inp->nb[3], start * inp->nb[3]);
++            projected.push_back(conv_project(group, static_cast<int>(start)));
++        }
++        // Pair adjacent groups, avoiding repeatedly copying an ever-growing prefix.
++        while (projected.size() > 1) {
++            std::vector<ggml_tensor *> joined;
++            joined.reserve((projected.size() + 1) / 2);
++            for (size_t i = 0; i < projected.size(); i += 2) {
++                joined.push_back(i + 1 < projected.size()
++                    ? ggml_concat(ctx0, projected[i], projected[i + 1], 1)
++                    : projected[i]);
++            }
++            projected.swap(joined);
++        }
++        inp = projected.front();
+     }
+-    cb(inp, "after_conv_out", -1);
+
+     int64_t n_pos = inp->ne[1]; // 13 * n_chunks
+
+diff --git a/tools/mtmd/mtmd-subcontext.cpp b/tools/mtmd/mtmd-subcontext.cpp
+index d6ec8e8..2d585cd 100644
+--- a/tools/mtmd/mtmd-subcontext.cpp
++++ b/tools/mtmd/mtmd-subcontext.cpp
+@@ -126,7 +126,8 @@ mtmd_subcontext::mtmd_subcontext(const mtmd_model & model, mtmd_backends & backe
+         model(model),
+         backends(backends),
+         max_nodes(model.max_nodes),
+-        flash_attn_type(params.flash_attn_type) {
++        flash_attn_type(params.flash_attn_type),
++        kitten_conv_group_chunks(params.kitten_conv_group_chunks) {
+     if (flash_attn_type == MTMD_FLASH_ATTN_TYPE_AUTO && !model.flash_attn_auto) {
+         flash_attn_type = MTMD_FLASH_ATTN_TYPE_DISABLED;
+     }
+diff --git a/tools/mtmd/mtmd-subcontext.h b/tools/mtmd/mtmd-subcontext.h
+index d43acec..63a6035 100644
+--- a/tools/mtmd/mtmd-subcontext.h
++++ b/tools/mtmd/mtmd-subcontext.h
+@@ -27,6 +27,7 @@ enum mtmd_flash_attn_type {
+ struct mtmd_subctx_params {
+     enum mtmd_flash_attn_type flash_attn_type;
+     bool warmup;
++    int32_t kitten_conv_group_chunks = -1;
+ };
+
+ // the device the weights and the graphs are placed on, nullptr means CPU
+@@ -163,6 +164,7 @@ struct mtmd_subcontext {
+
+     int max_nodes = 8192;
+     mtmd_flash_attn_type flash_attn_type = MTMD_FLASH_ATTN_TYPE_AUTO;
++    const int32_t kitten_conv_group_chunks;
+     bool is_allocated = false;
+
+     bool debug_output_embeddings = false;
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index 9ce5188..c914cc3 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -606,6 +606,7 @@ mtmd_context_params mtmd_context_params_default() {
+         /* batch_max_tokens  */ 1024,
+         /* progress_callback */ nullptr,
+         /* progress_callback_user_data */ nullptr,
++        /* kitten_conv_group_chunks */ -1,
+     };
+     return params;
+ }
+@@ -854,6 +855,7 @@ struct mtmd_context {
+         mtmd_subctx_params sctx_params {
+             /* flash_attn_type   */ mtmd_to_flash_attn_type(ctx_params.flash_attn_type),
+             /* warmup            */ ctx_params.warmup,
++            /* kitten_conv_group_chunks */ ctx_params.kitten_conv_group_chunks,
+         };
+         if (models.v) {
+             ctx_v = std::make_unique<mtmd_subcontext>(*models.v, *backends, sctx_params);
+diff --git a/tools/mtmd/mtmd.h b/tools/mtmd/mtmd.h
+index 9b26784..b4fbedf 100644
+--- a/tools/mtmd/mtmd.h
++++ b/tools/mtmd/mtmd.h
+@@ -133,6 +133,10 @@ struct mtmd_context_params {
+     // If it returns false, model loading is immediately aborted.
+     mtmd_progress_callback progress_callback;
+     void * progress_callback_user_data;
++
++    // KittenASR private vendored context policy, resolved before synthetic warmup.
++    // -1 retains the diagnostic environment/default, 0 selects whole grouping, 1..16 fixes group size.
++    int32_t kitten_conv_group_chunks;
+ };
+
+ MTMD_API const char * mtmd_default_marker(void);
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -6616,7 +6616,18 @@
+         case GGML_OP_ROPE_BACK: {
+             return op->src[0]->nb[0] == ggml_type_size(op->src[0]->type) && ggml_is_contiguous_2(op->src[0]);
+         }
+-        case GGML_OP_IM2COL:
++        case GGML_OP_IM2COL: {
++            const ggml_tensor * input = op->src[1];
++            // The 2D F32 kernel indexes both channel and batch using the
++            // source strides. Spatial dimensions must remain contiguous.
++            const char * layout_env = std::getenv("KITTEN_ASR_CONV_LAYOUT");
++            const bool spatial_view = layout_env && layout_env[0] == '1' && layout_env[1] == '\0' &&
++                ggml_get_op_params_i32(op, 6) == 1 &&
++                input->type == GGML_TYPE_F32 && input->nb[0] == sizeof(float) &&
++                input->nb[1] == static_cast<size_t>(input->ne[0]) * sizeof(float) &&
++                input->nb[2] % sizeof(float) == 0 && input->nb[3] % sizeof(float) == 0;
++            return ggml_is_contiguous(op->src[0]) && (ggml_is_contiguous(input) || spatial_view);
++        }
+         case GGML_OP_IM2COL_3D:
+         case GGML_OP_CONV_2D:
+             return (ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]));

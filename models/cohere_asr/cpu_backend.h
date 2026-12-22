@@ -12,7 +12,7 @@
 
 namespace mm_cohere_asr {
 
-inline ggml_backend_t init_cpu_backend() {
+inline void load_backends() {
 #ifdef MM_COHERE_GGML_DISPATCH
   static std::once_flag initialized;
   std::call_once(initialized, [] {
@@ -21,13 +21,19 @@ inline ggml_backend_t init_cpu_backend() {
     if (executable.empty()) return;
     const auto directory = executable.parent_path().u8string();
     ggml_backend_load_all_from_path(reinterpret_cast<const char*>(directory.c_str()));
-#else
+#elif defined(__linux__)
     std::error_code error;
     const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
     if (!error) ggml_backend_load_all_from_path(executable.parent_path().c_str());
+#else
+    ggml_backend_load_all();
 #endif
   });
 #endif
+}
+
+inline ggml_backend_t init_cpu_backend() {
+  load_backends();
   return ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
 }
 

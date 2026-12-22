@@ -7,6 +7,8 @@ multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memor
 multimodal list [--all]
 multimodal show <model>
 multimodal rm <model[:precision]>
+multimodal ps [--host 127.0.0.1] [--port 8000]
+multimodal stop <model[:precision]> [--host 127.0.0.1] [--port 8000]
 multimodal --version
 ```
 
@@ -162,6 +164,13 @@ Remove a cached precision with `rm`. Files shared with other pulled models or pr
 
 ```sh
 multimodal rm kokoro:f32
+```
+
+A running [`serve`](server.md) keeps a model loaded after a request. `ps` lists what it holds, with the memory counted for each and the time left before it unloads. `stop` unloads a model without restarting the server. A model that is answering a request stays loaded.
+
+```sh
+multimodal ps
+multimodal stop kokoro
 ```
 
 ## Files and offline use

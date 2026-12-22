@@ -20,6 +20,8 @@
 //   the long-form description (canonical layout: meta_off = 64, data_off = first
 //   4096 boundary after the metadata, data_len a multiple of 4096, zero padding).
 //
+// The same metadata and data area also load from a GGUF file (tools/kt2n_to_gguf.py, src/core/container.h).
+//
 // EngineFile::open() validates everything that does not need hashing (header,
 // bounds, alignment, shapes vs lengths, overlaps). verify_all() hashes and
 // also checks the canonical layout.
