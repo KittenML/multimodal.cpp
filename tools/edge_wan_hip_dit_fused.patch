@@ -1,0 +1,363 @@
+diff --git a/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp b/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp
+new file mode 100644
+index 0000000..ba6cd54
+--- /dev/null
++++ b/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp
+@@ -0,0 +1,103 @@
++#pragma once
++
++// Fused nodes of the Wan video transformer. Only a backend that reports support for them may run them.
++// Activations between nodes are kept in the 16-bit type of the weights, so that a matrix product needs no conversion pass.
++// Quantized weights are expanded to F16 for the product.
++
++#include "ggml.h"
++
++#include <cstdint>
++#include <cstring>
++
++namespace edgedit::ggml_ext {
++
++constexpr uint32_t kWanLinearCustomMagic    = 0x574c494eu; // "WLIN"
++constexpr uint32_t kWanLayerNormCustomMagic = 0x574c4e4du; // "WLNM"
++constexpr uint32_t kWanAttnPackCustomMagic  = 0x5741504bu; // "WAPK"
++constexpr uint32_t kWanAttentionCustomMagic = 0x57415454u; // "WATT"
++constexpr int kWanHeadDim                   = 128;
++constexpr int kWanKeyChunk                  = 32;  // keys and values are packed in chunks of this many rows
++
++inline void wan_dit_no_cpu_custom_op(ggml_tensor*, int, int, void*) {
++    GGML_ABORT("fused Wan transformer nodes have no CPU kernel");
++}
++
++inline ggml_tensor* wan_dit_custom(ggml_context* ctx, ggml_type type, int64_t ne0, int64_t ne1, int64_t ne2, int64_t ne3, ggml_tensor** args, int n_args,
++                                   uint32_t magic, uint32_t flag) {
++    return ggml_custom_4d(ctx, type, ne0, ne1, ne2, ne3, args, n_args, wan_dit_no_cpu_custom_op, GGML_N_TASKS_MAX,
++                          reinterpret_cast<void*>(static_cast<uintptr_t>(magic) | static_cast<uintptr_t>(flag) << 32));
++}
++
++// 1 + flag when t is the custom node with this magic, else 0
++inline int64_t wan_dit_custom_flag(const ggml_tensor* t, uint32_t magic) {
++    struct {
++        ggml_custom_op_t fun;
++        int n_tasks;
++        void* userdata;
++    } params;
++    static_assert(sizeof(params) <= GGML_MAX_OP_PARAMS, "custom op params do not fit");
++    if (t->op != GGML_OP_CUSTOM) {
++        return 0;
++    }
++    std::memcpy(&params, t->op_params, sizeof(params));
++    const uintptr_t v = reinterpret_cast<uintptr_t>(params.userdata);
++    return static_cast<uint32_t>(v) == magic ? 1 + static_cast<int64_t>(v >> 32) : 0;
++}
++
++// Type of the activations next to weights of this type, GGML_TYPE_COUNT when the nodes do not take them
++inline ggml_type wan_activation_type(ggml_type weight) {
++    return ggml_is_quantized(weight) ? GGML_TYPE_F16 : weight == GGML_TYPE_F16 || weight == GGML_TYPE_BF16 ? weight : GGML_TYPE_COUNT;
++}
++
++struct WanLinearArgs {
++    bool gelu             = false;    // tanh GELU of the product, written in the activation type for the next product; without residual
++    ggml_tensor* residual = nullptr;  // F32, added last
++    ggml_tensor* gate     = nullptr;  // F32 [M] or [M, 1, T] (T equal runs of rows), multiplies the product before the residual
++};
++
++// residual + gate * (x * w + b) in F32, or gelu(x * w + b); x [K, N...] in F32 or the activation type of w; b [M] in F32
++inline ggml_tensor* wan_linear(ggml_context* ctx, ggml_tensor* x, ggml_tensor* w, ggml_tensor* b, const WanLinearArgs& a) {
++    ggml_tensor* args[5] = {x, w, b, a.residual, a.gate};
++    const int n          = a.gate ? 5 : a.residual ? 4 : 3;
++    return wan_dit_custom(ctx, a.gelu ? wan_activation_type(w->type) : GGML_TYPE_F32, w->ne[1], x->ne[1], x->ne[2], x->ne[3], args, n, kWanLinearCustomMagic, a.gelu ? 1 : 0);
++}
++
++// layer_norm(x) * scale + shift, or layer_norm(x) * (1 + scale) + shift; x F32; scale, shift: F32 [M] or [M, 1, T]
++inline ggml_tensor* wan_layer_norm(ggml_context* ctx, ggml_tensor* x, ggml_tensor* scale, ggml_tensor* shift, bool one_plus_scale, ggml_type type) {
++    ggml_tensor* args[3] = {x, scale, shift};
++    return wan_dit_custom(ctx, type, x->ne[0], x->ne[1], x->ne[2], x->ne[3], args, 3, kWanLayerNormCustomMagic, one_plus_scale ? 1 : 0);
++}
++
++enum class WanAttnPart { query, key, value };
++
++// One attention input [heads * 128, N] (F32) in the F16 layout wan_attention reads, optionally after rms_norm(x) * gamma and
++// after the rotary embedding pe [2, 2, 64, N]
++inline ggml_tensor* wan_attn_pack(ggml_context* ctx, ggml_tensor* x, ggml_tensor* gamma, ggml_tensor* pe, WanAttnPart part) {
++    ggml_tensor* args[3] = {x, gamma, pe};
++    const int64_t rows   = part == WanAttnPart::query ? x->ne[1] : GGML_PAD(x->ne[1], kWanKeyChunk);
++    return wan_dit_custom(ctx, GGML_TYPE_F16, x->ne[0], rows, 1, 1, args, pe ? 3 : gamma ? 2 : 1, kWanAttnPackCustomMagic, static_cast<uint32_t>(part));
++}
++
++struct WanAttentionKeys {
++    int64_t n       = 0;  // keys in use, below 2^22; the packed rows after them are padding
++    int64_t repeats = 1;  // the last key counts this many times (1 to 1024), as if its row were repeated
++};
++
++// softmax(q k^T / sqrt(128)) v; q, k, v from wan_attn_pack; result [heads * 128, N] in F16, BF16 or F32
++inline ggml_tensor* wan_attention(ggml_context* ctx, ggml_tensor* q, ggml_tensor* k, ggml_tensor* v, WanAttentionKeys keys, ggml_type type) {
++    ggml_tensor* args[3] = {q, k, v};
++    GGML_ASSERT(keys.n > 0 && keys.n < (1 << 22) && keys.repeats > 0 && keys.repeats <= 1024);
++    return wan_dit_custom(ctx, type, q->ne[0], q->ne[1], 1, 1, args, 3, kWanAttentionCustomMagic, static_cast<uint32_t>(keys.n | (keys.repeats - 1) << 22));
++}
++
++inline bool is_wan_attention(const ggml_tensor* t, WanAttentionKeys* keys) {
++    const int64_t flag = wan_dit_custom_flag(t, kWanAttentionCustomMagic) - 1;
++    if (flag < 0) {
++        return false;
++    }
++    keys->n       = flag & ((1 << 22) - 1);
++    keys->repeats = (flag >> 22) + 1;
++    return true;
++}
++
++} // namespace edgedit::ggml_ext
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index a0a50b5..b7f43f0 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -19,6 +19,7 @@
+ #include "backend/ggml/ed_ggml_modulation_ext.hpp"
+ #include "backend/ggml/ed_ggml_norm_ext.hpp"
+ #include "backend/ggml/ed_ggml_wan_vae_ext.hpp"
++#include "backend/ggml/ed_ggml_wan_dit_ext.hpp"
+ #include "parallel/sp_parallel.hpp"
+ 
+ namespace WAN {
+@@ -3576,6 +3577,55 @@ namespace WAN {
+         }
+     };
+ 
++    // Linear layer that can also run as one fused node with its activation, gate and shortcut
++    class WanLinear : public Linear {
++    public:
++        using Linear::Linear;
++
++        ggml_type weight_type() const {
++            return params.at("weight")->type;
++        }
++
++        ggml_tensor* forward_fused(GGMLRunnerContext* ctx, ggml_tensor* x, const edgedit::ggml_ext::WanLinearArgs& args = {}) {
++            return edgedit::ggml_ext::wan_linear(ctx->ggml_ctx, x, params["weight"], params["bias"], args);
++        }
++    };
++
++    // Affine layer norm that can also run as one fused node
++    class WanLayerNorm : public LayerNorm {
++    public:
++        using LayerNorm::LayerNorm;
++
++        ggml_tensor* forward_fused(GGMLRunnerContext* ctx, ggml_tensor* x, ggml_type type) {
++            return edgedit::ggml_ext::wan_layer_norm(ctx->ggml_ctx, x, params["weight"], params["bias"], false, type);
++        }
++    };
++
++    class WanRMSNorm : public RMSNorm {
++    public:
++        using RMSNorm::RMSNorm;
++
++        ggml_tensor* gamma() {
++            return params["weight"];
++        }
++    };
++
++    // Whether the backend runs the fused transformer nodes for weights of this type (ROCm, GPUs with cooperative matrices)
++    __STATIC_INLINE__ bool fused_dit_nodes_supported(GGMLRunnerContext* ctx, ggml_type wtype) {
++        if (ctx->backend == nullptr || !sd_backend_is(ctx->backend, "ROCm") || ctx->weight_adapter != nullptr || ed_bf16_act_round_enabled() ||
++            ggml_ext_env_flag_enabled("ED_ATTN_BF16_GEMM") || edgedit::ggml_ext::wan_activation_type(wtype) == GGML_TYPE_COUNT) {
++            return false;
++        }
++        ggml_context* tmp = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
++        auto row          = ggml_new_tensor_1d(tmp, GGML_TYPE_F32, 256);
++        auto x            = edgedit::ggml_ext::wan_layer_norm(tmp, ggml_new_tensor_2d(tmp, GGML_TYPE_F32, 256, 256), row, row, true,
++                                                             edgedit::ggml_ext::wan_activation_type(wtype));
++        auto y            = edgedit::ggml_ext::wan_linear(tmp, x, ggml_new_tensor_2d(tmp, wtype, 256, 256), row, {});
++        const bool ok     = ggml_backend_supports_op(ctx->backend, x) && ggml_backend_supports_op(ctx->backend, y);
++        ggml_free(tmp);
++        return ok;
++    }
++
+     class WanSelfAttention : public GGMLBlock {
+     public:
+         int64_t num_heads;
+@@ -3588,14 +3638,14 @@ namespace WAN {
+                          float eps    = 1e-6)
+             : num_heads(num_heads) {
+             head_dim    = dim / num_heads;
+-            blocks["q"] = std::shared_ptr<GGMLBlock>(new Linear(dim, dim));
+-            blocks["k"] = std::shared_ptr<GGMLBlock>(new Linear(dim, dim));
+-            blocks["v"] = std::shared_ptr<GGMLBlock>(new Linear(dim, dim));
+-            blocks["o"] = std::shared_ptr<GGMLBlock>(new Linear(dim, dim));
++            blocks["q"] = std::shared_ptr<GGMLBlock>(new WanLinear(dim, dim));
++            blocks["k"] = std::shared_ptr<GGMLBlock>(new WanLinear(dim, dim));
++            blocks["v"] = std::shared_ptr<GGMLBlock>(new WanLinear(dim, dim));
++            blocks["o"] = std::shared_ptr<GGMLBlock>(new WanLinear(dim, dim));
+ 
+             if (qk_norm) {
+-                blocks["norm_q"] = std::shared_ptr<GGMLBlock>(new RMSNorm(dim, eps));
+-                blocks["norm_k"] = std::shared_ptr<GGMLBlock>(new RMSNorm(dim, eps));
++                blocks["norm_q"] = std::shared_ptr<GGMLBlock>(new WanRMSNorm(dim, eps));
++                blocks["norm_k"] = std::shared_ptr<GGMLBlock>(new WanRMSNorm(dim, eps));
+             } else {
+                 blocks["norm_q"] = std::shared_ptr<GGMLBlock>(new Identity());
+                 blocks["norm_k"] = std::shared_ptr<GGMLBlock>(new Identity());
+@@ -3637,6 +3687,39 @@ namespace WAN {
+             return x;
+         }
+ 
++        // residual + gate * attention(x); x in the type of the weights (fused_dit_nodes_supported). Keys and values come from
++        // context, whose last row counts context_tail_repeats times, or from x when it is nullptr.
++        ggml_tensor* forward_fused(GGMLRunnerContext* ctx, ggml_tensor* x, ggml_tensor* context, int64_t context_tail_repeats, ggml_tensor* pe,
++                                   ggml_tensor* residual, ggml_tensor* gate) {
++            using namespace edgedit::ggml_ext;
++            ggml_tensor* kv    = context != nullptr ? context : x;
++            const auto project = [&](const char* name, ggml_tensor* in) {
++                return std::dynamic_pointer_cast<WanLinear>(blocks[name])->forward_fused(ctx, in);
++            };
++            const auto gamma = [&](const char* name) {
++                return std::dynamic_pointer_cast<WanRMSNorm>(blocks[name])->gamma();
++            };
++            auto q = wan_attn_pack(ctx->ggml_ctx, project("q", x), gamma("norm_q"), pe, WanAttnPart::query);
++            auto k = wan_attn_pack(ctx->ggml_ctx, project("k", kv), gamma("norm_k"), pe, WanAttnPart::key);
++            auto v = wan_attn_pack(ctx->ggml_ctx, project("v", kv), nullptr, nullptr, WanAttnPart::value);
++            x      = wan_attention(ctx->ggml_ctx, q, k, v, {kv->ne[1], context != nullptr ? context_tail_repeats : 1}, x->type);
++            WanLinearArgs args;
++            args.residual = residual;
++            args.gate     = gate;
++            return std::dynamic_pointer_cast<WanLinear>(blocks["o"])->forward_fused(ctx, x, args);
++        }
++
++        // Whether forward_fused can run with activations of this type
++        bool fused_attention_supported(GGMLRunnerContext* ctx, ggml_type activation) {
++            for (const char* name : {"q", "k", "v", "o"}) {
++                const ggml_type wtype = std::dynamic_pointer_cast<WanLinear>(blocks[name])->weight_type();
++                if (edgedit::ggml_ext::wan_activation_type(wtype) != activation || !fused_dit_nodes_supported(ctx, wtype)) {
++                    return false;
++                }
++            }
++            return head_dim == edgedit::ggml_ext::kWanHeadDim && std::dynamic_pointer_cast<WanRMSNorm>(blocks["norm_q"]) != nullptr;
++        }
++
+         ggml_tensor* forward_sp(GGMLRunnerContext* ctx,
+                                 ggml_tensor* x,
+                                 ggml_tensor* pe,
+@@ -4219,7 +4302,7 @@ namespace WAN {
+             blocks["norm1"]     = std::shared_ptr<GGMLBlock>(new LayerNorm(dim, eps, false));
+             blocks["self_attn"] = std::shared_ptr<GGMLBlock>(new WanSelfAttention(dim, num_heads, qk_norm, eps));
+             if (cross_attn_norm) {
+-                blocks["norm3"] = std::shared_ptr<GGMLBlock>(new LayerNorm(dim, eps, true));
++                blocks["norm3"] = std::shared_ptr<GGMLBlock>(new WanLayerNorm(dim, eps, true));
+             } else {
+                 blocks["norm3"] = std::shared_ptr<GGMLBlock>(new Identity());
+             }
+@@ -4231,9 +4314,22 @@ namespace WAN {
+ 
+             blocks["norm2"] = std::shared_ptr<GGMLBlock>(new LayerNorm(dim, eps, false));
+ 
+-            blocks["ffn.0"] = std::shared_ptr<GGMLBlock>(new Linear(dim, ffn_dim));
++            blocks["ffn.0"] = std::shared_ptr<GGMLBlock>(new WanLinear(dim, ffn_dim));
+             // ffn.1 is nn.GELU(approximate='tanh')
+-            blocks["ffn.2"] = std::shared_ptr<GGMLBlock>(new Linear(ffn_dim, dim));
++            blocks["ffn.2"] = std::shared_ptr<GGMLBlock>(new WanLinear(ffn_dim, dim));
++        }
++
++        // Fused nodes only: how many equal rows the last row of the text context stands for
++        int64_t context_tail_repeats = 1;
++
++        bool fused_nodes_supported(GGMLRunnerContext* ctx) {
++            const ggml_type up = std::dynamic_pointer_cast<WanLinear>(blocks["ffn.0"])->weight_type(), activation = edgedit::ggml_ext::wan_activation_type(up);
++            const ggml_type down = std::dynamic_pointer_cast<WanLinear>(blocks["ffn.2"])->weight_type();
++            auto cross           = std::dynamic_pointer_cast<WanT2VCrossAttention>(blocks["cross_attn"]);
++            return std::dynamic_pointer_cast<WanLayerNorm>(blocks["norm3"]) != nullptr && cross != nullptr &&
++                   edgedit::ggml_ext::wan_activation_type(down) == activation && fused_dit_nodes_supported(ctx, up) && fused_dit_nodes_supported(ctx, down) &&
++                   std::dynamic_pointer_cast<WanSelfAttention>(blocks["self_attn"])->fused_attention_supported(ctx, activation) &&
++                   cross->fused_attention_supported(ctx, activation);
+         }
+ 
+         virtual ggml_tensor* forward(GGMLRunnerContext* ctx,
+@@ -4260,6 +4356,23 @@ namespace WAN {
+             auto ffn_0      = std::dynamic_pointer_cast<Linear>(blocks["ffn.0"]);
+             auto ffn_2      = std::dynamic_pointer_cast<Linear>(blocks["ffn.2"]);
+ 
++            if (x->ne[2] == 1 && context->ne[2] == 1 && fused_nodes_supported(ctx)) {
++                using namespace edgedit::ggml_ext;
++                const ggml_type half = wan_activation_type(std::dynamic_pointer_cast<WanLinear>(blocks["ffn.0"])->weight_type());
++                auto fused_norm3     = std::dynamic_pointer_cast<WanLayerNorm>(blocks["norm3"]);
++                auto fused_cross     = std::dynamic_pointer_cast<WanT2VCrossAttention>(blocks["cross_attn"]);
++                auto y = wan_layer_norm(ctx->ggml_ctx, x, es[1], es[0], true, half);
++                x      = self_attn->forward_fused(ctx, y, nullptr, 1, pe, x, es[2]);
++                x      = fused_cross->forward_fused(ctx, fused_norm3->forward_fused(ctx, x, half), context, context_tail_repeats, nullptr, x, nullptr);
++                y      = wan_layer_norm(ctx->ggml_ctx, x, es[4], es[3], true, half);
++                WanLinearArgs up, down;
++                up.gelu       = true;
++                down.residual = x;
++                down.gate     = es[5];
++                y             = std::dynamic_pointer_cast<WanLinear>(blocks["ffn.0"])->forward_fused(ctx, y, up);
++                return std::dynamic_pointer_cast<WanLinear>(blocks["ffn.2"])->forward_fused(ctx, y, down);
++            }
++
+             // self-attention
+             auto y = norm1->forward(ctx, x);
+             y      = modulate_shift_scale(ctx->ggml_ctx, y, es[0], es[1]);
+@@ -4622,6 +4735,18 @@ namespace WAN {
+             return x;
+         }
+ 
++        // Lets the last row of the context of the next forward() stand for this many equal rows. False when a block cannot do that.
++        bool set_context_tail_repeats(GGMLRunnerContext* ctx, int64_t repeats) {
++            bool ok = params.vace_layers == 0 && params.model_type != "i2v" && !wan_sp_enabled(ctx);
++            for (int i = 0; ok && i < params.num_layers; i++) {
++                ok = std::dynamic_pointer_cast<WanAttentionBlock>(blocks["blocks." + std::to_string(i)])->fused_nodes_supported(ctx);
++            }
++            for (int i = 0; i < params.num_layers; i++) {
++                std::dynamic_pointer_cast<WanAttentionBlock>(blocks["blocks." + std::to_string(i)])->context_tail_repeats = ok ? repeats : 1;
++            }
++            return ok;
++        }
++
+         ggml_tensor* forward_orig(GGMLRunnerContext* ctx,
+                                   ggml_tensor* x,
+                                   ggml_tensor* timestep,
+@@ -5075,6 +5200,28 @@ namespace WAN {
+             wan.get_param_tensors(tensors, prefix);
+         }
+ 
++        // The text context is padded to 512 rows with zeros. Equal rows give equal keys and values, so attention over all of them
++        // equals attention over one that counts as many times: where the blocks support it, upload only the first of them.
++        ggml_tensor* make_context_input(GGMLRunnerContext* runner_ctx, const sd::Tensor<float>& context) {
++            if (!context.empty()) {
++                const int64_t rows = context.dim() > 1 ? context.shape()[1] : 1;
++                const int64_t dim  = context.shape()[0];
++                const float* last  = context.data() + (rows - 1) * dim;
++                int64_t kept       = rows;
++                while (context.numel() == rows * dim && kept > 1 && std::memcmp(context.data() + (kept - 2) * dim, last, dim * sizeof(float)) == 0) {
++                    kept--;
++                }
++                // a compiled graph is reused for contexts of other lengths
++                const bool fixed_shape = wan_env_flag_enabled_or_default("ED_CACHE_COMPILED_GRAPHS", false);
++                if (wan.set_context_tail_repeats(runner_ctx, fixed_shape ? 1 : rows - kept + 1) && !fixed_shape && kept < rows) {
++                    ggml_tensor* input = ggml_new_tensor_3d(compute_ctx, GGML_TYPE_F32, dim, kept, 1);
++                    set_backend_tensor_data(input, context.data());
++                    return input;
++                }
++            }
++            return make_optional_input(context);
++        }
++
+         ggml_cgraph* build_graph(const sd::Tensor<float>& x_tensor,
+                                  const sd::Tensor<float>& timesteps_tensor,
+                                  const sd::Tensor<float>& context_tensor         = {},
+@@ -5087,7 +5234,8 @@ namespace WAN {
+ 
+             ggml_tensor* x               = make_input(x_tensor);
+             ggml_tensor* timesteps       = make_input(timesteps_tensor);
+-            ggml_tensor* context         = make_optional_input(context_tensor);
++            auto runner_ctx              = get_context();
++            ggml_tensor* context         = make_context_input(&runner_ctx, context_tensor);
+             if (context != nullptr) {
+                 ggml_set_name(context, "wan.context");
+             }
+@@ -5112,8 +5260,6 @@ namespace WAN {
+                 x = ggml_concat(compute_ctx, x, c_concat, 3);
+             }
+ 
+-            auto runner_ctx = get_context();
+-
+             ggml_tensor* out = wan.forward(&runner_ctx,
+                                            x,
+                                            timesteps,

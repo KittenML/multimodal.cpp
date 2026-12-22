@@ -320,6 +320,10 @@ if [[ $gpu == rocm ]]; then
     # shortcut. The whole clip is decoded at once when that fits in memory, else in tiles.
     patches+=(edge_wan_hip_vae_fused.patch)
     ggml_patches+=(edge_ggml_hip_conv3d_wmma.patch)
+    # Transformer: linear layers that also apply GELU or the gate and shortcut, layer norm, rotary embedding with key/value
+    # packing, and attention, with activations kept in the 16-bit type of the weights. Padding rows of the text count once.
+    patches+=(edge_wan_hip_dit_fused.patch)
+    ggml_patches+=(edge_ggml_hip_wan_dit_wmma.patch)
 fi
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
@@ -398,6 +402,7 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
         edge_ggml_hip_mmq_bias.patch) printf 'hip_mmq_bias_fusion enabled\n' ;;
         edge_ggml_hip_cpy_index32.patch) printf 'hip_cpy_index32 enabled\n' ;;
         edge_ggml_hip_conv3d_wmma.patch) printf 'hip_conv3d_wmma enabled\n' ;;
+        edge_ggml_hip_wan_dit_wmma.patch) printf 'hip_wan_dit_wmma enabled\n' ;;
         *) continue ;;
     esac >>"$prefix/share/licenses/edge-dit/revisions.txt"
 done
