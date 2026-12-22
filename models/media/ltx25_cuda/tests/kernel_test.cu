@@ -220,7 +220,7 @@ static void block(int TV, int TA) {
         w.TA = TA;
         ck(cudaMemcpy(w.vx, v0.data(), v0.size() * 4, cudaMemcpyHostToDevice));
         ck(cudaMemcpy(w.ax, a0.data(), a0.size() * 4, cudaMemcpyHostToDevice));
-        run_block<X>(b, c, w, blas, nullptr);
+        run_block<X>(b, nullptr, true, c, w, blas, nullptr);
         ck(cudaGetLastError());
         V v = down(w.vx, v0.size());
         const V a = down(w.ax, a0.size());
@@ -285,7 +285,7 @@ static void kernels(const char* format) {
                 y[(size_t)n * D + d] = nx[(size_t)n * D + d] * (1.f + scale.at(row[n], d)) + shift.at(row[n], d);
         const NormOut out{scale.ada, shift.ada, o};
         if (kBF16)
-            ltx_norm_mod_bf16<true><<<N, 128>>>(up(x), D, 1, out, NormOut{});
+            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState{up(x), D}, D, 1, out, NormOut{});
         else
             ltx_norm_mod<X, true><<<N, 128>>>(up(x), D, 1, out, NormOut{});
         check("norm + modulation", dense(down(o, input_size<X>(N, D)), N, D), dense(input<X>(y, N, D), N, D), 1e-3);
@@ -331,6 +331,19 @@ static void kernels(const char* format) {
                 y[(size_t)n * M + m] = r0[(size_t)n * M + m] + (y[(size_t)n * M + m] + bias[m]) * gate.at(row[n], m);
         gemm(a, EpiResid{r, M, up(bias), gate.ada});
         check("GEMM + bias + gate + residual", down(r, r0.size()), y, exact);
+        if (kBF16) {  // the update and the norm after it in one launch: the same bits as in two
+            const size_t n = (size_t)N * M;
+            bf16* o[4];
+            for (bf16*& p : o) p = dev<bf16>(n);
+            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState{r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
+                                                NormOut{shift.ada, scale.ada, o[1]});
+            float* s = up(r0);
+            ltx_norm_mod_bf16<true><<<N, 128>>>(FromGemm{y0, EpiResid{s, M, up(bias), gate.ada}}, M, 2,
+                                                NormOut{scale.ada, shift.ada, o[2]}, NormOut{shift.ada, scale.ada, o[3]});
+            check("residual + norm: residual", down(s, n), down(r, n), 0);
+            for (int i = 0; i < 2; ++i)
+                check("residual + norm: norm", dense(down(o[i + 2], n), N, M), dense(down(o[i], n), N, M), 0);
+        }
     }
     for (const bool with_bias : {false, true}) {  // as the video and the audio feed-forward
         const int M = 4 * D;
@@ -407,7 +420,8 @@ static void kernels(const char* format) {
                 }
         check("query norm + rotary (F16)", half_down(hq, yq.size()), yq, 5e-4);
         check("key norm (F16)", half_down(hk, yk.size()), yk, 5e-4);
-        // The same rows without their bias, inside a wider matrix, as after a BF16 GEMM
+        // The same rows without their bias, inside a wider matrix, as after a BF16 GEMM: the same bits. For BF16 this also
+        // compares the two kernels.
         const int row = 2 * D;
         const V bias = rnd(D, .1f);
         V in((size_t)N * row), sum(x.size());
@@ -424,7 +438,10 @@ static void kernels(const char* format) {
         wide.row = row;
         wide.bias = up(bias);
         wide.out = hk;
-        ltx_qk_norm_rope<DH><<<N, 128>>>(wide, none, D);
+        if (kBF16)
+            ltx_qk_norm_rope_bf16<DH><<<N, 128>>>(wide, none, D);
+        else
+            ltx_qk_norm_rope<DH><<<N, 128>>>(wide, none, D);
         check("the same from a GEMM's output", half_down(hk, yq.size()), y0, 0);
     }
     auto attention = [&](auto dh, const char* name) {
@@ -462,7 +479,8 @@ static void kernels(const char* format) {
                 for (int i = 0; i < P; ++i) y[(size_t)n * E + h * P + i] = (float)(a[i] / sum) * g[(size_t)n * H + h];
             }
         ltx_attn<X, P>
-            <<<dim3((Tq + 127) / 128, B * H), 256, sizeof(AttnSh<P>)>>>(up(q), up(k), up(v), up(g), o, Tq, Tk, H);
+            <<<dim3((Tq + 127) / 128, B * H), 256, ltx25::attn_shared<P>()>>>(up(q), up(k), up(v), up(g), o, Tq, Tk,
+                                                                              H);
         check(name, dense(down(o, input_size<X>(B * Tq, E)), B * Tq, E), dense(input<X>(y, B * Tq, E), B * Tq, E),
               2e-3);
     };
