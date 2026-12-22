@@ -1,0 +1,36 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index 2ad1c405e4b3b5d0837d2707f84813aae96b0598..242a73bac0a0c6287f15bb69e36f463e74b19533 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -76,6 +76,7 @@
+ #endif
+ #ifdef ED_ENABLE_CUDA_CONV3D
+ #include "ed_cuda_conv3d.h"
++#include "ed_cuda_wan_dit.h"
+ #endif
+ #ifdef ED_ENABLE_CUDNN_CONV_TRANSPOSE_1D
+ #include "ed_cudnn_conv_transpose_1d.h"
+@@ -6368,6 +6369,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+             ggml_cuda_op_rope_back(ctx, dst);
+             break;
+         case GGML_OP_CUSTOM:
++#ifdef ED_ENABLE_CUDA_CONV3D
++            if (ed_cuda_wan_dit_compute(ctx, dst)) {
++                break;
++            }
++#endif
+             if (edgedit::parallel::sp_recv_placeholder_custom_compute(dst)) {
+                 break;
+             }
+@@ -9051,6 +9057,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+             return ggml_is_contiguous(op->src[0]);
+             break;
+         case GGML_OP_CUSTOM:
++#ifdef ED_ENABLE_CUDA_CONV3D
++            if (ed_cuda_wan_dit_supported(op)) {
++                return true;
++            }
++#endif
+             if (edgedit::parallel::sp_recv_placeholder_custom_supported(op)) {
+                 return true;
+             }
