@@ -855,7 +855,8 @@ def image_form(router):
     assert "mask" in expect_error(form(*fields, first, ("mask", b"x", "mask.png")), 400)["message"]
     assert "UTF-8" in expect_error(form(("model", b"flux", None), ("prompt", b"\xff", None), first), 400)["message"]
     big = ("image", b"\x89PNG" + bytes(14 << 20), "big.png")
-    assert expect_error(form(*fields, big), 413)["code"] == "request_too_large"
+    assert len(expect_ok(form(*fields, big))["request"]["image"]) > 18 << 20
+    assert expect_error(form(*fields, big, big), 413)["code"] == "request_too_large"
     expect_error(form(*fields, path=IMAGES), 415)
     # The body of a rejected upload is never read. The connection must still end cleanly, or the client loses the answer.
     with socket.create_connection(("127.0.0.1", router.port), timeout=4) as conn:
