@@ -7,6 +7,7 @@
 #include "minimax_h3_vae.h"
 #include "minimax_h3_vision.h"
 #include "minimax_h3_weights.h"
+#include "registered_memory.h"
 #include "weight_ring.h"
 
 #include <ggml-alloc.h>
@@ -376,10 +377,9 @@ class RequestModulation {
 class DenoisingLayers {
  public:
   DenoisingLayers(ggml_backend_t backend, const MiniMaxH3Weights& model) : compute_(backend), model_(model) {
-    if (!model.release_after_upload()) {  // those uploads release mapped pages as soon as they have finished
-      auto* device = ggml_backend_get_device(backend);
-      if (const Event event(ggml_backend_event_new(device)); event) copy_.reset(ggml_backend_dev_init(device, nullptr));
-    }
+    auto* device = ggml_backend_get_device(backend);
+    if (!is_cuda(device) || model.release_after_upload()) return;  // those uploads release mapped pages when they finish
+    if (const Event event(ggml_backend_event_new(device)); event) copy_.reset(ggml_backend_dev_init(device, nullptr));
   }
   ~DenoisingLayers() {
     if (copy_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
@@ -1086,7 +1086,8 @@ class MiniMaxH3ImageRuntime::Impl {
         prompt_cache_entries_(prompt_cache_entries) {
     if (resident_denoising_layers > kLayerCount) throw std::invalid_argument("MiniMax-H3 has fifty denoising layers");
     auto* device = ggml_backend_get_device(backend_.get());
-    if (WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
+    // Measured on NVIDIA GPUs only; the other backends upload a layer and then compute with it.
+    if (is_cuda(device) && WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
     // Host-visible memory (CPU, unified memory) holds the weights in place instead (place()).
     if (!ggml_backend_buft_is_host(ggml_backend_get_default_buffer_type(backend_.get())))
       layers_ = std::make_unique<DenoisingLayers>(backend_.get(), transformer_);
