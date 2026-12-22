@@ -53,7 +53,7 @@ def main(executable, published_catalog=None, backend="cpu"):
                 ["run", "ltx-2.5:f32", "a kite", "--device", "cuda:0"],
                 2,
                 "ltx-2.5:f32 is not available on CUDA",
-                "available here: q8_0 (default), q4_k",
+                "available here: q8_0 (default), bf16, q4_k",
             ),
             (
                 ["run", "ltx-2.5", "a kite", "--device", "cuda:0", "--set", "frames=9999"],
