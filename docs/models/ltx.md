@@ -158,9 +158,11 @@ The two denoisers round differently, so the same request and seed can give a sli
 
 Under WSL2 our denoiser is off by default, because it does not notice when Windows moves its weights out of GPU memory to make room for another program, and the clip then takes much longer. If no other program uses much of the card, turn it on with `ED_LTX_FUSED_DIT=1`. The native Windows build does not contain it.
 
-On a card with about 75 GiB of free memory when the server starts, for example an 80 GB card that nothing else uses, `ltx-2.5:bf16` keeps everything loaded between clips: our denoiser, the text encoder and the video and audio decoders. Clips are then faster, and the waiting server holds about 64 GiB that other programs cannot use. If another program takes memory later, the denoiser's weights are loaded for every clip again. With less free memory at the start, the text encoder and the decoders are loaded only when needed. Our denoiser then still keeps its weights, about 36 GiB, when about 66 GiB are free. `q8_0` never keeps them, because its default limit of 23.3 GiB is too low for that.
+On a card with about 75 GiB of free memory when the model loads, for example an 80 GB card that nothing else uses, `ltx-2.5:bf16` keeps everything loaded between clips: our denoiser, the text encoder and the video and audio decoders. Clips are then faster, and the waiting server holds about 64 GiB that other programs cannot use. If another program takes memory later, the denoiser's weights are loaded for every clip again. With less free memory when it loads, the text encoder and the decoders are loaded only when needed. Our denoiser then still keeps its weights, about 36 GiB, when about 66 GiB are free. `q8_0` never keeps them, because its default limit of 23.3 GiB is too low for that.
 
-To make the waiting server hold less memory, set `ED_LTX_FUSED_DIT=0`; clips then take longer. If you run `multimodal-server` with your own config file, a lower `max_vram_gb` works too, at the cost of loading the weights for every clip.
+`multimodal serve` unloads the model five minutes after its last request (`--keep-alive`). It counts `ltx-2.5:bf16` as 38 GB against `--max-memory`, so if you raise that limit to keep other models loaded beside it, set `ED_LTX_FUSED_DIT=1`. The text encoder and the decoders are then loaded only when needed, and the waiting server holds about 36 GiB.
+
+To hold even less, set `ED_LTX_FUSED_DIT=0`; clips then take longer. If you run `multimodal-server` with your own config file, a lower `max_vram_gb` works too, at the cost of loading the weights for every clip.
 
 On Apple silicon with 16 GB of memory, use `ltx-2.5:q4_k` with its default offload settings. It is the only Metal precision and uses about 7.7 GB of peak process memory.
 
