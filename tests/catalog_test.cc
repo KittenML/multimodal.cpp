@@ -142,13 +142,11 @@ int main(int argc, char** argv) {
         {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
         {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
         {"ED_LTX_COMPACT_MODULATION", "1"},
+        {"ED_LTX_FUSED_DIT", "auto"},
     });
-    require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
-            "LTX Q4_K CUDA runner environment should keep the denoiser on the GPU between steps");
-    cuda_env.insert({"ED_LTX_FUSED_DIT", "auto"});
-    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
-                mm::runner_environment(ltx_bf16, "cuda", path) == cuda_env,
-            "LTX Q8_0 and BF16 CUDA runner environments should also use the fused denoiser");
+    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+      require(mm::runner_environment(ltx.precisions.at(tag), "cuda", path) == cuda_env,
+              "LTX CUDA runner environment should keep the denoiser on the GPU between steps and use the fused one");
 #ifndef _WIN32
     setenv("ED_LTX_FUSED_DIT", "0", 1);
     require(mm::runner_environment(ltx_q8, "cuda", path).at("ED_LTX_FUSED_DIT") == "0",

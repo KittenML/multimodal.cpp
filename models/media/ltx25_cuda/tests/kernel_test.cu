@@ -127,6 +127,34 @@ static V dense(const std::vector<XStage>& t, int N, int K) {
         }
     return d;
 }
+// Q4_K and Q5_K: the tile of row r and column k, and where its value is
+template <class Stage>
+static Stage& tile_at(std::vector<Stage>& t, int r, int k, int K, int& i) {
+    i = (r & 127) * 64 + (((k % 64 / 16) ^ ((r >> 1) & 3)) << 4) + k % 16;
+    return t[(size_t)(r / 128) * (K / 64) + k / 64];
+}
+// Random blocks in the file's format, and the weights they stand for (see ggml's dequantize_row_q4_K and q5_K)
+static std::vector<uint8_t> kquant(int type, int M, int K, V* w = nullptr) {
+    const bool q5 = type == GGML_TYPE_Q5_K;
+    const size_t bytes = q5 ? 176 : 144, n = (size_t)M * (K / 256);
+    std::vector<uint8_t> b(n * bytes);
+    for (auto& x : b) x = (uint8_t)rng();
+    if (w) w->resize(n * 256);
+    for (size_t i = 0; i < n; ++i) {
+        uint8_t* p = &b[i * bytes];
+        const half scale[2] = {__float2half(1e-4f * (1 + i % 7)), __float2half((q5 ? 1.6e-3f : 8e-4f) * (1 + i % 5))};
+        memcpy(p, scale, 4);
+        const uint8_t *s = p + 4, *high = p + 16, *low = p + (q5 ? 48 : 16);
+        for (int k = 0; w && k < 256; ++k) {
+            const int g = k / 32, l = k % 32;
+            const int sc = g < 4 ? s[g] & 63 : (s[g + 4] & 15) | (s[g - 4] >> 6) << 4;
+            const int mn = g < 4 ? s[g + 4] & 63 : s[g + 4] >> 4 | (s[g] >> 6) << 4;
+            const int q = (low[g / 2 * 32 + l] >> (g & 1) * 4 & 15) | (q5 ? (high[l] >> g & 1) << 4 : 0);
+            (*w)[i * 256 + k] = __half2float(scale[0]) * sc * q - __half2float(scale[1]) * mn;
+        }
+    }
+    return b;
+}
 // x as the input of a GEMM: an XStage or BF16
 template <class X>
 static std::vector<X> input(const V& x, int N, int K) {
@@ -162,11 +190,17 @@ static V matmul(const V& W, const V& X, int M, int N, int K) {
 // Two blocks with more audio than video tokens, and the other way round: the same result from buffers that Work::init
 // sizes and from buffers sized for the longest input. A buffer that is too small runs into the next one and changes it.
 template <class X>
-static void block(int TV, int TA) {
+static void block(int TV, int TA, int type) {
     using namespace ltx25;
     const int B = 2, TC = 200;
     static const WStage tile = tiles<WStage>(quant(rnd(128 * 64, .02f), 128, 64, true))[0];
-    auto mat = [](int M, int K) {
+    Block b;
+    auto mat = [&](int M, int K) {
+        if (ltx25::is_kquant(type)) {
+            b.mats.push_back({up(kquant(type, M, K)), M, K, type, b.tiles});
+            b.tiles += (size_t)(M + 127) / 128 * (K / 64);
+            return b.mats.back();
+        }
         if (std::is_same<X, bf16>::value) return Mat{up(input<bf16>(rnd((size_t)M * K, .02f), M, K)), M, K};
         return Mat{up(std::vector<WStage>((size_t)(M + 127) / 128 * (K / 64), tile)), M, K};
     };
@@ -190,7 +224,6 @@ static void block(int TV, int TA) {
         p.b_out = table(DQ);
         return p;
     };
-    Block b;
     b.v1 = proj(kDV, kDV, kDV, true);
     b.v2 = proj(kDV, kDV, kDV, false);
     b.a1 = proj(kDA, kDA, kDA, true);
@@ -229,7 +262,7 @@ static void block(int TV, int TA) {
         P.plan = true;
         for (int pass : {0, 1}) {
             if (pass) P.reserve(P.bytes + (1 << 20));
-            w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC);
+            w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC, b.tiles);
             a = n < 0 ? w.audio(P, beside) : w;
         }
         w.TV = a.TV = TV;
@@ -270,9 +303,10 @@ static void failed_allocation() {
 }
 
 template <class X>
-static void kernels(const char* format) {
+static void kernels(const char* format, int type) {
     using ltx25::input_size;
     constexpr bool kBF16 = std::is_same<X, bf16>::value;
+    const bool kquants = ltx25::is_kquant(type);
     const double exact = 2e-6;
     printf("-- %s weights\n", format);
     ltx25::Blas blas;
@@ -315,6 +349,29 @@ static void kernels(const char* format) {
     bf16* y0 = dev<bf16>((size_t)N * 4 * D);
     // Random weights of M rows: on the device, and the values they hold
     auto weights = [&](int M, V& dense_w) {
+        if (kquants) {
+            const size_t n = (size_t)(M + 127) / 128 * (D / 64);
+            KStage* t = dev<KStage>(n);
+            V stored;
+            const auto run = [&](auto* kernel) {
+                kernel<<<dim3((M + 127) / 128, D / 256), 128>>>((const uint4*)up(kquant(type, M, D, &stored)), t, M, D);
+            };
+            run(type == GGML_TYPE_Q5_K ? ltx_tile_k<5> : ltx_tile_k<4>);
+            auto tiles = down(t, n);
+            dense_w.resize((size_t)M * D);
+            float worst = 0;
+            for (int m = 0, at; m < M; ++m)
+                for (int k = 0; k < D; ++k) {
+                    const KStage& s = tile_at(tiles, m, k, D, at);
+                    const float d = __half2float(s.D[m & 127]);
+                    dense_w[(size_t)m * D + k] = s.v[at] * d;
+                    worst = std::fmax(worst, std::fabs(s.v[at] * d - stored[(size_t)m * D + k]) / d);
+                }
+            bad += !(worst < .6f);
+            printf("%-34s off by up to %.2f steps (limit 0.6) %s\n", "weights as int8", worst,
+                   worst < .6f ? "ok" : "FAILED");
+            return ltx25::Mat{t, M, D, type};
+        }
         const V w = rnd((size_t)M * D, .02f);
         if (kBF16) {
             const auto t = input<bf16>(w, M, D);
@@ -326,10 +383,13 @@ static void kernels(const char* format) {
         return ltx25::Mat{up(tiles<WStage>(q)), M, D};
     };
     auto gemm = [&](const ltx25::Mat& a, auto e) {
-        if (kBF16) {
+        if constexpr (kBF16) {
             blas.run(a, gx, y0, N, false, nullptr);
             ltx_epilogue<<<N, 128>>>(y0, a.M, 0, e);
-        } else
+        } else if (kquants)
+            ltx_gemm_k<<<(a.M + 127) / 128 * ((N + 127) / 128), 256, sizeof(KSh)>>>((const KStage*)a.w, (const XStage*)gx,
+                                                                                    a.M, N, D, e);
+        else
             ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh)>>>(
                 (const WStage*)a.w, (const XStage*)gx, a.M, N, D, e);
     };
@@ -522,14 +582,16 @@ static void kernels(const char* format) {
     attention(std::integral_constant<int, 128>{}, "attention, 128 per head");
     attention(std::integral_constant<int, 64>{}, "attention, 64 per head");
     ck(cudaGetLastError());
-    block<X>(40, 150);
-    block<X>(150, 40);
+    block<X>(40, 150, type);
+    block<X>(150, 40, type);
 }
 
 int main() {
     ltx25::allow_shared_memory();
-    kernels<XStage>("Q8_0");
-    kernels<bf16>("BF16");
+    kernels<XStage>("Q8_0", GGML_TYPE_Q8_0);
+    kernels<bf16>("BF16", GGML_TYPE_BF16);
+    kernels<XStage>("Q4_K", GGML_TYPE_Q4_K);
+    kernels<XStage>("Q5_K", GGML_TYPE_Q5_K);
     failed_allocation();
     printf(bad ? "%d checks FAILED\n" : "all checks passed\n", bad);
     return bad != 0;
