@@ -416,7 +416,7 @@ std::string validate_param(const Model& model, const Param& param, const json& v
       voices.remove_prefix(plus + 1);
     }
   }
-  if (type == "size") {
+  if (type == "size" && !contains(param.values, text)) {
     const auto separator = text.find('x');
     if (separator == std::string::npos) return used + " must be WIDTHxHEIGHT" + model_name;
     const auto width = dimension(std::string_view(text).substr(0, separator));
@@ -707,6 +707,19 @@ std::map<std::string, std::string> runner_environment(const Precision& precision
   return result;
 }
 
+std::string param_name(const Model& model, std::string_view name) {
+  if (!model.params.contains(std::string(name)))
+    for (const auto& [key, param] : model.params)
+      if (param.server == name) return key;
+  return std::string(name);
+}
+
+void set_threads(json& model_config, int threads) {
+  auto& options = model_config["options"];
+  options["threads"] = threads;
+  if (options.contains("text_threads")) options["text_threads"] = threads;
+}
+
 std::string validate_request(const Model& model, const json& params, const json& inputs,
                              std::string_view task) {
   if (task.empty() && !model.tasks.empty()) task = model.tasks.front();
@@ -913,7 +926,8 @@ std::string render_show(const Model& model) {
     for (const auto& [key, param] : model.params) {
       auto values = join(param.values);
       if (param.min || param.max)
-        values = (param.min ? number(*param.min) : "-") + " to " + (param.max ? number(*param.max) : "-");
+        values = (param.min ? number(*param.min) : "-") + " to " + (param.max ? number(*param.max) : "-") +
+                 (values.empty() ? "" : " or " + values);
       auto default_value = param.def.is_string() ? param.def.get<std::string>() : param.def.dump();
       if (param.def.is_number_integer() && (param.type == "float" || param.type == "number"))
         default_value += ".0";
