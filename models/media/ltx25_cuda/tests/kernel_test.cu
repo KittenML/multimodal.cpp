@@ -149,7 +149,7 @@ static V matmul(const V& W, const V& X, int M, int N, int K) {
     return y;
 }
 
-// One block with more audio than video tokens, and the other way round: the same result from buffers that Work::init
+// Two blocks with more audio than video tokens, and the other way round: the same result from buffers that Work::init
 // sizes and from buffers sized for the longest input. A buffer that is too small runs into the next one and changes it.
 template <class X>
 static void block(int TV, int TA) {
@@ -209,25 +209,34 @@ static void block(int TV, int TA) {
     Blas blas;
     blas.open();
     std::vector<V> out;
-    for (int n : {0, std::max({TV, TA, TC})}) {
+    cudaStream_t beside;
+    ck(cudaStreamCreate(&beside));
+    for (int n : {0, std::max({TV, TA, TC}), -1}) {  // -1: BF16 only, audio on a stream of its own, two blocks
+        if (n < 0 && !std::is_same<X, bf16>::value) break;
         Pool P;
-        Work w;
+        Work w, a;
         P.plan = true;
-        w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC);
-        P.reserve(P.bytes + (1 << 20));
-        w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC);
-        w.TV = TV;
-        w.TA = TA;
+        for (int pass : {0, 1}) {
+            if (pass) P.reserve(P.bytes + (1 << 20));
+            w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC);
+            a = n < 0 ? w.audio(P, beside) : w;
+        }
+        w.TV = a.TV = TV;
+        w.TA = a.TA = TA;
         ck(cudaMemcpy(w.vx, v0.data(), v0.size() * 4, cudaMemcpyHostToDevice));
         ck(cudaMemcpy(w.ax, a0.data(), a0.size() * 4, cudaMemcpyHostToDevice));
-        run_block<X>(b, nullptr, true, c, w, blas, nullptr);
+        run_block<X>(b, &b, 0, c, w, a, blas);
+        run_block<X>(b, nullptr, 1, c, w, a, blas);
         ck(cudaGetLastError());
         V v = down(w.vx, v0.size());
-        const V a = down(w.ax, a0.size());
-        v.insert(v.end(), a.begin(), a.end());
+        const V va = down(w.ax, a0.size());
+        v.insert(v.end(), va.begin(), va.end());
         out.push_back(v);
     }
-    check(TV < TA ? "block, more audio tokens" : "block, more video tokens", out[0], out[1], 0);
+    ck(cudaStreamDestroy(beside));
+    const std::string s = TV < TA ? "blocks, more audio tokens" : "blocks, more video tokens";
+    check(s.c_str(), out[0], out[1], 0);
+    if (out.size() > 2) check((s + ", 2 streams").c_str(), out[2], out[0], 0);
 }
 // After a failed allocation we hand the clip over to ggml, which must not find our error.
 static void failed_allocation() {

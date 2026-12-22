@@ -385,12 +385,15 @@ size_t input_size(int N, int K) {
     return std::is_same<X, bf16>::value ? (size_t)N * K : (size_t)(N + 127) / 128 * (K / 64);
 }
 struct Work {  // buffers shared by all blocks
+    cudaStream_t st = nullptr;
     int B, TV, TA, TC;
     void *X1, *X2, *Xc, *Xf, *XA1, *XA2;  // GEMM inputs
     float *q = nullptr, *k = nullptr;     // Q8_0 only
     bf16* y = nullptr;                    // BF16 only: the output of a GEMM
     float *g, *vx, *ax;
     half *hq, *hk, *hv;
+    // Context inputs that each modality makes for the other, for even and for odd blocks
+    void *v_for_a[2], *a_for_v[2];
     template <class X>
     void init(Pool& P, int b, int tv, int ta, int tc) {
         B = b;
@@ -418,6 +421,26 @@ struct Work {  // buffers shared by all blocks
         hv = P.get<half>((size_t)B * T * kDV);
         vx = P.get<float>((size_t)B * TV * kDV);
         ax = P.get<float>((size_t)B * TA * kDA);
+        v_for_a[0] = v_for_a[1] = Xf;
+        a_for_v[0] = a_for_v[1] = XA1;
+    }
+    // BF16 only: buffers for the audio kernels on a stream of their own. They then run beside the video kernels, on SMs
+    // that those leave idle, for example in a GEMM's last round. The states and the GEMM inputs stay shared. What one
+    // modality makes for the other has two buffers: block i + 1 may write while block i is still read.
+    Work audio(Pool& P, cudaStream_t s) {
+        for (void*& p : v_for_a) p = P.get<bf16>((size_t)B * TV * kDV);
+        for (void*& p : a_for_v) p = P.get<bf16>((size_t)B * TA * kDA);
+        Work a = *this;
+        const size_t T = std::max({TV, TA, TC});
+        a.st = s;
+        a.Xc = P.get<bf16>((size_t)B * TC * kDA);
+        a.Xf = P.get<bf16>((size_t)B * TA * 4 * kDA);
+        a.y = P.get<bf16>(B * std::max((size_t)TA * (3 * kDA + kH), T * 2 * kDA));
+        a.g = P.get<float>((size_t)B * TA * kH);
+        a.hq = P.get<half>((size_t)B * TA * kDA);
+        a.hk = P.get<half>(B * T * kDA);
+        a.hv = P.get<half>(B * T * kDA);
+        return a;
     }
 };
 // Shared memory of one ltx_attn block. sm_90a code runs on compute capability 9.0 only and has a larger layout there.
@@ -456,8 +479,10 @@ class Blas {
     };
     // Its best algorithms need less than 1 KB. With no workspace at all it picks others, up to 31% slower.
     static constexpr size_t kWork = 1u << 20;
+    static constexpr int kStreams = 2;  // each has a workspace: GEMMs of two streams can run at the same time
     cublasLtHandle_t h_ = nullptr;
     void* work_ = nullptr;
+    std::map<cudaStream_t, int> streams_;
     std::map<std::array<int, 4>, Plan> plans_;  // made once for each shape
     std::map<std::array<int, 4>, int> first_;
     const Plan& plan(int M, int K, int N, bool gelu) {
@@ -527,7 +552,7 @@ class Blas {
     }
     void open() {
         LTX_CK(cublasLtCreate(&h_));
-        work_ = device_alloc(kWork);
+        work_ = device_alloc(kStreams * kWork);
     }
     void run(const Mat& a, const void* x, void* y, int N, bool gelu, cudaStream_t st) {
         const int n = first(a.M, a.K, N, gelu);
@@ -539,17 +564,34 @@ class Blas {
         const Plan& p = plan(a.M, a.K, n, gelu);
         x = (const bf16*)x + (size_t)n0 * a.K;
         y = (bf16*)y + (size_t)n0 * a.M;
+        const int i = streams_.emplace(st, (int)streams_.size()).first->second;
+        if (i >= kStreams) throw std::runtime_error("LTX-2.5: more streams than cuBLAS workspaces");
         const float one = 1.f, zero = 0.f;
-        LTX_CK(cublasLtMatmul(h_, p.op, &one, a.w, p.w, x, p.x, &zero, y, p.y, y, p.y, &p.best.algo, work_,
-                              p.best.workspaceSize, st));
+        LTX_CK(cublasLtMatmul(h_, p.op, &one, a.w, p.w, x, p.x, &zero, y, p.y, y, p.y, &p.best.algo,
+                              (char*)work_ + i * kWork, p.best.workspaceSize, st));
     }
 };
 
 // One transformer block for a batch of w.B; updates w.vx and w.ax in place.
 // Input: XStage for Q8_0 weights, bf16 for BF16. A block's last updates also make the first inputs of the next block.
+// i: the number of the block. video, audio: the same, or two streams for BF16 weights; see Work::audio.
 template <class Input>
-void run_block(const Block& b, const Block* next, bool first, const Cond& c, const Work& w, Blas& blas,
-               cudaStream_t st) {
+void run_block(const Block& b, const Block* next, int i, const Cond& c, const Work& video, const Work& audio,
+               Blas& blas) {
+    Work w = video;  // the buffers and the stream that the functions below use
+    cudaStream_t st = video.st;
+    auto now = [&](const Work& x) {
+        w = x;
+        st = x.st;
+    };
+    auto wait = [&](const Work& x, const Work& y) {  // what x does next starts after what y has done so far
+        if (x.st == y.st) return;
+        cudaEvent_t e;
+        LTX_CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+        LTX_CK(cudaEventRecord(e, y.st));
+        LTX_CK(cudaStreamWaitEvent(x.st, e));
+        LTX_CK(cudaEventDestroy(e));
+    };
     const int B = w.B, TV = w.TV, TA = w.TA, TC = w.TC, DV = kDV, DA = kDA, H = kH;
     constexpr bool kBF16 = std::is_same<Input, bf16>::value;
     auto gemm = [&](const Mat& a, const void* x, int N, auto e) {
@@ -649,32 +691,42 @@ void run_block(const Block& b, const Block* next, bool first, const Cond& c, con
     auto first_a = [&](const Block& n) {
         return NormOut{{n.sa + DA, c.a_mod + DA, 9 * DA, c.idx_0}, {n.sa, c.a_mod, 9 * DA, c.idx_0}, w.XA1};
     };
-    if (first) {
+    if (i == 0) {
         norm(w.vx, B * TV, DV, first_v(b));
         norm(w.ax, B * TA, DA, first_a(b));
+        wait(audio, video);
     }
+    void *const v_for_a = video.v_for_a[i % 2], *const a_for_v = video.a_for_v[i % 2];
     // video self-attention, then video to text. Both directions between video and audio read the state from after that,
     // so the two inputs of each stream are made in one pass.
     self(b.v1, w.vx, TV, w.X1, w.X2, V(2), c.v_cos, c.v_sin, {V(7), V(6), w.X1});
     context(c.v_ctx, B * TC, DV,
             {Ada{b.pv + DV, c.v_pmod + DV, 2 * DV, c.idx_0}, Ada{b.pv, c.v_pmod, 2 * DV, c.idx_0}, w.Xc});
     cross(b.v2, w.vx, DV, TV, TC, w.X1, w.Xc, w.X2, V(8), nullptr, nullptr, nullptr, nullptr, {CV(0), CV(1), w.X1},
-          {CV(2), CV(3), w.Xf});
+          {CV(2), CV(3), v_for_a});
     // audio self-attention, then audio to text
+    now(audio);
     self(b.a1, w.ax, TA, w.XA1, w.XA2, A(2), c.a_cos, c.a_sin, {A(7), A(6), w.XA1});
     context(c.a_ctx, B * TC, DA,
             {Ada{b.pa + DA, c.a_pmod + DA, 2 * DA, c.idx_0}, Ada{b.pa, c.a_pmod, 2 * DA, c.idx_0}, w.Xc});
-    cross(b.a2, w.ax, DA, TA, TC, w.XA1, w.Xc, w.XA2, A(8), nullptr, nullptr, nullptr, nullptr, {CA(0), CA(1), w.XA1},
+    cross(b.a2, w.ax, DA, TA, TC, w.XA1, w.Xc, w.XA2, A(8), nullptr, nullptr, nullptr, nullptr, {CA(0), CA(1), a_for_v},
           {CA(2), CA(3), w.XA2});
-    cross(b.av, w.vx, DV, TV, TA, w.X1, w.XA1, w.X2, Ada{b.cv + 4 * DV, c.v_cgate, DV, c.idx_0}, c.vc_cos, c.vc_sin,
+    wait(audio, video);
+    wait(video, audio);
+    now(video);
+    cross(b.av, w.vx, DV, TV, TA, w.X1, a_for_v, w.X2, Ada{b.cv + 4 * DV, c.v_cgate, DV, c.idx_0}, c.vc_cos, c.vc_sin,
           c.ac_cos, c.ac_sin, {V(4), V(3), w.X1});
-    cross(b.va, w.ax, DA, TA, TV, w.XA2, w.Xf, w.XA1, Ada{b.ca + 4 * DA, c.a_cgate, DA, c.idx_0}, c.ac_cos, c.ac_sin,
+    now(audio);
+    cross(b.va, w.ax, DA, TA, TV, w.XA2, v_for_a, w.XA1, Ada{b.ca + 4 * DA, c.a_cgate, DA, c.idx_0}, c.ac_cos, c.ac_sin,
           c.vc_cos, c.vc_sin, {A(4), A(3), w.XA1});
     // feed-forward, video then audio
+    now(video);
     gemm_gelu(b.f1, w.X1, B * TV, nullptr);
     update(b.f2, w.Xf, B * TV, EpiResid{w.vx, DV, nullptr, V(5)}, next ? first_v(*next) : NormOut{});
+    now(audio);
     gemm_gelu(b.g1, w.XA1, B * TA, b.bg1);
     update(b.g2, w.Xf, B * TA, EpiResid{w.ax, DA, b.bg2, A(5)}, next ? first_a(*next) : NormOut{});
+    if (!next) wait(video, audio);
 }
 
 // ---- outside the blocks ----
@@ -753,11 +805,11 @@ class Dit {
     uint8_t* mark_;
     float *v_emb_, *a_emb_;
     Pool weights, clip;
-    Work w;
+    Work w, wa_;
     Cond c{};
     // latents [T][128]; velocities [B][T][128], row 0 conditional
     float *v_lat = nullptr, *a_lat = nullptr, *v_vel = nullptr, *a_vel = nullptr;
-    cudaStream_t st = nullptr;
+    cudaStream_t st = nullptr, audio_st_ = nullptr;
     Src find(const std::string& n) const {
         auto i = t_.find(n);
         if (i == t_.end()) throw std::runtime_error("LTX-2.5: the GGUF has no tensor " + n);
@@ -786,6 +838,7 @@ class Dit {
         ggml_free(gc);
         LTX_CK(cublasCreate(&bl_));
         LTX_CK(cudaStreamCreate(&st));
+        LTX_CK(cudaStreamCreate(&audio_st_));
         LTX_CK(cublasSetStream(bl_, st));
         allow_shared_memory();
         type_ = find("transformer_blocks.0.attn1.to_q.weight").type;
@@ -800,7 +853,8 @@ class Dit {
     ~Dit() {
         drop_request();
         if (bl_) cublasDestroy(bl_);
-        if (st) cudaStreamDestroy(st);
+        for (cudaStream_t s : {st, audio_st_})
+            if (s) cudaStreamDestroy(s);
         gguf_free(g_);
         close(fd_);
     }
@@ -1030,6 +1084,8 @@ class Dit {
         c.v_ctx = (float*)up(v_ctx, (size_t)B * r.tc * kDV * 4);
         c.a_ctx = (float*)up(a_ctx, (size_t)B * r.tc * kDA * 4);
         bf16_weights() ? w.init<bf16>(P, B, r.tv, r.ta, r.tc) : w.init<XStage>(P, B, r.tv, r.ta, r.tc);
+        w.st = st;
+        wa_ = bf16_weights() ? w.audio(P, audio_st_) : w;
         v_lat = P.get<float>((size_t)r.tv * 128);
         a_lat = P.get<float>((size_t)r.ta * 128);
         v_vel = P.get<float>((size_t)B * r.tv * 128);
@@ -1045,7 +1101,7 @@ class Dit {
         ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, w.ax, kDA, w.TA);
         for (int i = 0; i < kBlocks; ++i) {
             const auto run = bf16_weights() ? run_block<bf16> : run_block<XStage>;
-            run(b_[i], i + 1 < kBlocks ? &b_[i + 1] : nullptr, i == 0, c, w, blas_, st);
+            run(b_[i], i + 1 < kBlocks ? &b_[i + 1] : nullptr, i, c, w, wa_, blas_);
         }
         ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(w.vx, vtab_, v_emb_, c.idx_v, kDV);
         linear(vout_, w.vx, v_vel, 128, kDV, w.B * w.TV);
