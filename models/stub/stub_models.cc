@@ -351,6 +351,7 @@ class StubAsr final : public vc::ModelInstance {
   }
 
   Status asr_submit(const vc::RequestHandle& h, const mm_asr_params& p) override {
+    if (refused(p)) return Status::Error(MM_ERR_OVERLOADED, "too many requests");
     auto job = open(h, p);
     job->bytes = p.audio_len;
     job->closed = true;
@@ -358,6 +359,7 @@ class StubAsr final : public vc::ModelInstance {
     return Status::Ok();
   }
   Status asr_stream_open(const vc::RequestHandle& h, const mm_asr_params& p) override {
+    if (refused(p)) return Status::Error(MM_ERR_OVERLOADED, "too many requests");
     open(h, p);
     return Status::Ok();
   }
@@ -411,6 +413,8 @@ class StubAsr final : public vc::ModelInstance {
   }
 
  private:
+  // Every second request with the prompt "busy" is refused, so the second part of a long recording is.
+  bool refused(const mm_asr_params& p) { return p.prompt && std::string_view(p.prompt) == "busy" && busy_++ % 2; }
   std::shared_ptr<AsrJob> open(const vc::RequestHandle& h, const mm_asr_params& p) {
     auto job = std::make_shared<AsrJob>();
     job->id = h.id;
@@ -455,6 +459,7 @@ class StubAsr final : public vc::ModelInstance {
   vc::EventSink* sink_;
   std::mutex mu_;
   std::map<uint64_t, std::shared_ptr<AsrJob>> jobs_;
+  std::atomic<unsigned> busy_{0};
   Worker worker_;
 };
 

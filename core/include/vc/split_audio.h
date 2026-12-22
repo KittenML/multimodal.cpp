@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace vc {
@@ -47,5 +49,33 @@ inline std::vector<AudioPiece> split_audio(std::span<const float> pcm, size_t li
   }
   return pieces;
 }
+
+// Finds where to end a piece of 16 kHz audio that is still coming in. In the last 15 seconds before the limit, a piece
+// ends as soon as 0.3 seconds are quiet next to the rest of it. What counts as quiet grows up to the limit.
+class LiveCut {
+ public:
+  // The next audio of the piece. Returns how much of it the piece takes when it ends there.
+  std::optional<size_t> feed(std::span<const float> pcm, size_t limit) {
+    constexpr size_t kTenth = 1600;
+    const size_t search = std::min<size_t>(limit / 2, 150 * kTenth);
+    for (size_t i = 0; limit && i < pcm.size(); ++i) {
+      energy_ += double(pcm[i]) * pcm[i];
+      if (++taken_ % kTenth) continue;
+      levels_.push_back(std::exchange(energy_, 0));
+      if (taken_ + search < limit || levels_.size() < 3) continue;
+      const double level = *std::max_element(levels_.end() - 3, levels_.end());
+      const auto quieter = std::count_if(levels_.begin(), levels_.end(), [&](double other) { return other < level; });
+      const double rise = 1 - double(limit - std::min(limit, taken_)) / double(search);
+      if (taken_ >= limit || double(quieter) < 3 + rise * rise * rise * double(levels_.size())) return i + 1;
+    }
+    return {};
+  }
+  size_t taken() const { return taken_; }
+
+ private:
+  double energy_ = 0;
+  size_t taken_ = 0;
+  std::vector<double> levels_;  // of each tenth of a second
+};
 
 }  // namespace vc

@@ -176,6 +176,8 @@ Use a WebSocket client and wait for `session.created` before sending input.
 - `GET /v1/audio/speech/stream`. Send `{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}` for a complete input. With a compatible model, send `session.config` with the model and voice, then `input_text.append` with each `text` fragment. Send `input_text.commit` to commit buffered text and `input_text.done` to end input. The server sends binary audio and a `speech.done` event.
 - `GET /v1/audio/transcriptions/stream`. Use a model whose guide lists live audio to get text while you speak. Send `{"type":"session.config","session":{"model":"MODEL"}}` with its ID. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta`, `transcript.text.snapshot` (replacement text), and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
 
+A live transcription can go on for hours. If the model takes a limited length of audio at once, such as 60 seconds, the server moves on to the next part at a quiet moment and returns one text. You can send audio faster than it was spoken, up to 10 minutes ahead of the model.
+
 ## Errors
 
 HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. Invalid requests return 400, unknown model IDs return 404, and models that need to be pulled or cannot load return 503.
