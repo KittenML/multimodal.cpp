@@ -1,0 +1,138 @@
+diff --git a/ggml/src/ggml-cpu/vec.cpp b/ggml/src/ggml-cpu/vec.cpp
+--- a/ggml/src/ggml-cpu/vec.cpp
++++ b/ggml/src/ggml-cpu/vec.cpp
+@@ -1,6 +1,9 @@
+ #include "vec.h"
+ 
+ #include <cassert>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ 
+ // precomputed gelu table for f16 (128 KB)
+ ggml_fp16_t ggml_table_gelu_f16[1 << 16];
+@@ -136,6 +139,31 @@
+     *s = sumf;
+ }
+ 
++#if defined(__aarch64__) && defined(__ARM_NEON)
++// Widen the original BF16 bits without changing the stored weights or activations.
++// Opt-in variants distinguish the original scalar reference, SIMD products with
++// FP64 accumulation, and faster FP32 accumulation. Matrix tiling is independent.
++static int kasr_arm_bf16_dot_mode() {
++    static const int mode = [] {
++        const char * value = std::getenv("KITTEN_ASR_ARM_BF16");
++        int result = 0;
++        if (value && (std::strcmp(value, "dot64") == 0 || std::strcmp(value, "tile-dot64") == 0)) result = 1;
++        if (value && (std::strcmp(value, "dot32") == 0 || std::strcmp(value, "tile-dot32") == 0)) result = 2;
++        if (value) std::fprintf(stderr, "kasr_arm_bf16: actual vector dot mode %d\n", result);
++        return result;
++    }();
++    return mode;
++}
++
++static inline float32x4_t kasr_bf16_lo(uint16x8_t bits) {
++    return vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(bits), 16));
++}
++
++static inline float32x4_t kasr_bf16_hi(uint16x8_t bits) {
++    return vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(bits), 16));
++}
++#endif
++
+ void ggml_vec_dot_bf16(int n, float * GGML_RESTRICT s, size_t bs, ggml_bf16_t * GGML_RESTRICT x, size_t bx, ggml_bf16_t * GGML_RESTRICT y, size_t by, int nrc) {
+     assert(nrc == 1);
+     GGML_UNUSED(nrc);
+@@ -195,6 +223,33 @@
+     sumf += (ggml_float)_mm_cvtss_f32(g);
+ 
+ #undef LOAD
++#elif defined(__aarch64__) && defined(__ARM_NEON)
++    const int mode = kasr_arm_bf16_dot_mode();
++    if (mode == 1) {
++        float64x2_t sum0 = vdupq_n_f64(0.0), sum1 = sum0, sum2 = sum0, sum3 = sum0;
++        for (; i + 8 <= n; i += 8) {
++            uint16x8_t xb, yb;
++            std::memcpy(&xb, x + i, sizeof(xb));
++            std::memcpy(&yb, y + i, sizeof(yb));
++            const float32x4_t lo = vmulq_f32(kasr_bf16_lo(xb), kasr_bf16_lo(yb));
++            const float32x4_t hi = vmulq_f32(kasr_bf16_hi(xb), kasr_bf16_hi(yb));
++            sum0 = vaddq_f64(sum0, vcvt_f64_f32(vget_low_f32(lo)));
++            sum1 = vaddq_f64(sum1, vcvt_f64_f32(vget_high_f32(lo)));
++            sum2 = vaddq_f64(sum2, vcvt_f64_f32(vget_low_f32(hi)));
++            sum3 = vaddq_f64(sum3, vcvt_f64_f32(vget_high_f32(hi)));
++        }
++        sumf += vaddvq_f64(vaddq_f64(vaddq_f64(sum0, sum1), vaddq_f64(sum2, sum3)));
++    } else if (mode == 2) {
++        float32x4_t sum0 = vdupq_n_f32(0.0f), sum1 = sum0;
++        for (; i + 8 <= n; i += 8) {
++            uint16x8_t xb, yb;
++            std::memcpy(&xb, x + i, sizeof(xb));
++            std::memcpy(&yb, y + i, sizeof(yb));
++            sum0 = vfmaq_f32(sum0, kasr_bf16_lo(xb), kasr_bf16_lo(yb));
++            sum1 = vfmaq_f32(sum1, kasr_bf16_hi(xb), kasr_bf16_hi(yb));
++        }
++        sumf += vaddvq_f32(vaddq_f32(sum0, sum1));
++    }
+ #elif defined(__riscv_v) && defined(__riscv_zvfbfwma)
+     size_t vl = __riscv_vsetvlmax_e32m4();
+ 
+diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+--- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -56,6 +56,10 @@
+ 
+ #include <array>
+ #include <type_traits>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ 
+ #ifdef _MSC_VER
+ #define NOINLINE __declspec(noinline)
+@@ -305,6 +309,21 @@
+ template <> inline float32x4_t load(const float *p) {
+     return vld1q_f32(p);
+ }
++#if defined(__aarch64__)
++template <> inline float32x4_t load(const ggml_bf16_t *p) {
++    uint16x4_t bits;
++    std::memcpy(&bits, p, sizeof(bits));
++    return vreinterpretq_f32_u32(vshll_n_u16(bits, 16));
++}
++
++static bool kasr_arm_bf16_tile_enabled() {
++    static const bool enabled = [] {
++        const char * value = std::getenv("KITTEN_ASR_ARM_BF16");
++        return value && (std::strcmp(value, "tile-dot64") == 0 || std::strcmp(value, "tile-dot32") == 0);
++    }();
++    return enabled;
++}
++#endif
+ #if !defined(_MSC_VER)
+ // FIXME: this should check for __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
+ template <> inline float16x8_t load(const ggml_fp16_t *p) {
+@@ -4180,6 +4199,22 @@
+                 (float *)C, ldc};
+             return tb.matmul(m, n);
+         }
++#elif defined(__aarch64__) && defined(__ARM_NEON)
++        if (Btype == GGML_TYPE_BF16 && n >= 4 && kasr_arm_bf16_tile_enabled()) {
++            // tinyBLAS rejects unsupported row or K tails and leaves the vector dot path available.
++            tinyBLAS<4, float32x4_t, float32x4_t, ggml_bf16_t, ggml_bf16_t, float> tb{ params, k,
++                (const ggml_bf16_t *)A, lda,
++                (const ggml_bf16_t *)B, ldb,
++                (float *)C, ldc};
++            const bool computed = tb.matmul(m, n);
++            if (computed) {
++                static std::atomic<bool> reported{false};
++                if (!reported.load(std::memory_order_relaxed) && !reported.exchange(true, std::memory_order_relaxed)) {
++                    std::fprintf(stderr, "kasr_arm_bf16: actual tiled BF16 matmul\n");
++                }
++            }
++            return computed;
++        }
+ #elif defined(__VXE__) || defined(__VXE2__)
+         if (Btype == GGML_TYPE_BF16) {
+             tinyBLAS<4, float32x4_t, float32x4_t, ggml_bf16_t, ggml_bf16_t, float> tb{ params, k,
