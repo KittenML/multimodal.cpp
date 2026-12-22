@@ -665,11 +665,13 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
       linear(embed, model, "time_embedder.linear_1"), linear(embed, model, "time_embedder.linear_2"), refiners,
       embed.weight(model, "token_refiner.final_norm.weight")};
   const auto embedded = minimax_h3_image_embed(embed.operations(), images, text_tensor, time_tensor, initial, fused_attention);
-  embed.prepare({embedded.packed_hidden, embedded.time_embedding});
+  const auto activations = modulation.type();
+  auto* packed_hidden = activations == GGML_TYPE_F32 ? embedded.packed_hidden : ggml_cast(embed.operations(), embedded.packed_hidden, activations);
+  embed.prepare({packed_hidden, embedded.time_embedding});
   set_tensor<float>(text_tensor, text);
 
-  auto* hidden = block.input(GGML_TYPE_F32, kHiddenWidth, tokens);
-  auto* block_modulation = block.input(modulation.type(), 6 * kHiddenWidth, 3 * times);
+  auto* hidden = block.input(activations, kHiddenWidth, tokens);
+  auto* block_modulation = block.input(activations, 6 * kHiddenWidth, 3 * times);
   auto* modulation_rows = block.input(GGML_TYPE_I32, tokens);
   auto* cosine = block.rotary(96, tokens);
   auto* sine = block.rotary(96, tokens);
@@ -689,21 +691,22 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
         const size_t column = row * 96 + axis * 16 + d;
         const float angle = float(layout.positions[row][axis]) / std::pow(10000.0f, float(d) / 16.0f);
         cos_values[column] = cos_values[column + 48] = std::cos(angle);
-        sin_values[column] = sin_values[column + 48] = std::sin(angle);
+        sin_values[column + 48] = std::sin(angle);
+        sin_values[column] = -sin_values[column + 48];
       }
     }
   }
   set_tensor<float>(cosine, cos_values);
   set_tensor<float>(sine, sin_values);
 
-  auto* final_state = head.input(GGML_TYPE_F32, kHiddenWidth, tokens);
+  auto* final_state = head.input(activations, kHiddenWidth, tokens);
   auto* final_time = head.input(GGML_TYPE_F32, kTimeWidth, times);
   auto* time_rows = head.input(GGML_TYPE_I32, tokens);
   const std::string pdd = "pdd_proj_out.";
   const auto projection = linear(head, model, pdd + "0");
   const MiniMaxH3ImageOutputWeights output{head.weight(model, "norm_out.norm.weight"),
                                            linear(head, model, "norm_out.linear"), projection};
-  auto* velocity = minimax_h3_image_velocity(head.operations(), final_state, final_time, time_rows, layout.text_rows, output);
+  auto* velocity = minimax_h3_image_velocity(head.operations(), activations == GGML_TYPE_F32 ? final_state : ggml_cast(head.operations(), final_state, GGML_TYPE_F32), final_time, time_rows, layout.text_rows, output);
   head.prepare({velocity});
   if (layers) {
     const bool automatic = offload_budget_mib >= 0;
@@ -720,7 +723,7 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
                    [](int32_t index) { return index / 3; });
     set_tensor<int32_t>(time_rows, indices);
     embed.run();
-    ggml_backend_tensor_copy(embedded.packed_hidden, hidden);
+    ggml_backend_tensor_copy(packed_hidden, hidden);
     for (size_t layer = 0; layer < kLayerCount; ++layer) {
       check_cancelled(cancelled);
       if (layers) layers->use(layer, (kSteps - step) * kLayerCount - layer);

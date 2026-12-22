@@ -76,15 +76,18 @@ class Block {
     const auto select = [&](int part) {
       auto* rows = ggml_view_2d(ctx_, modulation, channels, modulation->ne[1], modulation->nb[1],
                                 part * channels * modulation->nb[0]);
-      auto* selected = ggml_get_rows(ctx_, rows, modulation_rows);
-      return resident_ ? round(selected) : selected;
+      if (!resident_) return ggml_get_rows(ctx_, rows, modulation_rows);
+      // GGML returns selected BF16 rows as FP32. Selected as pairs in 32-bit integers they stay as they are.
+      return reinterpret(ggml_get_rows(ctx_, reinterpret(rows, GGML_TYPE_I32, channels / 2), modulation_rows), GGML_TYPE_BF16, channels);
     };
+    const auto type = hidden->type;
     if (resident_) hidden = round(hidden);
     auto* attention_input = adaptive_norm(hidden, weights_.attention_norm, select(0), select(1));
     auto* attended = attention(attention_input, round(cosine), round(sine));
     auto* residual = add(hidden, multiply(select(2), attended));
     auto* ff_input = adaptive_norm(residual, weights_.feed_forward_norm, select(3), select(4));
-    return as_float(ctx_, add(residual, multiply(select(5), feed_forward(ff_input))));
+    auto* result = add(residual, multiply(select(5), feed_forward(ff_input)));
+    return result->type == type ? result : ggml_cast(ctx_, result, type);
   }
 
   ggml_tensor* refine(ggml_tensor* hidden) const {
@@ -99,6 +102,15 @@ class Block {
     return as_activation(ctx_, tensor, bf16_);
   }
 
+  // The same bytes of a matrix without gaps between its rows, read as rows of `width` values of another type.
+  ggml_tensor* reinterpret(ggml_tensor* matrix, ggml_type type, int64_t width) const {
+    auto* view = ggml_view_2d(ctx_, matrix, matrix->ne[0], matrix->ne[1], matrix->nb[1], 0);
+    view->type = type;
+    view->ne[0] = width;
+    view->nb[0] = ggml_type_size(type);
+    return view;
+  }
+
   ggml_tensor* add(ggml_tensor* a, ggml_tensor* b) const { return round(ggml_add(ctx_, a, b)); }
   ggml_tensor* multiply(ggml_tensor* a, ggml_tensor* b) const { return round(ggml_mul(ctx_, a, b)); }
 
@@ -109,8 +121,7 @@ class Block {
 
   ggml_tensor* adaptive_norm(ggml_tensor* hidden, ggml_tensor* weight, ggml_tensor* shift,
                              ggml_tensor* scale) const {
-    auto* scaled = multiply(norm(hidden, weight), round(ggml_scale_bias(ctx_, as_float(ctx_, scale), 1.0f, 1.0f)));
-    return add(scaled, shift);
+    return add(multiply(norm(hidden, weight), scale), shift);
   }
 
   ggml_tensor* rotate(ggml_tensor* input, ggml_tensor* cosine, ggml_tensor* sine) const {
@@ -121,9 +132,7 @@ class Block {
     auto* first = view(kRotaryWidth / 2, 0);
     auto* second = view(kRotaryWidth / 2, kRotaryWidth / 2);
     auto* leading = view(kRotaryWidth, 0);
-    auto* negative = ggml_neg(ctx_, as_float(ctx_, second));
-    if (resident_) negative = round(negative);
-    auto* swung = ggml_concat(ctx_, negative, first, 0);
+    auto* swung = ggml_concat(ctx_, second, first, 0);  // the sign of the second half is in `sine`
     auto* rotated = add(multiply(leading, cosine), multiply(swung, sine));
     return ggml_concat(ctx_, rotated, view(kHeadWidth - kRotaryWidth, kRotaryWidth), 0);
   }
@@ -188,7 +197,17 @@ ggml_tensor* minimax_h3_image_modulation(ggml_context* context, ggml_tensor* tim
   // The time embedding stays in FP32 through SiLU. Only the inputs of the projection are rounded.
   auto* projected = project(context, weights.weight, round(ggml_silu(context, time_embedding)));
   auto* modulation = round(ggml_add(context, projected, as_float(context, weights.bias)));
-  return ggml_reshape_2d(context, modulation, modulation->ne[0] / kModalities, kModalities * time_embedding->ne[1]);
+  modulation = ggml_reshape_2d(context, modulation, modulation->ne[0] / kModalities, kModalities * time_embedding->ne[1]);
+  // Shift, scale and gate of the attention, then of the MLP. Blocks multiply by 1 + scale.
+  ggml_tensor* result = nullptr;
+  for (int part = 0; part < 6; ++part) {
+    const auto width = modulation->ne[0] / 6;
+    auto* values = ggml_cont(context, ggml_view_2d(context, modulation, width, modulation->ne[1], modulation->nb[1],
+                                                   part * width * modulation->nb[0]));
+    if (part % 3 == 1) values = round(ggml_scale_bias(context, as_float(context, values), 1.0f, 1.0f));
+    result = result ? ggml_concat(context, result, values, 0) : values;
+  }
+  return result;
 }
 
 ggml_tensor* minimax_h3_image_block(ggml_context* context,

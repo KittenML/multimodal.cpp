@@ -23,7 +23,7 @@ ggml_tensor* minimax_h3_image_time(ggml_context* context,
                                  const MiniMaxH3ImageLinearWeights& input,
                                  const MiniMaxH3ImageLinearWeights& output);
 
-// One block's shifts, scales and gates, [6 * 5376, 3 modalities * timesteps]. They depend on the timestep alone, and the
+// One block's shifts, scales and gates, [6 * 5376, 3 modalities * timesteps], with one added to the scales. They depend on the timestep alone, and the
 // weights are two fifths of the block, so callers compute them once and keep the result.
 ggml_tensor* minimax_h3_image_modulation(ggml_context* context,
                                        ggml_tensor* time_embedding,
@@ -43,9 +43,9 @@ struct MiniMaxH3ImageBlockWeights {
   ggml_tensor* feed_forward_output;
 };
 
-// Hidden is [5376, tokens], modulation is the result of minimax_h3_image_modulation
+// Hidden is [5376, tokens] and the result has its type. Modulation is the result of minimax_h3_image_modulation
 // and modulation_rows indexes its rows (timestep * 3 + modality) for each packed token.
-// Rotary cosine and sine have shape [96, 1, tokens] and act on each of the 56 heads.
+// Rotary cosine and sine have shape [96, 1, tokens] and act on each of the 56 heads. The first half of each sine row is negated.
 ggml_tensor* minimax_h3_image_block(ggml_context* context,
                                   ggml_tensor* hidden,
                                   ggml_tensor* modulation,
