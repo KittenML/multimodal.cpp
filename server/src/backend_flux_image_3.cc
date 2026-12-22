@@ -175,7 +175,8 @@ int activation_planes(const json& options) {
 // Automatic offload streams text layers while the denoiser stays resident.
 json flux_options(json options) {
   if (const auto offload = parse_offload(options); offload.streams()) options["stream_text"] = true;
-  else if (offload.mode == Offload::Mode::none) options.update({{"stream_text", false}, {"text_device", options.value("device", "CUDA0")}});
+  else if (offload.mode == Offload::Mode::none)
+    options.update({{"stream_text", false}, {"pin_text_weights", false}, {"text_device", options.value("device", "CUDA0")}});
   return options;
 }
 
