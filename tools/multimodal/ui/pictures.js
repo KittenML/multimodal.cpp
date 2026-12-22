@@ -78,8 +78,8 @@ export function unref(kind, role, i) {
 // Models refuse pictures of an odd size. A frame fills the video; a picture to change keeps its own shape, up to the largest side.
 // shortcut: ten detailed pictures can pass the 18 MB of one request; send JPEG once the image route takes it.
 async function prepare(m, kind, ref, input, {width, height, frames, fps, audio_start_time: from = 0}) {
-  if (isSound(input)) { // no more than the video needs, since one request holds a few minutes at most
-    const all = (await decode(ref.blob, 48000)).pcm, pcm = all.slice(0, Math.ceil((from + frames / fps + .1) * 48000));
+  if (isSound(input)) { // no whole song, since one request holds a few minutes at most, but enough to make the video longer later
+    const all = (await decode(ref.blob, 48000)).pcm, pcm = all.slice(0, Math.ceil((from + Math.max(30, frames / fps + .1)) * 48000));
     return {name: ref.name, blob: new Blob([wavHeader(pcm.length * 2, 48000), pcm], {type: "audio/wav"})};
   }
   const image = await drawn(ref.blob), most = Math.min(2048, m.params.width.max), k = Math.min(1, most / Math.max(image.width, image.height));
@@ -111,9 +111,10 @@ function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
   S.takes.push(take);
   queue.push(take);
-  $("#tiles").prepend(tile(take));
+  const open = take.kind === S.kind; // preparing pictures takes a moment, and the other screen may be open by now
+  if (open) $("#tiles").prepend(tile(take));
   if (now?.take.kind !== take.kind || current()?.done) select(take);
-  if (matchMedia("(max-width:720px)").matches) $("#stage").scrollIntoView({block: "start"}); // there the results are under the form
+  if (open && matchMedia("(max-width:720px)").matches) $("#stage").scrollIntoView({block: "start"}); // there the results are under the form
   drawEmpty();
   drawBox();
   work();
