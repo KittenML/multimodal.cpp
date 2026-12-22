@@ -1018,6 +1018,7 @@ def get(router, path):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     for path, kind in parts.items():
         status, headers, body = get(router, path)
@@ -1028,7 +1029,7 @@ def page(router):
         assert "default-src 'self'" in headers["Content-Security-Policy"] and headers["X-Content-Type-Options"] == "nosniff"
         # The page works offline: it loads nothing from another host. The SVG namespace is a name, not an address.
         assert not re.search(rb"https?://", body.replace(b"http://www.w3.org/2000/svg", b"")), path
-        assert path == "/" or path.encode() in get(router, "/")[2], path
+        assert path == "/" or path.encode() in get(router, "/")[2] + get(router, "/ui/transcribe.js")[2], path
     assert f"open     http://127.0.0.1:{router.port}" in router.log.read_text()
 
     # What the page needs to offer a model before it is downloaded.
