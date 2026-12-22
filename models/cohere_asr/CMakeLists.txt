@@ -1,8 +1,9 @@
 find_package(ggml 1.2 CONFIG REQUIRED)
 find_package(nlohmann_json 3.10 REQUIRED)
+include(pack_file.cmake)
 add_library(mm_model_cohere_asr OBJECT plugin.cc transcribe.cc decoder_io.cc chunking.cc bf16_matmul.cc stream_text.cc
-  pack_file.cc word_timing.cc)
-target_link_libraries(mm_model_cohere_asr PUBLIC mm_core_iface ggml::ggml
+  word_timing.cc)
+target_link_libraries(mm_model_cohere_asr PUBLIC mm_core_iface ggml::ggml mm_gguf_pack
   PRIVATE nlohmann_json::nlohmann_json)
 mm_target(mm_model_cohere_asr)
 set_target_properties(mm_model_cohere_asr PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

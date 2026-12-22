@@ -1,6 +1,7 @@
 // The nemotron-3.5-asr-streaming plugin: Nemotron 3.5 ASR streaming, offline and streamed. One worker thread batches the next
 // block of every request that has audio ready through the encoder, then runs their greedy searches together.
 #include "frontend.h"
+#include "host.h"
 #include "model.h"
 #include "../cohere_asr/cpu_backend.h"
 
@@ -8,7 +9,6 @@
 #include "../../core/src/registry/json_lite.h"
 #include "vc/model.h"
 #include "vc/platform.h"
-#include "vc/platform/cpu_features.h"
 #include "vc/registry.h"
 
 #include <algorithm>
@@ -23,14 +23,9 @@
 #include <list>
 #include <mutex>
 #include <new>
-#include <set>
 #include <stdexcept>
 #include <thread>
 #include <vector>
-
-#ifdef __linux__
-#include <sched.h>
-#endif
 
 namespace {
 
@@ -140,7 +135,7 @@ class Instance final : public vc::ModelInstance {
         return Status::Error(MM_ERR_UNSUPPORTED_AUDIO_FORMAT, "Nemotron accepts PCM WAV in the native CLI", "audio");
       }
       if (!error.empty()) return Status::Error(MM_ERR_INVALID_AUDIO, error, "audio");
-    } else if (Status s = append(params.input, params.audio, params.audio_len, &pcm); !s.ok()) {
+    } else if (Status s = mm_nemotron::append_pcm(params.input, params.audio, params.audio_len, &pcm); !s.ok()) {
       return s;
     }
     if (rate < 8000 || rate > 48000 || pcm.size() * 40 < static_cast<size_t>(rate)) {
@@ -181,7 +176,7 @@ class Instance final : public vc::ModelInstance {
     if (!job) return Status::Error(MM_ERR_INVALID_HANDLE, "unknown stream");
     if (job->closed) return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already finalized", "audio");
     std::vector<float> pcm;
-    if (Status s = append(job->format, audio, len, &pcm); !s.ok()) return s;
+    if (Status s = mm_nemotron::append_pcm(job->format, audio, len, &pcm); !s.ok()) return s;
     if (static_cast<size_t>(job->samples()) + pcm.size() > kMaxSamples) {
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "audio is longer than four hours", "audio");
     }
@@ -229,27 +224,6 @@ class Instance final : public vc::ModelInstance {
       if (job->id == id && job->stream) return job.get();
     }
     return nullptr;
-  }
-
-  static Status append(int32_t format, const void* audio, size_t len, std::vector<float>* out) {
-    const bool f32 = format == MM_AUDIO_IN_PCM_F32;
-    const size_t bytes = f32 ? sizeof(float) : sizeof(int16_t);
-    if ((!audio && len) || len % bytes) {
-      return Status::Error(MM_ERR_INVALID_AUDIO, "Nemotron expects whole mono PCM samples", "audio");
-    }
-    out->resize(len / bytes);
-    if (f32) {
-      if (len) std::memcpy(out->data(), audio, len);
-    } else {
-      const auto* data = static_cast<const uint8_t*>(audio);
-      for (size_t i = 0; i < out->size(); ++i) {
-        (*out)[i] = static_cast<float>(static_cast<int16_t>(data[2 * i] | (data[2 * i + 1] << 8))) / 32768.f;
-      }
-    }
-    if (!std::all_of(out->begin(), out->end(), [](float x) { return std::isfinite(x); })) {
-      return Status::Error(MM_ERR_INVALID_AUDIO, "Nemotron audio contains nonfinite samples", "audio");
-    }
-    return Status::Ok();
   }
 
   // Options shared by offline and streamed requests.
@@ -668,22 +642,7 @@ class Plugin final : public vc::ModelPlugin {
     if (!vc::json::parse(ctx.options_json, &options, &error) || !options.is_object()) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "Nemotron options must be a JSON object", "options");
     }
-    // One thread per physical core this process may run on. Many cloud and ARM CPUs have one thread per core, where
-    // half the logical count would leave half of them idle. shortcut: a cgroup CPU quota without a CPU set is not
-    // read; set the threads option there.
-    int threads = static_cast<int>(std::thread::hardware_concurrency() / 2);
-#ifdef __linux__
-    cpu_set_t cpus;
-    if (sched_getaffinity(0, sizeof(cpus), &cpus) == 0) {
-      const std::vector<int>& core_of = vc::platform::cpu_topology().core_of;
-      std::set<int> cores;
-      for (int cpu = 0; cpu < static_cast<int>(core_of.size()); ++cpu) {
-        if (CPU_ISSET(cpu, &cpus)) cores.insert(core_of[cpu]);
-      }
-      if (!cores.empty()) threads = static_cast<int>(cores.size());
-    }
-#endif
-    threads = std::clamp(threads, 1, 16);
+    int threads = mm_nemotron::default_threads();
     int batch = wanted ? 32 : 4;
     const auto* count = options.get("threads");
     const auto* streams = options.get("batch");
