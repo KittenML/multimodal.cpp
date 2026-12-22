@@ -95,9 +95,7 @@ void mux_packets(AVFormatContext* format, AVStream* stream, AVCodecContext* code
   }
 }
 
-}  // namespace
-
-std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio) {
+std::string encode_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio, bool fixed_quantiser) {
   Mp4Output output;
   check_av(avformat_alloc_output_context2(&output.format, nullptr, "mp4", nullptr), "create MP4 container");
   auto* format = output.format;
@@ -115,12 +113,24 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
     candidate->width = width;
     candidate->height = height;
     candidate->pix_fmt = AV_PIX_FMT_YUV420P;
+    // Without all four tags Chrome guesses the matrix from the height: BT.601 below 720 lines, BT.709 from there.
+    candidate->color_primaries = AVCOL_PRI_BT709;
+    candidate->color_trc = AVCOL_TRC_BT709;
+    candidate->colorspace = AVCOL_SPC_BT709;
+    candidate->color_range = AVCOL_RANGE_MPEG;
     candidate->time_base = {1, fps};
     candidate->framerate = {fps, 1};
     candidate->thread_count = 4;
     if (format->oformat->flags & AVFMT_GLOBALHEADER) candidate->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     AVDictionary* options = nullptr;
     if (name == "libx264") av_dict_set(&options, "crf", "18", 0);
+    // OpenH264 has no CRF, and its rate control spends more bits on these short clips for a worse picture.
+    // With a fixed quantiser the bit rate only selects the H.264 level the file declares: noisy clips reach
+    // about 2 bits per pixel, and 50 Mbit/s keeps 1920x1088 at level 4.1, which hardware players accept.
+    else if (name == "libopenh264" && fixed_quantiser) {
+      candidate->qmin = candidate->qmax = 16;
+      candidate->bit_rate = std::min<int64_t>(2LL * width * height * fps, 50'000'000);
+    }
     else candidate->bit_rate = 2'000'000;
     const int status = avcodec_open2(candidate, encoder, &options);
     av_dict_free(&options);
@@ -178,6 +188,8 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
       sws_getContext(width, height, AV_PIX_FMT_RGB24, width, height, codec->pix_fmt,
                      SWS_BICUBIC, nullptr, nullptr, nullptr), &sws_freeContext);
   if (!frame || !packet || !scaler) throw std::bad_alloc();
+  const int* bt709 = sws_getCoefficients(SWS_CS_ITU709);
+  check_av(sws_setColorspaceDetails(scaler.get(), bt709, 1, bt709, 0, 0, 1 << 16, 1 << 16), "set BT.709 colours");
   frame->format = codec->pix_fmt;
   frame->width = width;
   frame->height = height;
@@ -233,6 +245,18 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
   if (!data || size <= 0 || static_cast<size_t>(size) > max_encoded_bytes)
     throw std::runtime_error("Edge-dit MP4 output was empty or exceeded the output limit");
   return base64(std::string_view(reinterpret_cast<const char*>(bytes), size));
+}
+
+}  // namespace
+
+std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio) {
+  // At a fixed quantiser OpenH264 fails on a frame larger than the raw picture (white noise) and long noisy
+  // clips can pass the output limit; its rate control avoids both.
+  try {
+    return encode_mp4(video, width, height, fps, include_audio, true);
+  } catch (const std::runtime_error&) {
+    return encode_mp4(video, width, height, fps, include_audio, false);
+  }
 }
 
 namespace {
