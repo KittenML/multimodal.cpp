@@ -59,6 +59,32 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > flow-shift.mp4
 ```
 
+### Generation settings
+
+Set any of these with `--set name=value`, or under the same name in the HTTP request. `size`, `steps` and `seed` also have flags of their own.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `size`, or `width` and `height` | 32 to 4096, multiples of 32 | 768x448; 512x320 on CPUs and Apple silicon |
+| `num_frames` | 1 to 625, one plus a multiple of 4 | 49; 9 on CPUs and Apple silicon |
+| `fps` | 1 to 120 | 24 |
+| `steps` | 1 to 250 | 20 |
+| `seed` | 0 or more; -1 picks one and reports it | 84037 |
+| `guidance_scale` | above 0, up to 100 | 5 |
+| `flow_shift` | above 0, up to 20 | 5 |
+| `negative_prompt` | text | `text, subtitles, distorted shapes, frozen motion, clipping` |
+
+```sh
+multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --size 640x384 --set num_frames=17 --set fps=12 --steps 20 --seed -1 --set guidance_scale=6 --set flow_shift=3 --set negative_prompt=blurry -o settings.mp4
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","size":"640x384","num_frames":17,"fps":12,"steps":20,"seed":-1,"guidance_scale":6,"flow_shift":3,"negative_prompt":"blurry"}' \
+  | jq -er .video_b64 | base64 -d > settings.mp4
+```
+
 ## Precision and memory
 
 CPU, CUDA and ROCm default to mixed F16 and Q8_0 weights, with an estimated 24 GB memory budget. Metal defaults to Q4_K, with an estimated 8.6 GB of unified memory. The BF16 pack takes about 23 GB of disk. BF16 used about 18 GB of CUDA device memory and 16 GB on ROCm. See `multimodal show wan2.2-ti2v-5b` for available precisions and [Build from source](../build.md#development-builds) for development builds.

@@ -17,8 +17,9 @@
   "params": {
     "width": {"type": "int", "server": "width", "default": 2048, "min": 32, "max": 4096},
     "height": {"type": "int", "server": "height", "default": 2048, "min": 32, "max": 4096},
+    "size": {"type": "size", "server": "size", "min": 32, "max": 4096, "values": ["auto"], "flag": "--size"},
     "steps": {"type": "int", "server": "steps", "default": 6, "min": 6, "max": 6, "flag": "--steps"},
-    "seed": {"type": "int", "server": "seed", "default": 42, "min": 0, "max": 9223372036854775807, "flag": "--seed"},
+    "seed": {"type": "int", "server": "seed", "default": 42, "min": -1, "max": 9223372036854775807, "flag": "--seed"},
     "guidance_scale": {"type": "float", "server": "guidance_scale", "default": 1, "min": 1, "max": 1},
     "min_generation_area": {"type": "int", "server": "min_generation_area", "default": 4194304, "min": 1024, "max": 16777216}
   },
