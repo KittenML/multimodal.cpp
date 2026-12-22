@@ -283,6 +283,7 @@ class WsSession : public std::enable_shared_from_this<WsSession> {
   void do_read();
   void on_message();
   void on_audio_frame();
+  void await_audio();
   void send_text(const json& j);
   void push(std::string data, bool text);
   void write_next();
@@ -1751,7 +1752,8 @@ void WsSession::on_message() {
                                   "send audio frames followed by one input_audio.done"),
                   websocket::close_code::policy_error);
     input_done_ = true;
-    if (vc::Error e = srv_.host->finalize_asr_stream(id_)) return fail(e, websocket::close_code::policy_error);
+    if (vc::Error e = srv_.host->finalize_asr_stream(id_); e && e.code != "session_not_found")
+      return fail(e, websocket::close_code::policy_error);
     return;
   }
   if (type == "speech.create") {  // one-shot: the HTTP body, streamed back as binary frames
@@ -1856,25 +1858,30 @@ void WsSession::on_audio_frame() {
     }
     p.request_id = rid_;
     t0_ = vc::now_ns();
-    const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
-    p.deadline_ns = deadline_ns;
+    p.deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
     auto sink = std::make_shared<WsSink>(weak_from_this(), ws_.get_executor());
     if (vc::Error e = srv_.host->submit_asr(std::move(p), sink, &id_, true))
       return fail(e, e.http == 429 || e.http == 503 ? websocket::close_code::try_again_later
                                                    : websocket::close_code::policy_error);
     session_open_ = true;
-    asr_deadline_.expires_after(std::chrono::nanoseconds(std::max<int64_t>(0, deadline_ns - vc::now_ns())));
-    asr_deadline_.async_wait([w = weak_from_this()](beast::error_code ec) {
-      if (ec) return;
-      auto self = w.lock();
-      if (!self || self->closed_ || self->finished_) return;
-      self->srv_.host->cancel(self->id_, MM_CANCEL_DEADLINE);
-      const auto error = vc::Error::make(MM_ERR_DEADLINE_EXCEEDED, 504, "deadline_exceeded", "request deadline exceeded");
-      self->deliver_done(error.status, error.to_json());
-    });
   }
-  if (vc::Error e = srv_.host->feed_asr_stream(id_, pcm.data(), pcm.size()))
+  await_audio();
+  // A session that ended by itself is not found any more. What ended it is on its way to the client.
+  if (vc::Error e = srv_.host->feed_asr_stream(id_, pcm.data(), pcm.size()); e && e.code != "session_not_found")
     fail(e, websocket::close_code::policy_error);
+}
+
+// The request timeout of a live session starts again with every audio frame.
+void WsSession::await_audio() {
+  asr_deadline_.expires_after(std::chrono::seconds(srv_.opt.request_timeout_s));
+  asr_deadline_.async_wait([w = weak_from_this()](beast::error_code ec) {
+    if (ec) return;
+    auto self = w.lock();
+    if (!self || self->closed_ || self->finished_) return;
+    self->srv_.host->cancel(self->id_, MM_CANCEL_DEADLINE);
+    const auto error = vc::Error::make(MM_ERR_DEADLINE_EXCEEDED, 504, "deadline_exceeded", "request deadline exceeded");
+    self->deliver_done(error.status, error.to_json());
+  });
 }
 
 void WsSession::deliver_audio(std::string&& b) {
