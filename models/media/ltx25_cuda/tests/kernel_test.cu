@@ -253,9 +253,7 @@ template <class X>
 static void kernels(const char* format) {
     using ltx25::input_size;
     constexpr bool kBF16 = std::is_same<X, bf16>::value;
-    // Twice cuBLAS's own error: 2.4e-6 on an L40S against the same sums in 64 bits (the "cuBLAS alone" line). The
-    // tensor cores round a sum of BF16 products to F32 at every step; their int8 sums are exact.
-    const double exact = kBF16 ? 5e-6 : 2e-6;
+    const double exact = 2e-6;
     printf("-- %s weights\n", format);
     ltx25::Blas blas;
     blas.open();
@@ -269,7 +267,8 @@ static void kernels(const char* format) {
         float at(int r, int d) const { return tab[d] + mod[(size_t)r * D + d]; }
     } scale, shift, gate;
     for (Mod* m : {&scale, &shift, &gate}) m->ada = {up(m->tab), up(m->mod), D, up(row)};
-    const V x = rnd((size_t)N * D, 2.f);
+    V x = rnd((size_t)N * D, 2.f);
+    if (kBF16) x = dense(input<bf16>(x, N, D), N, D);
     V nx(x.size());
     for (int n = 0; n < N; ++n) {
         double ms = 0;
@@ -293,7 +292,7 @@ static void kernels(const char* format) {
     const std::vector<X> hx = input<X>(x, N, D);
     const X* gx = up(hx);
     const V dx = dense(hx, N, D);
-    float* y0 = dev<float>((size_t)N * 4 * D);
+    bf16* y0 = dev<bf16>((size_t)N * 4 * D);
     // Random weights of M rows: on the device, and the values they hold
     auto weights = [&](int M, V& dense_w) {
         const V w = rnd((size_t)M * D, .02f);
@@ -314,6 +313,15 @@ static void kernels(const char* format) {
             ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh)>>>(
                 (const WStage*)a.w, (const XStage*)gx, a.M, N, D, e);
     };
+    // What a BF16 GEMM returns is checked here against the sums y. Then it takes their place, so that the kernels which
+    // read it are checked without the error of the rounding.
+    auto rounded = [&](const ltx25::Mat& a, V& y) {
+        if (!kBF16) return;
+        blas.run(a, gx, y0, N, false, nullptr);
+        const V got = dense(down(y0, y.size()), N, a.M);
+        check("cuBLAS alone (BF16)", got, y, 2.5e-3);
+        y = got;
+    };
     {
         const int M = D;
         V w;
@@ -322,10 +330,7 @@ static void kernels(const char* format) {
         const V r0 = rnd((size_t)N * M, 3.f);
         float* r = up(r0);
         V y = matmul(w, dx, M, N, D);
-        if (kBF16) {
-            blas.run(a, gx, y0, N, false, nullptr);
-            check("cuBLAS alone", down(y0, y.size()), y, exact);
-        }
+        rounded(a, y);
         for (int n = 0; n < N; ++n)
             for (int m = 0; m < M; ++m)
                 y[(size_t)n * M + m] = r0[(size_t)n * M + m] + (y[(size_t)n * M + m] + bias[m]) * gate.at(row[n], m);
@@ -352,6 +357,7 @@ static void kernels(const char* format) {
         const V bias = with_bias ? rnd(M, .1f) : V(M);
         X* o = dev<X>(input_size<X>(N, M));
         V y = matmul(w, dx, M, N, D);
+        if (with_bias) rounded(a, y);
         for (size_t i = 0; i < y.size(); ++i) {
             const float v = y[i] + bias[i % M];
             y[i] = .5f * v * (1.f + std::tanh(.7978845608028654f * (v + .044715f * v * v * v)));
@@ -368,7 +374,9 @@ static void kernels(const char* format) {
         const int T = N / 2;
         V w;
         const ltx25::Mat a = weights(M, w);
-        const V bias = rnd(M, .1f), y = matmul(w, dx, M, N, D);
+        const V bias = rnd(M, .1f);
+        V y = matmul(w, dx, M, N, D);
+        rounded(a, y);
         float *q = dev<float>((size_t)N * D), *k = dev<float>((size_t)N * D), *g = dev<float>((size_t)N * H);
         half* v = dev<half>((size_t)N * D);
         gemm(a, EpiProj{oq, ok, ov, og, D, DH, T, oq < 0 ? nullptr : q, ok < 0 ? nullptr : k, og < 0 ? nullptr : g,
@@ -398,7 +406,8 @@ static void kernels(const char* format) {
         V c(an.size()), s(an.size());
         for (size_t i = 0; i < an.size(); ++i) c[i] = std::cos(an[i]), s[i] = std::sin(an[i]);
         half *hq = dev<half>((size_t)N * D), *hk = dev<half>((size_t)N * D);
-        const NormRope a{up(x), up(w), up(c), up(s), hq, N, T, D};
+        auto rows = [&](const V& v, int row) { return kBF16 ? (const void*)up(input<bf16>(v, N, row)) : up(v); };
+        const NormRope a{rows(x, D), up(w), up(c), up(s), hq, N, T, D};
         NormRope b = a;
         b.out = hk;
         b.cs = b.sn = nullptr;
@@ -434,7 +443,7 @@ static void kernels(const char* format) {
         none.N = 0;
         ltx_qk_norm_rope<DH><<<N, 128>>>(whole, none, D);
         const V y0 = half_down(hq, yq.size());
-        wide.in = up(in) + D;
+        wide.in = kBF16 ? (const void*)(up(input<bf16>(in, N, row)) + D) : up(in) + D;
         wide.row = row;
         wide.bias = up(bias);
         wide.out = hk;

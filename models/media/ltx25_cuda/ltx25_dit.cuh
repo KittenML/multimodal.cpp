@@ -1,6 +1,6 @@
 // LTX-2.5 video+audio denoiser on CUDA. Written from Lightricks' LTX-2 reference (c3a7efb): model.py, transformer.py,
 // transformer_args.py, rope.py. Precision: Q8_0 weights with Q8_0-quantized inputs, or BF16 weights with BF16 inputs,
-// and F32 sums; attention F16 q/k/v with F32 sums; everything else F32.
+// and F32 sums, which a BF16 multiplication rounds to BF16; attention F16 q/k/v with F32 sums; everything else F32.
 #pragma once
 #include "ltx_block_kernels.cuh"
 #include <cublasLt.h>
@@ -388,7 +388,7 @@ struct Work {  // buffers shared by all blocks
     int B, TV, TA, TC;
     void *X1, *X2, *Xc, *Xf, *XA1, *XA2;  // GEMM inputs
     float *q = nullptr, *k = nullptr;     // Q8_0 only
-    float* y = nullptr;                   // BF16 only: the output of a GEMM
+    bf16* y = nullptr;                    // BF16 only: the output of a GEMM
     float *g, *vx, *ax;
     half *hq, *hk, *hv;
     template <class X>
@@ -407,7 +407,7 @@ struct Work {  // buffers shared by all blocks
         XA1 = xs(B * TA, kDV);
         XA2 = xs(B * TA, kDV);
         if (std::is_same<X, bf16>::value)
-            y = P.get<float>((size_t)B * std::max((size_t)Tq * (3 * kDV + kH), (size_t)T * 2 * kDV));
+            y = P.get<bf16>((size_t)B * std::max((size_t)Tq * (3 * kDV + kH), (size_t)T * 2 * kDV));
         else {
             q = P.get<float>((size_t)B * Tq * kDV);
             k = P.get<float>((size_t)B * T * kDV);
@@ -443,8 +443,8 @@ inline void allow_shared_memory() {
     LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<64>()));
 }
 
-// BF16 GEMMs on cuBLASLt, sums in F32: y[N][M] = W[M][K] x[N][K]. y is F32, or BF16 after a GELU (tanh form) in F32.
-// It could add a bias too, but for a BF16 y only one that is rounded to BF16.
+// BF16 GEMMs on cuBLASLt, sums in F32: y[N][M] = W[M][K] x[N][K]. y is BF16, on request after a GELU (tanh form) in
+// F32. It could add a bias too, but only one that is rounded to BF16.
 class Blas {
     struct Plan {
         cublasLtMatmulDesc_t op = nullptr;
@@ -465,7 +465,7 @@ class Blas {
         LTX_CK(cublasLtMatmulDescSetAttribute(p.op, CUBLASLT_MATMUL_DESC_EPILOGUE, &e, sizeof e));
         LTX_CK(cublasLtMatrixLayoutCreate(&p.w, CUDA_R_16BF, K, M, K));
         LTX_CK(cublasLtMatrixLayoutCreate(&p.x, CUDA_R_16BF, K, N, K));
-        LTX_CK(cublasLtMatrixLayoutCreate(&p.y, gelu ? CUDA_R_16BF : CUDA_R_32F, M, N, M));
+        LTX_CK(cublasLtMatrixLayoutCreate(&p.y, CUDA_R_16BF, M, N, M));
         cublasLtMatmulPreference_t limit;
         LTX_CK(cublasLtMatmulPreferenceCreate(&limit));
         LTX_CK(cublasLtMatmulPreferenceSetAttribute(limit, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &kWork,

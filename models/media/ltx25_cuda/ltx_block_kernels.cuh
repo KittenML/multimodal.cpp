@@ -1,7 +1,8 @@
 // Fused kernels for one LTX-2.5 audio-video transformer block, written from Lightricks' reference (LTX-2 c3a7efb,
 // model/transformer/). Precision: weights exactly as stored, Q8_0 or BF16; their inputs int8 with one F32 scale per
-// 32 values, or BF16; residual stream, norms, modulation, bias, gates, GELU and all GEMM sums in F32; attention takes
-// F16 q/k/v and sums in F32 (softmax in F32, probabilities rounded to F16). Token n = batch * tokens_per_item + t.
+// 32 values, or BF16; residual stream, norms, modulation, bias, gates, GELU and all GEMM sums in F32 (a BF16 GEMM
+// rounds its finished sums to BF16, as the reference does); attention takes F16 q/k/v and sums in F32 (softmax in
+// F32, probabilities rounded to F16). Token n = batch * tokens_per_item + t.
 // Every GEMM epilogue sees whole Q8_0 blocks (32 consecutive output rows of one token).
 #pragma once
 #include "tensor_core.cuh"
@@ -61,6 +62,11 @@ __device__ __forceinline__ void store(bf16* X, int D, int n, int k32, const floa
     }
 }
 
+__device__ __forceinline__ float4 load4(const bf16* p) {  // a BF16 value is the upper half of an F32
+    const uint2 v = *(const uint2*)p;
+    return make_float4(__uint_as_float(v.x << 16), __uint_as_float(v.x & 0xffff0000u), __uint_as_float(v.y << 16),
+                       __uint_as_float(v.y & 0xffff0000u));
+}
 __device__ __forceinline__ uint2 to_bf16(float a, float b, float c, float d) {
     const __nv_bfloat162 l = __floats2bfloat162_rn(a, b), h = __floats2bfloat162_rn(c, d);
     return make_uint2(*(const uint32_t*)&l, *(const uint32_t*)&h);
@@ -376,18 +382,19 @@ inline int gemm_threads() {
 // threads take neighbouring float4s, so one load of a warp touches 4 cache lines. With 32 values in a row for each
 // thread, as in Q8_0 blocks, it touches 32: EpiResid then ran at 690 instead of 2020 GB/s on an RTX PRO 6000.
 template <class Epi>
-__global__ __launch_bounds__(128) void ltx_epilogue(const float* __restrict__ y, int M, int m0, Epi epi) {
+__global__ __launch_bounds__(128) void ltx_epilogue(const bf16* __restrict__ y, int M, int m0, Epi epi) {
     for (int m = m0 + threadIdx.x * 4; m < M; m += blockDim.x * 4)
-        epi(m, blockIdx.x, *(const float4*)(y + (size_t)blockIdx.x * M + m));
+        epi(m, blockIdx.x, load4(y + (size_t)blockIdx.x * M + m));
 }
 
 // ---- 4. RMS norm (learned weight) + split rotary embedding + round to F16 [batch*head][t][d] ----
 // q and k in one launch
 struct NormRope {
-    const float *in, *w, *cs, *sn;
+    const void* in;  // F32 for Q8_0 weights, BF16 for BF16
+    const float *w, *cs, *sn;
     half* out;
     int N, T;                     // N tokens in all, T per batch item
-    int row;                      // floats from one token of in to the next
+    int row;                      // values from one token of in to the next
     const float* bias = nullptr;  // added first
 };
 template <int DH>
@@ -396,7 +403,8 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope(NormRope q, NormRope k, 
     const bool isq = blockIdx.x < q.N;
     const int n = isq ? blockIdx.x : blockIdx.x - q.N;
     struct {
-        const float *in, *w, *cs, *sn, *bias;
+        const void* in;
+        const float *w, *cs, *sn, *bias;
         half* out;
         int T, row;
     } r;  // by value: a reference would put both arguments on the stack
@@ -405,7 +413,8 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope(NormRope q, NormRope k, 
     constexpr int P = DH / 8, P4 = P / 4;
     const int p0 = threadIdx.x * P, h2 = DH / 2, h = p0 / h2, o = p0 % h2, H = D / DH,
               t = n % r.T;  // H is 32, so D / 256 = DH / 8 rotation pairs (d, d + DH/2) per thread: 16 or 8
-    const float4 *a = (const float4*)(r.in + (size_t)n * r.row + h * DH + o), *wa = (const float4*)(r.w + h * DH + o);
+    const float4 *a = (const float4*)((const float*)r.in + (size_t)n * r.row + h * DH + o),
+                 *wa = (const float4*)(r.w + h * DH + o);
     const size_t f = ((size_t)h * r.T + t) * h2 + o;
     float x[P], y[P], c[P], s[P], ms = 0.f;
     auto rd = [&](float* d, const float4* p) {
@@ -777,11 +786,9 @@ struct FromState {
     __device__ __forceinline__ float4 operator()(int m, int n) const { return *(const float4*)(x + (size_t)n * D + m); }
 };
 struct FromGemm {
-    const float* y;
+    const bf16* y;
     EpiResid e;
-    __device__ __forceinline__ float4 operator()(int m, int n) const {
-        return e(m, n, *(const float4*)(y + (size_t)n * e.D + m));
-    }
+    __device__ __forceinline__ float4 operator()(int m, int n) const { return e(m, n, load4(y + (size_t)n * e.D + m)); }
 };
 template <bool NORM, class From>
 __global__ __launch_bounds__(128) void ltx_norm_mod_bf16(From from, int D, int nout, NormOut o0, NormOut o1) {
@@ -841,7 +848,7 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope_bf16(NormRope q, NormRop
                         isq ? q.bias : k.bias};
     constexpr int h2 = DH / 2, P = DH / 8;
     const int i = threadIdx.x, H = D / DH, t = n % r.T;
-    const float* in = r.in + (size_t)n * r.row;
+    const bf16* in = (const bf16*)r.in + (size_t)n * r.row;
     // chunk c: values o to o + 3 of the first half of head h; each turns with its partner in the second half
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
@@ -849,7 +856,7 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope_bf16(NormRope q, NormRop
         if (c * 8 >= D) break;
 #pragma unroll
         for (int l = 0; l < 2; ++l) {
-            float4 v = *(const float4*)(in + at + l * h2);
+            float4 v = load4(in + at + l * h2);
             if (r.bias) {
                 const float4 b = *(const float4*)(r.bias + at + l * h2);
                 v = make_float4(v.x + b.x, v.y + b.y, v.z + b.z, v.w + b.w);
