@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Arguments: SDK prefix, a BF16 decoder, its encoder, and the device: cpu, cuda, rocm or metal.
+set -euo pipefail
+sdk=${1:?SDK prefix required}; decoder=${2:?decoder required}; encoder=${3:?encoder required}; device=${4:?cpu|cuda|rocm|metal}
+dir=$(cd "$(dirname "$0")" && pwd)
+case $device in
+  cuda|rocm) gpu=1; want=0 ;;   # grouping changed BF16 transcripts: whole-clip convolutions
+  metal) gpu=1; want=-2 ;;
+  cpu) gpu=0; case $(uname -m) in aarch64|arm64) want=1 ;; *) want=-3 ;; esac ;;
+  *) echo "unknown device $device"; exit 2 ;;
+esac
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+gcc "$dir/conv_group_default.c" -I "$sdk/include" -L "$sdk/lib" -Wl,-rpath,"$sdk/lib" -lkasr -o "$tmp/t"
+"$tmp/t" "$decoder" "$encoder" "$gpu" "$want"
