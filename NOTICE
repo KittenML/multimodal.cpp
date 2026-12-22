@@ -25,6 +25,8 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   stable-diffusion.cpp (https://github.com/leejet/stable-diffusion.cpp),
   Copyright (c) 2023 leejet, licensed under the MIT License.
 
+- The LTX-2.5 CUDA denoiser (models/media/ltx25_cuda) is KittenML code written from Lightricks' reference
+  implementation (https://github.com/Lightricks/LTX-2), whose code is licensed under Apache-2.0.
 - Qwen3-TTS includes qwentts.cpp (https://github.com/ServeurpersoCom/qwentts.cpp),
   Copyright (c) 2023-2026 The omnivoice.cpp authors, MIT.
 - Whisper includes whisper.cpp (https://github.com/ggml-org/whisper.cpp), and

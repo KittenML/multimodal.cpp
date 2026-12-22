@@ -146,6 +146,24 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 Q8_0 is the default on CPU, CUDA, and ROCm, with an estimated 30 GB memory budget. Q4_K used about 17 GB of device memory on ROCm. See `multimodal show ltx-2.5` for the precisions available on your device. See [Build from source](../build.md#development-builds) for development builds.
 
+On CUDA, `ltx-2.5:bf16` needs about 38 GB of device memory. Use it on a card with 48 GB or more. On a smaller card the weights stream during every step, a clip takes minutes and Q8_0 is faster, so keep Q8_0 there.
+
+On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. This needs the whole denoiser and the clip to fit in free memory: about 21 GB for `q8_0` and 38 GB for `bf16` at 768x448 and 49 frames. All other requests run on edge-dit.cpp's denoiser, and the server log names the reason:
+
+- Requests with a last-frame image or with input audio.
+- Servers started with `--offload`, when edge-dit.cpp's denoiser fits in that budget. It then stays loaded between clips, for example `q8_0` with `--offload auto` on 32 GB. For our denoiser, leave `--offload` out.
+- With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the 23.3 GiB that `q8_0` may use by default.
+
+The two denoisers round differently, so the same request and seed can give a slightly different clip on the other one. When another program holds memory, or when a clip is close to the limit, the choice can change from one request to the next. Set `ED_LTX_FUSED_DIT=0` in the server's environment to always use edge-dit.cpp's denoiser.
+
+Under WSL2 our denoiser is off by default, because it does not notice when Windows moves its weights out of GPU memory to make room for another program, and the clip then takes much longer. If no other program uses much of the card, turn it on with `ED_LTX_FUSED_DIT=1`. On an RTX 4090 with `q8_0` it was fine beside a busy program that held 3 GB and got stuck beside one that held 4 GB. The native Windows build does not contain it.
+
+On a card with about 75 GiB of free memory when the model loads, for example an 80 GB card that nothing else uses, `ltx-2.5:bf16` keeps everything loaded between clips: our denoiser, the text encoder and the video and audio decoders. Clips are then faster, and the waiting server holds about 64 GiB that other programs cannot use. If another program takes memory later, the denoiser's weights are loaded for every clip again. The text encoder and the decoders (about 26 GiB) stay on the card, so if other programs take more than about 16 GiB of an 80 GB card, the denoiser no longer fits and clips take minutes. On a shared card start the server with `ED_LTX_FUSED_DIT=1`. With less free memory when it loads, the text encoder and the decoders are loaded only when needed. Our denoiser then still keeps its weights, about 36 GiB, when about 66 GiB are free. `q8_0` never keeps them, because its default limit of 23.3 GiB is too low for that.
+
+`multimodal serve` unloads the model five minutes after its last request (`--keep-alive`). It counts `ltx-2.5:bf16` as 38 GB against `--max-memory`, so if you raise that limit to keep other models loaded beside it, set `ED_LTX_FUSED_DIT=1`. The text encoder and the decoders are then loaded only when needed, and the waiting server holds about 36 GiB.
+
+To hold even less, set `ED_LTX_FUSED_DIT=0`; clips then take longer. If you run `multimodal-server` with your own config file, a lower `max_vram_gb` works too, at the cost of loading the weights for every clip.
+
 On Apple silicon with 16 GB of memory, use `ltx-2.5:q4_k` with its default offload settings. It is the only Metal precision and uses about 7.7 GB of peak process memory.
 
 On ROCm, the video build adds switches that you set in the server's environment. `ED_BF16_ACT_ROUND=1` stores activations at BF16 precision, as the PyTorch pipeline does. `ED_ATTN_BF16_GEMM=1` also computes attention in BF16 with F32 accumulation, as PyTorch does, but runs slower than the default attention. On Instinct GPUs, `ED_BF16_GEMM_F32_OUT=1 ED_HIP_BLASLT=1` makes BF16 matrix products faster. Leave both off on Radeon RX 7000 GPUs, where they slow BF16 matrix products down several times.
