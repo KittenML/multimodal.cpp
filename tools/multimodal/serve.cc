@@ -675,7 +675,7 @@ struct RecentRequests {
 
 void log_request(const httplib::Request& req, const httplib::Response& res) {
   const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - request_log.started);
-  if (request_log.start != "-" || (res.status >= 400 && req.path.starts_with("/v1/"))) {
+  if (request_log.start != "-" || !request_log.cut.empty() || (res.status >= 400 && req.path.starts_with("/v1/"))) {
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     json entry = {{"time", std::chrono::duration_cast<std::chrono::milliseconds>(now - elapsed).count()},
                   {"method", log_field(req.method)}, {"path", log_field(req.path)}, {"status", res.status},
@@ -693,6 +693,7 @@ void log_request(const httplib::Request& req, const httplib::Response& res) {
     recent.list.push_front(std::move(entry));
     if (recent.list.size() > 100) recent.list.pop_back();
   }
+  if (req.path == "/v1/requests" && res.status == 200) return;  // an open list on the page asks every two seconds
   std::ostringstream out;
   out << log_field(req.method) << ' ' << log_field(req.path)
       << "  model=" << log_field(request_log.model) << "  runner=" << request_log.start
@@ -1924,16 +1925,17 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
     auto deliver = [runner, size = chunked ? 0 : length, events = type.starts_with("text/event-stream")](httplib::DataSink& sink) {
         std::string last;
         uint64_t passed = 0;
+        bool taken = true;
         const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
             if (events) last.append(bytes, n);
             if (last.size() > 4096) last.erase(0, last.size() - 4096);
             if ((passed += n) == size) runner->lease.reset();
-            return sink.write(bytes, n);
+            return taken = sink.write(bytes, n);
         });
         if (whole) runner->lease.reset();
         if (!whole) {
-            request_log.cut = wire::is_socket_alive(downstream_stream->socket()) ? "the model runner stopped during the answer"
-                                                                                 : "the client left during the answer";
+            request_log.cut = !wire::is_socket_alive(downstream_stream->socket()) ? "the client left during the answer"
+                              : taken ? "the model runner stopped during the answer" : "the client stopped reading the answer";
         } else if (const auto event = last.rfind("data: {\"error\":{"); event != last.npos) {
             // An event stream names a failure in its last event.
             const auto failed = json::parse(last.substr(event + 6), nullptr, false);
@@ -2178,6 +2180,7 @@ void websocket_error(ProxyStream& client, const httplib::Response& error) {
                             {"hint", "Check that the model is available and retry."},
                             {"code", "websocket_routing_failed"}}}};
     }
+    request_log.cut = event["error"].value("message", "");
     event["type"] = "error";
     const std::string close = error.status >= 500 ? "\x03\xf3" : "\x03\xf0";
     if (write_websocket_frame(client, 1, event.dump())) write_websocket_frame(client, 8, close);

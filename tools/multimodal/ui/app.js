@@ -124,7 +124,7 @@ function follow() {
   events.onerror = () => { lost = true; $("#offline").hidden = false; };
   events.onmessage = async ({data}) => {
     const event = JSON.parse(data);
-    if (event.type === "loaded") { S.loaded = event; setTimeout(drawRequests, 300); return drawMemory(); } // a request is listed once its answer has left
+    if (event.type === "loaded") { S.loaded = event; return drawMemory(); }
     if (event.type !== "pull") return;
     const before = S.pulls[event.model];
     S.pulls[event.model] = event;
@@ -641,10 +641,11 @@ function drawModels() {
   $("#models").innerHTML = `<h1>Models</h1><dl id="computer"></dl><div class="find"><input type="search" id="find" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div><details id="requests"><summary>Recent requests</summary><ul></ul></details>`;
   drawComputer();
 }
+let lastRequests = "";
 async function drawRequests() { // from this page and from every app that uses the server
   const box = $("#requests");
-  if (!box?.open || S.page !== "models") return;
-  const reply = await api("/v1/requests").then(r => r.json()).catch(() => null), took = ms => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+  if (!box?.open || S.page !== "models" || document.hidden) return;
+  const text = await api("/v1/requests").then(r => r.text()).catch(() => lastRequests), reply = text === lastRequests ? null : JSON.parse(lastRequests = text), took = ms => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
   if (reply) $("ul", box).innerHTML = reply.data.map(r => `<li><time>${new Date(r.time).toLocaleTimeString()}</time><div><code>${esc(r.method)} ${esc(r.path)}</code><small>${esc(r.model ?? "")}${r.loaded ? ", loaded the model first" : ""}</small>${r.error ? `<small class="warn">${esc(r.error)}</small>` : ""}</div><span>${took(r.ms)}</span><b ${r.error || r.status >= 400 ? 'class="warn"' : ""}>${r.status}</b></li>`).join("") || "<li>None yet. What apps and this page ask for is listed here until the server stops. Texts, sounds and pictures are not kept.</li>";
 }
 
@@ -840,6 +841,7 @@ for (const kind in FIRST_MODEL) S[kind].on = kept.findLast(t => t.kind === kind)
 if (!kept.some(t => t.kind === "speech")) S.speech.text = "The kettle is on. Come sit down, and tell me about your trip.";
 drawTakes();
 route();
+setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
 export {$, $$, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drop, esc, eventsOf, fields, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tick, tool, value, wavHeader};
