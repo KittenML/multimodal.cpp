@@ -302,6 +302,10 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # returns an error where ggml would end the process. An encoder part that does not fit is uploaded layer by layer.
     patches+=(edge_wan_cuda_full_card.patch)
     ggml_patches+=(edge_wan_cuda_full_card_ggml.patch)
+    # LTX vocoders: upsampling, snake activation and downsampling of a residual block run as one F32 kernel, in place of
+    # eight ggml nodes in F16.
+    patches+=(edge_ltx_cuda_sound.patch)
+    ggml_patches+=(edge_ltx_cuda_sound_ggml.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);

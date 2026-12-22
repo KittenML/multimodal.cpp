@@ -1,0 +1,38 @@
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index f941e7b..a4abaf4 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -95,6 +95,9 @@
+ #ifdef ED_ENABLE_CUDA_MODULATION
+ #include "ed_cuda_modulation.h"
+ #endif
++#ifdef ED_ENABLE_CUDA_LTX_DECODE
++#include "ed_cuda_ltx_decode.h"
++#endif
+ #ifdef ED_ENABLE_CUDA_SAGE_ATTN
+ #include "ed_cuda_sage_attn.h"
+ #endif
+@@ -6427,6 +6430,11 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+                 break;
+             }
+ #endif
++#ifdef ED_ENABLE_CUDA_LTX_DECODE
++            if (ed_cuda_ltx_decode_compute(dst, ctx.stream())) {
++                break;
++            }
++#endif
+ #ifdef ED_ENABLE_CUDA_SAGE_ATTN
+             if (ed_cuda_sage_attn_dispatch(ctx, dst)) {
+                 break;
+@@ -9111,6 +9119,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+                 return true;
+             }
+ #endif
++#ifdef ED_ENABLE_CUDA_LTX_DECODE
++            if (ed_cuda_ltx_decode_supported(op)) {
++                return true;
++            }
++#endif
+ #ifdef ED_ENABLE_CUDA_SAGE_ATTN
+             if (ed_cuda_sage_attn_custom_supported(op)) {
+                 return true;
