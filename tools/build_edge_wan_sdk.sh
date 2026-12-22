@@ -324,6 +324,9 @@ if [[ $gpu == rocm ]]; then
     # packing, and attention, with activations kept in the 16-bit type of the weights. Padding rows of the text count once.
     patches+=(edge_wan_hip_dit_fused.patch)
     ggml_patches+=(edge_ggml_hip_wan_dit_wmma.patch)
+    # Full card: a text encoder that does not fit gives an error instead of ending the process, and a failed run frees its
+    # memory for the next request.
+    patches+=(edge_wan_hip_full_card.patch)
 fi
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
