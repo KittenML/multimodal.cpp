@@ -742,7 +742,7 @@ class TextEncoder {
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
     }, [&](const uint8_t* data, size_t bytes) {
       if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
-    });
+    }, [&](uint8_t* to, const uint8_t* source, size_t bytes) { weights_.read_piece(source, to, bytes); });
     ggml_backend_synchronize(text_device_);
     memory.encoded(graphs);
     return read_prompt(inputs.hidden, tokens);

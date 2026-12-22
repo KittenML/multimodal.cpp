@@ -57,6 +57,8 @@ class MiniMaxH3Weights {
   void discard(const MiniMaxH3Weight& source) const;
   // The same for one piece of a tensor whose pieces are released one after the other, from any thread.
   static void discard_piece(const uint8_t* data, size_t bytes) noexcept;
+  // Copies a part of a mapped tensor by reading the file: no page of the mapping is touched, which takes less time. Any thread.
+  void read_piece(const uint8_t* source, uint8_t* to, size_t bytes) const;
   bool release_after_upload() const noexcept { return release_pages_; }
   void release(const MiniMaxH3Weight& source) const { discard(source); }
   // Reads a mapped tensor that is not in the page cache from the file now, faster than faulting it in later.
