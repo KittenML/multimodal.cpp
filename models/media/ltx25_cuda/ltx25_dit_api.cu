@@ -37,7 +37,7 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
         LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
         LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
         // The kernels need 8.0. Add a version here once tests/kernel_test.cu and a clip pass on such a card.
-        if (major * 10 + minor != 89 && major * 10 + minor != 120)
+        if (major * 10 + minor != 89 && major * 10 + minor != 90 && major * 10 + minor != 120)
             throw std::runtime_error("not tested on compute capability " + std::to_string(major) + "." +
                                      std::to_string(minor));
         cudaFuncAttributes built;
