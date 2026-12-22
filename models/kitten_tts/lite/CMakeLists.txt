@@ -297,6 +297,7 @@ option(KITTEN_BUILD_C_LIBRARY "Build the C library (include/kitten_tts08.h) for 
 option(ENABLE_NATIVE_ARCH "Tune CPU kernels for the build host with -march=native" ON)
 option(ENABLE_X86_AVX2 "Enable AVX2/FMA tuning for non-native x86_64 builds" ON)
 option(ENABLE_OPENMP "Enable OpenMP for CPU kernels when available" ON)
+option(KITTEN_REQUIRE_OPENMP "With ENABLE_OPENMP=ON, fail the configure when no OpenMP is found (the release recipes set it; otherwise the library is silently single-threaded)" OFF)
 option(KITTEN_ENGINE_DEV_ENV "Read the engine's development switches (A/B toggles, statistics, profile output; src/engine/dev_env.hpp) from the environment. Off in every release build" OFF)
 if(KITTEN_ENGINE_DEV_ENV)
     add_compile_definitions(KITTEN_ENGINE_DEV_ENV=1)
@@ -598,7 +599,11 @@ endif()  # KITTEN_BUILD_EXTRAS
 
 # ── OpenMP ────────────────────────────────────────────────────
 if(ENABLE_OPENMP)
-    find_package(OpenMP)
+    if(KITTEN_REQUIRE_OPENMP)
+        find_package(OpenMP REQUIRED)
+    else()
+        find_package(OpenMP)
+    endif()
 else()
     message(STATUS "OpenMP disabled by ENABLE_OPENMP=OFF")
 endif()

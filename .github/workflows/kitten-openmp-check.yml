@@ -1,0 +1,41 @@
+name: Kitten OpenMP build check
+
+on:
+  push:
+    branches: [rc-v0.1.2]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-build-deps
+      - name: Build the Kitten runner
+        shell: pwsh
+        run: |
+          python tools/package_release.py $env:GITHUB_SHA.Substring(0, 12) windows-x64 cpu runner-parts --runners kitten-tts --preview
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Show the OpenMP runtime
+        if: always()
+        shell: bash
+        run: |
+          grep -rnE 'OpenMP|error C[0-9]+' build/packaging/windows-x64-cpu/*.log | head -40 || true
+          for t in runner-parts/*.tar; do tar -tvf "$t" | grep -iE '\.dll|\.exe'; done
+          find '/c/Program Files/Microsoft Visual Studio/2022' '/c/Program Files (x86)/Microsoft Visual Studio/2022' \( -iname 'vcomp140.dll' -o -iname 'libomp140*.dll' \) 2>/dev/null || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: kitten-windows
+          path: |
+            runner-parts/*.tar
+            build/packaging/windows-x64-cpu/*.log
+          retention-days: 3

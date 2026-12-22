@@ -126,7 +126,7 @@
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["bash", "-euo", "pipefail", "-c", "cp -L \"$(gcc -print-file-name=libgomp.so.1)\" \"${sdk}/lite/lib/libgomp.so.1\""],
@@ -261,7 +261,7 @@
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-gpu-1.23.2.tgz", "-o", "${downloads}/ort-gpu-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-gpu-1.23.2.tgz", "-C", "${sdk}"],
           ["bash", "-euo", "pipefail", "-c", "rm -f \"${sdk}\"/onnxruntime-linux-x64-gpu-1.23.2/lib/libonnxruntime_providers_tensorrt.so"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep/cuda", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_CUDA_LIBRARY=ON", "-DENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON"],
@@ -547,7 +547,7 @@
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-aarch64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
@@ -787,7 +787,7 @@
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_ARM_DOTPROD=ON", "-DENABLE_CUDA=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_ARM_DOTPROD=ON", "-DENABLE_CUDA=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
@@ -896,7 +896,7 @@
         "sdk": [
           ["curl.exe", "--fail", "--location", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip", "-o", "${downloads}/ort.zip"],
           ["tar.exe", "-xf", "${downloads}/ort.zip", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Visual Studio 17 2022", "-A", "x64", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--config", "Release", "--parallel", "${jobs}", "--target", "kitten_tts08"],
           ["cmake", "--install", "${build}-dep", "--config", "Release", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/share/licenses/kitten-tts"],
