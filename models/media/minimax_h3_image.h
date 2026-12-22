@@ -23,8 +23,8 @@ ggml_tensor* minimax_h3_image_time(ggml_context* context,
                                  const MiniMaxH3ImageLinearWeights& input,
                                  const MiniMaxH3ImageLinearWeights& output);
 
-// One block's shifts, scales and gates, [6 * 5376, 3 modalities * timesteps], with one added to the scales. They depend on the timestep alone, and the
-// weights are two fifths of the block, so callers compute them once and keep the result.
+// One block's shifts, scales (plus one) and gates, [6 * 5376, 3 modalities * timesteps]. They depend on the timestep
+// alone, and the weights are two fifths of the block, so callers compute them once and keep the result.
 ggml_tensor* minimax_h3_image_modulation(ggml_context* context,
                                        ggml_tensor* time_embedding,
                                        const MiniMaxH3ImageLinearWeights& weights,

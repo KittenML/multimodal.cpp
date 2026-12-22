@@ -760,12 +760,13 @@ Tiles tiled_axis(size_t latent_length) {
   return result;
 }
 
-class VaeTile {
+// Decodes a row of tiles at a time: more work for each of the many small kernels.
+class VaeTiles {
  public:
-  VaeTile(ggml_backend_t backend, const MiniMaxH3Weights& model, size_t height, size_t width)
-      : graph_(backend), height_(height), width_(width) {
+  VaeTiles(ggml_backend_t backend, const MiniMaxH3Weights& model, size_t height, size_t width, size_t count)
+      : graph_(backend), backend_(backend), height_(height), width_(width) {
     const auto rows = height * width;
-    latent_ = graph_.input(GGML_TYPE_F32, kChannels, rows);
+    latent_ = graph_.image(GGML_TYPE_F32, kChannels, rows, count);
     auto* zero = graph_.input(GGML_TYPE_F32, 1024);
     auto* cosine = graph_.rotary(32, rows + 5);
     auto* sine = graph_.rotary(32, rows + 5);
@@ -794,17 +795,28 @@ class VaeTile {
     set_tensor<float>(sine, rope.sine);
   }
 
-  std::vector<float> decode(std::span<const float> latent) const {
+  ~VaeTiles() { ggml_backend_synchronize(backend_); }  // a cancelled request leaves while tiles are being decoded
+
+  // Starts to decode; other work can run until pixels() is called.
+  void decode(std::span<const float> latent) const {
     set_tensor<float>(latent_, latent);
-    graph_.run();
-    auto patches = read_tensor(output_);
+    graph_.submit();
+  }
+
+  // Waits for the tiles: three planes for each.
+  std::vector<float> pixels() const {
+    ggml_backend_synchronize(backend_);
+    const auto patches = read_tensor(output_);
+    const size_t size = patches.size() / output_->ne[2];
     std::vector<float> pixels(patches.size());
-    minimax_h3_vae_unpack(patches, height_, width_, pixels);
+    for (size_t first = 0; first < patches.size(); first += size)
+      minimax_h3_vae_unpack(std::span(patches).subspan(first, size), height_, width_, std::span(pixels).subspan(first, size));
     return pixels;
   }
 
  private:
   Graph graph_;
+  ggml_backend_t backend_;
   size_t height_;
   size_t width_;
   ggml_tensor* latent_ = nullptr;
@@ -822,42 +834,52 @@ MiniMaxH3Image decode(ggml_backend_t backend, const MiniMaxH3Weights& model, siz
   const size_t pixel_width = width * kCompression;
   const size_t pixels = pixel_height * pixel_width;
   MiniMaxH3Image result{pixel_height, pixel_width, std::vector<float>(3 * pixels)};
-  VaeTile decoder(backend, model, ys.length, xs.length);
-  std::vector<std::vector<float>> previous(xs.origin.size()), current(xs.origin.size());
-  std::vector<float> input(kChannels * ys.length * xs.length);
-  for (size_t y = 0; y < ys.origin.size(); ++y) {
-    for (size_t x = 0; x < xs.origin.size(); ++x) {
-      check_cancelled(cancelled);
-      for (size_t row = 0; row < ys.length; ++row) {
-        size_t offset = ((ys.origin[y] + row) * width + xs.origin[x]) * kChannels;
-        std::copy_n(latent.data() + offset, xs.length * kChannels, input.data() + row * xs.length * kChannels);
-      }
-      current[x] = decoder.decode(input);
-      const size_t top_blend = y ? ys.overlap[y - 1] * kCompression : 0;
-      const size_t left_blend = x ? xs.overlap[x - 1] * kCompression : 0;
-      const size_t copy_height = tile_height - (y < ys.overlap.size() ? ys.overlap[y] * kCompression : 0);
-      const size_t copy_width = tile_width - (x < xs.overlap.size() ? xs.overlap[x] * kCompression : 0);
+  const size_t count = xs.origin.size();
+  const VaeTiles decoder(backend, model, ys.length, xs.length, count);
+  const auto start = [&](size_t y) {
+    std::vector<float> input(count * kChannels * ys.length * xs.length);
+    auto* target = input.data();
+    for (size_t x = 0; x < count; ++x)
+      for (size_t row = 0; row < ys.length; ++row, target += xs.length * kChannels)
+        std::copy_n(latent.data() + ((ys.origin[y] + row) * width + xs.origin[x]) * kChannels, xs.length * kChannels, target);
+    decoder.decode(input);
+  };
+  // Writes a row of tiles, blended with the row above and with the tile to the left where they overlap.
+  std::vector<float> above, tiles;
+  const auto blend = [](float* line, const float* before, const float* after, size_t length, float share) {
+    for (size_t i = 0; i < length; ++i) line[i] = before[i] * (1.0f - share) + after[i] * share;
+  };
+  const auto write = [&](size_t y) {
+    const size_t top = y ? ys.overlap[y - 1] * kCompression : 0;
+    const size_t rows = tile_height - (y < ys.overlap.size() ? ys.overlap[y] * kCompression : 0);
+    for (size_t x = 0; x < count; ++x) {
+      const size_t left = x ? xs.overlap[x - 1] * kCompression : 0;
+      const size_t columns = tile_width - (x < xs.overlap.size() ? xs.overlap[x] * kCompression : 0);
       for (size_t channel = 0; channel < 3; ++channel) {
-        for (size_t row = 0; row < copy_height; ++row) {
-          for (size_t col = 0; col < copy_width; ++col) {
-            const auto tile_index = [&](size_t r, size_t c) { return channel * tile_pixels + r * tile_width + c; };
-            float value = current[x][tile_index(row, col)];
-            if (row < top_blend) {
-              const float blend = float(row) / float(top_blend);
-              value = previous[x][tile_index(tile_height - top_blend + row, col)] * (1.0f - blend) + value * blend;
-            }
-            if (col < left_blend) {
-              const float blend = float(col) / float(left_blend);
-              value = current[x - 1][tile_index(row, tile_width - left_blend + col)] * (1.0f - blend) + value * blend;
-            }
-            const size_t dest_row = ys.origin[y] * kCompression + row;
-            const size_t dest_col = xs.origin[x] * kCompression + col;
-            result.rgb[channel * pixels + dest_row * pixel_width + dest_col] = value;
+        const size_t plane = (x * 3 + channel) * tile_pixels;
+        for (size_t row = 0; row < rows; ++row) {
+          const float* tile = tiles.data() + plane + row * tile_width;
+          float* line = result.rgb.data() + channel * pixels + (ys.origin[y] * kCompression + row) * pixel_width +
+                        xs.origin[x] * kCompression;
+          if (row < top)
+            blend(line, above.data() + plane + (tile_height - top + row) * tile_width, tile, columns, float(row) / float(top));
+          else
+            std::copy_n(tile, columns, line);
+          const float* neighbour = tile - 3 * tile_pixels + tile_width - left;
+          for (size_t i = 0; i < left; ++i) {
+            const float share = float(i) / float(left);
+            line[i] = neighbour[i] * (1.0f - share) + line[i] * share;
           }
         }
       }
     }
-    std::swap(previous, current);
+  };
+  start(0);
+  for (size_t y = 0; y < ys.origin.size(); ++y) {
+    check_cancelled(cancelled);
+    above = std::exchange(tiles, decoder.pixels());
+    if (y + 1 < ys.origin.size()) start(y + 1);  // the device decodes the next row while the host writes this one
+    write(y);
   }
   return result;
 }
@@ -965,7 +987,9 @@ class MiniMaxH3ImageRuntime::Impl {
                      pinned_host(backend_.get(), pin_denoising_weights || (offload_budget_mib >= 0 && !release_weight_pages),
                                  offload_budget_mib >= 0),
                      [](std::string_view name) { return name.find(kModulationKey) == std::string_view::npos; }),
-        vae_(weights(model / "vae_diffusers", "diffusion_pytorch_model.safetensors"), release_weight_pages),
+        vae_(weights(model / "vae_diffusers", "diffusion_pytorch_model.safetensors"), release_weight_pages && !pin_denoising_weights,
+             pinned_host(backend_.get(), pin_denoising_weights, false),
+             [](std::string_view name) { return name.starts_with("decoder.") || name.starts_with("post_quant_conv."); }),
         resident_activations_(resident_activations),
         fused_attention_(fused_attention && minimax_h3_image_fused_supported(backend_.get())),
         resident_denoising_layers_(resident_denoising_layers),
