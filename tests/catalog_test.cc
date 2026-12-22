@@ -176,9 +176,13 @@ int main(int argc, char** argv) {
         {"ED_LTX_COMPACT_MODULATION", "1"},
         {"ED_HIP_FA_MMA", "1"},
     });
-    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+    require(mm::runner_environment(ltx_bf16, "rocm", path) == rocm_env,
+            "LTX ROCm runner environment should prepare the prompt once and use matrix-core attention");
+    // Not "auto", which is off under WSL2: that is how Radeon cards run on Windows.
+    rocm_env.insert({"ED_LTX_FUSED_DIT", "1"});
+    for (const auto* tag : {"q4_k", "q8_0"})
       require(mm::runner_environment(ltx.precisions.at(tag), "rocm", path) == rocm_env,
-              "LTX ROCm runner environment should prepare the prompt once and use matrix-core attention");
+              "LTX ROCm runner environment should use the fused denoiser for Q8_0 and Q4_K");
     const json cuda_bf16_options{{"threads", 4}, {"max_vram_gb", 1000}, {"dit_offload", true},
                                  {"vae_offload", true}, {"mapped_weights", true}};
     require(mm::runner_config(ltx, ltx_bf16, "cuda", path).at("models").at(0).at("options") == cuda_bf16_options,
