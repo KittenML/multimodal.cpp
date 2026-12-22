@@ -14,9 +14,8 @@ namespace mm_ast {
 
 class Model {
  public:
-  // Takes ownership of backend. On the CPU the weights are the mapped pack itself. exact_attention computes
-  // softmax attention in F32; otherwise ggml's flash attention runs, which keeps keys and values in F16 on CUDA.
-  Model(const std::filesystem::path& pack, int threads, bool exact_attention, ggml_backend_t backend);
+  // Takes ownership of backend. On the CPU the weights are the mapped pack itself.
+  Model(const std::filesystem::path& pack, int threads, ggml_backend_t backend);
   ~Model();
   Model(const Model&) = delete;
   Model& operator=(const Model&) = delete;
@@ -26,8 +25,9 @@ class Model {
   float std() const { return std_; }
 
   // patches holds one clip of kPatches * 256 floats (frontend.h). Returns labels().size() logits. One clip per graph:
-  // batching gains 0 % on the CPU and about 10 % on a 4090, and each batched clip costs memory.
-  std::vector<float> run(const std::vector<float>& patches);
+  // batching gains 0 % on the CPU and about 10 % on a 4090, and each batched clip costs memory. exact_attention computes
+  // softmax attention in F32; otherwise ggml's flash attention runs, which keeps keys and values in F16 on CUDA.
+  std::vector<float> run(const std::vector<float>& patches, bool exact_attention);
 
  private:
   struct Layer;
@@ -42,7 +42,6 @@ class Model {
   std::unique_ptr<Weights> w_;
   std::vector<std::string> labels_;
   float mean_ = 0, std_ = 1;
-  bool exact_attention_ = false;
 };
 
 }  // namespace mm_ast

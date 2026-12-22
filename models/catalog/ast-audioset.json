@@ -44,6 +44,15 @@
       ],
       "default": "softmax",
       "server": "control.function_to_apply"
+    },
+    "attention": {
+      "type": "enum",
+      "values": [
+        "flash",
+        "exact"
+      ],
+      "default": "flash",
+      "server": "control.attention"
     }
   },
   "outputs": {

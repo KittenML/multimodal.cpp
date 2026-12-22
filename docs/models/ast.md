@@ -33,7 +33,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Scores for every class
 
-Ask for `verbose_json` to get each label with its class index, score and raw logit. `top_k` sets how many labels come back, up to 527. `function_to_apply` is `softmax` (the default), `sigmoid` for independent per-class scores, or `none`.
+Ask for `verbose_json` to get each label with its class index, score and raw logit. `top_k` sets how many labels come back, up to 527. `function_to_apply` is `softmax` (the default), `sigmoid` for independent per-class scores, or `none`. `attention` is `flash` or `exact` (see [Precisions and memory](#precisions-and-memory)).
 
 ```sh
 multimodal run ast-audioset speech.wav --set top_k=10 --set function_to_apply=sigmoid -o sounds.verbose_json
@@ -56,7 +56,7 @@ multimodal run ast-audioset --in audio=speech.wav --in audio=speech.wav
 
 ## Precisions and memory
 
-`ast-audioset` is `f32` and downloads about 350 MB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit throughout, set the load option `attention` to `exact` in the model's server `options`; it is slower.
+`ast-audioset` is `f32` and downloads about 350 MB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit attention, pass `--set attention=exact`, or `"attention":"exact"` in `control`, or set the load option `attention` in the model's server `options`; it is slower. CUDA matrix multiplies still use TF32, a reduced-precision 32-bit mode, unless the server runs with `NVIDIA_TF32_OVERRIDE=0`.
 
 The weights are [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593). [Licences](../licences.md)
 

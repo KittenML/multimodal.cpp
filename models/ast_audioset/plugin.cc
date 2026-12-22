@@ -37,12 +37,13 @@ struct Request {
   int64_t deadline;
   int top_k = kTopK;
   Function function = Function::softmax;  // the publisher pipeline's default for this checkpoint
+  bool exact_attention = false;           // the load option attention, unless control.attention says otherwise
   int64_t duration_ms = 0;
   std::vector<float> patches;
   int32_t cancellation = MM_OK;
 };
 
-// {"top_k": 1..527, "function_to_apply": "softmax" | "sigmoid" | "none"}
+// {"top_k": 1..527, "function_to_apply": "softmax" | "sigmoid" | "none", "attention": "flash" | "exact"}
 std::string parse_control(const char* text, int classes, Request* job) {
   if (!text || !*text) return {};
   vc::json::Value value;
@@ -64,7 +65,12 @@ std::string parse_control(const char* text, int classes, Request* job) {
     else if (f->is_string() && f->str == "none") job->function = Function::none;
     else return "function_to_apply must be softmax, sigmoid or none";
   }
-  if (value.obj.size() != known) return "AST accepts the controls top_k and function_to_apply";
+  if (const auto* a = value.get("attention")) {
+    ++known;
+    if (!a->is_string() || (a->str != "flash" && a->str != "exact")) return "attention must be flash or exact";
+    job->exact_attention = a->str == "exact";
+  }
+  if (value.obj.size() != known) return "AST accepts the controls top_k, function_to_apply and attention";
   return {};
 }
 
@@ -72,7 +78,7 @@ class Instance final : public vc::ModelInstance {
  public:
   Instance(vc::EventSink* sink, const std::filesystem::path& path, int threads, bool exact_attention,
            ggml_backend_t backend)
-      : sink_(sink), model_(path, threads, exact_attention, backend), worker_([this] { work(); }) {}
+      : sink_(sink), exact_attention_(exact_attention), model_(path, threads, backend), worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
@@ -88,6 +94,7 @@ class Instance final : public vc::ModelInstance {
       return unsupported("Sound classification with a language, prompt, temperature, beam, streaming or word times");
     }
     Request job{handle.id, params.deadline_ns};
+    job.exact_attention = exact_attention_;
     if (const auto error = parse_control(params.control_json, static_cast<int>(model_.labels().size()), &job);
         !error.empty()) {
       return Status::Error(MM_ERR_INVALID_REQUEST, error, "control");
@@ -171,7 +178,7 @@ class Instance final : public vc::ModelInstance {
       Status status = Status::Ok();
       std::vector<float> logits;
       try {
-        if (run) logits = model_.run(active_->patches);
+        if (run) logits = model_.run(active_->patches, active_->exact_attention);
       } catch (const std::exception& error) {
         status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
       }
@@ -228,6 +235,7 @@ class Instance final : public vc::ModelInstance {
   }
 
   vc::EventSink* sink_;
+  const bool exact_attention_;
   mm_ast::Model model_;
   std::mutex mutex_;
   std::condition_variable ready_;

@@ -16,10 +16,13 @@ SAMPLE_SHA256 = "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860
 EXPECTED = [(0, 2.6770), (1, 1.8135), (5, 1.6950), (7, -2.2253), (4, -3.0590)]
 
 
-def classify(url, audio):
+def classify(url, audio, attention=None):
     boundary = "mm-ast-golden-fixture"
     body = bytearray()
-    for name, value in {"model": "ast-audioset", "response_format": "verbose_json"}.items():
+    fields = {"model": "ast-audioset", "response_format": "verbose_json"}
+    if attention:
+        fields["control"] = json.dumps({"attention": attention})
+    for name, value in fields.items():
         body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.wav"\r\n'
                 'Content-Type: audio/wav\r\n\r\n'.encode())
@@ -39,12 +42,13 @@ def main():
     audio = args.sample.read_bytes()
     if hashlib.sha256(audio).hexdigest() != SAMPLE_SHA256:
         parser.exit(1, "not the documented sample\n")
-    got = classify(args.url, audio)
-    assert [row["index"] for row in got] == [index for index, _ in EXPECTED], got
-    worst = max(abs(row["logit"] - logit) for row, (_, logit) in zip(got, EXPECTED))
-    assert worst < 0.05, f"largest logit difference {worst}"
-    print(f"AST AudioSet matches the publisher's top five (largest logit difference {worst:.4f})")
-
+    for attention in (None, "flash", "exact"):
+        got = classify(args.url, audio, attention)
+        assert [row["index"] for row in got] == [index for index, _ in EXPECTED], (attention, got)
+        worst = max(abs(row["logit"] - logit) for row, (_, logit) in zip(got, EXPECTED))
+        assert worst < 0.05, f"{attention}: largest logit difference {worst}"
+        print(f"AST AudioSet matches the publisher's top five, attention {attention or 'default'} "
+              f"(largest logit difference {worst:.4f})")
 
 if __name__ == "__main__":
     main()

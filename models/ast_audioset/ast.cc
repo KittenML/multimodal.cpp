@@ -98,8 +98,8 @@ struct Model::Mapping {
   }
 };
 
-Model::Model(const std::filesystem::path& pack, int threads, bool exact_attention, ggml_backend_t backend)
-    : backend_(backend), w_(std::make_unique<Weights>()), exact_attention_(exact_attention) {
+Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t backend)
+    : backend_(backend), w_(std::make_unique<Weights>()) {
   struct Gguf {
     gguf_context* p = nullptr;
     ~Gguf() { if (p) gguf_free(p); }
@@ -213,7 +213,7 @@ Model::~Model() {
   ggml_backend_free(backend_);
 }
 
-std::vector<float> Model::run(const std::vector<float>& patches) {
+std::vector<float> Model::run(const std::vector<float>& patches, bool exact_attention) {
   if (patches.size() != static_cast<size_t>(kPatches) * kPatch * kPatch) {
     throw std::invalid_argument("AST patch buffer has the wrong size");
   }
@@ -256,7 +256,7 @@ std::vector<float> Model::run(const std::vector<float>& patches) {
     ggml_tensor* k = heads(layer.k, normed, kTokens);
     ggml_tensor* v = heads(layer.v, normed, kTokens);
     ggml_tensor* a;
-    if (exact_attention_) {
+    if (exact_attention) {
       ggml_tensor* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
       // Half of the queries at a time, so only that part of the [tokens, tokens, heads] weights exists at once.
       const int64_t step = std::max<int64_t>((queries + 1) / 2, 64);
