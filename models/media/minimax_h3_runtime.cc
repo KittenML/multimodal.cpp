@@ -6,6 +6,7 @@
 #include "minimax_h3_vae.h"
 #include "minimax_h3_vision.h"
 #include "minimax_h3_weights.h"
+#include "weight_ring.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -111,6 +112,12 @@ class Graph {
   }
 
   void run() const {
+    submit();
+    ggml_backend_synchronize(backend_);
+  }
+
+  // Queues the graph on the device without waiting for it.
+  void submit() const {
     // place() rebinds host weight tensors after allocation; views of them (reshape, permute, view) still hold the
     // address they got at allocation, so point every view at its source again (view_src is always the root tensor).
     if (is_cpu_backend(backend_)) {
@@ -119,7 +126,7 @@ class Graph {
         if (node->view_src) node->data = static_cast<char*>(node->view_src->data) + node->view_offs;
       }
     }
-    if (ggml_backend_graph_compute(backend_, graph_) != GGML_STATUS_SUCCESS)
+    if (ggml_backend_graph_compute_async(backend_, graph_) != GGML_STATUS_SUCCESS)
       throw std::runtime_error("MiniMax-H3 graph execution failed");
   }
 
@@ -179,6 +186,46 @@ void load_layer(const MiniMaxH3Weights& model, const std::array<const char*, N>&
                 const std::string& prefix, const std::array<ggml_tensor*, N>& dest) {
   for (size_t part = 0; part < N; ++part) place(model, dest[part], model.at(prefix + names[part]));
 }
+
+struct BackendFree { void operator()(ggml_backend_t backend) const { ggml_backend_free(backend); } };
+struct EventFree { void operator()(ggml_backend_event_t event) const { ggml_backend_event_free(event); } };
+using Event = std::unique_ptr<ggml_backend_event, EventFree>;
+
+// Room on the device for the weights of one layer.
+template<size_t N>
+struct LayerPlace {
+  Context context{nullptr, ggml_free};
+  Buffer storage{nullptr, ggml_backend_buffer_free};
+  std::array<ggml_tensor*, N> tensors{};
+
+  bool allocate(ggml_backend_t backend, const MiniMaxH3Weights& model, const std::array<const char*, N>& names,
+                const std::string& prefix) {
+    context = make_context(N * ggml_tensor_overhead());
+    for (size_t part = 0; part < N; ++part)
+      tensors[part] = model.tensor(context.get(), prefix + names[part], model.at(prefix + names[part]).type);
+    storage.reset(ggml_backend_alloc_ctx_tensors(context.get(), backend));
+    return storage != nullptr;
+  }
+};
+
+// Weight tensors of a graph that computes every layer. Point them at the place of a layer before the graph runs.
+template<size_t N>
+struct LayerTensors {
+  Context context{nullptr, ggml_free};
+  std::array<ggml_tensor*, N> tensors{};
+
+  void create(const LayerPlace<N>& like) {
+    context = make_context(N * ggml_tensor_overhead());
+    for (size_t part = 0; part < N; ++part) tensors[part] = ggml_dup_tensor(context.get(), like.tensors[part]);
+    point_at(like);
+  }
+  void point_at(const LayerPlace<N>& place) const {
+    for (size_t part = 0; part < N; ++part) {
+      tensors[part]->data = place.tensors[part]->data;
+      tensors[part]->buffer = place.tensors[part]->buffer;
+    }
+  }
+};
 
 using ImageLayer = std::array<ggml_tensor*, kImageKeys.size()>;
 
@@ -291,11 +338,9 @@ class DenoisingLayers {
   }
 
   // Tensors for a graph; use() points them at a layer.
-  ImageLayer graph_tensors() {
-    context_ = make_context(kImageKeys.size() * ggml_tensor_overhead());
-    for (size_t i = 0; i < graph_.size(); ++i) graph_[i] = ggml_dup_tensor(context_.get(), streamed_[0].tensors[i]);
-    point_at(streamed_[0]);
-    return graph_;
+  const ImageLayer& graph_tensors() {
+    graph_.create(streamed_[0]);
+    return graph_.tensors;
   }
 
   // Makes `layer` the one the next graph run computes with and queues uploads for the `remaining` layers of the request
@@ -310,31 +355,19 @@ class DenoisingLayers {
     }
     const auto& place = place_of(layer, kLayerCount);
     if (copy_) ggml_backend_event_wait(compute_, place.uploaded.get());
-    point_at(place);
+    graph_.point_at(place);
   }
 
  private:
-  struct BackendFree { void operator()(ggml_backend_t backend) const { ggml_backend_free(backend); } };
-  struct EventFree { void operator()(ggml_backend_event_t event) const { ggml_backend_event_free(event); } };
-  using Event = std::unique_ptr<ggml_backend_event, EventFree>;
-
-  struct Place {
-    Context context{nullptr, ggml_free};
-    Buffer storage{nullptr, ggml_backend_buffer_free};
+  struct Place : LayerPlace<kImageKeys.size()> {
     Event uploaded;
-    ImageLayer tensors{};
     size_t layer = kLayerCount;  // none
   };
 
-  static std::string name(size_t layer, size_t part) { return kImagePrefix + std::to_string(layer) + "." + kImageKeys[part]; }
-
   bool allocate(Place& place) const {
-    place.context = make_context(kImageKeys.size() * ggml_tensor_overhead());
-    for (size_t part = 0; part < place.tensors.size(); ++part)
-      place.tensors[part] = model_.tensor(place.context.get(), name(0, part), model_.at(name(0, part)).type);
-    place.storage.reset(ggml_backend_alloc_ctx_tensors(place.context.get(), compute_));
+    const bool allocated = place.LayerPlace::allocate(compute_, model_, kImageKeys, kImagePrefix + "0.");
     if (copy_) place.uploaded.reset(ggml_backend_event_new(ggml_backend_get_device(compute_)));
-    return place.storage && (!copy_ || place.uploaded);
+    return allocated && (!copy_ || place.uploaded);
   }
 
   size_t residents_before(size_t layer) const { return layer * resident_.size() / kLayerCount; }
@@ -352,7 +385,7 @@ class DenoisingLayers {
     if (place.layer == layer) return;
     place.layer = layer;
     for (size_t part = 0; part < place.tensors.size(); ++part) {
-      const auto& source = model_.at(name(layer, part));
+      const auto& source = model_.at(kImagePrefix + std::to_string(layer) + "." + kImageKeys[part]);
       auto* tensor = place.tensors[part];
       if (copy_ && source.type == tensor->type && source.bytes == ggml_nbytes(tensor))
         ggml_backend_tensor_set_async(copy_.get(), tensor, source.data, 0, source.bytes);
@@ -362,20 +395,12 @@ class DenoisingLayers {
     if (copy_) ggml_backend_event_record(place.uploaded.get(), copy_.get());
   }
 
-  void point_at(const Place& place) {
-    for (size_t part = 0; part < graph_.size(); ++part) {
-      graph_[part]->data = place.tensors[part]->data;
-      graph_[part]->buffer = place.tensors[part]->buffer;
-    }
-  }
-
   ggml_backend_t compute_;
   const MiniMaxH3Weights& model_;
   size_t layer_bytes_ = 0;
   std::array<Place, 2> streamed_;
   std::vector<Place> resident_;
-  Context context_{nullptr, ggml_free};
-  ImageLayer graph_{};
+  LayerTensors<kImageKeys.size()> graph_;
   std::unique_ptr<ggml_backend, BackendFree> copy_;  // a second queue of the device; destroyed before the places
 };
 
@@ -456,15 +481,31 @@ ReferenceEmbeddings encode_vision(ggml_backend_t backend, const MiniMaxH3Weights
 
 std::vector<float> encode_text(ggml_backend_t backend, const MiniMaxH3Weights& model,
                                std::span<const int32_t> tokens, std::span<const ReferenceEmbeddings> references,
-                               const std::atomic_bool& cancelled) {
+                               WeightRing* ring, const std::atomic_bool& cancelled) {
   Graph graph(backend);
   const auto rows = tokens.size();
   auto* state = graph.input(GGML_TYPE_F32, kTextWidth, rows);
   auto* cosine = graph.rotary(64, rows);
   auto* sine = graph.rotary(64, rows);
   auto* mask = graph.input(GGML_TYPE_F32, rows, rows);
-  std::string prefix = "model.language_model.layers.";
-  auto w = load_layout(graph, model, kConditionerKeys, prefix + "0.");
+  const std::string prefix = "model.language_model.layers.";
+  const auto layer_prefix = [&](size_t layer) { return prefix + std::to_string(layer) + "."; };
+  // With a ring, layers take turns in two places: one computes while the next is read from the mapped file and uploaded.
+  struct Place : LayerPlace<kConditionerKeys.size()> {
+    Event loaded, computed;
+  };
+  std::array<Place, 2> places;
+  LayerTensors<kConditionerKeys.size()> streamed;
+  if (ring) {
+    for (auto& place : places) {
+      place.loaded.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
+      place.computed.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
+      if (!place.allocate(backend, model, kConditionerKeys, layer_prefix(0)) || !place.loaded || !place.computed)
+        throw std::runtime_error("could not allocate MiniMax-H3 text layers on the requested device");
+    }
+    streamed.create(places[0]);
+  }
+  const auto w = ring ? streamed.tensors : load_layout(graph, model, kConditionerKeys, layer_prefix(0));
   auto* output = minimax_h3_conditioner_layer(graph.operations(), state, cosine, sine, mask,
       {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10]});
   graph.prepare({output}, false);
@@ -509,11 +550,10 @@ std::vector<float> encode_text(ggml_backend_t backend, const MiniMaxH3Weights& m
   set_tensor<float>(cosine, cos_values);
   set_tensor<float>(sine, sin_values);
   set_tensor<float>(mask, causal);
-  for (size_t layer = 0; layer < kLayerCount; ++layer) {
-    check_cancelled(cancelled);
-    load_layer(model, kConditionerKeys, prefix + std::to_string(layer) + ".", w);
-    graph.run();
+  // Makes the output of `layer` the input of the next one, with the vision features of the first three layers.
+  const auto advance = [&](size_t layer) {
     if (layer < 3 && !references.empty()) {
+      ggml_backend_synchronize(backend);
       auto values = read_tensor(output);
       for (const auto& ref : references) {
         const auto& features = ref.deepstack[layer];
@@ -524,9 +564,48 @@ std::vector<float> encode_text(ggml_backend_t backend, const MiniMaxH3Weights& m
       }
       set_tensor<float>(state, values);
     } else if (layer + 1 < kLayerCount) {
-      ggml_backend_tensor_copy(output, state);
+      ggml_backend_tensor_copy_async(backend, backend, output, state);
+    }
+  };
+  if (!ring) {
+    for (size_t layer = 0; layer < kLayerCount; ++layer) {
+      check_cancelled(cancelled);
+      load_layer(model, kConditionerKeys, layer_prefix(layer), w);
+      graph.run();
+      advance(layer);
+    }
+    ggml_backend_synchronize(backend);
+    return read_tensor(output);
+  }
+  std::vector<std::vector<WeightRing::Copy>> copies(kLayerCount);
+  for (size_t layer = 0; layer < kLayerCount; ++layer) {
+    for (size_t part = 0; part < kConditionerKeys.size(); ++part) {
+      auto* target = places[layer % 2].tensors[part];
+      const auto& source = model.at(layer_prefix(layer) + kConditionerKeys[part]);
+      if (source.type != target->type || source.bytes != ggml_nbytes(target))
+        throw std::runtime_error("MiniMax-H3 text layers differ in type or size: " + layer_prefix(layer) + kConditionerKeys[part]);
+      copies[layer].push_back({target, source.data});
     }
   }
+  struct Drain {  // queued work must not outlive the tensors above, also when the request is cancelled
+    ggml_backend_t backend;
+    ~Drain() { ggml_backend_synchronize(backend); }
+  } const drain{backend};
+  ring->run(copies, [&](size_t layer) {
+    check_cancelled(cancelled);
+    if (layer >= places.size()) ggml_backend_event_wait(ring->queue(), places[layer % 2].computed.get());
+  }, [&](size_t layer) {
+    const auto& place = places[layer % 2];
+    ggml_backend_event_record(place.loaded.get(), ring->queue());
+    ggml_backend_event_wait(backend, place.loaded.get());
+    streamed.point_at(place);
+    graph.submit();
+    advance(layer);
+    ggml_backend_event_record(place.computed.get(), backend);
+    if (model.release_after_upload())
+      for (const auto* key : kConditionerKeys) model.release(model.at(layer_prefix(layer) + key));
+  });
+  ggml_backend_synchronize(backend);
   return read_tensor(output);
 }
 
@@ -864,6 +943,8 @@ class MiniMaxH3ImageRuntime::Impl {
         offload_budget_mib_(offload_budget_mib),
         prompt_cache_entries_(prompt_cache_entries) {
     if (resident_denoising_layers > kLayerCount) throw std::invalid_argument("MiniMax-H3 has fifty denoising layers");
+    auto* device = ggml_backend_get_device(backend_.get());
+    if (WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
     auto config = vae_config(model);
     try {
       prepare_modulation();
@@ -957,7 +1038,7 @@ class MiniMaxH3ImageRuntime::Impl {
     }
     if (noise.size() != count) throw std::invalid_argument("MiniMax-H3 initial noise has the wrong shape");
     if (!cached) {
-      computed.text = encode_text(backend_.get(), text_, tokens, vision, cancelled_);
+      computed.text = encode_text(backend_.get(), text_, tokens, vision, ring_.get(), cancelled_);
       for (const auto& ref : vision) computed.grids.push_back({ref.height, ref.width, ref.offset});
     }
     const auto& text = cached ? cached->text : computed.text;
@@ -1024,6 +1105,7 @@ class MiniMaxH3ImageRuntime::Impl {
   MiniMaxH3Weights text_;
   MiniMaxH3Weights transformer_;
   std::unique_ptr<ModulationTable> modulation_;
+  std::unique_ptr<WeightRing> ring_;
   MiniMaxH3Weights vae_;
   bool resident_activations_;
   bool fused_attention_;
