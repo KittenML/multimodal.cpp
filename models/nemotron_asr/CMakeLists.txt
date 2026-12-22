@@ -1,6 +1,6 @@
 find_package(ggml 1.2 CONFIG REQUIRED)
 add_library(mm_model_nemotron_asr OBJECT plugin.cc model.cc frontend.cc)
-target_link_libraries(mm_model_nemotron_asr PUBLIC mm_core_iface ggml::ggml)
+target_link_libraries(mm_model_nemotron_asr PUBLIC mm_core_iface mm_platform ggml::ggml)
 # Packages with the cohere-asr runner, which installs this shared ggml and its CPU modules.
 if(GGML_BACKEND_DL)
   target_compile_definitions(mm_model_nemotron_asr PRIVATE MM_COHERE_GGML_DISPATCH)

@@ -65,6 +65,14 @@ struct Model::Weights {
 struct Model::Mapping {
   const uint8_t* data = nullptr;
   size_t size = 0;
+  std::jthread reader;
+
+  // Faults every page in, in file order.
+  void touch(std::stop_token stop = {}) const {
+    volatile uint8_t sink = 0;
+    for (size_t at = 0; at < size && !stop.stop_requested(); at += 4096) sink = data[at];
+    (void)sink;
+  }
 
   explicit Mapping(const std::filesystem::path& path) {
 #ifdef _WIN32
@@ -95,6 +103,7 @@ struct Model::Mapping {
 #endif
   }
   ~Mapping() {
+    reader = {};  // stops and joins before the pages go away
     if (!data) return;
 #ifdef _WIN32
     UnmapViewOfFile(data);
@@ -278,14 +287,13 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
           ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
       if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
       set_threads(backend_, threads);
+      // Read the whole file in order while the first request is still on its way. Left to the compute threads' page
+      // faults, a cold start at 8 threads reads it in scattered pieces and takes 1.2 s longer.
+      mapping_->reader = std::jthread([m = mapping_.get()](std::stop_token stop) { m->touch(stop); });
     } else {
       // The device copy reads the mapped file page by page. Fault the pages in on a second thread while the device
       // allocation, which mostly waits on the driver, runs.
-      std::thread prefault([this] {
-        volatile uint8_t sink = 0;
-        for (size_t at = 0; at < mapping_->size; at += 4096) sink = mapping_->data[at];
-        (void)sink;
-      });
+      std::thread prefault([this] { mapping_->touch(); });
       weights_buffer_ = ggml_backend_alloc_ctx_tensors(weights_context_, backend_);
       prefault.join();
       if (!weights_buffer_) throw std::bad_alloc();
