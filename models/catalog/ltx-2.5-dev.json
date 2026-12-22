@@ -115,7 +115,7 @@
       "runner_env": {"ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json"}
     },
     "bf16": {
-      "backends": ["cpu", "rocm"],
+      "backends": ["cpu", "cuda", "rocm"],
       "default_on": [],
       "files": [
         "LTX-2.5-GGUF/ltx-2.5-22b-dev-bf16.gguf",
@@ -128,6 +128,10 @@
       "memory_by_backend": {
         "cpu": {
           "memory_gb": 46.89013671875,
+          "memory_gb_source": "measured"
+        },
+        "cuda": {
+          "memory_gb": 37.8193359375,
           "memory_gb_source": "measured"
         }
       },
@@ -161,12 +165,26 @@
               "mapped_weights": true
             }
           },
+          "cuda": {
+            "options": {"max_vram_gb": 1000}
+          },
           "rocm": {
             "options": {"max_vram_gb": 22.0}
           }
         }
       },
-      "runner_env": {"ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json"}
+      "runner_env": {
+        "ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json",
+        "$backend": {
+          "cuda": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1",
+            "ED_LTX_FUSED_DIT": "1"
+          }
+        }
+      }
     },
     "f16": {
       "backends": ["cpu", "rocm"],

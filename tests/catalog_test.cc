@@ -115,6 +115,7 @@ int main(int argc, char** argv) {
     require(mm::runner_environment(ltx_q4, "metal", path) == metal_env,
             "LTX Metal runner environment should include the tokenizer and paired context settings");
     const auto& ltx_q8 = ltx.precisions.at("q8_0");
+    const auto& ltx_bf16 = ltx.precisions.at("bf16");
     auto cuda_env = common_env;
     cuda_env.insert({
         {"ED_LTX_PREPARE_CONTEXT", "1"},
@@ -125,12 +126,18 @@ int main(int argc, char** argv) {
     require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
             "LTX Q4_K CUDA runner environment should keep the denoiser on the GPU between steps");
     cuda_env.insert({"ED_LTX_FUSED_DIT", "1"});
-    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env,
-            "LTX Q8_0 CUDA runner environment should also use the fused denoiser");
+    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
+                mm::runner_environment(ltx_bf16, "cuda", path) == cuda_env,
+            "LTX Q8_0 and BF16 CUDA runner environments should also use the fused denoiser");
     require(mm::runner_environment(ltx_q4, "rocm", path) == common_env &&
                 mm::runner_environment(ltx_q8, "rocm", path) == common_env &&
                 mm::runner_environment(ltx_q8, "cpu", path) == common_env,
             "other LTX runner environments should include only the tokenizer");
+    const json cuda_bf16_options{{"threads", 4}, {"max_vram_gb", 1000}, {"dit_offload", true},
+                                 {"vae_offload", true}, {"mapped_weights", true}};
+    require(mm::runner_config(ltx, ltx_bf16, "cuda", path).at("models").at(0).at("options") == cuda_bf16_options,
+            "LTX CUDA BF16 should budget all free VRAM, not a fixed 23.3 GB");
+    require(mm::memory_gb(ltx_bf16, "cuda") == 37.8193359375, "LTX CUDA BF16 memory should be the measured peak");
     const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
                              {"vae_offload", true}, {"text_encoder_offload", true},
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};

@@ -1434,6 +1434,9 @@ def ltx(backend, destination, precision=None, *, convert=False):
                                 "text_encoder_offload": False, "vae_offload": False, "mapped_weights": True}}
     elif backend == "rocm":
         settings = {"options": {"max_vram_gb": 22.0}}
+    elif backend == "cuda" and precision == "bf16":
+        # The engine budgets min(free VRAM, cap), so a cap above any card means "use what is free"; 0 keeps only 0.85x.
+        settings = {"options": {"max_vram_gb": 1000}}
     files, model = LTX_FILES, "ltx"
     types = {"text_encoder": "q8_0", "vae": "bf16", "audio_vae": "bf16"}
     if precision:
