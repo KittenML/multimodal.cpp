@@ -237,7 +237,7 @@ MiniMaxH3ImageBlockWeights image_block(const ImageLayer& w) {
 // there are reference rows (their timestep is a second one), not on the request.
 class ModulationTable {
  public:
-  ModulationTable(ggml_backend_t backend, const MiniMaxH3Weights& model, bool bf16_activations) {
+  ModulationTable(ggml_backend_t backend, const MiniMaxH3Weights& model, WeightRing* ring, bool bf16_activations) {
     Graph time(backend), modulation(backend);
     const auto input = linear(time, model, "time_embedder.linear_1");
     const auto output = linear(time, model, "time_embedder.linear_2");
@@ -270,13 +270,7 @@ class ModulationTable {
       for (size_t references = 0; references < cases.size(); ++references)
         embeddings[step][references] = read_tensor(cases[references].embedding);
     }
-    for (size_t layer = 0; layer < kLayerCount; ++layer) {
-      const auto name = kImagePrefix + std::to_string(layer) + kModulationKey;
-      for (const auto& [tensor, part] : {std::pair{weights.weight, ".weight"}, std::pair{weights.bias, ".bias"}}) {
-        const auto& source = model.at(name + part);
-        model.upload(tensor, source);
-        model.release(source);  // not needed again
-      }
+    const auto compute = [&](size_t layer) {
       for (size_t step = 0; step < kSteps; ++step) {
         for (size_t references = 0; references < cases.size(); ++references)
           set_tensor<float>(cases[references].input, embeddings[step][references]);
@@ -287,6 +281,32 @@ class ModulationTable {
           ggml_backend_tensor_get(cases[references].output, values_[references].data() + (step * kLayerCount + layer) * bytes, 0, bytes);
         }
       }
+    };
+    const auto sources = [&](size_t layer) {
+      const auto name = kImagePrefix + std::to_string(layer) + kModulationKey;
+      return std::array{std::pair{weights.weight, &model.at(name + ".weight")}, std::pair{weights.bias, &model.at(name + ".bias")}};
+    };
+    std::vector<std::vector<WeightRing::Copy>> copies(kLayerCount);
+    for (size_t layer = 0; layer < kLayerCount; ++layer) {
+      for (const auto& [tensor, source] : sources(layer)) {
+        if (source->type != tensor->type || source->bytes != ggml_nbytes(tensor)) ring = nullptr;  // needs a conversion
+        copies[layer].push_back({tensor, source->data});
+      }
+    }
+    if (ring) {
+      ring->run(copies, [](size_t) {}, [&](size_t layer) {
+        ggml_backend_synchronize(ring->queue());
+        compute(layer);
+        for (const auto& [tensor, source] : sources(layer)) model.release(*source);  // not needed again
+      });
+      return;
+    }
+    for (size_t layer = 0; layer < kLayerCount; ++layer) {
+      for (const auto& [tensor, source] : sources(layer)) {
+        model.upload(tensor, *source);
+        model.release(*source);
+      }
+      compute(layer);
     }
   }
 
@@ -639,6 +659,8 @@ std::vector<float> encode_text(ggml_backend_t backend, const MiniMaxH3Weights& m
   } const drain{backend};
   ring->run(copies, [&](size_t layer) {
     check_cancelled(cancelled);
+    for (size_t next = layer ? layer + 2 : 0; next < std::min(layer + 3, kLayerCount); ++next)
+      for (const auto* key : kConditionerKeys) model.read_ahead(model.at(layer_prefix(next) + key));
     if (layer >= places.size()) ggml_backend_event_wait(ring->queue(), places[layer % 2].computed.get());
   }, [&](size_t layer) {
     const auto& place = places[layer % 2];
@@ -1156,7 +1178,7 @@ class MiniMaxH3ImageRuntime::Impl {
   using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
 
   void prepare_modulation() {
-    if (!modulation_) modulation_ = std::make_unique<ModulationTable>(backend_.get(), transformer_, resident_activations_);
+    if (!modulation_) modulation_ = std::make_unique<ModulationTable>(backend_.get(), transformer_, ring_.get(), resident_activations_);
   }
 
   static Backend open_backend(const std::string& name, int threads) {

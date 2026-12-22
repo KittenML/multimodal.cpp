@@ -1,6 +1,7 @@
 #include "minimax_h3_weights.h"
 
 #include "json_lite.h"
+#include "registered_memory.h"
 
 #include <ggml-backend.h>
 #include <gguf.h>
@@ -18,6 +19,7 @@
 #if defined(__linux__)
 #include <sched.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #endif
 
 #include <algorithm>
@@ -135,6 +137,18 @@ struct Shard {
     return true;
   }
 
+  // Whether a byte of the file is in the page cache. True where the system does not say.
+  bool cached(size_t offset) const {
+#if defined(__linux__)
+    char byte;
+    const iovec part{&byte, 1};
+    return preadv2(fd, &part, 1, off_t(offset), RWF_NOWAIT) >= 0 || errno != EAGAIN;
+#else
+    (void)offset;
+    return true;
+#endif
+  }
+
   std::filesystem::path path;
   const uint8_t* data = nullptr;
   size_t size = 0;
@@ -223,32 +237,64 @@ class MiniMaxH3Weights::Mapping {
     size_t total = 0;
     for (auto& [name, weight] : tensors) {
       if (selected && !selected(name)) continue;
-      const auto shard = std::find_if(shards_.begin(), shards_.end(), [data = weight.data](const auto& file) {
-        return data >= file->data && data < file->data + file->size;
-      });
-      const size_t offset = size_t(weight.data - (*shard)->data);
+      const auto* shard = shard_of(weight);
+      const size_t offset = size_t(weight.data - shard->data);
       for (size_t done = 0; done < weight.bytes; done += kPart)
-        parts.push_back({shard->get(), offset + done, total + done, std::min(kPart, weight.bytes - done)});
+        parts.push_back({shard, offset + done, total + done, std::min(kPart, weight.bytes - done)});
       places.emplace_back(&weight, total);
       total += GGML_PAD(weight.bytes, alignment);
     }
     if (places.empty()) return;
-    pinned_.reset(ggml_backend_buft_alloc_buffer(type, total));
-    if (!pinned_ || ggml_backend_buffer_get_type(pinned_.get()) != type)
-      throw std::runtime_error("could not pin MiniMax-H3 weights of " + shards_.front()->path.string());
-    auto* base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
-    std::atomic<bool> good{true};
-    parallel_chunks(parts.size(), 1, [&](size_t index, size_t) {
-      const auto& part = parts[index];
-      if (good && !part.shard->read(part.offset, base + part.target, part.bytes)) good = false;
-    }, 8);
-    if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string());
+    const auto fill = [&](void* base) {
+      std::atomic<bool> good{true};
+      parallel_chunks(parts.size(), 1, [&](size_t index, size_t) {
+        const auto& part = parts[index];
+        if (good && !part.shard->read(part.offset, static_cast<uint8_t*>(base) + part.target, part.bytes)) good = false;
+      }, 8);
+      if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string());
+    };
+    // NVIDIA's allocator of page-locked memory clears it on one thread first. Locking memory that has its contents is faster.
+    arena_.reset(ggml_init({ggml_tensor_overhead(), nullptr, true}));
+    auto* arena = ggml_new_tensor_1d(arena_.get(), GGML_TYPE_I8, int64_t(total));
+    registered_ = RegisteredMemory::create(arena_.get(), ggml_backend_buft_get_device(type));
+    if (registered_) {
+      fill(arena->data);
+      if (!registered_->lock()) registered_.reset();
+    }
+    auto* base = static_cast<uint8_t*>(arena->data);
+    if (!registered_) {
+      pinned_.reset(ggml_backend_buft_alloc_buffer(type, total));
+      if (!pinned_ || ggml_backend_buffer_get_type(pinned_.get()) != type)
+        throw std::runtime_error("could not pin MiniMax-H3 weights of " + shards_.front()->path.string());
+      base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
+      fill(base);
+    }
     for (auto& [weight, offset] : places) weight->data = base + offset;
+  }
+
+  // Brings a mapped tensor into the page cache with large reads. Faults of the mapping read 4 KiB at a time once the kernel
+  // has given up reading ahead, which happens when the memory is too small for the whole model.
+  void read_ahead(const MiniMaxH3Weight& weight) const {
+    const auto* shard = shard_of(weight);
+    if (!shard) return;  // page-locked
+    const size_t offset = size_t(weight.data - shard->data);
+    if (shard->cached(offset) && shard->cached(offset + weight.bytes / 2) && shard->cached(offset + weight.bytes - 1)) return;
+    parallel_chunks(weight.bytes, size_t(16) << 20, [&](size_t begin, size_t count) {
+      thread_local std::vector<uint8_t> unused;
+      unused.resize(count);
+      shard->read(offset + begin, unused.data(), count);  // an error shows when the tensor is used
+    }, 4);
   }
 
   std::map<std::string, MiniMaxH3Weight, std::less<>> tensors;
 
  private:
+  const Shard* shard_of(const MiniMaxH3Weight& weight) const {
+    for (const auto& shard : shards_)
+      if (weight.data >= shard->data && weight.data < shard->data + shard->size) return shard.get();
+    return nullptr;
+  }
+
   void add_shard(const std::filesystem::path& path) {
     auto shard = std::make_unique<Shard>(path);
     uint64_t header_size = 0;
@@ -290,6 +336,9 @@ class MiniMaxH3Weights::Mapping {
   }
 
   std::vector<std::unique_ptr<Shard>> shards_;
+  // Page-locked weights: registered_, or pinned_ where the system cannot lock existing memory.
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> arena_{nullptr, ggml_free};
+  std::unique_ptr<RegisteredMemory> registered_;
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> pinned_{nullptr, ggml_backend_buffer_free};
 };
 
@@ -350,6 +399,8 @@ void MiniMaxH3Weights::discard_piece(const uint8_t* data, size_t bytes) noexcept
   if (end > start) (void)madvise(reinterpret_cast<void*>(start), end - start, MADV_DONTNEED);
 #endif
 }
+
+void MiniMaxH3Weights::read_ahead(const MiniMaxH3Weight& source) const { mapping_->read_ahead(source); }
 
 void MiniMaxH3Weights::upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages) const {
   for (int dim = 0; dim < GGML_MAX_DIMS; ++dim) {

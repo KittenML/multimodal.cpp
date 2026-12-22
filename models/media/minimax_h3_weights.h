@@ -59,6 +59,8 @@ class MiniMaxH3Weights {
   static void discard_piece(const uint8_t* data, size_t bytes) noexcept;
   bool release_after_upload() const noexcept { return release_pages_; }
   void release(const MiniMaxH3Weight& source) const { discard(source); }
+  // Reads a mapped tensor that is not in the page cache from the file now, faster than faulting it in later.
+  void read_ahead(const MiniMaxH3Weight& source) const;
   // Anonymous copy of a tensor made on first use by the calling thread, so the kernel places it on that thread's NUMA
   // node; page-cache pages of the mapped file can sit on the other socket. Not thread-safe: one request at a time.
   const uint8_t* local(const MiniMaxH3Weight& source) const;
