@@ -122,9 +122,11 @@ int main(int argc, char** argv) {
         {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
         {"ED_LTX_COMPACT_MODULATION", "1"},
     });
-    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
-                mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
-            "LTX Q8_0 and Q4_K CUDA runner environments should keep the denoiser on the GPU between steps");
+    require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
+            "LTX Q4_K CUDA runner environment should keep the denoiser on the GPU between steps");
+    cuda_env.insert({"ED_LTX_FUSED_DIT", "1"});
+    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env,
+            "LTX Q8_0 CUDA runner environment should also use the fused denoiser");
     require(mm::runner_environment(ltx_q4, "rocm", path) == common_env &&
                 mm::runner_environment(ltx_q8, "rocm", path) == common_env &&
                 mm::runner_environment(ltx_q8, "cpu", path) == common_env,
