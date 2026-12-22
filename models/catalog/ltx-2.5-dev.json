@@ -263,7 +263,17 @@
           }
         }
       },
-      "runner_env": {"ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json"}
+      "runner_env": {
+        "ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json",
+        "$backend": {
+          "cuda": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1"
+          }
+        }
+      }
     },
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
@@ -343,6 +353,12 @@
             "ED_ASYNC_OFFLOAD": "0",
             "ED_LTX_PREPARE_CONTEXT": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1"
+          },
+          "cuda": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1"
           }
         }
       }
