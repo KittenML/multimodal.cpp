@@ -1,0 +1,49 @@
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 0fbd6ec..b571c7a 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1860,6 +1860,30 @@ namespace LTXV {
+             return weights;
+         }
+ 
++        // What the async ring keeps on the device at once: the weights outside the blocks and two segments, each one block.
++        // shortcut: at q4_k (254 MB a block) and q8_0 no two blocks share a 600 MB segment; read the size from the segment plan
++        // once a smaller precision is added.
++        size_t ring_weight_bytes() {
++            std::map<std::string, ggml_tensor*> named;
++            get_param_tensors(named);
++            const std::string marker = ".transformer_blocks.";
++            std::map<std::string, size_t> blocks;
++            size_t largest = 0;
++            for (const auto& [name, tensor] : named) {
++                const size_t at = name.find(marker);
++                if (at != std::string::npos) {
++                    size_t& block = blocks[name.substr(0, name.find('.', at + marker.size()))];
++                    block += ggml_nbytes(tensor);
++                    largest = std::max(largest, block);
++                }
++            }
++            size_t outside = 0;
++            for (const ggml_tensor* tensor : collect_weights_outside_blocks()) {
++                outside += ggml_nbytes(tensor);
++            }
++            return outside + 2 * largest;
++        }
++
+         std::vector<ggml_tensor*> collect_weights_outside_blocks() {
+             std::map<std::string, ggml_tensor*> named;
+             get_param_tensors(named);
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 2ca4c51..4d691fb 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1082,7 +1082,8 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             diffusion_->set_max_graph_vram_bytes(std::min(runtime_->max_graph_vram_bytes(), std::max(budget, 3 * gib) - 2 * gib));
+         }
+         diffusion_->ltx.set_async_offload_default(0);
+-        if (!fits(budget)) {
++        // measured_compute is for the whole graph, an upper bound for one segment (0.5 against 0.3 GB at 768x448, 49 frames).
++        if (!fits(budget) && diffusion_->ltx.ring_weight_bytes() + measured_compute <= budget) {
+             stream_through_ring(*diffusion_, phase_guard);
+         }
+         if (fits(budget)) {
