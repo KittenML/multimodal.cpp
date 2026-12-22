@@ -189,7 +189,13 @@ def main(executable):
                 full = cli("pull", "fixture-huge", code=3).stderr
                 assert re.fullmatch(r"error: not enough disk space in .+: 79976\.4 GB needed, \S+ [GMk]?B free" "\n"
                                     "hint: free space, or set MULTIMODAL_HOME to a folder on another disk\n", full), full
-                assert not seen, "a download that cannot fit reached the network"
+                large = Path(tmp) / "large.wav"
+                with large.open("wb") as recording:
+                    recording.truncate(300_000_000)
+                refused = cli("run", "whisper", str(large), code=1).stderr
+                assert "up to 268.4 MB, and this is 300.0 MB" in refused and "MP3" in refused, refused
+                large.unlink()
+                assert not seen, "a download that cannot fit or a recording that is too large reached the network"
                 unavailable = f"error: fixture-one files are unavailable (HTTP 401); set HF_TOKEN if {repo} is private.\n"
                 assert cli("pull", "fixture-one", code=3).stderr == unavailable
                 assert cli("run", "fixture-one", "Hello", code=3).stderr == unavailable

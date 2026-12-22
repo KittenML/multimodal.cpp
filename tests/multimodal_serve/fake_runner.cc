@@ -59,8 +59,10 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state)
 void serve(tcp::socket socket, const std::string& id, int port, const fs::path& state) {
   try {
     beast::flat_buffer buffer;
-    http::request<http::string_body> req;
-    http::read(socket, buffer, req);
+    http::request_parser<http::string_body> parser;
+    parser.body_limit(257u << 20);
+    http::read(socket, buffer, parser);
+    const auto req = parser.release();
     const std::string target(req.target());
     if (websocket::is_upgrade(req)) {
       websocket::stream<tcp::socket> ws(std::move(socket));
@@ -142,7 +144,7 @@ int main(int argc, char** argv) {
       else if (arg == "--host" && i + 1 < argc) host = argv[++i];
       else if (arg == "--port" && i + 1 < argc) port = std::stoi(argv[++i]);
       else if ((arg == "--threads" || arg == "--drain-timeout-s" || arg == "--request-timeout-s" ||
-                arg == "--max-speech-body-mb" || arg == "--ffmpeg") && i + 1 < argc) ++i;
+                arg == "--max-body-mb" || arg == "--max-speech-body-mb" || arg == "--ffmpeg") && i + 1 < argc) ++i;
       else if (arg != "--allow-no-auth" && arg != "--exit-on-stdin-eof")
         throw std::runtime_error("unexpected argument " + arg);
     }

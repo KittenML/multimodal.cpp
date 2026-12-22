@@ -4,6 +4,7 @@
 #include "cli_options.h"
 #include "download.h"
 #include "iphone.h"
+#include "request.h"
 #include "runner.h"
 #include "ui.h"
 #include "voices.h"
@@ -61,7 +62,7 @@ using Clock = std::chrono::steady_clock;
 using Seconds = std::chrono::duration<double>;
 using namespace std::chrono_literals;
 
-constexpr size_t max_request_body = 25u << 20;  // multimodal-server's default payload limit
+constexpr size_t max_request_body = max_request_mb << 20;
 constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
 constexpr size_t max_waiters = 512;
@@ -849,11 +850,16 @@ void apply_param_defaults(const Model& model, const Has& has, const Set& set) {
   }
 }
 
-ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormDataItems& form) {
-    for (const auto& field : form) {
-        if (field.name.empty() || field.name.find_first_of("\r\n\"\\") != std::string::npos ||
-            field.filename.find_first_of("\r\n\"\\") != std::string::npos ||
-            field.content_type.find_first_of("\r\n") != std::string::npos)
+// `recording` is a field of the request itself. It can be large, so it is copied once, into the finished body.
+ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormDataItems& form,
+                               const httplib::MultipartFormData* recording = nullptr) {
+    std::vector<const httplib::MultipartFormData*> fields;
+    if (recording) fields.push_back(recording);
+    for (const auto& field : form) fields.push_back(&field);
+    for (const auto* field : fields) {
+        if (field->name.empty() || field->name.find_first_of("\r\n\"\\") != std::string::npos ||
+            field->filename.find_first_of("\r\n\"\\") != std::string::npos ||
+            field->content_type.find_first_of("\r\n") != std::string::npos)
             invalid_proxy_input("invalid multipart metadata", "use valid form field names and filenames");
     }
     // cpp-httplib's boundary generator uses a shared random engine.
@@ -861,11 +867,18 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
     std::string boundary;
     do {
         boundary = "multimodal-" + std::to_string(rng());
-    } while (std::any_of(form.begin(), form.end(), [&](const auto& field) {
-        return field.content.find(boundary) != std::string::npos;
+    } while (std::any_of(fields.begin(), fields.end(), [&](const auto* field) {
+        return field->content.find(boundary) != std::string::npos;
     }));
-    return {std::move(target), httplib::detail::serialize_multipart_formdata(form, boundary),
-            httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
+    std::string body;
+    if (recording) body.reserve(recording->content.size() + 4096);
+    for (const auto* field : fields) {
+        body += httplib::detail::serialize_multipart_formdata_item_begin(*field, boundary);
+        body += field->content;
+        body += httplib::detail::serialize_multipart_formdata_item_end();
+    }
+    body += httplib::detail::serialize_multipart_formdata_finish(boundary);
+    return {std::move(target), std::move(body), httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
 }
 
 constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
@@ -1369,7 +1382,9 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         if (const auto file = request.files.find("file"); file == request.files.end() || file->second.content.empty())
             invalid_proxy_input("an audio file is required", "send the audio upload in the file form field");
         httplib::MultipartFormDataItems form;
+        const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
+            if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
         }
@@ -1378,7 +1393,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                 form.push_back({field, value.is_string() ? value.get<std::string>() : value.dump(), "", ""});
             });
         if (phone) wav_upload_for_phone(form);
-        return multipart_proxy(std::move(target), form);
+        return multipart_proxy(std::move(target), form, recording);
     }
     auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
     body["model"] = model.server_model;
@@ -1462,7 +1477,7 @@ public:
         read_budget_ = 256u << 10;
         close_after_response = false;
     }
-    void allow_http_body() { read_budget_ += max_request_body; }
+    void allow_http_body(size_t limit) { read_budget_ += limit; }
     void allow_stream() { read_budget_ = std::numeric_limits<size_t>::max(); }
     bool exceeded_budget() const { return read_budget_ == 0; }
     bool close_after_response = false;
@@ -2355,7 +2370,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   RunnerPool runners(std::move(options), files_dir, max_memory, idle_time, config_prefix);
   PullQueue pulls(files_dir);
   ProxyServer server;
-  server.set_payload_max_length(max_request_body);
+  server.set_payload_max_length(max_recording_mb << 20);
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
   const auto bound_authority = bound_host + ':' + std::to_string(args.port);
   bool local_only = true;
@@ -2387,8 +2402,12 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       return reject(400, "invalid HTTP request framing", "check Content-Length and Transfer-Encoding",
                     "invalid_request");
     }
-    if (lengths && req.get_header_value_u64("Content-Length", max_request_body + 1) > max_request_body) {
-      return reject(413, "request body exceeds 25 MiB", "send a smaller body", "request_too_large");
+    // A server that anyone on the network can use keeps the smaller limit, because an upload is held in memory.
+    const bool recording = local_only && (req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations");
+    const auto limit = (recording ? max_recording_mb : max_request_mb) << 20;
+    if (lengths && req.get_header_value_u64("Content-Length", limit + 1) > limit) {
+      return reject(413, "request body exceeds " + std::to_string(limit >> 20) + " MiB",
+                    recording ? "send an MP3, which is about ten times smaller than a WAV file" : "send a smaller body", "request_too_large");
     }
     if (req.method == "POST" && !lengths && !encodings) {
       return reject(411, "missing request length", "send Content-Length or Transfer-Encoding: chunked",
@@ -2420,7 +2439,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         res.set_header("Access-Control-Allow-Headers", req.get_header_value("Access-Control-Request-Headers"));
       return httplib::Server::HandlerResponse::Handled;
     }
-    downstream_stream->allow_http_body();
+    downstream_stream->allow_http_body(limit);
     return httplib::Server::HandlerResponse::Unhandled;
   });
   server.set_logger(log_request);
