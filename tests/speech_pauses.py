@@ -38,7 +38,7 @@ def main(server):
                                                  {"name": "slow", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "second", "options": {"chunk_delay_ms": 1200}}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port),
-                                    "--request-timeout-s", "2"])
+                                    "--request-timeout-s", "2", "--max-buffered-mb", "1"])
         try:
             for _ in range(100):
                 assert process.poll() is None, "the server did not start"
@@ -64,7 +64,12 @@ def main(server):
                 events = [json.loads(line[5:]) for line in post(port, text, stream_format="sse").decode().splitlines()
                           if line.startswith("data: {")]
                 assert b"".join(base64.b64decode(e["audio"]) for e in events if e["type"] == "speech.audio.delta") == sound, text
-            for text in ("Hello [pause] there", "Hello [pause:x] there", "Hello [pause:-1s] there", "[1] Hello", "[pause:1" + " " * 500):
+            half_a_minute = 30 * RATE * 2  # more than a client may leave unread, which must not cut off an answer in one piece
+            assert len(post(port, "a" * 600, stream=False)) == half_a_minute
+            assert len(post(port, "a" * 600, response_format="wav")) == 44 + half_a_minute
+            if Path("/usr/bin/ffmpeg").exists():
+                assert len(post(port, "a" * 600, response_format="mp3")) > 100_000
+            for text in ("Hello [pause] there", "Hello [pause:x] there", "Hello [pause:-1s] there", "[1] Hello", "[pause:1" + " " * 300):
                 assert len(post(port, text)) == len(text) * RATE // 20 * 2, "text without a pause changed: " + text
             assert b"no words" in post(port, "[pause:2s] ...", status=400)
             assert b"deadline" in post(port, "a[pause:1s]b", status=504, model="slow", stream=False), "the second part takes too long"
