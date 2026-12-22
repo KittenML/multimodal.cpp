@@ -59,7 +59,12 @@ function Expand-VerifiedArchive($Name, $Destination) {
     })
     $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     if ($expected.Count -ne 1 -or $expected[0] -ne $actual) { throw "checksum verification failed for $Name" }
-    Expand-Archive -LiteralPath $path -DestinationPath $Destination
+    # Use the framework ZIP API directly to avoid the PowerShell archive module's
+    # missing-path failure on the published Windows CPU package.
+    if (-not ('System.IO.Compression.ZipFile' -as [type])) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+    }
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($path, $Destination)
 }
 
 function Install-RuntimeLibrary($Library, $Directory) {
@@ -229,8 +234,10 @@ $parent = Join-Path $env:LOCALAPPDATA 'Programs'
 $prefix = Join-Path $parent 'Multimodal.cpp'
 $bin = Join-Path $prefix 'bin'
 $archive = "multimodal-$Version-$platform-$backend.zip"
-$work = Join-Path $parent ('.multimodal-install-' + [guid]::NewGuid())
-$staged = Join-Path $work 'release'
+# Keep the fresh staging directory short for the Windows PowerShell ZIP API.
+# It stays beside the installation for the existing same-volume move and rollback.
+$work = Join-Path $parent ('.mm-' + [guid]::NewGuid().ToString('N'))
+$staged = Join-Path $work 'r'
 $previous = Join-Path $work 'previous'
 $checksums = Join-Path $work 'SHA256SUMS'
 $preserveWork = $false
