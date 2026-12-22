@@ -194,6 +194,10 @@ int main(int argc, char** argv) {
                          {v2 + "a.slice/cpu.max", "600000 100000"}}) == 6, "a service's CPU limit is ignored");
       require(cpus_with({{self, "5:cpuset:/a\n4:cpu,cpuacct:/a\n0::/a"}, {v1 + "a/cpu.cfs_quota_us", "300000"},
                          {v1 + "a/cpu.cfs_period_us", "100000"}}) == 3, "a cgroup v1 CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a\n4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "200000"},
+                         {v1 + "cpu.cfs_period_us", "100000"}}) == 2, "a cgroup v1 container's CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a"}, {v1 + "a/cpu.cfs_quota_us", "300000"},
+                         {v1 + "a/cpu.cfs_period_us", "100000"}}) == 64, "a cpuset group is not a CPU limit");
       require(cpus_with({{self, "4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "-1"},
                          {v1 + "cpu.cfs_period_us", "100000"}}) == 64, "a cgroup v1 quota of -1 is not a limit");
       std::filesystem::remove_all(system_root);

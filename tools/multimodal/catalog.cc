@@ -519,7 +519,8 @@ void set_target_platform(std::string_view cpu_platform, unsigned cpus) {
 
 unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root) {
   std::ifstream groups(system_root / "proc/self/cgroup");
-  // "0::/group" is cgroup v2 and "4:cpu,cpuacct:/group" the CPU controller of v1. A container sees its own group as "/".
+  // "0::/group" is cgroup v2 and "4:cpu,cpuacct:/group" the CPU controller of v1. A container's own group is often the
+  // mount root, so the root is always read.
   std::string line = "0::/";
   do {
     const auto controllers = line.find(':') + 1, group = line.find(':', controllers) + 1;
