@@ -1,4 +1,4 @@
-// C interface of the LTX-2.5 CUDA denoiser. Not thread-safe; one request at a time.
+// C interface of the LTX-2.5 CUDA and HIP denoiser. Not thread-safe; one request at a time.
 #pragma once
 #include <stddef.h>
 #ifdef __cplusplus

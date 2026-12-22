@@ -5,9 +5,17 @@
 // F32, probabilities rounded to F16). Token n = batch * tokens_per_item + t.
 // Every GEMM epilogue sees whole Q8_0 blocks (32 consecutive output rows of one token).
 #pragma once
+#ifdef __HIP__
+// Radeon: Q8_0 and Q4_K weights, widened to F16 for each multiplication, F16 inputs and F32 sums.
+#include "hip_core.cuh"
+#include "ltx_wmma.cuh"
+using bf16 = void;
+#else
 #include "tensor_core.cuh"
 #include <cuda_bf16.h>
 using bf16 = __nv_bfloat16;
+inline int row_stride(int K) { return K; }
+#endif
 
 // value(n, d) = table[d] + modulation[row(n)][d]: Lightricks' get_ada_values without materialising one row per token
 struct Ada {
@@ -27,6 +35,11 @@ __device__ __forceinline__ void rd32(float (&v)[32], const float* p) {
         v[i * 4 + 3] = a.w;
     }
 }
+__device__ __forceinline__ void put4(half* p, float4 v) {
+    const half2 l = __floats2half2_rn(v.x, v.y), h = __floats2half2_rn(v.z, v.w);
+    *(uint2*)p = make_uint2(*(const uint32_t*)&l, *(const uint32_t*)&h);
+}
+#ifndef __HIP__
 // Quantize 32 values (scale = absmax / 127, as ggml's Q8_1 blocks) straight into the layout the next GEMM reads. k32 =
 // block index in the token.
 __device__ __forceinline__ void store(XStage* X, int D, int n, int k32, const float (&v)[32]) {
@@ -67,22 +80,30 @@ __device__ __forceinline__ float4 load4(const bf16* p) {  // a BF16 value is the
     return make_float4(__uint_as_float(v.x << 16), __uint_as_float(v.x & 0xffff0000u), __uint_as_float(v.y << 16),
                        __uint_as_float(v.y & 0xffff0000u));
 }
-__device__ __forceinline__ float4 load4(const float* p) { return *(const float4*)p; }
-__device__ __forceinline__ uint2 to_bf16(float a, float b, float c, float d) {
-    const __nv_bfloat162 l = __floats2bfloat162_rn(a, b), h = __floats2bfloat162_rn(c, d);
-    return make_uint2(*(const uint32_t*)&l, *(const uint32_t*)&h);
+__device__ __forceinline__ float4 put4(bf16* p, float4 v) {  // returns what p then holds
+    const __nv_bfloat162 l = __floats2bfloat162_rn(v.x, v.y), h = __floats2bfloat162_rn(v.z, v.w);
+    const uint2 u = make_uint2(*(const uint32_t*)&l, *(const uint32_t*)&h);
+    *(uint2*)p = u;
+    return load4((const bf16*)&u);
 }
-// one value of the state
-__device__ __forceinline__ float get(const float* p) { return *p; }
 __device__ __forceinline__ float get(const bf16* p) { return __bfloat162float(*(const __nv_bfloat16*)p); }
-__device__ __forceinline__ void put(float* p, float v) { *p = v; }
 __device__ __forceinline__ void put(bf16* p, float v) { *(__nv_bfloat16*)p = __float2bfloat16_rn(v); }
+using RowState = bf16;
+#else
+using RowState = float;
+#endif
+// RowState: the state and the outputs of GEMMs in blocks with plain rows. BF16 with BF16 weights, F32 on Radeon.
+__device__ __forceinline__ float4 load4(const float* p) { return *(const float4*)p; }
+__device__ __forceinline__ float4 put4(float* p, float4 v) { return *(float4*)p = v; }
+__device__ __forceinline__ float get(const float* p) { return *p; }
+__device__ __forceinline__ void put(float* p, float v) { *p = v; }
 
 // ---- 1. RMS norm + (1 + scale) * x + shift, up to two differently modulated outputs of the same input ----
 struct NormOut {
     Ada scale, shift;
     void* out;  // X
 };
+#ifndef __HIP__
 template <class X, bool NORM>
 __global__ __launch_bounds__(128) void ltx_norm_mod(const float* __restrict__ x, int D, int nout, NormOut o0,
                                                     NormOut o1) {
@@ -121,8 +142,10 @@ __global__ __launch_bounds__(128) void ltx_norm_mod(const float* __restrict__ x,
         store((X*)a.out, D, n, i, y);
     }
 }
+#endif
 
 // ---- 2. GEMM epilogues ----
+// Each has two forms: for 32 values of a row, and for 4, whose loads are a call of their own.
 // rows = [Q][K][V][gate], any of them absent (offset < 0): q and k stay F32 (their RMS norm needs the whole row), v
 // goes to F16 [batch*head][t][d]
 struct EpiProj {
@@ -153,9 +176,13 @@ struct EpiProj {
 #pragma unroll
         for (int i = 0; i < 8; ++i) ((float4*)f)[i] = make_float4(y[i * 4], y[i * 4 + 1], y[i * 4 + 2], y[i * 4 + 3]);
     }
-    // the same for 4 values, after a BF16 GEMM
-    __device__ __forceinline__ void operator()(int m, int n, float4 y) const {
-        const float4 b = *(const float4*)(bias + m);
+    // the same for 4 values
+    struct Loaded {
+        float4 b;
+    };
+    __device__ __forceinline__ Loaded load(int m, int) const { return {*(const float4*)(bias + m)}; }
+    __device__ __forceinline__ void operator()(int m, int n, float4 y, const Loaded& in) const {
+        const float4 b = in.b;
         y = make_float4(y.x + b.x, y.y + b.y, y.z + b.z, y.w + b.w);
         float* f = q + (size_t)n * D + m - oq;
         if (og >= 0 && m >= og) {
@@ -164,9 +191,11 @@ struct EpiProj {
                             2.f / (1.f + expf(-y.w)));
         } else if (ov >= 0 && m >= ov) {
             const int d = m - ov, h = d / DH, H = D / DH;
-            const half2 l = __floats2half2_rn(y.x, y.y), u = __floats2half2_rn(y.z, y.w);
-            *(uint2*)(v + ((size_t)((n / T) * H + h) * T + n % T) * DH + d % DH) =
-                make_uint2(*(const uint32_t*)&l, *(const uint32_t*)&u);
+#ifdef __HIP__
+            put_value(v + (size_t)((n / T) * H + h) * key_rows(T) * DH, DH, n % T, d % DH, y);
+#else
+            put4(v + ((size_t)((n / T) * H + h) * T + n % T) * DH + d % DH, y);
+#endif
             return;
         } else if (ok >= 0 && m >= ok)
             f = k + (size_t)n * D + m - ok;
@@ -202,18 +231,20 @@ struct EpiResid {
             p[i] = make_float4(fmaf(y[i * 4], w[i].x, a[i].x), fmaf(y[i * 4 + 1], w[i].y, a[i].y),
                                fmaf(y[i * 4 + 2], w[i].z, a[i].z), fmaf(y[i * 4 + 3], w[i].w, a[i].w));
     }
-    // the same for 4 values, after a BF16 GEMM; returns what the state then holds
-    __device__ __forceinline__ float4 operator()(int m, int n, float4 y) const {
-        bf16* p = (bf16*)x + (size_t)n * D + m;
-        const float4 a = load4(p), t = *(const float4*)(gate.t + m), g = *(const float4*)(gate.mod(n) + m);
-        if (bias) {
-            const float4 b = *(const float4*)(bias + m);
-            y = make_float4(y.x + b.x, y.y + b.y, y.z + b.z, y.w + b.w);
-        }
-        const uint2 v = to_bf16(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
-                                fmaf(y.w, t.w + g.w, a.w));
-        *(uint2*)p = v;
-        return load4((const bf16*)&v);
+    // the same for 4 values of a plain row; returns what the state then holds
+    struct Loaded {
+        float4 a, t, g, b;
+    };
+    __device__ __forceinline__ Loaded load(int m, int n) const {
+        return {load4((const RowState*)x + (size_t)n * D + m), *(const float4*)(gate.t + m),
+                *(const float4*)(gate.mod(n) + m), bias ? *(const float4*)(bias + m) : make_float4(0.f, 0.f, 0.f, 0.f)};
+    }
+    __device__ __forceinline__ float4 operator()(int m, int n, float4 y, const Loaded& in) const {
+        const float4 a = in.a, t = in.t, g = in.g, b = in.b;
+        if (bias) y = make_float4(y.x + b.x, y.y + b.y, y.z + b.z, y.w + b.w);
+        return put4((RowState*)x + (size_t)n * D + m,
+                    make_float4(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
+                                fmaf(y.w, t.w + g.w, a.w)));
     }
 };
 // GELU (tanh form) then quantize for the second feed-forward GEMM: the wide F32 intermediate never touches memory
@@ -230,17 +261,23 @@ struct EpiGelu {
         }
         store(out, D, n, m >> 5, y);
     }
-    __device__ __forceinline__ void operator()(int m, int n, float4 y) const {
+    struct Loaded {
+        float4 b;
+    };
+    __device__ __forceinline__ Loaded load(int m, int) const {
+        return {bias ? *(const float4*)(bias + m) : make_float4(0.f, 0.f, 0.f, 0.f)};
+    }
+    __device__ __forceinline__ void operator()(int m, int n, float4 y, const Loaded& in) const {
         const auto gelu = [](float a) {
             return 0.5f * a * (1.f + tanhf(0.7978845608028654f * (a + 0.044715f * a * a * a)));
         };
-        const float4 b = bias ? *(const float4*)(bias + m) : make_float4(0.f, 0.f, 0.f, 0.f);
-        *(uint2*)((bf16*)out + (size_t)n * D + m) =
-            to_bf16(gelu(y.x + b.x), gelu(y.y + b.y), gelu(y.z + b.z), gelu(y.w + b.w));
+        const float4 b = in.b;
+        put4(out + (size_t)n * D + m, make_float4(gelu(y.x + b.x), gelu(y.y + b.y), gelu(y.z + b.z), gelu(y.w + b.w)));
     }
 };
 
 // ---- 3. Q8_0 GEMM ----
+#ifndef __HIP__
 // 128 rows x 128 tokens per CTA, 8 warps of 64x32. On RTX 50 cards (compute capability 12.0) a 9th warp issues hardware
 // bulk copies. On older cards every thread loads its share of a stage with cp.async.
 constexpr int kGemmST = 3;
@@ -386,25 +423,27 @@ inline int gemm_threads() {
     }();
     return threads;
 }
+#endif
 // The epilogue of a BF16 GEMM whose F32 output y[n][M] cuBLAS has written, for the rows from m0 on. Neighbouring
 // threads take neighbouring float4s, so one load of a warp touches 4 cache lines. With 32 values in a row for each
 // thread, as in Q8_0 blocks, it touches 32: EpiResid then ran at 690 instead of 2020 GB/s on an RTX PRO 6000.
 template <class Epi>
-__global__ __launch_bounds__(128) void ltx_epilogue(const bf16* __restrict__ y, int M, int m0, Epi epi) {
+__global__ __launch_bounds__(128) void ltx_epilogue(const RowState* __restrict__ y, int M, int m0, Epi epi) {
     for (int m = m0 + threadIdx.x * 4; m < M; m += blockDim.x * 4)
-        epi(m, blockIdx.x, load4(y + (size_t)blockIdx.x * M + m));
+        epi(m, blockIdx.x, load4(y + (size_t)blockIdx.x * M + m), epi.load(m, blockIdx.x));
 }
 
 // ---- 4. RMS norm (learned weight) + split rotary embedding + round to F16 [batch*head][t][d] ----
 // q and k in one launch
 struct NormRope {
-    const void* in;  // F32 for Q8_0 weights, BF16 for BF16
+    const void* in;  // F32 for Q8_0 weights, else RowState
     const float *w, *cs, *sn;
     half* out;
     int N, T;                     // N tokens in all, T per batch item
     int row;                      // values from one token of in to the next
     const float* bias = nullptr;  // added first
 };
+#ifndef __HIP__
 template <int DH>
 __global__ __launch_bounds__(128) void ltx_qk_norm_rope(NormRope q, NormRope k, int D) {
     __shared__ float part[4];
@@ -803,7 +842,9 @@ __global__ __launch_bounds__(256, kAttnBlocks) void ltx_attn(const half* __restr
 #endif
 }
 
-// ---- 6. BF16: sections 1 and 4 with the threads laid out as in ltx_epilogue ----
+#endif
+
+// ---- 6. Plain rows (BF16, and F16 on Radeon): sections 1 and 4 with the threads laid out as in ltx_epilogue ----
 // The arithmetic and the order of the sums are the same, so the results are the same bits.
 // Where the norm reads the state: from memory, or from the GEMM and residual update before it, which saves one read of
 // the whole state.
@@ -814,12 +855,14 @@ struct FromState {
     __device__ __forceinline__ float4 operator()(int m, int n) const { return load4(x + (size_t)n * D + m); }
 };
 struct FromGemm {
-    const bf16* y;
+    const RowState* y;
     EpiResid e;
-    __device__ __forceinline__ float4 operator()(int m, int n) const { return e(m, n, load4(y + (size_t)n * e.D + m)); }
+    __device__ __forceinline__ float4 operator()(int m, int n) const {
+        return e(m, n, load4(y + (size_t)n * e.D + m), e.load(m, n));
+    }
 };
-template <bool NORM, class From>
-__global__ __launch_bounds__(128) void ltx_norm_mod_bf16(From from, int D, int nout, NormOut o0, NormOut o1) {
+template <class X, bool NORM, class From>
+__global__ __launch_bounds__(128) void ltx_norm_mod_rows(From from, int D, int nout, NormOut o0, NormOut o1) {
     __shared__ __align__(16) float row[4096];
     __shared__ float part[4];
     const int n = blockIdx.x, i = threadIdx.x;
@@ -841,7 +884,7 @@ __global__ __launch_bounds__(128) void ltx_norm_mod_bf16(From from, int D, int n
             for (int j = 0; j < 32; ++j) ms = fmaf(a[j], a[j], ms);
         }
 #pragma unroll
-        for (int s = 16; s; s >>= 1) ms += __shfl_xor_sync(~0u, ms, s);
+        for (int s = 16; s; s >>= 1) ms += __shfl_xor_sync(~0u, ms, s, 32);
         if ((i & 31) == 0) part[i >> 5] = ms;
         __syncthreads();
         inv = rsqrtf((part[0] + part[1] + part[2] + part[3]) / D + 1e-6f);
@@ -857,16 +900,16 @@ __global__ __launch_bounds__(128) void ltx_norm_mod_bf16(From from, int D, int n
             if (j * 512 < D) {
                 const int c = j * 128 + i;
                 const float4 s0 = c0[c], s1 = c1[c], t0 = h0[c], t1 = h1[c];
-                ((uint2*)((bf16*)a.out + (size_t)n * D))[c] =
-                    to_bf16(fmaf(v[j].x * inv, 1.f + (s0.x + s1.x), t0.x + t1.x),
-                            fmaf(v[j].y * inv, 1.f + (s0.y + s1.y), t0.y + t1.y),
-                            fmaf(v[j].z * inv, 1.f + (s0.z + s1.z), t0.z + t1.z),
-                            fmaf(v[j].w * inv, 1.f + (s0.w + s1.w), t0.w + t1.w));
+                put4((X*)a.out + (size_t)n * D + c * 4,
+                     make_float4(fmaf(v[j].x * inv, 1.f + (s0.x + s1.x), t0.x + t1.x),
+                                 fmaf(v[j].y * inv, 1.f + (s0.y + s1.y), t0.y + t1.y),
+                                 fmaf(v[j].z * inv, 1.f + (s0.z + s1.z), t0.z + t1.z),
+                                 fmaf(v[j].w * inv, 1.f + (s0.w + s1.w), t0.w + t1.w)));
             }
     }
 }
 template <int DH>
-__global__ __launch_bounds__(128) void ltx_qk_norm_rope_bf16(NormRope q, NormRope k, int D) {
+__global__ __launch_bounds__(128) void ltx_qk_norm_rope_rows(NormRope q, NormRope k, int D) {
     __shared__ __align__(16) float row[4096];
     __shared__ float part[4];
     const bool isq = blockIdx.x < q.N;
@@ -876,7 +919,7 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope_bf16(NormRope q, NormRop
                         isq ? q.bias : k.bias};
     constexpr int h2 = DH / 2, P = DH / 8;
     const int i = threadIdx.x, H = D / DH, t = n % r.T;
-    const bf16* in = (const bf16*)r.in + (size_t)n * r.row;
+    const RowState* in = (const RowState*)r.in + (size_t)n * r.row;
     // chunk c: values o to o + 3 of the first half of head h; each turns with its partner in the second half
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
@@ -898,7 +941,7 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope_bf16(NormRope q, NormRop
 #pragma unroll
     for (int e = 0; e < P; ++e) ms = fmaf(a[e], a[e], fmaf(a[e + h2], a[e + h2], ms));
 #pragma unroll
-    for (int s = 16; s; s >>= 1) ms += __shfl_xor_sync(~0u, ms, s);
+    for (int s = 16; s; s >>= 1) ms += __shfl_xor_sync(~0u, ms, s, 32);
     if ((i & 31) == 0) part[i >> 5] = ms;
     __syncthreads();
     const float inv = rsqrtf((part[0] + part[1] + part[2] + part[3]) / D + 1e-6f);
@@ -919,7 +962,7 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope_bf16(NormRope q, NormRop
                             b.w * cs.w + p.w * sn.w);
         }
         half* z = r.out + ((size_t)((n / r.T) * H + h) * r.T + t) * DH + o;
-        *(uint2*)z = make_uint2(pack2(g.x, g.y), pack2(g.z, g.w));
-        *(uint2*)(z + h2) = make_uint2(pack2(b.x, b.y), pack2(b.z, b.w));
+        put4(z, g);
+        put4(z + h2, b);
     }
 }

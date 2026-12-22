@@ -2,8 +2,12 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 index f472f74..9b75cdd 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -399,6 +399,12 @@ if(ED_ENABLE_CUDNN_SDPA)
-     target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDNN_SDPA ED_ENABLE_CUDNN_CONV2D ED_ENABLE_CUDNN_CONV3D ED_ENABLE_CUDNN_CONV_TRANSPOSE_1D)
+@@ -427,8 +427,21 @@ endif()
+ if(ED_DEBUG_SP_COMM)
+     target_compile_definitions(edgedit PRIVATE ED_DEBUG_SP_COMM=1)
+ endif()
+ if(ED_BENCHMARK_MARKERS)
+     target_compile_definitions(edgedit PRIVATE ED_BENCHMARK_MARKERS=1)
  endif()
  
 +if(ED_GGML_CUDA)
@@ -11,10 +15,15 @@ index f472f74..9b75cdd 100644
 +    target_sources(edgedit PRIVATE src/dit_models/ltx25_cuda/ltx25_dit_api.cu)
 +    target_link_libraries(edgedit PRIVATE CUDA::cublas CUDA::cublasLt)
 +endif()
++if(ED_GGML_HIP)
++    # Built in ggml-hip, where the HIP language is on; its flags do not change results.
++    set(_ed_ltx_fused_dit ${CMAKE_CURRENT_SOURCE_DIR}/src/dit_models/ltx25_cuda/ltx25_dit_api.cu)
++    set_source_files_properties(${_ed_ltx_fused_dit} TARGET_DIRECTORY ggml-hip PROPERTIES LANGUAGE HIP)
++    target_sources(ggml-hip PRIVATE ${_ed_ltx_fused_dit})
++    target_include_directories(ggml-hip PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/src/ggml-cuda)
++endif()
 +
- if(ED_ENABLE_CUDA_MODULATION AND ED_GGML_CUDA)
-     target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDA_MODULATION)
- endif()
+ target_compile_features(edgedit PUBLIC cxx_std_17)
 diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
 index bd0a7dc..3da142f 100644
 --- a/src/core/runtime/model_runtime.hpp
@@ -75,7 +84,7 @@ index c4afe80..42549a3 100644
      video_vae_ = std::make_shared<LTXVideoVAE>(runtime.vae_backend(),
                                                  video_vae_offload,
                                                  storage,
-@@ -965,6 +988,124 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+@@ -965,6 +988,125 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
      return true;
  }
  
@@ -94,11 +103,12 @@ index c4afe80..42549a3 100644
 +        return;
 +    }
 +    int device = 0;
-+    char message[256] = "it needs a CUDA device, an offloaded denoiser, a separate denoiser file and no segment size";
++    char message[256] = "it needs a CUDA or ROCm device, an offloaded denoiser, a separate denoiser file and no segment size";
 +    const char* segment = std::getenv("ED_LTX_DIT_SEGMENT_MB");
 +    if (diffusion_offload_ && (segment == nullptr || std::atoi(segment) <= 0) &&
 +        params.diffusion_model_path != nullptr && params.diffusion_model_path[0] != '\0' &&
-+        std::sscanf(ggml_backend_name(runtime.backend()), "CUDA%d", &device) == 1) {
++        (std::sscanf(ggml_backend_name(runtime.backend()), "CUDA%d", &device) == 1 ||
++         std::sscanf(ggml_backend_name(runtime.backend()), "ROCm%d", &device) == 1)) {
 +        const size_t limit = static_cast<size_t>(std::max(runtime.max_vram(), 0.f) * 1024.0 * 1024.0 * 1024.0);
 +        // 0 stands for no limit, so a limit that is used up becomes 1
 +        fused_dit_.reset(ltx25_dit_open(params.diffusion_model_path, device,
@@ -200,8 +210,7 @@ index c4afe80..42549a3 100644
  sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& params,
                                         const Conditions& conditions,
                                         const sd::Tensor<float>& init_latent,
-@@ -1041,8 +1182,11 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
-             LOG_INFO("LTX connector contexts prepared in %.3fs", (ggml_time_ms() - started) / 1000.0);
+@@ -1042,7 +1184,10 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
          }
      }
 +    const float frame_rate = params.fps > 0 ? static_cast<float>(params.fps) : 24.f;
@@ -213,15 +222,14 @@ index c4afe80..42549a3 100644
          const auto context_tokens_for = [](const sd::Tensor<float>& context) {
              const auto& shape = context.shape();
              return shape.size() > 1 && shape[1] > 0 ? static_cast<int>(shape[1]) : 0;
-@@ -1124,7 +1268,6 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
-     }
+@@ -1125,6 +1270,5 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
      sd::Tensor<float> x = denoiser_->noise_scaling(sigmas.front(), noise, init_latent);
      const float cfg = params.sample.cfg_scale == 0.f ? 1.f : params.sample.cfg_scale;
 -    const float frame_rate = params.fps > 0 ? static_cast<float>(params.fps) : 24.f;
      GenerationControl* control = runtime_->generation_control();
      // With graph reuse the compute buffer (and the reused step graph) lives for the whole loop; free it
      // first so a graph left by an earlier request is never reused.
-@@ -1187,7 +1330,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1187,7 +1331,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
          const bool use_cfg_parallel = !conditions.uncond.empty() &&
                                        parallel::cfg_parallel_available(runtime_->parallel_context());
          sd::Tensor<float> prediction;
@@ -236,7 +244,7 @@ index c4afe80..42549a3 100644
              const int cfg_rank = parallel::cfg_parallel_rank(runtime_->parallel_context());
              const bool local_is_uncond = cfg_rank == 0;
              LOG_INFO("LTX-2.3 CFG parallel phase=%s step=%d/%d rank=%d/2 branch=%s",
-@@ -1261,6 +1410,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1261,6 +1411,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
      if (reuse_graph) {
          diffusion_->free_compute_buffer();
      }
@@ -246,7 +254,7 @@ index c4afe80..42549a3 100644
      return x;
  }
  
-@@ -1537,6 +1689,9 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+@@ -1537,6 +1690,9 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
          set_error(error, "LTX-2.3 hires requires a latent upscaler in the context");
          return ED_STATUS_INVALID_ARGUMENT;
      }
@@ -256,7 +264,7 @@ index c4afe80..42549a3 100644
      const int64_t seed = resolve_seed(params->seed);
      rng_->manual_seed(seed);
      Latents latents;
-@@ -1646,12 +1801,16 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+@@ -1646,12 +1802,16 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
      }
      LOG_INFO("LTX-2.3 rank=%d executing video/audio VAE decode and output writing",
               runtime_->parallel_context() != nullptr ? runtime_->parallel_context()->rank() : 0);

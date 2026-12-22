@@ -33,19 +33,29 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
         std::unique_ptr<ltx25_dit> d(new ltx25_dit);
         d->device = device;
         LTX_CK(cudaSetDevice(device));
+#ifdef __HIP__
+        hipDeviceProp_t card;
+        LTX_CK(hipGetDeviceProperties(&card, device));
+        const std::string arch = card.gcnArchName;  // for example gfx1201; WSL may add features after a colon
+        if (arch.rfind("gfx110", 0) != 0 && arch.rfind("gfx120", 0) != 0)
+            throw std::runtime_error("no matrix kernels for " + arch);
+#else
         int major, minor;
         LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
         LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
         cudaFuncAttributes built;
         LTX_CK(cudaFuncGetAttributes(&built, ltx_gemm<EpiProj>));
         if (built.ptxVersion < 80) throw std::runtime_error("built without code for compute capability 8.0 or higher");
+#endif
         d->m.reset(new Dit(gguf, memory_limit));
+#ifndef __HIP__
         // The kernels need 8.0. Add a version here once tests/kernel_test.cu and a clip pass on such a card.
         const int version = major * 10 + minor;
         if (version != 89 && version != 120 && version != (is_kquant(d->m->type()) ? 86 : 90))
             throw std::runtime_error(std::string("not tested with ") + ggml_type_name((ggml_type)d->m->type()) +
                                      " weights on compute capability " + std::to_string(major) + "." +
                                      std::to_string(minor));
+#endif
         return d.release();
     } catch (const std::exception& e) {
         cudaGetLastError();
