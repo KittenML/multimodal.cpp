@@ -2,6 +2,7 @@
 import {again, correct, drawDrop, drawPaper, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFile} from "./transcribe.js";
 import {PICTURES, addRefs, create, drawRefs, drawShapes, drawStage, drawTiles, pickSize, pictureCommand, pictureFacts, pictureTools, unref, usePicture} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
+import {cast, joined, plain} from "./cast.js";
 import {copied, drawCopy, findVoices, gone, lostSound, pickVoice, quiet, sameSound, stopMic, useRecording, useVoices} from "./voices.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -237,6 +238,16 @@ function field(m, name) {
   if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" ? "A new one every time" : "Automatic"}"></label>`;
   return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${name === "language" ? "Automatic" : "Optional"}"></label>`;
 }
+// The settings of a play's line with a voice of its own: the words of a loaded recording belong to that recording.
+const lineSet = (m, set, voice) => ({...Object.fromEntries(Object.entries(set).filter(([name]) => name !== SOUND_ONLY && !isRefText(m.params[name] ?? {}))), voice});
+// The names that a line of a play can start with. Of two voices with the same name, one of the chosen voice's region goes first.
+function names(m) {
+  const all = new Map(), add = (name, x) => all.has(plain(name)) || all.set(plain(name), x), region = x => voiceName(x)[1];
+  if (refRole(m)) for (const x of S.saved) add(x, x);
+  for (const x of voices(m)) add(x, x);
+  for (const near of [true, false]) for (const x of voices(m)) if ((region(x) === region(value(m, "voice"))) === near) add(voiceName(x)[0], x);
+  return all;
+}
 const formats = m => m.outputs.formats.filter(f => f !== "pcm");
 const formatOf = m => formats(m).includes(S.format) ? S.format : formats(m)[0];
 // What the user set, by parameter name. With `all`, the catalog defaults too, as `multimodal run` sends them.
@@ -266,6 +277,7 @@ const quote = text => /^[\w.:/+-]+$/.test(text) ? text : !/['\n]/.test(text) && 
 function command(take, m) {
   if (take.kind === "transcription") return transcriptCommand(take, m, S.view);
   if (take.kind in PICTURES) return pictureCommand(take, m, S.view);
+  if (take.cast) return take.cast.map(({voice, text}, i) => command({...take, cast: null, text, ...voice && {set: lineSet(m, take.set, voice), ref: ""}}, m).replace(/speech(\.\w+)$/, `speech-${i + 1}$1`)).join("\n");
   if (S.view === "Command") {
     const options = Object.entries(take.set).map(([name, v]) => name === "voice" ? `--voice ${quote(v)}` : m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
     if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
@@ -397,11 +409,13 @@ function squeeze(heights) { // grows from the left until the player is full, the
   return Array.from({length: n}, (_, i) => +Math.max(...heights.slice(Math.floor(i * per), Math.max(Math.floor((i + 1) * per), Math.floor(i * per) + 1))).toFixed(2));
 }
 
+const voiceOf = m => voices(m).length ? voiceName(value(m, "voice"))[0] : copied(m) || (refRole(m) && S.ref ? `Voice from ${S.ref.name}` : "");
+const readers = (m, lines) => [...new Set(lines.map(({voice}) => !voice ? voiceOf(m) || m.name : voices(m).includes(voice) ? voiceName(voice)[0] : voice))].join(", ");
 async function speak(text = $("#text").value.trim()) {
   const at = S.speech;
   if (at.job || !at.model) return;
   if (micOpen()) return note("Stop the recording first.");
-  const m = await manifest(at.model), key = keyOf(m.id), role = refRole(m), format = formatOf(m);
+  const m = await manifest(at.model), key = keyOf(m.id), role = refRole(m), lines = cast(text, names(m)), format = lines.length ? "wav" : formatOf(m);
   if (!text) return $("#text").focus();
   at.problem = role && refRequired(m) && !S.ref && !copied(m) ? {message: "This model copies a voice.", hint: "Record one, or choose a file of 5 to 30 seconds, under the text."} : null;
   if (at.problem) return drawDock();
@@ -412,13 +426,13 @@ async function speak(text = $("#text").value.trim()) {
     const textRole = Object.keys(m.inputs).find(name => isRefText(m.inputs[name]));
     if (S.refText && textRole && !Object.values(m.params).some(isRefText)) body.inputs[textRole] = base64(new TextEncoder().encode(S.refText));
   }
-  const voice = voices(m).length ? voiceName(value(m, "voice"))[0] : copied(m) || (role && S.ref ? `Voice from ${S.ref.name}` : "");
-  const tone = (voices(m).length ? voices(m).indexOf(value(m, "voice")) : letters(copied(m) || (role && S.ref ? S.ref.name : m.id))) % TONES;
-  const take = {kind: "speech", tone, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), text, key, model: m.id, name: m.name, voice, set: params(m), values: {...S.values[m.id], ...role && !voices(m).includes(S.values[m.id]?.voice) && {voice: copied(m) || undefined}}, ref: role && S.ref ? S.ref.name : "", format, rate, seconds: 0, bars: [], done: false};
-  const meter = meterOf(rate, 50), parts = [];
+  const voice = lines.length ? readers(m, lines) : voiceOf(m), first = lines[0]?.voice || m.params.voice && value(m, "voice");
+  const tone = (voices(m).includes(first) ? voices(m).indexOf(first) : letters(lines[0]?.voice || copied(m) || (role && S.ref ? S.ref.name : m.id))) % TONES;
+  const take = {kind: "speech", tone, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), text, key, model: m.id, name: m.name, voice, set: params(m), values: {...S.values[m.id], ...role && !voices(m).includes(S.values[m.id]?.voice) && {voice: copied(m) || undefined}}, ref: role && S.ref ? S.ref.name : "", format, rate, seconds: 0, bars: [], done: false, ...lines.length && {cast: lines}};
+  const meter = meterOf(rate, 50), parts = [], piecewise = stream || lines.length > 0;
   hush();
   openLive(rate);
-  if (stream) { live.take = take; live.next = 0; }
+  if (piecewise) { live.take = take; live.next = 0; }
   at.job = {stop, began, take, doing: "Making speech"};
   S.takes.push(take);
   if (take.ref) S.ref.takes.push(take);
@@ -427,30 +441,39 @@ async function speak(text = $("#text").value.trim()) {
   addTake(take);
   drawDock();
   isCold(at.job);
+  const add = pcm => {
+    if (!pcm.length) return;
+    const samples = Float32Array.from(pcm, s => s / 32768);
+    take.first ??= performance.now() - began;
+    hear(take, samples, meter.count / rate);
+    parts.push(pcm);
+    measure(meter, samples);
+    take.seconds = meter.count / rate;
+    take.bars = squeeze(meter.heights);
+    if (parts.length === 1) select(take); else if (S.on === take.id) wave(take);
+  };
+  const request = line => api("/v1/generate", {body: line.voice ? {...body, prompt: line.text, params: lineSet(m, body.params, line.voice), inputs: undefined} : {...body, prompt: line.text}, signal: stop.signal});
   try {
-    const response = await api("/v1/generate", {body, signal: stop.signal});
     let sound;
-    if (stream) {
+    const mix = lines.length ? joined(rate, add) : {line() {}, hear: add, end() {}};
+    if (piecewise) for (const line of lines.length ? lines : [{text}]) {
+      mix.line();
+      const response = await request(line);
+      if (!stream) { mix.hear((await decode(await response.blob(), rate)).pcm); continue; }
       let odd = new Uint8Array(0);
       for (const reader = response.body.getReader();;) {
         const {value: bytes, done} = await reader.read();
         if (done) break;
         const all = new Uint8Array(odd.length + bytes.length);
         all.set(odd); all.set(bytes, odd.length);
-        const pcm = new Int16Array(all.buffer.slice(0, all.length & ~1)), samples = Float32Array.from(pcm, s => s / 32768);
         odd = all.slice(all.length & ~1);
-        if (!pcm.length) continue;
-        take.first ??= performance.now() - began;
-        hear(take, samples, meter.count / rate);
-        parts.push(pcm);
-        measure(meter, samples);
-        take.seconds = meter.count / rate;
-        take.bars = squeeze(meter.heights);
-        if (parts.length === 1) select(take); else if (S.on === take.id) wave(take);
+        mix.hear(new Int16Array(all.buffer.slice(0, all.length & ~1)));
       }
-      sound = new Blob([wavHeader(meter.count * 2, rate), ...parts], {type: "audio/wav"});
-    } else {
-      sound = await response.blob();
+    }
+    mix.end();
+    if (piecewise) sound = new Blob([wavHeader(meter.count * 2, rate), ...parts], {type: "audio/wav"});
+    else {
+      sound = await (await request({text})).blob();
       try {
         const heard = await live.ctx.decodeAudioData(await sound.arrayBuffer());
         meter.every = Math.round(heard.sampleRate / 50);
@@ -459,11 +482,11 @@ async function speak(text = $("#text").value.trim()) {
         take.bars = squeeze(meter.heights);
       } catch { take.bars = [0]; } // a file type this browser cannot open can still be saved
     }
-    if (!sound.size || stream && !meter.count) throw {message: "The model returned no sound.", hint: "Try a longer text."};
+    if (!sound.size || piecewise && !meter.count) throw {message: "The model returned no sound.", hint: "Try a longer text."};
     take.took = performance.now() - began;
     take.done = true;
     await keep(take, sound);
-    if (!stream) { select(take); play(take); } else if (!live.nodes.size) endLive();
+    if (!piecewise) { select(take); play(take); } else if (!live.nodes.size) endLive();
   } catch (error) {
     endLive();
     drop(take);
@@ -587,7 +610,7 @@ function step() {
 
 // The box
 const box = $("#text");
-function grow() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 320) + "px"; }
+function grow() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 320) + "px"; drawCast(); }
 const chip = (menu, inner, text) => `<button type="button" class="chip" id="c-${menu}" data-menu="${menu}" aria-haspopup="dialog" aria-expanded="${S.menu === menu}" ${text ? `aria-label="${text}" title="${text}"` : ""}>${inner}</button>`;
 function drawDock() {
   const m = S.manifests[S.model];
@@ -607,7 +630,14 @@ function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); swap($("#voices"), history()); return showTools(); }
   const m = S.manifests[S.model], all = m ? voices(m) : [];
   if (S.kind in PICTURES) { if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); } return; }
-  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div>` : ""));
+  swap($("#voices"), (m ? drawCopy(m) : "") + (m && names(m).size > 1 ? `<p class="words" id="cast"></p>` : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div>` : ""));
+  drawCast();
+}
+function drawCast() { // who will read the text
+  const el = $("#cast"), m = S.manifests[S.model];
+  if (!el || !m) return;
+  const lines = cast(box.value, names(m));
+  el.textContent = lines.length ? `${readers(m, lines)} will read this.` : `For several voices, start lines with a name, like “${voices(m).length ? voiceName(voices(m)[0])[0] : S.saved[0]}: Hello.”`;
 }
 const drawBox = () => { drawDock(); drawVoices(); };
 const menu = $("#menu");
@@ -786,11 +816,11 @@ async function restore(take, edit) { // the model and settings a result was made
   if (S.ref && S.saved.includes(voice)) return note("Save the new recording first, or remove it.");
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values};
-  if (take.kind === "speech") S.format = take.format;
+  if (take.kind === "speech" && !take.cast) S.format = take.format; // a play is always WAV
   await choose(take.model);
   if (S.manifests[take.model]) tidy(S.manifests[take.model]);
-  const lost = S.manifests[take.model] && gone(S.manifests[take.model], voice);
-  if (lost) { delete S.values[take.model].voice; note(`The voice ${voice} was deleted.`); }
+  const lost = S.manifests[take.model] && [voice, ...(take.cast ?? []).map(line => line.voice)].find(name => gone(S.manifests[take.model], name));
+  if (lost) { if (lost === voice) delete S.values[take.model].voice; note(`The voice ${lost} was deleted.`); }
   drawBox();
   return edit || !lost;
 }
