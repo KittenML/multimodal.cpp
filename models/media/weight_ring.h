@@ -65,17 +65,16 @@ class WeightRing {
     auto* ring = static_cast<uint8_t*>(ggml_backend_buffer_get_base(buffer_.get()));
     std::mutex mutex;
     std::condition_variable changed;
-    size_t next = 0, queued = 0;  // chunks claimed by a worker, chunks handed to the copy queue
+    size_t next = 0, sent = 0;  // chunks claimed by a worker, chunks whose upload has finished
     std::array<bool, kSlots> filled{};
     bool stop = false;
     const auto fill = [&] {
       std::unique_lock lock(mutex);
       while (!stop && next < chunks.size()) {
         const size_t index = next++, slot = index % kSlots;
-        changed.wait(lock, [&] { return stop || index < queued + kSlots; });
+        changed.wait(lock, [&] { return stop || index < sent + kSlots; });
         if (stop) return;
         lock.unlock();
-        if (index >= kSlots) ggml_backend_event_synchronize(events_[slot].get());  // the slot's last upload has left it
         std::memcpy(ring + slot * kChunk, chunks[index].source, chunks[index].bytes);
         lock.lock();
         filled[slot] = true;
@@ -113,9 +112,12 @@ class WeightRing {
         const auto& chunk = chunks[index];
         ggml_backend_tensor_set_async(queue_.get(), chunk.target, ring + slot * kChunk, chunk.offset, chunk.bytes);
         ggml_backend_event_record(events_[slot].get(), queue_.get());
+        // Only this thread waits for the device: some drivers spin there, and spinning workers starve the copies.
+        if (index < kInFlight) continue;
+        ggml_backend_event_synchronize(events_[(index - kInFlight) % kSlots].get());
         {
           std::lock_guard lock(mutex);
-          queued = index + 1;
+          sent = index - kInFlight + 1;
         }
         changed.notify_all();
       }
@@ -124,7 +126,7 @@ class WeightRing {
   }
 
  private:
-  static constexpr size_t kChunk = size_t(16) << 20, kSlots = 12, kThreads = 8;
+  static constexpr size_t kChunk = size_t(16) << 20, kSlots = 12, kInFlight = kSlots / 2, kThreads = 4;
   struct BackendFree { void operator()(ggml_backend_t backend) const { ggml_backend_free(backend); } };
   struct BufferFree { void operator()(ggml_backend_buffer_t buffer) const { ggml_backend_buffer_free(buffer); } };
   struct EventFree { void operator()(ggml_backend_event_t event) const { ggml_backend_event_free(event); } };
