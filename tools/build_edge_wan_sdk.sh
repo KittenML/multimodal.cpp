@@ -275,6 +275,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_distilled.patch edge_ltx_two_pass.patch)
         # Read the weights in 2 MB pieces with four threads (RTX 4090 on PCIe 3.0: 9.4 instead of 5.7 GB/s, same bytes).
         patches+=(edge_ltx_upload_pieces.patch)
+        # Tell the caller when the frames are ready, so that it can encode them while the sound is decoded.
+        patches+=(edge_ltx_frames_ready.patch)
     fi
 fi
 # CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
