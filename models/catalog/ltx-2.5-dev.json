@@ -186,6 +186,13 @@
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
             "ED_LTX_FUSED_DIT": "auto"
+          },
+          "rocm": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1",
+            "ED_HIP_FA_MMA": "1"
           }
         }
       }
@@ -296,6 +303,13 @@
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
             "ED_LTX_FUSED_DIT": "auto"
+          },
+          "rocm": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1",
+            "ED_HIP_FA_MMA": "1"
           }
         }
       }
@@ -386,6 +400,13 @@
             "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1"
+          },
+          "rocm": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1",
+            "ED_HIP_FA_MMA": "1"
           }
         }
       }

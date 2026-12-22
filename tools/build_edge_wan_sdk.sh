@@ -282,8 +282,17 @@ if [[ $gpu == rocm && $ltx_compact == 1 ]]; then
               edge_ltx_low_vram.patch edge_ltx_rocm_phase_memory.patch edge_ltx_gemma_valid_tokens.patch
               edge_ltx_hip_fused_modulation.patch
               edge_ltx_hip_async_offload.patch edge_ltx_vae_pixelnorm_transpose.patch
-              edge_ltx_low_vram_view_cuts.patch edge_ltx_graph_cut_keep_compute.patch)
+              edge_ltx_low_vram_view_cuts.patch)
+    # dit_segment_mb and streamed budgets turn the async ring on: a slot that cannot be allocated must not count as uploaded.
+    patches+=(edge_ltx_hip_ring_slot_failure.patch edge_ltx_graph_cut_keep_compute.patch)
+    # The runner also serves Wan: keep its output, the fused modulation kernels are for LTX only on HIP.
+    patches+=(edge_ltx_hip_wan_modulation.patch)
+    # A text encoder that runs out of GPU memory fails its request, not the server.
+    patches+=(edge_ltx_rocm_gemma_allocation_failure.patch)
     ggml_patches+=(edge_ggml_hip_mmq_bias.patch)  # FA MMA and im2col_3d are in the ROCm base list
+    # The compact route keeps 13 GB and more on the card. Under WSL, load the weights in blocks of 512 MiB at most: on one of
+    # five RX 9070 XT PCs the driver hung on larger ones. Native Linux keeps one block per buffer.
+    ggml_patches+=(edge_ggml_hip_wsl_block_size.patch)
 fi
 # CPU: run the prompt connectors once per request (residency patch route, on by default on CPU) and build only
 # the AdaLN coefficients each call uses, without repeat copies (I2V per-token timesteps).
@@ -318,6 +327,11 @@ if [[ $gpu == rocm ]]; then
     #                           are expanded so both GEMMs stay on the strided-batched BLAS route.
     if [[ $ltx_compact == 1 ]]; then
         patches+=(edge_bf16_act_round_ltx.patch)
+        # Keep Gemma's token table in its file type in host memory and send only the prompt's rows to the GPU, as Metal does
+        # (3,840 MiB F32 for the Q4_K pack); the second patch leaves the table out of the staged weights.
+        patches+=(edge_ltx_gemma_host_embed.patch edge_ltx_gemma_host_embed_stage.patch)
+        # Size the I2V residency check from the per-frame graph that runs, so the DiT stays on the GPU on 16 GB cards.
+        patches+=(edge_ltx_residency_fit.patch)
     else
         patches+=(edge_bf16_act_round.patch)
     fi
