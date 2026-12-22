@@ -134,8 +134,11 @@ class QwenImageBackend final : public Backend {
             return invalid("image", "Qwen Image edit exceeds the combined latent token limit");
           references.push_back(std::move(reference));
         }
-        if (!request.settings.contains("width")) settings["width"] = last.width;
-        if (!request.settings.contains("height")) settings["height"] = last.height;
+        // The picture follows the shape of the last reference. A long shape shrinks to the 1024 pixels a side may have.
+        const bool free_width = !request.settings.contains("width"), free_height = !request.settings.contains("height");
+        const double fit = std::min(1.0, 1024.0 / std::max({1, free_width ? last.width : 0, free_height ? last.height : 0}));
+        if (free_width) settings["width"] = std::max(32, int(last.width * fit) / 32 * 32);
+        if (free_height) settings["height"] = std::max(32, int(last.height * fit) / 32 * 32);
       } catch (const std::invalid_argument& error) {
         return invalid("image", error.what());
       }
@@ -144,6 +147,11 @@ class QwenImageBackend final : public Backend {
       if (!request.settings.contains("height")) settings["height"] = settings.at("output_resolution");
     }
     if (auto error = check(settings)) return error;
+    if (const auto& sigmas = settings.at("sigmas"); sigmas.is_array()) {
+      if (request.settings.contains("steps") && settings.at("steps") != sigmas.size())
+        return invalid("steps", "sigmas sets the number of steps: leave steps out or send " + std::to_string(sigmas.size()));
+      settings["steps"] = sigmas.size();
+    }
     const size_t target_tokens = size_t(settings.at("width").get<int>() / 16) * (settings.at("height").get<int>() / 16);
     if (target_tokens + reference_tokens > media::kQwenImage21MaxLatentTokens)
       return invalid("image", "Qwen Image edit exceeds the combined latent token limit");
@@ -191,6 +199,15 @@ class QwenImageBackend final : public Backend {
     const auto& resolution = settings.at("output_resolution");
     if (!resolution.is_number_integer() || resolution < 32 || resolution > 1024)
       return invalid("output_resolution", "expected an integer between 32 and 1024");
+    if (const auto& sigmas = settings.at("sigmas"); !sigmas.is_null()) {
+      bool valid = sigmas.is_array() && !sigmas.empty() && sigmas.size() <= 100;
+      float previous = 1.0f;
+      for (size_t i = 0; valid && i < sigmas.size(); ++i) {
+        valid = sigmas[i].is_number() && sigmas[i].get<float>() > 0 && sigmas[i].get<float>() <= previous;
+        if (valid) previous = sigmas[i].get<float>();
+      }
+      if (!valid) return invalid("sigmas", "sigmas takes 1 to 100 numbers above 0 and at most 1, none larger than the one before");
+    }
     return {};
   }
 
@@ -212,10 +229,12 @@ class QwenImageBackend final : public Backend {
     const auto& negative = settings.at("negative_prompt");
     std::optional<std::string_view> negative_prompt;
     if (negative.is_string()) negative_prompt = negative.get_ref<const std::string&>();
+    std::vector<float> sigmas;
+    if (settings.at("sigmas").is_array()) sigmas = settings.at("sigmas").get<std::vector<float>>();
     const auto guidance = negative_prompt ? settings.at("guidance_scale").get<float>() : 1.0f;
     const auto render = [&] {
       return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
-                                references, settings.at("output_resolution").get<int>(), negative_prompt, guidance);
+                                references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas);
     };
     const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
     const auto reload = [&](bool streams) {
@@ -253,6 +272,7 @@ class QwenImageBackend final : public Backend {
     effective.update(settings);
     effective["guidance_scale"] = guidance;
     if (!negative_prompt) effective.erase("negative_prompt");
+    if (sigmas.empty()) effective.erase("sigmas");
     if (references.empty()) effective.erase("output_resolution");
     effective["model"] = name_;
     effective["steps_run"] = steps;
@@ -263,7 +283,7 @@ class QwenImageBackend final : public Backend {
   std::string name_;
   json identity_;
   json defaults_{{"width", 512}, {"height", 512}, {"steps", 12}, {"guidance_scale", 1}, {"seed", 417},
-                 {"output_resolution", 1024}, {"negative_prompt", nullptr}};
+                 {"output_resolution", 1024}, {"negative_prompt", nullptr}, {"sigmas", nullptr}};
   std::string noise_path_;
   std::string device_;
   json config_;

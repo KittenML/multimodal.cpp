@@ -52,10 +52,12 @@ class QwenImage21Pipeline {
                                bool accelerator_text = false);
   ~QwenImage21Pipeline();
 
+  // sigmas, before the resolution shift, replace the even schedule of `steps` steps.
   QwenImage21Output generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                              const std::function<void()>& check_cancel, std::span<const float> noise = {},
                              std::span<const QwenImage21Reference> references = {}, int output_resolution = 1024,
-                             std::optional<std::string_view> negative_prompt = {}, float guidance_scale = 1.0f) const;
+                             std::optional<std::string_view> negative_prompt = {}, float guidance_scale = 1.0f,
+                             std::span<const float> sigmas = {}) const;
 
  private:
   struct Model;
