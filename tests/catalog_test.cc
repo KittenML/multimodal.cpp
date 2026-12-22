@@ -170,6 +170,15 @@ int main(int argc, char** argv) {
                   defaults.contains("negative_prompt"),
               "the LTX server defaults should match the command line's");
     }
+    const auto& wan = find(catalog, "wan2.2-ti2v-5b");
+    for (const auto& [tag, precision] : wan.precisions)
+      for (const auto& backend : precision.backends) {
+        const auto defaults = mm::runner_config(wan, precision, backend, path).at("models").at(0).at("defaults");
+        require(defaults.at("num_frames") == mm::param_default(wan.params.at("frames"), backend) &&
+                    defaults.at("num_frames") == (backend == "cpu" || backend == "metal" ? 9 : 49) &&
+                    defaults.at("steps") == 20 && mm::param_default(wan.params.at("steps"), backend) == 20,
+                "Wan " + tag + " on " + backend + " should make a watchable clip by default");
+      }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",
             "LTX Metal should show a measured 7.7 GB process footprint");

@@ -15,7 +15,7 @@ The HTTP examples use `jq` to extract MP4s.
 
 ### Text to video
 
-Describe a scene and its motion to generate a video. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest.
+Describe a scene and its motion to generate a video. Without settings you get 49 frames (2 seconds) at 512x320 with 20 steps on NVIDIA and AMD cards. On CPUs and Apple silicon, which are far slower, you get 9 frames. Fewer steps are faster but look worse: with 6 steps the picture is blurred. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest.
 
 ```sh
 multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --size 512x320 --set frames=9 --set fps=24 --steps 20 --seed 42 -o kite.mp4
