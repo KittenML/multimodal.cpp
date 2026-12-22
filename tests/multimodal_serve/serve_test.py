@@ -276,7 +276,7 @@ class Router:
     def stream(self, content, model=VOICE):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
         body = {"model": model, "input": content, "stream": True,
-                "stream_format": "sse" if content == "sse" else "audio", "response_format": "pcm"}
+                "stream_format": "sse" if content.startswith("sse") else "audio", "response_format": "pcm"}
         conn.request("POST", SPEECH, json.dumps(body),
                      {"Content-Type": "application/json"})
         return conn
@@ -488,6 +488,27 @@ def streaming(router):
             release.touch()
             assert byte + response.read() == first + last, f"{mime} payload changed"
 
+    # Status 200 is sent before the rest is known, so the request list says what went wrong after it.
+    def listed(error):
+        deadline = time.monotonic() + 6
+        while (entry := expect_ok(router.request("/v1/requests"))["data"][0]).get("error") != error:
+            assert time.monotonic() < deadline, entry
+            time.sleep(0.02)
+        assert entry["status"] == 200, entry
+
+    assert "error" not in expect_ok(router.request("/v1/requests"))["data"][0]
+    for content, error in (("sse-error", "no memory left"), ("sse-stop", "the model runner stopped during the answer")):
+        with closing(router.stream(content)) as conn:
+            try:
+                conn.getresponse().read()
+            except http.client.IncompleteRead:
+                assert content == "sse-stop"
+        listed(error)
+    (router.state / "release").unlink()
+    with closing(router.stream("pcm")) as conn:
+        assert conn.getresponse().read(1) == b"f"
+    listed("the client left during the answer")
+
 
 def queue(router):
     first = speech(router)
@@ -636,6 +657,11 @@ def crash(router):
     assert "exit 42" in err["message"], err
     assert len(router.starts("ltx")) == 1 and router.healthy(router.port), err
     assert speech(router)["runner"] == RUNNERS[VOICE]
+    # What a developer sees of both: newest first, with the reason of a failure and none of the content.
+    spoken, failed = expect_ok(router.request("/v1/requests"))["data"]
+    assert (spoken["path"], spoken["model"], spoken["status"], spoken["loaded"]) == (SPEECH, f"{VOICE}:q8_0", 200, True), spoken
+    assert failed["status"] == 503 and "exit 42" in failed["error"] and 0 <= spoken["time"] - failed["time"] < 60000, failed
+    assert "flowers" not in str(failed) and "error" not in spoken and spoken["ms"] > 0, (spoken, failed)
     print("Runner exited 42 during load. Router returned 503 with hint and stayed healthy")
 
 
@@ -1009,7 +1035,8 @@ def downloads(router):
 
 
 def downloads_network(router):
-    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None), ("GET", "/v1/system", None),
+    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
+                               ("GET", "/v1/system", None), ("GET", "/v1/requests", None),
                                ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),
                                ("DELETE", "/v1/audio/voices/anna", None),
                                ("GET", "/v1/audio/voices/anna/audio", None)):

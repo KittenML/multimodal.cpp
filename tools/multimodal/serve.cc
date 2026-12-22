@@ -629,6 +629,7 @@ struct RequestLog {
   std::string model;
   std::string_view start = "-";
   fs::path runner_log;
+  std::string cut;  // why an answer that began with status 200 is not whole
 };
 thread_local RequestLog request_log;
 
@@ -640,8 +641,32 @@ std::string log_field(std::string_view value) {
   return out.empty() ? "-" : out;
 }
 
+// The last requests that used a model or were refused, for GET /v1/requests. Never their text, sound or pictures.
+struct RecentRequests {
+  std::mutex mutex;
+  std::list<json> list;
+} recent;
+
 void log_request(const httplib::Request& req, const httplib::Response& res) {
   const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - request_log.started);
+  if (request_log.start != "-" || (res.status >= 400 && req.path.starts_with("/v1/"))) {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    json entry = {{"time", std::chrono::duration_cast<std::chrono::milliseconds>(now - elapsed).count()},
+                  {"method", log_field(req.method)}, {"path", log_field(req.path)}, {"status", res.status},
+                  {"ms", std::round(elapsed.count() * 10) / 10}};
+    if (!request_log.model.empty()) entry["model"] = log_field(request_log.model);
+    if (request_log.start != "-" && res.status < 400) entry["loaded"] = request_log.start == "cold";
+    if (!request_log.cut.empty()) {
+      entry["error"] = log_field(request_log.cut);
+    } else if (res.status >= 400) {
+      const auto body = json::parse(res.body, nullptr, false);
+      if (body.is_object() && body.contains("error") && body["error"].is_object() && body["error"].value("message", json()).is_string())
+        entry["error"] = log_field(body["error"]["message"].get<std::string>());
+    }
+    const std::lock_guard lock(recent.mutex);
+    recent.list.push_front(std::move(entry));
+    if (recent.list.size() > 100) recent.list.pop_back();
+  }
   std::ostringstream out;
   out << log_field(req.method) << ' ' << log_field(req.path)
       << "  model=" << log_field(request_log.model) << "  runner=" << request_log.start
@@ -1870,13 +1895,24 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     const auto type = upstream.get_header_value("Content-Type", "application/octet-stream");
     response.headers.erase("Content-Type");
-    auto deliver = [runner, size = chunked ? 0 : length](httplib::DataSink& sink) {
+    auto deliver = [runner, size = chunked ? 0 : length, events = type.starts_with("text/event-stream")](httplib::DataSink& sink) {
+        std::string last;
         uint64_t passed = 0;
         const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+            if (events) last.append(bytes, n);
+            if (last.size() > 4096) last.erase(0, last.size() - 4096);
             if ((passed += n) == size) runner->lease.reset();
             return sink.write(bytes, n);
         });
         if (whole) runner->lease.reset();
+        if (!whole) {
+            request_log.cut = wire::is_socket_alive(downstream_stream->socket()) ? "the model runner stopped during the answer"
+                                                                                 : "the client left during the answer";
+        } else if (const auto event = last.rfind("data: {\"error\":{"); event != last.npos) {
+            // An event stream names a failure in its last event.
+            const auto failed = json::parse(last.substr(event + 6), nullptr, false);
+            if (failed.is_object()) request_log.cut = failed["error"].value("message", "the request failed");
+        }
         return whole;
     };
     if (!chunked && length > 0 && length <= std::numeric_limits<size_t>::max()) {
@@ -2659,6 +2695,13 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       auto info = system_info(select_device(args.device), home);
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
       json_response(res, 200, info);
+    });
+  });
+  server.Get("/v1/requests", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req, "requests cannot be listed", "read the server's log");
+      const std::lock_guard lock(recent.mutex);
+      json_response(res, 200, {{"object", "list"}, {"data", recent.list}});
     });
   });
   server.Post("/v1/models/pull", [&](const httplib::Request& req, httplib::Response& res) {
