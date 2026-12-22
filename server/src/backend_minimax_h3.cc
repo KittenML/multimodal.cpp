@@ -2,9 +2,8 @@
 #include "buffered_media_queue.h"
 #include "minimax_h3_preprocess.h"
 #include "minimax_h3_runtime.h"
+#include "png_encode.h"
 #include "util.h"
-
-#include <png.h>
 
 #include <algorithm>
 #include <array>
@@ -44,19 +43,7 @@ std::string encode_png(const media::MiniMaxH3Image& data, size_t height, size_t 
     }
   }
   if (height != data.height || width != data.width) rgb = media::minimax_h3_resize_rgb(rgb, data.height, data.width, height, width);
-  png_image metadata{};
-  metadata.version = PNG_IMAGE_VERSION;
-  metadata.height = height;
-  metadata.width = width;
-  metadata.format = PNG_FORMAT_RGB;
-  png_alloc_size_t bytes = 0;
-  if (!png_image_write_to_memory(&metadata, nullptr, &bytes, 0, rgb.data(), 0, nullptr))
-    throw std::runtime_error(std::string("could not size MiniMax-H3 PNG: ") + metadata.message);
-  std::string result(bytes, '\0');
-  if (!png_image_write_to_memory(&metadata, result.data(), &bytes, 0, rgb.data(), 0, nullptr))
-    throw std::runtime_error(std::string("could not write MiniMax-H3 PNG: ") + metadata.message);
-  result.resize(bytes);
-  return result;
+  return vc::encode_png(rgb.data(), width, height, 3);
 }
 
 Error invalid(std::string field, std::string reason) {
