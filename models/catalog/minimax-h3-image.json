@@ -40,7 +40,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "fp32", "quant": "none"},
         "$backend": {
@@ -49,7 +50,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -57,7 +59,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
@@ -80,7 +83,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "bf16", "quant": "none"},
         "$backend": {
@@ -89,7 +93,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -97,7 +102,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
@@ -118,7 +124,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "fp16", "quant": "none"},
         "$backend": {
@@ -127,7 +134,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -135,7 +143,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
@@ -158,7 +167,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "q8_0", "quant": "q8_0"},
         "$backend": {
@@ -167,7 +177,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -175,7 +186,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
@@ -198,7 +210,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "q4_k", "quant": "q4_k"},
         "$backend": {
@@ -207,7 +220,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -215,7 +229,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
