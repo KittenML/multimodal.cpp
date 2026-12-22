@@ -113,7 +113,9 @@ ltx_compact_default=0
 [[ $gpu == metal ]] && ltx_compact_default=1  # Metal: LTX compact + mapped route by default (see the Metal block below)
 ltx_compact=${MM_EDGE_LTX_COMPACT:-$ltx_compact_default}
 if [[ $ltx_compact == 1 ]]; then
-    patches+=(edge_ltx_residency_sdk.patch edge_ltx_compact_sdk.patch)
+    patches+=(edge_ltx_residency_sdk.patch)
+    [[ $gpu != metal ]] && patches+=(edge_ltx_one_token_prompt.patch)  # not run on a Mac yet
+    patches+=(edge_ltx_compact_sdk.patch)
 fi
 ggml_patches=()
 if [[ $gpu == cpu || $gpu == android ]]; then
@@ -260,7 +262,7 @@ fi
 # the AdaLN coefficients each call uses, without repeat copies (I2V per-token timesteps).
 # The compact patch rewrites the same modulation code, so MM_EDGE_LTX_COMPACT=1 keeps its own version.
 if [[ $gpu == cpu && $(uname -s) != Darwin && $ltx_compact != 1 ]]; then
-    patches+=(edge_ltx_residency_sdk.patch edge_ltx_cpu_dit.patch)
+    patches+=(edge_ltx_residency_sdk.patch edge_ltx_one_token_prompt.patch edge_ltx_cpu_dit.patch)
 fi
 if [[ $gpu == rocm ]]; then
     # Opt-in precision and GEMM switches for the BF16 Wan/LTX DiTs (all off unless set; measured on MI350X and RX 7900 XTX):
