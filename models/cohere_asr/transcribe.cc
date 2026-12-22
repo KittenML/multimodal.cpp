@@ -2,6 +2,7 @@
 #include "transcribe.h"
 
 #include "bf16_matmul.h"
+#include "chunking.h"
 #include "decoder_io.h"
 #include "cpu_backend.h"
 #include "pack_file.h"
@@ -187,7 +188,7 @@ std::array<float, kFft / 2 + 1> power_spectrum(std::array<std::complex<float>, k
 }
 
 // Frames are independent, so threads split them. Each frame is computed exactly as on one thread.
-std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16_t> mel, int threads) {
+std::vector<float> log_mel(std::span<const float> pcm, std::span<const float> filters, int threads) {
   constexpr int window_size = 400;
   const int frames = static_cast<int>(pcm.size()) / kHop;
   std::array<float, window_size> hann{};
@@ -204,8 +205,6 @@ std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16
     samples[i] = sample - 0.97f * previous;
     previous = sample;
   }
-  std::vector<float> filters(mel.size());
-  ggml_bf16_to_fp32_row(mel.data(), filters.data(), static_cast<int64_t>(mel.size()));
   // Each triangular filter is nonzero over a few spectrum bins. Products with its zero weights add exact zeros
   // to the nonnegative sum, so summing only the nonzero span gives the same value.
   constexpr int spectrum = kFft / 2 + 1;
@@ -229,8 +228,9 @@ std::vector<float> log_mel(std::span<const float> pcm, std::span<const ggml_bf16
       for (int bin = 0; bin < kBins; ++bin) {
         const auto [first, last] = spans[bin];
         const auto* row = filters.data() + bin * spectrum;
-        const float sum = std::inner_product(power.begin() + first, power.begin() + last, row + first, 0.f);
-        features[frame * kBins + bin] = std::log(sum + 0x1p-24f);
+        double sum = 0;
+        for (int k = first; k < last; ++k) sum += static_cast<double>(power[k]) * row[k];
+        features[frame * kBins + bin] = std::log(static_cast<float>(sum) + 0x1p-24f);
       }
     }
   };
@@ -594,7 +594,7 @@ class Transcriber::Model {
   // Whether decoder steps are queued on the accelerator one ahead of the host, with the device choosing each step's
   // token and the host checking it: for a device that shares memory with the host and has events.
   bool queue_steps_ = false;
-  std::vector<ggml_bf16_t> mel_filters_;
+  const std::vector<float> mel_filters_ = mel_filters();
   Json vocab_;
   std::vector<std::string> tokens_;
   std::vector<bool> special_;
@@ -1421,12 +1421,6 @@ void Transcriber::Model::read_timing(const TimingTensors& heads, TimingScores& t
 
 // The log-mel features of a chunk, which the encoder reads.
 std::vector<float> Transcriber::Model::features(std::span<const float> pcm) {
-  if (mel_filters_.empty()) {
-    // The filters are copied from the weights at the first chunk, not at load, and kept for later chunks.
-    const auto* filters = weight("preprocessor.featurizer.fb", {257, 128});
-    mel_filters_.resize(257 * 128);
-    ggml_backend_tensor_get(filters, mel_filters_.data(), 0, ggml_nbytes(filters));
-  }
   return log_mel(pcm, mel_filters_, threads_);
 }
 
