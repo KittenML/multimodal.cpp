@@ -319,6 +319,8 @@ cohere-asr)
   # libraries with Metal, the Arm CPU backend and Accelerate. models/cohere_asr links them through find_package(ggml).
   [[ -n $framework ]] || { echo "cohere-asr is a runner framework: use $0 app OUT cohere-asr" >&2; exit 2; }
   clone https://github.com/ggml-org/ggml.git 4b326040f9303c302abf1ab9703261be2286b167 "$S/cohere-ggml" nosub
+  git -C "$S/cohere-ggml" apply --reverse --check "$repo/tools/ggml_arm_f16_f32.patch" 2>/dev/null ||
+    git -C "$S/cohere-ggml" apply "$repo/tools/ggml_arm_f16_f32.patch"
   cmake -S "$S/cohere-ggml" -B "$out/b-cohere-ggml" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" \
     -DBUILD_SHARED_LIBS=OFF -DGGML_BUILD_TESTS=OFF -DGGML_BUILD_EXAMPLES=OFF "-DCMAKE_INSTALL_PREFIX=$out/sdk/cohere-ggml"
   cmake --build "$out/b-cohere-ggml" --target install --parallel "$J"

@@ -1,9 +1,10 @@
 #include "flux_image_3_pipeline.h"
 
+#include "fast_f16_sums.h"
 #include "flux_image_3_text.h"
 #include "flux_image_3_vae.h"
-#include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
+#include "phase_memory.h"
 #include "qwen_image_21.h"
 
 #include <ggml-alloc.h>
@@ -23,6 +24,7 @@
 #include <list>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace vc::media {
 namespace {
@@ -78,20 +80,32 @@ class ImageGemmRoute {
   std::string previous_;
 };
 
+// Where a graph of the image backend runs: in memory that stays for the next graph, or in its own.
+struct GraphMemory {
+  GpuScratch scratch;
+  std::unique_ptr<PhaseMemory> kept;
+};
+
 class Graph {
  public:
-  Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend, GpuScratch& scratch,
+  Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend, GraphMemory& memory,
         ggml_backend* blas = nullptr, ggml_cgraph* graph = nullptr)
-      : backend_(backend), scratch_(scratch), graph_(graph ? graph : ggml_new_graph_custom(operations, 16384, false)),
-        inputs_(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free),
+      : backend_(backend), memory_(memory), graph_(graph ? graph : ggml_new_graph_custom(operations, 16384, false)),
+        inputs_(memory.kept ? nullptr : ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free),
         workspace_(nullptr, &ggml_gallocr_free),
         scheduler_(nullptr, &ggml_backend_sched_free) {
     ggml_set_output(output);
     ggml_build_forward_expand(graph_, output);
     for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
       auto* node = ggml_graph_node(graph_, i);
-      // FP32 unless a pass already chose BF16 for this matmul (flux_image_3_bfloat16_matmuls)
-      if (node->op == GGML_OP_MUL_MAT && ggml_prec_get_acc(node) != GGML_PREC_BF16) ggml_prec_set_acc(node, GGML_PREC_F32);
+      // FP32 unless a pass already chose for this matmul (flux_image_3_bfloat16_matmuls, flux_image_3_float16_sums)
+      const auto sums = ggml_prec_get_acc(node);
+      if (node->op == GGML_OP_MUL_MAT && sums != GGML_PREC_BF16 && sums != GGML_PREC_F16) ggml_prec_set_acc(node, GGML_PREC_F32);
+    }
+    if (memory.kept) {
+      if (const char* missing = memory.kept->prepare(data, {&graph_, 1}))
+        throw std::runtime_error("FLUX Image " + std::string(missing) + " allocation failed");
+      return;
     }
     if (!inputs_) throw std::runtime_error("FLUX Image graph input allocation failed");
     if (blas) {
@@ -111,7 +125,7 @@ class Graph {
     workspace_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
     if (!workspace_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
       throw std::runtime_error("FLUX Image graph buffer allocation failed");
-    if (!scratch_.fits(graph_)) throw std::runtime_error("FLUX Image graph scratch allocation failed");
+    if (!memory_.scratch.fits(graph_)) throw std::runtime_error("FLUX Image graph scratch allocation failed");
   }
 
   void compute() const {
@@ -120,12 +134,13 @@ class Graph {
                                    : ggml_backend_graph_compute(backend_, graph_);
     if (status != GGML_STATUS_SUCCESS)
       throw std::runtime_error("FLUX Image graph execution failed");
-    scratch_.ran(graph_);
+    if (memory_.kept) memory_.kept->ran({&graph_, 1});
+    else memory_.scratch.ran(graph_);
   }
 
  private:
   ggml_backend* backend_;
-  GpuScratch& scratch_;
+  GraphMemory& memory_;
   ggml_cgraph* graph_;
   Buffer inputs_;
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
@@ -179,13 +194,16 @@ struct FluxImage3Pipeline::Model {
                               stream_text ? (tuning.map_cpu_text ? text_device : device) : nullptr,
                               tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8,
                               tuning.prompt_upsampler),
+        float16_sums(tuning.float16_sums && !tuning.float32_compute && has_fast_f16_sums(device)),
         denoiser(diffusion, device, storage, tuning.cpu_repack,
-                 tuning.fused_attention && !tuning.cpu_repack && !denoiser_blas && flux_image_3_fused_supported(device)),
-        fused_attention(denoiser.fused()), scratch(device), vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
+                 tuning.fused_attention && !tuning.cpu_repack && !denoiser_blas && flux_image_3_fused_supported(device), float16_sums),
+        fused_attention(denoiser.fused()), memory{GpuScratch(device), nullptr}, vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
         bfloat16_conditioning(tuning.bfloat16_conditioning && flux_image_3_bfloat_conditioning_supported(device)),
         prompt_cache_bytes(tuning.prompt_cache_bytes) {
+    // Under WSL the first allocation after a large one was freed can take a second.
+    if (fused_attention && std::string_view(ggml_backend_name(device)).starts_with("CUDA")) memory.kept = std::make_unique<PhaseMemory>(device);
     const MiniMaxH3Weights stats(vae_path);
     mean = channel_stats(stats, "bn.running_mean");
     deviation = channel_stats(stats, "bn.running_var");
@@ -200,7 +218,7 @@ struct FluxImage3Pipeline::Model {
     auto* source = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, image.width, image.height, 3);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     auto* posterior = vae.encode(operations.get(), source, graph);
-    Graph execution(operations.get(), data.get(), posterior, backend, scratch, nullptr, graph);
+    Graph execution(operations.get(), data.get(), posterior, backend, memory, nullptr, graph);
     std::vector<float> input(pixels * 3);
     for (size_t i = 0; i < pixels; ++i)
       for (size_t c = 0; c < 3; ++c) input[c * pixels + i] = image.rgb[3 * i + c] / 127.5f - 1.0f;
@@ -252,7 +270,7 @@ struct FluxImage3Pipeline::Model {
       } else if (float16_activations) {
         flux_image_3_float32_weights(text_operations.get(), hidden);
       }
-      Graph projection(text_operations.get(), text_data.get(), hidden, backend, scratch, blas);
+      Graph projection(text_operations.get(), text_data.get(), hidden, backend, memory, blas);
       set(tokens, text_tokens.data());
       projection.compute();
       text_hidden = read(hidden, size_t(counts[2] * model_width));
@@ -297,7 +315,8 @@ struct FluxImage3Pipeline::Model {
     }
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
     if (bfloat16_matmuls && !float32_compute) flux_image_3_bfloat16_matmuls(operations.get(), next);
-    Graph execution(operations.get(), data.get(), next, backend, scratch, blas);
+    if (float16_sums) flux_image_3_float16_sums(operations.get(), next);
+    Graph execution(operations.get(), data.get(), next, backend, memory, blas);
     const auto zero = qwen_image_21_timestep(0.0f);
     for (size_t i = 0; i < streams.size(); ++i) {
       if (!streams[i].tokens) continue;
@@ -341,7 +360,7 @@ struct FluxImage3Pipeline::Model {
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 2 * width, 2 * height, kLatentChannels);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     auto* image = vae.decode(operations.get(), input, graph);
-    Graph execution(operations.get(), data.get(), image, backend, scratch, nullptr, graph);
+    Graph execution(operations.get(), data.get(), image, backend, memory, nullptr, graph);
     const auto unpacked = layout(tokens, width, height, false);
     set(input, unpacked.data());
     execution.compute();
@@ -355,9 +374,10 @@ struct FluxImage3Pipeline::Model {
 
   ggml_backend* backend;
   FluxImage3Text text;
+  bool float16_sums;
   FluxImage3Checkpoint denoiser;
   bool fused_attention;
-  mutable GpuScratch scratch;  // of the image backend; one request runs at a time
+  mutable GraphMemory memory;  // of the image backend; one request runs at a time
   FluxImage3Vae vae;
   // Same prompt -> same encoding, so a hit returns the identical tensor the encoder would compute.
   std::shared_ptr<const FluxImage3Prompt> encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
@@ -372,6 +392,8 @@ struct FluxImage3Pipeline::Model {
         return cache.front().second;
       }
     }
+    // The encoder takes its own memory: a layer of weights and, for the longest prompts, over 3 GB of attention scores.
+    if (memory.kept) memory.kept->make_room(size_t(4) << 30);
     auto encoded = std::make_shared<const FluxImage3Prompt>(text.encode(prompt, check_cancel));
     if (size(*encoded) > prompt_cache_bytes) return encoded;
     std::lock_guard lock(cache_mutex);
@@ -408,6 +430,7 @@ FluxImage3Pipeline::~FluxImage3Pipeline() = default;
 
 std::string FluxImage3Pipeline::upsample(std::string_view system, std::string_view user, int max_new_tokens,
                                          float presence_penalty, const std::function<void()>& check_cancel) const {
+  if (model_->memory.kept) model_->memory.kept->release();  // its KV cache takes about 1.5 GB
   return model_->text.upsample(system, user, max_new_tokens, presence_penalty, check_cancel);
 }
 
@@ -473,6 +496,7 @@ FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width
   check_cancel();
   auto rgb = model_->decode(tokens, width, height);
   lap("vae");
+  if (references.size() > 2 && model_->memory.kept) model_->memory.kept->release();  // several references take GBs
   return {std::move(tokens), std::move(rgb)};
 }
 

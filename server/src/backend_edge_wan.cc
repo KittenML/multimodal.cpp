@@ -1,4 +1,5 @@
 #include "buffered_media_queue.h"
+#include "ltx_weights.h"
 #include "offload_option.h"
 #include "util.h"
 
@@ -272,8 +273,12 @@ class EdgeVideoBackend final : public Backend {
                  {"seed", 84037}, {"guidance_scale", ltx_ ? 3.0 : 6.0}, {"audio", ltx_}, {"negative_prompt", ""}};
     // Publisher Wan exposes the flow shift (sample_shift). Edge-dit's Wan pipeline is Euler-only, so no solver choice.
     if (!ltx_) defaults_.update({{"flow_shift", 3.0}});
+    else defaults_.update({{"strength", 0.75}});  // how firmly the first and last frame are held
     defaults_.update(cfg.value("defaults", json::object()));
     const auto options = cfg.value("options", json::object());
+    distilled_ = ltx_ && options.value("distilled", false);
+    two_stages_ = distilled_ && assets_.contains("latent_upscaler");
+    if (distilled_) defaults_.update({{"steps", 8}, {"guidance_scale", 1.0}});
     max_pixels_ = options.value("max_output_pixels", int64_t{160'000'000});
     if (max_pixels_ <= 0) throw std::invalid_argument("Edge-dit max_output_pixels must be positive");
     if (const auto error = check_settings(defaults_)) throw std::invalid_argument(error.message);
@@ -287,6 +292,8 @@ class EdgeVideoBackend final : public Backend {
     params.vae_path = assets_.at("vae").get_ref<const std::string&>().c_str();
     const auto* encoder = assets_.at("text_encoder").get_ref<const std::string&>().c_str();
     if (ltx_) {
+      check_weights(params.diffusion_model_path);
+      if (two_stages_) params.latent_upscaler_path = assets_.at("latent_upscaler").get_ref<const std::string&>().c_str();
       params.llm_path = encoder;
       params.embeddings_connectors_path = params.diffusion_model_path;
       params.audio_vae_path = assets_.at("audio_vae").get_ref<const std::string&>().c_str();
@@ -360,8 +367,8 @@ class EdgeVideoBackend final : public Backend {
                            {"task", "video"}, {"reference_image", true}};
     if (ltx_) {
       properties["generated_audio"] = true;
-      properties["end_reference_image"] = true;
-      properties["audio_reference"] = true;
+      properties["end_reference_image"] = !distilled_;
+      properties["audio_reference"] = !distilled_;
     }
     return properties;
   }
@@ -395,6 +402,9 @@ class EdgeVideoBackend final : public Backend {
       if (!decode_png(args.end_reference, end_reference))
         return invalid_setting("end_image", "provide a readable PNG reference image up to 4096 pixels on each side");
     }
+    if (distilled_ && !(args.end_reference.empty() && args.audio_reference.empty()))
+      return invalid_setting(args.end_reference.empty() ? "audio_reference" : "end_image",
+                             "the distilled LTX model takes a prompt and a start image; use ltx-2.5-dev for this input");
     ReferenceAudio audio;
     if (!args.audio_reference.empty()) {
       if (!ltx_) return invalid_setting("audio_reference", "this Wan checkpoint generates video only");
@@ -425,6 +435,20 @@ class EdgeVideoBackend final : public Backend {
                        std::move(message), std::move(name));
   }
 
+  // The dev and distilled files load the same way, and with the other one's steps they only make bad clips.
+  void check_weights(const std::string& path) const {
+    const auto found = identify_ltx_weights(path);
+    if (found == LtxWeights::unknown) {
+      log_json({{"level", "warn"}, {"event", "ltx_weights_unknown"}, {"model", name_},
+                {"message", "not the published dev or distilled LTX-2.5 weights (a fine-tune?); running the model id's recipe"}});
+    } else if ((found == LtxWeights::distilled) != distilled_) {
+      throw std::invalid_argument(path + ": this file holds the " + (distilled_ ? "dev" : "distilled") +
+                                  " LTX-2.5 model, but the model id is " + name_ + "; use " +
+                                  (distilled_ ? "ltx-2.5-dev, or set options.distilled to false"
+                                              : "ltx-2.5-distilled, or set options.distilled to true"));
+    }
+  }
+
   Error check_settings(const json& settings) const {
     const int64_t width = settings.at("width").get<int64_t>(), height = settings.at("height").get<int64_t>();
     const int64_t frames = settings.at("num_frames").get<int64_t>();
@@ -440,7 +464,15 @@ class EdgeVideoBackend final : public Backend {
       return invalid_setting("fps", ltx_ ? "LTX uses an integer frame rate from 1 to 120"
                                          : "Wan uses an integer frame rate from 1 to 120");
     if (!ltx_ && settings.at("audio").get<bool>()) return invalid_setting("audio", "this Wan checkpoint generates video only");
-    if (ltx_) return {};
+    if (distilled_ && (settings.at("steps") != 8 || settings.at("guidance_scale") != 1.0))
+      return invalid_setting(settings.at("steps") != 8 ? "steps" : "guidance_scale",
+                             "the distilled LTX model has fixed steps and no guidance: leave steps at 8 and guidance_scale at 1");
+    if (two_stages_ && (width % 64 || height % 64))
+      return invalid_setting("width", "the distilled LTX model starts at half size, so its dimensions must be multiples of 64");
+    if (ltx_) {
+      const auto strength = settings.at("strength").get<double>();
+      return strength >= 0 && strength <= 1 ? Error{} : invalid_setting("strength", "expected a number from 0 to 1");
+    }
     const auto shift = settings.at("flow_shift").get<double>();
     if (!(shift > 0 && shift <= 20)) return invalid_setting("flow_shift", "Wan flow_shift must be above 0 and at most 20");
     return {};
@@ -459,10 +491,21 @@ class EdgeVideoBackend final : public Backend {
     params.seed = settings.at("seed").get<int64_t>();
     params.sample.steps = settings.at("steps").get<int>();
     params.sample.cfg_scale = settings.at("guidance_scale").get<float>();
-    params.sample.sampler = ED_SAMPLER_EULER;
+    // The publisher's distilled recipe: 8 fixed ancestral steps (edge_ltx_distilled.patch), at half size when the x2
+    // latent upscaler is there, and then these 3 at full size.
+    static constexpr std::array<float, 4> kFullSizeSigmas = {0.909375f, 0.725f, 0.421875f, 0.f};
+    params.sample.sampler = distilled_ ? ED_SAMPLER_EULER_A : ED_SAMPLER_EULER;
+    if (two_stages_) {
+      params.width /= 2;
+      params.height /= 2;
+      params.hires_enabled = true;
+      params.hires_sigmas = kFullSizeSigmas.data();
+      params.hires_sigmas_count = kFullSizeSigmas.size();
+    }
     params.sample.scheduler = ltx_ ? ED_SCHEDULER_LTX2 : ED_SCHEDULER_DISCRETE;
     params.sample.cache_mode = ED_CACHE_DISABLED;
     if (!ltx_) params.sample.flow_shift = settings.at("flow_shift").get<float>();
+    else params.strength = settings.at("strength").get<float>();
     ed_image_t image{reference.width, reference.height, 3, reference.rgb.data()};
     ed_image_t end_image{end_reference.width, end_reference.height, 3, end_reference.rgb.data()};
     if (!reference.rgb.empty()) params.init_image = &image;
@@ -486,8 +529,9 @@ class EdgeVideoBackend final : public Backend {
     effective.update(settings);
     effective["model"] = name_;
     effective["frames"] = video.frame_count;
-    effective["steps_run"] = params.sample.steps;
-    return {{"video_b64", encode_edge_mp4(video, params.width, params.height, params.fps, settings.at("audio").get<bool>())},
+    effective["steps_run"] = params.sample.steps + (two_stages_ ? params.hires_sigmas_count - 1 : 0);
+    return {{"video_b64", encode_edge_mp4(video, settings.at("width").get<int>(), settings.at("height").get<int>(), params.fps,
+                                          settings.at("audio").get<bool>())},
             {"format", "mp4"},
             {"effective", std::move(effective)}, {"cache", json::array()}};
   }
@@ -516,7 +560,7 @@ class EdgeVideoBackend final : public Backend {
   }
 
   std::string name_;
-  bool ltx_;
+  bool ltx_, distilled_ = false, two_stages_ = false;
   json identity_, assets_, defaults_;
   int64_t max_pixels_ = 0;
   std::unique_ptr<ed_context_t, decltype(&ed_free_context)> context_;

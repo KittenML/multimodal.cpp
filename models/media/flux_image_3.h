@@ -102,6 +102,9 @@ void flux_image_3_float16_activations(ggml_context* context, ggml_tensor* output
 // weight to FP32 SGEMM. On NVIDIA, GGML accumulates and writes these in FP32. The pipeline keeps FP32 for the rest.
 void flux_image_3_bfloat16_matmuls(ggml_context* context, ggml_tensor* output);
 
+// Matmuls over F16 weights and flash attention may add up products in F16 (fast_f16_sums.h).
+void flux_image_3_float16_sums(ggml_context* context, ggml_tensor* output);
+
 ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  const std::array<FluxImage3Stream, 3>& streams,
                                  const FluxImage3Positions& joint_positions,

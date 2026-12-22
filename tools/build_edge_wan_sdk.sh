@@ -99,6 +99,7 @@ if [[ $gpu == ios ]]; then
     patches+=(edge_wan_ios_mmap_windows.patch edge_wan_apple_cpu_text.patch edge_wan_ios_cpu_vae.patch)
 fi
 patches+=(edge_umt5_real_prefix.patch)  # umT5 encodes only the real prompt tokens (padding is masked, then zeroed)
+patches+=(edge_ltx_start_image.patch)  # LTX start and end images are resized like the publisher's (bilinear)
 patches+=(edge_wan_prompt_clean.patch)  # Wan prompts cleaned like the publisher's (white space, curly quotes, full-width ASCII, HTML entities) and cut at 512 tokens
 if [[ $gpu == cuda && ${MM_EDGE_LTX_COMPACT:-0} != 1 ]]; then
     # Not with MM_EDGE_LTX_COMPACT=1: the LTX residency patches rewrite the same ggml_extend.hpp code.
@@ -172,6 +173,9 @@ elif [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     # im2col_3d (video VAE) fills 16 neighbouring output columns per thread; same output bytes.
     ggml_patches=(edge_ltx_cuda_bounded_transpose.patch edge_ggml_cuda_im2col_3d.patch)
 fi
+# Softmax and group norm reduce twice through the same shared memory; without a barrier a slow warp reads the second
+# reduction's value. As in ggml-org/llama.cpp#26385: when the ggml pin contains it, only group_norm_temporal_f32 still needs this.
+[[ $gpu != cuda && $gpu != rocm ]] || ggml_patches+=(edge_ggml_cuda_reduce_race.patch)
 # LTX audio-to-video conditioning applies on top of every backend's patch set.
 patches+=(edge_ltx_audio_conditioning.patch)
 if [[ $gpu == metal ]]; then
@@ -262,10 +266,12 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
-    # ED_LTX_FUSED_DIT=1: run Q8_0 and BF16 LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in
+    # ED_LTX_FUSED_DIT=1: run Q8_0, BF16 and Q4_K LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in
     # below); auto (set by the catalog): the same, but not under WSL2. Off when unset. Requests it does not support, or that
     # do not fit in memory, stay on the route above. The patch does not apply on the route that streams BF16 weights.
     [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
+    # The distilled LTX-2.5 model's recipe: 8 fixed ancestral steps, then 3 at full size after the x2 latent upscaler.
+    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_distilled.patch edge_ltx_two_pass.patch)
 fi
 # CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
 # does not take keeps ggml's operators.
