@@ -871,7 +871,10 @@ struct QwenImage21Pipeline::Model {
   Workspace workspace_for(Workspace& slot, ggml_cgraph* graph) const {
     if (!is_cpu_backend(backend)) return allocate_graph(backend, graph);
     if (!slot) slot.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
-    if (!slot || !ggml_gallocr_alloc_graph(slot.get(), graph)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    if (!slot || !ggml_gallocr_alloc_graph(slot.get(), graph)) {
+      slot.reset();  // a failed allocator must not serve the next request
+      throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    }
     return Workspace(nullptr, &ggml_gallocr_free);
   }
 

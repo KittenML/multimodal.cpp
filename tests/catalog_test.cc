@@ -175,6 +175,29 @@ int main(int argc, char** argv) {
     require(image_threads("bf16", "cuda") == 4, "Qwen Image should keep four host threads on CUDA");
     mm::set_target_platform("", 0);
 #endif
+    {
+      const auto system_root = std::filesystem::absolute("cgroup-test");
+      const auto cpus_with = [&](const std::map<std::string, std::string>& files) {
+        std::filesystem::remove_all(system_root);
+        for (const auto& [name, text] : files) {
+          std::filesystem::create_directories((system_root / name).parent_path());
+          std::ofstream(system_root / name) << text << '\n';
+        }
+        return mm::cgroup_cpus(64, system_root);
+      };
+      const std::string self = "proc/self/cgroup", v2 = "sys/fs/cgroup/", v1 = "sys/fs/cgroup/cpu/";
+      require(cpus_with({}) == 64, "no control groups means no CPU limit");
+      require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "max 100000"}}) == 64, "max is not a CPU limit");
+      require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "400000 100000"}}) == 4, "a container's CPU limit is ignored");
+      require(cpus_with({{v2 + "cpu.max", "50000 100000"}}) == 1, "half a CPU should give one thread");
+      require(cpus_with({{self, "0::/a.slice/b.service"}, {v2 + "a.slice/b.service/cpu.max", "800000 100000"},
+                         {v2 + "a.slice/cpu.max", "600000 100000"}}) == 6, "a service's CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a\n4:cpu,cpuacct:/a\n0::/a"}, {v1 + "a/cpu.cfs_quota_us", "300000"},
+                         {v1 + "a/cpu.cfs_period_us", "100000"}}) == 3, "a cgroup v1 CPU limit is ignored");
+      require(cpus_with({{self, "4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "-1"},
+                         {v1 + "cpu.cfs_period_us", "100000"}}) == 64, "a cgroup v1 quota of -1 is not a limit");
+      std::filesystem::remove_all(system_root);
+    }
     const auto image_shared = std::filesystem::path("Qwen-Image-2.1-GGUF/shared");
     for (const auto& [tag, precision] : qwen_image.precisions) {
       const auto assets = mm::runner_config(qwen_image, precision, "cpu", path).at("models").at(0).at("assets");

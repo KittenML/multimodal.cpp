@@ -77,6 +77,8 @@ struct Catalog {
 std::string default_precision(const Model&, std::string_view backend);
 // Resolve "$cpu_platform" patches and "$cpu_limit" for another machine (the iPhone: "ios-arm64", 6 cores).
 void set_target_platform(std::string_view cpu_platform, unsigned cpus);
+// The CPUs that this process's control groups allow (whole CPUs, at least one), or `cpus` without a limit.
+unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root);
 // Catalog budgets and device probes use GiB. Text and SI suffixes use decimal GB.
 inline constexpr double gib_in_gb = 1.073741824;
 double memory_gb(const Precision&, std::string_view backend);
