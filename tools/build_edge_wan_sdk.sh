@@ -99,7 +99,7 @@ if [[ $gpu == ios ]]; then
     patches+=(edge_wan_ios_mmap_windows.patch edge_wan_apple_cpu_text.patch edge_wan_ios_cpu_vae.patch)
 fi
 patches+=(edge_umt5_real_prefix.patch)  # umT5 encodes only the real prompt tokens (padding is masked, then zeroed)
-patches+=(edge_ltx_start_image.patch)  # LTX start images larger than the clip are averaged as stored, not in linear light
+patches+=(edge_ltx_start_image.patch)  # LTX start and end images are resized like the publisher's (bilinear)
 patches+=(edge_wan_prompt_clean.patch)  # Wan prompts cleaned like the publisher's (white space, curly quotes, full-width ASCII, HTML entities) and cut at 512 tokens
 if [[ $gpu == cuda && ${MM_EDGE_LTX_COMPACT:-0} != 1 ]]; then
     # Not with MM_EDGE_LTX_COMPACT=1: the LTX residency patches rewrite the same ggml_extend.hpp code.
