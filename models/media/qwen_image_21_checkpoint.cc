@@ -32,7 +32,6 @@ namespace {
 using Json = nlohmann::json;
 constexpr int64_t kChannels = 4096;
 constexpr int64_t kIntermediate = 3 * kChannels;
-constexpr int kBlocks = 32;
 
 struct Shard {
   explicit Shard(const std::filesystem::path& path) : file(path, std::ios::binary), file_size(std::filesystem::file_size(path)) {
@@ -159,6 +158,12 @@ ggml_type qwen_image_21_cpu_weight_type(ggml_type stored) {
   return GGML_TYPE_F32;
 }
 
+namespace {
+QwenImage21BlockWeights block_weights(const std::array<ggml_tensor*, 9>& t) {
+  return {{t[0], t[1], t[2], t[3], t[4], t[5]}, {t[6], t[7], t[8]}};
+}
+}  // namespace
+
 struct QwenImage21Checkpoint::Storage {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> context{
       ggml_init({512 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
@@ -166,6 +171,11 @@ struct QwenImage21Checkpoint::Storage {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> host{nullptr, &ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> host_buffer{nullptr, &ggml_backend_buffer_free};
   std::vector<ggml_tensor*> host_blocks;
+  // Host blocks that also have a copy on the device, and which ones have not.
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> copies{nullptr, &ggml_free};
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> copies_buffer{nullptr, &ggml_backend_buffer_free};
+  std::vector<QwenImage21BlockWeights> device_blocks;
+  std::vector<bool> staged_blocks;
   std::unique_ptr<MiniMaxH3Weights> mapped;
   std::array<ggml_tensor*, 9> slot{};
   QwenImage21BlockWeights staged{};
@@ -292,12 +302,14 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
                               weight(prefix + "img_mlp.gate_layer.weight", kChannels, kIntermediate),
                               weight(prefix + "img_mlp.out.weight", kIntermediate, kChannels)}});
   }
+  storage_->device_blocks = blocks_;
+  storage_->staged_blocks.assign(kBlocks, stream_blocks);
 
   if (stream_blocks) {
     auto& slot = storage_->slot;
     for (size_t i = 0; i < slot.size(); ++i) slot[i] = ggml_dup_tensor(storage_->context.get(), locations[resident + i].tensor);
     for (size_t i = resident; i < locations.size(); ++i) storage_->host_blocks.push_back(locations[i].tensor);
-    storage_->staged = {{slot[0], slot[1], slot[2], slot[3], slot[4], slot[5]}, {slot[6], slot[7], slot[8]}};
+    storage_->staged = block_weights(slot);
     // Page-locked host memory lets each block upload run at full PCIe bandwidth and asynchronously.
     auto* device = ggml_backend_get_device(backend);
     if (auto* pinned = ggml_backend_dev_host_buffer_type(device)) {
@@ -423,6 +435,44 @@ std::vector<const void*> QwenImage21Checkpoint::block_sources(size_t index) cons
   std::vector<const void*> result;
   for (size_t i = 0; i < storage_->slot.size(); ++i) result.push_back(storage_->host_blocks.at(index * storage_->slot.size() + i)->data);
   return result;
+}
+
+int QwenImage21Checkpoint::staged_blocks() const {
+  return int(std::count(storage_->staged_blocks.begin(), storage_->staged_blocks.end(), true));
+}
+
+bool QwenImage21Checkpoint::staged(size_t index) const { return storage_->staged_blocks.at(index); }
+
+const QwenImage21BlockWeights& QwenImage21Checkpoint::device_block(size_t index) const {
+  return staged(index) ? storage_->staged : storage_->device_blocks.at(index);
+}
+
+bool QwenImage21Checkpoint::stage_blocks(int count) {
+  auto& state = *storage_;
+  if (!state.host_buffer || count < 0 || count > kBlocks) throw std::invalid_argument("invalid number of staged Qwen Image blocks");
+  if (staged_blocks() == count) return true;
+  state.copies_buffer.reset();
+  state.copies.reset(ggml_init({kBlocks * state.slot.size() * ggml_tensor_overhead(), nullptr, true}));
+  std::vector<std::pair<ggml_tensor*, const ggml_tensor*>> uploads;
+  for (int index = 0; index < kBlocks; ++index) {
+    state.staged_blocks[index] = spread(index, count, kBlocks);
+    if (state.staged_blocks[index]) continue;
+    auto copy = state.slot;
+    for (size_t i = 0; i < copy.size(); ++i) {
+      const auto* source = state.host_blocks[index * copy.size() + i];
+      uploads.emplace_back(copy[i] = ggml_dup_tensor(state.copies.get(), source), source);
+    }
+    state.device_blocks[index] = block_weights(copy);
+  }
+  if (uploads.empty()) return true;
+  state.copies_buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(state.copies.get(), ggml_backend_buffer_get_type(state.buffer.get())));
+  if (!state.copies_buffer) {
+    state.staged_blocks.assign(kBlocks, true);
+    return false;
+  }
+  ggml_backend_buffer_set_usage(state.copies_buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  for (const auto& [copy, source] : uploads) ggml_backend_tensor_set(copy, source->data, 0, ggml_nbytes(copy));
+  return true;
 }
 
 bool QwenImage21Checkpoint::uses_mapped_blocks() const { return bool(storage_->mapped); }

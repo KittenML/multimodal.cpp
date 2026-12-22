@@ -35,18 +35,18 @@ Error invalid(std::string field, std::string message) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_qwen_image_request", std::move(message), std::move(field));
 }
 
-// Shared offload option: stream the denoising blocks when the resident model does not fit. Blocks stream all-or-nothing.
+// Shared offload option: stream the denoising blocks that do not fit on the device beside what a request needs.
 class Placement {
  public:
   Placement(const json& options, const std::string& device, const std::filesystem::path& root)
-      : offload_(parse_offload(options)), fixed_(options.value("stream_denoise_blocks", false)) {
+      : offload_(parse_offload(options)), fixed_(options.value("stream_denoise_blocks", false)),
+        partial_(options.value("flash_attention", false)) {
     if (device == "CPU") offload_.mode = Offload::Mode::none;
     if (!offload_.streams()) return;
     ggml_backend_load_all();
-    auto* dev = ggml_backend_dev_by_name(device.c_str());
-    if (!dev) throw std::invalid_argument("Qwen Image device not found: " + device);
-    size_t total = 0;
-    ggml_backend_dev_memory(dev, &available_, &total);
+    device_ = ggml_backend_dev_by_name(device.c_str());
+    if (!device_) throw std::invalid_argument("Qwen Image device not found: " + device);
+    available_ = free_at_start_ = free_memory();
     // Keep 1 GiB free: with two large references an RX 7900 XTX was 98% full, the driver paged and the denoiser took twice as long.
     available_ -= std::min(available_, size_t(1) << 30);
     if (offload_.mode == Offload::Mode::budget) available_ = std::min(available_, size_t(offload_.budget_mib) << 20);
@@ -57,15 +57,38 @@ class Placement {
     // an edit on an RX 7900 XTX with the direct VAE convolution; without it the im2col buffer needs the 16,204 MiB streamed
     // peak of an RTX 4090 + 2 GiB for edit references. Re-measure if the pack changes.
     const size_t rest_mib = options.value("direct_vae_convolution", false) ? 8'192 : 16'204 + 2'048;
-    resident_ = (rest_mib << 20) + (missing ? size_t(15) << 30 : size_t(gguf));
+    transformer_ = missing ? size_t(15) << 30 : size_t(gguf);
+    resident_ = (rest_mib << 20) + transformer_;
   }
 
-  // resident_ covers one 1024x1024 reference. Each further cached reference token keeps its keys and values: 0.55 MiB (measured).
-  bool streams(size_t cached_tokens = 0) const {
-    if (offload_.mode == Offload::Mode::none) return false;
-    if (!offload_.streams()) return fixed_;
-    const size_t extra = cached_tokens > 4096 ? cached_tokens - 4096 : 0;
-    return resident_ + extra * ((size_t(1) << 20) * 55 / 100) > available_;
+  // How many blocks a request streams. resident_ covers one 1024x1024 reference. Each further cached reference token keeps its
+  // keys and values: 0.55 MiB (measured).
+  int streamed_blocks(size_t cached_tokens, bool edit) const {
+    if (offload_.mode == Offload::Mode::none) return 0;
+    if (!offload_.streams()) return fixed_ ? kBlocks : 0;
+    if (resident_ + extra(cached_tokens) <= available_) return 0;
+    return partial_ ? streamed_within(available_, need(cached_tokens, edit)) : kBlocks;
+  }
+
+  // Call them before and after a load for streaming: note what the model holds on the device besides copies of blocks.
+  void unloaded() { others_ = offload_.streams() ? used_memory() : 0; }
+  void loaded() {
+    const size_t used = offload_.streams() ? used_memory() : 0;
+    idle_ = used > others_ ? used - others_ : 0;
+  }
+
+  // Another program took memory after the copies were made. Linux and CUDA then show a full device. Windows moves the copies
+  // out, so less is in use than they take.
+  bool crowded(int streamed) const {
+    const size_t copies = (kBlocks - streamed) * (transformer_ / kBlocks);
+    return offload_.streams() && copies > 0 && (free_memory() < (size_t(7) << 28) || used_memory() < copies);
+  }
+
+  // The same for such a model without copies of blocks or request memory on the device. GGML keeps scratch memory of earlier
+  // requests, more after an edit than after an image.
+  int streamed_now(size_t cached_tokens, bool edit) const {
+    const size_t used = used_memory(), needed = need(cached_tokens, edit);
+    return streamed_within(available_ > used ? available_ - used : 0, needed > idle_ ? needed - idle_ : 0);
   }
 
   // The resident model or its request did not fit after all, for example because another program took memory. False: nothing to change.
@@ -79,9 +102,33 @@ class Placement {
   void allow_resident() { available_ = measured_; }
 
  private:
+  static constexpr int kBlocks = media::QwenImage21Pipeline::kDenoiseBlocks;
+
+  static size_t extra(size_t cached_tokens) {
+    return (cached_tokens > 4096 ? cached_tokens - 4096 : 0) * ((size_t(1) << 20) * 55 / 100);
+  }
+  // Measured at 1024x1024 with every block streamed, so with the two blocks that streaming itself takes, and 1 GiB more: with
+  // 1.4 GiB free an RX 9070 XT took three times as long for the first decode after an edit.
+  static size_t need(size_t cached_tokens, bool edit) { return (size_t(edit ? 10'240 : 5'888) << 20) + extra(cached_tokens); }
+  int streamed_within(size_t memory, size_t request) const {
+    const size_t kept = memory > request ? (memory - request) / (transformer_ / kBlocks) : 0;
+    return kBlocks - int(std::min<size_t>(kept, kBlocks - 1));
+  }
+  size_t free_memory() const {
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(device_, &free, &total);
+    return free;
+  }
+  size_t used_memory() const {
+    const size_t free = free_memory();
+    return free_at_start_ > free ? free_at_start_ - free : 0;
+  }
+
   Offload offload_;
-  bool fixed_;
-  size_t resident_ = 0, available_ = 0, measured_ = 0;
+  bool fixed_, partial_;
+  ggml_backend_dev_t device_ = nullptr;
+  size_t transformer_ = 0, resident_ = 0, available_ = 0, measured_ = 0;
+  size_t free_at_start_ = 0, others_ = 0, idle_ = 0;
 };
 
 class QwenImageBackend final : public Backend {
@@ -92,8 +139,9 @@ class QwenImageBackend final : public Backend {
         device_(config.value("options", json::object()).value("device", "CPU")),
         config_(config),
         placement_(options(), device_, config.at("assets").at("root").get<std::string>()),
-        streams_(placement_.streams()), runtime_(load()),
+        streams_(placement_.streamed_blocks(0, true) > 0), runtime_(load()),
         queue_([this] { cancelled_.store(true); }) {
+    if (streams_) placement_.loaded();
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = check(defaults_)) throw std::invalid_argument(error.message);
     queue_.start();
@@ -237,32 +285,47 @@ class QwenImageBackend final : public Backend {
                                 references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas);
     };
     const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
+    constexpr int all = media::QwenImage21Pipeline::kDenoiseBlocks;
     const auto reload = [&](bool streams) {
       runtime_.reset();  // free the old placement first
+      placement_.unloaded();
       streams_ = streams;
+      staged_blocks_ = wanted_blocks_ = all;
       try {
         runtime_ = load();
+        if (streams) placement_.loaded();
       } catch (const std::exception&) {
         if (streams) placement_.allow_resident();
         throw;
       }
     };
     const auto place = [&] {
-      const bool streams = placement_.streams(cached_tokens);
-      if (runtime_ && streams == streams_) return;
-      try {
-        return reload(streams);
-      } catch (const std::exception&) {
-        if (streams || !placement_.give_up_resident()) throw;
+      const int streamed = placement_.streamed_blocks(cached_tokens, !references.empty());
+      if (!runtime_ || (streamed > 0) != streams_) {
+        try {
+          reload(streamed > 0);
+        } catch (const std::exception&) {
+          if (streamed || !placement_.give_up_resident()) throw;
+          return reload(true);
+        }
       }
-      reload(true);
+      if (!streams_ || (streamed == wanted_blocks_ && !placement_.crowded(staged_blocks_))) return;
+      wanted_blocks_ = streamed;
+      staged_blocks_ = runtime_->stream_denoise_blocks(all);  // frees the copies, to see what there is room for
+      if (streamed < all)
+        staged_blocks_ = runtime_->stream_denoise_blocks(
+            std::max(streamed, placement_.streamed_now(cached_tokens, !references.empty())));
     };
     const auto image = [&] {
       place();
       try {
         return render();
       } catch (const media::QwenImage21OutOfMemory&) {
-        if (streams_ || !placement_.give_up_resident()) throw;
+        if (streams_ ? staged_blocks_ == all : !placement_.give_up_resident()) throw;
+      }
+      if (streams_) {  // no reload: only without the copies
+        staged_blocks_ = runtime_->stream_denoise_blocks(all);
+        return render();
       }
       place();
       return render();
@@ -288,7 +351,9 @@ class QwenImageBackend final : public Backend {
   std::string device_;
   json config_;
   Placement placement_;
-  bool streams_;  // the loaded model takes its denoising blocks from host memory
+  bool streams_;  // the loaded model has its denoising blocks in host memory
+  int staged_blocks_ = media::QwenImage21Pipeline::kDenoiseBlocks;  // how many the next request streams; the others have a copy on the device
+  int wanted_blocks_ = staged_blocks_;  // how many it would be with the memory that was free at the start
   std::unique_ptr<media::QwenImage21Pipeline> runtime_;
   std::atomic<bool> cancelled_{false};
   BufferedMediaQueue queue_;

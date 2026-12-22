@@ -122,7 +122,7 @@ class GpuScratch {
       } else if (left->type != GGML_TYPE_F32) {  // the converted input, and the result
         first = ggml_nelements(right) * 2;
         rest = ggml_nelements(node) * 2;
-        if (rocm_ && ggml_is_quantized(left->type) && left->type != GGML_TYPE_Q8_0) {  // unpacked weights, then the input
+        if (rocm_ && ggml_is_quantized(left->type)) {  // unpacked weights (Q8_0 only on RDNA4), then the input
           rest = std::max(first, rest);
           first = ggml_nelements(left) * 2;
         }

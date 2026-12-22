@@ -1,6 +1,7 @@
 // Qwen Image attention split into prefix rows (text, reference) and target rows: the two flash-attention passes, joined by the
 // cached prefix keys and values, must give the rows of the plain masked attention over the whole sequence.
 #include "qwen_image_21.h"
+#include "qwen_image_21_checkpoint.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
@@ -16,7 +17,26 @@
 #include <random>
 #include <vector>
 
+namespace {
+// Streamed blocks: the asked number of them, with the blocks that stay on the device spread evenly between.
+bool spread_is_even() {
+  using Checkpoint = vc::media::QwenImage21Checkpoint;
+  for (int total = 1; total <= Checkpoint::kBlocks; ++total)
+    for (int count = 0; count <= total; ++count) {
+      int found = 0, run = 0, longest = 0, shortest = total;
+      for (int i = 0; i < 2 * total; ++i) {  // twice: the last block is followed by the first one of the next step
+        if (!Checkpoint::spread(i % total, count, total)) { ++run; continue; }
+        if (found++) longest = std::max(longest, run), shortest = std::min(shortest, run);
+        run = 0;
+      }
+      if (found != 2 * count || (count && longest - shortest > 1)) return false;
+    }
+  return true;
+}
+}  // namespace
+
 int main() {
+  if (!spread_is_even()) return std::puts("FAIL: the streamed blocks are not spread evenly"), 1;
   constexpr int64_t kHidden = 4096, kHead = 128, kHeads = 32, kPrefix = 21, kTarget = 19, kTokens = kPrefix + kTarget;
   ggml_backend_t cpu = ggml_backend_cpu_init();
   ggml_backend_cpu_set_n_threads(cpu, 4);

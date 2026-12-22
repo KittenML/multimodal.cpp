@@ -115,7 +115,7 @@ struct QwenImage21PrefixKV {
 // transpose_values (CPU only) has queries as GEMM rows (padded to 16) in the attention-value product.
 // rotary_table (CPU GEMM only, from cpu_rotary_table) replaces the graph of small operations by the fused ones in
 // cpu_gemm.h; transpose_values is then unused.
-// round_inputs (CPU only) rounds the inputs of BF16 projections to BF16 where that is faster (cpu_gemm_rounds).
+// round_inputs rounds the inputs of BF16 projections to BF16 where that is faster (cpu_gemm_rounds, ROCm).
 // Positions hold integer frame, height, and width coordinates for each token.
 // Scale and gate are the (1 + scale) and tanh(gate) rows from qwen_image_21_condition.
 // The additive mask uses [key, query] dimensions and covers text and image blocks.
