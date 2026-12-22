@@ -389,7 +389,8 @@ void flux_image_3_float16_activations(ggml_context* context, ggml_tensor* output
   ggml_build_forward_expand(graph, output);
   for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
     auto* node = ggml_graph_node(graph, i);
-    if (node->op != GGML_OP_MUL_MAT || node->src[0]->op != GGML_OP_NONE || !ggml_is_quantized(node->src[0]->type)) continue;
+    if (node->op != GGML_OP_MUL_MAT || node->src[0]->op != GGML_OP_NONE) continue;
+    if (const auto type = node->src[0]->type; type != GGML_TYPE_F16 && !ggml_is_quantized(type)) continue;
     if (!ggml_prec_set_src(node, GGML_PREC_F16, 1) || !ggml_prec_set_acc(node, GGML_PREC_F32))
       throw std::runtime_error("GGML refused the F16 activation precision for a FLUX matmul");
   }
