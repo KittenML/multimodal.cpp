@@ -711,6 +711,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (task == "image") {
       if (const auto error = numeric("min_generation_area", 1024, 4096 * 4096)) return send_error(error);
       if (const auto error = numeric("output_resolution", 32, 4096)) return send_error(error);
+      if (const auto error = numeric("max_sequence_length", 1, 4096)) return send_error(error);
     }
     if (const auto error = numeric("num_frames", 1, 625)) return send_error(error);
     if (const auto error = numeric("noise_seed", 0, INT64_MAX)) return send_error(error);

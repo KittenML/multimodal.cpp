@@ -1,0 +1,571 @@
+#include "flux2_klein.h"
+
+#include "flux_image_3.h"
+#include "flux_image_3_text.h"
+#include "flux_image_3_vae.h"
+#include "ggml_cpu_backend.h"
+#include "gpu_scratch.h"
+#include "minimax_h3_weights.h"
+#include "parallel_load.h"
+#include "qwen_image_21.h"
+#include "registered_memory.h"
+
+#include <ggml-alloc.h>
+#include <ggml-backend.h>
+#include <ggml.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+#include <stdexcept>
+#include <string>
+
+namespace vc::media {
+namespace {
+
+constexpr int64_t kHeadWidth = 128, kHeads = 24, kWidth = kHeads * kHeadWidth, kMlp = 3 * kWidth;
+constexpr int64_t kLatent = 32, kChannels = 4 * kLatent, kTextChannels = 3 * 2560, kTime = 256;
+constexpr int kDouble = 5, kSingle = 20;
+constexpr float kEpsilon = 1e-6f;
+constexpr double kRopeTheta = 2000.0, kGgmlRopeBase = 10000.0;
+
+using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
+using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
+
+Context context(size_t bytes) {
+  Context result(ggml_init({bytes, nullptr, true}), &ggml_free);
+  if (!result) throw std::runtime_error("FLUX.2 graph context allocation failed");
+  return result;
+}
+
+void set(ggml_tensor* tensor, const void* data) { ggml_backend_tensor_set(tensor, data, 0, ggml_nbytes(tensor)); }
+
+std::vector<float> read(ggml_tensor* tensor, size_t count) {
+  std::vector<float> result(count);
+  ggml_backend_tensor_get(tensor, result.data(), 0, count * sizeof(float));
+  return result;
+}
+
+float to_bfloat16(float value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16(value)); }
+
+// ----- weights: the publisher's single-file checkpoint as GGUF, names unchanged -----
+
+struct Stream {
+  ggml_tensor *qkv, *query_norm, *key_norm, *out, *mlp_in, *mlp_out;
+};
+
+struct Double {
+  Stream text, image;
+};
+
+// One tensor to fill from a stored one: columns [column, column + ne[0]) and, for query and key features, the
+// first `rotary` rows (or norm-scale elements) moved to half-split order.
+struct Slice {
+  ggml_tensor* target;
+  const MiniMaxH3Weight* source;
+  int64_t column, rotary;
+};
+
+// Each 128-wide head goes from adjacent rotary pairs (0 1)(2 3)... to half-split pairs (0 64)(1 65)..., the layout of
+// ggml's four-axis RoPE. Query and key move alike, so their products stay the same.
+int64_t half_split(int64_t i) { return i / kHeadWidth * kHeadWidth + i % kHeadWidth / 2 + i % 2 * (kHeadWidth / 2); }
+
+void upload(const MiniMaxH3Weights& weights, const Slice& slice) {
+  const auto& source = *slice.source;
+  weights.read_ahead(source);
+  if (source.dimensions == 1) {  // norm scales: FP32, which ggml's elementwise multiply takes
+    std::vector<float> values(size_t(source.shape[0])), placed(values.size());
+    if (source.type == GGML_TYPE_F32) std::memcpy(values.data(), source.data, source.bytes);
+    else ggml_get_type_traits(source.type)->to_float(source.data, values.data(), source.shape[0]);
+    for (int64_t i = 0; i < source.shape[0]; ++i) placed[size_t(i < slice.rotary ? half_split(i) : i)] = values[size_t(i)];
+    ggml_backend_tensor_set(slice.target, placed.data(), 0, ggml_nbytes(slice.target));
+    return;
+  }
+  const size_t unit = ggml_row_size(source.type, slice.target->ne[0]);
+  const size_t stride = ggml_row_size(source.type, source.shape[0]);
+  const size_t offset = ggml_row_size(source.type, slice.column);
+  const int64_t count = slice.target->ne[1];
+  if (!slice.rotary && unit == stride) {
+    ggml_backend_tensor_set(slice.target, source.data, 0, ggml_nbytes(slice.target));
+    return;
+  }
+  std::vector<uint8_t> staged(ggml_nbytes(slice.target));
+  for (int64_t i = 0; i < count; ++i)
+    std::memcpy(staged.data() + (i < slice.rotary ? half_split(i) : i) * unit, source.data + i * stride + offset, unit);
+  ggml_backend_tensor_set(slice.target, staged.data(), 0, staged.size());
+}
+
+struct Checkpoint {
+  Checkpoint(const std::filesystem::path& file, ggml_backend* backend) {
+    if (file.extension() != ".gguf") throw std::invalid_argument("FLUX.2 Klein needs the GGUF transformer");
+    const MiniMaxH3Weights weights(file);
+    std::vector<Slice> slices;
+    const auto load = [&](const std::string& name, int64_t columns, int64_t rows, int64_t rotary = 0, int64_t column = 0,
+                          int64_t stored_columns = 0) {
+      const auto& source = weights.at(name);
+      if (source.shape[0] != (stored_columns ? stored_columns : columns) || source.shape[1] != rows || source.shape[2] != 1)
+        throw std::runtime_error("unexpected FLUX.2 weight shape " + name);
+      auto* tensor = rows == 1 ? ggml_new_tensor_1d(tensors.get(), GGML_TYPE_F32, columns)
+                               : ggml_new_tensor_2d(tensors.get(), source.type, columns, rows);
+      ggml_set_name(tensor, name.c_str());
+      slices.push_back({tensor, &source, column, rotary});
+      return tensor;
+    };
+    for (int i = 0; i < kDouble; ++i) {
+      const auto prefix = "double_blocks." + std::to_string(i) + '.';
+      const auto stream = [&](const std::string& side) {
+        return Stream{load(prefix + side + "_attn.qkv.weight", kWidth, 3 * kWidth, 2 * kWidth),
+                      load(prefix + side + "_attn.norm.query_norm.scale", kHeadWidth, 1, kHeadWidth),
+                      load(prefix + side + "_attn.norm.key_norm.scale", kHeadWidth, 1, kHeadWidth),
+                      load(prefix + side + "_attn.proj.weight", kWidth, kWidth),
+                      load(prefix + side + "_mlp.0.weight", kWidth, 2 * kMlp),
+                      load(prefix + side + "_mlp.2.weight", kMlp, kWidth)};
+      };
+      doubles.push_back({stream("txt"), stream("img")});
+    }
+    for (int i = 0; i < kSingle; ++i) {
+      const auto prefix = "single_blocks." + std::to_string(i) + '.';
+      FluxImage3BlockWeights block{};
+      // linear1 rows are query, key, value, then both MLP halves: the fused block's layout.
+      block.fused_in = load(prefix + "linear1.weight", kWidth, 3 * kWidth + 2 * kMlp, 2 * kWidth);
+      block.query_norm = load(prefix + "norm.query_norm.scale", kHeadWidth, 1, kHeadWidth);
+      block.key_norm = load(prefix + "norm.key_norm.scale", kHeadWidth, 1, kHeadWidth);
+      // linear2 takes [attention, MLP] side by side: the same sum as one matmul per part.
+      block.attention_out = load(prefix + "linear2.weight", kWidth, kWidth, 0, 0, kWidth + kMlp);
+      block.mlp_out = load(prefix + "linear2.weight", kMlp, kWidth, 0, kWidth, kWidth + kMlp);
+      singles.push_back(block);
+    }
+    image_in = load("img_in.weight", kChannels, kWidth);
+    text_in = load("txt_in.weight", kTextChannels, kWidth);
+    time_in = load("time_in.in_layer.weight", kTime, kWidth);
+    time_out = load("time_in.out_layer.weight", kWidth, kWidth);
+    image_modulation = load("double_stream_modulation_img.lin.weight", kWidth, 6 * kWidth);
+    text_modulation = load("double_stream_modulation_txt.lin.weight", kWidth, 6 * kWidth);
+    single_modulation = load("single_stream_modulation.lin.weight", kWidth, 3 * kWidth);
+    final_modulation = load("final_layer.adaLN_modulation.1.weight", kWidth, 2 * kWidth);
+    final_projection = load("final_layer.linear.weight", kWidth, kChannels);
+    buffer.reset(ggml_backend_alloc_ctx_tensors(tensors.get(), backend));
+    if (!buffer) throw std::runtime_error("FLUX.2 weights do not fit on the selected backend");
+    ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight.
+    parallel_load(slices.size(), is_cuda(ggml_backend_get_device(backend)) ? 8 : 1,
+                  [&] { return [&](size_t i) { upload(weights, slices[i]); }; });
+  }
+
+  Context tensors = context(512 * ggml_tensor_overhead());
+  Buffer buffer{nullptr, &ggml_backend_buffer_free};
+  std::vector<Double> doubles;
+  std::vector<FluxImage3BlockWeights> singles;
+  ggml_tensor *image_in, *text_in, *time_in, *time_out, *image_modulation, *text_modulation, *single_modulation,
+      *final_modulation, *final_projection;
+};
+
+// ----- denoiser graph -----
+
+struct Inputs {
+  ggml_tensor *noise, *references, *text, *time, *delta;  // references may be null; text is already projected
+  FluxImage3Positions positions;                         // text, noise, reference tokens
+};
+
+ggml_tensor* modulate(ggml_context* c, ggml_tensor* hidden, ggml_tensor* shift, ggml_tensor* gain) {
+  return ggml_add(c, ggml_mul(c, ggml_norm(c, hidden, kEpsilon), gain), shift);
+}
+
+// One Euler step: returns noise + delta * velocity(noise, references, text).
+ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in, bool bfloat16_conditioning) {
+  // The publisher's BF16 run rounds the time and modulation vectors; they are one vector each, so it is nearly free.
+  const auto rounded = [&](ggml_tensor* value) {
+    return bfloat16_conditioning ? ggml_cast(c, ggml_cast(c, value, GGML_TYPE_BF16), GGML_TYPE_F32) : value;
+  };
+  auto* time = rounded(ggml_mul_mat(c, w.time_out, rounded(ggml_silu(c, rounded(ggml_mul_mat(c, w.time_in, in.time))))));
+  auto* condition = rounded(ggml_silu(c, time));
+  auto* image_mod = rounded(ggml_mul_mat(c, w.image_modulation, condition));
+  auto* text_mod = rounded(ggml_mul_mat(c, w.text_modulation, condition));
+  auto* single_mod = rounded(ggml_mul_mat(c, w.single_modulation, condition));
+  auto* final_mod = rounded(ggml_mul_mat(c, w.final_modulation, condition));
+  const auto part = [&](ggml_tensor* joined, int64_t i) {
+    return ggml_view_1d(c, joined, kWidth, i * kWidth * ggml_element_size(joined));
+  };
+  const auto gain = [&](ggml_tensor* scale) { return rounded(ggml_scale_bias(c, scale, 1.0f, 1.0f)); };
+  struct Modulation {
+    ggml_tensor *shift, *gain, *gate, *mlp_shift, *mlp_gain, *mlp_gate;
+  };
+  const auto six = [&](ggml_tensor* m) {
+    return Modulation{part(m, 0), gain(part(m, 1)), part(m, 2), part(m, 3), gain(part(m, 4)), part(m, 5)};
+  };
+  const Modulation image_six = six(image_mod), text_six = six(text_mod);
+
+  auto* image = ggml_mul_mat(c, w.image_in, in.references ? ggml_concat(c, in.noise, in.references, 1) : in.noise);
+  auto* text = in.text;
+  const int64_t text_tokens = text->ne[1], image_tokens = image->ne[1], tokens = text_tokens + image_tokens;
+  int sections[4] = {16, 16, 16, 16};  // T, H, W, L: 32 channels each
+  const auto rotate = [&](ggml_tensor* heads) {
+    return ggml_rope_multi(c, heads, in.positions.axes[0], in.positions.factors, kHeadWidth, sections, GGML_ROPE_TYPE_MROPE,
+                           0, float(kGgmlRopeBase), 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+  };
+  const auto by_head = [&](ggml_tensor* heads) { return ggml_permute(c, heads, 0, 2, 1, 3); };
+
+  struct Heads {
+    ggml_tensor *query, *key, *value;
+  };
+  const auto project = [&](const Stream& s, ggml_tensor* hidden, const Modulation& m) {
+    auto* packed = ggml_mul_mat(c, s.qkv, modulate(c, hidden, m.shift, m.gain));
+    const auto heads = [&](int64_t i) {
+      return ggml_view_3d(c, packed, kHeadWidth, kHeads, hidden->ne[1], kHeadWidth * packed->nb[0], packed->nb[1],
+                          i * kWidth * packed->nb[0]);
+    };
+    return Heads{ggml_mul(c, ggml_rms_norm(c, heads(0), kEpsilon), s.query_norm),
+                 ggml_mul(c, ggml_rms_norm(c, heads(1), kEpsilon), s.key_norm), ggml_cast(c, heads(2), GGML_TYPE_F16)};
+  };
+  const auto update = [&](const Stream& s, ggml_tensor* hidden, ggml_tensor* attended, const Modulation& m) {
+    hidden = ggml_add(c, hidden, ggml_mul(c, ggml_mul_mat(c, s.out, attended), m.gate));
+    auto* mlp = ggml_swiglu(c, ggml_mul_mat(c, s.mlp_in, modulate(c, hidden, m.mlp_shift, m.mlp_gain)));
+    return ggml_add(c, hidden, ggml_mul(c, ggml_mul_mat(c, s.mlp_out, mlp), m.mlp_gate));
+  };
+  for (const auto& block : w.doubles) {
+    const auto t = project(block.text, text, text_six), i = project(block.image, image, image_six);
+    auto* query = rotate(ggml_concat(c, t.query, i.query, 2));
+    auto* key = ggml_cast(c, rotate(ggml_concat(c, t.key, i.key, 2)), GGML_TYPE_F16);
+    auto* value = ggml_concat(c, t.value, i.value, 2);
+    // Flash attention as in the FLUX.3 fused block: K and V in F16, scores and sums in FP32.
+    auto* attended = ggml_flash_attn_ext(c, by_head(query), by_head(key), by_head(value), nullptr,
+                                         1.0f / std::sqrt(float(kHeadWidth)), 0.0f, 0.0f);
+    ggml_prec_set_acc(attended, GGML_PREC_F32);
+    attended = ggml_reshape_2d(c, attended, kWidth, tokens);
+    text = update(block.text, text, ggml_view_2d(c, attended, kWidth, text_tokens, attended->nb[1], 0), text_six);
+    image = update(block.image, image,
+                   ggml_view_2d(c, attended, kWidth, image_tokens, attended->nb[1], text_tokens * attended->nb[1]), image_six);
+  }
+
+  auto* hidden = ggml_concat(c, text, image, 1);
+  const FluxImage3Segment segment{tokens, part(single_mod, 0), gain(part(single_mod, 1))};
+  for (const auto& block : w.singles)
+    hidden = flux_image_3_fused_block(c, hidden, {&segment, 1}, part(single_mod, 2), in.positions, block);
+
+  const int64_t noise_tokens = in.noise->ne[1];
+  auto* output = ggml_view_2d(c, hidden, kWidth, noise_tokens, hidden->nb[1], text_tokens * hidden->nb[1]);
+  auto* velocity = ggml_mul_mat(c, w.final_projection, modulate(c, output, part(final_mod, 0), gain(part(final_mod, 1))));
+  return ggml_add(c, in.noise, ggml_mul(c, velocity, in.delta));
+}
+
+// Allocates and runs one graph whose inputs live in `data`.
+class Graph {
+ public:
+  Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend, GpuScratch& scratch,
+        ggml_cgraph* graph = nullptr)
+      : backend_(backend), scratch_(scratch), graph_(graph ? graph : ggml_new_graph_custom(operations, 8192, false)),
+        inputs_(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free),
+        workspace_(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free) {
+    ggml_set_output(output);
+    ggml_build_forward_expand(graph_, output);
+    const bool gpu = !is_cpu_backend(backend);
+    for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
+      auto* node = ggml_graph_node(graph_, i);
+      if (node->op != GGML_OP_MUL_MAT) continue;
+      // BF16 weights run on BF16 tensor cores like the publisher's BF16 pipeline; everything else computes in FP32.
+      const bool bfloat = gpu && node->src[0]->type == GGML_TYPE_BF16 && node->src[0]->op == GGML_OP_NONE;
+      ggml_prec_set_acc(node, bfloat ? GGML_PREC_BF16 : GGML_PREC_F32);
+    }
+    if (!inputs_ || !workspace_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
+      throw std::runtime_error("FLUX.2 graph buffer allocation failed (the image or the references are too large for this device)");
+    if (!scratch_.fits(graph_)) throw std::runtime_error("FLUX.2 graph scratch allocation failed");
+  }
+
+  void compute() const {
+    if (ggml_backend_graph_compute(backend_, graph_) != GGML_STATUS_SUCCESS)
+      throw std::runtime_error("FLUX.2 graph execution failed");
+    scratch_.ran(graph_);
+  }
+
+ private:
+  ggml_backend* backend_;
+  GpuScratch& scratch_;
+  ggml_cgraph* graph_;
+  Buffer inputs_;
+  std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
+};
+
+FluxImage3TextShape text_shape(const std::vector<int>& layers) {
+  if (layers.size() != 3) throw std::invalid_argument("FLUX.2 Klein conditions on exactly three text layers");
+  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n"};
+}
+
+// VAE statistics of the 128 patched channels (publisher: the VAE's bn layer).
+std::array<float, kChannels> channel_stats(const MiniMaxH3Weights& weights, const std::string& name) {
+  const auto& source = weights.at(name);
+  std::array<float, kChannels> values{};
+  if (source.type == GGML_TYPE_F32 && source.bytes == sizeof(values)) {
+    std::memcpy(values.data(), source.data, sizeof(values));
+  } else if (source.type == GGML_TYPE_BF16 && source.bytes == kChannels * sizeof(ggml_bf16_t)) {
+    std::array<ggml_bf16_t, kChannels> encoded;
+    std::memcpy(encoded.data(), source.data, sizeof(encoded));
+    ggml_bf16_to_fp32_row(encoded.data(), values.data(), values.size());
+  } else {
+    throw std::runtime_error("unexpected FLUX.2 VAE normalisation weights");
+  }
+  return values;
+}
+
+// MM_FLUX_PHASES=1 prints each request's phase times to stderr.
+class Phases {
+ public:
+  void lap(const char* phase) {
+    static const bool enabled = std::getenv("MM_FLUX_PHASES") != nullptr;
+    const auto now = std::chrono::steady_clock::now();
+    if (enabled) std::fprintf(stderr, "flux2 phase %s %.1f ms\n", phase, std::chrono::duration<double, std::milli>(now - mark_).count());
+    mark_ = now;
+  }
+
+ private:
+  std::chrono::steady_clock::time_point mark_ = std::chrono::steady_clock::now();
+};
+
+}  // namespace
+
+std::vector<float> flux2_klein_sigmas(std::span<const float> custom, int steps, int64_t image_tokens) {
+  std::vector<float> sigmas(custom.begin(), custom.end());
+  if (!custom.empty()) steps = int(custom.size());
+  if (steps < 1) throw std::invalid_argument("FLUX.2 needs at least one step");
+  // np.linspace(1.0, 1 / steps, steps)
+  for (int i = 0; custom.empty() && i < steps; ++i)
+    sigmas.push_back(float(steps == 1 ? 1.0 : 1.0 + i * ((1.0 / steps - 1.0) / (steps - 1))));
+  // Publisher compute_empirical_mu, then the exponential time shift.
+  const double high = 0.00016927 * image_tokens + 0.45666666, low = 8.73809524e-05 * image_tokens + 1.89833333;
+  const double slope = (high - low) / 190.0;
+  const float shift = float(std::exp(image_tokens > 4300 ? high : slope * steps + (high - 200.0 * slope)));
+  for (auto& sigma : sigmas) sigma = shift / (shift + (1.0f / sigma - 1.0f));
+  sigmas.push_back(0.0f);
+  return sigmas;
+}
+
+QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image) {
+  auto [width, height] = image.extent;
+  if (width < 64 || height < 64 || std::max(width, height) > 8 * std::min(width, height) ||
+      image.rgba.size() != size_t(width) * height * 4)
+    throw std::invalid_argument("a FLUX.2 reference needs sides of at least 64 and an aspect ratio of at most 8");
+  QwenImage21Reference resized = image;
+  constexpr int64_t kArea = 1024 * 1024;
+  if (int64_t(width) * height > kArea) {
+    const double scale = std::sqrt(double(kArea) / (double(width) * height));
+    const QwenImage21Extent target{int(width * scale), int(height * scale)};
+    resized = {target, qwen_image_21_resize_rgba(image, target)};
+    width = target.width, height = target.height;
+  }
+  const int cropped_width = width / 16 * 16, cropped_height = height / 16 * 16;
+  if (cropped_width == width && cropped_height == height) return resized;
+  const int left = (width - cropped_width) / 2, top = (height - cropped_height) / 2;
+  QwenImage21Reference result{{cropped_width, cropped_height}, {}};
+  result.rgba.reserve(size_t(cropped_width) * cropped_height * 4);
+  for (int y = 0; y < cropped_height; ++y) {
+    const auto row = resized.rgba.begin() + (size_t(top + y) * width + left) * 4;
+    result.rgba.insert(result.rgba.end(), row, row + size_t(cropped_width) * 4);
+  }
+  return result;
+}
+
+struct Flux2Klein::Model {
+  Model(const std::filesystem::path& diffusion, const std::filesystem::path& text_path, const std::filesystem::path& vae_path,
+        ggml_backend* device, ggml_backend* text_device, const Flux2KleinOptions& options)
+      : backend(device),
+        text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
+             options.pin_text_weights, false, false, text_shape(options.text_layers)),
+        denoiser(diffusion, device), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode),
+        scratch(device),
+        bfloat16_conditioning(denoiser.time_in->type == GGML_TYPE_BF16 && flux_image_3_bfloat_conditioning_supported(device)) {
+    const MiniMaxH3Weights stats(vae_path);
+    mean = channel_stats(stats, "bn.running_mean");
+    deviation = channel_stats(stats, "bn.running_var");
+    for (auto& value : deviation) value = std::sqrt(value + 1e-4f);
+  }
+
+  // The VAE's planar [2w, 2h, channels] latent <-> normalised 128-channel tokens (2x2 patches).
+  std::vector<float> layout(std::span<const float> source, size_t width, size_t height, bool pack) const {
+    std::vector<float> output(width * height * kChannels);
+    const auto stride = 2 * width;
+    for (size_t y = 0; y < height; ++y)
+      for (size_t x = 0; x < width; ++x)
+        for (size_t c = 0; c < kChannels; ++c) {
+          const size_t packed = (y * width + x) * kChannels + c;
+          const size_t planar = (c / 4 * 2 * height + 2 * y + c / 2 % 2) * stride + 2 * x + c % 2;
+          if (pack) output[packed] = (source[planar] - mean[c]) / deviation[c];
+          else output[planar] = source[packed] * deviation[c] + mean[c];
+        }
+    return output;
+  }
+
+  std::vector<float> encode_reference(const QwenImage21Reference& image) const {
+    const auto [width, height] = image.extent;
+    const size_t pixels = size_t(width) * height;
+    auto data = context(1 << 20);
+    auto operations = context(16 << 20);
+    auto* source = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width, height, 3);
+    auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
+    auto* posterior = vae.encode(operations.get(), source, graph);
+    Graph execution(operations.get(), data.get(), posterior, backend, scratch, graph);
+    std::vector<float> input(pixels * 3);
+    for (size_t i = 0; i < pixels; ++i)
+      for (size_t c = 0; c < 3; ++c) input[c * pixels + i] = image.rgba[4 * i + c] / 127.5f - 1.0f;
+    set(source, input.data());
+    execution.compute();
+    // The first 32 of the 64 posterior channels are its mean.
+    return layout(read(posterior, pixels / 64 * kLatent), width / 16, height / 16, true);
+  }
+
+  std::vector<float> project_text(std::span<const float> hidden_states) const {
+    auto data = context(1 << 20);
+    auto operations = context(1 << 20);
+    const int64_t tokens = int64_t(hidden_states.size()) / kTextChannels;
+    auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kTextChannels, tokens);
+    auto* output = ggml_mul_mat(operations.get(), denoiser.text_in, input);
+    Graph execution(operations.get(), data.get(), output, backend, scratch);
+    set(input, hidden_states.data());
+    execution.compute();
+    return read(output, size_t(tokens * kWidth));
+  }
+
+  std::vector<float> sample(std::span<const float> text, std::span<const float> noise, std::span<const float> references,
+                            const std::array<std::vector<int32_t>, 4>& positions, std::span<const float> sigmas,
+                            const std::function<void()>& check_cancel) const {
+    auto data = context(1 << 20);
+    auto operations = context(8 << 20);
+    const int64_t noise_tokens = int64_t(noise.size()) / kChannels, reference_tokens = int64_t(references.size()) / kChannels;
+    const int64_t tokens = int64_t(positions[0].size());
+    Inputs in{};
+    in.noise = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kChannels, noise_tokens);
+    if (reference_tokens) in.references = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kChannels, reference_tokens);
+    in.text = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kWidth, int64_t(text.size()) / kWidth);
+    in.time = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kTime, 1);
+    in.delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
+    in.positions.axes[0] = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, 4 * tokens);
+    in.positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, kHeadWidth / 2);
+    auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning);
+    Graph execution(operations.get(), data.get(), next, backend, scratch);
+    set(in.noise, noise.data());
+    if (in.references) set(in.references, references.data());
+    set(in.text, text.data());
+    for (size_t axis = 0; axis < 4; ++axis)
+      ggml_backend_tensor_set(in.positions.axes[0], positions[axis].data(), axis * tokens * sizeof(int32_t),
+                              tokens * sizeof(int32_t));
+    // ggml turns pair p by position * 10000^(-p / 64) / factor[p]; each axis runs 2000^(-k / 16) over its 16 pairs.
+    std::array<float, kHeadWidth / 2> factors;
+    for (int p = 0; p < int(factors.size()); ++p)
+      factors[p] = float(std::pow(kGgmlRopeBase, -p / 64.0) / std::pow(kRopeTheta, -(p % 16) / 16.0));
+    set(in.positions.factors, factors.data());
+    for (size_t step = 0; step + 1 < sigmas.size(); ++step) {
+      if (check_cancel) check_cancel();
+      const auto embedding = time_embedding(sigmas[step]);
+      const float size = sigmas[step + 1] - sigmas[step];
+      set(in.time, embedding.data());
+      set(in.delta, &size);
+      execution.compute();
+      if (step + 2 < sigmas.size()) ggml_backend_tensor_copy(next, in.noise);
+    }
+    return read(next, noise.size());
+  }
+
+  // The publisher's BF16 run rounds the time before and after scaling it, then its embedding.
+  std::array<float, kTime> time_embedding(float sigma) const {
+    if (!bfloat16_conditioning) return qwen_image_21_timestep(sigma);
+    const float time = to_bfloat16(to_bfloat16(to_bfloat16(sigma * 1000.0f) / 1000.0f) * 1000.0f);
+    auto values = qwen_image_21_timestep(time / 1000.0f);
+    std::transform(values.begin(), values.end(), values.begin(), to_bfloat16);
+    return values;
+  }
+
+  std::vector<uint8_t> decode(std::span<const float> tokens, int width, int height) const {
+    auto data = context(1 << 20);
+    auto operations = context(16 << 20);
+    auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width / 8, height / 8, kLatent);
+    auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
+    auto* image = vae.decode(operations.get(), input, graph);
+    Graph execution(operations.get(), data.get(), image, backend, scratch, graph);
+    const auto unpacked = layout(tokens, width / 16, height / 16, false);
+    set(input, unpacked.data());
+    execution.compute();
+    const size_t pixels = size_t(width) * height;
+    const auto planar = read(image, pixels * 3);
+    std::vector<uint8_t> rgb(pixels * 3);
+    for (size_t i = 0; i < pixels; ++i)
+      for (size_t c = 0; c < 3; ++c)
+        rgb[3 * i + c] = uint8_t(std::nearbyint(std::clamp(planar[c * pixels + i] * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+    return rgb;
+  }
+
+  ggml_backend* backend;
+  FluxImage3Text text;
+  Checkpoint denoiser;
+  FluxImage3Vae vae;
+  mutable GpuScratch scratch;  // one request runs at a time
+  bool bfloat16_conditioning;
+  std::array<float, kChannels> mean, deviation;
+};
+
+Flux2Klein::Flux2Klein(const std::filesystem::path& diffusion, const std::filesystem::path& text,
+                       const std::filesystem::path& vae, ggml_backend* backend, ggml_backend* text_backend,
+                       Flux2KleinOptions options)
+    : model_(std::make_unique<Model>(diffusion, text, vae, backend, text_backend, options)) {}
+
+Flux2Klein::~Flux2Klein() = default;
+
+Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const std::function<void()>& check_cancel) const {
+  const int steps = request.sigmas.empty() ? request.steps : int(request.sigmas.size());
+  if (steps < 1 || steps > 100 || request.references.size() > 10 || request.max_sequence_length < 1 ||
+      request.max_sequence_length > 4096 ||
+      !std::all_of(request.sigmas.begin(), request.sigmas.end(), [](float s) { return s > 0.0f && s <= 1.0f; }))
+    throw std::invalid_argument("invalid FLUX.2 steps, sigmas, sequence length or reference count");
+  std::vector<QwenImage21Reference> references;
+  for (const auto& image : request.references) references.push_back(flux2_klein_reference(image));
+  const int width = request.width ? request.width : references.empty() ? 1024 : references[0].extent.width;
+  const int height = request.height ? request.height : references.empty() ? 1024 : references[0].extent.height;
+  const auto valid = [](int side) { return side >= 64 && side <= 2048 && side % 16 == 0; };
+  if (!valid(width) || !valid(height))
+    throw std::invalid_argument("FLUX.2 image sides must be from 64 to 2048 and divisible by 16");
+
+  const size_t noise_count = size_t(width / 16) * (height / 16) * kChannels;
+  std::vector<float> noise(request.noise.begin(), request.noise.end());
+  if (noise.empty()) {
+    std::mt19937_64 random(request.seed);
+    std::normal_distribution<float> normal;
+    noise.resize(noise_count);
+    for (auto& value : noise) value = to_bfloat16(normal(random));
+  } else if (noise.size() != noise_count) {
+    throw std::invalid_argument("wrong FLUX.2 noise dimensions");
+  }
+
+  Phases phases;
+  std::array<std::vector<int32_t>, 4> positions;  // T, H, W, L of the text, then the noise, then each reference
+  const auto push = [&](int t, int y, int x, int index) {
+    positions[0].push_back(t);
+    positions[1].push_back(y);
+    positions[2].push_back(x);
+    positions[3].push_back(index);
+  };
+  const auto prompt = model_->text.encode(request.prompt, check_cancel, size_t(request.max_sequence_length));
+  for (size_t i = 0; i < prompt.token_ids.size(); ++i) push(0, 0, 0, int(i));
+  phases.lap("text");
+  for (int y = 0; y < height / 16; ++y)
+    for (int x = 0; x < width / 16; ++x) push(0, y, x, 0);
+  std::vector<float> conditioning;
+  for (size_t i = 0; i < references.size(); ++i) {
+    if (check_cancel) check_cancel();
+    const auto tokens = model_->encode_reference(references[i]);
+    conditioning.insert(conditioning.end(), tokens.begin(), tokens.end());
+    for (int y = 0; y < references[i].extent.height / 16; ++y)
+      for (int x = 0; x < references[i].extent.width / 16; ++x) push(10 + 10 * int(i), y, x, 0);
+  }
+  phases.lap("references");
+  const auto sigmas = flux2_klein_sigmas(request.sigmas, steps, int64_t(noise_count) / kChannels);
+  auto latents = model_->sample(model_->project_text(prompt.hidden_states), noise, conditioning, positions, sigmas, check_cancel);
+  phases.lap("denoise");
+  if (check_cancel) check_cancel();
+  auto rgb = model_->decode(latents, width, height);
+  phases.lap("vae");
+  return {width, height, steps, std::move(latents), std::move(rgb)};
+}
+
+}  // namespace vc::media

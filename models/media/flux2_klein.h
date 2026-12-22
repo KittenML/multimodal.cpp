@@ -1,0 +1,64 @@
+#pragma once
+
+#include "flux_image_3_pipeline.h"
+#include "qwen_image_21_preprocess.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
+
+struct ggml_backend;
+
+// FLUX.2 [klein] 4B (distilled): text to image and editing with any number of reference images, following the
+// publisher's diffusers Flux2KleinPipeline.
+namespace vc::media {
+
+struct Flux2KleinOptions {
+  bool stream_text = false;  // text weights stay on text_backend (the host) and stream to backend layer by layer
+  bool pin_text_weights = false;
+  bool text_float32 = false;
+  bool direct_vae_decode = true;  // convolutions without the im2col copy
+  bool direct_vae_encode = true;
+  std::vector<int> text_layers{9, 18, 27};  // the publisher's text_encoder_out_layers
+};
+
+struct Flux2KleinRequest {
+  std::string_view prompt;
+  int width = 0, height = 0;  // 0: the first reference's size after preprocessing, else 1024
+  int steps = 4;
+  uint64_t seed = 0;
+  std::span<const float> sigmas;  // the publisher's `sigmas`: replaces the linear schedule before its shift
+  int max_sequence_length = 512;
+  std::span<const QwenImage21Reference> references;  // RGBA of any size
+  std::span<const float> noise;                      // tests: replaces the seeded noise, [tokens][128]
+};
+
+struct Flux2KleinOutput {
+  int width, height, steps;
+  std::vector<float> latents;  // [tokens][128], normalised
+  std::vector<uint8_t> rgb;
+};
+
+// The publisher's schedule: `custom` (or linspace(1, 1 / steps, steps)) shifted for the image size, then 0.
+std::vector<float> flux2_klein_sigmas(std::span<const float> custom, int steps, int64_t image_tokens);
+// The publisher's reference preprocessing: Lanczos down to 1 MP when larger, then a centre crop to multiples of 16.
+QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image);
+
+class Flux2Klein {
+ public:
+  Flux2Klein(const std::filesystem::path& diffusion, const std::filesystem::path& text, const std::filesystem::path& vae,
+             ggml_backend* backend, ggml_backend* text_backend, Flux2KleinOptions options = {});
+  ~Flux2Klein();
+
+  Flux2KleinOutput generate(const Flux2KleinRequest& request, const std::function<void()>& check_cancel = {}) const;
+
+ private:
+  struct Model;
+  std::unique_ptr<Model> model_;
+};
+
+}  // namespace vc::media

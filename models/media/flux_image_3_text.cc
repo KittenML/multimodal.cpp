@@ -23,11 +23,8 @@ namespace vc::media {
 namespace {
 
 constexpr int kWidth = 2560;
-constexpr int kLayers = 32;
 constexpr int kAllLayers = 36;
 constexpr int kRopeHalf = 64;
-constexpr size_t kPadMultiple = 80;
-constexpr size_t kMaxTokens = 4096;
 constexpr int32_t kPad = 151643;
 using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
@@ -63,12 +60,12 @@ bool gguf(const std::filesystem::path& checkpoint) { return checkpoint.extension
 
 struct FluxImage3Text::Model {
   Model(const std::filesystem::path& checkpoint, ggml_backend* device, bool float32, ggml_backend* stream_device,
-        bool float32_compute, bool pin_weights, bool q8, bool upsampler)
-      : tokenizer(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json"),
+        bool float32_compute, bool pin_weights, bool q8, bool upsampler, FluxImage3TextShape text_shape)
+      : shape(std::move(text_shape)), tokenizer(gguf(checkpoint) ? checkpoint : checkpoint / "tokenizer.json"),
         // release_pages: after each layer is copied into its own buffer, drop the mapped file pages so they are
         // not counted twice in host memory (they re-fault from the file if read again).
         weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
-        embedding(weights.at("model.language_model.embed_tokens.weight")), parameters(context(1 << 20)),
+        embedding(weights.at(shape.prefix + "embed_tokens.weight")), parameters(context(1 << 20)),
         buffer(nullptr, &ggml_backend_buffer_free), uploader(nullptr, &ggml_backend_free), backend(device), stream_device(stream_device),
         scratch(stream_device ? stream_device : device),
         float32_compute(float32_compute) {
@@ -78,10 +75,10 @@ struct FluxImage3Text::Model {
     mapped_layers = stream_device && ggml_backend_dev_type(ggml_backend_get_device(stream_device)) == GGML_BACKEND_DEVICE_TYPE_CPU;
     // A GGUF whose layer matrices are already block-quantized (Q4_K, Q4_0, Q8_0, ...; vc-gguf-quantize) runs them at
     // their stored type: no widening or requantizing at load, so a mapped CPU stream reads the 4-bit blocks in place.
-    prequantized = gguf(checkpoint) && ggml_is_quantized(weights.at("model.language_model.layers.0.mlp.up_proj.weight").type);
+    prequantized = gguf(checkpoint) && ggml_is_quantized(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type);
     if (prequantized && (float32 || q8))
       throw std::invalid_argument("FLUX text GGUF " + checkpoint.filename().string() + " is already quantized (" +
-                                  ggml_type_name(weights.at("model.language_model.layers.0.mlp.up_proj.weight").type) +
+                                  ggml_type_name(weights.at(shape.prefix + "layers.0.mlp.up_proj.weight").type) +
                                   "); turn off text_float32 and text_q8");
     if (mapped_layers) {
       if (float32 || q8 || pin_weights || !gguf(checkpoint))
@@ -89,6 +86,11 @@ struct FluxImage3Text::Model {
                                     "text_float32, text_q8 or pin_text_weights");
       this->stream_device = nullptr;
     }
+    if (shape.taps.empty() || shape.taps.front() < 1 || !std::is_sorted(shape.taps.begin(), shape.taps.end()) ||
+        std::adjacent_find(shape.taps.begin(), shape.taps.end()) != shape.taps.end() || shape.taps.back() > kAllLayers ||
+        (upsampler && shape.prefix != "model.language_model."))
+      throw std::invalid_argument("FLUX text layers must increase from 1 to at most 36");
+    layers.resize(size_t(shape.taps.back()));
     std::vector<std::pair<ggml_tensor*, const MiniMaxH3Weight*>> uploads;
     const auto place = [&](ggml_tensor* tensor, const std::string& name) {
       const auto& source = weights.at(name);
@@ -111,12 +113,13 @@ struct FluxImage3Text::Model {
       return tensor;
     };
     // The prompt upsampler runs the whole instruct model: 4 more layers, the final norm and the tied output head.
-    const int total_layers = upsampler ? kAllLayers : kLayers;
+    const int depth = shape.taps.back();
+    const int total_layers = upsampler ? kAllLayers : depth;
     // Streamed text builds one layer graph from layer 0 and swaps in each layer's data, so every streamed layer must
     // store each matrix at layer 0's type (a mixed pack would have its bytes read with the wrong block layout).
     std::array<ggml_type, names.size()> layer0_types{};
     for (int layer = 0; layer < total_layers; ++layer) {
-      const auto prefix = "model.language_model.layers." + std::to_string(layer) + '.';
+      const auto prefix = shape.prefix + "layers." + std::to_string(layer) + '.';
       std::array<ggml_tensor*, names.size()> values{};
       for (size_t i = 0; i < names.size(); ++i) {
         const auto name = prefix + names[i];
@@ -139,7 +142,7 @@ struct FluxImage3Text::Model {
       }
       const Qwen3VLTextWeights loaded{values[0], values[1], values[2], values[3], values[4], values[5],
                                       values[6], values[7], values[8], values[9], values[10]};
-      (layer < kLayers ? layers[layer] : tail.emplace_back()) = loaded;
+      (layer < depth ? layers[layer] : tail.emplace_back()) = loaded;
     }
     if (upsampler) {
       final_norm = weight("model.language_model.norm.weight", false);
@@ -173,13 +176,17 @@ struct FluxImage3Text::Model {
     for (const auto& [tensor, from] : uploads) weights.upload(tensor, *from, true);
   }
 
-  FluxImage3Prompt encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
+  bool tapped(size_t layer) const { return std::binary_search(shape.taps.begin(), shape.taps.end(), int(layer) + 1); }
+
+  FluxImage3Prompt encode(std::string_view prompt, const std::function<void()>& check_cancel, size_t max_tokens) const {
     std::string request = "<|im_start|>user\n";
     request.append(prompt);
-    request.append("<|im_end|>\n<|im_start|>assistant\n");
+    request.append("<|im_end|>\n").append(shape.generation_prompt);
     auto ids = tokenizer.tokenize(request);
-    const auto real = std::min(ids.size(), kMaxTokens);
-    ids.resize(std::min((real + kPadMultiple - 1) / kPadMultiple * kPadMultiple, kMaxTokens), kPad);
+    const auto limit = max_tokens ? max_tokens : shape.max_tokens;
+    const auto multiple = max_tokens ? max_tokens : shape.pad_multiple;
+    const auto real = std::min(ids.size(), limit);
+    ids.resize(std::min((real + multiple - 1) / multiple * multiple, limit), kPad);
     const auto count = ids.size();
 
     auto data = context(1 << 20);
@@ -208,7 +215,7 @@ struct FluxImage3Text::Model {
       ggml_tensor* hidden = input;
       for (size_t i = 0; i < layers.size(); ++i) {
         hidden = qwen3_vl_text_layer(operations.get(), hidden, cosines, sines, mask, layers[i], float32_compute);
-        if ((i + 1) % 4 == 0) features = features ? ggml_concat(operations.get(), features, hidden, 0) : hidden;
+        if (tapped(i)) features = features ? ggml_concat(operations.get(), features, hidden, 0) : hidden;
       }
     }
     ggml_set_output(features);
@@ -228,10 +235,10 @@ struct FluxImage3Text::Model {
         throw std::runtime_error("FLUX text graph execution failed");
       scratch.ran(graph);
     };
-    std::vector<float> output(count * kWidth * (kLayers / 4));
+    std::vector<float> output(count * kWidth * shape.taps.size());
     if (stream_device || mapped_layers) {
       std::vector<float> layer_output(count * kWidth);
-      for (size_t i = 0; i < layers.size(); ++i) {
+      for (size_t i = 0, tap = 0; i < layers.size(); ++i) {
         if (check_cancel) check_cancel();
         for (auto member : layer_fields) {
           if (mapped_layers) (working_weights.*member)->data = (layers[i].*member)->data;
@@ -241,12 +248,13 @@ struct FluxImage3Text::Model {
         if (mapped_layers)
           for (auto member : layer_fields) weights.release(weights.at(ggml_get_name(layers[i].*member)));
         if (i + 1 < layers.size()) ggml_backend_tensor_copy(features, input);
-        if ((i + 1) % 4 == 0) {
+        if (tapped(i)) {
           ggml_backend_tensor_get(features, layer_output.data(), 0, ggml_nbytes(features));
           for (size_t token = 0; token < count; ++token) {
             std::copy_n(layer_output.data() + token * kWidth, kWidth,
-                        output.data() + (token * (kLayers / 4) + i / 4) * kWidth);
+                        output.data() + (token * shape.taps.size() + tap) * kWidth);
           }
+          ++tap;
         }
       }
     } else {
@@ -264,9 +272,9 @@ struct FluxImage3Text::Model {
     for (size_t row = 0; row < count; ++row) {
       if (ids[row] < 0 || ids[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX text token outside the model vocabulary");
       ggml_bf16_to_fp32_row(table + size_t(ids[row]) * kWidth, input_rows.data() + row * kWidth, kWidth);
-      const float position = row < real ? float(row) : 1.0f;
+      const float position = row < real || !shape.pad_position_one ? float(row) : 1.0f;
       for (int col = 0; col < kRopeHalf; ++col) {
-        const float angle = position / std::pow(5000000.0f, float(col) / kRopeHalf);
+        const float angle = position / std::pow(shape.rope_theta, float(col) / kRopeHalf);
         cos_rows[row * kRopeHalf + col] = std::cos(angle);
         sin_rows[row * kRopeHalf + col] = std::sin(angle);
       }
@@ -298,7 +306,7 @@ struct FluxImage3Text::Model {
     Qwen3VLTextWeights staged{};
     for (auto member : layer_fields) staged.*member = ggml_dup_tensor(data.get(), layers.front().*member);
     auto* residual = ggml_dup_tensor(data.get(), input);
-    std::array<ggml_tensor*, kLayers / 4> taps{};
+    std::vector<ggml_tensor*> taps(shape.taps.size());
     for (auto*& tap : taps) tap = ggml_dup_tensor(data.get(), input);
     const auto storage = allocate(data.get(), stream_device);
     const std::array<ggml_tensor*, 2> results{
@@ -326,7 +334,7 @@ struct FluxImage3Text::Model {
         ggml_backend_synchronize(second);
       }
     } const drain{uploader.get(), stream_device};
-    for (size_t i = 0; i < layers.size(); ++i) {
+    for (size_t i = 0, tap = 0; i < layers.size(); ++i) {
       // Queue a layer when its weights have room, not all layers at once: a cancelled request then stops at the next layer
       if (i > 0) ggml_backend_event_synchronize(halves[0].computed.get());
       if (check_cancel) check_cancel();
@@ -342,7 +350,7 @@ struct FluxImage3Text::Model {
           throw std::runtime_error("FLUX text graph execution failed");
         ggml_backend_event_record(half.computed.get(), stream_device);
       }
-      if ((i + 1) % 4 == 0) ggml_backend_tensor_copy_async(stream_device, stream_device, input, taps[i / 4]);
+      if (tapped(i)) ggml_backend_tensor_copy_async(stream_device, stream_device, input, taps[tap++]);
     }
     ggml_backend_synchronize(stream_device);
     for (const auto& half : halves) scratch.ran(half.graph);
@@ -356,6 +364,7 @@ struct FluxImage3Text::Model {
     return output;
   }
 
+  FluxImage3TextShape shape;
   QwenImageTokenizer tokenizer;
   MiniMaxH3Weights weights;
   const MiniMaxH3Weight& embedding;
@@ -374,7 +383,7 @@ struct FluxImage3Text::Model {
       &Qwen3VLTextWeights::value, &Qwen3VLTextWeights::query_norm, &Qwen3VLTextWeights::key_norm,
       &Qwen3VLTextWeights::projection, &Qwen3VLTextWeights::output_norm,
       &Qwen3VLTextWeights::gate, &Qwen3VLTextWeights::up, &Qwen3VLTextWeights::down};
-  std::array<Qwen3VLTextWeights, kLayers> layers{};
+  std::vector<Qwen3VLTextWeights> layers;
   std::vector<Qwen3VLTextWeights> tail;
   ggml_tensor* final_norm = nullptr;
   ggml_tensor* output_head = nullptr;
@@ -475,7 +484,7 @@ struct FluxImage3Text::Model {
         if (step[row] < 0 || step[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX upsampler token outside the vocabulary");
         ggml_bf16_to_fp32_row(table + size_t(step[row]) * kWidth, rows.data() + row * kWidth, kWidth);
         for (int col = 0; col < kRopeHalf; ++col) {
-          const float angle = float(past + row) / std::pow(5000000.0f, float(col) / kRopeHalf);
+          const float angle = float(past + row) / std::pow(shape.rope_theta, float(col) / kRopeHalf);
           cos_rows[row * kRopeHalf + col] = std::cos(angle);
           sin_rows[row * kRopeHalf + col] = std::sin(angle);
         }
@@ -506,8 +515,10 @@ struct FluxImage3Text::Model {
 };
 
 FluxImage3Text::FluxImage3Text(const std::filesystem::path& checkpoint, ggml_backend* backend, bool float32,
-                                   ggml_backend* stream_device, bool float32_compute, bool pin_weights, bool q8, bool upsampler)
-    : model_(std::make_unique<Model>(checkpoint, backend, float32, stream_device, float32_compute, pin_weights, q8, upsampler)) {}
+                                   ggml_backend* stream_device, bool float32_compute, bool pin_weights, bool q8, bool upsampler,
+                                   FluxImage3TextShape shape)
+    : model_(std::make_unique<Model>(checkpoint, backend, float32, stream_device, float32_compute, pin_weights, q8, upsampler,
+                                     std::move(shape))) {}
 
 FluxImage3Text::~FluxImage3Text() = default;
 
@@ -516,8 +527,9 @@ std::string FluxImage3Text::upsample(std::string_view system, std::string_view u
   return model_->generate(system, user, max_new_tokens, presence_penalty, check_cancel);
 }
 
-FluxImage3Prompt FluxImage3Text::encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
-  return model_->encode(prompt, check_cancel);
+FluxImage3Prompt FluxImage3Text::encode(std::string_view prompt, const std::function<void()>& check_cancel,
+                                        size_t max_tokens) const {
+  return model_->encode(prompt, check_cancel, max_tokens);
 }
 
 }  // namespace vc::media
