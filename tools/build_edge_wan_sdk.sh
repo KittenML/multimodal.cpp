@@ -316,6 +316,8 @@ if [[ $gpu == rocm ]]; then
         # Keep Gemma's token table in its file type in host memory and send only the prompt's rows to the GPU, as Metal does
         # (3,840 MiB F32 for the Q4_K pack); the second patch leaves the table out of the staged weights.
         patches+=(edge_ltx_gemma_host_embed.patch edge_ltx_gemma_host_embed_stage.patch)
+        # Size the I2V residency check from the per-frame graph that runs, so the DiT stays on the GPU on 16 GB cards.
+        patches+=(edge_ltx_residency_fit.patch)
     else
         patches+=(edge_bf16_act_round.patch)
     fi
