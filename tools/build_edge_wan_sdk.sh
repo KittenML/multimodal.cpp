@@ -82,7 +82,7 @@ git -C "$source_dir" checkout -q --detach FETCH_HEAD
 git -C "$source_dir" submodule update --init --depth=1 third_party/ggml
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$edge_revision"
 test "$(git -C "$source_dir/third_party/ggml" rev-parse HEAD)" = "$ggml_revision"
-patches=(edge_wan_sdk.patch edge_ltx_sdk.patch edge_wan_cli.patch)
+patches=(edge_wan_sdk.patch edge_ltx_sdk.patch edge_ltx_av_timestep_scale.patch edge_wan_cli.patch)
 if [[ $gpu == android && ${MM_EDGE_ANDROID_SERVER:-0} != 1 ]]; then
     # Android ed-cli keeps the staging patch set its S25 timings were measured with. The multimodal runner
     # (MM_EDGE_ANDROID_SERVER=1) needs the desktop set below: the server sets mmap_weights.
