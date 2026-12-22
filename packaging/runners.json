@@ -908,7 +908,7 @@
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_ARM_DOTPROD=ON", "-DENABLE_CUDA=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_ARM_DOTPROD=ON", "-DENABLE_CUDA=OFF", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
