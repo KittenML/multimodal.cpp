@@ -274,13 +274,12 @@ constexpr int cache_row(int position, int slot, int beams) {
 
 // The conformer convolution module's gate and depthwise convolution over frames, as one CPU operation.
 // src[0] is the first pointwise convolution's output, [2 * channels, frames]: the first half of each frame is
-// gated by the sigmoid of the second half. src[1] holds the F16 weights, taps per channel. dst is
+// gated by the sigmoid of the second half. src[1] holds the F32 weights, taps per channel. dst is
 // [channels, frames], the layout the next operations read.
-// It rounds as the CPU backend's sigmoid, multiply and ggml_conv_2d_dw graph does: the gated values to F16, as for
-// that graph's im2col matrix, and each output's taps summed from first to last in double. Its results are not
-// bit-identical to that graph's, so a few borderline tokens can change.
-// The 2B encoder spent a quarter of its time in that im2col matrix, one 9-element dot product per output
-// and the transposes around them.
+// The products are F32 and each output's taps are summed from first to last in double. Its results are not
+// bit-identical to those of the sigmoid, multiply and depthwise convolution operations.
+// The 2B encoder spent a quarter of its time in the depthwise convolution's im2col matrix, one 9-element dot
+// product per output and the transposes around them.
 void gated_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
   const auto* input = dst->src[0];
   const auto* weight = dst->src[1];
@@ -289,10 +288,8 @@ void gated_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
   if (begin == end) return;
   const int64_t first = std::max<int64_t>(0, begin - pad), last = std::min(frames, end + pad);
   thread_local std::vector<float> gated, taps_by_channel;
-  thread_local std::vector<ggml_fp16_t> half;
   thread_local std::vector<double> sums;
   gated.resize(static_cast<size_t>((last - first) * channels));
-  half.resize(gated.size());
   taps_by_channel.resize(static_cast<size_t>(taps * channels));
   sums.resize(static_cast<size_t>(channels));
   for (int64_t frame = first; frame < last; ++frame) {
@@ -300,11 +297,9 @@ void gated_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
     auto* out = gated.data() + (frame - first) * channels;
     for (int64_t c = 0; c < channels; ++c) out[c] = row[c] * (1.f / (1.f + std::exp(-row[channels + c])));
   }
-  ggml_fp32_to_fp16_row(gated.data(), half.data(), static_cast<int64_t>(half.size()));
-  ggml_fp16_to_fp32_row(half.data(), gated.data(), static_cast<int64_t>(gated.size()));
-  const auto* kernel = static_cast<const ggml_fp16_t*>(weight->data);
+  const auto* kernel = static_cast<const float*>(weight->data);
   for (int64_t c = 0; c < channels; ++c) {
-    for (int64_t k = 0; k < taps; ++k) taps_by_channel[k * channels + c] = ggml_fp16_to_fp32(kernel[c * taps + k]);
+    for (int64_t k = 0; k < taps; ++k) taps_by_channel[k * channels + c] = kernel[c * taps + k];
   }
   for (int64_t frame = begin; frame < end; ++frame) {
     std::fill(sums.begin(), sums.end(), 0.0);
@@ -320,10 +315,9 @@ void gated_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
 }
 
 // A depthwise 2D convolution with stride 2 and padding 1 for CPU-only graphs, as in the subsampling stack.
-// src[0] is [width, height, channels] F32, src[1] the [kernel width, kernel height, 1, channels] F16 weights.
-// It rounds as ggml_conv_2d_dw on the CPU backend does, the inputs to F16 and each output's taps summed in double,
-// but reads the input row by row instead of through the im2col matrix, which held nine F16 copies of the input.
-// Its results are not bit-identical to that operation's.
+// src[0] is [width, height, channels] F32, src[1] the [kernel width, kernel height, 1, channels] F32 weights.
+// Each output's F32 products are summed in double. It reads the input row by row instead of through an im2col
+// matrix, which would hold nine copies of the input. Its results are not bit-identical to ggml_conv_2d_dw's.
 void strided_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
   constexpr int64_t stride = 2, pad = 1;
   const auto* input = dst->src[0];
@@ -331,30 +325,21 @@ void strided_depthwise(ggml_tensor* dst, int ith, int nth, void*) {
   const int64_t width = input->ne[0], height = input->ne[1], channels = input->ne[2];
   const int64_t out_width = dst->ne[0], out_height = dst->ne[1];
   const int64_t kernel_width = weight->ne[0], kernel_height = weight->ne[1];
-  std::vector<float> rows(static_cast<size_t>(kernel_height * width)), kernel(static_cast<size_t>(kernel_width * kernel_height));
-  std::vector<ggml_fp16_t> half(static_cast<size_t>(width));
   for (int64_t c = channels * ith / nth; c < channels * (ith + 1) / nth; ++c) {
     const auto* source = static_cast<const char*>(input->data) + c * input->nb[2];
-    ggml_fp16_to_fp32_row(static_cast<const ggml_fp16_t*>(weight->data) + c * kernel.size(), kernel.data(),
-                          static_cast<int64_t>(kernel.size()));
+    const auto* kernel = static_cast<const float*>(weight->data) + c * kernel_width * kernel_height;
     auto* out = reinterpret_cast<float*>(static_cast<char*>(dst->data) + c * dst->nb[2]);
     for (int64_t oy = 0; oy < out_height; ++oy) {
-      // The input rows under this output row, rounded to F16 values.
-      for (int64_t ky = 0; ky < kernel_height; ++ky) {
-        const int64_t y = oy * stride + ky - pad;
-        if (y < 0 || y >= height) continue;
-        ggml_fp32_to_fp16_row(reinterpret_cast<const float*>(source + y * input->nb[1]), half.data(), width);
-        ggml_fp16_to_fp32_row(half.data(), rows.data() + ky * width, width);
-      }
       for (int64_t ox = 0; ox < out_width; ++ox) {
         double sum = 0;
         for (int64_t ky = 0; ky < kernel_height; ++ky) {
           const int64_t y = oy * stride + ky - pad;
           if (y < 0 || y >= height) continue;
+          const auto* row = reinterpret_cast<const float*>(source + y * input->nb[1]);
           for (int64_t kx = 0; kx < kernel_width; ++kx) {
             const int64_t x = ox * stride + kx - pad;
             if (x < 0 || x >= width) continue;
-            sum += static_cast<double>(kernel[ky * kernel_width + kx] * rows[ky * width + x]);
+            sum += static_cast<double>(kernel[ky * kernel_width + kx] * row[x]);
           }
         }
         out[oy * out_width + ox] = static_cast<float>(sum);
@@ -513,7 +498,7 @@ class Transcriber::Model {
  private:
   Tensor* weight(const std::string& name, std::initializer_list<int64_t> shape, bool matrix = false) const;
   Tensor* vector_weight(const std::string& name, int64_t size) const;
-  Tensor* half_weight(const std::string& name, std::initializer_list<int64_t> shape);
+  Tensor* kernel_weight(const std::string& name, std::initializer_list<int64_t> shape);
   Tensor* matmul(ggml_context* g, Tensor* weight, Tensor* x) const;
   void group_rows(const std::vector<std::string>& names, bool bias);
   Tensor* group(const std::string& name) const;
@@ -580,11 +565,10 @@ class Transcriber::Model {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> weights_{nullptr, ggml_free};
   // Graph builds look up hundreds of weights by name; ggml_get_tensor scans the whole context for each.
   std::unordered_map<std::string_view, Tensor*> by_name_;
-  // F32 copies of the BF16 vectors (norm weights, biases), converted once at load so graphs do not cast them.
-  std::unordered_map<std::string_view, Tensor*> vectors_;
-  // F16 copies of the BF16 convolution kernels, which im2col reads as F16. The graphs check_tensors builds
-  // create them, so they exist before the weights are read.
-  std::unordered_map<std::string_view, Tensor*> halves_;
+  // F32 copies of the BF16 vectors (norm weights, biases) and convolution kernels, converted once at load: graphs
+  // do not cast the vectors, and the convolutions run in F32. The graphs check_tensors builds create the kernels'
+  // copies, so they exist before the weights are read.
+  std::unordered_map<std::string_view, Tensor*> widened_;
   // Projections of the same input, the attention query, key and value and the feed-forward gate and up, are stored
   // as the rows of one matrix, in group_ctx_, so each group runs as one matrix product. The named weights and
   // their F32 biases are views of these rows. Keyed by the first name of each group.
@@ -780,7 +764,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     if (tensor->type != GGML_TYPE_BF16 || ggml_n_dims(tensor) != 1) continue;
     auto* copy = ggml_new_tensor_1d(vector_ctx_.get(), GGML_TYPE_F32, tensor->ne[0]);
     ggml_set_name(copy, tensor->name);
-    vectors_.emplace(name, copy);
+    widened_.emplace(name, copy);
   }
   // The CPU backend uses the runner's matrix kernels where the build and CPU support them.
   cpu_matmul_kernel_ = !accelerator_ && has_cpu_matmul_kernel();
@@ -823,15 +807,13 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   if (!vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   ggml_backend_buffer_set_usage(vector_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  // The F32 vector and F16 kernel copies are converted from the BF16 bytes in the pack: the weights themselves may
-  // be on a device the host cannot read.
+  // The F32 copies are converted from the BF16 bytes in the pack: the weights themselves may be on a device the
+  // host cannot read.
   std::vector<ggml_bf16_t> bf16;
   std::vector<float> converted;
-  std::vector<ggml_fp16_t> half;
   for (const auto& [tensor, offset] : placed) {
-    const auto vector = vectors_.find(tensor->name);
-    const auto kernel = halves_.find(tensor->name);
-    if (vector == vectors_.end() && kernel == halves_.end()) continue;
+    const auto copy = widened_.find(tensor->name);
+    if (copy == widened_.end()) continue;
     if (tensor->type != GGML_TYPE_BF16) {
       throw std::runtime_error(std::string("Cohere tensor is not BF16: ") + tensor->name);
     }
@@ -842,14 +824,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       throw std::runtime_error(std::string("cannot read Cohere tensor ") + tensor->name);
     }
     ggml_bf16_to_fp32_row(bf16.data(), converted.data(), count);
-    if (vector != vectors_.end()) {
-      ggml_backend_tensor_set(vector->second, converted.data(), 0, ggml_nbytes(vector->second));
-    }
-    if (kernel != halves_.end()) {
-      half.resize(count);
-      ggml_fp32_to_fp16_row(converted.data(), half.data(), count);
-      ggml_backend_tensor_set(kernel->second, half.data(), 0, ggml_nbytes(kernel->second));
-    }
+    ggml_backend_tensor_set(copy->second, converted.data(), 0, ggml_nbytes(copy->second));
   }
 }
 
@@ -874,17 +849,17 @@ Tensor* Transcriber::Model::weight(const std::string& name, std::initializer_lis
 // The F32 copy of a BF16 vector weight, with the same exact values.
 Tensor* Transcriber::Model::vector_weight(const std::string& name, int64_t size) const {
   weight(name, {size});
-  return vectors_.at(name);
+  return widened_.at(name);
 }
 
-// The F16 copy of a BF16 convolution kernel. Converting BF16 to F16 rounds to nearest even, as the graph cast did.
-Tensor* Transcriber::Model::half_weight(const std::string& name, std::initializer_list<int64_t> shape) {
+// The F32 copy of a BF16 convolution kernel, with the same exact values.
+Tensor* Transcriber::Model::kernel_weight(const std::string& name, std::initializer_list<int64_t> shape) {
   auto* tensor = weight(name, shape);
-  if (const auto found = halves_.find(name); found != halves_.end()) return found->second;
-  if (vector_buffer_) throw std::logic_error("Cohere F16 kernel requested after load: " + name);
-  auto* copy = ggml_new_tensor(vector_ctx_.get(), GGML_TYPE_F16, GGML_MAX_DIMS, tensor->ne);
+  if (const auto found = widened_.find(name); found != widened_.end()) return found->second;
+  if (vector_buffer_) throw std::logic_error("Cohere F32 kernel requested after load: " + name);
+  auto* copy = ggml_new_tensor(vector_ctx_.get(), GGML_TYPE_F32, GGML_MAX_DIMS, tensor->ne);
   ggml_set_name(copy, tensor->name);
-  return halves_.emplace(tensor->name, copy).first->second;
+  return widened_.emplace(tensor->name, copy).first->second;
 }
 
 Tensor* Transcriber::Model::matmul(ggml_context* g, Tensor* weight, Tensor* x) const {
@@ -900,8 +875,8 @@ void Transcriber::Model::group_rows(const std::vector<std::string>& names, bool 
     if (found == by_name_.end()) return;
     weights.push_back(found->second);
     if (bias) {
-      const auto copy = vectors_.find(name + ".bias");
-      if (copy == vectors_.end()) return;
+      const auto copy = widened_.find(name + ".bias");
+      if (copy == widened_.end()) return;
       biases.push_back(copy->second);
     }
   }
@@ -1123,7 +1098,7 @@ Tensor* Transcriber::Model::subsample_convolutions(ggml_context* g, Tensor* x) {
   constexpr int channels = 256;
   auto conv = [&](Tensor* input, int index, int kernel, int stride, bool depthwise) {
     const std::string name = "encoder.pre_encode.conv." + std::to_string(index);
-    auto* w = half_weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
+    auto* w = kernel_weight(name + ".weight", {kernel, kernel, depthwise ? 1 : input->ne[2], channels});
     const int padding = kernel / 2;
     Tensor* y = nullptr;
     if (depthwise && !accelerator_ && stride == 2 && padding == 1) {
@@ -1131,11 +1106,9 @@ Tensor* Transcriber::Model::subsample_convolutions(ggml_context* g, Tensor* x) {
       y = ggml_custom_4d(g, GGML_TYPE_F32, (input->ne[0] - 1) / 2 + 1, (input->ne[1] - 1) / 2 + 1, channels, 1,
                          args, 2, strided_depthwise, GGML_N_TASKS_MAX, nullptr);
     } else if (depthwise) {
-      // On a device with a direct depthwise kernel, it replaces im2col plus a batched product of 3 x 3 patches.
-      if (accelerator_) y = ggml_conv_2d_dw_direct(g, w, input, stride, stride, padding, padding, 1, 1);
-      if (!y || !ggml_backend_supports_op(accelerator_.get(), y)) {
-        y = ggml_conv_2d_dw(g, w, input, stride, stride, padding, padding, 1, 1);
-      }
+      // The direct kernel, which every Cohere GPU backend has, keeps F32 operands. ggml_conv_2d_dw would round
+      // its im2col patches to F16.
+      y = ggml_conv_2d_dw_direct(g, w, input, stride, stride, padding, padding, 1, 1);
     } else {
       // ggml_conv_2d's product for one input already lies in [width, height, channels] order; ggml_conv_2d then
       // copies it only to move the batch axis of size 1.
@@ -1193,7 +1166,7 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
     return ggml_add(g, y, vector_weight(prefix + ".bias", out));
   };
   x = pointwise(x, 1, 2 * width);
-  auto* w = half_weight(name + ".depthwise_conv.weight", {9, 1, width});
+  auto* w = kernel_weight(name + ".depthwise_conv.weight", {9, 1, width});
   if (!accelerator_) {
     Tensor* args[] = {x, ggml_reshape_4d(g, w, 9, 1, 1, width)};
     x = ggml_custom_4d(g, GGML_TYPE_F32, width, frames, 1, 1, args, 2, gated_depthwise, GGML_N_TASKS_MAX, nullptr);
@@ -1208,14 +1181,7 @@ Tensor* Transcriber::Model::convolution(ggml_context* g, Tensor* x, const std::s
     auto* kernel = ggml_permute(g, ggml_reshape_4d(g, taps, width, 9, 1, 1), 3, 0, 1, 2);
     auto* view = ggml_permute(g, ggml_reshape_4d(g, x, width, frames, 1, 1), 2, 0, 1, 3);
     auto* direct = ggml_conv_2d_dw_direct(g, kernel, view, 1, 1, 4, 0, 1, 1);
-    if (ggml_backend_supports_op(accelerator_.get(), direct)) {
-      x = ggml_reshape_2d(g, ggml_permute(g, direct, 1, 2, 0, 3), width, frames);
-    } else {
-      x = ggml_cont(g, ggml_transpose(g, x));
-      x = ggml_conv_2d_dw(g, ggml_reshape_4d(g, w, 9, 1, 1, width), ggml_reshape_4d(g, x, frames, 1, width, 1), 1, 1,
-                          4, 0, 1, 1);
-      x = ggml_cont(g, ggml_transpose(g, ggml_reshape_2d(g, x, frames, width)));
-    }
+    x = ggml_reshape_2d(g, ggml_permute(g, direct, 1, 2, 0, 3), width, frames);
   }
   auto channel = [&](const char* suffix) { return vector_weight(name + suffix, width); };
   x = ggml_add(g, x, channel(".depthwise_conv.bias"));
