@@ -44,6 +44,26 @@
         "plugin": "kitten",
         "options": {"input": "text", "phonemizer_data": "$file:KittenTTS-0.8-GGUF/phonemizer-data-en.tar"}
       }
+    },
+    "int8": {
+      "backends": ["cpu", "cuda"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "default_on": [],
+      "files": [
+        "KittenTTS-0.8-GGUF/kitten-tts-mini-0.8-int8.gguf",
+        "KittenTTS-0.8-GGUF/phonemizer-data-en.tar"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "kitten-tts-mini-0.8",
+        "backend": "multimodal",
+        "pack": "$file:KittenTTS-0.8-GGUF/kitten-tts-mini-0.8-int8.gguf",
+        "revision": "c02725660cea441db4c383af69f1f26f5cd00947",
+        "dtype": "fp32",
+        "quant": "int8",
+        "plugin": "kitten",
+        "options": {"input": "text", "phonemizer_data": "$file:KittenTTS-0.8-GGUF/phonemizer-data-en.tar"}
+      }
     }
   },
   "features": {

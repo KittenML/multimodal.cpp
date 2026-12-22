@@ -699,7 +699,7 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    name: Publish tagged archives
+    name: Draft release from the tagged archives
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [package, linux-x64-cpu, windows-x64-cpu, gpu-runner, gpu-assemble, windows-gpu-runner, windows-gpu-assemble]
     runs-on: ubuntu-24.04
@@ -737,5 +737,6 @@ jobs:
               rm -- "$archive"
             fi
           done
+          # A draft is not public: test these exact files, then run `gh release edit TAG --draft=false --latest`.
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes multimodal-* SHA256SUMS
+            --draft --verify-tag --generate-notes multimodal-* SHA256SUMS

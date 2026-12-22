@@ -17,6 +17,7 @@ using json = nlohmann::json;
 struct Param {
   std::string name, type, flag, server;
   json def;
+  std::map<std::string, json> backend_def;  // backends whose default differs
   std::optional<double> min, max;
   std::vector<std::string> values;
   std::optional<double> step;
@@ -65,11 +66,13 @@ struct Model {
 struct Catalog {
   static Catalog load(const std::filesystem::path& dir);
   const Model* find(std::string_view id_or_alias) const;
+  // The precision that an older single-precision name stands for ("aliases" of a precision), or "".
+  std::string_view alias_precision(std::string_view alias) const;
   std::vector<const Model*> all() const;
 
  private:
   std::map<std::string, Model, std::less<>> models_;
-  std::map<std::string, std::string, std::less<>> aliases_;
+  std::map<std::string, std::pair<std::string, std::string>, std::less<>> aliases_;  // model ID, precision or ""
 };
 
 std::string default_precision(const Model&, std::string_view backend);
@@ -85,15 +88,18 @@ json runner_config(const Model&, const Precision&, std::string_view backend,
 // that folder's contents to converted_dir lets the CLI run them there, including on phones, which have no Python.
 bool needs_conversion(const Model&, const Precision&);
 std::filesystem::path converted_dir(const std::filesystem::path& home, const Model&, const Precision&);
+// The preparation command, with "$backend" filled in where each backend needs its own files.
+std::string convert_command(const Precision&, std::string_view backend);
 // Folders a converted pack uses outside itself ("$file:../..." in the config for `backend`, e.g. a frontend runtime
 // the converter prepares beside the pack), relative to the pack: they are copied too, to the same place beside dir.
 std::vector<std::filesystem::path> conversion_extras(const Precision&, std::string_view backend);
 bool converted(const Precision&, std::string_view backend, const std::filesystem::path& dir);
 // Installed for listing: converted for at least one of the precision's backends.
 bool converted_any(const Precision&, const std::filesystem::path& dir);
-std::string conversion_hint(const Model&, const Precision&, std::string_view backend, const std::filesystem::path& dir);
+std::string conversion_hint(const Precision&, std::string_view backend, const std::filesystem::path& dir);
 // Point a runner config at GPU `index`: the multimodal engine entry and any "CUDA<n>"/"ROCm<n>" model device option.
 void select_gpu(json& config, std::string_view backend, int index);
+json param_default(const Param&, std::string_view backend);
 std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
                                                       const std::filesystem::path& files_dir);
 std::string validate_request(const Model&, const json& params, const json& inputs,

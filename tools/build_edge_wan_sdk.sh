@@ -82,7 +82,7 @@ git -C "$source_dir" checkout -q --detach FETCH_HEAD
 git -C "$source_dir" submodule update --init --depth=1 third_party/ggml
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$edge_revision"
 test "$(git -C "$source_dir/third_party/ggml" rev-parse HEAD)" = "$ggml_revision"
-patches=(edge_wan_sdk.patch edge_ltx_sdk.patch edge_wan_cli.patch)
+patches=(edge_wan_sdk.patch edge_ltx_sdk.patch edge_ltx_av_timestep_scale.patch edge_ltx_audio_stft_channels.patch edge_wan_cli.patch)
 if [[ $gpu == android && ${MM_EDGE_ANDROID_SERVER:-0} != 1 ]]; then
     # Android ed-cli keeps the staging patch set its S25 timings were measured with. The multimodal runner
     # (MM_EDGE_ANDROID_SERVER=1) needs the desktop set below: the server sets mmap_weights.
@@ -113,7 +113,9 @@ ltx_compact_default=0
 [[ $gpu == metal ]] && ltx_compact_default=1  # Metal: LTX compact + mapped route by default (see the Metal block below)
 ltx_compact=${MM_EDGE_LTX_COMPACT:-$ltx_compact_default}
 if [[ $ltx_compact == 1 ]]; then
-    patches+=(edge_ltx_residency_sdk.patch edge_ltx_compact_sdk.patch)
+    patches+=(edge_ltx_residency_sdk.patch)
+    [[ $gpu != metal ]] && patches+=(edge_ltx_one_token_prompt.patch)  # not run on a Mac yet
+    patches+=(edge_ltx_compact_sdk.patch)
 fi
 ggml_patches=()
 if [[ $gpu == cpu || $gpu == android ]]; then
@@ -165,7 +167,8 @@ elif [[ $gpu == rocm ]]; then
     ggml_patches=(edge_wan_hip_ggml.patch edge_ggml_hip_fa_mma.patch edge_ggml_hip_im2col_3d.patch edge_ggml_hip_cpy_index32.patch
         edge_ggml_conv_transpose_1d_taps.patch)
 elif [[ $gpu == cuda && $ltx_compact == 1 ]]; then
-    ggml_patches=(edge_ltx_cuda_bounded_transpose.patch)
+    # im2col_3d (video VAE) fills 16 neighbouring output columns per thread; same output bytes.
+    ggml_patches=(edge_ltx_cuda_bounded_transpose.patch edge_ggml_cuda_im2col_3d.patch)
 fi
 # LTX audio-to-video conditioning applies on top of every backend's patch set.
 patches+=(edge_ltx_audio_conditioning.patch)
@@ -222,7 +225,39 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         # The async segment ring swaps weights into their slot before execute_graph; re-derive the views built over
         # them there too, so no kernel reads a host or mapped-file address (illegal memory access with mapped weights).
         patches+=(edge_ltx_async_view_refresh.patch)
+        # Read back only the prompt's real tokens from the text encoder, not its padding to 1,024: less host memory.
+        patches+=(edge_ltx_gemma_trim_hidden.patch)
+        # A text encoder that runs out of GPU memory fails its request, not the server.
+        patches+=(edge_ltx_gemma_allocation_failure.patch)
+        # Keep the DiT on the GPU between steps in more cases: size the I2V residency check from the per-frame graph that
+        # runs and, when the weights still miss the budget, release what earlier clips left allocated.
+        patches+=(edge_ltx_residency_fit.patch)
+        # On a miss also release the text encoder's retained graph-cut chunks (16 GB cards, Q4_K).
+        patches+=(edge_ltx_release_encoder_pool.patch)
+        # Plan the DiT's streamed segments from the memory that is free now, not when the model was opened: memory that another
+        # program took in between made every later streamed clip fail until a restart.
+        patches+=(edge_ltx_replan_segments.patch)
+        # A streamed clip uses 600 MB segments, the async ring and one compute buffer per pass (ED_GRAPH_CUT_KEEP_COMPUTE=0: one
+        # per segment) unless dit_segment_mb or ED_ASYNC_OFFLOAD is set.
+        patches+=(edge_ltx_graph_cut_keep_compute.patch edge_ltx_ring_when_streamed.patch)
+        # On that route the weights outside the transformer blocks stay on the device for the whole clip (no compute runs before
+        # the first segment to hide their upload), and every streamed clip first releases what earlier phases left there.
+        patches+=(edge_ltx_ring_keep_outside_blocks.patch)
+        # Under WSL2 and Windows another program can keep displacing the DiT from GPU memory. Time each pass in slices of four
+        # blocks and stream the rest of the clip once the time lost exceeds what streaming costs.
+        patches+=(edge_ltx_paging_check.patch)
+        # Use the ring only when its weights and the compute buffer fit in the memory that is free at the start of the clip. On a
+        # nearly full card plain streaming needs less memory and is faster than a ring whose buffers are refused.
+        patches+=(edge_ltx_ring_if_it_fits.patch)
+        # Use the ring with the server's "offload" option and after a refused upload of the whole DiT too, and free its buffers
+        # when a pass fails.
+        patches+=(edge_ltx_ring_failures.patch)
+        # Keep Gemma's token table in its file type in host memory and send only the prompt's rows to the GPU, as Metal does
+        # (3,840 MiB F32 for the Q4_K pack), and leave it out of the staged weights.
+        patches+=(edge_ltx_gemma_host_embed_cuda.patch)
     fi
+    # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
+    patches+=(edge_ltx_prompt_cache.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
@@ -247,7 +282,7 @@ fi
 # the AdaLN coefficients each call uses, without repeat copies (I2V per-token timesteps).
 # The compact patch rewrites the same modulation code, so MM_EDGE_LTX_COMPACT=1 keeps its own version.
 if [[ $gpu == cpu && $(uname -s) != Darwin && $ltx_compact != 1 ]]; then
-    patches+=(edge_ltx_residency_sdk.patch edge_ltx_cpu_dit.patch)
+    patches+=(edge_ltx_residency_sdk.patch edge_ltx_one_token_prompt.patch edge_ltx_cpu_dit.patch)
 fi
 if [[ $gpu == rocm ]]; then
     # Opt-in precision and GEMM switches for the BF16 Wan/LTX DiTs (all off unless set; measured on MI350X and RX 7900 XTX):
@@ -357,6 +392,7 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
         edge_ggml_conv_transpose_1d_taps.patch) printf 'ggml_conv_transpose_1d_taps enabled\n' ;;
         edge_ggml_hip_fa_mma.patch) printf 'hip_fa_mma available (ED_HIP_FA_MMA=1)\n' ;;
         edge_ggml_hip_im2col_3d.patch) printf 'hip_im2col_3d_columns enabled\n' ;;
+        edge_ggml_cuda_im2col_3d.patch) printf 'cuda_im2col_3d_columns enabled\n' ;;
         edge_ggml_hip_mmq_bias.patch) printf 'hip_mmq_bias_fusion enabled\n' ;;
         edge_ggml_hip_cpy_index32.patch) printf 'hip_cpy_index32 enabled\n' ;;
         *) continue ;;

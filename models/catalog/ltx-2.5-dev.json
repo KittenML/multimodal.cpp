@@ -38,9 +38,11 @@
       "flag": "--size",
       "server": "size"
     },
-    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 9, "server": "num_frames"},
+    "frames": {"type": "int", "min": 1, "max": 625, "step": 8, "default": 49, "server": "num_frames",
+               "$backend": {"cpu": {"default": 9}, "metal": {"default": 9}}},
     "fps": {"type": "int", "min": 1, "max": 120, "default": 24, "server": "fps"},
-    "steps": {"type": "int", "min": 1, "max": 250, "default": 6, "flag": "--steps", "server": "steps"},
+    "steps": {"type": "int", "min": 1, "max": 250, "default": 20, "flag": "--steps", "server": "steps",
+              "$backend": {"cpu": {"default": 6}, "metal": {"default": 6}}},
     "seed": {
       "type": "int",
       "min": 0,
@@ -98,6 +100,7 @@
         },
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9, "steps": 6},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -152,6 +155,7 @@
         },
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9, "steps": 6},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -200,6 +204,7 @@
         },
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9, "steps": 6},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -249,6 +254,7 @@
         },
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9, "steps": 6},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -263,7 +269,17 @@
           }
         }
       },
-      "runner_env": {"ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json"}
+      "runner_env": {
+        "ED_LTX_GEMMA_TOKENIZER": "$file:LTX-2.5-GGUF/ltx-2.5-tokenizer.json",
+        "$backend": {
+          "cuda": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1"
+          }
+        }
+      }
     },
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
@@ -309,6 +325,7 @@
         },
         "$backend": {
           "cpu": {
+            "defaults": {"num_frames": 9, "steps": 6},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -322,6 +339,7 @@
             "options": {"max_vram_gb": 22.0}
           },
           "metal": {
+            "defaults": {"num_frames": 9, "steps": 6},
             "options": {
               "threads": 6,
               "max_vram_gb": 6.0,
@@ -343,6 +361,12 @@
             "ED_ASYNC_OFFLOAD": "0",
             "ED_LTX_PREPARE_CONTEXT": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1"
+          },
+          "cuda": {
+            "ED_LTX_PREPARE_CONTEXT": "1",
+            "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
+            "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
+            "ED_LTX_COMPACT_MODULATION": "1"
           }
         }
       }

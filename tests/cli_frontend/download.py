@@ -111,8 +111,9 @@ def main(executable):
         )
         manifest["aliases"] = []
         manifest["precisions"]["q8_0"]["files"] = [asset]
-        for name in ("fixture-one", "fixture-two"):
+        for name, old_names in (("fixture-one", []), ("fixture-two", ["fixture-old"])):
             manifest["id"] = name
+            manifest["precisions"]["q8_0"]["aliases"] = old_names
             (catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
@@ -215,8 +216,11 @@ def main(executable):
 
                 cli("rm", "fixture-one")
                 assert dest.read_bytes() == payload
-                cli("rm", "fixture-two")
-                assert not dest.exists()
+                # An older release recorded fixture-two:q8_0 as its own model, "fixture-old".
+                old_record = home / "models" / repo / revision / ".refs" / "fixture-old--q8_0.json"
+                old_record.write_text(json.dumps([asset]), encoding="utf-8")
+                cli("rm", "fixture-old")
+                assert not dest.exists() and not old_record.exists()
 
                 mode = "bad checksum"
                 failure = cli("pull", "fixture-one", token=token, code=3)

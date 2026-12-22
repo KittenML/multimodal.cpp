@@ -24,7 +24,7 @@ Invoke-BuildCommand git @('-C', $source, 'fetch', '-q', '--depth=1', 'https://gi
 Invoke-BuildCommand git @('-C', $source, 'checkout', '-q', '--detach', 'FETCH_HEAD')
 Invoke-BuildCommand git @('-C', $source, 'submodule', 'update', '--init', '--depth=1', 'third_party/ggml')
 if ((git -C "$source/third_party/ggml" rev-parse HEAD) -ne $ggmlRevision) { throw 'Unexpected GGML revision' }
-$patches = @('edge_wan_sdk.patch', 'edge_ltx_sdk.patch', 'edge_wan_stage_weights.patch',
+$patches = @('edge_wan_sdk.patch', 'edge_ltx_sdk.patch', 'edge_ltx_av_timestep_scale.patch', 'edge_ltx_audio_stft_channels.patch', 'edge_wan_stage_weights.patch',
     'edge_loader_chunked.patch', 'edge_wan_stage_vae.patch', 'edge_wan_stage_all_bind.patch',
     'edge_umt5_real_prefix.patch')
 if ($Backend -eq 'cpu') {

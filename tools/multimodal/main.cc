@@ -235,7 +235,8 @@ fs::path phone_scratch(const fs::path& home, const std::string& name) {
 }
 
 int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir) {
-  const auto [id, tag] = parse_model(options.model);
+  auto [id, tag] = parse_model(options.model);
+  if (tag.empty()) tag = catalog.alias_precision(id);
   const Model* model = catalog.find(id);
   if (!model) throw CliError(2, "no model named '" + id + "'", model_hint(catalog, id));
   if (options.command == "show") {
@@ -282,6 +283,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (error) throw CliError(3, "could not remove " + dir.string(), error.message());
       if (fs::is_empty(dir.parent_path(), error) && !error) fs::remove(dir.parent_path(), error);
     } else {
+      // An older release recorded this precision under its own model name; drop that record too.
+      for (const auto& old : model->manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
+        remove_files(files_dir, {}, {}, old + "--" + precision.tag);
       removed = remove_files(files_dir, precision.files, {}, key);
     }
     if (options.json) {
@@ -395,7 +399,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     for (const auto& [name, param] : model->params) {
       if ((explicit_size && (name == "width" || name == "height")) ||
           (explicit_axes && name == "size")) continue;
-      if (!params.contains(name) && !param.def.is_null()) params[name] = param.def;
+      if (params.contains(name)) continue;
+      if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
     warn_low_memory(*model, precision, device, options.offload, id);
   }
@@ -403,12 +408,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
   fs::path model_files = files_dir;
   if (needs_conversion(*model, precision)) {
-    const auto command = precision.convert_command.empty() ? model->convert_command : precision.convert_command;
+    const auto command = convert_command(precision, device.backend);
     if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
     model_files = converted_dir(home, *model, precision);
     if (!converted(precision, device.backend, model_files)) {
       if (options.command == "run") {
-        throw CliError(3, label + " needs conversion", conversion_hint(*model, precision, device.backend, model_files));
+        throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }
       if (options.json) {
         auto result = run_report(*model, precision, device, timings, nullptr);
@@ -417,7 +422,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         std::cout << result.dump() << '\n';
       } else {
         std::cout << command << '\n';
-        std::cerr << conversion_hint(*model, precision, device.backend, model_files) << '\n';
+        std::cerr << conversion_hint(precision, device.backend, model_files) << '\n';
       }
       return 0;
     }
