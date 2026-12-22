@@ -35,3 +35,7 @@ class LtxPackTest(unittest.TestCase):
             for path in config["models"][0]["assets"].values():
                 self.assertEqual(Path(path).read_bytes(), b"fixture")
             self.assertTrue((destination / "assets/ltx25-tokenizer.json").is_file())
+            # A CPU makes a short clip unless the request asks for more.
+            defaults = config["models"][0]["defaults"]
+            self.assertEqual((defaults["num_frames"], defaults["steps"]), (9, 6))
+            self.assertIn("negative_prompt", defaults)

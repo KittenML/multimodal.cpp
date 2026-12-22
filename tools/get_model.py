@@ -1434,6 +1434,8 @@ def ltx(backend, destination, precision=None, *, convert=False):
                                 "text_encoder_offload": False, "vae_offload": False, "mapped_weights": True}}
     elif backend == "rocm":
         settings = {"options": {"max_vram_gb": 22.0}}
+    if backend in ("cpu", "metal"):  # a short clip, as in the catalog
+        settings["defaults"] = {"num_frames": 9, "steps": 6}
     files, model = LTX_FILES, "ltx"
     types = {"text_encoder": "q8_0", "vae": "bf16", "audio_vae": "bf16"}
     if precision:
