@@ -215,7 +215,6 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   std::optional<net::posix::stream_descriptor> enc_in_, enc_out_;
 #endif
   std::deque<std::string> enc_q_;
-  size_t enc_q_bytes_ = 0;
   bool enc_writing_ = false, enc_input_done_ = false, enc_have_done_ = false;
   json enc_done_info_;
   std::array<char, 16384> enc_buf_{};
@@ -1211,7 +1210,6 @@ bool HttpSession::start_encoder(const json& h) {
   enc_rate_ = h.value("sample_rate", 24000);
   wav_pcm_.clear();
   enc_q_.clear();
-  enc_q_bytes_ = 0;
   enc_writing_ = enc_input_done_ = enc_have_done_ = false;
   if (encode_ == "wav") return true;
   std::string err;
@@ -1258,7 +1256,6 @@ void HttpSession::enc_write_next() {
   net::async_write(*enc_in_, net::buffer(enc_q_.front()), [self = shared_from_this()](beast::error_code ec, size_t) {
     self->enc_writing_ = false;
     if (ec) return;  // the read side reports the failure
-    self->enc_q_bytes_ -= self->enc_q_.front().size();
     self->enc_q_.pop_front();
     self->enc_write_next();
   });
@@ -1282,16 +1279,7 @@ void HttpSession::deliver_audio(std::string&& b, bool) {
     return;
   }
   if (!encode_.empty()) {
-    enc_q_bytes_ += b.size();
-    enc_q_.push_back(std::move(b));
-    if (enc_q_bytes_ > srv_.opt.max_buffered) {  // the encoder stopped reading: same rule as a slow client
-      srv_.m.cancels.at(vc::lbl({{"reason", "slow_encoder"}})).fetch_add(1);
-      cancel_backend(0);
-      log_done(500, "slow_encoder");
-      done_ = true;
-      stop_encoder(true);
-      return abort_connection();
-    }
+    enc_q_.push_back(std::move(b));  // no limit: a fast model can be done before FFmpeg is, as with WAV above
     return enc_write_next();
   }
   emit_audio(std::move(b));
@@ -1303,6 +1291,14 @@ void HttpSession::emit_audio(std::string&& b) {
     cancel_backend(0);
     return deliver_done(MM_ERR_INTERNAL, vc::Error::make(MM_ERR_INTERNAL, 500, "invalid_pcm",
                                                          "backend PCM framing is invalid").to_json());
+  }
+  // A slow reader: stop the engine work, drop the connection. `b` does not count, because one answer can be larger.
+  if (outq_bytes_ > srv_.opt.max_buffered) {
+    srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
+    cancel_backend(0);
+    log_done(499, "slow_reader");
+    done_ = true;
+    return abort_connection();
   }
   if (!headers_sent_) begin_stream(sse_ ? "text/event-stream" : ctype_.empty() ? "application/octet-stream" : ctype_);
   if (!t_first_) {
@@ -1316,13 +1312,6 @@ void HttpSession::emit_audio(std::string&& b) {
     enqueue(chunk("data: " + json{{"type", "speech.audio.delta"}, {"audio", vc::base64(b)}}.dump() + "\n\n"));
   else
     enqueue(chunk(b));
-  if (outq_bytes_ > srv_.opt.max_buffered) {  // slow reader: stop the engine work, drop the connection
-    srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
-    cancel_backend(0);
-    log_done(499, "slow_reader");
-    done_ = true;
-    abort_connection();
-  }
 }
 
 void HttpSession::deliver_event(const json& ev) {
