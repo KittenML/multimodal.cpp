@@ -632,11 +632,13 @@ class Instance final : public ModelInstance {
     whisper_context* context = nullptr;
     if (Status status = context_for(want_words, &context); !status.ok()) return status;
     // whisper.cpp regrows its KV cache for more beams than before and cannot recover if that fails, so ask first.
+    const int decoders = job.temperature > 0 ? 1 : job.beam;  // whisper.cpp samples with one decoder
     int& beams = context == words_context_.get() ? words_beams_ : beams_;
-    if (job.beam > beams) {
-      constexpr uint64_t kRegrowBytes = uint64_t{256} << 20;  // turbo's cache for 8 beams is about 100 MiB
-      if (const uint64_t free = free_memory_bytes(source_); free < kRegrowBytes)
-        return no_memory(source_, "for beam_size " + std::to_string(job.beam), kRegrowBytes, free);
+    if (decoders > beams) {
+      // The new cache holds decoders + 2 copies of turbo's 10 MiB; the old one is freed first, which is the margin.
+      const uint64_t need = static_cast<uint64_t>(decoders + 2) * (10 << 20);
+      if (const uint64_t free = free_memory_bytes(source_); free < need)
+        return no_memory(source_, "for beam_size " + std::to_string(job.beam), need, free);
     }
     auto params = whisper_full_default_params(job.beam == 1 ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
     params.n_threads = options_.threads;
@@ -680,7 +682,7 @@ class Instance final : public ModelInstance {
       (void)(context == words_context_.get() ? words_context_ : context_).release();
       beams = 1;
     } else if (rc == 0 && whisper_full_n_segments(context) > 0) {  // the decoder ran, so the cache holds this many
-      beams = std::max(beams, job.temperature > 0 ? 1 : job.beam);  // sampling uses one
+      beams = std::max(beams, decoders);
     }
     if (const auto status = job.result(); status != MM_OK)
       return Status::Error(status, "Whisper transcription cancelled or expired");
