@@ -239,7 +239,7 @@ export function correct(el) {
 
 // Copies for other programs
 const stamp = (seconds, point) => new Date(Math.round(seconds * 1000)).toISOString().slice(11, 23).replace(".", point);
-const FILES = {
+export const FILES = {
   txt: take => take.lines.map(line => line.text).join("\n") + "\n",
   srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${line.text}\n`).join("\n"),
   vtt: take => "WEBVTT\n\n" + take.lines.map(line => `${stamp(line.start, ".")} --> ${stamp(line.end, ".")}\n${line.text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n"),
