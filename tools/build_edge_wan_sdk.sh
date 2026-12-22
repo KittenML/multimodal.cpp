@@ -275,6 +275,8 @@ if [[ $gpu == rocm && $ltx_compact == 1 ]]; then
     patches+=(edge_ltx_hip_ring_slot_failure.patch edge_ltx_graph_cut_keep_compute.patch)
     # The runner also serves Wan: keep its output, the fused modulation kernels are for LTX only on HIP.
     patches+=(edge_ltx_hip_wan_modulation.patch)
+    # A text encoder that runs out of GPU memory fails its request, not the server.
+    patches+=(edge_ltx_rocm_gemma_allocation_failure.patch)
     ggml_patches+=(edge_ggml_hip_mmq_bias.patch)  # FA MMA and im2col_3d are in the ROCm base list
     # The compact route keeps 13 GB and more on the card. Under WSL, load the weights in blocks of 512 MiB at most: on one of
     # five RX 9070 XT PCs the driver hung on larger ones. Native Linux keeps one block per buffer.
