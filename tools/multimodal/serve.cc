@@ -142,6 +142,7 @@ class RunnerPool {
     std::list<socket_t> waiters;
     bool busy = false;
     bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
+    bool phone = false;
   };
 
  public:
@@ -265,6 +266,7 @@ class RunnerPool {
             auto runner = start_runner(precision.runner, path, options);
             lock.lock();
             slot.runner.emplace(std::move(runner));
+            slot.phone = !device.phone.empty();
             break;
           } catch (const RunnerError& ex) {
             using LoadFailure = RunnerError::LoadFailure;
@@ -313,7 +315,7 @@ class RunnerPool {
       // Memory is reserved from the start of a load to the end of an unload.
       if (!slot.runner && !(slot.memory_gb > 0)) continue;
       const char* state = slot.unloading ? "unloading" : !slot.runner ? "loading"
-                          : !runner_alive(*slot.runner) ? "exited" : idle(slot) ? "idle" : "busy";
+                          : !slot.phone && !runner_alive(*slot.runner) ? "exited" : idle(slot) ? "idle" : "busy";
       json entry = {{"id", key}, {"object", "model"},
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
                     {"state", state}};
@@ -381,7 +383,7 @@ class RunnerPool {
       victims.push_back(&slot);
     }
     // Claim the idle runners before unload releases the mutex to stop each process.
-    for (auto* slot : victims) slot->busy = true;
+    for (auto* slot : victims) slot->busy = slot->unloading = true;
     for (auto* slot : victims) {
       unload(*slot, lock);
       slot->busy = false;
