@@ -227,6 +227,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_async_view_refresh.patch)
         # Read back only the prompt's real tokens from the text encoder, not its padding to 1,024: less host memory.
         patches+=(edge_ltx_gemma_trim_hidden.patch)
+        # A text encoder that runs out of GPU memory fails its request, not the server.
+        patches+=(edge_ltx_gemma_allocation_failure.patch)
         # Keep the DiT on the GPU between steps in more cases: size the I2V residency check from the per-frame graph that
         # runs and, when the weights still miss the budget, release what earlier clips left allocated.
         patches+=(edge_ltx_residency_fit.patch)
@@ -247,6 +249,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         # Use the ring only when its weights and the compute buffer fit in the memory that is free at the start of the clip. On a
         # nearly full card plain streaming needs less memory and is faster than a ring whose buffers are refused.
         patches+=(edge_ltx_ring_if_it_fits.patch)
+        # Use the ring with the server's "offload" option and after a refused upload of the whole DiT too, and free its buffers
+        # when a pass fails.
+        patches+=(edge_ltx_ring_failures.patch)
         # Keep Gemma's token table in its file type in host memory and send only the prompt's rows to the GPU, as Metal does
         # (3,840 MiB F32 for the Q4_K pack), and leave it out of the staged weights.
         patches+=(edge_ltx_gemma_host_embed_cuda.patch)
