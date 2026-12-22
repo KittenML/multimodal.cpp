@@ -105,7 +105,8 @@ Android wheel (in kitten_inference_tts08.libs/):
 Linux builds with OpenMP (the Multimodal.cpp Linux x86-64, x86-64 CUDA and arm64 packages):
 
 - libgomp (the GNU OpenMP runtime, part of the GCC runtime libraries) is linked
-  statically from the compiler's libgomp.a. GNU General Public License
+  statically from the compiler's libgomp.a on Linux arm64, and shipped as
+  libgomp.so.1 next to the runner on Linux x86-64. GNU General Public License
   version 3 with the GCC Runtime Library Exception version 3.1
   (https://www.gnu.org/licenses/gcc-exception-3.1.html), which allows
   combining it with code under any licence. Copyright Free Software
