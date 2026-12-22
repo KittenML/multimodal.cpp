@@ -31,6 +31,12 @@
       "default_on": [],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 22.2,
+          "memory_gb_source": "estimate"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -41,7 +47,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "fp32", "quant": "none"},
         "$backend": {
@@ -50,7 +57,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -58,7 +66,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
@@ -71,6 +80,13 @@
       "default_on": ["cpu", "cuda", "rocm"],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 22.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak at 2048x2048 on a 24 GB card; denoising layers stay in the memory that is free, and 5.3 GB are enough"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -81,7 +97,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "bf16", "quant": "none"},
         "$backend": {
@@ -90,7 +107,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -98,7 +116,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
@@ -109,6 +128,12 @@
       "default_on": [],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 22.2,
+          "memory_gb_source": "estimate"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -119,7 +144,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "fp16", "quant": "none"},
         "$backend": {
@@ -128,7 +154,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -136,7 +163,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
@@ -149,6 +177,12 @@
       "default_on": [],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 22.2,
+          "memory_gb_source": "estimate"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -159,7 +193,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "q8_0", "quant": "q8_0"},
         "$backend": {
@@ -168,7 +203,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -176,7 +212,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
@@ -189,6 +226,12 @@
       "default_on": [],
       "files": [],
       "memory_gb": 0,
+      "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 12.6,
+          "memory_gb_source": "estimate"
+        }
+      },
       "server_config": {
         "name": "minimax-h3-image",
         "backend": "minimax-h3-image",
@@ -199,7 +242,8 @@
           "device": "CUDA0",
           "resident_activations": true,
           "pin_denoising_weights": true,
-          "resident_denoising_layers": 0
+          "fused_attention": true,
+          "offload": "auto"
         },
         "identity": {"dtype": "q4_k", "quant": "q4_k"},
         "$backend": {
@@ -208,7 +252,8 @@
               "device": "CPU",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           },
           "rocm": {
@@ -216,7 +261,8 @@
               "device": "ROCm0",
               "resident_activations": null,
               "pin_denoising_weights": null,
-              "resident_denoising_layers": null
+              "fused_attention": null,
+              "offload": null
             }
           }
         }
