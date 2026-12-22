@@ -98,7 +98,7 @@ index 65402b6..a0a50b5 100644
  #include "parallel/sp_parallel.hpp"
  
  namespace WAN {
-@@ -2090,6 +2091,23 @@ namespace WAN {
+@@ -2090,6 +2091,24 @@ namespace WAN {
          return attn;
      }
  
@@ -106,7 +106,8 @@ index 65402b6..a0a50b5 100644
 +    // materializing any of them, and norm + SiLU straight to F16. The ROCm backend runs them on GPUs with cooperative
 +    // matrices; everything else keeps the portable graph.
 +    __STATIC_INLINE__ bool fused_vae_nodes_supported(GGMLRunnerContext* ctx) {
-+        if (ctx->backend == nullptr || !sd_backend_is(ctx->backend, "ROCm") || ctx->circular_x_enabled || ctx->circular_y_enabled) {
++        if (ctx->backend == nullptr || !sd_backend_is(ctx->backend, "ROCm") || ctx->circular_x_enabled || ctx->circular_y_enabled ||
++            !ggml_ext_env_flag_enabled("ED_WAN_FUSED_VAE")) {  // off: equal requests did not always give equal frames on an RX 7900 XTX
 +            return false;
 +        }
 +        ggml_context* tmp = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
@@ -122,7 +123,7 @@ index 65402b6..a0a50b5 100644
      class CausalConv3d : public GGMLBlock {
      protected:
          int64_t in_channels;
-@@ -2136,6 +2154,10 @@ namespace WAN {
+@@ -2136,6 +2155,10 @@ namespace WAN {
              if (bias) {
                  b = params["bias"];
              }
@@ -133,7 +134,7 @@ index 65402b6..a0a50b5 100644
  
              int lp0 = std::get<2>(padding);
              int rp0 = std::get<2>(padding);
-@@ -2178,6 +2200,16 @@ namespace WAN {
+@@ -2178,6 +2201,16 @@ namespace WAN {
                                      std::get<2>(dilation), std::get<1>(dilation), std::get<0>(dilation),
                                      use_direct);
          }
@@ -150,7 +151,7 @@ index 65402b6..a0a50b5 100644
      };
  
      class RMS_norm : public UnaryBlock {
-@@ -2220,6 +2252,27 @@ namespace WAN {
+@@ -2220,6 +2253,27 @@ namespace WAN {
  
              return h;
          }
@@ -178,7 +179,7 @@ index 65402b6..a0a50b5 100644
      };
  
      class Resample : public GGMLBlock {
-@@ -2232,15 +2285,15 @@ namespace WAN {
+@@ -2232,15 +2286,15 @@ namespace WAN {
              : dim(dim), mode(mode) {
              if (mode == "upsample2d") {
                  if (wan2_2) {
@@ -198,7 +199,7 @@ index 65402b6..a0a50b5 100644
                  }
                  blocks["time_conv"] = std::shared_ptr<GGMLBlock>(new CausalConv3d(dim, dim * 2, {3, 1, 1}, {1, 1, 1}, {1, 0, 0}));
              } else if (mode == "downsample2d") {
-@@ -2260,8 +2313,9 @@ namespace WAN {
+@@ -2260,8 +2314,9 @@ namespace WAN {
                               int64_t b,
                               std::vector<ggml_tensor*>& feat_cache,
                               int& feat_idx,
@@ -210,7 +211,7 @@ index 65402b6..a0a50b5 100644
              GGML_ASSERT(b == 1);
              int64_t c = x->ne[3] / b;
              int64_t t = x->ne[2];
-@@ -2303,6 +2357,9 @@ namespace WAN {
+@@ -2303,6 +2358,9 @@ namespace WAN {
              }
  
              t = x->ne[2];
@@ -220,7 +221,7 @@ index 65402b6..a0a50b5 100644
              if (mode != "none") {
                  auto resample_1 = std::dynamic_pointer_cast<Conv2d>(blocks["resample.1"]);
  
-@@ -2408,6 +2465,16 @@ namespace WAN {
+@@ -2408,6 +2466,16 @@ namespace WAN {
              GGML_ASSERT(out_channels * factor % in_channels == 0);
              repeats = out_channels * factor / in_channels;
          }
@@ -237,7 +238,7 @@ index 65402b6..a0a50b5 100644
          ggml_tensor* forward(GGMLRunnerContext* ctx,
                               ggml_tensor* x,
                               bool first_chunk = false,
-@@ -2470,7 +2537,8 @@ namespace WAN {
+@@ -2470,7 +2538,8 @@ namespace WAN {
                               int& feat_idx) {
              // x: [b*c, t, h, w]
              GGML_ASSERT(b == 1);
@@ -247,7 +248,7 @@ index 65402b6..a0a50b5 100644
              if (in_dim != out_dim) {
                  auto shortcut = std::dynamic_pointer_cast<CausalConv3d>(blocks["shortcut"]);
  
-@@ -2480,7 +2548,7 @@ namespace WAN {
+@@ -2480,7 +2549,7 @@ namespace WAN {
              for (int i = 0; i < 7; i++) {
                  if (i == 0 || i == 3) {  // RMS_norm
                      auto layer = std::dynamic_pointer_cast<RMS_norm>(blocks["residual." + std::to_string(i)]);
@@ -256,7 +257,7 @@ index 65402b6..a0a50b5 100644
                  } else if (i == 2 || i == 6) {  // CausalConv3d
                      auto layer = std::dynamic_pointer_cast<CausalConv3d>(blocks["residual." + std::to_string(i)]);
  
-@@ -2495,18 +2563,19 @@ namespace WAN {
+@@ -2495,18 +2564,19 @@ namespace WAN {
                                                    2);
                          }
  
@@ -279,7 +280,7 @@ index 65402b6..a0a50b5 100644
              return x;
          }
      };
-@@ -2620,9 +2689,13 @@ namespace WAN {
+@@ -2620,9 +2690,13 @@ namespace WAN {
              if (up_flag) {
                  std::string block_name = "upsamples." + std::to_string(i);
                  auto block             = std::dynamic_pointer_cast<Resample>(blocks[block_name]);
@@ -294,7 +295,7 @@ index 65402b6..a0a50b5 100644
                  auto shortcut     = avg_shortcut->forward(ctx, x_copy, chunk_idx == 0, b);
  
                  x = ggml_add(ctx->ggml_ctx, x, shortcut);
-@@ -2835,8 +2908,12 @@ namespace WAN {
+@@ -2835,8 +2909,12 @@ namespace WAN {
              // sd::ggml_graph_cut::mark_graph_cut(x, "wan_vae.encoder.mid", "x");
  
              // head
@@ -309,7 +310,7 @@ index 65402b6..a0a50b5 100644
              if (feat_cache.size() > 0) {
                  int idx      = feat_idx;
                  auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
-@@ -3009,8 +3086,12 @@ namespace WAN {
+@@ -3009,8 +3087,12 @@ namespace WAN {
              }
  
              // head
@@ -324,7 +325,7 @@ index 65402b6..a0a50b5 100644
              if (feat_cache.size() > 0) {
                  int idx      = feat_idx;
                  auto cache_x = ggml_ext_slice(ctx->ggml_ctx, x, 2, -CACHE_T, x->ne[2]);
-@@ -3338,6 +3419,18 @@ namespace WAN {
+@@ -3338,6 +3420,18 @@ namespace WAN {
              return gf;
          }
  
