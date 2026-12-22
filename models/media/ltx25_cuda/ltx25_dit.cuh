@@ -514,16 +514,23 @@ void run_block(const Block& b, const Cond& c, const Work& w, Blas& blas, cudaStr
             gemm(a, x, N, EpiGelu<Input>{(Input*)w.Xf, a.M, bias});
     };
     auto norm = [&](const float* x, int N, int D, NormOut o, NormOut p = {}) {
-        ltx_norm_mod<Input, true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
+        if (kBF16)
+            ltx_norm_mod_bf16<true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
+        else
+            ltx_norm_mod<Input, true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
     };
     auto context = [&](const float* x, int N, int D, NormOut o) {
-        ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
+        if (kBF16)
+            ltx_norm_mod_bf16<false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
+        else
+            ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
     };
     auto norm_rope = [&](int DH, int D, const NormRope& q, const NormRope& k) {
+        const auto run = [&](auto* kernel) { kernel<<<q.N + k.N, 128, 0, st>>>(q, k, D); };
         if (DH == 128)
-            ltx_qk_norm_rope<128><<<q.N + k.N, 128, 0, st>>>(q, k, D);
+            run(kBF16 ? ltx_qk_norm_rope_bf16<128> : ltx_qk_norm_rope<128>);
         else
-            ltx_qk_norm_rope<64><<<q.N + k.N, 128, 0, st>>>(q, k, D);
+            run(kBF16 ? ltx_qk_norm_rope_bf16<64> : ltx_qk_norm_rope<64>);
     };
     // A GEMM that makes q or k. For BF16 their norm and rotary embedding read them from cuBLAS's output.
     auto project = [&](const Mat& a, const void* x, int N, const EpiProj& e, NormRope q, NormRope k) {

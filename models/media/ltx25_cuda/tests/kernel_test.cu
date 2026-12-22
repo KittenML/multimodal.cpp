@@ -283,7 +283,11 @@ static void kernels(const char* format) {
         for (int n = 0; n < N; ++n)
             for (int d = 0; d < D; ++d)
                 y[(size_t)n * D + d] = nx[(size_t)n * D + d] * (1.f + scale.at(row[n], d)) + shift.at(row[n], d);
-        ltx_norm_mod<X, true><<<N, 128>>>(up(x), D, 1, NormOut{scale.ada, shift.ada, o}, NormOut{});
+        const NormOut out{scale.ada, shift.ada, o};
+        if (kBF16)
+            ltx_norm_mod_bf16<true><<<N, 128>>>(up(x), D, 1, out, NormOut{});
+        else
+            ltx_norm_mod<X, true><<<N, 128>>>(up(x), D, 1, out, NormOut{});
         check("norm + modulation", dense(down(o, input_size<X>(N, D)), N, D), dense(input<X>(y, N, D), N, D), 1e-3);
     }
     const std::vector<X> hx = input<X>(x, N, D);
@@ -385,7 +389,10 @@ static void kernels(const char* format) {
         NormRope b = a;
         b.out = hk;
         b.cs = b.sn = nullptr;
-        ltx_qk_norm_rope<DH><<<2 * N, 128>>>(a, b, D);
+        if (kBF16)
+            ltx_qk_norm_rope_bf16<DH><<<2 * N, 128>>>(a, b, D);
+        else
+            ltx_qk_norm_rope<DH><<<2 * N, 128>>>(a, b, D);
         V yq((size_t)N * D), yk(yq.size());
         for (int n = 0; n < N; ++n)
             for (int h = 0; h < H; ++h)

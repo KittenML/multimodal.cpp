@@ -61,6 +61,11 @@ __device__ __forceinline__ void store(bf16* X, int D, int n, int k32, const floa
     }
 }
 
+__device__ __forceinline__ uint2 to_bf16(float a, float b, float c, float d) {
+    const __nv_bfloat162 l = __floats2bfloat162_rn(a, b), h = __floats2bfloat162_rn(c, d);
+    return make_uint2(*(const uint32_t*)&l, *(const uint32_t*)&h);
+}
+
 // ---- 1. RMS norm + (1 + scale) * x + shift, up to two differently modulated outputs of the same input ----
 struct NormOut {
     Ada scale, shift;
@@ -136,6 +141,25 @@ struct EpiProj {
 #pragma unroll
         for (int i = 0; i < 8; ++i) ((float4*)f)[i] = make_float4(y[i * 4], y[i * 4 + 1], y[i * 4 + 2], y[i * 4 + 3]);
     }
+    // the same for 4 values, after a BF16 GEMM
+    __device__ __forceinline__ void operator()(int m, int n, float4 y) const {
+        const float4 b = *(const float4*)(bias + m);
+        y = make_float4(y.x + b.x, y.y + b.y, y.z + b.z, y.w + b.w);
+        float* f = q + (size_t)n * D + m - oq;
+        if (og >= 0 && m >= og) {
+            f = g + (size_t)n * 32 + m - og;
+            y = make_float4(2.f / (1.f + expf(-y.x)), 2.f / (1.f + expf(-y.y)), 2.f / (1.f + expf(-y.z)),
+                            2.f / (1.f + expf(-y.w)));
+        } else if (ov >= 0 && m >= ov) {
+            const int d = m - ov, h = d / DH, H = D / DH;
+            const half2 l = __floats2half2_rn(y.x, y.y), u = __floats2half2_rn(y.z, y.w);
+            *(uint2*)(v + ((size_t)((n / T) * H + h) * T + n % T) * DH + d % DH) =
+                make_uint2(*(const uint32_t*)&l, *(const uint32_t*)&u);
+            return;
+        } else if (ok >= 0 && m >= ok)
+            f = k + (size_t)n * D + m - ok;
+        *(float4*)f = y;
+    }
 };
 // x += (y + bias) * gate. All loads come before the first store: alternating 16-byte loads and stores of the same rows
 // cost 4x (1464 vs 349 us)
@@ -166,6 +190,17 @@ struct EpiResid {
             p[i] = make_float4(fmaf(y[i * 4], w[i].x, a[i].x), fmaf(y[i * 4 + 1], w[i].y, a[i].y),
                                fmaf(y[i * 4 + 2], w[i].z, a[i].z), fmaf(y[i * 4 + 3], w[i].w, a[i].w));
     }
+    // the same for 4 values, after a BF16 GEMM
+    __device__ __forceinline__ void operator()(int m, int n, float4 y) const {
+        float4* p = (float4*)(x + (size_t)n * D + m);
+        const float4 a = *p, t = *(const float4*)(gate.t + m), g = *(const float4*)(gate.mod(n) + m);
+        if (bias) {
+            const float4 b = *(const float4*)(bias + m);
+            y = make_float4(y.x + b.x, y.y + b.y, y.z + b.z, y.w + b.w);
+        }
+        *p = make_float4(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
+                         fmaf(y.w, t.w + g.w, a.w));
+    }
 };
 // GELU (tanh form) then quantize for the second feed-forward GEMM: the wide F32 intermediate never touches memory
 template <class X>
@@ -180,6 +215,14 @@ struct EpiGelu {
             y[i] = 0.5f * a * (1.f + tanhf(0.7978845608028654f * (a + 0.044715f * a * a * a)));
         }
         store(out, D, n, m >> 5, y);
+    }
+    __device__ __forceinline__ void operator()(int m, int n, float4 y) const {
+        const auto gelu = [](float a) {
+            return 0.5f * a * (1.f + tanhf(0.7978845608028654f * (a + 0.044715f * a * a * a)));
+        };
+        const float4 b = bias ? *(const float4*)(bias + m) : make_float4(0.f, 0.f, 0.f, 0.f);
+        *(uint2*)((bf16*)out + (size_t)n * D + m) =
+            to_bf16(gelu(y.x + b.x), gelu(y.y + b.y), gelu(y.z + b.z), gelu(y.w + b.w));
     }
 };
 
@@ -329,14 +372,13 @@ inline int gemm_threads() {
     }();
     return threads;
 }
-// The epilogue of a BF16 GEMM whose F32 output y[n][M] cuBLAS has written, for the rows from m0 on
+// The epilogue of a BF16 GEMM whose F32 output y[n][M] cuBLAS has written, for the rows from m0 on. Neighbouring
+// threads take neighbouring float4s, so one load of a warp touches 4 cache lines. With 32 values in a row for each
+// thread, as in Q8_0 blocks, it touches 32: EpiResid then ran at 690 instead of 2020 GB/s on an RTX PRO 6000.
 template <class Epi>
 __global__ __launch_bounds__(128) void ltx_epilogue(const float* __restrict__ y, int M, int m0, Epi epi) {
-    for (int m = m0 + threadIdx.x * 32; m < M; m += blockDim.x * 32) {
-        float v[32];
-        rd32(v, y + (size_t)blockIdx.x * M + m);
-        epi(m, blockIdx.x, v);
-    }
+    for (int m = m0 + threadIdx.x * 4; m < M; m += blockDim.x * 4)
+        epi(m, blockIdx.x, *(const float4*)(y + (size_t)blockIdx.x * M + m));
 }
 
 // ---- 4. RMS norm (learned weight) + split rotary embedding + round to F16 [batch*head][t][d] ----
@@ -571,5 +613,114 @@ __global__ __launch_bounds__(256, 1) void ltx_attn(const half* __restrict__ Q, c
             for (int i = 0; i < 32; ++i) y[i] *= g;
             store(out, H * DH, n, h * (DH / 32) + c, y);
         }
+    }
+}
+
+// ---- 6. BF16: sections 1 and 4 with the threads laid out as in ltx_epilogue ----
+// The arithmetic and the order of the sums are the same, so the results are the same bits.
+template <bool NORM>
+__global__ __launch_bounds__(128) void ltx_norm_mod_bf16(const float* __restrict__ x, int D, int nout, NormOut o0,
+                                                         NormOut o1) {
+    __shared__ __align__(16) float row[4096];
+    __shared__ float part[4];
+    const int n = blockIdx.x, i = threadIdx.x;
+    float4 v[8];
+    float inv = 1.f;
+#pragma unroll
+    for (int j = 0; j < 8; ++j)
+        if (j * 512 < D) {
+            v[j] = ((const float4*)(x + (size_t)n * D))[j * 128 + i];
+            if (NORM) ((float4*)row)[j * 128 + i] = v[j];
+        }
+    if (NORM) {
+        __syncthreads();
+        float ms = 0.f;
+        if (i * 32 < D) {
+            float a[32];
+            rd32(a, row + i * 32);
+#pragma unroll
+            for (int j = 0; j < 32; ++j) ms = fmaf(a[j], a[j], ms);
+        }
+#pragma unroll
+        for (int s = 16; s; s >>= 1) ms += __shfl_xor_sync(~0u, ms, s);
+        if ((i & 31) == 0) part[i >> 5] = ms;
+        __syncthreads();
+        inv = rsqrtf((part[0] + part[1] + part[2] + part[3]) / D + 1e-6f);
+    }
+#pragma unroll
+    for (int o = 0; o < 2; ++o) {
+        if (o >= nout) break;
+        const NormOut& a = o ? o1 : o0;
+        const float4 *c0 = (const float4*)a.scale.t, *c1 = (const float4*)a.scale.mod(n),
+                     *h0 = (const float4*)a.shift.t, *h1 = (const float4*)a.shift.mod(n);
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+            if (j * 512 < D) {
+                const int c = j * 128 + i;
+                const float4 s0 = c0[c], s1 = c1[c], t0 = h0[c], t1 = h1[c];
+                ((uint2*)((bf16*)a.out + (size_t)n * D))[c] =
+                    to_bf16(fmaf(v[j].x * inv, 1.f + (s0.x + s1.x), t0.x + t1.x),
+                            fmaf(v[j].y * inv, 1.f + (s0.y + s1.y), t0.y + t1.y),
+                            fmaf(v[j].z * inv, 1.f + (s0.z + s1.z), t0.z + t1.z),
+                            fmaf(v[j].w * inv, 1.f + (s0.w + s1.w), t0.w + t1.w));
+            }
+    }
+}
+template <int DH>
+__global__ __launch_bounds__(128) void ltx_qk_norm_rope_bf16(NormRope q, NormRope k, int D) {
+    __shared__ __align__(16) float row[4096];
+    __shared__ float part[4];
+    const bool isq = blockIdx.x < q.N;
+    const int n = isq ? blockIdx.x : blockIdx.x - q.N;
+    const NormRope r = {isq ? q.in : k.in,   isq ? q.w : k.w, isq ? q.cs : k.cs, isq ? q.sn : k.sn,
+                        isq ? q.out : k.out, 0,               isq ? q.T : k.T,   isq ? q.row : k.row,
+                        isq ? q.bias : k.bias};
+    constexpr int h2 = DH / 2, P = DH / 8;
+    const int i = threadIdx.x, H = D / DH, t = n % r.T;
+    const float* in = r.in + (size_t)n * r.row;
+    // chunk c: values o to o + 3 of the first half of head h; each turns with its partner in the second half
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int c = j * 128 + i, h = c * 4 / h2, at = h * DH + c * 4 % h2;
+        if (c * 8 >= D) break;
+#pragma unroll
+        for (int l = 0; l < 2; ++l) {
+            float4 v = *(const float4*)(in + at + l * h2);
+            if (r.bias) {
+                const float4 b = *(const float4*)(r.bias + at + l * h2);
+                v = make_float4(v.x + b.x, v.y + b.y, v.z + b.z, v.w + b.w);
+            }
+            *(float4*)(row + at + l * h2) = v;
+        }
+    }
+    __syncthreads();
+    float ms = 0.f;
+    const float* a = row + i * P / h2 * DH + i * P % h2;
+#pragma unroll
+    for (int e = 0; e < P; ++e) ms = fmaf(a[e], a[e], fmaf(a[e + h2], a[e + h2], ms));
+#pragma unroll
+    for (int s = 16; s; s >>= 1) ms += __shfl_xor_sync(~0u, ms, s);
+    if ((i & 31) == 0) part[i >> 5] = ms;
+    __syncthreads();
+    const float inv = rsqrtf((part[0] + part[1] + part[2] + part[3]) / D + 1e-6f);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int c = j * 128 + i, h = c * 4 / h2, o = c * 4 % h2, at = h * DH + o;
+        if (c * 8 >= D) break;
+        const float4 x = *(const float4*)(row + at), y = *(const float4*)(row + at + h2),
+                     u = *(const float4*)(r.w + at), v = *(const float4*)(r.w + at + h2);
+        float4 g = make_float4(x.x * inv * u.x, x.y * inv * u.y, x.z * inv * u.z, x.w * inv * u.w),
+               b = make_float4(y.x * inv * v.x, y.y * inv * v.y, y.z * inv * v.z, y.w * inv * v.w);
+        if (r.cs) {
+            const size_t f = ((size_t)h * r.T + t) * h2 + o;
+            const float4 cs = *(const float4*)(r.cs + f), sn = *(const float4*)(r.sn + f), p = g;
+            g = make_float4(p.x * cs.x - b.x * sn.x, p.y * cs.y - b.y * sn.y, p.z * cs.z - b.z * sn.z,
+                            p.w * cs.w - b.w * sn.w);
+            b = make_float4(b.x * cs.x + p.x * sn.x, b.y * cs.y + p.y * sn.y, b.z * cs.z + p.z * sn.z,
+                            b.w * cs.w + p.w * sn.w);
+        }
+        half* z = r.out + ((size_t)((n / r.T) * H + h) * r.T + t) * DH + o;
+        *(uint2*)z = make_uint2(pack2(g.x, g.y), pack2(g.z, g.w));
+        *(uint2*)(z + h2) = make_uint2(pack2(b.x, b.y), pack2(b.z, b.w));
     }
 }
