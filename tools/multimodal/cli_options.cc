@@ -381,7 +381,7 @@ CliOptions parse_cli(int argc, char** argv) {
   const bool router = stop || options.command == "ps";  // talks to a running serve
   const bool model_command = run || options.command == "pull" || options.command == "rm" ||
                              options.command == "show";
-  if (!model_command && !serve && !list && !router) usage("unknown command '" + options.command + "'");
+  if (!model_command && !serve && !list && !router && options.command != "mcp") usage("unknown command '" + options.command + "'");
   bool has_positional = false;
   bool literal = false;
   for (int i = 2; i < argc; ++i) {

@@ -35,6 +35,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -88,7 +89,8 @@ constexpr std::string_view help =
     "  stop  <model[:precision]>               Unload a model from serve\n"
     "  list  [--all] [--device iphone]         List cached or available models\n"
     "  show  <model>                           Show model capabilities\n"
-    "  rm    <model[:precision]>               Remove cached weights\n\n"
+    "  rm    <model[:precision]>               Remove cached weights\n"
+    "  mcp                                    Tools for an assistant that starts this command\n\n"
     "Run options:\n"
     "  --in role=file      --set key=value    --task name\n"
     "  --device cpu|cuda:N|rocm:N|metal|iphone[:UDID]\n"
@@ -176,10 +178,7 @@ void render_catalog(const Catalog& catalog, const fs::path& home, const fs::path
   std::vector<std::string> pulled;
   json models = json::array();
   const auto cached = [&](const Model& model, const Precision& precision) {
-    if (!phone) {
-      return needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
-                                                : files_cached(files_dir, precision.files);
-    }
+    if (!phone) return mm::pulled(home, files_dir, model, precision);
     return !precision.files.empty() && std::all_of(precision.files.begin(), precision.files.end(), [&](const std::string& file) {
       return std::find(phone->begin(), phone->end(), file) != phone->end();
     });
@@ -472,6 +471,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   download.progress = progress;
   download.reuse_verification = options.command == "run";
   download.interrupted = interrupted;
+  download.offline = std::getenv("MULTIMODAL_MCP_CALL");
   // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
   // needed and would need the network.
   const auto pull = needs_conversion(*model, precision) ? PullResult{}
@@ -715,14 +715,30 @@ int main(int argc, char** argv) {
     if (iphone::requested(options.device)) set_target_platform(iphone::cpu_platform, iphone::cpu_cores);
     const auto catalog = Catalog::load(catalog_dir());
     if (options.command == "serve") return start_serve(options, catalog);
+#ifdef SIGPIPE
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+    if (options.command == "mcp") {
+      if (terminal(stdin)) std::cerr << "An assistant starts this command itself, for example: claude mcp add multimodal -- multimodal mcp\n";
+      const auto home = multimodal_home();
+      return mcp_main(catalog, home, release_files_dir(home));
+    }
     std::signal(SIGINT, on_interrupt);
     std::signal(SIGTERM, on_interrupt);
 #ifdef SIGHUP
     std::signal(SIGHUP, [](int) { std::_Exit(130); });
 #endif
-#ifdef SIGPIPE
-    std::signal(SIGPIPE, SIG_IGN);
+    if (std::getenv("MULTIMODAL_MCP_CALL")) {  // `multimodal mcp` started this run
+      std::thread([] {
+        char byte;
+#ifdef _WIN32
+        while (_read(0, &byte, 1) > 0) {}
+#else
+        while (read(0, &byte, 1) > 0) {}
 #endif
+        on_interrupt(0);
+      }).detach();
+    }
     const auto home = multimodal_home();
     const auto files = release_files_dir(home);
     if (options.command == "list") {
