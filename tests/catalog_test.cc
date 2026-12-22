@@ -173,11 +173,14 @@ int main(int argc, char** argv) {
     const auto& wan = find(catalog, "wan2.2-ti2v-5b");
     for (const auto& [tag, precision] : wan.precisions)
       for (const auto& backend : precision.backends) {
+        const bool slow = backend == "cpu" || backend == "metal";
         const auto defaults = mm::runner_config(wan, precision, backend, path).at("models").at(0).at("defaults");
-        require(defaults.at("num_frames") == mm::param_default(wan.params.at("frames"), backend) &&
-                    defaults.at("num_frames") == (backend == "cpu" || backend == "metal" ? 9 : 49) &&
-                    defaults.at("steps") == 20 && mm::param_default(wan.params.at("steps"), backend) == 20,
-                "Wan " + tag + " on " + backend + " should make a watchable clip by default");
+        for (const auto& [name, value] : std::map<std::string, int>{
+                 {"width", slow ? 512 : 768}, {"height", slow ? 320 : 448}, {"frames", slow ? 9 : 49},
+                 {"steps", 20}, {"guidance_scale", 5}, {"flow_shift", 5}})
+          require(mm::param_default(wan.params.at(name), backend) == value &&
+                      defaults.at(name == "frames" ? "num_frames" : name) == value,
+                  "Wan " + tag + " on " + backend + " should default to a watchable clip: " + name);
       }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",

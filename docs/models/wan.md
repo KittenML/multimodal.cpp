@@ -15,16 +15,16 @@ The HTTP examples use `jq` to extract MP4s.
 
 ### Text to video
 
-Describe a scene and its motion to generate a video. Without settings you get 49 frames (2 seconds) at 512x320 with 20 steps on NVIDIA and AMD cards. On CPUs and Apple silicon, which are far slower, you get 9 frames. Fewer steps are faster but look worse: with 6 steps the picture is blurred. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest.
+Describe a scene and its motion to generate a video. Without settings you get 49 frames (2 seconds) at 768x448 with 20 steps, guidance 5 and flow shift 5 on NVIDIA and AMD cards. On CPUs and Apple silicon, which are far slower, you get 9 frames at 512x320. Fewer steps or a smaller size are faster but look worse. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest.
 
 ```sh
-multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --size 512x320 --set frames=9 --set fps=24 --steps 20 --seed 42 -o kite.mp4
+multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --seed 42 -o kite.mp4
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/clips \
   -H 'Content-Type: application/json' \
-  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","size":"512x320","num_frames":9,"fps":24,"steps":20,"seed":42}' \
+  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","seed":42}' \
   | jq -er .video_b64 | base64 -d > kite.mp4
 ```
 
@@ -33,12 +33,12 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 Use a PNG named `first.png` to guide the first frame on CUDA or ROCm.
 
 ```sh
-multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --size 512x320 --set frames=9 --set fps=24 --steps 20 --seed 42 --in image=first.png -o guided.mp4
+multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --seed 42 --in image=first.png -o guided.mp4
 ```
 
 ```bash
 jq -n --rawfile ref1 <(base64 < first.png | tr -d '\n') \
-  '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","size":"512x320","num_frames":9,"fps":24,"steps":20,"seed":42,"image":$ref1}' \
+  '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","seed":42,"image":$ref1}' \
   | curl -fsS http://127.0.0.1:8000/v1/clips \
   -H 'Content-Type: application/json' --data-binary @- \
   | jq -er .video_b64 | base64 -d > guided.mp4
@@ -46,16 +46,16 @@ jq -n --rawfile ref1 <(base64 < first.png | tr -d '\n') \
 
 ### Flow shift
 
-Set `flow_shift` to adjust the denoising schedule.
+Set `flow_shift` to adjust the denoising schedule. The default is 5, the value of the model's publisher. With 3 and guidance 6 our test clips had blown-out colours and a dot pattern.
 
 ```sh
-multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --size 512x320 --set frames=9 --set fps=24 --steps 20 --seed 42 --set flow_shift=3 -o flow-shift.mp4
+multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --seed 42 --set flow_shift=7 -o flow-shift.mp4
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/clips \
   -H 'Content-Type: application/json' \
-  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","size":"512x320","num_frames":9,"fps":24,"steps":20,"seed":42,"flow_shift":3}' \
+  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","seed":42,"flow_shift":7}' \
   | jq -er .video_b64 | base64 -d > flow-shift.mp4
 ```
 
