@@ -1,0 +1,165 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index 35db6f6..ef98f71 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -2721,6 +2721,28 @@ protected:
+     ggml_context* partial_offload_ctx                   = nullptr;
+     ggml_backend_buffer_t partial_runtime_params_buffer = nullptr;
+     std::vector<std::pair<ggml_tensor*, ggml_tensor*>> partial_offload_pairs;
++
++    // The same three for weights that stay on the device while segmented compute streams the others.
++    ggml_context* resident_ctx_            = nullptr;
++    ggml_backend_buffer_t resident_buffer_ = nullptr;
++    std::vector<std::pair<ggml_tensor*, ggml_tensor*>> resident_pairs_;
++
++    void swap_resident_params() {
++        std::swap(partial_offload_ctx, resident_ctx_);
++        std::swap(partial_runtime_params_buffer, resident_buffer_);
++        std::swap(partial_offload_pairs, resident_pairs_);
++    }
++
++    // The weights that `segment` has to upload: not the ones that already stay on the device.
++    std::vector<ggml_tensor*> streamed_params(ggml_cgraph* gf, const GraphCutSegment& segment) {
++        auto params = sd::ggml_graph_cut::runtime_param_tensors(gf, segment, get_desc().c_str());
++        if (resident_buffer_ != nullptr) {
++            params.erase(std::remove_if(params.begin(), params.end(),
++                                        [](ggml_tensor* t) { return t != nullptr && t->buffer != nullptr && !ggml_backend_buffer_is_host(t->buffer); }),
++                         params.end());
++        }
++        return params;
++    }
+     size_t max_graph_vram_bytes = 0;
+ 
+     // --- P0-A Phase 2-3: async double-buffered weight prefetch ---
+@@ -6880,8 +6902,7 @@ protected:
+             async_seg_params.resize(plan.segments.size());
+             async_cpu_src_.clear();
+             for (size_t i = 0; i < plan.segments.size(); ++i) {
+-                async_seg_params[i] =
+-                    sd::ggml_graph_cut::runtime_param_tensors(gf, plan.segments[i], get_desc().c_str());
++                async_seg_params[i] = streamed_params(gf, plan.segments[i]);
+                 for (ggml_tensor* t : async_seg_params[i]) {
+                     if (t != nullptr) async_cpu_src_.emplace(t, t->data);
+                 }
+@@ -7058,7 +7079,9 @@ protected:
+                 segment_profile.build_ms = t_build_end - t_build_begin;
+             }
+             int64_t t_runtime_param_begin = ggml_time_ms();
+-            auto runtime_param_tensors = sd::ggml_graph_cut::runtime_param_tensors(gf, segment, get_desc().c_str());
++            auto runtime_param_tensors = streamed_params(gf, segment);
++            // Without this, the empty list of a segment that is on the device already would mean "upload every weight".
++            const bool segment_resident = resident_buffer_ != nullptr && runtime_param_tensors.empty();
+             int64_t t_runtime_param_end = ggml_time_ms();
+             if (collect_profile) {
+                 segment_profile.runtime_param_ms = t_runtime_param_end - t_runtime_param_begin;
+@@ -7099,9 +7122,9 @@ protected:
+                                        segment_pre_compute_cb,
+                                        collect_profile ? &execute_profile : nullptr,
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+-                                       /*params_already_resident=*/async_this_segment);
++                                       /*params_already_resident=*/async_this_segment || segment_resident);
+ #else
+-                                       /*params_already_resident=*/false);
++                                       /*params_already_resident=*/segment_resident);
+ #endif
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+ #endif
+@@ -7192,7 +7215,8 @@ public:
+         return false;
+     }
+ 
+-    bool stage_params_for_phase(const std::vector<ggml_tensor*>& tensors) {
++    // stream_others: segmented compute streams every weight that is not in `tensors`.
++    bool stage_params_for_phase(const std::vector<ggml_tensor*>& tensors, bool stream_others = false) {
+         if (tensors.empty()) {
+             return stage_params_for_phase();
+         }
+@@ -7200,11 +7224,22 @@ public:
+             return true;
+         }
+         GGML_ASSERT(!phase_params_pinned_);
+-        phase_params_pinned_ = offload_partial_params(tensors);
+-        return phase_params_pinned_;
++        const bool staged = offload_partial_params(tensors);
++        if (staged && stream_others) {
++            GGML_ASSERT(resident_buffer_ == nullptr);  // a second set would mix with the first
++            swap_resident_params();
++        } else {
++            phase_params_pinned_ = staged;
++        }
++        return staged;
+     }
+ 
+     void release_params_after_phase() {
++        if (resident_buffer_ != nullptr) {
++            restore_partial_params();
++            swap_resident_params();
++            restore_partial_params();
++        }
+         if (!phase_params_pinned_) {
+             return;
+         }
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+index cf589f2..1709f3e 100644
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -684,8 +684,8 @@ struct LTXAVModel : public DiffusionModel {
+     void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors) override { ltx.get_param_tensors(tensors, prefix); }
+     size_t get_params_buffer_size() override { return ltx.get_params_buffer_size(); }
+     bool stage_params_for_phase() { return ltx.stage_params_for_phase(); }
+-    bool stage_params_for_phase(const std::vector<ggml_tensor*>& tensors) {
+-        return ltx.stage_params_for_phase(tensors);
++    bool stage_params_for_phase(const std::vector<ggml_tensor*>& tensors, bool stream_others = false) {
++        return ltx.stage_params_for_phase(tensors, stream_others);
+     }
+     std::vector<ggml_tensor*> collect_connector_weights() {
+         return ltx.collect_connector_weights();
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 1d68942..0ee6044 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1860,6 +1860,18 @@ namespace LTXV {
+             return weights;
+         }
+ 
++        std::vector<ggml_tensor*> collect_weights_outside_blocks() {
++            std::map<std::string, ggml_tensor*> named;
++            get_param_tensors(named);
++            std::vector<ggml_tensor*> weights;
++            for (const auto& [name, tensor] : named) {
++                if (name.find(".transformer_blocks.") == std::string::npos && name.find("_embeddings_connector.") == std::string::npos) {
++                    weights.push_back(tensor);
++                }
++            }
++            return weights;
++        }
++
+         size_t collect_denoise_weights(const sd::Tensor<float>& cond,
+                                        const sd::Tensor<float>* uncond,
+                                        std::vector<ggml_tensor*>& weights) {
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 4893b9a..b399e30 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1046,9 +1046,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         size_t budget         = runtime_->phase_staging_budget_bytes();
+         const size_t headroom = runtime_->phase_staging_headroom_bytes(measured_compute);
+         const auto fits       = [&](size_t bytes) { return params_bytes <= bytes && headroom <= bytes - params_bytes; };
+-        size_t device_free = 0, device_total = 0;
+-        ggml_backend_dev_memory(ggml_backend_get_device(runtime_->backend()), &device_free, &device_total);
+-        if (!fits(budget) && fits(device_total)) {
++        if (!fits(budget)) {
+             // Earlier clips can leave graph-cut tensors (streamed), a compute buffer (cancelled) and the audio VAE's
+             // compute buffer allocated. Release them only when the weights miss the budget: the next clip has to
+             // allocate them again.
+@@ -1076,6 +1074,10 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         if (ring) {
+             diffusion_->set_max_graph_vram_bytes(size_t{600} << 20);
+             LOG_INFO("LTX denoiser streams in 600 MB segments through the async ring");
++            // No compute runs before the first segment, so nothing hides its upload: do it once per clip, not in every pass.
++            if (!phase_guard.stage(diffusion_->ltx.collect_weights_outside_blocks(), true)) {
++                LOG_WARN("LTX weights outside the transformer blocks do not fit; streaming them in every pass");
++            }
+         }
+         if (fits(budget)) {
+             if (phase_guard.stage(denoise_weights)) {

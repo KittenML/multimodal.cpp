@@ -238,6 +238,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         # A streamed clip uses 600 MB segments, the async ring and one compute buffer per pass (ED_GRAPH_CUT_KEEP_COMPUTE=0: one
         # per segment) unless dit_segment_mb or ED_ASYNC_OFFLOAD is set.
         patches+=(edge_ltx_graph_cut_keep_compute.patch edge_ltx_ring_when_streamed.patch)
+        # On that route the weights outside the transformer blocks stay on the device for the whole clip (no compute runs before
+        # the first segment to hide their upload), and every streamed clip first releases what earlier phases left there.
+        patches+=(edge_ltx_ring_keep_outside_blocks.patch)
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
