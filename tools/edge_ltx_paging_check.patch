@@ -1,0 +1,345 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+index ef98f71..46ec22e 100644
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -2683,6 +2683,14 @@ protected:
+     ggml_backend_buffer_t runtime_params_buffer = nullptr;
+     bool params_on_runtime_backend              = false;
+     bool phase_params_pinned_                   = false;
++    bool phase_params_displaced_                = false;  // keeping the phase weights on the GPU no longer pays
++    double phase_upload_s_                      = 0;      // time to upload the staged weights, at the fastest rate so far
++    double phase_upload_s_per_byte_             = 0;
++    // See compute_with_staged_params.
++    std::vector<double> phase_slice_s_;  // fastest time of each slice
++    double phase_fastest_slice_s_ = 0;   // and of all slices with the same number of blocks
++    double phase_stream_cost_s_   = 0;
++    double phase_lost_s_          = 0;
+     size_t mapped_params_bytes_                 = 0;  // weights read from the mapped GGUF (ED_MAPPED_WEIGHTS)
+ 
+     ggml_context* cache_ctx            = nullptr;
+@@ -6772,10 +6780,13 @@ protected:
+         }
+ 
+         int64_t t_compute_begin = ggml_time_ms();
+-        ggml_status status      = ggml_backend_graph_compute(runtime_backend, gf);
++        ggml_status status      = phase_params_pinned_ && phase_upload_s_ > 0 ? compute_with_staged_params(gf)
++                                                                              : ggml_backend_graph_compute(runtime_backend, gf);
+         int64_t t_compute_end   = ggml_time_ms();
+         if (status != GGML_STATUS_SUCCESS) {
+-            LOG_ERROR("%s compute failed: %s", get_desc().c_str(), ggml_status_to_string(status));
++            if (!phase_params_displaced_) {
++                LOG_ERROR("%s compute failed: %s", get_desc().c_str(), ggml_status_to_string(status));
++            }
+             if (free_compute_buffer_immediately) {
+                 free_compute_buffer();
+             } else if (use_partial_param_offload) {
+@@ -7224,16 +7235,71 @@ public:
+             return true;
+         }
+         GGML_ASSERT(!phase_params_pinned_);
+-        const bool staged = offload_partial_params(tensors);
++        const int64_t start_us = ggml_time_us();
++        const bool staged      = offload_partial_params(tensors);
+         if (staged && stream_others) {
+             GGML_ASSERT(resident_buffer_ == nullptr);  // a second set would mix with the first
+             swap_resident_params();
+         } else {
+             phase_params_pinned_ = staged;
+         }
++        if (phase_params_pinned_ && partial_runtime_params_buffer != nullptr) {
++            const double bytes       = static_cast<double>(std::max<size_t>(1, ggml_backend_buffer_get_size(partial_runtime_params_buffer)));
++            const double per_byte    = (ggml_time_us() - start_us) * 1e-6 / bytes;
++            phase_upload_s_per_byte_ = phase_upload_s_per_byte_ > 0 ? std::min(phase_upload_s_per_byte_, per_byte) : per_byte;
++            phase_upload_s_          = phase_upload_s_per_byte_ * bytes;
++            phase_params_displaced_  = false;
++            phase_slice_s_.clear();
++            phase_fastest_slice_s_ = 0;
++            phase_stream_cost_s_   = phase_upload_s_;
++            phase_lost_s_          = 0;
++        }
+         return staged;
+     }
+ 
++    bool phase_params_displaced() const { return phase_params_displaced_; }
++
++    // Under WSL2 and Windows the driver moves staged weights out of GPU memory when another program needs it, and CUDA does
++    // not report that. So time each pass in slices: what a slice takes beyond its own fastest time is lost to other programs.
++    // All slices do nearly the same work (within 1.5x), which gives the first pass a reference too.
++    // Streaming uploads while it computes, so it adds an upload minus the healthy pass; count at least half an upload, so
++    // that noise in long passes does not add up. Once the losses exceed that by one more upload, stop the pass
++    // (GGML_STATUS_ABORTED); the caller streams it instead. An idle program displaces weights once, which costs less.
++    ggml_status compute_with_staged_params(ggml_cgraph* gf) {
++        std::vector<double> slices;
++        double excess = 0, healthy = 0;
++        const ggml_status status = sd::ggml_graph_cut::compute_in_block_slices(runtime_backend, gf, 4, [&](double seconds, bool whole) {
++            if (slices.size() == phase_slice_s_.size()) {
++                phase_slice_s_.push_back(seconds);
++            }
++            phase_slice_s_[slices.size()] = std::min(phase_slice_s_[slices.size()], seconds);
++            slices.push_back(seconds);
++            if (whole) {
++                phase_fastest_slice_s_ = phase_fastest_slice_s_ > 0 ? std::min(phase_fastest_slice_s_, seconds) : seconds;
++            }
++            healthy = 0;
++            excess  = phase_lost_s_ - phase_stream_cost_s_;
++            for (size_t i = 0; i < slices.size(); ++i) {
++                const double expected = phase_fastest_slice_s_ > 0 ? std::min(phase_slice_s_[i], 1.5 * phase_fastest_slice_s_) : phase_slice_s_[i];
++                healthy += expected;
++                excess += std::max(0.0, slices[i] - expected);
++            }
++            // Only denoiser passes are repeated when they stop. Other graphs (the connector) have no whole slice and never stop.
++            phase_params_displaced_ = phase_fastest_slice_s_ > 0 && excess > phase_upload_s_;
++            return !phase_params_displaced_;
++        });
++        phase_lost_s_        = std::max(0.0, excess);
++        phase_stream_cost_s_ = std::max(phase_upload_s_ / 2, phase_upload_s_ - healthy);
++        if (runner_profile_enabled()) {
++            std::string list;
++            for (double s : slices) {
++                list += " " + std::to_string(static_cast<int>(s * 1000 + 0.5));
++            }
++            LOG_INFO("%s staged pass: %.3f s lost beyond the cost of streaming, upload %.3f s; slices ms%s", get_desc().c_str(), phase_lost_s_, phase_upload_s_, list.c_str());
++        }
++        return status;
++    }
++
+     void release_params_after_phase() {
+         if (resident_buffer_ != nullptr) {
+             restore_partial_params();
+@@ -7243,7 +7309,9 @@ public:
+         if (!phase_params_pinned_) {
+             return;
+         }
+-        phase_params_pinned_ = false;
++        phase_params_pinned_    = false;
++        phase_params_displaced_ = false;
++        phase_upload_s_         = 0;
+         invalidate_persistent_graph();
+         restore_all_params();
+     }
+diff --git a/src/core/backend/ggml/ggml_graph_cut.cpp b/src/core/backend/ggml/ggml_graph_cut.cpp
+index a77c7dc..4a4ba18 100644
+--- a/src/core/backend/ggml/ggml_graph_cut.cpp
++++ b/src/core/backend/ggml/ggml_graph_cut.cpp
+@@ -441,6 +441,68 @@ namespace sd::ggml_graph_cut {
+         g_graph_cut_marks.clear();
+     }
+ 
++    ggml_status compute_in_block_slices(ggml_backend_t backend, ggml_cgraph* gf, int blocks, const std::function<bool(double, bool)>& after_slice) {
++        struct Slice {
++            ggml_backend_event_t end;  // nullptr: this backend has no events, wait for everything sent instead
++            int64_t sent_us;
++            bool whole;
++        };
++        // The next slice is sent before waiting for the current one, so that the GPU never runs out of work between them.
++        ggml_backend_dev_t device = ggml_backend_get_device(backend);
++        Slice slices[2]           = {{ggml_backend_event_new(device), 0, false}, {ggml_backend_event_new(device), 0, false}};
++        const int ahead           = slices[0].end != nullptr && slices[1].end != nullptr ? 2 : 1;
++        int sent                  = 0;
++        int finished              = 0;
++        int64_t last_end_us       = 0;
++        const auto finish_slice   = [&] {
++            const Slice& slice = slices[finished++ % ahead];
++            if (ahead == 2) {
++                ggml_backend_event_synchronize(slice.end);
++            } else {
++                ggml_backend_synchronize(backend);
++            }
++            const int64_t end_us = ggml_time_us();
++            const double seconds = (end_us - std::max(last_end_us, slice.sent_us)) * 1e-6;
++            last_end_us          = end_us;
++            return after_slice(seconds, slice.whole) ? GGML_STATUS_SUCCESS : GGML_STATUS_ABORTED;
++        };
++        ggml_status status = GGML_STATUS_SUCCESS;
++        const int n_nodes  = ggml_graph_n_nodes(gf);
++        for (int begin = 0, seen = 0, i = 0; i < n_nodes; ++i) {
++            const char* name = ggml_graph_node(gf, i)->name;
++            // A block's audio output is the last of its two marked outputs.
++            const bool block_end = std::strncmp(name, GGML_RUNNER_CUT_PREFIX, std::strlen(GGML_RUNNER_CUT_PREFIX)) == 0 &&
++                                   std::strstr(name, "transformer_blocks.") != nullptr && std::strstr(name, "|ax") != nullptr;
++            const bool whole = block_end && ++seen % blocks == 0;
++            if (!whole && i + 1 < n_nodes) {
++                continue;
++            }
++            if (sent - finished == ahead && (status = finish_slice()) != GGML_STATUS_SUCCESS) {
++                break;
++            }
++            Slice& slice      = slices[sent % ahead];
++            slice.sent_us     = ggml_time_us();
++            slice.whole       = whole;
++            ggml_cgraph nodes = ggml_graph_view(gf, begin, i + 1);
++            if ((status = ggml_backend_graph_compute_async(backend, &nodes)) != GGML_STATUS_SUCCESS) {
++                break;
++            }
++            if (ahead == 2) {
++                ggml_backend_event_record(slice.end, backend);
++            }
++            ++sent;
++            begin = i + 1;
++        }
++        while (finished < sent && status == GGML_STATUS_SUCCESS) {
++            status = finish_slice();
++        }
++        ggml_backend_synchronize(backend);  // after a stop or an error, a slice can still be running
++        for (const Slice& slice : slices) {
++            ggml_backend_event_free(slice.end);
++        }
++        return status;
++    }
++
+     void mark_comm_op(ggml_tensor* input,
+                       ggml_tensor* output,
+                       Segment::CommKind kind,
+diff --git a/src/core/backend/ggml/ggml_graph_cut.h b/src/core/backend/ggml/ggml_graph_cut.h
+index 75310f8..1741649 100644
+--- a/src/core/backend/ggml/ggml_graph_cut.h
++++ b/src/core/backend/ggml/ggml_graph_cut.h
+@@ -1,6 +1,7 @@
+ #ifndef __ED_GGML_GRAPH_CUT_H__
+ #define __ED_GGML_GRAPH_CUT_H__
+ 
++#include <functional>
+ #include <array>
+ #include <cstddef>
+ #include <string>
+@@ -124,6 +125,11 @@ namespace sd::ggml_graph_cut {
+ 
+     void clear_graph_cut_marks();
+ 
++    // Computes gf in slices that end after every `blocks` transformer blocks and calls after_slice(seconds, whole) once each
++    // has finished; whole is false for the part after the last block. Stops with GGML_STATUS_ABORTED when it returns false;
++    // the slice sent after that one still runs to its end.
++    ggml_status compute_in_block_slices(ggml_backend_t backend, ggml_cgraph* gf, int blocks, const std::function<bool(double, bool)>& after_slice);
++
+     void mark_comm_op(ggml_tensor* input,
+                       ggml_tensor* output,
+                       Segment::CommKind kind,
+diff --git a/src/dit_models/diffusion_model.hpp b/src/dit_models/diffusion_model.hpp
+index 1709f3e..52497a1 100644
+--- a/src/dit_models/diffusion_model.hpp
++++ b/src/dit_models/diffusion_model.hpp
+@@ -696,6 +696,7 @@ struct LTXAVModel : public DiffusionModel {
+         return ltx.collect_denoise_weights(cond, uncond, tensors);
+     }
+     void release_params_after_phase() { ltx.release_params_after_phase(); }
++    bool phase_params_displaced() const { return ltx.phase_params_displaced(); }
+     void set_process_group(std::shared_ptr<edgedit::parallel::ProcessGroup> group) override { ltx.set_process_group(std::move(group)); }
+     int64_t get_adm_in_channels() override { return 0; }
+     void set_flash_attention_enabled(bool enabled) override { ltx.set_flash_attention_enabled(enabled); }
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index b399e30..92dfd6d 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -90,11 +90,35 @@ public:
+         return active_;
+     }
+ 
++    // Releases the weights for the rest of the phase when keeping them on the GPU no longer pays.
++    bool release_if_displaced() {
++        if (!active_ || !runner_->phase_params_displaced()) {
++            return false;
++        }
++        runner_->release_params_after_phase();
++        active_ = false;
++        return true;
++    }
++
+ private:
+     Runner* runner_ = nullptr;
+     bool active_ = false;
+ };
+ 
++// A streamed denoiser uses small segments, prefetched through the async ring, unless the user set one of the two.
++void stream_through_ring(LTXAVModel& diffusion, PhaseParamsGuard<LTXAVModel>& phase_guard) {
++    if (std::getenv("ED_LTX_DIT_SEGMENT_MB") != nullptr || std::getenv("ED_ASYNC_OFFLOAD") != nullptr) {
++        return;
++    }
++    diffusion.ltx.set_async_offload_default(3);
++    diffusion.set_max_graph_vram_bytes(size_t{600} << 20);
++    LOG_INFO("LTX denoiser streams in 600 MB segments through the async ring");
++    // No compute runs before the first segment, so nothing hides its upload: do it once per clip, not in every pass.
++    if (!phase_guard.stage(diffusion.ltx.collect_weights_outside_blocks(), true)) {
++        LOG_WARN("LTX weights outside the transformer blocks do not fit; streaming them in every pass");
++    }
++}
++
+ size_t estimate_ltx_materialized_component_bytes(ggml_backend_t backend,
+                                                  const ModelLoader& loader,
+                                                  const std::vector<std::string>& prefixes) {
+@@ -1067,17 +1091,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         if (segment == nullptr || std::atoi(segment) <= 0) {
+             diffusion_->set_max_graph_vram_bytes(std::min(runtime_->max_graph_vram_bytes(), std::max(budget, 3 * gib) - 2 * gib));
+         }
+-        // A clip that will stream anyway, with neither set by the user: small segments, prefetched through the async ring.
+-        const bool ring = !fits(budget) && std::getenv("ED_LTX_DIT_SEGMENT_MB") == nullptr &&
+-                          std::getenv("ED_ASYNC_OFFLOAD") == nullptr;
+-        diffusion_->ltx.set_async_offload_default(ring ? 3 : 0);
+-        if (ring) {
+-            diffusion_->set_max_graph_vram_bytes(size_t{600} << 20);
+-            LOG_INFO("LTX denoiser streams in 600 MB segments through the async ring");
+-            // No compute runs before the first segment, so nothing hides its upload: do it once per clip, not in every pass.
+-            if (!phase_guard.stage(diffusion_->ltx.collect_weights_outside_blocks(), true)) {
+-                LOG_WARN("LTX weights outside the transformer blocks do not fit; streaming them in every pass");
+-            }
++        diffusion_->ltx.set_async_offload_default(0);
++        if (!fits(budget)) {
++            stream_through_ring(*diffusion_, phase_guard);
+         }
+         if (fits(budget)) {
+             if (phase_guard.stage(denoise_weights)) {
+@@ -1123,6 +1139,19 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     const bool cfg_pair = cfg_pair_env != nullptr && std::string_view(cfg_pair_env) == "1" &&
+                           prepared(cond_context) && prepared(uncond_context);
+ 
++    // Runs one pass. When another program keeps displacing the staged weights, the pass stops: repeat it streamed, like the
++    // rest of the clip.
++    const auto predict = [&](const auto& pass) {
++        auto out = pass();
++        if (phase_guard.release_if_displaced()) {
++            LOG_WARN("LTX-2.3 %s phase streams its weights for the rest of this clip: another program keeps displacing them from GPU memory",
++                     phase != nullptr ? phase : "base");
++            stream_through_ring(*diffusion_, phase_guard);
++            out = pass();
++        }
++        return out;
++    };
++
+     for (int step = 0; step < steps; ++step) {
+         if (control != nullptr && control->should_cancel()) {
+             control->mark_cancelled();
+@@ -1166,8 +1195,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             diffusion_params.context = local_is_uncond
+                                            ? uncond_context
+                                            : cond_context;
+-            sd::Tensor<float> local_prediction = diffusion_->compute(runtime_->n_threads(),
+-                                                                      diffusion_params);
++            sd::Tensor<float> local_prediction = predict([&] { return diffusion_->compute(runtime_->n_threads(), diffusion_params); });
+             std::vector<sd::Tensor<float>> gathered;
+             if (local_prediction.empty() ||
+                 !parallel::cfg_all_gather(*runtime_->parallel_context(),
+@@ -1183,14 +1211,14 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             }
+             prediction = gathered[0] + (gathered[1] - gathered[0]) * cfg;
+         } else if (cfg_pair && !conditions.uncond.empty()) {
+-            auto pair = diffusion_->compute_cfg_pair(runtime_->n_threads(), diffusion_params, *uncond_context);
++            auto pair = predict([&] { return diffusion_->compute_cfg_pair(runtime_->n_threads(), diffusion_params, *uncond_context); });
+             if (pair.first.empty() || pair.second.empty()) {
+                 set_error(error, "LTX-2.3 paired guidance diffusion compute failed");
+                 return {};
+             }
+             prediction = pair.second + (pair.first - pair.second) * cfg;
+         } else {
+-            sd::Tensor<float> cond = diffusion_->compute(runtime_->n_threads(), diffusion_params);
++            sd::Tensor<float> cond = predict([&] { return diffusion_->compute(runtime_->n_threads(), diffusion_params); });
+             if (cond.empty()) {
+                 set_error(error, "LTX-2.3 conditional diffusion compute failed");
+                 return {};
+@@ -1198,7 +1226,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             prediction = std::move(cond);
+             if (!conditions.uncond.empty()) {
+                 diffusion_params.context = uncond_context;
+-                sd::Tensor<float> uncond = diffusion_->compute(runtime_->n_threads(), diffusion_params);
++                sd::Tensor<float> uncond = predict([&] { return diffusion_->compute(runtime_->n_threads(), diffusion_params); });
+                 if (uncond.empty()) {
+                     set_error(error, "LTX-2.3 unconditional diffusion compute failed");
+                     return {};

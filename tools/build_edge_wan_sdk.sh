@@ -241,6 +241,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         # On that route the weights outside the transformer blocks stay on the device for the whole clip (no compute runs before
         # the first segment to hide their upload), and every streamed clip first releases what earlier phases left there.
         patches+=(edge_ltx_ring_keep_outside_blocks.patch)
+        # Under WSL2 and Windows another program can keep displacing the DiT from GPU memory. Time each pass in slices of four
+        # blocks and stream the rest of the clip once the time lost exceeds what streaming costs.
+        patches+=(edge_ltx_paging_check.patch)
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
