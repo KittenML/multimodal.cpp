@@ -115,6 +115,11 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
     candidate->width = width;
     candidate->height = height;
     candidate->pix_fmt = AV_PIX_FMT_YUV420P;
+    // Without all four tags Chrome guesses the matrix from the height: BT.601 below 720 lines, BT.709 from there.
+    candidate->color_primaries = AVCOL_PRI_BT709;
+    candidate->color_trc = AVCOL_TRC_BT709;
+    candidate->colorspace = AVCOL_SPC_BT709;
+    candidate->color_range = AVCOL_RANGE_MPEG;
     candidate->time_base = {1, fps};
     candidate->framerate = {fps, 1};
     candidate->thread_count = 4;
@@ -178,6 +183,8 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
       sws_getContext(width, height, AV_PIX_FMT_RGB24, width, height, codec->pix_fmt,
                      SWS_BICUBIC, nullptr, nullptr, nullptr), &sws_freeContext);
   if (!frame || !packet || !scaler) throw std::bad_alloc();
+  const int* bt709 = sws_getCoefficients(SWS_CS_ITU709);
+  check_av(sws_setColorspaceDetails(scaler.get(), bt709, 1, bt709, 0, 0, 1 << 16, 1 << 16), "set BT.709 colours");
   frame->format = codec->pix_fmt;
   frame->width = width;
   frame->height = height;
