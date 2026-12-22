@@ -634,18 +634,17 @@ void ToolProcess::stop() noexcept {
 }
 
 ToolResult run_tool(const std::vector<std::string>& args, std::chrono::seconds timeout,
-                    const std::map<std::string, std::string>& environment) {
+                    const std::map<std::string, std::string>& environment, const std::function<bool()>& wanted) {
     static std::atomic_uint64_t sequence{0};
-    const auto logs = fs::temp_directory_path() / "multimodal-tools";
-    fs::create_directories(logs);
-    const auto log = logs / (std::to_string(process_id()) + "-" + std::to_string(sequence.fetch_add(1)) + "-" +
-                             std::to_string(Clock::now().time_since_epoch().count()) + ".log");
+    const auto log = fs::temp_directory_path() / ("multimodal-tool-" + std::to_string(process_id()) + "-" +
+                                                  std::to_string(sequence.fetch_add(1)) + "-" +
+                                                  std::to_string(Clock::now().time_since_epoch().count()) + ".log");
     ToolResult result;
     {
         ToolProcess tool;
         tool.start(args, log, environment);
         const auto deadline = Clock::now() + timeout;
-        while (tool.alive() && Clock::now() < deadline) std::this_thread::sleep_for(20ms);
+        while (tool.alive() && Clock::now() < deadline && (!wanted || wanted())) std::this_thread::sleep_for(20ms);
         if (tool.alive()) {
             tool.stop();
             result.code = -2;
@@ -663,6 +662,8 @@ ToolResult run_tool(const std::vector<std::string>& args, std::chrono::seconds t
     if (result.code == -2) result.output += "\n(timed out after " + std::to_string(timeout.count()) + " s)";
     return result;
 }
+
+fs::path frontend_binary() { return executable_path(); }
 
 fs::path frontend_prefix() {
     const auto exe = executable_path();

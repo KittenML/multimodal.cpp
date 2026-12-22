@@ -121,9 +121,12 @@ public:
         file_.close();
         if (!file_) throw std::runtime_error("could not close output '" + path_.string() + "'");
         std::error_code error;
-        fs::rename(temp_, path_, error);
+        // A run for an assistant never replaces a file, also not one that appeared meanwhile: then this copy fails.
+        const bool keep = std::getenv("MULTIMODAL_MCP_CALL");
+        if (keep) fs::copy_file(temp_, path_, error);
+        else fs::rename(temp_, path_, error);
         if (error) throw std::runtime_error("could not save output '" + path_.string() + "' (" + error.message() + ")");
-        temp_.clear();
+        if (!keep) temp_.clear();
     }
 
 private:

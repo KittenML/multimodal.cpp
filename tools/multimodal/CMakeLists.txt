@@ -1,4 +1,4 @@
-add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc request.cc runner.cc voices.cc)
+add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc mcp.cc request.cc runner.cc voices.cc)
 if(WIN32)
   # main() gets the ANSI code page without this, so non-ASCII text such as 'Buenos días.' is rejected.
   target_sources(multimodal PRIVATE utf8.manifest)
