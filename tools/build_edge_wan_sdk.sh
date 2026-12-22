@@ -258,6 +258,10 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
+    # ED_LTX_FUSED_DIT=1: run Q8_0 LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in below). Off by
+    # default. Requests it does not support, or that do not fit in memory, stay on the route above. Not for the BF16 route:
+    # it runs Q8_0 only, and the patch does not apply there.
+    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
@@ -318,6 +322,9 @@ if [[ $gpu == rocm ]]; then
     ggml_patches+=(edge_ggml_bf16_gemm_f32_out.patch edge_ggml_hip_bf16_blaslt.patch edge_ggml_bf16_round_fusion.patch
                    edge_ggml_hip_bf16_vec.patch edge_ggml_hip_bf16_batched_cvt.patch
                    edge_ggml_hip_blaslt_bias_fusion.patch)
+fi
+if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
+    cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
 fi
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"

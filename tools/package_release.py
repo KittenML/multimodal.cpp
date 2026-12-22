@@ -21,7 +21,11 @@ from package_runtime import bundle_release, link_duplicate_libraries, prepare_ru
 
 
 ROOT = Path(__file__).resolve().parents[1]
-KITTEN_ENGINES = {"kitten-tts": "models/kitten_tts/lite", "kitten-asr": "models/kitten_asr/kasr"}
+KITTEN_ENGINES = {
+    "kitten-tts": "models/kitten_tts/lite",
+    "kitten-asr": "models/kitten_asr/kasr",
+    "video": "models/media/ltx25_cuda",
+}
 KILLED = re.compile(r"\bKilled\b|\bsignal\s*:?\s*9\b|\bSIGKILL\b", re.IGNORECASE)
 
 
