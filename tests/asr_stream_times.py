@@ -1,6 +1,7 @@
 """A streamed transcript ends with segment times when the request asks for them, and a recording longer than the model
-takes at once comes back as one transcript."""
+takes at once, whole or live, comes back as one transcript."""
 
+from array import array
 import http.client
 import json
 from pathlib import Path
@@ -39,6 +40,89 @@ def transcribe(port, samples=8000, **fields):
     return events[-1]
 
 
+def frame(stream):
+    head = stream.read(2)
+    size = head[1] & 127
+    size = int.from_bytes(stream.read({126: 2, 127: 8}[size]), "big") if size > 125 else size
+    return head[0] & 15, stream.read(size)
+
+
+def live(port, audio, step, last="input_audio.done", **session):
+    """Sends float samples over the WebSocket and returns the events up to the one that ends the session."""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn, conn.makefile("rb") as stream:
+        def send(opcode, data):
+            size = len(data)
+            head = bytes([0x80 | size]) if size < 126 else b"\xfe" + size.to_bytes(2, "big") if size < 65536 else \
+                b"\xff" + size.to_bytes(8, "big")
+            conn.sendall(bytes([0x80 | opcode]) + head + bytes(4) + data)
+
+        conn.sendall(b"GET /v1/audio/transcriptions/stream HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                     b"Sec-WebSocket-Key: c2VydmUtdGVzdC1rZXkhIQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        while stream.readline() != b"\r\n":
+            pass
+        send(1, json.dumps({"type": "session.config", "session": {
+            "model": "stub-asr", "timestamp_granularities": ["segment"], **session}}).encode())
+        for at in range(0, len(audio), step):
+            send(2, audio[at:at + step].tobytes())
+        events = []
+        if last == "cancel":  # when the first part is over
+            while not events or events[-1]["type"] != "transcript.text.snapshot":
+                events.append(json.loads(frame(stream)[1]))
+        send(1, json.dumps({"type": last}).encode())
+        while not events or events[-1]["type"] not in ("transcript.text.done", "transcript.cancelled", "error"):
+            events.append(json.loads(frame(stream)[1]))
+        assert frame(stream)[0] == 8
+        return events
+
+
+def check_live(port):
+    def parts(*sizes):
+        return [f"stub transcript: {n} samples at 16000 Hz" for n in sizes]
+
+    def spans(event):
+        return [(s["start"], s["end"], s["text"]) for s in event["segments"]]
+
+    def rising(seconds):  # every moment is louder than the ones before it
+        return array("f", (i / 1e6 * (1 if i % 2 else -1) for i in range(seconds * 16000)))
+
+    done = live(port, array("f", bytes(4 * 144000)), 1600)[-1]
+    assert spans(done) == [(0, 9, *parts(144000))], done
+    # Silence ends a part after 10 of the 20 seconds, and the next one starts 0.2 seconds before that.
+    silence = array("f", bytes(4 * 720000))
+    texts = parts(160000, 160000, 160000, 160000, 92800)
+    for step in (1600, 3700, 250000):
+        events = live(port, silence, step)
+        done = events[-1]
+        assert done["text"] == " ".join(texts) and done["effective"]["audio_duration_s"] == 45, done
+        assert spans(done) == list(zip((0, 9.8, 19.6, 29.4, 39.2), (10, 19.8, 29.6, 39.4, 45), texts)), done
+        shown = [(e["text"], e["audio_end_ms"]) for e in events if e["type"] == "transcript.text.snapshot"]
+        assert shown == [(" ".join(texts[:n]), (9800 * n) + 200) for n in range(1, 5)], events
+    pause = rising(24)
+    pause[224000:232000] = array("f", bytes(4 * 8000))  # half a second, 14 seconds in
+    assert live(port, pause, 1600)[-1]["text"] == " ".join(parts(228800, 158400))
+    assert live(port, rising(25), 1600)[-1]["text"] == " ".join(parts(320000, 83200)), "no quiet moment"
+    done = live(port, silence, 1600, prompt="silence")[-1]
+    assert (done["text"], done["segments"]) == ("", []), done
+    assert live(port, silence, 1600, last="cancel")[-1]["type"] == "transcript.cancelled"
+    for step in (1600, 3700, 250000):  # the client still sends when the second part is refused
+        refused = live(port, silence, step, prompt="busy")[-1]
+        assert refused["type"] == "error" and refused["error"]["message"] == "too many requests", refused
+    assert live(port, silence[:16000], 1600)[-1]["text"] == parts(16000)[0], "the cancelled session is over"
+
+
+def check_memory(port, process):
+    """A recording whose second part is refused does not stay in memory."""
+    def resident():
+        status = Path(f"/proc/{process.pid}/status")
+        return int(status.read_text().split("VmRSS:")[1].split()[0]) if status.exists() else 0  # KiB
+
+    before = 0
+    for n in range(10):  # each is 10 minutes, 37 MiB of samples
+        assert "too many requests" in post(port, [9600000], prompt="busy", status=429)
+        before = before or resident()
+    assert resident() - before < 150_000, f"{before} KiB, then {resident()} KiB"
+
+
 def main(server):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -46,7 +130,7 @@ def main(server):
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
         config.write_text(json.dumps({"engines": {"default": {"device_kind": "cpu"}},
-                                      "models": [{"name": "stub-asr", "backend": "multimodal"}]}))
+                                      "models": [{"name": "stub-asr", "backend": "multimodal", "max_inflight": 1}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)])
         try:
             for _ in range(100):
@@ -70,6 +154,8 @@ def main(server):
             assert (silent["text"], silent["segments"]) == ("", []), silent
             both = json.loads(post(port, [520000, 8000]))["transcripts"]
             assert [file["text"] for file in both] == [whole["text"], timed["text"]], both
+            check_live(port)
+            check_memory(port, process)
             # 100 samples a second make a small file of a very long recording.
             assert "longer than 4 hours" in post(port, [1440100], rate=100, status=400)
         finally:

@@ -381,18 +381,26 @@ class VcBackend final : public Backend {
   }
 
   Error feed_asr_stream(uint64_t h, const void* pcm, size_t bytes) override {
-    mm_error e{};
-    const int32_t st = mm_asr_stream_feed(engine_->e, h, pcm, bytes, &e);
-    if (st != MM_OK) return from_vc(st, &e);
-    std::lock_guard<std::mutex> lk(mu_);
-    if (auto it = by_id_.find(h); it != by_id_.end()) it->second->bytes_in += bytes;
-    return {};
+    const auto req = live_request(h);
+    if (!req) return Error::make(MM_ERR_INVALID_HANDLE, 404, "session_not_found", "the session is not open");
+    std::lock_guard<std::mutex> turn(req->submitting);
+    const auto* samples = static_cast<const float*>(pcm);
+    req->waiting.insert(req->waiting.end(), samples, samples + bytes / sizeof(float));
+    req->bytes_in += bytes;
+    if (req->waiting.size() > kMaxAhead)
+      return Error::make(MM_ERR_AUDIO_TOO_LONG, 400, "audio_too_long",
+                         "the audio is more than 10 minutes ahead of the model; send it more slowly", "audio");
+    return feed_part(*req);
   }
 
   Error finalize_asr_stream(uint64_t h) override {
-    mm_error e{};
-    const int32_t st = mm_asr_stream_finalize(engine_->e, h, &e);
-    return st == MM_OK ? Error{} : from_vc(st, &e);
+    const auto req = live_request(h);
+    if (!req) return Error::make(MM_ERR_INVALID_HANDLE, 404, "session_not_found", "the session is not open");
+    std::lock_guard<std::mutex> turn(req->submitting);
+    req->ended = true;
+    if (req->open) return feed_part(*req);
+    if (req->waiting.size() <= kOverlap) req->cut = false;  // nothing came after the part that is ending
+    return {};
   }
 
   Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
@@ -408,7 +416,7 @@ class VcBackend final : public Backend {
     req->self = this;
     req->sink = std::move(sink);
     req->tts = false;
-    req->asr_stream = stream;
+    req->asr_stream = req->open = stream;
     req->input_samples = p.pcm.size();
     // KittenASR cuts a recording itself when max_chunk_sec says how.
     const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(info_.max_audio_s) * 16000;
@@ -500,7 +508,7 @@ class VcBackend final : public Backend {
     {
       std::lock_guard<std::mutex> lk(mu_);
       for (auto& [raw, req] : live_) {
-        if (req->pieces.empty() || req->handle != h) continue;
+        if (req->handle != h) continue;
         req->cancelled = why;
         h = req->id;
         break;
@@ -564,7 +572,62 @@ class VcBackend final : public Backend {
     double offset_s = 0;               // where the running piece starts
     std::string before;                // the text of the pieces before it
     bool piece_text = false;           // text of the running piece was sent
+    // Live audio longer than the model takes at once is cut the same way, while it comes. The next part starts when the
+    // text of the one before it is there.
+    std::vector<float> waiting;        // the audio that no part has taken yet, after the last that one took
+    size_t fed = 0;                    // how much of it the running part took
+    LiveCut live;                      // where the running part ends
+    size_t start = 0;                  // the sample at which it began
+    bool open = false;                 // it takes more audio
+    bool ended = false;                // no more audio comes
+    std::atomic<bool> cut{false};      // another part follows
   };
+  static constexpr size_t kOverlap = 3200;               // a part starts in the quiet that ended the one before it
+  static constexpr size_t kMaxAhead = 10 * 60 * 16000;   // audio may come faster than it was spoken
+
+  std::shared_ptr<Req> live_request(uint64_t handle) {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& [raw, req] : live_)
+      if (req->asr_stream && req->handle == handle) return req;
+    return nullptr;
+  }
+
+  // Gives the running part the audio that waits. Near the end of what the model takes at once, it ends the part at a
+  // quiet moment.
+  Error feed_part(Req& r) {
+    if (!r.open) return {};
+    const auto fresh = std::span<const float>(r.waiting).subspan(r.fed);
+    const auto cut = r.live.feed(fresh, size_t(info_.max_audio_s) * 16000);
+    const size_t take = cut.value_or(fresh.size());
+    mm_error e{};
+    int32_t st = take ? mm_asr_stream_feed(engine_->e, r.id, fresh.data(), take * sizeof(float), &e) : MM_OK;
+    if (st == MM_OK && (cut || r.ended)) {
+      r.open = false;
+      r.cut = cut && !(r.ended && take == fresh.size());
+      st = mm_asr_stream_finalize(engine_->e, r.id, &e);
+    }
+    r.fed += take;
+    const size_t keep = std::min(r.fed, kOverlap);
+    r.waiting.erase(r.waiting.begin(), r.waiting.begin() + ptrdiff_t(r.fed - keep));
+    r.fed = cut ? 0 : keep;
+    return st == MM_OK ? Error{} : from_vc(st, &e);
+  }
+
+  Error next_part(const std::shared_ptr<Req>& req, uint64_t* handle) {
+    Req& r = *req;
+    std::lock_guard<std::mutex> turn(r.submitting);
+    r.cut = false;
+    r.start += r.live.taken() - kOverlap;
+    r.live = {};
+    r.offset_s = double(r.start) / 16000;
+    r.before = r.text;
+    r.piece_text = false;
+    r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", r.text},
+                          {"audio_end_ms", int64_t(r.start + kOverlap) / 16}});
+    if (Error e = submit_audio(req, {}, handle)) return e;
+    r.open = true;
+    return feed_part(r);
+  }
 
   // Asks the model to speak `text`: all of the request's input, or its next part.
   Error submit_text(const std::shared_ptr<Req>& req, const TtsParams& p, std::string_view text, uint64_t* handle) {
@@ -645,7 +708,7 @@ class VcBackend final : public Backend {
     ap.beam_size = a.beam_size;
     if (a.partial_text) ap.flags |= MM_REQ_PARTIAL_TEXT;
     ap.request_id = a.request_id.empty() ? nullptr : a.request_id.c_str();
-    ap.deadline_ns = a.deadline_ns;
+    ap.deadline_ns = req->asr_stream ? 0 : a.deadline_ns;  // the server ends a live session without audio
     const std::string control = a.control.is_object() && !a.control.empty() ? a.control.dump() : std::string();
     ap.control_json = control.empty() ? nullptr : control.c_str();
     ap.on_event = &VcBackend::on_event_cb;
@@ -659,10 +722,6 @@ class VcBackend final : public Backend {
 
   Error submit_piece(const std::shared_ptr<Req>& req, uint64_t* handle) {
     std::lock_guard<std::mutex> turn(req->submitting);
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      by_id_.erase(req->id);
-    }
     if (req->tts) req->wait += req->pauses[req->next];
     const auto [begin, end] = req->pieces[req->next++];
     if (req->tts) return submit_text(req, req->speech, std::string_view(req->speech.input).substr(begin, end - begin), handle);
@@ -675,18 +734,21 @@ class VcBackend final : public Backend {
   void continue_long(const std::shared_ptr<Req>& req) {
     uint64_t id = 0;
     const Error e = stopping_ ? Error::make(MM_ERR_CANCELLED, 503, "shutdown", "server shutting down")
-                              : submit_piece(req, &id);
+                    : req->asr_stream ? next_part(req, &id)
+                                      : submit_piece(req, &id);
     std::optional<int32_t> cancelled;
     {
       std::lock_guard<std::mutex> lk(mu_);
-      if (e) live_.erase(req.get());
+      if (e && id) {
+        req->cancelled = MM_CANCEL_REQUEST;  // the engine has this piece, and its last event removes the request
+      } else if (e) {
+        live_.erase(req.get());
+        by_id_.erase(req->id);
+      }
       cancelled = req->cancelled;
     }
-    if (e) {
-      if (!req->done.exchange(true)) req->sink->on_done(e.status, error_json(e));
-    } else if (cancelled) {  // it came between two pieces
-      mm_cancel(engine_->e, id, *cancelled);
-    }
+    if (e && !req->done.exchange(true)) req->sink->on_done(e.status, error_json(e));
+    if (id && cancelled) mm_cancel(engine_->e, id, *cancelled);  // or it came between two pieces
   }
 
   // Moves every start and end inside `value` to its place in the whole recording.
@@ -714,6 +776,7 @@ class VcBackend final : public Backend {
       live_.erase(req.get());
       return from_vc(st, &e);
     }
+    by_id_.erase(req->id);  // of the piece before
     req->id = *id;
     if (!req->handle) req->handle = *id;
     if (!req->finished) by_id_[*id] = req;
@@ -780,13 +843,18 @@ class VcBackend final : public Backend {
     Req* r = static_cast<Req*>(user);
     VcBackend* b = r->self;
     std::shared_ptr<Req> keep;
+    mm_event last = *ev;
     bool more = false;
     {
       std::lock_guard<std::mutex> lk(b->mu_);
       auto it = b->live_.find(r);
       if (it == b->live_.end()) return 0;  // already finished (shutdown raced the engine)
       keep = it->second;
-      more = ev->kind == MM_EVENT_DONE && ev->status == MM_OK && keep->next < keep->pieces.size();
+      more = ev->kind == MM_EVENT_DONE && ev->status == MM_OK && (keep->cut || keep->next < keep->pieces.size());
+      if (more && keep->cancelled) {  // the model finished the piece all the same
+        last.status = *keep->cancelled == MM_CANCEL_DEADLINE ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED;
+        more = false;
+      }
       if (ev->kind == MM_EVENT_DONE && !more) {
         keep->finished = true;  // under mu_: submit() must not register a finished id
         b->live_.erase(it);
@@ -794,7 +862,7 @@ class VcBackend final : public Backend {
       }
     }
     if (more) b->continue_long(keep);
-    else b->route(*keep, *ev);
+    else b->route(*keep, last);
     if (ev->kind == MM_EVENT_DONE) mm_release(b->engine_->e, ev->id);
     return 0;
   }
@@ -875,7 +943,8 @@ class VcBackend final : public Backend {
           break;
         }
         const std::string t = ev.text ? ev.text : "";
-        if (!r.pieces.empty() && t.find_first_not_of(' ') == std::string::npos) break;  // a silent piece is no subtitle
+        if ((!r.pieces.empty() || r.cut || r.offset_s > 0) &&
+            t.find_first_not_of(' ') == std::string::npos) break;  // a silent piece is no subtitle
         json seg = {{"id", r.segments.size()},
                     {"start", ev.t0_ms >= 0 ? double(ev.t0_ms) / 1000.0 : 0.0},
                     {"end", ev.t1_ms >= 0 ? double(ev.t1_ms) / 1000.0 : 0.0},
