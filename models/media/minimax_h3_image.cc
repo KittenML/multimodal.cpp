@@ -3,6 +3,7 @@
 #include <ggml-backend.h>
 #include <ggml.h>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -53,7 +54,7 @@ ggml_tensor* affine(ggml_context* ctx, ggml_tensor* input, const MiniMaxH3ImageL
 
 // Attention as one operation: the score of every pair of tokens stays in the kernel instead of going through memory twice
 // as a [tokens, tokens, heads] tensor. Inputs are [head width, heads, tokens]. Keys and values are read as FP16, which holds
-// BF16 values of its range exactly; scores and sums are FP32.
+// BF16 values of its range exactly; scores are FP32.
 ggml_tensor* fused_attention(ggml_context* ctx, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value) {
   const auto by_head = [&](ggml_tensor* tensor, ggml_type type) {
     return ggml_permute(ctx, tensor->type == type ? tensor : ggml_cast(ctx, tensor, type), 0, 2, 1, 3);
@@ -63,6 +64,10 @@ ggml_tensor* fused_attention(ggml_context* ctx, ggml_tensor* query, ggml_tensor*
   ggml_prec_set_acc(attended, GGML_PREC_F32);
   return attended;
 }
+
+// The kernel adds up the values in FP16, each times a weight of at most 1/8. Values divided by this power of two (exact)
+// cannot leave that range, however many tokens a head attends to evenly.
+float value_divisor(int64_t tokens) { return std::exp2(std::ceil(std::log2(std::max(1.0f, float(tokens) / 8)))); }
 
 class Block {
  public:
@@ -139,9 +144,10 @@ class Block {
 
   ggml_tensor* attention(ggml_tensor* input, ggml_tensor* cosine, ggml_tensor* sine) const {
     const auto tokens = input->ne[1];
-    const auto heads = [&](ggml_tensor* projection) {
-      auto* projected = round(project(ctx_, projection, input));
-      return ggml_reshape_3d(ctx_, projected, kHeadWidth, kHeads, tokens);
+    const auto heads = [&](ggml_tensor* projection, float divisor = 1) {
+      auto* projected = project(ctx_, projection, input);
+      if (divisor != 1) projected = ggml_scale(ctx_, projected, 1 / divisor);
+      return ggml_reshape_3d(ctx_, round(projected), kHeadWidth, kHeads, tokens);
     };
     const auto query_or_key = [&](ggml_tensor* projection, ggml_tensor* normalization) {
       auto* rotated = norm(heads(projection), normalization);
@@ -149,10 +155,11 @@ class Block {
     };
     auto* query = query_or_key(weights_.query, weights_.query_norm);
     auto* key = query_or_key(weights_.key, weights_.key_norm);
-    auto* value = heads(weights_.value);
+    const float divisor = fused_ ? value_divisor(tokens) : 1;
+    auto* value = heads(weights_.value, divisor);
     ggml_tensor* merged = nullptr;
     if (fused_) {
-      merged = round(fused_attention(ctx_, query, key, value));
+      merged = round(ggml_scale(ctx_, fused_attention(ctx_, query, key, value), divisor));
     } else {
       const auto by_head = [&](ggml_tensor* tensor) { return ggml_cont(ctx_, ggml_permute(ctx_, tensor, 0, 2, 1, 3)); };
       auto* scores = ggml_mul_mat(ctx_, as_float(ctx_, by_head(key)), as_float(ctx_, by_head(query)));
