@@ -109,8 +109,8 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 19,
-          "memory_gb_source": "estimate"
+          "memory_gb": 14.4,
+          "memory_gb_source": "measured"
         }
       },
       "server_config": {
@@ -234,8 +234,8 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 7,
-          "memory_gb_source": "estimate"
+          "memory_gb": 9.7,
+          "memory_gb_source": "measured"
         },
         "metal": {
           "memory_gb": 12.2492,
@@ -311,8 +311,8 @@
           "memory_gb_source": "measured"
         },
         "rocm": {
-          "memory_gb": 7.8984375,
-          "memory_gb_source": "estimate"
+          "memory_gb": 7.3,
+          "memory_gb_source": "measured"
         },
         "metal": {
           "memory_gb": 9.7963,
