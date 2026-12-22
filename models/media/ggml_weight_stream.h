@@ -17,10 +17,16 @@ namespace vc {
 
 class GgmlWeightStream {
  public:
-  GgmlWeightStream(ggml_backend_t compute, std::vector<ggml_tensor*> slot) : compute_(compute), slot_(std::move(slot)) {
+  // copy: a second backend instance to reuse. HIP maps streams onto four hardware queues, and an idle extra one can push the
+  // uploads onto the compute's queue, where they no longer overlap. Null makes one for the lifetime of this object.
+  GgmlWeightStream(ggml_backend_t compute, std::vector<ggml_tensor*> slot, ggml_backend_t copy = nullptr)
+      : compute_(compute), slot_(std::move(slot)), copy_(copy) {
     auto* device = ggml_backend_get_device(compute);
     if (!device || ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) return;
-    copy_.reset(ggml_backend_dev_init(device, nullptr));
+    if (!copy_) {
+      own_copy_.reset(ggml_backend_dev_init(device, nullptr));
+      copy_ = own_copy_.get();
+    }
     uploaded_.reset(ggml_backend_event_new(device));
     consumed_.reset(ggml_backend_event_new(device));
     if (!copy_ || !uploaded_ || !consumed_) return;
@@ -32,7 +38,7 @@ class GgmlWeightStream {
 
   ~GgmlWeightStream() {
     if (!copy_) return;
-    ggml_backend_synchronize(copy_.get());  // no upload or staging copy may outlive the buffers
+    ggml_backend_synchronize(copy_);  // no upload or staging copy may outlive the buffers
     ggml_backend_synchronize(compute_);
   }
   GgmlWeightStream(const GgmlWeightStream&) = delete;
@@ -51,10 +57,10 @@ class GgmlWeightStream {
     if (sources.size() != slot_.size()) throw std::invalid_argument("weight stream source count differs from its slot");
     pending_ = std::move(sources);
     if (!overlapped()) return;
-    if (taken_) ggml_backend_event_wait(copy_.get(), consumed_.get());  // staging is free once the last take() copied it
+    if (taken_) ggml_backend_event_wait(copy_, consumed_.get());  // staging is free once the last take() copied it
     for (size_t i = 0; i < staging_.size(); ++i)
-      ggml_backend_tensor_set_async(copy_.get(), staging_[i], pending_[i], 0, ggml_nbytes(staging_[i]));
-    ggml_backend_event_record(uploaded_.get(), copy_.get());
+      ggml_backend_tensor_set_async(copy_, staging_[i], pending_[i], 0, ggml_nbytes(staging_[i]));
+    ggml_backend_event_record(uploaded_.get(), copy_);
   }
 
   // Ordered on the compute backend before the next graph that reads the slot.
@@ -80,7 +86,8 @@ class GgmlWeightStream {
 
   ggml_backend_t compute_;
   std::vector<ggml_tensor*> slot_;
-  std::unique_ptr<ggml_backend, BackendFree> copy_;
+  ggml_backend_t copy_;
+  std::unique_ptr<ggml_backend, BackendFree> own_copy_;
   std::unique_ptr<ggml_backend_event, EventFree> uploaded_, consumed_;
   std::unique_ptr<ggml_context, ContextFree> context_;
   std::unique_ptr<ggml_backend_buffer, BufferFree> buffer_;

@@ -648,6 +648,9 @@ class TextEncoder {
     return read_prompt(output, tokens);
   }
 
+  // The ring's queue, for other uploads between requests. Null without accelerator text.
+  ggml_backend_t copy_queue() const { return ring_ ? ring_->queue() : nullptr; }
+
  private:
   struct TextInput {
     ggml_tensor* hidden;
@@ -1052,7 +1055,7 @@ struct QwenImage21Pipeline::Model {
     // Pinned host uploads overlap compute. Metal fills the slot directly from the mapping below.
     std::unique_ptr<vc::GgmlWeightStream> stream;
     if (staged_block && !transformer.uses_mapped_blocks()) {
-      stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
+      stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot(), text.copy_queue());
       stream->prefetch(transformer.block_sources(0));
     }
     // shortcut: the cached-prefix graph always runs on the plain CPU backend (cpu_blas is not used for it).
@@ -1201,7 +1204,7 @@ struct QwenImage21Pipeline::Model {
     // The stream comes first, so the check for GGML's scratch counts its staging copy. On a nearly full card the blocks go
     // without that copy, which is only slower.
     std::unique_ptr<vc::GgmlWeightStream> stream;
-    if (slot) stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
+    if (slot) stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot(), text.copy_queue());
     try {
       memory->prepare(data.get(), graphs);
     } catch (const std::runtime_error&) {
