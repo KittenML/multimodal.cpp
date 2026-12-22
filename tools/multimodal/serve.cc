@@ -917,7 +917,9 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (model.kind == "image" || model.kind == "video") {
         static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params"};
         for (const auto& [key, value] : body.items()) {
-            if (!value.is_null() && std::find(accepted.begin(), accepted.end(), key) == accepted.end())
+            const bool no_effect = value.is_null() || key == "user" || (key == "stream" && value == false) ||
+                                   (key == "n" && value == 1) || (key == "response_format" && value == "b64_json");
+            if (!no_effect && std::find(accepted.begin(), accepted.end(), key) == accepted.end())
                 invalid_proxy_input("'" + key + "' is not a field of this request",
                                     "send settings in params and files in inputs; see GET /v1/models/" + model.id);
         }

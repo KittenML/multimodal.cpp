@@ -732,7 +732,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       if (!boxes.is_array() || boxes.size() > 64) return send_error(invalid("boxes", "expected a list of at most 64 boxes"));
       p.settings["boxes"] = boxes;
     }
-    if (task == "image" && body.contains("sigmas")) p.settings["sigmas"] = body.at("sigmas");  // checked by the backend
+    if (task == "image" && body.contains("sigmas") && !body.at("sigmas").is_null()) p.settings["sigmas"] = body.at("sigmas");  // checked by the backend
     if (task == "image" && body.contains("prompt_upsampling")) {
       if (!body.at("prompt_upsampling").is_boolean()) return send_error(invalid("prompt_upsampling", "expected true or false"));
       p.settings["prompt_upsampling"] = body.at("prompt_upsampling");

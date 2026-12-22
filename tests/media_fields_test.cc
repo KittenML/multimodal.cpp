@@ -27,7 +27,7 @@ int main() {
     // What OpenAI image clients send for the only output this server has, and fields that change nothing here.
     accepted("image", {{"user", "u"}, {"quality", "high"}, {"style", "vivid"}, {"background", "auto"}, {"moderation", "low"},
                        {"input_fidelity", "high"}, {"output_format", "png"}, {"output_compression", 100}, {"stream", false},
-                       {"mask", nullptr}});
+                       {"mask", nullptr}, {"task", "t2i"}});
 
     refused("image", "num_inference_steps", 50, "Accepted fields: model, prompt, image, size,");
     refused("image", "true_cfg_scale", 4, "'true_cfg_scale' is not a field of an image request");

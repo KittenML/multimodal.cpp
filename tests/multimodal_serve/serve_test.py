@@ -342,6 +342,7 @@ def routing(router):
     assert "does not support streamed output" in err["message"], err
     named = {"model": "ltx", "prompt": "flowers", "params": {"num_frames": 49}}
     assert expect_ok(router.request("/v1/generate", named))["request"]["num_frames"] == 49
+    expect_ok(router.request("/v1/generate", {**named, "stream": False, "n": 1, "response_format": "b64_json", "user": "u"}))
     named["params"]["frames"] = 49
     assert "under its other name" in expect_error(router.request("/v1/generate", named), 400)["message"]
     err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "steps": 4}), 400)

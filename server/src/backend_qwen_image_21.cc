@@ -136,9 +136,9 @@ class QwenImageBackend final : public Backend {
         }
         // The picture follows the shape of the last reference. A long shape shrinks to the 1024 pixels a side may have.
         const bool free_width = !request.settings.contains("width"), free_height = !request.settings.contains("height");
-        const double fit = std::min(1.0, 1024.0 / std::max({1, free_width ? last.width : 0, free_height ? last.height : 0}));
-        if (free_width) settings["width"] = std::max(32, int(last.width * fit) / 32 * 32);
-        if (free_height) settings["height"] = std::max(32, int(last.height * fit) / 32 * 32);
+        const int longest = std::max({1024, free_width ? last.width : 0, free_height ? last.height : 0});
+        if (free_width) settings["width"] = std::max(32, last.width * 1024 / longest / 32 * 32);
+        if (free_height) settings["height"] = std::max(32, last.height * 1024 / longest / 32 * 32);
       } catch (const std::invalid_argument& error) {
         return invalid("image", error.what());
       }
