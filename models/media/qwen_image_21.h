@@ -107,8 +107,9 @@ struct QwenImage21PrefixKV {
   ggml_tensor* values;
 };
 
-// transpose_values (CPU only) computes the attention-value product with queries as GEMM rows (padded to 16), and runs
-// both attention products through the CPU GEMM when it is available (FP32 accumulation).
+// transpose_values (CPU only) has queries as GEMM rows (padded to 16) in the attention-value product.
+// rotary_table (CPU GEMM only, from cpu_rotary_table) replaces the graph of small operations by the fused ones in
+// cpu_gemm.h; transpose_values is then unused.
 // Positions hold integer frame, height, and width coordinates for each token.
 // Scale and gate are the (1 + scale) and tanh(gate) rows from qwen_image_21_condition.
 // The additive mask uses [key, query] dimensions and covers text and image blocks.
@@ -125,7 +126,8 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    const QwenImage21PrefixKV* prefix = nullptr,
                                    std::span<ggml_tensor*> capture = {},
                                    bool transpose_values = false,
-                                   int64_t flash_queries = 0);
+                                   int64_t flash_queries = 0,
+                                   ggml_tensor* rotary_table = nullptr);
 
 struct QwenImage21FeedForwardWeights {
   ggml_tensor* projection;

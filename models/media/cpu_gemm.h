@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <vector>
 
 struct ggml_context;
@@ -43,5 +44,18 @@ bool cpu_gemm_packed_weight(const ggml_tensor* weight);
 // [width, height, channels] -> [width', height', outputs]. All in host memory.
 ggml_tensor* cpu_conv_2d(ggml_context* context, CpuGemm kernel, ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* input,
                          int stride, int padding);
+
+// Rotary position embedding of 128-wide heads whose elements are split 16 / 56 / 56 over the three position axes (base
+// 10000). The table [128, tokens] holds the cosine and sine of every element pair and serves every block.
+ggml_tensor* cpu_rotary_table(ggml_context* context, const std::array<ggml_tensor*, 3>& positions);
+// input [width * heads, tokens] -> [width, heads, tokens]: each head RMS-normalised, scaled by `scale` [width], rotated.
+ggml_tensor* cpu_rotary_heads(ggml_context* context, ggml_tensor* input, ggml_tensor* scale, ggml_tensor* table);
+
+// Scaled dot-product attention: query [width, heads, queries], key and value [width, heads, tokens], an optional cached
+// prefix that comes before them (keys [width, prefix, heads] and values [prefix, width, heads]), and an optional mask
+// [prefix + tokens, queries] added to the scores -> [width * heads, queries]. All F32 (mask F32 or F16), width a multiple
+// of 32.
+ggml_tensor* cpu_attention(ggml_context* context, CpuGemm kernel, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value,
+                           ggml_tensor* prefix_keys, ggml_tensor* prefix_values, ggml_tensor* mask);
 
 }  // namespace vc::media

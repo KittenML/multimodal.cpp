@@ -44,6 +44,7 @@ namespace {
 
 constexpr int kPanel = 16;        // outputs per weight panel, rows per AMX tile
 constexpr int kTileDepth = 32;    // depth per AMX tile
+constexpr std::array<int, 3> kRotaryWidths{16, 56, 56};  // of a 128-wide head: frame, height, width
 constexpr int kTileBytes = 1024;  // 16 rows of 64 bytes
 
 struct Mode {
@@ -643,6 +644,57 @@ void gemm_rows(Mode mode, const Weights<float>& weights, int64_t k0, int depth, 
   gemm_block(mode, weights, k0, depth, x, tiles, rows, first, last, y, y_stride);
 }
 
+// Cosine and sine of position * base^(-2i / width) for every pair of head elements, axis after axis.
+void rotary_table_op(ggml_tensor* output, int thread, int threads, void*) {
+  constexpr double kBase = 10000;
+  const int64_t rows = output->ne[1];
+  for (int64_t n = rows * thread / threads; n < rows * (thread + 1) / threads; ++n) {
+    auto* y = static_cast<float*>(output->data) + n * output->ne[0];
+    for (size_t axis = 0; axis < kRotaryWidths.size(); ++axis) {
+      const int width = kRotaryWidths[axis];
+      const double position = static_cast<const int32_t*>(output->src[axis]->data)[n];
+      for (int i = 0; i < width; i += 2, y += 2) {
+        const double angle = position * std::pow(kBase, -double(i) / width);
+        y[0] = float(std::cos(angle));
+        y[1] = float(std::sin(angle));
+      }
+    }
+  }
+}
+
+// RMS norm of every head, times its learned scale, then the rotation of its element pairs.
+MM_AVX2 void rotary_heads_op(ggml_tensor* output, int thread, int threads, void*) {
+  const auto *input = output->src[0], *scale = output->src[1], *table = output->src[2];
+  const int64_t width = output->ne[0], heads = output->ne[1], rows = output->ne[2];
+  const auto* w = static_cast<const float*>(scale->data);
+  for (int64_t n = rows * thread / threads; n < rows * (thread + 1) / threads; ++n) {
+    const auto* angles = static_cast<const float*>(table->data) + n * width;
+    for (int64_t head = 0; head < heads; ++head) {
+      const float* x = static_cast<const float*>(input->data) + (n * heads + head) * width;
+      float* y = static_cast<float*>(output->data) + (n * heads + head) * width;
+      __m256 squares = _mm256_setzero_ps();
+      for (int64_t i = 0; i < width; i += 8) {
+        const __m256 value = _mm256_loadu_ps(x + i);
+        squares = _mm256_fmadd_ps(value, value, squares);
+      }
+      alignas(32) float lanes[8];
+      _mm256_store_ps(lanes, squares);
+      float sum = 0;
+      for (const float lane : lanes) sum += lane;
+      const __m256 inverse = _mm256_set1_ps(1.0f / std::sqrt(sum / float(width) + 1e-6f));
+      for (int64_t i = 0; i < width; i += 8) {
+        const __m256 value = _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(x + i), inverse), _mm256_loadu_ps(w + i));
+        const __m256 angle = _mm256_loadu_ps(angles + i);
+        const __m256 crossed = _mm256_mul_ps(_mm256_permute_ps(value, 0xB1), _mm256_movehdup_ps(angle));
+        _mm256_storeu_ps(y + i, _mm256_fmaddsub_ps(value, _mm256_moveldup_ps(angle), crossed));
+      }
+    }
+  }
+}
+
+// Flags of an attention operation, above the kernel in its userdata.
+constexpr uintptr_t kAttentionPrefix = 1 << 8, kAttentionMask = 1 << 9;
+
 struct ConvolutionParams {
   uint32_t kernel : 8, stride : 8, padding : 8;
 };
@@ -716,6 +768,123 @@ void pack_rows(CpuGemm kernel, ggml_bf16_t* rows, int64_t depth, std::vector<ggm
   for (int64_t k0 = 0; k0 < depth; k0 += kBlock)
     for (int row = 0; row < kPanel; ++row)
       for (int64_t k = k0; k < std::min(depth, k0 + kBlock); ++k) rows[k * kPanel + kLaneOrder[row]] = copy[row * depth + k];
+}
+
+// The soft maximum of a row of `count` scores (a multiple of 8), scaled and masked. exp(x) = 2^n * exp(r) with
+// |r| <= ln(2) / 2 and a Taylor polynomial of degree 7 for exp(r), which is exact to FP32 rounding there.
+MM_AVX2 void soft_max(float* scores, int64_t count, float scale, const float* mask) {
+  __m256 top = _mm256_set1_ps(-INFINITY);
+  for (int64_t k = 0; k < count; k += 8) {
+    __m256 x = _mm256_mul_ps(_mm256_loadu_ps(scores + k), _mm256_set1_ps(scale));
+    if (mask) x = _mm256_add_ps(x, _mm256_loadu_ps(mask + k));
+    _mm256_storeu_ps(scores + k, x);
+    top = _mm256_max_ps(top, x);
+  }
+  alignas(32) float lanes[8];
+  _mm256_store_ps(lanes, top);
+  top = _mm256_set1_ps(*std::max_element(lanes, lanes + 8));
+  const __m256 lowest = _mm256_set1_ps(-87.0f);
+  __m256 sum = _mm256_setzero_ps();
+  for (int64_t k = 0; k < count; k += 8) {
+    const __m256 raw = _mm256_sub_ps(_mm256_loadu_ps(scores + k), top), x = _mm256_max_ps(raw, lowest);
+    const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m256 reduced = _mm256_fnmadd_ps(n, _mm256_set1_ps(0.693145752f), x);  // ln(2) in two parts
+    reduced = _mm256_fnmadd_ps(n, _mm256_set1_ps(1.42860677e-6f), reduced);
+    __m256 value = _mm256_set1_ps(1.0f / 5040);
+    for (const float term : {1.0f / 720, 1.0f / 120, 1.0f / 24, 1.0f / 6, 0.5f, 1.0f, 1.0f})
+      value = _mm256_fmadd_ps(value, reduced, _mm256_set1_ps(term));
+    const __m256i exponent = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127)), 23);
+    value = _mm256_mul_ps(value, _mm256_castsi256_ps(exponent));
+    value = _mm256_and_ps(value, _mm256_cmp_ps(raw, lowest, _CMP_GE_OQ));  // below e^-87, and masked scores
+    _mm256_storeu_ps(scores + k, value);
+    sum = _mm256_add_ps(sum, value);
+  }
+  _mm256_store_ps(lanes, sum);
+  float total = 0;
+  for (const float lane : lanes) total += lane;
+  const __m256 inverse = _mm256_set1_ps(1.0f / total);
+  for (int64_t k = 0; k < count; k += 8) _mm256_storeu_ps(scores + k, _mm256_mul_ps(_mm256_loadu_ps(scores + k), inverse));
+}
+
+// Panels of a whole F32 weight matrix [outputs][depth] in the mode's order, for products that share them. `depth` is a
+// multiple of 32, and `panels` has room for whole register tiles.
+Weights<float> pack_matrix([[maybe_unused]] Mode mode, const float* w, int64_t depth, int64_t outputs, float* panels) {
+  const int64_t whole = (outputs + 2 * kPanel - 1) / (2 * kPanel) * (2 * kPanel);
+  auto* remainder = reinterpret_cast<char*>(panels) + whole * depth * sizeof(ggml_bf16_t);
+  for (int64_t m = 0; m < whole; m += kPanel) {
+    const int count = int(std::clamp<int64_t>(outputs - m, 0, kPanel));
+#ifdef MM_CPU_GEMM_BF16
+    if (mode.tiles()) {
+      const size_t offset = m * depth * sizeof(ggml_bf16_t);
+      pack_split_pairs(w + m * depth, depth, count, int(depth), reinterpret_cast<char*>(panels) + offset, remainder + offset);
+      continue;
+    }
+#endif
+    pack_panel(w + m * depth, depth, int(depth), count, panels + m * depth);
+  }
+  return {panels, size_t(depth), outputs, true, remainder};
+}
+
+// softmax(query x key^T) x value for one head and one block of queries at a time, so the scores never leave the cache.
+// A thread packs the keys and values of a head once for all of its query blocks.
+void attention_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  const auto bits = reinterpret_cast<uintptr_t>(userdata);
+  const Mode mode{CpuGemm(bits & 0xff), false};
+  const TileScope scope(mode.kernel);
+  const auto *query = output->src[0], *key = output->src[1], *value = output->src[2];
+  const bool prefixed = bits & kAttentionPrefix;
+  const auto *prefix_keys = prefixed ? output->src[3] : nullptr, *prefix_values = prefixed ? output->src[4] : nullptr;
+  const auto* mask = bits & kAttentionMask ? output->src[prefixed ? 5 : 3] : nullptr;
+  const int64_t width = query->ne[0], heads = query->ne[1], queries = query->ne[2];
+  const int64_t prefix = prefixed ? prefix_keys->ne[1] : 0, keys = prefix + key->ne[2];
+  const auto size = blocking(mode);
+  const auto tiles = [&](int64_t outputs) { return (outputs + size.outputs - 1) / size.outputs; };
+  constexpr int64_t kStep = 96;  // whole register tiles for every kernel (6, 8 and 32 rows)
+  const int64_t step = std::clamp<int64_t>((256 << 10) / keys / kStep * kStep, kStep, 3 * kStep);
+  const int64_t stride = (keys + 31) / 32 * 32, blocks = (queries + step - 1) / step, items = heads * blocks;
+  const float scale = 1.0f / std::sqrt(float(width));
+  const auto at = [](const ggml_tensor* tensor, int64_t i1, int64_t i2) {
+    return reinterpret_cast<const float*>(static_cast<const char*>(tensor->data) + i1 * tensor->nb[1] + i2 * tensor->nb[2]);
+  };
+  float* packed_keys = scratch(2, 2 * (width + 32) * stride);
+  float* packed_values = packed_keys + width * stride;
+  Weights<float> key_panels{}, value_panels{};
+  for (int64_t item = items * thread / threads, packed = -1; item < items * (thread + 1) / threads; ++item) {
+    const int64_t head = item / blocks, n0 = item % blocks * step, count = std::min(step, queries - n0);
+    if (packed != head) {
+      packed = head;
+      float* rows = scratch(3, 2 * width * stride);  // the keys, then the values as [width][key]
+      float* columns = rows + width * stride;
+      std::fill(rows, rows + 2 * width * stride, 0.0f);
+      for (int64_t k = 0; k < keys; ++k)
+        std::memcpy(rows + k * width, k < prefix ? at(prefix_keys, k, head) : at(key, head, k - prefix), width * sizeof(float));
+      for (int64_t d = 0; prefix && d < width; ++d) std::memcpy(columns + d * stride, at(prefix_values, d, head), prefix * sizeof(float));
+      constexpr int64_t kBlock = 16;
+      for (int64_t k0 = prefix; k0 < keys; k0 += kBlock)
+        for (int64_t d = 0; d < width; ++d)
+          for (int64_t k = k0; k < std::min(keys, k0 + kBlock); ++k) columns[d * stride + k] = at(value, head, k - prefix)[d];
+      key_panels = pack_matrix(mode, rows, width, keys, packed_keys);
+      value_panels = pack_matrix(mode, columns, stride, width, packed_values);
+    }
+    float* scores = scratch(1, (step + 1) * stride);
+    float* mask_row = scores + step * stride;
+    const size_t q_stride = query->nb[2] / sizeof(float);
+    gemm_rows(mode, key_panels, 0, int(width), {at(query, head, n0), q_stride, 1, q_stride}, count, 0, tiles(keys), scores, size_t(stride));
+    for (int64_t n = 0; n < count; ++n) {
+      std::fill(scores + n * stride + keys, scores + (n + 1) * stride, -INFINITY);
+      if (mask) {
+        const auto* row = static_cast<const char*>(mask->data) + (n0 + n) * mask->nb[1];
+        if (mask->type == GGML_TYPE_F16) ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t*>(row), mask_row, keys);
+        else std::memcpy(mask_row, row, keys * sizeof(float));
+        std::fill(mask_row + keys, mask_row + stride, 0.0f);
+      }
+      soft_max(scores + n * stride, stride, scale, mask ? mask_row : nullptr);
+    }
+    float* y = static_cast<float*>(output->data) + n0 * width * heads + head * width;
+    for (int64_t k0 = 0; k0 < stride; k0 += size.depth)
+      gemm_rows(mode, value_panels, k0, int(std::min<int64_t>(size.depth, stride - k0)), {scores + k0, size_t(stride), 1, size_t(stride)},
+                count, 0, tiles(width), y, size_t(width * heads));
+  }
 }
 
 }  // namespace
@@ -806,11 +975,38 @@ ggml_tensor* cpu_gemm(ggml_context* context, CpuGemm kernel, ggml_tensor* weight
                         GGML_N_TASKS_MAX, userdata_of({kernel, input->ne[1] == 1}));
 }
 
+ggml_tensor* cpu_rotary_table(ggml_context* context, const std::array<ggml_tensor*, 3>& positions) {
+  auto args = positions;
+  return ggml_custom_4d(context, GGML_TYPE_F32, 128, positions[0]->ne[0], 1, 1, args.data(), int(args.size()), rotary_table_op,
+                        GGML_N_TASKS_MAX, nullptr);
+}
+
+ggml_tensor* cpu_rotary_heads(ggml_context* context, ggml_tensor* input, ggml_tensor* scale, ggml_tensor* table) {
+  ggml_tensor* args[] = {input, scale, table};
+  return ggml_custom_4d(context, GGML_TYPE_F32, scale->ne[0], input->ne[0] / scale->ne[0], input->ne[1], 1, args, 3,
+                        rotary_heads_op, GGML_N_TASKS_MAX, nullptr);
+}
+
+ggml_tensor* cpu_attention(ggml_context* context, CpuGemm kernel, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value,
+                           ggml_tensor* prefix_keys, ggml_tensor* prefix_values, ggml_tensor* mask) {
+  std::vector<ggml_tensor*> args{query, key, value};
+  if (prefix_keys) args.insert(args.end(), {prefix_keys, prefix_values});
+  if (mask) args.push_back(mask);
+  const auto bits = uintptr_t(kernel) | (prefix_keys ? kAttentionPrefix : 0) | (mask ? kAttentionMask : 0);
+  return ggml_custom_4d(context, GGML_TYPE_F32, query->ne[0] * query->ne[1], query->ne[2], 1, 1, args.data(), int(args.size()),
+                        attention_op, GGML_N_TASKS_MAX, reinterpret_cast<void*>(bits));
+}
+
 #else  // no kernels, so cpu_gemm_kernel() is none and the operations are never used
 ggml_tensor* cpu_gemm_pack_input(ggml_context*, CpuGemm, ggml_tensor*, bool) { return nullptr; }
 void cpu_gemm_pack_weight(CpuGemm, ggml_tensor*) {}
 ggml_tensor* cpu_conv_2d(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, int, int) { return nullptr; }
 ggml_tensor* cpu_gemm(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*) { return nullptr; }
+ggml_tensor* cpu_rotary_table(ggml_context*, const std::array<ggml_tensor*, 3>&) { return nullptr; }
+ggml_tensor* cpu_rotary_heads(ggml_context*, ggml_tensor*, ggml_tensor*, ggml_tensor*) { return nullptr; }
+ggml_tensor* cpu_attention(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*) {
+  return nullptr;
+}
 #endif
 
 }  // namespace vc::media
