@@ -1,5 +1,6 @@
 #include "arch_loader.hpp"
 #include "utils/json.hpp"
+#include "utils/gguf.hpp"
 #include "layers/factory.hpp"
 #include <unordered_set>
 
@@ -16,7 +17,8 @@ LoadedArch ArchLoader::load(const std::string& path) {
     ModelArch& arch_   = result.arch;
     auto&      layers_ = result.layers;
 
-    JsonValue root = json_load(path);
+    KtGguf gguf;  // a GGUF carries the architecture JSON beside the weights
+    JsonValue root = kt_read_gguf(path, &gguf) ? json_parse(gguf.kv["kitten.arch"]) : json_load(path);
 
     if (root.contains("model"))
         arch_.model = root["model"].as_string();
