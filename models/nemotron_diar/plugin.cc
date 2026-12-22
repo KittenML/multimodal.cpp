@@ -85,7 +85,7 @@ struct Step {
 };
 
 // The next pass the request's audio allows. False while it waits for audio, or when all of it is scored.
-bool plan(const Job& job, Step* step) {
+bool next_step(const Job& job, Step* step) {
   const mm_diar::Geometry& g = job.settings.geometry;
   const int64_t n = job.samples(), at = job.past * kStack, valid = n / kHop;
   *step = {};
@@ -348,7 +348,7 @@ class Instance final : public vc::ModelInstance {
           each.cancellation = MM_ERR_DEADLINE_EXCEEDED;
         }
         Step next;
-        const bool ready = plan(each, &next);
+        const bool ready = next_step(each, &next);
         if (each.cancellation != MM_OK || (each.closed && !ready)) {
           finished.emplace_back(*it, each.cancellation != MM_OK
                                          ? Status::Error(each.cancellation, "Nemotron request cancelled")
