@@ -645,10 +645,13 @@ typedef struct mm_asr_params {
 
 /* Offline transcription of a complete input: TRANSCRIPT events (one per final segment) then DONE. With
  * MM_REQ_PARTIAL_TEXT, a model may also emit nonfinal TRANSCRIPT events with append-only text as it decodes. They then
- * carry all of each segment's text, with any space that joins it to the previous one, before that segment. */
+ * carry all of each segment's text, with any space that joins it to the previous one, before that segment.
+ * If a hypothesis is revised, empty text and partial_snapshot.text in fields_json replace that hypothesis. */
 MM_API int32_t mm_asr_submit(mm_engine* engine, const mm_asr_params* params, mm_request_id* out, mm_error* err);
 /* Streaming input: open (params.audio ignored), feed chunks, finalize. Models may emit nonfinal TRANSCRIPT
- * deltas while input arrives. On success, final transcript segments are followed by DONE. */
+ * deltas while input arrives. A revisable hypothesis can instead use empty text and a fields_json
+ * object with partial_snapshot.text (replacement text for all audio through t1_ms); it is never a delta.
+ * On success, final transcript segments are followed by DONE. */
 MM_API int32_t mm_asr_stream_open(mm_engine* engine, const mm_asr_params* params, mm_session_id* out, mm_error* err);
 MM_API int32_t mm_asr_stream_feed(mm_engine* engine, mm_session_id stream, const void* audio, size_t len,
                                   mm_error* err);

@@ -95,6 +95,20 @@ bool rejects(const fs::path& archive, const std::vector<Entry>& entries, const c
 }
 }  // namespace
 
+TEST(espeak_tar_under_a_long_model_cache_path) {
+  const auto dir = scratch("espeak") / std::string(170, 'x');
+  fs::create_directories(dir);
+  const auto archive = dir / "espeak-ng-data.tar";
+  write(archive, tar_bytes({{"espeak-ng-data/phontab", "phones"}}));
+  const fs::path data = vc::resolve_espeak_data(archive.string());
+  CHECK_STR(slurp(data / "phontab"), "phones");
+  CHECK(data.string().size() < 160);
+  CHECK_STR(vc::resolve_espeak_data(archive.string()), data.string());
+  fs::remove_all(data.parent_path());
+  fs::remove(data.parent_path().string() + ".lock");
+  fs::remove_all(dir.parent_path());
+}
+
 TEST(extracts_nested_files) {
   const auto dir = scratch("nested");
   const std::string big(5000, 'x');

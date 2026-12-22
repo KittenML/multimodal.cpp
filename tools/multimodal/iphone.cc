@@ -666,7 +666,7 @@ Phone find_phone(const std::string& device, const Tools& tools) {
   return phone;
 }
 
-// The bundled app: share/multimodal/ios/MultimodalRunner.ipa and its MultimodalRunner.json (version, runners).
+// The release carries MultimodalRunner.json. Older releases and local builds may also carry the IPA.
 fs::path bundled_app() {
   if (const auto value = env("MULTIMODAL_IPHONE_APP"); !value.empty()) return text_path(value);
   return frontend_prefix() / "share" / "multimodal" / "ios" / "MultimodalRunner.ipa";
@@ -678,6 +678,28 @@ json bundled_app_info(const fs::path& ipa) {
     throw RunnerError("the iPhone runner app description is missing next to " + path_text(ipa), {},
                       "reinstall the multimodal package");
   return info;
+}
+
+fs::path runner_app_for_install(const fs::path& ipa, const json& info, const fs::path& home) {
+  if (fs::is_regular_file(ipa)) return ipa;
+  if (env("MULTIMODAL_IPHONE_APP").empty() && info.contains("download") && info["download"].is_object()) {
+    const auto url = info["download"].value("url", std::string());
+    const auto hash = info["download"].value("sha256", std::string());
+    if (url.starts_with("https://github.com/KittenML/multimodal.cpp/releases/download/") &&
+        hash.size() == 64 && hash.find_first_not_of("0123456789abcdef") == std::string::npos) {
+      const auto cached = home / "iphone" / "apps" / hash / ipa.filename();
+      DownloadOptions options;
+      options.progress = true;
+      try {
+        download_url(url, cached, hash, options);
+        return cached;
+      } catch (const DownloadError& error) {
+        throw RunnerError(error.what(), {}, error.hint);
+      }
+    }
+  }
+  throw RunnerError("the iPhone runner app was not found at " + path_text(ipa), {},
+                    "reinstall the multimodal package or set MULTIMODAL_IPHONE_APP");
 }
 
 void find_installed_app(Session& session) {
@@ -761,20 +783,17 @@ void sign_in(const Session& session) {
 }
 
 void install_app(Session& session, const fs::path& ipa, const json& info) {
-  if (!fs::is_regular_file(ipa)) {
-    throw RunnerError("the iPhone runner app was not found at " + path_text(ipa), {},
-                      "reinstall the multimodal package or set MULTIMODAL_IPHONE_APP");
-  }
   if (env("MULTIMODAL_IPHONE_SIGN") == "never") {
     throw RunnerError("the runner app " + info.value("version", std::string()) + " is not installed on the iPhone and "
                       "MULTIMODAL_IPHONE_SIGN=never is set");
   }
+  const auto app = runner_app_for_install(ipa, info, session.home);
   session.tools.plumesign = ensure_plumesign(session.tools.plumesign, session.home);
   sign_in(session);
   say("signing and installing the runner app on " + session.phone.name + " (once every 7 days)");
   const auto started = Clock::now();
   // --udid takes usbmuxd's device number, not the UDID.
-  const int code = run_tool_interactive({path_text(session.tools.plumesign), "sign", "-p", path_text(ipa), "--apple-id",
+  const int code = run_tool_interactive({path_text(session.tools.plumesign), "sign", "-p", path_text(app), "--apple-id",
                                          "--register-and-install", "--udid", std::to_string(session.phone.mux_id)},
                                         "", {{"RUST_LOG", "info"}});
   if (code != 0) {

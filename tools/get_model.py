@@ -905,12 +905,14 @@ MITHI_FRONTEND_REQUIREMENTS = (
 )
 
 NATIVE_X64_CPU_PACKS = {
-    "vieneu": ("vieneu/native/vieneu-v3-turbo-x64-cpu.zip", "vieneu-v3-turbo", VIENEU_REVISION,
+    "vieneu": ("VieNeu-TTS-v3-Turbo-GGUF/cpu/vieneu-cpu.gguf", "vieneu-v3-turbo", VIENEU_REVISION,
                "fp32", "dynamic-int8-acoustic"),
-    "kyutai": ("kyutai/native/kyutai-1.6b-cc0-0a67-x64-cpu.zip", "kyutai", KYUTAI_REVISION,
+    "kyutai": ("Kyutai-TTS-1.6B-GGUF/kyutai_pack.json", "kyutai", KYUTAI_REVISION,
                "bf16-storage+fp32", "none"),
-    "mithi": ("mithi/native/mithi-v1-flash-cpu.zip", "mithi", MITHI_REVISION, "fp32", "none"),
+    "mithi": ("Mithi-V1-Flash-GGUF/mithi-v1-flash-f32-data.zip", "mithi", MITHI_REVISION, "fp32", "none"),
 }
+# GGUF weights of a ready pack, downloaded next to the files of its zip
+NATIVE_X64_CPU_WEIGHTS = {"mithi": ("Mithi-V1-Flash-GGUF/mithi-v1-flash-f32.gguf", "mithi-v1-flash-cpu.gguf")}  # repo path, name the engine loads
 
 
 def download_native_x64_cpu(model, destination):
@@ -918,17 +920,30 @@ def download_native_x64_cpu(model, destination):
     options = None
     voice = "0a67" if model == "kyutai" else None
     if model == "mithi":
+        # The spaCy frontend imports curated-transformers, which still requires torch.jit.script.
         python = env_python(destination.parents[1] / ".setup", "mithi-cpu-runtime",
-                            *MITHI_FRONTEND_REQUIREMENTS, torch_backend="cpu")
+                            "torch==2.8.0", *MITHI_FRONTEND_REQUIREMENTS, torch_backend="cpu")  # misaki pulls torch
         options = {"assets": str(destination / "frontend/assets"), "helper_python": str(python)}
         voice = "charvi"
     with tempfile.TemporaryDirectory(prefix=f".{model}-", dir=destination.parent) as staging:
         staging = Path(staging)
         archive, pack = staging / "model.zip", staging / "pack"
-        if not fetch_ready_pack({filename: archive}):
+        if model == "kyutai":  # the published files are the pack: the catalog's file list under its folder
+            catalog = json.loads((ROOT / "models/catalog/kyutai.json").read_text(encoding="utf-8"))
+            files = {name: pack / name.removeprefix("Kyutai-TTS-1.6B-GGUF/") for name in catalog["precisions"]["bf16"]["files"]}
+        elif model == "vieneu":  # the published files are the pack: the catalog's CPU list, cpu/ flattened
+            catalog = json.loads((ROOT / "models/catalog/vieneu-v3-turbo.json").read_text(encoding="utf-8"))
+            files = {name: pack / name.removeprefix("VieNeu-TTS-v3-Turbo-GGUF/").removeprefix("cpu/")
+                     for name in catalog["precisions"]["int8"]["files"]}
+        else:
+            files = {filename: archive}
+        if not fetch_ready_pack(files):
             raise ValueError(f"the pinned {model} CPU pack is missing")
-        with ZipFile(archive) as source:
-            source.extractall(pack)
+        if archive.is_file():
+            with ZipFile(archive) as source:
+                source.extractall(pack)
+        if (weights := NATIVE_X64_CPU_WEIGHTS.get(model)) and not fetch_ready_pack({weights[0]: pack / weights[1]}):
+            raise ValueError(f"the pinned {model} CPU weights are missing")
         write_config(pack, destination, "cpu", name=name, revision=revision, dtype=dtype, quant=quant,
                      default_voice=voice, options=options)
         pack.rename(destination)

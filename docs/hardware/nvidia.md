@@ -7,7 +7,7 @@
 - On WSL2, use the Windows NVIDIA driver. [CUDA on WSL2](https://docs.nvidia.com/cuda/wsl-user-guide/)
 - `curl`.
 
-The Linux CUDA download includes the CUDA runtime libraries and CPU support. It targets these GPU architectures.
+The Linux CUDA package includes CPU support. The installer downloads CUDA libraries when compatible versions are missing. The package targets these GPU architectures.
 
 | Compute capability | Example GPUs |
 |---|---|
@@ -31,7 +31,7 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 The installer picks CUDA when `nvidia-smi -L` finds a GPU. To choose CUDA explicitly, run this instead.
 
 ```sh
-sh install.sh --backend cuda
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --backend cuda
 ```
 
 ## Run

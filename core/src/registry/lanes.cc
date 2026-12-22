@@ -16,6 +16,7 @@ namespace vc {
 namespace {
 
 constexpr const char* kSchema = "multimodal.lanes.v1";
+constexpr const char* kLegacySchema = "voicecpp.lanes.v1";  // Published packs using the original schema name.
 
 Status entry_from_json(const json::Value& v, size_t index, LaneEntry* e, std::vector<std::string>* warnings) {
   const std::string where = "entries[" + std::to_string(index) + "]";
@@ -61,7 +62,8 @@ Status LanesTable::parse(std::string_view text, LanesTable* out, std::vector<std
   std::string err;
   if (!json::parse(text, &root, &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, "lanes.json: " + err);
   if (!root.is_object()) return Status::Error(MM_ERR_INVALID_ARGUMENT, "lanes.json: top level must be an object");
-  if (root.string_or("schema", "") != kSchema)
+  const auto schema = root.string_or("schema", "");
+  if (schema != kSchema && schema != kLegacySchema)
     return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("lanes.json: schema must be \"") + kSchema + "\"");
   const json::Value* entries = root.get("entries");
   if (!entries || !entries->is_array()) return Status::Error(MM_ERR_INVALID_ARGUMENT, "lanes.json: missing entries[]");

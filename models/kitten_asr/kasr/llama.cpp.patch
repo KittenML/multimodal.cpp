@@ -1,7 +1,7 @@
 KittenML's changes to llama.cpp for the Kitten ASR engine (models/kitten_asr/kasr).
 Base: https://github.com/ggml-org/llama.cpp at 9048bad8d6e3a0f9f1726e238e451181c7e02613.
 Apply with: git -C <llama.cpp checkout> apply models/kitten_asr/kasr/llama.cpp.patch
-- ggml: the GGML_TYPE_KASR_Q8 weight type (affine INT8 blocks) with its CPU dot product,
+- ggml: the GGML_TYPE_KASR_Q8 weight type (affine INT8 blocks) and exact affine Q4 plus rotated INT2/INT4 codebooks, with CPU dot products,
   dequantization and get_rows support; a Metal language-version fix; backend pause/resume
   exports for GGML_BACKEND_DL; the GGML_CPU_X86_AVX2_MIN and GGML_CPU_ARM_NEON_ONLY variant filters.
 - llama: UTF-8 output paths on Windows in the quantizer; a seed that always mixes in the clock.
@@ -9,16 +9,20 @@ Apply with: git -C <llama.cpp checkout> apply models/kitten_asr/kasr/llama.cpp.p
 Comments that start with "kitten:" explain each change.
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 2341fa6..5982091 100644
+index 2341fa6..5762203 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -260,7 +260,8 @@ extern "C" {
+@@ -260,7 +260,12 @@ extern "C" {
          GGML_TYPE_Q1_0    = 41,
          GGML_TYPE_Q2_0    = 42,
          GGML_TYPE_F8_E4M3 = 43,
 -        GGML_TYPE_COUNT   = 44,
 +        GGML_TYPE_KASR_Q8  = 44, // kitten: cached affine INT8 weights
-+        GGML_TYPE_COUNT   = 45,
++        GGML_TYPE_KASR_Q4 = 45, // Kitten affine INT4
++        GGML_TYPE_KASR_IQ2 = 46, // Kitten rotated INT2 codebook
++        GGML_TYPE_KASR_IQ4 = 47, // Kitten rotated INT4 codebook
++        GGML_TYPE_KASR_CQ_ACT = 48, // internal CPU rotated activation, never a GGUF weight
++        GGML_TYPE_COUNT   = 49,
      };
  
      // [TAG_GGML_PREC]
@@ -84,10 +88,10 @@ index 5ff78f2..be1818e 100644
              # Android-specific backends with SoC-compatible feature sets
              ggml_add_cpu_backend_variant(android_armv8.0_1)
 diff --git a/ggml/src/ggml-common.h b/ggml/src/ggml-common.h
-index 1dbbe32..3555a85 100644
+index 1dbbe32..7d34862 100644
 --- a/ggml/src/ggml-common.h
 +++ b/ggml/src/ggml-common.h
-@@ -268,6 +268,14 @@ typedef struct {
+@@ -268,6 +268,46 @@ typedef struct {
  } block_q8_1;
  static_assert(sizeof(block_q8_1) == 2*sizeof(ggml_half) + QK8_1, "wrong q8_1 block size/padding");
  
@@ -99,30 +103,119 @@ index 1dbbe32..3555a85 100644
 +} block_kasr_q8;
 +static_assert(sizeof(block_kasr_q8) == 2*sizeof(ggml_half) + QK8_1, "wrong kasr_q8 block size/padding");
 +
++// Kitten affine INT4 keeps the source zero point rather than rounding -zero*d.
++typedef struct {
++    ggml_half d;
++    ggml_half zero;
++    uint8_t qs[QK8_1/2]; // Q4_1 ordering: first 16 values in the low nibbles
++} block_kasr_q4;
++static_assert(sizeof(block_kasr_q4) == 2*sizeof(ggml_half) + QK8_1/2, "wrong kasr_q4 block size/padding");
++
++// KittenASR Tiny INT2 publisher revision 511b9ccf6144958e625cf8964b04501d196c9883.
++// Every tensor at the same bit width shares its codebook. The weights are
++// rotated by the normalized Walsh-Hadamard transform in groups of 128.
++#define QK_KASR_CQ 128
++#define GGML_KASR_CQ_NORM 0.08838834764831844f
++#define GGML_KASR_CQ2_VALUES { -0.13350331783294678f, -0.04002048075199127f, 0.04002048075199127f, 0.13350331783294678f }
++#define GGML_KASR_CQ4_VALUES { \
++    -0.24152909219264984f, -0.18287703394889832f, -0.14301645755767822f, -0.11103621125221252f, \
++    -0.0832919329404831f, -0.05804986134171486f, -0.03429895639419556f, -0.01134862657636404f, \
++     0.01134862657636404f, 0.03429895639419556f, 0.05804986134171486f, 0.0832919329404831f, \
++     0.11103621125221252f, 0.14301645755767822f, 0.18287703394889832f, 0.24152909219264984f }
++
++typedef struct {
++    ggml_half d;
++    uint8_t qs[QK_KASR_CQ/4]; // original publisher MSB-first indices
++} block_kasr_iq2;
++static_assert(sizeof(block_kasr_iq2) == 34, "wrong kasr_iq2 block size/padding");
++
++typedef struct {
++    ggml_half d;
++    uint8_t qs[QK_KASR_CQ/2]; // original publisher MSB-first indices
++} block_kasr_iq4;
++static_assert(sizeof(block_kasr_iq4) == 66, "wrong kasr_iq4 block size/padding");
++
  //
  // Ternary quantization
  //
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index a76af84..eb59c22 100644
+index a76af84..ab5de71 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -282,6 +282,11 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
+@@ -282,6 +282,38 @@ static const struct ggml_type_traits_cpu type_traits_cpu[GGML_TYPE_COUNT] = {
          .nrows                    = 1,
  #endif
      },
 +    [GGML_TYPE_KASR_Q8] = { // kitten: weights are packed by the ASR converter
 +        .vec_dot                  = ggml_vec_dot_kasr_q8_q8_1,
 +        .vec_dot_type             = GGML_TYPE_Q8_1,
++#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD))
++        .nrows                    = 2,
++#else
++        .nrows                    = 1,
++#endif
++    },
++    [GGML_TYPE_KASR_Q4] = {
++        .vec_dot                  = ggml_vec_dot_kasr_q4_q8_1,
++        .vec_dot_type             = GGML_TYPE_Q8_1,
++#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD))
++        .nrows                    = 2,
++#else
++        .nrows                    = 1,
++#endif
++    },
++    [GGML_TYPE_KASR_IQ2] = {
++        .vec_dot                  = ggml_vec_dot_kasr_iq2_cq_act,
++        .vec_dot_type             = GGML_TYPE_KASR_CQ_ACT,
++        .nrows                    = 2,
++    },
++    [GGML_TYPE_KASR_IQ4] = {
++        .vec_dot                  = ggml_vec_dot_kasr_iq4_cq_act,
++        .vec_dot_type             = GGML_TYPE_KASR_CQ_ACT,
++        .nrows                    = 2,
++    },
++    [GGML_TYPE_KASR_CQ_ACT] = {
++        .from_float               = ggml_kasr_cq_rotate_row,
 +        .nrows                    = 1,
 +    },
      [GGML_TYPE_Q8_1] = {
          .from_float               = quantize_row_q8_1,
          .vec_dot_type             = GGML_TYPE_Q8_1,
+@@ -1349,7 +1381,7 @@ UseGgmlGemm1:;
+         // src1 is either packed from F32 into vec_dot_type, or widened from F16 or BF16 into the F32 work buffer
+         const bool widen = src1->type != GGML_TYPE_F32;
+
+-        GGML_ASSERT(!widen || vec_dot_type == GGML_TYPE_F32);
++        GGML_ASSERT(!widen || vec_dot_type == GGML_TYPE_F32 || vec_dot_type == GGML_TYPE_KASR_CQ_ACT);
+         GGML_ASSERT(!widen || src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16);
+
+     #if 0
+@@ -1382,6 +1414,10 @@ UseGgmlGemm1:;
+                     } else {
+                         from_float((const float *) src1_row, wdata_row, ne10_block_size);
+                     }
++                    if (widen && vec_dot_type == GGML_TYPE_KASR_CQ_ACT) {
++                        // The transformed activation occupies exactly the same bytes as F32.
++                        ggml_kasr_cq_rotate_row((const float *) wdata_row, wdata_row, ne10_block_size);
++                    }
+                 }
+             }
+         }
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
-index 2978340..b45d524 100644
+index 2978340..6949b13 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
 +++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
-@@ -688,6 +688,13 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
+@@ -459,7 +459,8 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
+             return src1->type == GGML_TYPE_F32 ||
+                    src1->type == ggml_get_type_traits_cpu(src0->type)->vec_dot_type ||
+                    ((src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16) &&
+-                    ggml_get_type_traits_cpu(src0->type)->vec_dot_type == GGML_TYPE_F32);
++                    (ggml_get_type_traits_cpu(src0->type)->vec_dot_type == GGML_TYPE_F32 ||
++                     ggml_get_type_traits_cpu(src0->type)->vec_dot_type == GGML_TYPE_KASR_CQ_ACT));
+         case GGML_OP_SOFT_MAX_BACK: {
+             if (op->src[0]->type != GGML_TYPE_F32 || op->src[1]->type != GGML_TYPE_F32) {
+                 return false;
+@@ -688,6 +689,13 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
      if (strcmp(name, "ggml_threadpool_free") == 0) {
          return (void *)ggml_threadpool_free;
      }
@@ -137,27 +230,152 @@ index 2978340..b45d524 100644
          return (void *)ggml_backend_cpu_set_threadpool;
      }
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index 7c25427..d63147e 100644
+index 7c25427..3fa57e5 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
-@@ -5413,6 +5413,7 @@ void ggml_compute_forward_get_rows(
+@@ -5413,6 +5413,10 @@ void ggml_compute_forward_get_rows(
          case GGML_TYPE_Q5_0:
          case GGML_TYPE_Q5_1:
          case GGML_TYPE_Q8_0:
 +        case GGML_TYPE_KASR_Q8: // kitten: packed ASR token embeddings
++        case GGML_TYPE_KASR_Q4:
++        case GGML_TYPE_KASR_IQ2:
++        case GGML_TYPE_KASR_IQ4:
          case GGML_TYPE_Q8_1:
          case GGML_TYPE_MXFP4:
          case GGML_TYPE_NVFP4:
 diff --git a/ggml/src/ggml-cpu/quants.c b/ggml/src/ggml-cpu/quants.c
-index 44ea9fa..2605866 100644
+index 44ea9fa..bbcea10 100644
 --- a/ggml/src/ggml-cpu/quants.c
 +++ b/ggml/src/ggml-cpu/quants.c
-@@ -496,6 +496,50 @@ void ggml_vec_dot_q5_1_q8_1_generic(int n, float * GGML_RESTRICT s, size_t bs, c
+@@ -496,6 +496,441 @@ void ggml_vec_dot_q5_1_q8_1_generic(int n, float * GGML_RESTRICT s, size_t bs, c
      *s = sumf;
  }
- 
+
++#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD))
++// Share a weight-block decode across two Q8_1 activation columns. The affine
++// correction retains the publisher's scale and zero and the exact same stored
++// activation sum as the single-column path.
++static void kasr_q8_tile(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by) {
++    const block_kasr_q8 * rows[2] = {vx, (const block_kasr_q8 *) ((const char *) vx + bx)};
++    const block_q8_1 * cols[2] = {vy, (const block_q8_1 *) ((const char *) vy + by)};
++    for (int row = 0; row < 2; ++row) {
++        float dc[2] = {0.f, 0.f};
++#if defined(__AVX2__)
++        __m256 sums[2] = {_mm256_setzero_ps(), _mm256_setzero_ps()};
++        const __m256i ones = _mm256_set1_epi16(1);
++#else
++        float32x4_t sums[2] = {vdupq_n_f32(0), vdupq_n_f32(0)};
++#endif
++        for (int i = 0; i < n / QK8_1; ++i) {
++            const block_kasr_q8 * x = rows[row] + i;
++            const float dx = GGML_CPU_FP16_TO_FP32(x->d);
++            const float offset = 128.f - GGML_CPU_FP16_TO_FP32(x->zero);
++#if defined(__AVX2__)
++            const __m256i qx = _mm256_loadu_si256((const __m256i *) x->qs);
++            const __m256i absqx = _mm256_abs_epi8(qx);
++#else
++            const int8x16_t x0 = vld1q_s8(x->qs);
++            const int8x16_t x1 = vld1q_s8(x->qs + 16);
++#endif
++            for (int col = 0; col < 2; ++col) {
++                const block_q8_1 * y = cols[col] + i;
++                const float dy = GGML_CPU_FP16_TO_FP32(y->d);
++                dc[col] += dx * offset * GGML_CPU_FP16_TO_FP32(y->s);
++#if defined(__AVX2__)
++                const __m256i qy = _mm256_loadu_si256((const __m256i *) y->qs);
++                const __m256i pair = _mm256_maddubs_epi16(absqx, _mm256_sign_epi8(qy, qx));
++                const __m256 prod = _mm256_cvtepi32_ps(_mm256_madd_epi16(pair, ones));
++                sums[col] = _mm256_add_ps(sums[col], _mm256_mul_ps(prod, _mm256_set1_ps(dx * dy)));
++#else
++                int32x4_t prod = vdotq_s32(vdupq_n_s32(0), x0, vld1q_s8(y->qs));
++                prod = vdotq_s32(prod, x1, vld1q_s8(y->qs + 16));
++                sums[col] = vmlaq_n_f32(sums[col], vcvtq_f32_s32(prod), dx * dy);
++#endif
++            }
++        }
++        for (int col = 0; col < 2; ++col) {
++#if defined(__AVX2__)
++            float lanes[8];
++            _mm256_storeu_ps(lanes, sums[col]);
++            for (int j = 0; j < 8; ++j) {
++                dc[col] += lanes[j];
++            }
++#else
++            dc[col] += vaddvq_f32(sums[col]);
++#endif
++            s[col*bs + row] = dc[col];
++        }
++    }
++}
++
++static void kasr_q4_tile(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by) {
++    const block_kasr_q4 * rows[2] = {vx, (const block_kasr_q4 *) ((const char *) vx + bx)};
++    const block_q8_1 * cols[2] = {vy, (const block_q8_1 *) ((const char *) vy + by)};
++    for (int row = 0; row < 2; ++row) {
++        float dc[2] = {0.f, 0.f};
++#if defined(__AVX2__)
++        __m256 sums[2] = {_mm256_setzero_ps(), _mm256_setzero_ps()};
++        const __m128i mask = _mm_set1_epi8(15);
++        const __m256i ones = _mm256_set1_epi16(1);
++#else
++        float32x4_t sums[2] = {vdupq_n_f32(0), vdupq_n_f32(0)};
++#endif
++        for (int i = 0; i < n / QK8_1; ++i) {
++            const block_kasr_q4 * x = rows[row] + i;
++            const float dx = GGML_CPU_FP16_TO_FP32(x->d);
++            const float zero = GGML_CPU_FP16_TO_FP32(x->zero);
++#if defined(__AVX2__)
++            const __m128i packed = _mm_loadu_si128((const __m128i *) x->qs);
++            const __m128i low = _mm_and_si128(packed, mask);
++            const __m128i high = _mm_and_si128(_mm_srli_epi16(packed, 4), mask);
++            const __m256i qx = _mm256_set_m128i(high, low);
++#else
++            const uint8x16_t packed = vld1q_u8(x->qs);
++            const int8x16_t low = vreinterpretq_s8_u8(vandq_u8(packed, vdupq_n_u8(15)));
++            const int8x16_t high = vreinterpretq_s8_u8(vshrq_n_u8(packed, 4));
++#endif
++            for (int col = 0; col < 2; ++col) {
++                const block_q8_1 * y = cols[col] + i;
++                const float dy = GGML_CPU_FP16_TO_FP32(y->d);
++                dc[col] -= dx * zero * GGML_CPU_FP16_TO_FP32(y->s);
++#if defined(__AVX2__)
++                const __m256i qy = _mm256_loadu_si256((const __m256i *) y->qs);
++                const __m256i pair = _mm256_maddubs_epi16(qx, qy);
++                const __m256 prod = _mm256_cvtepi32_ps(_mm256_madd_epi16(pair, ones));
++                sums[col] = _mm256_add_ps(sums[col], _mm256_mul_ps(prod, _mm256_set1_ps(dx * dy)));
++#else
++                int32x4_t prod = vdotq_s32(vdupq_n_s32(0), low, vld1q_s8(y->qs));
++                prod = vdotq_s32(prod, high, vld1q_s8(y->qs + 16));
++                sums[col] = vmlaq_n_f32(sums[col], vcvtq_f32_s32(prod), dx * dy);
++#endif
++            }
++        }
++        for (int col = 0; col < 2; ++col) {
++#if defined(__AVX2__)
++            float lanes[8];
++            _mm256_storeu_ps(lanes, sums[col]);
++            for (int j = 0; j < 8; ++j) {
++                dc[col] += lanes[j];
++            }
++#else
++            dc[col] += vaddvq_f32(sums[col]);
++#endif
++            s[col*bs + row] = dc[col];
++        }
++    }
++}
++#endif
++
 +// kitten: native affine INT8 weight dot with the existing Q8_1 activation blocks.
 +void ggml_vec_dot_kasr_q8_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
++#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD))
++    if (nrc == 2) {
++        assert(n % QK8_1 == 0);
++        kasr_q8_tile(n, s, bs, vx, bx, vy, by);
++        return;
++    }
++#endif
 +    assert(n % QK8_1 == 0 && nrc == 1);
 +    UNUSED(bs);
 +    UNUSED(bx);
@@ -200,18 +418,291 @@ index 44ea9fa..2605866 100644
 +    *s = dc;
 +}
 +
++// Same 32-element code layout as Q4_1, retaining the source affine zero point.
++void ggml_vec_dot_kasr_q4_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
++#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD))
++    if (nrc == 2) {
++        assert(n % QK8_1 == 0);
++        kasr_q4_tile(n, s, bs, vx, bx, vy, by);
++        return;
++    }
++#endif
++    assert(n % QK8_1 == 0 && nrc == 1);
++    UNUSED(bs);
++    UNUSED(bx);
++    UNUSED(by);
++    UNUSED(nrc);
++
++    const block_kasr_q4 * GGML_RESTRICT x = vx;
++    const block_q8_1 * GGML_RESTRICT y = vy;
++    float dc = 0.f;
++#if defined(__AVX2__)
++    const __m128i mask = _mm_set1_epi8(15);
++    const __m256i ones = _mm256_set1_epi16(1);
++    __m256 sums = _mm256_setzero_ps();
++#endif
++    for (int i = 0; i < n / QK8_1; ++i) {
++        const float dx = GGML_CPU_FP16_TO_FP32(x[i].d);
++        const float dy = GGML_CPU_FP16_TO_FP32(y[i].d);
++        const float zero = GGML_CPU_FP16_TO_FP32(x[i].zero);
++        dc -= dx * zero * GGML_CPU_FP16_TO_FP32(y[i].s);
++#if defined(__AVX2__)
++        const __m128i packed = _mm_loadu_si128((const __m128i *) x[i].qs);
++        const __m128i low  = _mm_and_si128(packed, mask);
++        const __m128i high = _mm_and_si128(_mm_srli_epi16(packed, 4), mask);
++        const __m256i qx = _mm256_set_m128i(high, low);
++        const __m256i qy = _mm256_loadu_si256((const __m256i *) y[i].qs);
++        const __m256i pair = _mm256_maddubs_epi16(qx, qy);
++        const __m256 prod = _mm256_cvtepi32_ps(_mm256_madd_epi16(pair, ones));
++        sums = _mm256_add_ps(sums, _mm256_mul_ps(prod, _mm256_set1_ps(dx * dy)));
++#else
++        int sum = 0;
++        for (int j = 0; j < QK8_1/2; ++j) {
++            sum += (int)(x[i].qs[j] & 15) * y[i].qs[j];
++            sum += (int)(x[i].qs[j] >> 4) * y[i].qs[j + QK8_1/2];
++        }
++        dc += dx * dy * sum;
++#endif
++    }
++#if defined(__AVX2__)
++    float lanes[8];
++    _mm256_storeu_ps(lanes, sums);
++    for (int j = 0; j < 8; ++j) {
++        dc += lanes[j];
++    }
++#endif
++    *s = dc;
++}
++
++// Dot the compact codebook values with an activation group that has already
++// been normalized-WHT-rotated in the per-row work buffer (once per activation).
++// The original per-group scale is applied by the caller. No dense weight copy
++// is required for either the scalar implementation or the SIMD kernels. Keep
++// scaled lane sums across groups, reducing only once per output row.
++#if defined(__AVX2__)
++typedef __m256 kasr_cq_sum_t;
++static inline kasr_cq_sum_t kasr_cq_zero(void) {
++    return _mm256_setzero_ps();
++}
++static inline kasr_cq_sum_t kasr_cq_add_scaled(kasr_cq_sum_t sum, kasr_cq_sum_t partial, float scale) {
++    return _mm256_add_ps(sum, _mm256_mul_ps(partial, _mm256_set1_ps(scale)));
++}
++static inline float kasr_cq_reduce(kasr_cq_sum_t sum) {
++    float lanes[8];
++    _mm256_storeu_ps(lanes, sum);
++    float total = 0;
++    for (int j = 0; j < 8; ++j) {
++        total += lanes[j];
++    }
++    return total;
++}
++#elif defined(__aarch64__) && defined(__ARM_NEON)
++typedef float32x4_t kasr_cq_sum_t;
++static inline kasr_cq_sum_t kasr_cq_zero(void) {
++    return vdupq_n_f32(0);
++}
++static inline kasr_cq_sum_t kasr_cq_add_scaled(kasr_cq_sum_t sum, kasr_cq_sum_t partial, float scale) {
++    return vmlaq_n_f32(sum, partial, scale);
++}
++static inline float kasr_cq_reduce(kasr_cq_sum_t sum) {
++    return vaddvq_f32(sum);
++}
++#else
++typedef float kasr_cq_sum_t;
++static inline kasr_cq_sum_t kasr_cq_zero(void) {
++    return 0.f;
++}
++static inline kasr_cq_sum_t kasr_cq_add_scaled(kasr_cq_sum_t sum, kasr_cq_sum_t partial, float scale) {
++    return sum + partial * scale;
++}
++static inline float kasr_cq_reduce(kasr_cq_sum_t sum) {
++    return sum;
++}
++#endif
++
++static inline kasr_cq_sum_t dot_kasr_cq2_pair(const uint8_t * q, const float * y, const float * y1, kasr_cq_sum_t * second) {
++    static const float book[] = GGML_KASR_CQ2_VALUES;
++    kasr_cq_sum_t other = kasr_cq_zero();
++#if defined(__AVX2__)
++    const __m256 table = _mm256_setr_ps(book[0], book[1], book[2], book[3], book[0], book[1], book[2], book[3]);
++    const __m256i shifts = _mm256_setr_epi32(14, 12, 10, 8, 6, 4, 2, 0);
++    const __m256i mask = _mm256_set1_epi32(3);
++    __m256 sums = _mm256_setzero_ps();
++    for (int j = 0; j < QK_KASR_CQ; j += 8) {
++        const int packed = (q[j/4] << 8) | q[j/4 + 1];
++        const __m256i codes = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(packed), shifts), mask);
++        const __m256 centers = _mm256_permutevar8x32_ps(table, codes);
++        sums = _mm256_add_ps(sums, _mm256_mul_ps(centers, _mm256_loadu_ps(y + j)));
++        if (y1) {
++            other = _mm256_add_ps(other, _mm256_mul_ps(centers, _mm256_loadu_ps(y1 + j)));
++        }
++    }
++#elif defined(__aarch64__) && defined(__ARM_NEON)
++    const uint8x16_t table = vld1q_u8((const uint8_t *) book);
++    const uint32x4_t shifts = {6, 4, 2, 0};
++    const uint32x4_t byte_offsets = vdupq_n_u32(0x03020100u);
++    float32x4_t sums = vdupq_n_f32(0);
++    // vshlq shifts right for negative shift values.
++    const int32x4_t right_shifts = vnegq_s32(vreinterpretq_s32_u32(shifts));
++    for (int j = 0; j < QK_KASR_CQ; j += 4) {
++        const uint32x4_t codes = vandq_u32(vshlq_u32(vdupq_n_u32(q[j/4]), right_shifts), vdupq_n_u32(3));
++        const uint32x4_t offsets = vaddq_u32(vmulq_n_u32(codes, 0x04040404u), byte_offsets);
++        const float32x4_t centers = vreinterpretq_f32_u8(vqtbl1q_u8(table, vreinterpretq_u8_u32(offsets)));
++        sums = vmlaq_f32(sums, centers, vld1q_f32(y + j));
++        if (y1) {
++            other = vmlaq_f32(other, centers, vld1q_f32(y1 + j));
++        }
++    }
++#else
++    float sums = 0;
++    for (int j = 0; j < QK_KASR_CQ; ++j) {
++        const float center = book[(q[j/4] >> (6 - 2*(j % 4))) & 3];
++        sums += center * y[j];
++        if (y1) {
++            other += center * y1[j];
++        }
++    }
++#endif
++    if (second) {
++        *second = other;
++    }
++    return sums;
++}
++
++static inline kasr_cq_sum_t dot_kasr_cq4_pair(const uint8_t * q, const float * y, const float * y1, kasr_cq_sum_t * second) {
++    static const float book[] = GGML_KASR_CQ4_VALUES;
++    kasr_cq_sum_t other = kasr_cq_zero();
++#if defined(__AVX2__)
++    const __m256 table0 = _mm256_loadu_ps(book);
++    const __m256 table1 = _mm256_loadu_ps(book + 8);
++    const __m256i shifts = _mm256_setr_epi32(28, 24, 20, 16, 12, 8, 4, 0);
++    const __m256i mask = _mm256_set1_epi32(15);
++    const __m256i seven = _mm256_set1_epi32(7);
++    __m256 sums = _mm256_setzero_ps();
++    for (int j = 0; j < QK_KASR_CQ; j += 8) {
++        const uint8_t * src = q + j/2;
++        const uint32_t packed = ((uint32_t)src[0] << 24) | ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8) | src[3];
++        const __m256i codes = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32((int32_t) packed), shifts), mask);
++        const __m256 select_high = _mm256_castsi256_ps(_mm256_cmpgt_epi32(codes, seven));
++        const __m256 centers = _mm256_blendv_ps(_mm256_permutevar8x32_ps(table0, codes),
++                                               _mm256_permutevar8x32_ps(table1, codes), select_high);
++        sums = _mm256_add_ps(sums, _mm256_mul_ps(centers, _mm256_loadu_ps(y + j)));
++        if (y1) {
++            other = _mm256_add_ps(other, _mm256_mul_ps(centers, _mm256_loadu_ps(y1 + j)));
++        }
++    }
++#elif defined(__aarch64__) && defined(__ARM_NEON)
++    uint8x16x4_t table;
++    for (int i = 0; i < 4; ++i) {
++        table.val[i] = vld1q_u8((const uint8_t *) (book + 4*i));
++    }
++    const int32x4_t right_shifts = {-12, -8, -4, 0};
++    const uint32x4_t byte_offsets = vdupq_n_u32(0x03020100u);
++    float32x4_t sums = vdupq_n_f32(0);
++    for (int j = 0; j < QK_KASR_CQ; j += 4) {
++        const unsigned packed = (q[j/2] << 8) | q[j/2 + 1];
++        const uint32x4_t codes = vandq_u32(vshlq_u32(vdupq_n_u32(packed), right_shifts), vdupq_n_u32(15));
++        const uint32x4_t offsets = vaddq_u32(vmulq_n_u32(codes, 0x04040404u), byte_offsets);
++        const float32x4_t centers = vreinterpretq_f32_u8(vqtbl4q_u8(table, vreinterpretq_u8_u32(offsets)));
++        sums = vmlaq_f32(sums, centers, vld1q_f32(y + j));
++        if (y1) {
++            other = vmlaq_f32(other, centers, vld1q_f32(y1 + j));
++        }
++    }
++#else
++    float sums = 0;
++    for (int j = 0; j < QK_KASR_CQ; ++j) {
++        const float center = book[(q[j/2] >> (4 - 4*(j % 2))) & 15];
++        sums += center * y[j];
++        if (y1) {
++            other += center * y1[j];
++        }
++    }
++#endif
++    if (second) {
++        *second = other;
++    }
++    return sums;
++}
++
++void ggml_vec_dot_kasr_iq2_cq_act(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
++    assert(n % QK_KASR_CQ == 0 && (nrc == 1 || nrc == 2));
++    const block_kasr_iq2 * GGML_RESTRICT x = vx;
++    const float * GGML_RESTRICT y = vy;
++    // ggml's vector dot interface can request a two-weight-by-two-activation
++    // tile. Decode each compact block once for both activation columns.
++    if (nrc == 2) {
++        const block_kasr_iq2 * rows[2] = {x, (const block_kasr_iq2 *) ((const char *) vx + bx)};
++        const float * y1 = (const float *) ((const char *) vy + by);
++        for (int row = 0; row < 2; ++row) {
++            kasr_cq_sum_t sum0 = kasr_cq_zero();
++            kasr_cq_sum_t sum1 = kasr_cq_zero();
++            for (int i = 0; i < n / QK_KASR_CQ; ++i) {
++                const block_kasr_iq2 * b = rows[row] + i;
++                kasr_cq_sum_t partial1;
++                const kasr_cq_sum_t partial0 = dot_kasr_cq2_pair(b->qs, y+i*QK_KASR_CQ, y1+i*QK_KASR_CQ, &partial1);
++                const float d = GGML_CPU_FP16_TO_FP32(b->d);
++                sum0 = kasr_cq_add_scaled(sum0, partial0, d);
++                sum1 = kasr_cq_add_scaled(sum1, partial1, d);
++            }
++            s[row] = kasr_cq_reduce(sum0);
++            s[bs + row] = kasr_cq_reduce(sum1);
++        }
++        return;
++    }
++    kasr_cq_sum_t sum = kasr_cq_zero();
++    for (int i = 0; i < n / QK_KASR_CQ; ++i) {
++        sum = kasr_cq_add_scaled(sum, dot_kasr_cq2_pair(x[i].qs, y+i*QK_KASR_CQ, NULL, NULL), GGML_CPU_FP16_TO_FP32(x[i].d));
++    }
++    *s = kasr_cq_reduce(sum);
++}
++
++void ggml_vec_dot_kasr_iq4_cq_act(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
++    assert(n % QK_KASR_CQ == 0 && (nrc == 1 || nrc == 2));
++    const block_kasr_iq4 * GGML_RESTRICT x = vx;
++    const float * GGML_RESTRICT y = vy;
++    if (nrc == 2) {
++        const block_kasr_iq4 * rows[2] = {x, (const block_kasr_iq4 *) ((const char *) vx + bx)};
++        const float * y1 = (const float *) ((const char *) vy + by);
++        for (int row = 0; row < 2; ++row) {
++            kasr_cq_sum_t sum0 = kasr_cq_zero();
++            kasr_cq_sum_t sum1 = kasr_cq_zero();
++            for (int i = 0; i < n / QK_KASR_CQ; ++i) {
++                const block_kasr_iq4 * b = rows[row] + i;
++                kasr_cq_sum_t partial1;
++                const kasr_cq_sum_t partial0 = dot_kasr_cq4_pair(b->qs, y+i*QK_KASR_CQ, y1+i*QK_KASR_CQ, &partial1);
++                const float d = GGML_CPU_FP16_TO_FP32(b->d);
++                sum0 = kasr_cq_add_scaled(sum0, partial0, d);
++                sum1 = kasr_cq_add_scaled(sum1, partial1, d);
++            }
++            s[row] = kasr_cq_reduce(sum0);
++            s[bs + row] = kasr_cq_reduce(sum1);
++        }
++        return;
++    }
++    kasr_cq_sum_t sum = kasr_cq_zero();
++    for (int i = 0; i < n / QK_KASR_CQ; ++i) {
++        sum = kasr_cq_add_scaled(sum, dot_kasr_cq4_pair(x[i].qs, y+i*QK_KASR_CQ, NULL, NULL), GGML_CPU_FP16_TO_FP32(x[i].d));
++    }
++    *s = kasr_cq_reduce(sum);
++}
++
  void ggml_vec_dot_q8_0_q8_0_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
      const int qk = QK8_0;
      const int nb = n / qk;
 diff --git a/ggml/src/ggml-cpu/quants.h b/ggml/src/ggml-cpu/quants.h
-index f04be52..46be54a 100644
+index f04be52..566c753 100644
 --- a/ggml/src/ggml-cpu/quants.h
 +++ b/ggml/src/ggml-cpu/quants.h
-@@ -46,6 +46,7 @@ void ggml_vec_dot_q4_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
+@@ -46,6 +46,11 @@ void ggml_vec_dot_q4_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
  void ggml_vec_dot_q4_1_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
  void ggml_vec_dot_q5_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
  void ggml_vec_dot_q5_1_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
 +void ggml_vec_dot_kasr_q8_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
++GGML_API void ggml_kasr_cq_rotate_row(const float * x, void * y, int64_t k);
++void ggml_vec_dot_kasr_q4_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
++void ggml_vec_dot_kasr_iq2_cq_act(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
++void ggml_vec_dot_kasr_iq4_cq_act(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
  void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
  
  void ggml_vec_dot_mxfp4_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
@@ -241,10 +732,10 @@ index 0ea4a82..31960a8 100644
      }
  
 diff --git a/ggml/src/ggml-quants.c b/ggml/src/ggml-quants.c
-index 3586f67..c8c29a8 100644
+index 3586f67..6b8f2ce 100644
 --- a/ggml/src/ggml-quants.c
 +++ b/ggml/src/ggml-quants.c
-@@ -569,6 +569,18 @@ void dequantize_row_q8_0(const block_q8_0 * GGML_RESTRICT x, float * GGML_RESTRI
+@@ -569,6 +569,85 @@ void dequantize_row_q8_0(const block_q8_0 * GGML_RESTRICT x, float * GGML_RESTRI
      }
  }
  
@@ -260,26 +751,121 @@ index 3586f67..c8c29a8 100644
 +    }
 +}
 +
++void dequantize_row_kasr_q4(const block_kasr_q4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
++    assert(k % QK8_1 == 0);
++    for (int64_t i = 0; i < k / QK8_1; ++i) {
++        const float d = GGML_FP16_TO_FP32(x[i].d);
++        const float zero = GGML_FP16_TO_FP32(x[i].zero);
++        for (int j = 0; j < QK8_1/2; ++j) {
++            y[i*QK8_1 + j] = ((x[i].qs[j] & 15) - zero) * d;
++            y[i*QK8_1 + j + QK8_1/2] = ((x[i].qs[j] >> 4) - zero) * d;
++        }
++    }
++}
++
++// The publisher's inverse rotation is a normalized Walsh-Hadamard transform.
++// It is self-adjoint, so matmul may rotate each activation group once instead
++// of reconstructing and repeatedly traversing a full dense weight matrix.
++void ggml_kasr_cq_rotate_row(const float * x, void * vy, int64_t k) {
++    assert(k % QK_KASR_CQ == 0);
++    float * y = vy;
++    for (int64_t block = 0; block < k; block += QK_KASR_CQ) {
++        float * dst = y + block;
++        if (x != y) {
++            memcpy(dst, x + block, QK_KASR_CQ * sizeof(float));
++        }
++        for (int width = 1; width < QK_KASR_CQ; width *= 2) {
++            for (int start = 0; start < QK_KASR_CQ; start += 2*width) {
++                for (int j = 0; j < width; ++j) {
++                    const float a = dst[start + j];
++                    const float b = dst[start + width + j];
++                    dst[start + j] = a + b;
++                    dst[start + width + j] = a - b;
++                }
++            }
++        }
++        for (int j = 0; j < QK_KASR_CQ; ++j) {
++            dst[j] *= GGML_KASR_CQ_NORM;
++        }
++    }
++}
++
++void dequantize_row_kasr_iq2(const block_kasr_iq2 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
++    static const float book[] = GGML_KASR_CQ2_VALUES;
++    assert(k % QK_KASR_CQ == 0);
++    for (int64_t i = 0; i < k / QK_KASR_CQ; ++i) {
++        const float d = GGML_FP16_TO_FP32(x[i].d);
++        float * dst = y + i*QK_KASR_CQ;
++        for (int j = 0; j < QK_KASR_CQ; ++j) {
++            const int q = (x[i].qs[j/4] >> (6 - 2*(j % 4))) & 3;
++            dst[j] = book[q] * d;
++        }
++        ggml_kasr_cq_rotate_row(dst, dst, QK_KASR_CQ);
++    }
++}
++
++void dequantize_row_kasr_iq4(const block_kasr_iq4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
++    static const float book[] = GGML_KASR_CQ4_VALUES;
++    assert(k % QK_KASR_CQ == 0);
++    for (int64_t i = 0; i < k / QK_KASR_CQ; ++i) {
++        const float d = GGML_FP16_TO_FP32(x[i].d);
++        float * dst = y + i*QK_KASR_CQ;
++        for (int j = 0; j < QK_KASR_CQ; ++j) {
++            const int q = (x[i].qs[j/2] >> (4 - 4*(j % 2))) & 15;
++            dst[j] = book[q] * d;
++        }
++        ggml_kasr_cq_rotate_row(dst, dst, QK_KASR_CQ);
++    }
++}
++
  void dequantize_row_mxfp4(const block_mxfp4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
      static const int qk = QK_MXFP4;
  
+@@ -5585,6 +5664,22 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
+             {
+                 VALIDATE_ROW_DATA_D_F16_IMPL(block_q6_K, data, nb);
+             } break;
++        case GGML_TYPE_KASR_Q8:
++            {
++                VALIDATE_ROW_DATA_DM_F16_IMPL(block_kasr_q8, data, nb, d, zero);
++            } break;
++        case GGML_TYPE_KASR_Q4:
++            {
++                VALIDATE_ROW_DATA_DM_F16_IMPL(block_kasr_q4, data, nb, d, zero);
++            } break;
++        case GGML_TYPE_KASR_IQ2:
++            {
++                VALIDATE_ROW_DATA_D_F16_IMPL(block_kasr_iq2, data, nb);
++            } break;
++        case GGML_TYPE_KASR_IQ4:
++            {
++                VALIDATE_ROW_DATA_D_F16_IMPL(block_kasr_iq4, data, nb);
++            } break;
+         case GGML_TYPE_Q8_K:
+             {
+                 const block_q8_K * q = (const block_q8_K *) data;
 diff --git a/ggml/src/ggml-quants.h b/ggml/src/ggml-quants.h
-index ca36d13..0764599 100644
+index ca36d13..4da6647 100644
 --- a/ggml/src/ggml-quants.h
 +++ b/ggml/src/ggml-quants.h
-@@ -50,6 +50,7 @@ GGML_API void dequantize_row_q4_0(const block_q4_0 * GGML_RESTRICT x, float * GG
+@@ -50,6 +50,12 @@ GGML_API void dequantize_row_q4_0(const block_q4_0 * GGML_RESTRICT x, float * GG
  GGML_API void dequantize_row_q4_1(const block_q4_1 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
  GGML_API void dequantize_row_q5_0(const block_q5_0 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
  GGML_API void dequantize_row_q5_1(const block_q5_1 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
 +GGML_API void dequantize_row_kasr_q8(const block_kasr_q8 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
++GGML_API void dequantize_row_kasr_q4(const block_kasr_q4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
++GGML_API void dequantize_row_kasr_iq2(const block_kasr_iq2 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
++GGML_API void dequantize_row_kasr_iq4(const block_kasr_iq4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
++// Normalized Walsh-Hadamard transform, independently per 128-element group. Supports x == y.
++GGML_API void ggml_kasr_cq_rotate_row(const float * x, void * y, int64_t k);
  GGML_API void dequantize_row_q8_0(const block_q8_0 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
  //GGML_API void dequantize_row_q8_1(const block_q8_1 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
  
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 1fca258..fd64821 100644
+index 1fca258..96bbc45 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -749,6 +749,13 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
+@@ -749,6 +749,40 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
          .to_float                 = (ggml_to_float_t) dequantize_row_q8_0,
          .from_float_ref           = (ggml_from_float_t) quantize_row_q8_0_ref,
      },
@@ -289,6 +875,33 @@ index 1fca258..fd64821 100644
 +        .type_size                = sizeof(block_kasr_q8),
 +        .is_quantized             = true,
 +        .to_float                 = (ggml_to_float_t) dequantize_row_kasr_q8,
++    },
++    [GGML_TYPE_KASR_Q4] = {
++        .type_name                = "kasr_q4",
++        .blck_size                = QK8_1,
++        .type_size                = sizeof(block_kasr_q4),
++        .is_quantized             = true,
++        .to_float                 = (ggml_to_float_t) dequantize_row_kasr_q4,
++    },
++    [GGML_TYPE_KASR_IQ2] = {
++        .type_name                = "kasr_iq2",
++        .blck_size                = QK_KASR_CQ,
++        .type_size                = sizeof(block_kasr_iq2),
++        .is_quantized             = true,
++        .to_float                 = (ggml_to_float_t) dequantize_row_kasr_iq2,
++    },
++    [GGML_TYPE_KASR_IQ4] = {
++        .type_name                = "kasr_iq4",
++        .blck_size                = QK_KASR_CQ,
++        .type_size                = sizeof(block_kasr_iq4),
++        .is_quantized             = true,
++        .to_float                 = (ggml_to_float_t) dequantize_row_kasr_iq4,
++    },
++    [GGML_TYPE_KASR_CQ_ACT] = {
++        .type_name                = "kasr_cq_act",
++        .blck_size                = QK_KASR_CQ,
++        .type_size                = QK_KASR_CQ * sizeof(float),
++        .is_quantized             = true, // block-indexed internal rotated workspace
 +    },
      [GGML_TYPE_Q8_1] = {
          .type_name                = "q8_1",
@@ -539,3 +1152,175 @@ index 8d5b42a..9b26784 100644
  // get audio sample rate in Hz, for example 16000 for Whisper
  // return -1 if audio is not supported
  MTMD_API int mtmd_get_audio_sample_rate(const mtmd_context * ctx);
+diff --git a/ggml/src/gguf.cpp b/ggml/src/gguf.cpp
+index c80b682..0aaa10f 100644
+--- a/ggml/src/gguf.cpp
++++ b/ggml/src/gguf.cpp
+@@ -727,6 +727,11 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
+             ok = ok && gr.read(info.t.type);
+
+             // check that tensor type is within defined range
++            if (info.t.type == GGML_TYPE_KASR_CQ_ACT) {
++                GGML_LOG_ERROR("%s: internal rotated activation type cannot occur in a GGUF: '%s'\n", __func__, info.t.name);
++                ok = false;
++                break;
++            }
+             if (info.t.type < 0 || info.t.type >= GGML_TYPE_COUNT) {
+                 GGML_LOG_ERROR("%s: tensor '%s' has invalid ggml type %d. should be in [0, %d)\n",
+                     __func__, info.t.name, info.t.type, GGML_TYPE_COUNT);
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -14,6 +14,12 @@
+ #include <future>
+ #include <regex>
+ #include <unordered_set>
++
++#if defined(__linux__)
++#include <cstdlib>
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
+
+ static const size_t kiB = 1024;
+ static const size_t MiB = 1024*kiB;
+@@ -1777,6 +1783,23 @@
+
+     // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
+     // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
++#if defined(__linux__)
++    // Drop mapped source pages once a synchronous CPU repack has copied them (KITTEN_ASR_REPACK_RELEASE=0 keeps them).
++    // llama_mmap uses PROT_READ with MAP_SHARED here. Dropping pages changes residency, not file contents.
++    const char * discard = std::getenv("KITTEN_ASR_REPACK_RELEASE");
++    bool release_repacked = (!discard || std::strcmp(discard, "1") == 0) && use_mmap && !lmlocks &&
++        !check_tensors && metadata_ptr && metadata && files.size() == 1 && arch_name == "qwen3vl";
++    if (release_repacked) {
++        const int64_t key = gguf_find_key(metadata, "general.name");
++        release_repacked = key >= 0 && gguf_get_kv_type(metadata, key) == GGUF_TYPE_STRING;
++        if (release_repacked) {
++            const char * name = gguf_get_val_str(metadata, key);
++            release_repacked = name && (std::strcmp(name, "kitten-asr") == 0 ||
++                std::strncmp(name, "kitten-asr-", 11) == 0);
++        }
++    }
++    const long page_size = release_repacked ? sysconf(_SC_PAGESIZE) : 0;
++#endif
+     ggml_backend_buffer_ptr read_buf;
+     for (struct ggml_tensor * cur : tensors) {
+         const auto * weight = get_weight(ggml_get_name(cur));
+@@ -1830,6 +1853,22 @@
+                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
+             } else {
+                 ggml_backend_tensor_set(cur, data, 0, n_size);
++#if defined(__linux__)
++                if (page_size > 0 && !buf_mmap && cur->buffer && cur->data != data && !lazy.has(cur) &&
++                    std::strncmp(ggml_get_name(cur), "blk.", 4) == 0 &&
++                    std::strcmp(ggml_backend_buffer_name(cur->buffer), "CPU_REPACK") == 0 &&
++                    weight->offs <= mapping->size() && n_size <= mapping->size() - weight->offs) {
++                    // Keep both boundary pages where they may contain adjacent weights.
++                    const size_t page = static_cast<size_t>(page_size);
++                    const size_t head = (page - reinterpret_cast<uintptr_t>(data) % page) % page;
++                    if (head < n_size) {
++                        const size_t len = (n_size - head) / page * page;
++                        if (len != 0) {
++                            (void) madvise(data + head, len, MADV_DONTNEED);
++                        }
++                    }
++                }
++#endif
+             }
+         } else {
+             const auto & file = files.at(weight->idx);
+diff --git a/src/llama-context.h b/src/llama-context.h
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -406,6 +406,7 @@
+     sched_params sched_params_cur;
+ 
+     bool sched_need_reserve = true;
++    bool asr_demand_outputs = false; // reserve one output per sequence; actual graph allocation can grow
+ 
+     // whether the reserve graph has a logits tensor, set in sched_reserve()
+     // true until then, because the first output_reserve() runs before any graph is reserved
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -17,6 +17,7 @@
+ #include <algorithm>
+ #include <cinttypes>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -354,6 +355,20 @@
+     cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
+     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
+             cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
++
++    // ASR prefill and greedy generation normally request a single logit row. Reserving
++    // n_ubatch rows is unnecessarily large. This affects only reservation; the actual
++    // n_outputs_max, graph construction, draft acceptance, and output buffer growth are unchanged.
++    const char * demand_outputs = std::getenv("KITTEN_ASR_GPU_DEMAND_DECODER");
++    const bool reserve_output = params.kitten_asr_demand_outputs < 0
++        ? demand_outputs && std::strcmp(demand_outputs, "1") == 0
++        : params.kitten_asr_demand_outputs != 0;
++    asr_demand_outputs = reserve_output &&
++        model.arch == LLM_ARCH_QWEN3VL && model.n_gpu_layers() > 0 && !model.no_alloc() &&
++        cparams.causal_attn && cparams.n_seq_max == 1 && params.n_samplers == 0;
++    if (asr_demand_outputs) {
++        LLAMA_LOG_INFO("%s: KittenASR demand-sized decoder output reservation enabled\n", __func__);
++    }
+ 
+     // Initialize backend samplers here so they are part of the sampling graph
+     // before the reserve passes run later in this function. This avoids a later
+@@ -847,7 +862,9 @@
+     int n_inputs_tg        = -1;
+     int n_input_tensors_tg = -1;
+ 
+-    const uint32_t n_outputs_pp = std::min(n_tokens, cparams.n_outputs_max);
++    const bool demand_outputs = asr_demand_outputs && sampling.samplers.empty() &&
++        !cparams.training && !cparams.embeddings && !cparams.embeddings_nextn;
++    const uint32_t n_outputs_pp = std::min(n_tokens, demand_outputs ? n_seqs : cparams.n_outputs_max);
+ 
+     // reserve pp (prompt processing) graph first so that buffers are only allocated once
+     {
+@@ -1077,7 +1094,9 @@
+         const uint32_t n_seqs = cparams.n_seq_max;
+         const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.n_ubatch);
+ 
+-        const uint32_t n_outputs_max = std::min(n_tokens, cparams.n_outputs_max);
++        const bool demand_outputs = asr_demand_outputs && sampling.samplers.empty() &&
++            !cparams.training && !cparams.embeddings && !cparams.embeddings_nextn;
++        const uint32_t n_outputs_max = std::min(n_tokens, demand_outputs ? n_seqs : cparams.n_outputs_max);
+ 
+         auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_max, mctx.get());
+         if (!gf) {
+@@ -1377,3 +1396,13 @@ void llama_context::detach_threadpool() {
++    // The CPU backend keeps its own pool pointer from the last graph. Clear
++    // it while the old pool is alive, before the caller may release that pool.
++    synchronize();
++    if (backend_cpu != nullptr) {
++        auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_cpu));
++        auto * set_threadpool_fn = reg ? (decltype(ggml_backend_cpu_set_threadpool) *) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool") : nullptr;
++        if (set_threadpool_fn) {
++            set_threadpool_fn(backend_cpu, nullptr);
++        }
++    }
+     this->threadpool       = nullptr;
+     this->threadpool_batch = nullptr;
+ }
+@@ -4456,2 +4485,3 @@
+         /*.ctx_other                   =*/ nullptr,
++        /*.kitten_asr_demand_outputs   =*/ -1,
+     };
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -438,2 +438,6 @@
+         struct llama_context * ctx_other;
++
++        // Private KittenASR vendored option: -1 inherit diagnostic environment,
++        // 0 full reserve, 1 reserve one output row when supported.
++        int32_t kitten_asr_demand_outputs;
+     };

@@ -137,13 +137,34 @@ Model load_model(const std::filesystem::path& path) {
       throw std::runtime_error(tag + " requires a conversion command");
     precision.runner_env = entry.value("runner_env", json::object());
     precision.sha256_sidecars = entry.value("sha256_sidecars", std::vector<std::string>{});
-    if (const auto capability = entry.find("cuda_min_compute_capability"); capability != entry.end()) {
-      if (!contains(precision.backends, "cuda") || !capability->is_array() || capability->size() != 2 ||
-          !(*capability)[0].is_number_integer() || !(*capability)[1].is_number_integer() ||
-          (*capability)[0].get<int>() < 1 || (*capability)[1].get<int>() < 0) {
+    const auto cuda_floor = [&](const json& capability) {
+      if (!contains(precision.backends, "cuda") || !capability.is_array() || capability.size() != 2 ||
+          !capability[0].is_number_integer() || !capability[1].is_number_integer() ||
+          capability[0].get<int>() < 1 || capability[1].get<int>() < 0) {
         throw std::runtime_error("cuda_min_compute_capability must be [major, minor] for a CUDA precision");
       }
-      precision.cuda_min_compute_capability = capability->get<std::pair<int, int>>();
+      return capability.get<std::pair<int, int>>();
+    };
+    if (const auto capability = entry.find("cuda_min_compute_capability"); capability != entry.end())
+      precision.cuda_min_compute_capability = cuda_floor(*capability);
+    if (const auto* field = "cuda_min_compute_capability_by_platform"; entry.contains(field)) {
+      const auto& capabilities = entry.at(field);
+      const auto platforms = entry.find("backend_platforms");
+      if (!capabilities.is_object() || capabilities.empty() || platforms == entry.end() ||
+          !platforms->is_object() || !platforms->contains("cuda") || !platforms->at("cuda").is_array())
+        throw std::runtime_error(std::string(field) + " requires backend_platforms.cuda and its platform floors");
+      const auto names = platforms->at("cuda").get<std::vector<std::string>>();
+      if (capabilities.size() != names.size())
+        throw std::runtime_error(std::string(field) + " must cover every listed CUDA platform");
+      for (const auto& platform : names) {
+        if (!capabilities.contains(platform))
+          throw std::runtime_error(std::string(field) + " is missing " + platform);
+        if (!precision.cuda_min_compute_capability_by_platform.emplace(platform, cuda_floor(capabilities.at(platform))).second)
+          throw std::runtime_error(std::string(field) + " has a duplicate CUDA platform " + platform);
+      }
+      if (const auto it = precision.cuda_min_compute_capability_by_platform.find(cpu_platform());
+          it != precision.cuda_min_compute_capability_by_platform.end())
+        precision.cuda_min_compute_capability = it->second;
     }
     if (entry.contains("rocm_gfx")) {
       precision.rocm_gfx = entry.at("rocm_gfx").get<std::vector<std::string>>();
@@ -681,6 +702,23 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
   return out.str();
 }
 
+std::string render_loaded(const json& models) {
+  if (models.empty()) return "No models loaded.\n";
+  std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "STATE", "UNLOADS IN"}};
+  for (const auto& model : models) {
+    std::string left = "-";
+    if (model.contains("expires_in")) {
+      const auto seconds = model.value("expires_in", 0LL);
+      left = (seconds >= 60 ? std::to_string(seconds / 60) + "m " : "") + std::to_string(seconds % 60) + "s";
+    }
+    rows.push_back({model.value("id", ""), format_memory_gb(model.value("memory_gb", 0.0) / gib_in_gb),
+                    model.value("state", ""), std::move(left)});
+  }
+  std::ostringstream out;
+  table(out, rows);
+  return out.str();
+}
+
 std::string render_show(const Model& model) {
   std::ostringstream out;
   out << model.name << " (" << model.id << ")\n\n";
@@ -715,7 +753,13 @@ std::string render_show(const Model& model) {
       architectures.push_back({tag, "cpu", join(precision.cpu_platforms) + " only"});
     for (const auto& [backend, platforms] : precision.backend_platforms)
       architectures.push_back({tag, backend, join(platforms) + " only"});
-    if (precision.cuda_min_compute_capability) {
+    if (!precision.cuda_min_compute_capability_by_platform.empty()) {
+      for (const auto& [platform, capability] : precision.cuda_min_compute_capability_by_platform) {
+        const auto [major, minor] = capability;
+        architectures.push_back({tag, "cuda", platform + " compute capability " +
+                                 std::to_string(major) + "." + std::to_string(minor) + "+"});
+      }
+    } else if (precision.cuda_min_compute_capability) {
       const auto [major, minor] = *precision.cuda_min_compute_capability;
       architectures.push_back({tag, "cuda",
                                "compute capability " + std::to_string(major) + "." + std::to_string(minor) + "+"});

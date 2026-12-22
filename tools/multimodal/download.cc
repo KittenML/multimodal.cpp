@@ -878,6 +878,9 @@ void download_pinned(const std::string& address, const fs::path& dest, const std
 
 void download_url(const std::string& address, const fs::path& dest, const std::string& sha256_hex,
                   const DownloadOptions& options) {
+  CacheLock lock(dest.parent_path(), options);
+  if (regular_file(dest) && sha256(dest, options) == sha256_hex) return;
+  fs::remove(dest);
   download_pinned(address, dest, sha256_hex, options);
 }
 

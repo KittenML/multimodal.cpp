@@ -1,4 +1,5 @@
 #include "vn_pack.h"
+#include "../../turbo/gguf_table.h"
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -182,6 +183,23 @@ std::unique_ptr<Pack> Pack::open(const std::string& path, std::string* err) {
     return nullptr;
   }
   const uint8_t* base = static_cast<const uint8_t*>(pk->map_);
+  if (turbo_gguf::is_gguf(base, pk->map_bytes_)) {  // the published pack (tools/vieneu_to_gguf.py)
+    try {
+      const turbo_gguf::Table t = turbo_gguf::table(base, pk->map_bytes_, pk->map_bytes_);
+      for (const auto& [k, v] : t.kv)
+        if (k.rfind("vieneu.meta.", 0) == 0) pk->meta_[k.substr(12)] = v;
+      for (const auto& [name, s] : t.tensors) {
+        if (s.type != 0 && s.type != 30 && s.type != 26) throw std::runtime_error("unsupported tensor type: " + name);
+        pk->tensors_[name] = {s.type == 0 ? "F32" : s.type == 30 ? "BF16" : "I32", s.shape, base + s.offset,
+                              (size_t)s.nbytes};
+      }
+    } catch (const std::exception& e) {
+      *err = path + ": " + e.what();
+      return nullptr;
+    }
+    if (const auto sha = pk->meta_.find("pack_sha256"); sha != pk->meta_.end()) pk->sha_ = sha->second;
+    return pk;
+  }
   uint64_t hlen = 0;
   std::memcpy(&hlen, base, 8);
   if (hlen > pk->map_bytes_ - 8) {

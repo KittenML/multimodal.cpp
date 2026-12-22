@@ -11,10 +11,15 @@ if(NOT KY_SPM_INCLUDE OR NOT KY_SPM_LIB)
 endif()
 
 # The engine (CUDA kernels + C++ host program), shared by the plugin and the development CLI.
+option(MM_KYUTAI_SHARED_CUBLAS "Link Kyutai with the shared cuBLAS shipped in the release" OFF)
+set(_ky_blas CUDA::cublas_static CUDA::cublasLt_static)
+if(MM_KYUTAI_SHARED_CUBLAS)
+  set(_ky_blas CUDA::cublas CUDA::cublasLt)
+endif()
 add_library(kyutai_engine STATIC kernels.cu engine.cu pack.cc text.cc)
 target_include_directories(kyutai_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${KY_SPM_INCLUDE})
-target_link_libraries(kyutai_engine PUBLIC CUDA::cublas_static CUDA::cublasLt_static CUDA::cudart_static ${KY_SPM_LIB} Threads::Threads)
+target_link_libraries(kyutai_engine PUBLIC ${_ky_blas} CUDA::cudart_static ${KY_SPM_LIB} Threads::Threads)
 target_link_libraries(kyutai_engine PRIVATE mm_core_iface)
 set_target_properties(kyutai_engine PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden
   CUDA_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

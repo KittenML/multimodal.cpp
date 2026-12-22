@@ -100,10 +100,15 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def release_revision(filename):
+    # Files added after the global release pin carry their own immutable revision.
+    return _RELEASE.get("file_revisions", {}).get(filename, _RELEASE["revision"])
+
+
 def fetch_gguf(repository, revision, filename, destination, checksum):
     """Stream a pinned file and verify its SHA-256 before exposing it to the engine."""
     if repository != _RELEASE.get("repository") and (mirrored := _RELEASE_PATHS_BY_HASH.get(checksum)):
-        repository, revision, filename = _RELEASE["repository"], _RELEASE["revision"], mirrored
+        repository, revision, filename = _RELEASE["repository"], release_revision(mirrored), mirrored
     terminal = sys.stderr.isatty()
     if terminal:
         print(f"Downloading {destination.name}", end="", file=sys.stderr, flush=True)
@@ -128,14 +133,14 @@ def fetch_ready_pack(files):
             target.parent.mkdir(parents=True, exist_ok=True)
             source = release_source(name)
             if source[0] == "file":
-                fetch_gguf(_RELEASE["repository"], _RELEASE["revision"], source[1], target, _RELEASE_HASHES[source[1]])
+                fetch_gguf(_RELEASE["repository"], release_revision(source[1]), source[1], target, _RELEASE_HASHES[source[1]])
             elif source[0] == "sidecar":
                 target.write_text(_RELEASE_HASHES[source[1]] + "\n", encoding="utf-8")
             else:
                 archive = source[1]
                 if archive not in archives:
                     archives[archive] = Path(scratch) / f"{len(archives)}.tar"
-                    fetch_gguf(_RELEASE["repository"], _RELEASE["revision"], archive, archives[archive],
+                    fetch_gguf(_RELEASE["repository"], release_revision(archive), archive, archives[archive],
                                _RELEASE_HASHES[archive])
                 with tarfile.open(archives[archive]) as tar:
                     member = tar.getmember(source[2])
@@ -147,7 +152,11 @@ def fetch_ready_pack(files):
 
 
 def _fetch_gguf(repository, revision, filename, destination, checksum, terminal):
-    url = f"https://huggingface.co/{repository}/resolve/{revision}/{quote(filename)}"
+    # As `multimodal pull` does: HF_ENDPOINT picks a mirror, and a file published after the pin names its own commit.
+    if repository == _RELEASE.get("repository") and revision == _RELEASE.get("revision"):
+        revision = _RELEASE.get("file_revisions", {}).get(filename, revision)
+    endpoint = os.getenv("HF_ENDPOINT", "").rstrip("/") or "https://huggingface.co"
+    url = f"{endpoint}/{repository}/resolve/{revision}/{quote(filename)}"
     token = ""
     if os.getenv("HF_HUB_DISABLE_IMPLICIT_TOKEN", "").upper() not in {"1", "ON", "YES", "TRUE"}:
         token = hf_token()

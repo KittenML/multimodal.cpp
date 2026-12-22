@@ -277,6 +277,7 @@ class Plugin final : public vc::ModelPlugin {
     if (count) threads = static_cast<int>(count->num);
 
     ggml_backend_t backend = nullptr;
+    mm_cohere_asr::load_backends();  // packaged builds ship each ggml backend, CUDA too, as a module
     if (!wanted) {
       backend = mm_cohere_asr::init_cpu_backend();
     } else if (const auto registry = ggml_backend_reg_by_name(wanted);
