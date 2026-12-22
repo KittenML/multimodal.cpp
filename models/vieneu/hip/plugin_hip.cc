@@ -28,6 +28,7 @@
 // Native VieNeu frontend and Perth shared with the CPU backend: Rust vnfe (SEA-G2P, tokenizers and chunking)
 // and vcvn::Perth.
 #include "../cpu/frontend/vnfe.h"
+#include "../cpu/vcpk.h"
 #include "../cpu/perth.h"
 #define VNH_NATIVE 1
 #else
@@ -261,7 +262,7 @@ class HipInstance final : public ModelInstance {
     watermark_ = opt.num("watermark", 0) != 0;
     if (watermark_) {
 #if VNH_NATIVE
-      perth_ = vcvn::Perth::load(opt.str("perth", pdir + "perth.vcpk"), &err);
+      perth_ = vcvn::Perth::load(opt.str("perth", vcvn::vcpk_file(pdir, "perth")), &err);
       if (!perth_) return Status::Error(MM_ERR_INTERNAL, "perth: " + err, "options");
 #else
       return Status::Error(MM_ERR_UNSUPPORTED, "Perth not compiled in (needs the vieneu-cpu backend deps)", "watermark");
