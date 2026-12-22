@@ -355,6 +355,9 @@ int main(int argc, char** argv) {
     // Each backend's Mithi runner reads its own pack and Python environment, so the printed command must build that one.
     {
       const auto& mithi = find(catalog, "mithi").precisions.at("f32");
+#ifdef _WIN32
+      require(mithi.convert_command.starts_with("python tools/"), "Windows has python, not python3");
+#endif
       for (const std::string backend : {"cpu", "cuda", "rocm"}) {
         const auto hint = mm::conversion_hint(mithi, backend, "converted");
         require(hint.find("get_model.py mithi --backend " + backend + ";") != std::string::npos &&

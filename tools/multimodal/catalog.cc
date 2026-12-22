@@ -59,6 +59,14 @@ std::string number(double value) {
   return out.str();
 }
 
+// The python.org installer for Windows provides python, not python3.
+std::string host_python(std::string command) {
+#ifdef _WIN32
+  if (command.starts_with("python3 ")) command.erase(6, 1);
+#endif
+  return command;
+}
+
 Model load_model(const std::filesystem::path& path) {
   std::ifstream stream(path);
   if (!stream) throw std::runtime_error("cannot open manifest");
@@ -79,7 +87,7 @@ Model load_model(const std::filesystem::path& path) {
   model.license_url = doc.value("license_url", "");
   model.gated = doc.value("gated", false);
   model.source = doc.value("source", "hf");
-  model.convert_command = doc.value("convert_command", "");
+  model.convert_command = host_python(doc.value("convert_command", ""));
   model.aliases = doc.at("aliases").get<std::vector<std::string>>();
   model.tasks = doc.at("tasks").get<std::vector<std::string>>();
   model.inputs = doc.at("inputs");
@@ -132,7 +140,7 @@ Model load_model(const std::filesystem::path& path) {
     if (!precision.server_config.is_object())
       throw std::runtime_error(tag + " server_config must be an object");
     precision.source = entry.value("source", model.source);
-    precision.convert_command = entry.value("convert_command", model.convert_command);
+    precision.convert_command = host_python(entry.value("convert_command", model.convert_command));
     if (precision.source == "convert" && precision.convert_command.empty())
       throw std::runtime_error(tag + " requires a conversion command");
     precision.runner_env = entry.value("runner_env", json::object());
