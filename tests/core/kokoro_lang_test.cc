@@ -40,6 +40,8 @@ TEST(stream_pieces_start_small_and_are_ready_in_time) {
   std::string wide;
   for (int i = 0; i < 40; ++i) wide += "\u0259";
   CHECK((stream_pieces({{wide, wide}}) == Pieces{wide, wide}));
-  CHECK(stream_pieces({}).empty());
+  // A line with nothing to say, such as "---", changes nothing.
+  CHECK((stream_pieces({{}, {a, a}, {}, {b}}) == stream_pieces({{a, a}, {b}})));
+  CHECK(stream_pieces({}).empty() && stream_pieces({{}, {}}).empty());
 }
 TEST_MAIN

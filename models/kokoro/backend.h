@@ -118,7 +118,8 @@ inline std::string sentence_lines(std::string_view line) {
 // is the first sentence, or as many as it takes for every later piece to be ready before the ones made so far have
 // played, wherever speech is made at least twice as fast as it plays: size / 2 <= made - (made - first) / 2. Kokoro is
 // weak on very short pieces, so they have 40 phonemes or more, and the last one of a line 20.
-inline std::vector<std::string> stream_pieces(const std::vector<std::vector<std::string>>& lines) {
+inline std::vector<std::string> stream_pieces(std::vector<std::vector<std::string>> lines) {
+  std::erase_if(lines, [](const auto& line) { return line.empty(); });  // "---" has nothing to say
   const auto phonemes = [](std::string_view text) {
     return size_t(std::count_if(text.begin(), text.end(), [](char c) { return (c & 0xC0) != 0x80; }));
   };
