@@ -230,6 +230,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_residency_fit.patch)
         # On a miss also release the text encoder's retained graph-cut chunks (16 GB cards, Q4_K).
         patches+=(edge_ltx_release_encoder_pool.patch)
+        # Plan the DiT's streamed segments from the memory that is free now, not when the model was opened: memory that another
+        # program took in between made every later streamed clip fail until a restart.
+        patches+=(edge_ltx_replan_segments.patch)
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
