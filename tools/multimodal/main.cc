@@ -13,7 +13,9 @@
 #ifdef _WIN32
 #include <io.h>
 #include <process.h>
+#include <windows.h>
 #else
+#include <dlfcn.h>
 #include <unistd.h>
 #endif
 
@@ -45,11 +47,44 @@ volatile std::sig_atomic_t stop_requested = 0;
 void on_interrupt(int) { stop_requested = 1; }
 bool interrupted() { return stop_requested != 0; }
 
+// Used by the installers in a short-lived process before downloading the CUDA runtime.
+bool check_cuda_runtime() {
+  const auto manifest = frontend_prefix() / MM_INSTALL_LIBEXEC_DIR / "multimodal" / "runtime" / "cuda-libraries.txt";
+  std::ifstream input(manifest);
+  int minimum = 0;
+  if (!(input >> minimum) || minimum <= 0) return false;
+#ifdef _WIN32
+  if (!SetDllDirectoryW(L"")) return false;
+#endif
+  bool version_checked = false;
+  for (std::string name; input >> name;) {
+    if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos)
+      return false;
+#ifdef _WIN32
+    const auto library = LoadLibraryA(name.c_str());
+    if (!library) return false;
+    if (!name.starts_with("cudart64_")) continue;
+    const auto get_version = reinterpret_cast<int (*)(int*)>(GetProcAddress(library, "cudaRuntimeGetVersion"));
+#else
+    const auto library = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!library) return false;
+    if (!name.starts_with("libcudart.so")) continue;
+    const auto get_version = reinterpret_cast<int (*)(int*)>(dlsym(library, "cudaRuntimeGetVersion"));
+#endif
+    int version = 0;
+    if (!get_version || get_version(&version) != 0 || version < minimum) return false;
+    version_checked = true;
+  }
+  return input.eof() && version_checked;
+}
+
 constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
     "  run   <model[:precision]> [prompt|file] Run inference\n"
     "  serve                                  Start the model router\n"
+    "  ps                                     Models a running serve holds\n"
+    "  stop  <model[:precision]>               Unload a model from serve\n"
     "  list  [--all] [--device iphone]         List cached or available models\n"
     "  show  <model>                           Show model capabilities\n"
     "  rm    <model[:precision]>               Remove cached weights\n\n"
@@ -60,10 +95,11 @@ constexpr std::string_view help =
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
     "  --stream            -o FILE|-\n\n"
-    "Serve options:\n"
+    "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
     "  --max-memory 24GB   --models a,b\n\n"
-    "Output options: --json  -v, --verbose  -q, --quiet\n";
+    "Output options: --json  -v, --verbose  -q, --quiet\n"
+    "Other: -h, --help  --version\n";
 
 bool terminal(FILE* file) {
 #ifdef _WIN32
@@ -591,6 +627,15 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   return 0;
 }
 
+int ask_router(const CliOptions& options) {
+#ifdef MM_HAVE_SERVE
+  return router_command(options);
+#else
+  (void)options;
+  throw CliError(1, "ps and stop are unavailable in this build", "build with the multimodal serve sources");
+#endif
+}
+
 int start_serve(const CliOptions& options, const Catalog& catalog) {
 #ifdef MM_HAVE_SERVE
   return serve_main(options, catalog);
@@ -607,15 +652,22 @@ int start_serve(const CliOptions& options, const Catalog& catalog) {
 int main(int argc, char** argv) {
   using namespace mm;
   try {
+    if (argc == 2 && std::string_view(argv[1]) == "--check-cuda-runtime")
+      return check_cuda_runtime() ? 0 : 1;
     const auto options = parse_cli(argc, argv);
     if (options.help) {
       std::cout << help;
+      return 0;
+    }
+    if (options.command == "--version") {
+      std::cout << "multimodal " MM_VERSION "\n";
       return 0;
     }
 #if defined(__ANDROID__)
     prepare_android_environment();
 #endif
     check_cpu();
+    if (options.command == "ps" || options.command == "stop") return ask_router(options);
     // --device iphone reads the catalog as the phone's package would, so a runner that ships only for other
     // platforms (cpu_platforms) is refused before anything is downloaded or copied.
     if (iphone::requested(options.device)) set_target_platform(iphone::cpu_platform, iphone::cpu_cores);

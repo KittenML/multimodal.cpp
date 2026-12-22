@@ -42,6 +42,7 @@ if("kitten" IN_LIST MM_KITTEN_TTS_PLUGINS)
       NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
   endif()
   target_sources(mm_model_kitten_tts PRIVATE plugin.cc)
+  target_link_libraries(mm_model_kitten_tts PUBLIC ${CMAKE_DL_LIBS})  # cuda_graph.h opens libkt08_cuda.so
   target_include_directories(mm_model_kitten_tts SYSTEM PRIVATE "${MM_KITTEN_ORT_INCLUDE}")
   target_link_libraries(mm_model_kitten_tts PUBLIC "${MM_KITTEN_ORT_LIB}")
   target_compile_definitions(mm_model_kitten_tts PRIVATE MM_KITTEN_TTS_ONNX=1)

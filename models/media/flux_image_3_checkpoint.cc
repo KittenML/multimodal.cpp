@@ -3,7 +3,7 @@
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
+#include "ggml_cpu_backend.h"
 #include <gguf.h>
 
 #include <algorithm>
@@ -113,7 +113,7 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
   denoiser_.joint_blocks = storage_->shared;
 
   if (cpu_repack) {
-    if (storage != FluxImage3WeightStorage::packed || !ggml_backend_is_cpu(backend))
+    if (storage != FluxImage3WeightStorage::packed || !is_cpu_backend(backend))
       throw std::invalid_argument("FLUX cpu_repack needs weight_storage packed on a CPU device");
     auto* type = cpu_repack_type(backend);
     if (!type) throw std::runtime_error("FLUX cpu_repack: this GGML CPU backend has no CPU_REPACK buffer");

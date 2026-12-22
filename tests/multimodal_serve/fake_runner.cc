@@ -78,6 +78,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
 
     http::response<http::string_body> res{http::status::ok, 11};
     res.set(http::field::content_type, "application/json");
+    res.set("Access-Control-Allow-Origin", "*");  // the router must replace it, not add a second one
     res.keep_alive(false);
     if (target == "/health") {
       res.body() = R"({"status":"ok"})";
@@ -137,6 +138,8 @@ int main(int argc, char** argv) {
     if (!dir) throw std::runtime_error("missing MM_SERVE_TEST_STATE");
     const fs::path state(dir);
     std::ofstream(state / ("start-" + id), std::ios::app) << port << '\n';
+    while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const char* crash = std::getenv("MM_SERVE_TEST_CRASH");
     if (crash && id == crash) {
       std::cerr << "fake runner failed while loading " << id << std::endl;

@@ -236,6 +236,15 @@ class Progress {
     if (width_) std::cerr << '\n';
   }
 
+  // Without this an offline pull prints nothing for the whole retry window.
+  void retrying(const std::string& reason, int retry, int limit, int seconds) {
+    if (!enabled_) return;
+    if (width_) std::cerr << '\n';
+    width_ = 0;
+    std::cerr << "retrying " << label_ << "  " << reason << ", attempt " << retry + 2 << '/' << limit + 1 << " in "
+              << seconds << " s" << std::endl;
+  }
+
   void update(std::uint64_t bytes, std::uint64_t total, std::uint64_t offset, bool force = false) {
     if (!enabled_) return;
     const auto now = Clock::now();
@@ -771,8 +780,10 @@ Transfer fetch(const std::string& address, const fs::path& part, const std::stri
   return response;
 }
 
-void wait_before_retry(int retry, const DownloadOptions& options) {
-  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(std::min(1 << retry, max_retry_wait_seconds));
+void wait_before_retry(int retry, const std::string& reason, Progress& progress, const DownloadOptions& options) {
+  const auto seconds = std::min(1 << retry, max_retry_wait_seconds);
+  progress.retrying(reason, retry, network_retries, seconds);
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
   while (std::chrono::steady_clock::now() < until) {
     check_interrupt(options);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -803,7 +814,7 @@ void download_file(const std::string& file, const fs::path& dest, const std::str
       offset = downloaded_size(part);
       response = fetch(address, part, token, offset, progress, options);
       if (!response.retry || retry == network_retries) break;
-      wait_before_retry(retry, options);
+      wait_before_retry(retry, response.error, progress, options);
     }
     if (response.status == 416 && offset && attempt == 0) {
       if (sha256(part, options) == hash) break;
@@ -850,7 +861,7 @@ void download_pinned(const std::string& address, const fs::path& dest, const std
 #endif
     if (response.try_curl) response = fetch_curl(address, part, {}, 0, progress, options);
     if (response.complete || !response.retry || retry == network_retries) break;
-    wait_before_retry(retry, options);
+    wait_before_retry(retry, response.error, progress, options);
   }
   if (!response.complete) {
     const auto reason = response.status ? "HTTP " + std::to_string(response.status) : response.error;
@@ -867,6 +878,9 @@ void download_pinned(const std::string& address, const fs::path& dest, const std
 
 void download_url(const std::string& address, const fs::path& dest, const std::string& sha256_hex,
                   const DownloadOptions& options) {
+  CacheLock lock(dest.parent_path(), options);
+  if (regular_file(dest) && sha256(dest, options) == sha256_hex) return;
+  fs::remove(dest);
   download_pinned(address, dest, sha256_hex, options);
 }
 

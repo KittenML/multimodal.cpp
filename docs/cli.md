@@ -7,6 +7,9 @@ multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memor
 multimodal list [--all]
 multimodal show <model>
 multimodal rm <model[:precision]>
+multimodal ps [--host 127.0.0.1] [--port 8000]
+multimodal stop <model[:precision]> [--host 127.0.0.1] [--port 8000]
+multimodal --version
 ```
 
 Leave off `:precision` to use the selected device's default for the model. An existing file after the model name fills its main input role, such as an audio file for transcription or a text file for speech. Use `--in` for named inputs. The CLI checks roles, parameter names and values before it loads the model. See [`serve` options](server.md).
@@ -27,6 +30,7 @@ Leave off `:precision` to use the selected device's default for the model. An ex
 | `-q`, `--quiet` | Show only the result, warnings and errors. |
 | `--json` | Print machine-readable JSON on standard output. Use a file for binary output. |
 | `-h`, `--help` | Show command help. |
+| `--version` | Print the release version, or the project version for source builds. |
 
 Raw `.pcm` output is mono signed 16-bit little-endian (`s16le`) at the model's native sample rate, shown by `multimodal show`.
 
@@ -160,6 +164,13 @@ Remove a cached precision with `rm`. Files shared with other pulled models or pr
 
 ```sh
 multimodal rm kokoro:f32
+```
+
+A running [`serve`](server.md) keeps a model loaded after a request. `ps` lists what it holds, with the memory counted for each and the time left before it unloads. `stop` unloads a model without restarting the server. A model that is answering a request stays loaded.
+
+```sh
+multimodal ps
+multimodal stop kokoro
 ```
 
 ## Files and offline use

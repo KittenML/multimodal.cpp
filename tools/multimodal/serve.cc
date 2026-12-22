@@ -141,6 +141,8 @@ class RunnerPool {
     double memory_gb = 0;
     std::list<socket_t> waiters;
     bool busy = false;
+    bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
+    bool phone = false;
   };
 
  public:
@@ -264,6 +266,7 @@ class RunnerPool {
             auto runner = start_runner(precision.runner, path, options);
             lock.lock();
             slot.runner.emplace(std::move(runner));
+            slot.phone = !device.phone.empty();
             break;
           } catch (const RunnerError& ex) {
             using LoadFailure = RunnerError::LoadFailure;
@@ -304,6 +307,44 @@ class RunnerPool {
     }
   }
 
+  // The runners the router holds now, for `multimodal ps`.
+  json loaded() {
+    std::lock_guard lock(mutex_);
+    json listing = json::array();
+    for (const auto& [key, slot] : slots_) {
+      // Memory is reserved from the start of a load to the end of an unload.
+      if (!slot.runner && !(slot.memory_gb > 0)) continue;
+      const char* state = slot.unloading ? "unloading" : !slot.runner ? "loading"
+                          : !slot.phone && !runner_alive(*slot.runner) ? "exited" : idle(slot) ? "idle" : "busy";
+      json entry = {{"id", key}, {"object", "model"},
+                    {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
+                    {"state", state}};
+      if (std::string_view(state) == "idle") {
+        const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
+        entry["expires_in"] = std::max(0.0, std::ceil(left.count()));
+      }
+      listing.push_back(std::move(entry));
+    }
+    return listing;
+  }
+
+  // Unloads the idle runners of `model` or `model:precision`. A busy runner is left alone and reported.
+  json stop(const std::string& selector) {
+    std::unique_lock lock(mutex_);
+    const auto wanted = [&](const std::string& key) { return key == selector || key.starts_with(selector + ':'); };
+    // A runner on its way out (expiry, eviction, --keep-alive 0) is not answering anything: let it finish first.
+    changed_.wait(lock, [&] {
+      return std::none_of(slots_.begin(), slots_.end(),
+                          [&](const auto& entry) { return entry.second.unloading && wanted(entry.first); });
+    });
+    check_open();
+    json busy = json::array();
+    for (const auto& [key, slot] : slots_) {
+      if (wanted(key) && !idle(slot) && (slot.busy || !slot.waiters.empty())) busy.push_back(key);
+    }
+    return {{"unloaded", unload_idle(lock, wanted)}, {"busy", std::move(busy)}};
+  }
+
   void close() {
     {
       std::lock_guard lock(mutex_);
@@ -320,28 +361,39 @@ class RunnerPool {
   void unload(Slot& slot, std::unique_lock<std::mutex>& lock) {
     auto runner = std::move(*slot.runner);
     slot.runner.reset();
+    slot.unloading = true;
     ++stopping_;
     lock.unlock();
     stop_runner(runner);
     lock.lock();
     --stopping_;
+    slot.unloading = false;
     slot.memory_gb = 0;
     changed_.notify_all();
   }
 
-  bool evict_idle(std::unique_lock<std::mutex>& lock) {
+  // Unloads every idle runner whose key passes `wanted` and returns those keys.
+  template <typename Wanted>
+  std::vector<std::string> unload_idle(std::unique_lock<std::mutex>& lock, const Wanted& wanted) {
+    std::vector<std::string> keys;
     std::vector<Slot*> victims;
     for (auto& [key, slot] : slots_) {
-      if (idle(slot)) victims.push_back(&slot);
+      if (!idle(slot) || !wanted(key)) continue;
+      keys.push_back(key);
+      victims.push_back(&slot);
     }
     // Claim the idle runners before unload releases the mutex to stop each process.
-    for (auto* slot : victims) slot->busy = true;
+    for (auto* slot : victims) slot->busy = slot->unloading = true;
     for (auto* slot : victims) {
       unload(*slot, lock);
       slot->busy = false;
       changed_.notify_all();
     }
-    return !victims.empty();
+    return keys;
+  }
+
+  bool evict_idle(std::unique_lock<std::mutex>& lock) {
+    return !unload_idle(lock, [](const std::string&) { return true; }).empty();
   }
 
   void reserve(Slot& slot, double memory, const std::string& key,
@@ -1216,7 +1268,15 @@ public:
             setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
 #endif
         });
-        set_post_routing_handler([](const auto&, httplib::Response& response) {
+        set_post_routing_handler([](const httplib::Request& request, httplib::Response& response) {
+            // Added here because proxied responses replace the headers set during routing.
+            const auto origin = request.get_header_value("Origin");
+            if (request.get_header_value_count("Origin") == 1 && loopback_origin(origin)) {
+                response.headers.erase("Access-Control-Allow-Origin");
+                response.set_header("Access-Control-Allow-Origin", origin);
+                response.set_header("Access-Control-Expose-Headers", "Retry-After");
+                response.set_header("Vary", "Origin");
+            }
             if (downstream_stream->close_after_response) {
                 response.headers.erase("Connection");
                 response.headers.erase("Keep-Alive");
@@ -1858,6 +1918,53 @@ std::set<std::string> allowed_models(const Catalog& catalog, std::string_view re
 
 }  // namespace
 
+int router_command(const CliOptions& args) {
+  const auto address = args.host + ':' + std::to_string(args.port);
+  const bool stop = args.command == "stop";
+  httplib::Client client(args.host, args.port);
+  client.set_connection_timeout(5);
+  client.set_read_timeout(60);
+  const auto response = stop
+      ? client.Post("/v1/models/unload", json_text({{"model", args.model}}), "application/json")
+      : client.Get("/v1/models/loaded");
+  if (!response) {
+    throw CliError(1, "no multimodal server answers at " + address,
+                   "start one with multimodal serve, or pass its --host and --port");
+  }
+  const CliError unexpected(1, "unexpected reply from " + address,
+                            "check that a current multimodal serve is listening there");
+  try {
+    const auto body = json::parse(response->body, nullptr, false);
+    const auto field = [&](const char* name) { return body.is_object() ? body.value(name, json()) : json(); };
+    if (response->status != 200 || !field(stop ? "unloaded" : "data").is_array()) {
+      const auto error = field("error").is_object() ? field("error") : json::object();
+      const auto code = error.value("code", "");
+      // Before ps and stop existed, /v1/models/{id} answered for "loaded" and unload was an unknown route.
+      if (code == "route_not_found" || (!stop && code == "model_not_found")) {
+        throw CliError(1, "the server at " + address + " is older than this command", "restart multimodal serve");
+      }
+      if (!error.contains("message")) throw unexpected;
+      throw CliError(code == "model_not_found" ? 2 : 1, error.value("message", ""), error.value("hint", ""));
+    }
+    if (args.json) std::cout << json_text(body) << '\n';
+    if (!stop) {
+      if (!args.json) std::cout << render_loaded(body["data"]);
+      return 0;
+    }
+    if (!args.json && !args.quiet) {
+      for (const auto& model : body["unloaded"]) std::cout << "Stopped " << model.get<std::string>() << ".\n";
+      if (body["unloaded"].empty() && field("busy").empty()) std::cout << args.model << " is not loaded.\n";
+    }
+    if (!field("busy").empty()) {
+      throw CliError(1, field("busy").at(0).get<std::string>() + " is answering a request",
+                     "run multimodal stop again when it finishes");
+    }
+    return 0;
+  } catch (const json::exception&) {
+    throw unexpected;
+  }
+}
+
 int serve_main(const CliOptions& args, const Catalog& catalog) {
   if (!args.device.empty()) select_device(args.device);
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
@@ -1930,6 +2037,14 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
                       "unsupported_media_type");
       }
     }
+    // A browser page on another local port preflights JSON requests. Its Origin was checked above.
+    if (req.method == "OPTIONS" && origin_headers && req.has_header("Access-Control-Request-Method")) {
+      res.status = 204;
+      res.set_header("Access-Control-Allow-Methods", "GET, POST");
+      if (req.has_header("Access-Control-Request-Headers"))
+        res.set_header("Access-Control-Allow-Headers", req.get_header_value("Access-Control-Request-Headers"));
+      return httplib::Server::HandlerResponse::Handled;
+    }
     downstream_stream->allow_http_body();
     return httplib::Server::HandlerResponse::Unhandled;
   });
@@ -1956,19 +2071,55 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.Get("/health", [](const auto&, auto& res) {
     json_response(res, 200, {{"status", "ok"}});
   });
+  const auto pulled_precisions = [&](const Model& model) {
+    json pulled = json::array();
+    for (const auto& [tag, precision] : model.precisions) {
+      if (needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                             : cached(precision, files_dir)) pulled.push_back(tag);
+    }
+    return pulled;
+  };
   server.Get("/v1/models", [&](const auto&, auto& res) {
     json listing = json::array();
     for (const auto* model : catalog.all()) {
-      json pulled = json::array();
-      for (const auto& [tag, precision] : model->precisions) {
-        if (needs_conversion(*model, precision) ? converted_any(precision, converted_dir(home, *model, precision))
-                                                : cached(precision, files_dir)) pulled.push_back(tag);
-      }
+      auto pulled = pulled_precisions(*model);
       listing.push_back({{"id", model->id}, {"object", "model"}, {"kind", model->kind},
                          {"name", model->name}, {"pulled", !pulled.empty()},
                          {"pulled_precisions", std::move(pulled)}});
     }
     json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
+  });
+  // Open WebUI and other OpenAI-style clients fill their voice picker from this route.
+  server.Get("/v1/audio/voices", [&](const auto& req, auto& res) {
+    const auto wanted = req.get_param_value("model");
+    const Model* only = nullptr;
+    if (!wanted.empty()) {
+      request_log.model = wanted;
+      const auto colon = wanted.find(':');
+      const auto id = wanted.substr(0, colon);
+      only = catalog.find(id);
+      if (!only) return error_response(res, 404, "no model named '" + id + "'", model_hint(catalog, id), "model_not_found");
+      if (!allowed.empty() && !allowed.contains(only->id)) {
+        return error_response(res, 404, "model '" + only->id + "' is unavailable on this router",
+                              "ask the operator to include it in --models", "model_disabled");
+      }
+      if (colon != wanted.npos && !only->precisions.contains(wanted.substr(colon + 1))) {
+        return error_response(res, 400, "invalid model selector '" + wanted + "'", "use model[:precision]", "invalid_model");
+      }
+    }
+    std::set<std::string> names;
+    for (const auto* model : catalog.all()) {
+      if (only ? model != only : (!allowed.empty() && !allowed.contains(model->id)) || pulled_precisions(*model).empty())
+        continue;
+      if (const auto voice = model->params.find("voice"); model->kind == "speech" && voice != model->params.end())
+        names.insert(voice->second.values.begin(), voice->second.values.end());
+    }
+    json voices = json::array();
+    for (const auto& name : names) voices.push_back({{"id", name}, {"name", name}});
+    json_response(res, 200, {{"voices", std::move(voices)}});
+  });
+  server.Get("/v1/models/loaded", [&](const auto&, auto& res) {
+    json_response(res, 200, {{"object", "list"}, {"data", runners.loaded()}});
   });
   server.Get(R"(/v1/models/([^/]+))", [&](const auto& req, auto& res) {
     request_log.model = req.matches[1].str();
@@ -1985,8 +2136,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     ForwardRequest forward;
     std::shared_ptr<RunnerPool::Lease> lease;
   };
-  const auto select = [&](const httplib::Request& req, std::string_view selector,
-                          std::shared_ptr<RunnerPool::Lease> session = {}) -> PendingRequest {
+  // The catalog model named by `model[:precision]`, if this router serves it, and the precision tag.
+  const auto named = [&](std::string_view selector) -> std::pair<const Model*, std::string_view> {
     request_log.model = selector;
     const auto colon = selector.find(':');
     const auto id = selector.substr(0, colon);
@@ -2004,6 +2155,11 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       throw ServeError{404, "model '" + model->id + "' is unavailable on this router",
                        "ask the operator to include it in --models", "model_disabled"};
     }
+    return {model, tag};
+  };
+  const auto select = [&](const httplib::Request& req, std::string_view selector,
+                          std::shared_ptr<RunnerPool::Lease> session = {}) -> PendingRequest {
+    const auto [model, tag] = named(selector);
     auto device = select_device(args.device, model, tag);
     const auto& precision = select_precision(*model, tag, device);
     check_phone_precision(*model, precision, device, model->id);
@@ -2082,6 +2238,16 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       };
     });
   };
+  server.Post("/v1/models/unload", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      const auto selector = request_model(req);
+      const auto [model, tag] = named(selector);
+      if (!tag.empty() && !model->precisions.contains(std::string(tag))) {
+        throw ServeError{400, "invalid model selector '" + selector + "'", "use model[:precision]", "invalid_model"};
+      }
+      json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag)));
+    });
+  });
   server.Get(R"(/v1/audio/(speech|transcriptions)/stream)", route);
   server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations)|images/(generations|edits)|clips|videos))", route);
 

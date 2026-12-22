@@ -109,6 +109,7 @@ struct mm_engine {
   int32_t max_inflight = 0;
   std::string lane;
   vc::LanesTable lanes;
+  std::string lanes_source;  // where `lanes` came from, for errors
   std::unique_ptr<vc::MemoryPlanner> memory;
   std::unique_ptr<vc::Publisher> publisher;
   std::unique_ptr<EngineSink> sink;
@@ -319,8 +320,10 @@ MM_API int32_t mm_engine_create(const mm_engine_config* config, mm_engine** out,
     std::vector<std::string> warnings;
     Status s = vc::LanesTable::load_file(c.lanes_json, &e->lanes, &warnings);
     if (!s.ok()) return fail(err, s);
+    e->lanes_source = c.lanes_json;
   } else {
     e->lanes = vc::LanesTable::builtin();
+    e->lanes_source = "the built-in table";
   }
   e->memory = vc::make_byte_planner(c.device_arena_bytes, c.host_arena_bytes);
   e->publisher = vc::make_publisher();
@@ -379,7 +382,7 @@ MM_API int32_t mm_model_load(mm_engine* engine, const mm_model_desc* desc, mm_mo
   const vc::LaneEntry* entry = engine->lanes.resolve(d.name, engine->lane, mode);
   if (!entry)
     return fail(err, MM_ERR_NO_BACKEND, std::string("lanes.json has no active backend for (") + d.name + ", " +
-                                            engine->lane + ", " + mode + ")");
+                                            engine->lane + ", " + mode + ") in " + engine->lanes_source);
   if (d.options_json && *d.options_json) {
     vc::json::Value v;
     std::string perr;

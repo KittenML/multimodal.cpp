@@ -40,7 +40,9 @@ struct Precision {
   std::vector<std::string> sha256_sidecars;
   std::string memory_gb_source;
   std::map<std::string, MemoryPeak, std::less<>> memory_by_backend;
+  // Effective CUDA floor for the current platform, with optional platform-specific overrides.
   std::optional<std::pair<int, int>> cuda_min_compute_capability;
+  std::map<std::string, std::pair<int, int>, std::less<>> cuda_min_compute_capability_by_platform;
   std::vector<std::string> rocm_gfx;
   // CPU builds that ship this precision's runner support (cpu_platform() names); empty means every platform.
   std::vector<std::string> cpu_platforms;
@@ -101,6 +103,8 @@ std::string validate_request(const Model&, const json& params, const json& input
 std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {},
                         bool show_all = false);
 std::string render_show(const Model&);
+// The "data" array of GET /v1/models/loaded, for `multimodal ps`.
+std::string render_loaded(const json& models);
 // Tests only: parse catalogs as the package for another platform would (cpu_platforms names such as
 // "android-arm64"). An empty name restores this build's platform.
 void override_cpu_platform(std::string platform);

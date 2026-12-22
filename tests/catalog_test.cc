@@ -297,9 +297,31 @@ int main(int argc, char** argv) {
     require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm"} && gpu_here("windows").empty(),
             "VieNeu GPU packs should be offered on Linux x86-64 only");
 
+    // Every platform-specific CUDA floor must become the effective requirement on that package.
+    for (const auto* platform : {"linux-x86_64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const auto* model : there.all()) {
+        for (const auto& [tag, precision] : model->precisions) {
+          const auto floor = precision.cuda_min_compute_capability_by_platform.find(platform);
+          if (floor != precision.cuda_min_compute_capability_by_platform.end()) {
+            require(precision.cuda_min_compute_capability == floor->second,
+                    model->id + ":" + tag + " selected the wrong CUDA floor on " + platform);
+          }
+        }
+      }
+    }
+
     const auto& kokoro = find(catalog, "kokoro");
     require(mm::validate_request(kokoro, json::object(), {{"text", "Hello."}}, "tts").empty(),
             "Kokoro rejected a text request");
+    require(mm::validate_request(kokoro, {{"voice", "alloy"}}, {{"text", "Hello."}}, "tts").empty() &&
+                !mm::validate_request(kokoro, {{"voice", "coral"}}, {{"text", "Hello."}}, "tts").empty() &&
+                !mm::validate_request(kokoro, {{"voice", "alloy+af_bella"}}, {{"text", "Hello."}}, "tts").empty(),
+            "Kokoro should accept OpenAI voice names on their own only");
+    require(catalog.find("tts-1") == &kokoro && catalog.find("whisper-1") == &find(catalog, "whisper-turbo"),
+            "OpenAI model names should resolve");
     require(mm::render_list(catalog, {"kokoro"}).find("kokoro") != std::string::npos,
             "pulled Kokoro missing from list");
     const auto list = mm::render_list(catalog, {}, true);
@@ -315,6 +337,11 @@ int main(int argc, char** argv) {
                 kokoro_show.find("1.0 ") != std::string::npos,
             "Kokoro should show decimal memory and float defaults");
 
+    for (const auto* model : catalog.all()) {
+        const auto voice = model->params.find("voice");
+        require(model->kind != "speech" || voice == model->params.end() || !voice->second.values.empty(),
+                "a speech model with a voice parameter should list its preset voices");
+    }
     std::cout << "Loaded " << catalog.all().size() << " models and checked aliases, requests and rendering.\n";
     return 0;
   } catch (const std::exception& error) {

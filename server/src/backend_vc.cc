@@ -25,6 +25,7 @@
 
 #include "host.h"
 #include "util.h"
+#include "vc/voice_alias.h"
 
 namespace vc {
 namespace {
@@ -454,16 +455,17 @@ class VcBackend final : public Backend {
     req->tts = false;
     req->asr_stream = stream;
     req->input_samples = p.pcm.size();
-    // Cohere copies the PCM in asr_submit. Other plugins may read it asynchronously.
+    // Cohere and KittenASR copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
-    if (cohere) submitted_pcm.swap(p.pcm);
+    const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-");
+    if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;
     const AsrParams& a = req->asr;
     mm_asr_params ap{};
     ap.struct_size = sizeof(ap);
     ap.model = model_;
-    ap.audio = cohere ? submitted_pcm.data() : a.pcm.data();
+    ap.audio = copies_pcm ? submitted_pcm.data() : a.pcm.data();
     ap.audio_len = req->input_samples * sizeof(float);
     ap.input = MM_AUDIO_IN_PCM_F32;
     ap.sample_rate = a.sample_rate;
@@ -637,7 +639,13 @@ class VcBackend final : public Backend {
       }
     }
     mm_error e{};
-    const int32_t st = mm_voice_lookup(engine_->e, model_, n.c_str(), out, &e);
+    int32_t st = mm_voice_lookup(engine_->e, model_, n.c_str(), out, &e);
+    if (st != MM_OK) {
+      // Only when the model has no voice of that name: Kokoro carries OpenAI's voices under prefixed names.
+      mm_error ignored{};
+      const char* alias = vc::kokoro_openai_voice(n);
+      if (alias && mm_voice_lookup(engine_->e, model_, alias, out, &ignored) == MM_OK) st = MM_OK;
+    }
     if (st != MM_OK) {
       Error err = from_vc(st, &e);
       if (st == MM_ERR_VOICE_NOT_FOUND || st == MM_ERR_INVALID_VOICE) err.param = "voice";
@@ -727,6 +735,18 @@ class VcBackend final : public Backend {
         break;
       case MM_EVENT_TRANSCRIPT: {
         if (!ev.is_final) {
+          if (r.asr_stream || r.asr.partial_text) {
+            const auto fields = parse_or_null(ev.fields_json);
+            if (fields.is_object()) {
+              const auto snapshot = fields.find("partial_snapshot");
+              if (snapshot != fields.end() && snapshot->is_object() &&
+                  snapshot->contains("text") && (*snapshot)["text"].is_string()) {
+                r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", (*snapshot)["text"]},
+                                      {"audio_end_ms", ev.t1_ms}, {"snapshot", *snapshot}});
+                break;
+              }
+            }
+          }
           if ((r.asr_stream || r.asr.partial_text) && ev.text && *ev.text)
             r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", ev.text}});
           break;

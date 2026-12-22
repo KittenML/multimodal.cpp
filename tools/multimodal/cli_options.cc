@@ -286,12 +286,18 @@ CliOptions parse_cli(int argc, char** argv) {
     options.help = true;
     return options;
   }
+  if (options.command == "--version") {
+    if (argc > 2) usage("--version takes no other arguments");
+    return options;
+  }
   const bool run = options.command == "run";
   const bool serve = options.command == "serve";
   const bool list = options.command == "list";
+  const bool stop = options.command == "stop";
+  const bool router = stop || options.command == "ps";  // talks to a running serve
   const bool model_command = run || options.command == "pull" || options.command == "rm" ||
                              options.command == "show";
-  if (!model_command && !serve && !list) usage("unknown command '" + options.command + "'");
+  if (!model_command && !serve && !list && !router) usage("unknown command '" + options.command + "'");
   bool has_positional = false;
   bool literal = false;
   for (int i = 2; i < argc; ++i) {
@@ -321,19 +327,19 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && run && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
                                  arg == "--voice" || arg == "--language" || arg == "--instructions" || arg == "--speed")) {
       options.params.push_back({arg.substr(2), next(), arg});
-    } else if (!literal && serve && arg == "--host") options.host = next();
-    else if (!literal && serve && arg == "--port") options.port = number(next(), arg, 1, 65535);
+    } else if (!literal && (serve || router) && arg == "--host") options.host = next();
+    else if (!literal && (serve || router) && arg == "--port") options.port = number(next(), arg, 1, 65535);
     else if (!literal && serve && arg == "--keep-alive") options.keep_alive = next();
     else if (!literal && serve && arg == "--max-memory") options.max_memory = next();
     else if (!literal && serve && arg == "--models") options.models = next();
     else if (!literal && arg.starts_with('-')) usage("unknown option '" + arg + "' for " + options.command);
-    else if (model_command && options.model.empty()) options.model = arg;
+    else if ((model_command || stop) && options.model.empty()) options.model = arg;
     else if (run && !has_positional) {
       options.positional = std::move(arg);
       has_positional = true;
     } else usage("unexpected argument '" + arg + "'");
   }
-  if (model_command && options.model.empty() && !options.help) usage("missing model for " + options.command);
+  if ((model_command || stop) && options.model.empty() && !options.help) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
   if (options.quiet) options.verbose = false;
   return options;

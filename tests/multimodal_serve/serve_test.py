@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -90,6 +92,7 @@ def write_manifests(catalog):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None):
+        self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
         self.home = state / "home"
@@ -221,6 +224,18 @@ def speech(router, prompt="say hello"):
     return expect_ok(router.request(SPEECH, {"model": VOICE, "input": prompt}))
 
 
+def voices_disabled(router):
+    error = expect_error(router.request("/v1/audio/voices?model=test-voice"), 404)
+    assert error["code"] == "model_disabled", error
+    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
+
+
+def voices_unpulled(router):
+    # The merged list covers downloaded models only; a named model is listed either way.
+    assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
+    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}]
+
+
 def routing(router):
     listing = expect_ok(router.request("/v1/models"))["data"]
     assert {model["id"]: model["pulled"] for model in listing} == {
@@ -231,6 +246,13 @@ def routing(router):
     unknown = expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
     assert "unknown" in unknown["message"], unknown
     expect_error(router.request("/v1/models/unknown"), 404)
+    voices = {"voices": [{"id": "lee", "name": "lee"}]}
+    for path in ("/v1/audio/voices", "/v1/audio/voices?model=test-voice:q8_0"):
+        assert expect_ok(router.request(path)) == voices, path
+    assert expect_ok(router.request("/v1/audio/voices?model=whisper")) == {"voices": []}
+    expect_error(router.request("/v1/audio/voices?model=unknown"), 404)
+    for selector in ("test-voice:", "test-voice:bogus"):
+        expect_error(router.request(f"/v1/audio/voices?model={selector}"), 400)
     expect_error(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}), 503)
     assert all(not router.starts(model) for model in RUNNERS), "metadata or invalid request started a runner"
     expect_error(router.request("/v1/generate", {
@@ -477,9 +499,44 @@ def trust(router):
             assert response.status == expected, (path, headers, response.status, response.read())
     assert not router.starts(VOICE), "a rejected request loaded a runner"
     expect_ok(router.request(SPEECH, json.loads(body), "Application/JSON; charset=utf-8"))
+    cors(router, body)
     result = subprocess.run([str(router.process.args[0]), "serve", "--port", str(router.port)],
                             capture_output=True, text=True, timeout=3)
     assert result.returncode == 1 and "could not listen" in result.stderr, result
+
+
+def cors(router, body):
+    # A browser page on another local port: preflight, then requests, on one kept-alive connection.
+    origin = "http://localhost:3000"
+    preflight = {"Origin": origin, "Access-Control-Request-Method": "POST",
+                 "Access-Control-Request-Headers": "authorization,content-type"}
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("OPTIONS", SPEECH, headers=preflight)
+        response = conn.getresponse()
+        response.read()
+        assert response.status == 204, response.status
+        assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
+        assert response.headers["Access-Control-Allow-Methods"] == "GET, POST", response.headers
+        assert response.headers["Access-Control-Allow-Headers"] == "authorization,content-type", response.headers
+        assert response.headers["Connection"] != "close", response.headers
+        # The 404 closes the connection, so it goes last.
+        for path, data, expected in (("/v1/models", None, 200), (SPEECH, body, 200), ("/v1/unknown", None, 404)):
+            conn.request("GET" if data is None else "POST", path, data,
+                         {"Origin": origin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == expected, (path, response.status)
+            assert response.headers.get_all("Access-Control-Allow-Origin") == [origin], (path, response.headers)
+            assert response.headers["Vary"] == "Origin", (path, response.headers)
+            assert response.headers["Access-Control-Expose-Headers"] == "Retry-After", (path, response.headers)
+    for method, headers, expected in (("OPTIONS", {**preflight, "Origin": "http://example.invalid"}, 403),
+                                      ("GET", {}, 200)):
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=2)) as conn:
+            conn.request(method, "/health", headers=headers)
+            response = conn.getresponse()
+            response.read()
+            assert response.status == expected, (headers, response.status)
+            assert response.headers["Access-Control-Allow-Origin"] is None, response.headers
 
 
 def crash(router):
@@ -502,6 +559,118 @@ def recover_load(router):
     assert not router.healthy(first["port"]) and not router.healthy(second["port"])
     assert router.healthy(third["port"]), third
     print(f"Cold load retried once and returned HTTP 200 in {elapsed:.3f} s after both idle runners stopped")
+
+
+def router_cli(router, *args, code=0, port=None):
+    command = [str(router.cli), *args, "--port", str(port or router.port)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=8)
+    assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+    return result.stderr if code else result.stdout
+
+
+def ps_stop_zero(router):
+    # With --keep-alive 0 the runner is being unloaded as the reply arrives, which must not read as busy.
+    for _ in range(5):
+        speech(router)
+        output = router_cli(router, "stop", VOICE)
+        assert output in (f"{VOICE} is not loaded.\n", f"Stopped {VOICE}:q8_0.\n"), output
+    print("stop right after a --keep-alive 0 reply did not report a busy model")
+
+
+def ps_stop_loading(router):
+    hold = router.state / "hold-start"
+    hold.touch()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        pending = executor.submit(speech, router)
+        try:
+            deadline = time.monotonic() + 3
+            while not router.starts(VOICE) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            [model] = expect_ok(router.request("/v1/models/loaded"))["data"]
+            assert model["state"] == "loading" and model["memory_gb"] > 0 and "expires_in" not in model, model
+        finally:
+            hold.unlink()
+        pending.result(timeout=6)
+    print("A model that is still loading is listed")
+
+
+def ps_other_server(router):
+    replies = {
+        "older multimodal serve": (404, {"error": {"code": "model_not_found", "message": "no model named 'loaded'"}}),
+        "unexpected reply": (500, {"error": {"code": 7, "message": None}}),
+        "unexpected reply ": (200, {"data": [1]}),
+    }
+    for expected, (status, payload) in replies.items():
+        class Other(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Other)
+        thread = threading.Thread(target=server.handle_request)
+        thread.start()
+        try:
+            error = router_cli(router, "ps", code=1, port=server.server_address[1])
+        finally:
+            thread.join(timeout=8)
+            server.server_close()
+        needle = "older than this command" if expected.startswith("older") else "unexpected reply"
+        assert needle in error and "json.exception" not in error, error
+    print("Replies from another or an older server are explained")
+
+
+def ps_stop(router):
+    cli = lambda *args, **kwargs: router_cli(router, *args, **kwargs)
+    loaded = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
+
+    def settled():
+        # A request's lease is released just after its last byte reaches the client.
+        deadline = time.monotonic() + 3
+        while loaded()[0]["state"] != "idle" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return loaded()
+
+    key = VOICE + ":q8_0"
+    assert loaded() == [] and cli("ps") == "No models loaded.\n"
+    first = speech(router)
+    [model] = settled()
+    assert model["id"] == key and model["state"] == "idle", model
+    assert model["memory_gb"] > 0 and 0 < model["expires_in"] <= 300, model
+    assert key in cli("ps") and json.loads(cli("ps", "--json"))["data"][0]["id"] == key
+
+    # A runner that is answering a request is reported and left running.
+    with closing(router.stream("pcm")) as conn:
+        response = conn.getresponse()
+        assert response.status == 200 and response.read(5) == b"first", response.status
+        try:
+            assert loaded()[0]["state"] == "busy"
+            assert "is answering a request" in cli("stop", VOICE, code=1)
+        finally:
+            (router.state / "release").touch()
+        assert response.read() == b"last", "stop interrupted a request"
+
+    settled()
+    assert cli("stop", "test-voice:q8_0") == f"Stopped {key}.\n"  # an alias names the same model
+    assert loaded() == [] and not router.healthy(first["port"]), "stop left the runner running"
+    assert cli("stop", VOICE) == f"{VOICE} is not loaded.\n"
+    assert "no model named" in cli("stop", "unknown", code=2)
+    expect_error(router.request("/v1/models/unload", {"model": VOICE + ":bogus"}), 400)
+    expect_error(router.request("/v1/models/unload", {}), 400)
+    second = speech(router)
+    assert router.starts(VOICE) == [first["port"], second["port"]], "the next request did not load the model again"
+
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        result = subprocess.run([str(router.cli), "ps", "--port", str(unused.getsockname()[1])],
+                                capture_output=True, text=True, timeout=8)
+    assert result.returncode == 1 and "no multimodal server answers" in result.stderr, result
+    print("Loaded models listed, a busy runner kept, idle runners stopped and loaded again")
 
 
 def ws_frame(stream):
@@ -597,7 +766,13 @@ def main():
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
         "oom_retry": (recover_load, [], {"pressure": "oom"}),
         "exit_retry": (recover_load, [], {"pressure": "exit"}),
+        "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
+        "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "websocket": (websocket, [], {}),
+        "ps_stop": (ps_stop, [], {}),
+        "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
+        "ps_stop_loading": (ps_stop_loading, [], {}),
+        "ps_other_server": (ps_other_server, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
     }
     check, args, options = checks[case]
