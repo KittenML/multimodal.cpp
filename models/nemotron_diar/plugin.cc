@@ -567,6 +567,8 @@ class Plugin final : public vc::ModelPlugin {
     // activations out of the L2 cache and cost more per stream. Exact attention and the CPU gain nothing from batching.
     if (!batch) batch = wanted && !exact ? 4 : 1;
 
+    // Release packages build ggml with its backends as modules: load them before looking one up.
+    mm_cohere_asr::load_backends();
     ggml_backend_t backend = nullptr;
     if (!wanted) {
       backend = mm_cohere_asr::init_cpu_backend();
