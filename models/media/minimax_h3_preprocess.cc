@@ -54,6 +54,11 @@ QwenImage21Reference reference_size(const QwenImage21Reference& image, int minim
 
 }  // namespace
 
+std::pair<int64_t, int64_t> minimax_h3_canvas(int64_t height, int64_t width, int64_t min_generation_area) {
+  const double scale = std::max(1.0, std::sqrt(double(min_generation_area) / double(height * width)));
+  return {std::max<int64_t>(32, round32(height * scale)), std::max<int64_t>(32, round32(width * scale))};
+}
+
 MiniMaxH3Request minimax_h3_prepare(const QwenImageTokenizer& tokenizer, std::string_view prompt,
                                     const std::vector<std::string>& reference_images, int64_t height, int64_t width,
                                     int64_t min_generation_area) {
@@ -94,9 +99,9 @@ MiniMaxH3Request minimax_h3_prepare(const QwenImageTokenizer& tokenizer, std::st
     result.references.push_back(std::move(reference));
   }
   extend(result.tokens, tokenizer.tokenize(prompt));
-  const double scale = std::max(1.0, std::sqrt(double(min_generation_area) / double(height * width)));
-  result.height = size_t(std::max<int64_t>(32, round32(height * scale)));
-  result.width = size_t(std::max<int64_t>(32, round32(width * scale)));
+  const auto [canvas_height, canvas_width] = minimax_h3_canvas(height, width, min_generation_area);
+  result.height = size_t(canvas_height);
+  result.width = size_t(canvas_width);
   return result;
 }
 

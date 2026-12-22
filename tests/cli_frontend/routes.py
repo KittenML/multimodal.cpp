@@ -131,12 +131,17 @@ class Runner(BaseHTTPRequestHandler):
             assert body["task"] == "i2v" and base64.b64decode(body["image"]) == PNG, body
             self.json_reply({"video_b64": base64.b64encode(MP4).decode()})
         else:
-            assert body["model"] == "fake-image" and body["seed"] == 42, body
+            assert body["model"] == "fake-image" and body["seed"] in (42, -1), body
+            if body.get("size") == "auto":
+                assert "width" not in body and "output_resolution" not in body, body
+            else:
+                assert ("width" in body) == (body["output_resolution"] == 1024), body
             if self.path == "/v1/images/edits":
                 assert base64.b64decode(body["image"]) == PNG, body
             else:
                 assert self.path == "/v1/images/generations" and "image" not in body, body
-            self.json_reply({"image_b64": base64.b64encode(PNG).decode()})
+            seed = 1234 if body["seed"] == -1 else body["seed"]
+            self.json_reply({"image_b64": base64.b64encode(PNG).decode(), "effective": {"seed": seed}})
 
 
 def manifest(directory, model, kind, route, tasks, inputs, params, formats, stream=False):
@@ -177,7 +182,9 @@ def fixtures(root):
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text"], True)
     manifest(catalog, "image", "image", "/v1/images/generations", ["t2i", "i2i"],
              {"prompt": text, "image": dict(image, tasks=["i2i"])},
-             {"seed": dict(type="int", flag="--seed")}, ["png"])
+             {"seed": dict(type="int", flag="--seed", default=42), "width": dict(type="int", default=512),
+              "height": dict(type="int", default=512), "output_resolution": dict(type="int", default=1024),
+              "size": dict(type="size", flag="--size", values=["auto"])}, ["png"])
     manifest(catalog, "video", "video", "/v1/clips", ["t2v", "i2v"],
              {"prompt": text, "image": dict(image, tasks=["i2v"])},
              {"frames": dict(type="int", server="num_frames")}, ["mp4"])
@@ -265,7 +272,16 @@ def test(executable, root):
     assert (root / "generated.png").read_bytes() == (root / "edited.png").read_bytes() == PNG
     cli("video", "a kite", "--task", "i2v", "--in", "image=ref.png", "--set", "frames=9", "-o", "video.mp4")
     assert (root / "video.mp4").read_bytes() == MP4
+    cli("video", "a kite", "--task", "i2v", "--in", "image=ref.png", "--set", "num_frames=9", "-o", "video.mp4")
     print("PASS image generation and editing and reference-guided video routes")
+
+    result = cli("image", "a kite", "--seed", "-1", "-o", "random.png")
+    assert b"\nseed     1234\n" in result.stderr, result.stderr
+    assert json.loads(cli("image", "a kite", "--seed", "-1", "--json", "-o", "random.png").stdout)["seed"] == 1234
+    result = cli("image", "a kite", "--json", "-o", "area.png", "--set", "output_resolution=256")
+    assert "seed" not in json.loads(result.stdout), result.stdout
+    cli("image", "a kite", "--size", "auto", "-o", "auto.png")
+    print("PASS random seed report, output area without a size and automatic size")
 
 
 def test_installed(executable, root, backend="cpu"):

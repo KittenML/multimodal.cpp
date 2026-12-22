@@ -101,6 +101,7 @@ class MiniMaxH3Backend final : public Backend {
     }
     if (const auto error = check_settings(settings)) return error;
     if (!request.reference.empty()) request.image_references.push_back(std::move(request.reference));
+    if (request.image_references.size() > 2) return invalid("image", "MiniMax-H3-Image accepts up to two references");
     return worker_.submit(request.deadline_ns, std::move(sink),
                           [this, p = std::move(request), settings = std::move(settings)]() { return run(p, settings); }, handle);
   }
@@ -116,6 +117,12 @@ class MiniMaxH3Backend final : public Backend {
     }
     const auto area = settings.at("min_generation_area").get<int64_t>();
     if (area < 1024 || area > 4096 * 4096) return invalid("min_generation_area", "min_generation_area must be between 1024 and 16777216");
+    const auto width = settings.at("width").get<int64_t>(), height = settings.at("height").get<int64_t>();
+    if (const auto canvas = media::minimax_h3_canvas(height, width, area); std::max(canvas.first, canvas.second) > 4096)
+      return invalid(width > height ? "width" : "height",
+                     "a " + std::to_string(width) + "x" + std::to_string(height) + " image is generated at " +
+                         std::to_string(canvas.second) + "x" + std::to_string(canvas.first) + " to reach min_generation_area " +
+                         std::to_string(area) + ", and no side may exceed 4096: lower min_generation_area or change width and height");
     if (settings.at("steps") != 6) return invalid("steps", "the released MiniMax-H3-Image model uses six steps");
     if (settings.at("guidance_scale") != 1.0) return invalid("guidance_scale", "the released MiniMax-H3-Image model uses guidance scale 1");
     if (!settings.at("negative_prompt").get_ref<const std::string&>().empty())
