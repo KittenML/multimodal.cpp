@@ -39,7 +39,8 @@ def check_manifests(manifests, checksums, runners_path):
         model = manifest["id"]
         if path.stem != model or manifest["schema"] != "multimodal.model.v1":
             raise ValueError(f"{path}: expected the canonical model filename and multimodal.model.v1 schema")
-        for name in (model, *manifest["aliases"]):
+        old_names = [name for p in manifest["precisions"].values() for name in p.get("aliases", [])]
+        for name in (model, *manifest["aliases"], *old_names):
             if name in names:
                 raise ValueError(f"{model}: duplicate catalog ID or alias {name!r}")
             names.add(name)

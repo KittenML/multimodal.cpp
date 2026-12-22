@@ -344,6 +344,14 @@ int main(int argc, char** argv) {
         require(model->kind != "speech" || voice == model->params.end() || !voice->second.values.empty(),
                 "a speech model with a voice parameter should list its preset voices");
     }
+    // v0.1.1 listed Nano 0.8 int8 as its own model: that name must keep meaning int8, not the model's f32 default.
+    require(catalog.find("kitten-tts-nano-0.8-int8") == &find(catalog, "kitten-tts-nano-0.8") &&
+                catalog.alias_precision("kitten-tts-nano-0.8-int8") == "int8" &&
+                catalog.alias_precision("kitten-tts-nano-0.8").empty() && catalog.alias_precision("kitten-tts").empty(),
+            "the old Kitten 0.8 int8 name should select the int8 precision");
+    for (const auto* id : {"kitten-tts-nano-0.8", "kitten-tts-micro-0.8", "kitten-tts-mini-0.8"})
+      require(find(catalog, id).precisions.contains("int8") && mm::default_precision(find(catalog, id), "cpu") == "f32",
+              std::string(id) + " should offer int8 and default to f32");
     // Each backend's Mithi runner reads its own pack and Python environment, so the printed command must build that one.
     {
       const auto& mithi = find(catalog, "mithi").precisions.at("f32");

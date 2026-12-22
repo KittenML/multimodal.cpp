@@ -235,7 +235,8 @@ fs::path phone_scratch(const fs::path& home, const std::string& name) {
 }
 
 int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir) {
-  const auto [id, tag] = parse_model(options.model);
+  auto [id, tag] = parse_model(options.model);
+  if (tag.empty()) tag = catalog.alias_precision(id);
   const Model* model = catalog.find(id);
   if (!model) throw CliError(2, "no model named '" + id + "'", model_hint(catalog, id));
   if (options.command == "show") {

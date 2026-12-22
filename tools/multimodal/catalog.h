@@ -65,11 +65,13 @@ struct Model {
 struct Catalog {
   static Catalog load(const std::filesystem::path& dir);
   const Model* find(std::string_view id_or_alias) const;
+  // The precision that an older single-precision name stands for ("aliases" of a precision), or "".
+  std::string_view alias_precision(std::string_view alias) const;
   std::vector<const Model*> all() const;
 
  private:
   std::map<std::string, Model, std::less<>> models_;
-  std::map<std::string, std::string, std::less<>> aliases_;
+  std::map<std::string, std::pair<std::string, std::string>, std::less<>> aliases_;  // model ID, precision or ""
 };
 
 std::string default_precision(const Model&, std::string_view backend);

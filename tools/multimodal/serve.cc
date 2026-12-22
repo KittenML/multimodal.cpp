@@ -2140,7 +2140,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     request_log.model = selector;
     const auto colon = selector.find(':');
     const auto id = selector.substr(0, colon);
-    const auto tag = colon == selector.npos ? std::string_view{} : selector.substr(colon + 1);
+    const auto tag = colon == selector.npos ? catalog.alias_precision(id) : selector.substr(colon + 1);
     if (id.empty() || (colon != selector.npos && (tag.empty() || tag.find(':') != tag.npos))) {
       throw ServeError{400, "invalid model selector '" + std::string(selector) + "'",
                        "use model[:precision]", "invalid_model"};

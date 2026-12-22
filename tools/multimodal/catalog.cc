@@ -452,19 +452,27 @@ Catalog Catalog::load(const std::filesystem::path& dir) {
     }
   }
   for (const auto& [id, model] : catalog.models_) {
-    for (const auto& alias : model.aliases) {
-      if (alias.empty() || catalog.models_.contains(alias) || !catalog.aliases_.emplace(alias, id).second)
+    const auto add = [&](const std::string& alias, const std::string& tag) {
+      if (alias.empty() || catalog.models_.contains(alias) || !catalog.aliases_.emplace(alias, std::pair(id, tag)).second)
         throw std::runtime_error("duplicate or empty alias '" + alias + "' for " + id);
-    }
+    };
+    for (const auto& alias : model.aliases) add(alias, "");
+    for (const auto& [tag, entry] : model.manifest.at("precisions").items())
+      for (const auto& alias : entry.value("aliases", std::vector<std::string>{})) add(alias, tag);
   }
   return catalog;
 }
 
 const Model* Catalog::find(std::string_view id_or_alias) const {
   if (const auto alias = aliases_.find(id_or_alias); alias != aliases_.end())
-    id_or_alias = alias->second;
+    id_or_alias = alias->second.first;
   const auto model = models_.find(id_or_alias);
   return model == models_.end() ? nullptr : &model->second;
+}
+
+std::string_view Catalog::alias_precision(std::string_view alias) const {
+  const auto found = aliases_.find(alias);
+  return found == aliases_.end() ? std::string_view{} : std::string_view(found->second.second);
 }
 
 std::vector<const Model*> Catalog::all() const {
