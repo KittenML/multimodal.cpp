@@ -24,6 +24,7 @@ jobs:
       - run: python3 -m unittest tests.test_sano_pack_to_gguf
       - run: ctest --preset cpu
       - run: python3 -m unittest tests.test_flux_pack tests.test_wan_pack tests.test_kt2n_to_gguf
+      - run: python3 -m unittest tests.test_kyutai_to_gguf tests.test_kyutai_ready_pack
       - run: cmake --preset cpu -B build/stub -DMM_MODELS=stub
       - run: cmake --build build/stub --parallel 2
       - run: ctest --test-dir build/stub --output-on-failure
