@@ -125,10 +125,19 @@ int main(int argc, char** argv) {
     require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
                 mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
             "LTX Q8_0 and Q4_K CUDA runner environments should keep the denoiser on the GPU between steps");
-    require(mm::runner_environment(ltx_q4, "rocm", path) == common_env &&
-                mm::runner_environment(ltx_q8, "rocm", path) == common_env &&
-                mm::runner_environment(ltx_q8, "cpu", path) == common_env,
-            "other LTX runner environments should include only the tokenizer");
+    require(mm::runner_environment(ltx_q8, "cpu", path) == common_env,
+            "LTX CPU runner environment should include only the tokenizer");
+    auto rocm_env = common_env;
+    rocm_env.insert({
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+        {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
+        {"ED_LTX_COMPACT_MODULATION", "1"},
+        {"ED_HIP_FA_MMA", "1"},
+    });
+    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+      require(mm::runner_environment(ltx.precisions.at(tag), "rocm", path) == rocm_env,
+              "LTX ROCm runner environment should prepare the prompt once and use matrix-core attention");
     const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
                              {"vae_offload", true}, {"text_encoder_offload", true},
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};
