@@ -279,7 +279,8 @@ inline std::vector<float> spk_cond(const File& g) {
 // S3Gen trim_fade buffer: n_trim = 24000 // 50 zeros, then (cos(linspace(pi, 0, n_trim)) + 1) / 2
 inline std::vector<float> trim_fade() {
   std::vector<float> f(960, 0.f);
-  for (int i = 0; i < 480; ++i) f[480 + i] = (float)((std::cos(M_PI - M_PI * i / 479.0) + 1.0) / 2.0);
+  constexpr double kPi = 3.14159265358979323846;  // M_PI needs _USE_MATH_DEFINES with MSVC
+  for (int i = 0; i < 480; ++i) f[480 + i] = (float)((std::cos(kPi - kPi * i / 479.0) + 1.0) / 2.0);
   return f;
 }
 

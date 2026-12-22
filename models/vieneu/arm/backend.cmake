@@ -14,7 +14,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   set(_vn_neon_opts "-march=armv8.2-a+dotprod;-O3;-fno-math-errno;-ffp-contract=off;-Wno-sign-compare;-Wno-unused-function;-Wno-unused-variable;-Wno-unused-parameter;-Wno-missing-field-initializers;-Wno-unused-but-set-variable")
   target_sources(mm_model_vieneu PRIVATE
     "${_vn_dir}/vieneu_arm.cc" "${_vn_dir}/vn_prompt.cc"
-    "${_vn_dir}/../cpu/vieneu_cpu.cpp" "${_vn_dir}/../cpu/codec/moss_codec.cpp")
+    "${_vn_dir}/../cpu/vieneu_cpu.cpp" "${_vn_dir}/../cpu/codec/moss_codec.cpp" "${_vn_dir}/../cpu/vcpk.cc")
   set_source_files_properties("${_vn_dir}/../cpu/vieneu_cpu.cpp" "${_vn_dir}/../cpu/codec/moss_codec.cpp"
     "${_vn_dir}/vieneu_arm.cc" PROPERTIES COMPILE_OPTIONS "${_vn_neon_opts}")
   set_source_files_properties("${_vn_dir}/vn_prompt.cc" PROPERTIES COMPILE_OPTIONS "-O2;-Wno-sign-compare")

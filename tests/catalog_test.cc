@@ -297,6 +297,22 @@ int main(int argc, char** argv) {
     require(gpu_here("linux-x86_64") == std::vector<std::string>{"cuda", "rocm"} && gpu_here("windows").empty(),
             "VieNeu GPU packs should be offered on Linux x86-64 only");
 
+    // Every platform-specific CUDA floor must become the effective requirement on that package.
+    for (const auto* platform : {"linux-x86_64", "windows"}) {
+      mm::override_cpu_platform(platform);
+      const auto there = mm::Catalog::load(argv[1]);
+      mm::override_cpu_platform("");
+      for (const auto* model : there.all()) {
+        for (const auto& [tag, precision] : model->precisions) {
+          const auto floor = precision.cuda_min_compute_capability_by_platform.find(platform);
+          if (floor != precision.cuda_min_compute_capability_by_platform.end()) {
+            require(precision.cuda_min_compute_capability == floor->second,
+                    model->id + ":" + tag + " selected the wrong CUDA floor on " + platform);
+          }
+        }
+      }
+    }
+
     const auto& kokoro = find(catalog, "kokoro");
     require(mm::validate_request(kokoro, json::object(), {{"text", "Hello."}}, "tts").empty(),
             "Kokoro rejected a text request");

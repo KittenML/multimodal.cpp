@@ -31,7 +31,7 @@ These models run on an NVIDIA GPU.
 
 | Kind | Models |
 |---|---|
-| Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice |
+| Speech | BreezeTTS 2, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice |
 | Transcription | KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 

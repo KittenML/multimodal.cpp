@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -233,6 +234,10 @@ struct GgmlAsr::Impl {
   }
 
   void init_backends() {
+#ifdef MM_INDIC_LOAD_GGML_BACKENDS
+    static std::once_flag backend_registration;
+    std::call_once(backend_registration, [] { ggml_backend_load_all(); });
+#endif
     const bool want_gpu = cfg.device_kind == 1 || cfg.device_kind == 2 || cfg.device_kind == 4;  // CUDA, HIP, Metal
     if (want_gpu) {
       int seen = 0;
