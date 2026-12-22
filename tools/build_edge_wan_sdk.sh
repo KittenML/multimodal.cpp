@@ -269,9 +269,13 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     # ED_LTX_FUSED_DIT=1: run Q8_0, BF16 and Q4_K LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in
     # below); auto (set by the catalog): the same, but not under WSL2. Off when unset. Requests it does not support, or that
     # do not fit in memory, stay on the route above. The patch does not apply on the route that streams BF16 weights.
-    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
-    # The distilled LTX-2.5 model's recipe: 8 fixed ancestral steps, then 3 at full size after the x2 latent upscaler.
-    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_distilled.patch edge_ltx_two_pass.patch)
+    if [[ ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]; then
+        patches+=(edge_ltx_fused_dit.patch)
+        # The distilled LTX-2.5 model's recipe: 8 fixed ancestral steps, then 3 at full size after the x2 latent upscaler.
+        patches+=(edge_ltx_distilled.patch edge_ltx_two_pass.patch)
+        # Read the weights in 2 MB pieces with four threads (RTX 4090 on PCIe 3.0: 9.4 instead of 5.7 GB/s, same bytes).
+        patches+=(edge_ltx_upload_pieces.patch)
+    fi
 fi
 # CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
 # does not take keeps ggml's operators.
