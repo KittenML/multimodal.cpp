@@ -150,8 +150,8 @@ Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benc
 
 | Model | Hardware | Multimodal.cpp | Baselines |
 |---|---|---|---|
-| Kokoro | iPhone 17 Pro · Metal | **1,636.0 ms** (shared runtime) | audio.cpp (shared runtime) 1,750.1 ms |
-| Chatterbox Turbo | iPhone 17 Pro · Metal | **872.0 ms** (shared runtime, Q8_0) | audio.cpp (shared runtime, Q8_0) 1,663.4 ms |
+| Kokoro | iPhone 17 Pro · Metal | **1,636.0 ms** | audio.cpp 1,750.1 ms |
+| Chatterbox Turbo | iPhone 17 Pro · Metal | **872.0 ms** (Q8_0) | audio.cpp (Q8_0) 1,663.4 ms |
 | Qwen3-TTS Base | iPhone 17 Pro · Metal | **1,533.2 ms** | audio.cpp 2,183.4 ms |
 | Whisper large-v3-turbo | iPhone 17 Pro · Metal | **1,074.4 ms** | audio.cpp 1,131.0 ms |
 | IndicConformer 600M | iPhone 17 Pro · Metal | **116.1 ms** | IndicConformer.cpp 194.5 ms |
