@@ -517,6 +517,13 @@ std::filesystem::path converted_dir(const std::filesystem::path& home, const Mod
   return std::filesystem::absolute(home / "converted" / model.id / precision.tag);
 }
 
+std::string convert_command(const Precision& precision, std::string_view backend) {
+  auto command = precision.convert_command;
+  constexpr std::string_view token = "$backend";
+  if (const auto at = command.find(token); at != std::string::npos) command.replace(at, token.size(), backend);
+  return command;
+}
+
 std::vector<std::filesystem::path> conversion_extras(const Precision& precision, std::string_view backend) {
   auto entry = precision.server_config;
   const auto patches = entry.value("$backend", json::object());
@@ -560,10 +567,8 @@ bool converted_any(const Precision& precision, const std::filesystem::path& dir)
                      [&](const std::string& backend) { return converted(precision, backend, dir); });
 }
 
-std::string conversion_hint(const Model& model, const Precision& precision, std::string_view backend,
-                            const std::filesystem::path& dir) {
-  const auto command = precision.convert_command.empty() ? model.convert_command : precision.convert_command;
-  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + command +
+std::string conversion_hint(const Precision& precision, std::string_view backend, const std::filesystem::path& dir) {
+  std::string hint = "on a computer with a Multimodal.cpp checkout, run: " + convert_command(precision, backend) +
                      "; then copy the contents of the folder it prints (FOLDER) to " + dir.string();
 #if defined(__ANDROID__)
   hint += " (over adb: adb push FOLDER/. " + dir.string() + ")";
@@ -785,10 +790,16 @@ std::string render_show(const Model& model) {
     out << "\nMEMORY\n";
     table(out, memory);
   }
-  if (!model.convert_command.empty()) out << "Prepare with " << model.convert_command << '\n';
+  const auto by_backend = [](std::string_view command) { return command.find("$backend") != std::string_view::npos; };
+  if (!model.convert_command.empty() && !by_backend(model.convert_command))
+    out << "Prepare with " << model.convert_command << '\n';
   for (const auto& [tag, precision] : model.precisions) {
-    if (!precision.convert_command.empty() && precision.convert_command != model.convert_command)
+    if (by_backend(precision.convert_command)) {
+      for (const auto& backend : precision.backends)
+        out << "Prepare " << tag << " on " << backend << " with " << convert_command(precision, backend) << '\n';
+    } else if (!precision.convert_command.empty() && precision.convert_command != model.convert_command) {
       out << "Prepare " << tag << " with " << precision.convert_command << '\n';
+    }
   }
 
   if (!model.inputs.empty()) {

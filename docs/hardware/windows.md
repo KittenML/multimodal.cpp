@@ -41,4 +41,4 @@ These models run on the CPU: Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 
 
 ## Benchmarks
 
-Windows results are labelled `Windows L4 CUDA` under [Deployment and opt-in measurements](../benchmarks.md#deployment-and-opt-in-measurements).
+The [benchmark page](../benchmarks.md) has no Windows results yet.

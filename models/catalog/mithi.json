@@ -61,6 +61,6 @@
     "long_text": "partial"
   },
   "source": "convert",
-  "convert_command": "python3 tools/get_model.py mithi --backend cpu",
+  "convert_command": "python3 tools/get_model.py mithi --backend $backend",
   "convert_reason": "The desktop pack needs a Python text front end (misaki, spaCy, sentencepiece and the mithi_fe_helper.py helper) at run time; a native front end exists only in the phone build. Not shipped as a ready pack under the no-Python rule."
 }

@@ -403,12 +403,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
   fs::path model_files = files_dir;
   if (needs_conversion(*model, precision)) {
-    const auto command = precision.convert_command.empty() ? model->convert_command : precision.convert_command;
+    const auto command = convert_command(precision, device.backend);
     if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
     model_files = converted_dir(home, *model, precision);
     if (!converted(precision, device.backend, model_files)) {
       if (options.command == "run") {
-        throw CliError(3, label + " needs conversion", conversion_hint(*model, precision, device.backend, model_files));
+        throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }
       if (options.json) {
         auto result = run_report(*model, precision, device, timings, nullptr);
@@ -417,7 +417,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
         std::cout << result.dump() << '\n';
       } else {
         std::cout << command << '\n';
-        std::cerr << conversion_hint(*model, precision, device.backend, model_files) << '\n';
+        std::cerr << conversion_hint(precision, device.backend, model_files) << '\n';
       }
       return 0;
     }

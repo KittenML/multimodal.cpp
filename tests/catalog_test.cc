@@ -344,6 +344,18 @@ int main(int argc, char** argv) {
         require(model->kind != "speech" || voice == model->params.end() || !voice->second.values.empty(),
                 "a speech model with a voice parameter should list its preset voices");
     }
+    // Each backend's Mithi runner reads its own pack and Python environment, so the printed command must build that one.
+    {
+      const auto& mithi = find(catalog, "mithi").precisions.at("f32");
+      for (const std::string backend : {"cpu", "cuda", "rocm"}) {
+        const auto hint = mm::conversion_hint(mithi, backend, "converted");
+        require(hint.find("get_model.py mithi --backend " + backend + ";") != std::string::npos &&
+                    hint.find(backend == "cpu" ? "mithi-cpu-runtime" : "mithi-" + backend) != std::string::npos,
+                "Mithi's setup command does not match " + backend);
+      }
+      require(mm::render_show(find(catalog, "mithi")).find("$backend") == std::string::npos,
+              "Mithi show printed a placeholder");
+    }
     // Mithi starts its Python front end from "$file:../../.setup/mithi-cpu-runtime/bin/python". A Windows environment
     // keeps the interpreter at Scripts/python.exe, so the config must point there when bin/python is missing.
     {
