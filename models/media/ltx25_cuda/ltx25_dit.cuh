@@ -732,7 +732,12 @@ class Dit {
     void check_room() const {
         const size_t need = total_ + total_ / kBlocks;
         if (limit_ && need + clip.bytes > limit_) throw OutOfMemory("this clip needs more than the memory limit");
-        if (vram_free() < need + kMargin) throw OutOfMemory();
+        if (vram_free() < (loaded() ? 0 : need) + kMargin) throw OutOfMemory();
+    }
+    bool loaded() const { return weights.bytes > 0; }
+    void make_room(size_t others) {
+        drop_request();
+        if (vram_free() < others + kMargin || (limit_ && total_ + others > limit_)) weights.clear();
     }
     // One allocation for all weights, filled block by block: each block's tensors are read together.
     void load_weights() {

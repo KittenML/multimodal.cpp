@@ -105,25 +105,31 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         const double t0 = now();
         double t1 = 0;
         Dit& m = *d->m;
-        m.drop_all();
-        try {
-            m.check_room();
-            m.prepare(c, vc.data(), ac.data());
-            m.check_room();
-            t1 = now();
-            m.load_weights();
-            m.record();
-        } catch (const OutOfMemory& e) {
-            m.drop_all();
-            d->message = e.what();
-            return 2;
-        } catch (...) {
-            m.drop_all();
-            throw;
+        m.drop_request();
+        bool kept = m.loaded();
+        for (;; kept = false) {
+            try {
+                m.check_room();
+                m.prepare(c, vc.data(), ac.data());
+                m.check_room();
+                t1 = now();
+                if (!kept) m.load_weights();
+                m.record();
+                break;
+            } catch (const OutOfMemory& e) {
+                m.drop_all();
+                if (kept) continue;  // the memory of the kept weights may be enough: start again without them
+                d->message = e.what();
+                return 2;
+            } catch (...) {
+                m.drop_all();
+                throw;
+            }
         }
         char text[200];
-        snprintf(text, sizeof text, "tables %.0f ms, weights %.0f ms, %.2f GB weights + %.2f GB buffers",
-                 (t1 - t0) * 1e3, (now() - t1) * 1e3, m.weights.bytes / 1e9, m.clip.bytes / 1e9);
+        snprintf(text, sizeof text, "tables %.0f ms, weights %s %.0f ms, %.2f GB weights + %.2f GB buffers",
+                 (t1 - t0) * 1e3, kept ? "kept" : "loaded", (now() - t1) * 1e3, m.weights.bytes / 1e9,
+                 m.clip.bytes / 1e9);
         d->message = text;
         return 0;
     });
@@ -161,6 +167,12 @@ int ltx25_dit_velocity(ltx25_dit* d, int step, const float* x, float g, float* o
                     const size_t i = (size_t)t * 128 + c * 16 + f;
                     oa[((size_t)c * ta + t) * 16 + f] = au[i] + g * (ac[i] - au[i]);
                 }
+        return 0;
+    });
+}
+void ltx25_dit_make_room(ltx25_dit* d, size_t others) {
+    guard(d, [&] {
+        d->m->make_room(others);
         return 0;
     });
 }

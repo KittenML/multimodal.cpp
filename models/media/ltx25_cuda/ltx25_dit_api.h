@@ -23,8 +23,10 @@ int ltx25_dit_begin(ltx25_dit*, const ltx25_request*);
 // x and velocity: [128][tokens] video, then [8][audio_length][16] audio, as F32. velocity = uncond + guidance * (cond -
 // uncond).
 int ltx25_dit_velocity(ltx25_dit*, int step, const float* x, float guidance, float* velocity);
-// Frees the device memory of the weights and the clip. Call it after the last step; the next ltx25_dit_begin loads the
-// weights again.
+// Call one of these after the last step. Both free the clip's device memory. make_room keeps the weights for the next
+// ltx25_dit_begin if `others` more bytes fit beside them, in free memory and under memory_limit; release always frees
+// them.
+void ltx25_dit_make_room(ltx25_dit*, size_t others);
 void ltx25_dit_release(ltx25_dit*);
 const char* ltx25_dit_message(const ltx25_dit*);  // why the last call failed, or what begin loaded
 void ltx25_dit_close(ltx25_dit*);

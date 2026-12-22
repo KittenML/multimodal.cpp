@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
     if (!e) return printf("open: %s\n", error), 2;
     auto clip = [&](float shift, std::vector<float>& out) {
         std::vector<float> s = sigmas;
-        s[1] += shift;  // another schedule, so the timestep tables are computed again
+        s[1] += shift;  // another schedule
         ltx25_request q{W, H, F, A, T, S, 25.f, s.data(), c.data(), u.data(), nullptr};
         int r = ltx25_dit_begin(e, &q);
         out.assign(n * S, 0.f);
@@ -116,10 +116,15 @@ int main(int argc, char** argv) {
     cudaDeviceGetGraphMemAttribute(0, cudaGraphMemAttrReservedMemCurrent, &kept);
     printf("graph memory: %llu bytes reserved, %llu after release\n", graph_memory, kept);
     const size_t before = free_bytes();
+    // Opens the denoiser again and runs another schedule, so that the next clip has to compute its timestep tables.
+    auto fresh = [&] {
+        ltx25_dit_close(e);
+        e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
+        clip(.1f, got);
+    };
     auto run = [&](const char* name, int nth) {
         printf("%s, call %d\n", name, nth + 1);
-        // a different schedule first, so that this one is computed while the call fails
-        clip(.1f, got);
+        fresh();
         ltx25_dit_release(e);
         fail = name;
         left = nth;
@@ -150,6 +155,33 @@ int main(int argc, char** argv) {
     clip(.1f, got);
     ltx25_dit_release(e);
     if (calls) run("cublasLtMatmul", 100);  // BF16 weights
+    printf("weights kept between clips\n");
+    fresh();
+    ltx25_dit_make_room(e, 0);
+    const size_t beside = free_bytes(), weights = before - beside;
+    expect(weights > size_t(10) << 30, "the weights are not kept");
+    fail = "malloc", left = -1, calls = 0;
+    expect(clip(0, got) == 0 && got == want, "a clip on kept weights is different");
+    const int fewer = calls;
+    expect(fewer < mallocs, "the weights were loaded again");
+    ltx25_dit_make_room(e, beside);  // leaves no margin
+    clean(before);
+    for (int i : {0, fewer / 2, fewer - 1}) {  // the weights go, are loaded again, and the clip does not fail
+        printf("malloc with kept weights, call %d of %d\n", i + 1, fewer);
+        fresh();
+        ltx25_dit_make_room(e, 0);
+        fail = "malloc", left = i, calls = 0;
+        const int r = clip(0, got);
+        fail = "";
+        expect(calls > i, "the call was never made");
+        expect(r == 0 && got == want, "the clip after a failed allocation is different");
+    }
+    fresh();
+    ltx25_dit_make_room(e, 0);
+    fail = "launch in prepare", left = 0;
+    expect(clip(0, got) != 0, "the clip did not report the failure");
+    fail = "";
+    clean(before);
     printf("cublasCreate at open\n");
     fail = "cublasCreate", left = 0;
     expect(!ltx25_dit_open(argv[1], 0, 0, error, sizeof error), "open did not report the failure");
@@ -159,6 +191,14 @@ int main(int argc, char** argv) {
     e = ltx25_dit_open(argv[1], 0, size_t(12) << 30, error, sizeof error);
     printf("12 GB limit\n");
     expect(e && clip(0, got) == 2, "a clip above the limit was not refused");
+    ltx25_dit_close(e);
+    e = ltx25_dit_open(argv[1], 0, weights + (size_t(8) << 30), error, sizeof error);
+    printf("limit of 8 GB above the weights\n");
+    expect(e && clip(0, got) == 0 && got == want, "a clip under the limit is different");
+    ltx25_dit_make_room(e, size_t(7) << 30);
+    expect(free_bytes() < before - weights / 2, "the weights are not kept under the limit");
+    ltx25_dit_make_room(e, size_t(9) << 30);
+    clean(before);
     ltx25_dit_close(e);
     const double held = ((double)at_start - free_bytes()) / (1 << 20);
     printf("device memory kept at the end: %.0f MB\n", held);  // code and cuBLAS
