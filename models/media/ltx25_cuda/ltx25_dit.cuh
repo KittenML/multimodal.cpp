@@ -1,14 +1,16 @@
 // LTX-2.5 video+audio denoiser on CUDA. Written from Lightricks' LTX-2 reference (c3a7efb): model.py, transformer.py,
-// transformer_args.py, rope.py. Precision: Q8_0 weights with Q8_0-quantized inputs and F32 sums; attention F16 q/k/v
-// with F32 sums; everything else F32.
+// transformer_args.py, rope.py. Precision: Q8_0 weights with Q8_0-quantized inputs, or BF16 weights with BF16 inputs,
+// and F32 sums; attention F16 q/k/v with F32 sums; everything else F32.
 #pragma once
 #include "ltx_block_kernels.cuh"
+#include <cublasLt.h>
 #include <cublas_v2.h>
 #include <gguf.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cmath>
@@ -19,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace ltx25 {
@@ -120,6 +123,11 @@ __global__ void ltx_tile_rows(const uint16_t* __restrict__ q, WStage* __restrict
             for (int i = 0; i < 8; ++i) d[i] = s[1 + h * 8 + i];
         }
     }
+}
+
+__global__ void ltx_widen(const uint16_t* q, float* out, size_t n) {  // BF16 -> F32, exact
+    for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x)
+        out[i] = __int_as_float((int)((uint32_t)q[i] << 16));
 }
 
 // Host -> device. Each thread reads 2 MB into its own pinned buffer and sends it while it reads the next 2 MB. Pieces
@@ -250,14 +258,15 @@ struct Uploader {
 };
 
 struct Mat {
-    WStage* w = nullptr;
+    void* w = nullptr;  // Q8_0: WStage tiles; BF16: plain rows
     int M = 0, K = 0;
 };
 inline float* load_f32(Pool& P, Uploader& U, std::initializer_list<Src> ts) {  // concatenated
     size_t n = 0;
     for (auto& t : ts) {
-        if (t.type != GGML_TYPE_F32) throw std::runtime_error("LTX-2.5: expected an F32 tensor");
-        n += t.bytes;
+        if (t.type != GGML_TYPE_F32 && t.type != GGML_TYPE_BF16)
+            throw std::runtime_error("LTX-2.5: expected an F32 or BF16 tensor");
+        n += t.type == GGML_TYPE_F32 ? t.bytes : t.bytes * 2;
     }
     float* d = (float*)P.raw(n);
     if (P.plan) {
@@ -266,20 +275,30 @@ inline float* load_f32(Pool& P, Uploader& U, std::initializer_list<Src> ts) {  /
     }
     size_t o = 0;
     for (auto& t : ts) {
-        LTX_CK(cudaMemcpyAsync((char*)d + o, U.get(t), t.bytes, cudaMemcpyDeviceToDevice));
-        o += t.bytes;
+        const char* s = U.get(t);
+        if (t.type == GGML_TYPE_F32) {
+            LTX_CK(cudaMemcpyAsync((char*)d + o, s, t.bytes, cudaMemcpyDeviceToDevice));
+            o += t.bytes;
+        } else {
+            ltx_widen<<<1024, 256>>>((const uint16_t*)s, d + o / 4, t.bytes / 2);
+            o += t.bytes * 2;
+        }
     }
+    LTX_CK(cudaGetLastError());
     return d;
 }
-inline Mat load_q8(Pool& P, Uploader& U, std::initializer_list<Src> ts) {  // concatenated along rows
+// Concatenated along rows. `type` is Q8_0 or BF16 and the same for all matrices of the blocks.
+inline Mat load_mat(Pool& P, Uploader& U, int type, std::initializer_list<Src> ts) {
     Mat a;
     for (auto& t : ts) {
-        if (t.type != GGML_TYPE_Q8_0 || (a.K && a.K != t.ne[0]) || t.ne[0] % 64)
-            throw std::runtime_error("LTX-2.5: expected matching Q8_0 tensors");
+        if (t.type != type || (type != GGML_TYPE_Q8_0 && type != GGML_TYPE_BF16) || (a.K && a.K != t.ne[0]) ||
+            t.ne[0] % 64)
+            throw std::runtime_error("LTX-2.5: expected matching Q8_0 or matching BF16 tensors");
         a.K = (int)t.ne[0];
         a.M += (int)t.ne[1];
     }
-    a.w = P.get<WStage>((size_t)((a.M + 127) / 128) * (a.K / 64));
+    const bool q8 = type == GGML_TYPE_Q8_0;
+    a.w = q8 ? (void*)P.get<WStage>((size_t)((a.M + 127) / 128) * (a.K / 64)) : P.raw((size_t)a.M * a.K * 2);
     if (P.plan) {
         U.want.insert(U.want.end(), ts);
         return a;
@@ -287,7 +306,10 @@ inline Mat load_q8(Pool& P, Uploader& U, std::initializer_list<Src> ts) {  // co
     int m = 0;
     for (auto& t : ts) {
         const char* s = U.get(t);
-        ltx_tile_rows<<<(int)t.ne[1], 64>>>((const uint16_t*)s, a.w, m, a.K);
+        if (q8)
+            ltx_tile_rows<<<(int)t.ne[1], 64>>>((const uint16_t*)s, (WStage*)a.w, m, a.K);
+        else
+            LTX_CK(cudaMemcpyAsync((bf16*)a.w + (size_t)m * a.K, s, t.bytes, cudaMemcpyDeviceToDevice));
         m += (int)t.ne[1];
     }
     LTX_CK(cudaGetLastError());
@@ -303,7 +325,8 @@ struct Block {
     Proj v1, v2, a1, a2, av, va;
     Mat f1, f2, g1, g2;
     float *bg1, *bg2, *sv, *sa, *pv, *pa, *cv, *ca;
-    static Block load(Pool& P, Uploader& U, const Find& w) {
+    static Block load(Pool& P, Uploader& U, int type, const Find& w) {
+        auto mat = [&](std::initializer_list<Src> ts) { return load_mat(P, U, type, ts); };
         auto proj = [&](const std::string& p, int D, bool self) {
             Proj o;
             o.D = D;
@@ -311,17 +334,17 @@ struct Block {
             auto W = [&](const char* s) { return w(p + s + ".weight"); };
             auto B = [&](const char* s) { return w(p + s + ".bias"); };
             if (self) {
-                o.all = load_q8(P, U, {W("to_q"), W("to_k"), W("to_v"), W("to_gate_logits")});
+                o.all = mat({W("to_q"), W("to_k"), W("to_v"), W("to_gate_logits")});
                 o.b_all = load_f32(P, U, {B("to_q"), B("to_k"), B("to_v"), B("to_gate_logits")});
             } else {
-                o.qg = load_q8(P, U, {W("to_q"), W("to_gate_logits")});
+                o.qg = mat({W("to_q"), W("to_gate_logits")});
                 o.b_qg = load_f32(P, U, {B("to_q"), B("to_gate_logits")});
-                o.kv = load_q8(P, U, {W("to_k"), W("to_v")});
+                o.kv = mat({W("to_k"), W("to_v")});
                 o.b_kv = load_f32(P, U, {B("to_k"), B("to_v")});
             }
             o.qn = load_f32(P, U, {W("q_norm")});
             o.kn = load_f32(P, U, {W("k_norm")});
-            o.out = load_q8(P, U, {W("to_out.0")});
+            o.out = mat({W("to_out.0")});
             o.b_out = load_f32(P, U, {B("to_out.0")});
             return o;
         };
@@ -332,10 +355,10 @@ struct Block {
         b.a2 = proj("audio_attn2.", kDA, false);
         b.av = proj("audio_to_video_attn.", kDA, false);
         b.va = proj("video_to_audio_attn.", kDA, false);
-        b.f1 = load_q8(P, U, {w("ff.net.0.proj.weight")});
-        b.f2 = load_q8(P, U, {w("ff.net.2.weight")});
-        b.g1 = load_q8(P, U, {w("audio_ff.net.0.proj.weight")});
-        b.g2 = load_q8(P, U, {w("audio_ff.net.2.weight")});
+        b.f1 = mat({w("ff.net.0.proj.weight")});
+        b.f2 = mat({w("ff.net.2.weight")});
+        b.g1 = mat({w("audio_ff.net.0.proj.weight")});
+        b.g2 = mat({w("audio_ff.net.2.weight")});
         b.bg1 = load_f32(P, U, {w("audio_ff.net.0.proj.bias")});
         b.bg2 = load_f32(P, U, {w("audio_ff.net.2.bias")});
         b.sv = load_f32(P, U, {w("scale_shift_table")});
@@ -356,11 +379,17 @@ struct Cond {
     const int *idx_v, *idx_0;
 };
 
+// Elements of a GEMM input of N tokens with K values each: XStage tiles, or BF16 values
+template <class X>
+size_t input_size(int N, int K) {
+    return std::is_same<X, bf16>::value ? (size_t)N * K : (size_t)(N + 127) / 128 * (K / 64);
+}
 struct Work {  // buffers shared by all blocks
     int B, TV, TA, TC;
-    XStage *X1, *X2, *Xc, *Xf, *XA1, *XA2;
-    float *q, *k, *g, *vx, *ax;
+    void *X1, *X2, *Xc, *Xf, *XA1, *XA2;       // GEMM inputs
+    float *q, *k, *g, *vx, *ax, *y = nullptr;  // y: output of a BF16 GEMM
     half *hq, *hk, *hv;
+    template <class X>
     void init(Pool& P, int b, int tv, int ta, int tc) {
         B = b;
         TV = tv;
@@ -368,7 +397,7 @@ struct Work {  // buffers shared by all blocks
         TC = tc;
         // Both streams use q, k, v and g, and a small or slow clip has more audio than video tokens.
         const int Tq = std::max(tv, ta), T = std::max(Tq, tc);
-        auto xs = [&](int N, int K) { return P.get<XStage>((size_t)(N + 127) / 128 * (K / 64)); };
+        auto xs = [&](int N, int K) { return P.get<X>(input_size<X>(N, K)); };
         X1 = xs(B * TV, kDV);
         X2 = xs(B * TV, kDV);
         Xc = xs(B * TC, kDV);
@@ -383,52 +412,132 @@ struct Work {  // buffers shared by all blocks
         hv = P.get<half>((size_t)B * T * kDV);
         vx = P.get<float>((size_t)B * TV * kDV);
         ax = P.get<float>((size_t)B * TA * kDA);
+        if (std::is_same<X, bf16>::value)
+            y = P.get<float>((size_t)B * std::max((size_t)Tq * (3 * kDV + kH), (size_t)T * 2 * kDV));
     }
 };
 inline void allow_shared_memory() {
     LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiProj>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiResid>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
-    LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiGelu>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
-    LTX_CK(cudaFuncSetAttribute(ltx_attn<128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
-    LTX_CK(cudaFuncSetAttribute(ltx_attn<64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
+    LTX_CK(
+        cudaFuncSetAttribute(ltx_gemm<EpiGelu<XStage>>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
+    LTX_CK(
+        cudaFuncSetAttribute(ltx_attn<XStage, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<XStage, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
 }
 
+// BF16 GEMMs on cuBLASLt, sums in F32: y[N][M] = W[M][K] x[N][K]. y is F32, or BF16 after a GELU (tanh form) in F32.
+// It could add a bias too, but for a BF16 y only one that is rounded to BF16.
+class Blas {
+    struct Plan {
+        cublasLtMatmulDesc_t op = nullptr;
+        cublasLtMatrixLayout_t w = nullptr, x = nullptr, y = nullptr;
+        cublasLtMatmulHeuristicResult_t best{};
+    };
+    // Its best algorithms need less than 1 KB. With no workspace at all it picks others, up to 31% slower.
+    static constexpr size_t kWork = 1u << 20;
+    cublasLtHandle_t h_ = nullptr;
+    void* work_ = nullptr;
+    std::map<std::array<int, 4>, Plan> plans_;  // made once for each shape
+    Plan plan(int M, int K, int N, bool gelu) const {
+        Plan p;
+        const cublasOperation_t t = CUBLAS_OP_T;
+        const cublasLtEpilogue_t e = gelu ? CUBLASLT_EPILOGUE_GELU : CUBLASLT_EPILOGUE_DEFAULT;
+        LTX_CK(cublasLtMatmulDescCreate(&p.op, CUBLAS_COMPUTE_32F, CUDA_R_32F));
+        LTX_CK(cublasLtMatmulDescSetAttribute(p.op, CUBLASLT_MATMUL_DESC_TRANSA, &t, sizeof t));
+        LTX_CK(cublasLtMatmulDescSetAttribute(p.op, CUBLASLT_MATMUL_DESC_EPILOGUE, &e, sizeof e));
+        LTX_CK(cublasLtMatrixLayoutCreate(&p.w, CUDA_R_16BF, K, M, K));
+        LTX_CK(cublasLtMatrixLayoutCreate(&p.x, CUDA_R_16BF, K, N, K));
+        LTX_CK(cublasLtMatrixLayoutCreate(&p.y, gelu ? CUDA_R_16BF : CUDA_R_32F, M, N, M));
+        cublasLtMatmulPreference_t limit;
+        LTX_CK(cublasLtMatmulPreferenceCreate(&limit));
+        LTX_CK(cublasLtMatmulPreferenceSetAttribute(limit, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &kWork,
+                                                    sizeof kWork));
+        int found = 0;
+        LTX_CK(cublasLtMatmulAlgoGetHeuristic(h_, p.op, p.w, p.x, p.y, p.y, limit, 1, &p.best, &found));
+        cublasLtMatmulPreferenceDestroy(limit);
+        if (!found) throw std::runtime_error("LTX-2.5: cuBLAS has no BF16 multiplication for this shape");
+        return p;
+    }
+
+ public:
+    Blas() = default;
+    Blas(const Blas&) = delete;
+    ~Blas() {
+        for (auto& i : plans_) {
+            cublasLtMatmulDescDestroy(i.second.op);
+            for (auto l : {i.second.w, i.second.x, i.second.y}) cublasLtMatrixLayoutDestroy(l);
+        }
+        if (h_) cublasLtDestroy(h_);
+        cudaFree(work_);
+    }
+    void open() {
+        LTX_CK(cublasLtCreate(&h_));
+        work_ = device_alloc(kWork);
+    }
+    void run(const Mat& a, const void* x, void* y, int N, bool gelu, cudaStream_t st) {
+        const std::array<int, 4> shape{a.M, a.K, N, gelu};
+        auto i = plans_.find(shape);
+        if (i == plans_.end()) i = plans_.emplace(shape, plan(a.M, a.K, N, gelu)).first;
+        const Plan& p = i->second;
+        const float one = 1.f, zero = 0.f;
+        LTX_CK(cublasLtMatmul(h_, p.op, &one, a.w, p.w, x, p.x, &zero, y, p.y, y, p.y, &p.best.algo, work_,
+                              p.best.workspaceSize, st));
+    }
+};
+
 // One transformer block for a batch of w.B; updates w.vx and w.ax in place.
-inline void run_block(const Block& b, const Cond& c, const Work& w, cudaStream_t st) {
+// Input: XStage for Q8_0 weights, bf16 for BF16.
+template <class Input>
+void run_block(const Block& b, const Cond& c, const Work& w, Blas& blas, cudaStream_t st) {
     const int B = w.B, TV = w.TV, TA = w.TA, TC = w.TC, DV = kDV, DA = kDA, H = kH;
-    auto gemm = [&](const Mat& a, XStage* x, int N, auto e) {
-        ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh), st>>>(a.w, x, a.M, N, a.K,
-                                                                                                 e);
+    constexpr bool kBF16 = std::is_same<Input, bf16>::value;
+    auto gemm = [&](const Mat& a, const void* x, int N, auto e) {
+        if (kBF16) {
+            blas.run(a, x, w.y, N, false, st);
+            ltx_epilogue<<<N, 128, 0, st>>>(w.y, a.M, e);
+        } else
+            ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh), st>>>(
+                (const WStage*)a.w, (const XStage*)x, a.M, N, a.K, e);
+    };
+    // the first feed-forward GEMM; its output, after bias and GELU, is the input of the second
+    auto gemm_gelu = [&](const Mat& a, const void* x, int N, const float* bias) {
+        if (kBF16 && !bias)
+            blas.run(a, x, w.Xf, N, true, st);
+        else
+            gemm(a, x, N, EpiGelu<Input>{(Input*)w.Xf, a.M, bias});
     };
     auto norm = [&](const float* x, int N, int D, NormOut o, NormOut p = {}) {
-        ltx_norm_mod_quant<true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
+        ltx_norm_mod<Input, true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
     };
     auto context = [&](const float* x, int N, int D, NormOut o) {
-        ltx_norm_mod_quant<false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
+        ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
     };
-    // Normalised, rotated q and k, then attention; the output goes to Y, quantized.
-    auto attention = [&](const Proj& p, XStage* Y, int Tq, int Tk, const float* qc, const float* qs, const float* kc,
+    // Normalised, rotated q and k, then attention; the output goes to Y.
+    auto attention = [&](const Proj& p, void* Y, int Tq, int Tk, const float* qc, const float* qs, const float* kc,
                          const float* ks) {
         const NormRope a{w.q, p.qn, qc, qs, w.hq, B * Tq, Tq}, e{w.k, p.kn, kc, ks, w.hk, B * Tk, Tk};
         const dim3 grid((Tq + 127) / 128, B * H);
         if (p.DH == 128) {
             ltx_qk_norm_rope<128><<<B*(Tq + Tk), 128, 0, st>>>(a, e, p.D);
-            ltx_attn<128><<<grid, 256, sizeof(AttnSh<128>), st>>>(w.hq, w.hk, w.hv, w.g, Y, Tq, Tk, H);
+            ltx_attn<Input, 128><<<grid, 256, sizeof(AttnSh<128>), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
         } else {
             ltx_qk_norm_rope<64><<<B*(Tq + Tk), 128, 0, st>>>(a, e, p.D);
-            ltx_attn<64><<<grid, 256, sizeof(AttnSh<64>), st>>>(w.hq, w.hk, w.hv, w.g, Y, Tq, Tk, H);
+            ltx_attn<Input, 64><<<grid, 256, sizeof(AttnSh<64>), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
         }
     };
-    auto self = [&](const Proj& p, float* x, int T, XStage* X, XStage* Y, Ada shift, Ada scale, Ada gate,
-                    const float* cs, const float* sn) {
+    auto self = [&](const Proj& p, float* x, int T, void* X, void* Y, Ada shift, Ada scale, Ada gate, const float* cs,
+                    const float* sn) {
         const int D = p.D;
         norm(x, B * T, D, {scale, shift, X});
         gemm(p.all, X, B * T, EpiProj{0, D, 2 * D, 3 * D, D, p.DH, T, w.q, w.k, w.g, w.hv, p.b_all});
         attention(p, Y, T, T, cs, sn, cs, sn);
         gemm(p.out, Y, B * T, EpiResid{x, D, p.b_out, gate});
     };
-    // X and C: query and context inputs, already normalised, modulated and quantized
-    auto cross = [&](const Proj& p, float* x, int DX, int Tq, int Tk, XStage* X, XStage* C, XStage* Y, Ada gate,
+    // X and C: query and context inputs, already normalised and modulated
+    auto cross = [&](const Proj& p, float* x, int DX, int Tq, int Tk, void* X, void* C, void* Y, Ada gate,
                      const float* qc, const float* qs, const float* kc, const float* ks) {
         const int D = p.D;
         gemm(p.qg, X, B * Tq, EpiProj{0, -1, -1, D, D, p.DH, Tq, w.q, nullptr, w.g, nullptr, p.b_qg});
@@ -462,10 +571,10 @@ inline void run_block(const Block& b, const Cond& c, const Work& w, cudaStream_t
           c.vc_cos, c.vc_sin);
     // feed-forward, video then audio
     norm(w.vx, B * TV, DV, {V(4), V(3), w.X1});
-    gemm(b.f1, w.X1, B * TV, EpiGelu{w.Xf, 256, nullptr});
+    gemm_gelu(b.f1, w.X1, B * TV, nullptr);
     gemm(b.f2, w.Xf, B * TV, EpiResid{w.vx, DV, nullptr, V(5)});
     norm(w.ax, B * TA, DA, {A(4), A(3), w.XA1});
-    gemm(b.g1, w.XA1, B * TA, EpiGelu{w.Xf, 128, b.bg1});
+    gemm_gelu(b.g1, w.XA1, B * TA, b.bg1);
     gemm(b.g2, w.Xf, B * TA, EpiResid{w.ax, DA, b.bg2, A(5)});
 }
 
@@ -530,8 +639,12 @@ class Dit {
     Uploader up_;
     size_t total_ = 0;  // bytes of all weights on the device
     size_t limit_;      // of the caller, 0 for none
+    int type_ = 0;      // of the blocks' matrices: Q8_0 or BF16
+    Blas blas_;
     // modulation of every step, kept in host memory: it depends only on the sigmas and token scales
     std::vector<float> table_key_, table_host_;
+
+    bool bf16_weights() const { return type_ == GGML_TYPE_BF16; }
 
  public:
     float *vin_, *vinb_, *vkey_, *vout_, *voutb_, *vtab_, *ain_, *ainb_, *aout_, *aoutb_, *atab_, *slot_, *table_,
@@ -575,6 +688,8 @@ class Dit {
         LTX_CK(cudaStreamCreate(&st));
         LTX_CK(cublasSetStream(bl_, st));
         allow_shared_memory();
+        type_ = find("transformer_blocks.0.attn1.to_q.weight").type;
+        if (bf16_weights()) blas_.open();
         Pool all;  // sizes only; also finds a missing tensor or a wrong type before the first clip
         all.plan = true;
         load_outer(all);
@@ -613,7 +728,7 @@ class Dit {
     }
     Block load_block(Pool& P, int i) {
         const std::string p = "transformer_blocks." + std::to_string(i) + ".";
-        return Block::load(P, up_, [&](const std::string& n) { return find(p + n); });
+        return Block::load(P, up_, type_, [&](const std::string& n) { return find(p + n); });
     }
     void load_outer(Pool& P) {
         auto f = [&](const char* n) { return load_f32(P, up_, {find(n)}); };
@@ -797,7 +912,7 @@ class Dit {
         rope(r.a_pos, 1, r.ta, r.ta, kDA, c.ac_cos, c.ac_sin);
         c.v_ctx = (float*)up(v_ctx, (size_t)B * r.tc * kDV * 4);
         c.a_ctx = (float*)up(a_ctx, (size_t)B * r.tc * kDA * 4);
-        w.init(P, B, r.tv, r.ta, r.tc);
+        bf16_weights() ? w.init<bf16>(P, B, r.tv, r.ta, r.tc) : w.init<XStage>(P, B, r.tv, r.ta, r.tc);
         v_lat = P.get<float>((size_t)r.tv * 128);
         a_lat = P.get<float>((size_t)r.ta * 128);
         v_vel = P.get<float>((size_t)B * r.tv * 128);
@@ -811,7 +926,8 @@ class Dit {
         ltx_embed<<<w.B * w.TV, 128, 0, st>>>(tmp_, vinb_, vkey_, mark_, w.vx, kDV, w.TV);
         linear(ain_, a_lat, tmp_, kDA, 128, w.TA);
         ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, w.ax, kDA, w.TA);
-        for (const Block& b : b_) run_block(b, c, w, st);
+        for (const Block& b : b_)
+            bf16_weights() ? run_block<bf16>(b, c, w, blas_, st) : run_block<XStage>(b, c, w, blas_, st);
         ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(w.vx, vtab_, v_emb_, c.idx_v, kDV);
         linear(vout_, w.vx, v_vel, 128, kDV, w.B * w.TV);
         ltx_bias_silu<<<w.B * w.TV, 128, 0, st>>>(v_vel, voutb_, 128, 0);

@@ -1,10 +1,12 @@
 // Fused kernels for one LTX-2.5 audio-video transformer block, written from Lightricks' reference (LTX-2 c3a7efb,
-// model/transformer/). Precision: Q8_0 weights exactly as stored; activations int8 with one F32 scale per 32 values;
-// residual stream, norms, modulation, bias, gates, GELU and all GEMM sums in F32; attention takes F16 q/k/v and sums in
-// F32 (softmax in F32, probabilities rounded to F16). Token n = batch * tokens_per_item + t. Every GEMM epilogue sees
-// whole Q8_0 blocks (32 consecutive output rows of one token).
+// model/transformer/). Precision: weights exactly as stored, Q8_0 or BF16; their inputs int8 with one F32 scale per
+// 32 values, or BF16; residual stream, norms, modulation, bias, gates, GELU and all GEMM sums in F32; attention takes
+// F16 q/k/v and sums in F32 (softmax in F32, probabilities rounded to F16). Token n = batch * tokens_per_item + t.
+// Every GEMM epilogue sees whole Q8_0 blocks (32 consecutive output rows of one token).
 #pragma once
 #include "tensor_core.cuh"
+#include <cuda_bf16.h>
+using bf16 = __nv_bfloat16;
 
 // value(n, d) = table[d] + modulation[row(n)][d]: Lightricks' get_ada_values without materialising one row per token
 struct Ada {
@@ -26,13 +28,13 @@ __device__ __forceinline__ void rd32(float (&v)[32], const float* p) {
 }
 // Quantize 32 values (scale = absmax / 127, as ggml's Q8_1 blocks) straight into the layout the next GEMM reads. k32 =
 // block index in the token.
-__device__ __forceinline__ void q8_store(XStage* X, int nk, int n, int k32, const float (&v)[32]) {
+__device__ __forceinline__ void store(XStage* X, int D, int n, int k32, const float (&v)[32]) {
     float mx = 0.f;
 #pragma unroll
     for (int i = 0; i < 32; ++i) mx = fmaxf(mx, fabsf(v[i]));
     // The last 2 of the scale's 24 significant bits are cleared: then 1.5*2^23 * d, which ltx_gemm subtracts, is exact.
     const float d = __int_as_float(__float_as_int(mx / 127.f) & ~3), id = d > 0.f ? 1.f / d : 0.f;
-    XStage& s = X[(size_t)(n >> 7) * nk + (k32 >> 1)];
+    XStage& s = X[(size_t)(n >> 7) * (D / 64) + (k32 >> 1)];
     const int r = n & 127, b = k32 & 1;
     s.s[r][b] = d;
     uint32_t o[8];
@@ -44,15 +46,29 @@ __device__ __forceinline__ void q8_store(XStage* X, int nk, int n, int k32, cons
     *(uint4*)&s.v[swz(r, b * 2)] = make_uint4(o[0], o[1], o[2], o[3]);
     *(uint4*)&s.v[swz(r, b * 2 + 1)] = make_uint4(o[4], o[5], o[6], o[7]);
 }
+// The BF16 GEMMs run on cuBLAS, which reads plain rows of D values.
+__device__ __forceinline__ void store(bf16* X, int D, int n, int k32, const float (&v)[32]) {
+    uint4* p = (uint4*)(X + (size_t)n * D + k32 * 32);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        uint32_t o[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const __nv_bfloat162 h = __floats2bfloat162_rn(v[i * 8 + j * 2], v[i * 8 + j * 2 + 1]);
+            o[j] = *(const uint32_t*)&h;
+        }
+        p[i] = make_uint4(o[0], o[1], o[2], o[3]);
+    }
+}
 
-// ---- 1. RMS norm + (1 + scale) * x + shift + quantize, up to two differently modulated outputs of the same input ----
+// ---- 1. RMS norm + (1 + scale) * x + shift, up to two differently modulated outputs of the same input ----
 struct NormOut {
     Ada scale, shift;
-    XStage* out;
+    void* out;  // X
 };
-template <bool NORM>
-__global__ __launch_bounds__(128) void ltx_norm_mod_quant(const float* __restrict__ x, int D, int nout, NormOut o0,
-                                                          NormOut o1) {
+template <class X, bool NORM>
+__global__ __launch_bounds__(128) void ltx_norm_mod(const float* __restrict__ x, int D, int nout, NormOut o0,
+                                                    NormOut o1) {
     __shared__ float part[4];
     const int n = blockIdx.x, i = threadIdx.x;
     const bool on = i * 32 < D;
@@ -85,7 +101,7 @@ __global__ __launch_bounds__(128) void ltx_norm_mod_quant(const float* __restric
             y[j * 4 + 2] = fmaf(v[j * 4 + 2] * inv, 1.f + (s0.z + s1.z), t0.z + t1.z);
             y[j * 4 + 3] = fmaf(v[j * 4 + 3] * inv, 1.f + (s0.w + s1.w), t0.w + t1.w);
         }
-        q8_store(a.out, D / 64, n, i, y);
+        store((X*)a.out, D, n, i, y);
     }
 }
 
@@ -152,9 +168,10 @@ struct EpiResid {
     }
 };
 // GELU (tanh form) then quantize for the second feed-forward GEMM: the wide F32 intermediate never touches memory
+template <class X>
 struct EpiGelu {
-    XStage* out;
-    int nk;
+    X* out;
+    int D;
     const float* bias;
     __device__ __forceinline__ void operator()(int m, int n, float (&y)[32]) const {
 #pragma unroll
@@ -162,7 +179,7 @@ struct EpiGelu {
             const float a = bias ? y[i] + bias[m + i] : y[i];
             y[i] = 0.5f * a * (1.f + tanhf(0.7978845608028654f * (a + 0.044715f * a * a * a)));
         }
-        q8_store(out, nk, n, m >> 5, y);
+        store(out, D, n, m >> 5, y);
     }
 };
 
@@ -312,6 +329,15 @@ inline int gemm_threads() {
     }();
     return threads;
 }
+// The epilogue of a BF16 GEMM, whose F32 output y[n][M] cuBLAS has written
+template <class Epi>
+__global__ __launch_bounds__(128) void ltx_epilogue(const float* __restrict__ y, int M, Epi epi) {
+    for (int m = threadIdx.x * 32; m < M; m += blockDim.x * 32) {
+        float v[32];
+        rd32(v, y + (size_t)blockIdx.x * M + m);
+        epi(m, blockIdx.x, v);
+    }
+}
 
 // ---- 4. RMS norm (learned weight) + split rotary embedding + round to F16 [batch*head][t][d] ----
 // q and k in one launch
@@ -381,7 +407,7 @@ __global__ __launch_bounds__(128) void ltx_qk_norm_rope(NormRope q, NormRope k, 
     }
 }
 
-// ---- 5. Attention: F16 operands, F32 sums, gate per head, output quantized for to_out ----
+// ---- 5. Attention: F16 operands, F32 sums, gate per head, output stored for to_out ----
 __device__ __forceinline__ uint32_t pack2(float a, float b) {
     const half2 h = __floats2half2_rn(a, b);
     return *(const uint32_t*)&h;
@@ -399,10 +425,10 @@ struct AttnSh {
 };
 // CTA: 128 queries of one head, 8 warps of 16; 64 keys per stage. Row r's 16-byte columns are XORed with r so that
 // ldmatrix hits all banks.
-template <int DH>
+template <class X, int DH>
 __global__ __launch_bounds__(256, 1) void ltx_attn(const half* __restrict__ Q, const half* __restrict__ Kp,
                                                    const half* __restrict__ V, const float* __restrict__ gate,
-                                                   XStage* __restrict__ out, int Tq, int Tk, int H) {
+                                                   X* __restrict__ out, int Tq, int Tk, int H) {
     extern __shared__ __align__(16) char sm_[];
     AttnSh<DH>& s = *(AttnSh<DH>*)sm_;
     constexpr int NC = DH / 8, KK = DH / 16,
@@ -534,7 +560,7 @@ __global__ __launch_bounds__(256, 1) void ltx_attn(const half* __restrict__ Q, c
             rd32(y, &s.ep[warp][r][c * 32]);
 #pragma unroll
             for (int i = 0; i < 32; ++i) y[i] *= g;
-            q8_store(out, H * DH / 64, n, h * (DH / 32) + c, y);
+            store(out, H * DH, n, h * (DH / 32) + c, y);
         }
     }
 }

@@ -260,9 +260,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
-    # ED_LTX_FUSED_DIT=1: run Q8_0 LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in below). Off by
-    # default. Requests it does not support, or that do not fit in memory, stay on the route above. Not for the BF16 route:
-    # it runs Q8_0 only, and the patch does not apply there.
+    # ED_LTX_FUSED_DIT=1: run Q8_0 and BF16 LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in
+    # below). Off by default. Requests it does not support, or that do not fit in memory, stay on the route above. The
+    # patch does not apply on the route that streams BF16 weights.
     [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;

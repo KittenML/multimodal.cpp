@@ -1,6 +1,7 @@
 // Each fused kernel against a plain CPU version on random data, with token and row counts that leave partial tiles; the
 // shared buffers of a whole block; and what is left behind by a failed allocation. No model files needed. Build:
-// nvcc -O3 -std=c++17 -Xcompiler -fopenmp -arch=native -I <ggml>/include kernel_test.cu -lcublas -o kernel_test
+// nvcc -O3 -std=c++17 -Xcompiler -fopenmp -arch=native -I <ggml>/include kernel_test.cu -lcublas -lcublasLt -o
+// kernel_test
 #include "../ltx25_dit.cuh"
 #include <cmath>
 #include <cstdio>
@@ -78,7 +79,7 @@ static Q8 quant(const V& x, int N, int K, bool half_scale) {  // ggml's rule: sc
         float m = 0;
         for (int i = 0; i < 32; ++i) m = std::fmax(m, std::fabs(x[b * 32 + i]));
         float d = m / 127.f;
-        if (!half_scale) {  // as q8_store: ltx_gemm needs scales with 22 significant bits
+        if (!half_scale) {  // as store(): ltx_gemm needs scales with 22 significant bits
             uint32_t bits;
             memcpy(&bits, &d, 4);
             bits &= ~3u;
@@ -110,7 +111,12 @@ static std::vector<Stage> tiles(const Q8& q) {
         }
     return t;
 }
-static V untile(const std::vector<XStage>& t, int N, int K) {
+static V dense(const std::vector<bf16>& t, int, int) {
+    V d(t.size());
+    for (size_t i = 0; i < d.size(); ++i) d[i] = __bfloat162float(t[i]);
+    return d;
+}
+static V dense(const std::vector<XStage>& t, int N, int K) {
     V d((size_t)N * K);
     const int nk = K / 64;
     for (int n = 0; n < N; ++n)
@@ -120,6 +126,16 @@ static V untile(const std::vector<XStage>& t, int N, int K) {
             d[(size_t)n * K + i] = s.v[r * 64 + ((c ^ ((r >> 1) & 3)) << 4) + i % 16] * s.s[r][(i % 64) / 32];
         }
     return d;
+}
+// x as the input of a GEMM: an XStage or BF16
+template <class X>
+static std::vector<X> input(const V& x, int N, int K) {
+    if constexpr (std::is_same<X, bf16>::value) {
+        std::vector<bf16> t(x.size());
+        for (size_t i = 0; i < t.size(); ++i) t[i] = __float2bfloat16(x[i]);
+        return t;
+    } else
+        return tiles<XStage>(quant(x, N, K, false));
 }
 static V matmul(const V& W, const V& X, int M, int N, int K) {
     V y((size_t)N * M);
@@ -135,11 +151,13 @@ static V matmul(const V& W, const V& X, int M, int N, int K) {
 
 // One block with more audio than video tokens, and the other way round: the same result from buffers that Work::init
 // sizes and from buffers sized for the longest input. A buffer that is too small runs into the next one and changes it.
+template <class X>
 static void block(int TV, int TA) {
     using namespace ltx25;
     const int B = 2, TC = 200;
     static const WStage tile = tiles<WStage>(quant(rnd(128 * 64, .02f), 128, 64, true))[0];
     auto mat = [](int M, int K) {
+        if (std::is_same<X, bf16>::value) return Mat{up(input<bf16>(rnd((size_t)M * K, .02f), M, K)), M, K};
         return Mat{up(std::vector<WStage>((size_t)(M + 127) / 128 * (K / 64), tile)), M, K};
     };
     auto table = [](size_t n) { return up(rnd(n, .1f)); };
@@ -188,19 +206,21 @@ static void block(int TV, int TA) {
     c.ac_cos = c.ac_sin = table((size_t)TA * kDA / 2);
     c.idx_v = c.idx_0 = dev<int>((size_t)B * std::max({TV, TA, TC}));
     const V v0 = rnd((size_t)B * TV * kDV), a0 = rnd((size_t)B * TA * kDA);
+    Blas blas;
+    blas.open();
     std::vector<V> out;
     for (int n : {0, std::max({TV, TA, TC})}) {
         Pool P;
         Work w;
         P.plan = true;
-        w.init(P, B, std::max(TV, n), std::max(TA, n), TC);
+        w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC);
         P.reserve(P.bytes + (1 << 20));
-        w.init(P, B, std::max(TV, n), std::max(TA, n), TC);
+        w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC);
         w.TV = TV;
         w.TA = TA;
         ck(cudaMemcpy(w.vx, v0.data(), v0.size() * 4, cudaMemcpyHostToDevice));
         ck(cudaMemcpy(w.ax, a0.data(), a0.size() * 4, cudaMemcpyHostToDevice));
-        run_block(b, c, w, nullptr);
+        run_block<X>(b, c, w, blas, nullptr);
         ck(cudaGetLastError());
         V v = down(w.vx, v0.size());
         const V a = down(w.ax, a0.size());
@@ -229,11 +249,17 @@ static void failed_allocation() {
     printf("%-34s %s\n", "failed allocation leaves no error", left ? "FAILED" : "ok");
 }
 
-int main() {
-    ck(cudaFuncSetAttribute(ltx_gemm<EpiResid>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
-    ck(cudaFuncSetAttribute(ltx_gemm<EpiGelu>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
-    ck(cudaFuncSetAttribute(ltx_gemm<EpiProj>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
-    const int NT = gemm_threads(), D = 2048, N = 150, H = 32, DH = 64;
+template <class X>
+static void kernels(const char* format) {
+    using ltx25::input_size;
+    constexpr bool kBF16 = std::is_same<X, bf16>::value;
+    // Twice cuBLAS's own error: 2.4e-6 on an L40S against the same sums in 64 bits (the "cuBLAS alone" line). The
+    // tensor cores round a sum of BF16 products to F32 at every step; their int8 sums are exact.
+    const double exact = kBF16 ? 5e-6 : 2e-6;
+    printf("-- %s weights\n", format);
+    ltx25::Blas blas;
+    blas.open();
+    const int D = 2048, N = 150, H = 32, DH = 64;
     // modulation: two rows, chosen per token; scale, shift and gate have their own tables
     std::vector<int> row(N);
     for (int i = 0; i < N; ++i) row[i] = i % 3 == 0;
@@ -252,54 +278,84 @@ int main() {
         for (int d = 0; d < D; ++d) nx[(size_t)n * D + d] = x[(size_t)n * D + d] * inv;
     }
     {
-        XStage* o = dev<XStage>((size_t)(N + 127) / 128 * (D / 64));
+        X* o = dev<X>(input_size<X>(N, D));
         V y(x.size());
         for (int n = 0; n < N; ++n)
             for (int d = 0; d < D; ++d)
                 y[(size_t)n * D + d] = nx[(size_t)n * D + d] * (1.f + scale.at(row[n], d)) + shift.at(row[n], d);
-        ltx_norm_mod_quant<true><<<N, 128>>>(up(x), D, 1, NormOut{scale.ada, shift.ada, o}, NormOut{});
-        check("norm + modulation + quantize", untile(down(o, (size_t)(N + 127) / 128 * (D / 64)), N, D),
-              quant(y, N, D, false).dense(), 1e-3);
+        ltx_norm_mod<X, true><<<N, 128>>>(up(x), D, 1, NormOut{scale.ada, shift.ada, o}, NormOut{});
+        check("norm + modulation", dense(down(o, input_size<X>(N, D)), N, D), dense(input<X>(y, N, D), N, D), 1e-3);
     }
-    const Q8 qx = quant(x, N, D, false);
-    XStage* X = up(tiles<XStage>(qx));
-    const V dx = qx.dense();
+    const std::vector<X> hx = input<X>(x, N, D);
+    const X* gx = up(hx);
+    const V dx = dense(hx, N, D);
+    float* y0 = dev<float>((size_t)N * 4 * D);
+    // Random weights of M rows: on the device, and the values they hold
+    auto weights = [&](int M, V& dense_w) {
+        const V w = rnd((size_t)M * D, .02f);
+        if (kBF16) {
+            const auto t = input<bf16>(w, M, D);
+            dense_w = dense(t, M, D);
+            return ltx25::Mat{up(t), M, D};
+        }
+        const Q8 q = quant(w, M, D, true);
+        dense_w = q.dense();
+        return ltx25::Mat{up(tiles<WStage>(q)), M, D};
+    };
+    auto gemm = [&](const ltx25::Mat& a, auto e) {
+        if (kBF16) {
+            blas.run(a, gx, y0, N, false, nullptr);
+            ltx_epilogue<<<N, 128>>>(y0, a.M, e);
+        } else
+            ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh)>>>(
+                (const WStage*)a.w, (const XStage*)gx, a.M, N, D, e);
+    };
     {
         const int M = D;
-        const Q8 w = quant(rnd((size_t)M * D, .02f), M, D, true);
+        V w;
+        const ltx25::Mat a = weights(M, w);
         const V bias = rnd(M);
         const V r0 = rnd((size_t)N * M, 3.f);
         float* r = up(r0);
-        V y = matmul(w.dense(), dx, M, N, D);
+        V y = matmul(w, dx, M, N, D);
+        if (kBF16) {
+            blas.run(a, gx, y0, N, false, nullptr);
+            check("cuBLAS alone", down(y0, y.size()), y, exact);
+        }
         for (int n = 0; n < N; ++n)
             for (int m = 0; m < M; ++m)
                 y[(size_t)n * M + m] = r0[(size_t)n * M + m] + (y[(size_t)n * M + m] + bias[m]) * gate.at(row[n], m);
-        ltx_gemm<<<dim3((M + 127) / 128, (N + 127) / 128), NT, sizeof(GemmSh)>>>(up(tiles<WStage>(w)), X, M, N, D,
-                                                                                 EpiResid{r, M, up(bias), gate.ada});
-        check("GEMM + bias + gate + residual", down(r, r0.size()), y, 2e-6);
+        gemm(a, EpiResid{r, M, up(bias), gate.ada});
+        check("GEMM + bias + gate + residual", down(r, r0.size()), y, exact);
     }
-    {
+    for (const bool with_bias : {false, true}) {  // as the video and the audio feed-forward
         const int M = 4 * D;
-        const Q8 w = quant(rnd((size_t)M * D, .02f), M, D, true);
-        XStage* o = dev<XStage>((size_t)(N + 127) / 128 * (M / 64));
-        V y = matmul(w.dense(), dx, M, N, D);
-        for (float& v : y) v = .5f * v * (1.f + std::tanh(.7978845608028654f * (v + .044715f * v * v * v)));
-        ltx_gemm<<<dim3((M + 127) / 128, (N + 127) / 128), NT, sizeof(GemmSh)>>>(up(tiles<WStage>(w)), X, M, N, D,
-                                                                                 EpiGelu{o, M / 64, nullptr});
-        check("GEMM + GELU + quantize", untile(down(o, (size_t)(N + 127) / 128 * (M / 64)), N, M),
-              quant(y, N, M, false).dense(), 1e-3);
+        V w;
+        const ltx25::Mat a = weights(M, w);
+        const V bias = with_bias ? rnd(M, .1f) : V(M);
+        X* o = dev<X>(input_size<X>(N, M));
+        V y = matmul(w, dx, M, N, D);
+        for (size_t i = 0; i < y.size(); ++i) {
+            const float v = y[i] + bias[i % M];
+            y[i] = .5f * v * (1.f + std::tanh(.7978845608028654f * (v + .044715f * v * v * v)));
+        }
+        if (kBF16 && !with_bias)
+            blas.run(a, gx, o, N, true, nullptr);
+        else
+            gemm(a, EpiGelu<X>{o, M, with_bias ? up(bias) : nullptr});
+        check(with_bias ? "GEMM + bias + GELU" : "GEMM + GELU", dense(down(o, input_size<X>(N, M)), N, M),
+              dense(input<X>(y, N, M), N, M), 1e-3);
     }
     // rows of one GEMM: [query key value gate] for self-attention, [query gate] and [key value] for cross-attention
     auto project = [&](const char* name, int oq, int ok, int ov, int og, int M) {
         const int T = N / 2;
-        const Q8 w = quant(rnd((size_t)M * D, .02f), M, D, true);
-        const V bias = rnd(M, .1f), y = matmul(w.dense(), dx, M, N, D);
+        V w;
+        const ltx25::Mat a = weights(M, w);
+        const V bias = rnd(M, .1f), y = matmul(w, dx, M, N, D);
         float *q = dev<float>((size_t)N * D), *k = dev<float>((size_t)N * D), *g = dev<float>((size_t)N * H);
         half* v = dev<half>((size_t)N * D);
-        ltx_gemm<<<dim3((M + 127) / 128, (N + 127) / 128), NT, sizeof(GemmSh)>>>(
-            up(tiles<WStage>(w)), X, M, N, D,
-            EpiProj{oq, ok, ov, og, D, DH, T, oq < 0 ? nullptr : q, ok < 0 ? nullptr : k, og < 0 ? nullptr : g,
-                    ov < 0 ? nullptr : v, up(bias)});
+        gemm(a, EpiProj{oq, ok, ov, og, D, DH, T, oq < 0 ? nullptr : q, ok < 0 ? nullptr : k, og < 0 ? nullptr : g,
+                        ov < 0 ? nullptr : v, up(bias)});
         V yq((size_t)N * D), yk(yq.size()), yv(yq.size()), yg((size_t)N * H);
         for (int n = 0; n < N; ++n) {
             auto p = [&](int m) { return y[(size_t)n * M + m] + bias[m]; };
@@ -311,10 +367,10 @@ int main() {
             for (int h = 0; h < H && og >= 0; ++h) yg[(size_t)n * H + h] = 2.f / (1.f + std::exp(-p(og + h)));
         }
         const std::string s = std::string(name) + " -> ";
-        if (oq >= 0) check((s + "query").c_str(), down(q, yq.size()), yq, 2e-6);
-        if (ok >= 0) check((s + "key").c_str(), down(k, yk.size()), yk, 2e-6);
+        if (oq >= 0) check((s + "query").c_str(), down(q, yq.size()), yq, exact);
+        if (ok >= 0) check((s + "key").c_str(), down(k, yk.size()), yk, exact);
         if (ov >= 0) check((s + "value (F16)").c_str(), half_down(v, yv.size()), yv, 5e-4);
-        if (og >= 0) check((s + "gate").c_str(), down(g, yg.size()), yg, 2e-6);
+        if (og >= 0) check((s + "gate").c_str(), down(g, yg.size()), yg, exact);
     };
     project("self GEMM", 0, D, 2 * D, 3 * D, 3 * D + H);
     project("cross GEMM", 0, -1, -1, D, D + H);
@@ -357,8 +413,7 @@ int main() {
         const auto q = h16((size_t)B * H * Tq * P, 1.f), k = h16((size_t)B * H * Tk * P, 1.f),
                    v = h16((size_t)B * H * Tk * P, 1.f);
         const V g = rnd((size_t)B * Tq * H, .5f);
-        const size_t no = (size_t)(B * Tq + 127) / 128 * (E / 64);
-        XStage* o = dev<XStage>(no);
+        X* o = dev<X>(input_size<X>(B * Tq, E));
         V y((size_t)B * Tq * E);
         for (int bh = 0; bh < B * H; ++bh)
             for (int t = 0; t < Tq; ++t) {
@@ -380,17 +435,22 @@ int main() {
                 const int n = bh / H * Tq + t, h = bh % H;
                 for (int i = 0; i < P; ++i) y[(size_t)n * E + h * P + i] = (float)(a[i] / sum) * g[(size_t)n * H + h];
             }
-        ltx_attn<P>
+        ltx_attn<X, P>
             <<<dim3((Tq + 127) / 128, B * H), 256, sizeof(AttnSh<P>)>>>(up(q), up(k), up(v), up(g), o, Tq, Tk, H);
-        check(name, untile(down(o, no), B * Tq, E), quant(y, B * Tq, E, false).dense(), 2e-3);
+        check(name, dense(down(o, input_size<X>(B * Tq, E)), B * Tq, E), dense(input<X>(y, B * Tq, E), B * Tq, E),
+              2e-3);
     };
-    ck(cudaFuncSetAttribute(ltx_attn<128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
-    ck(cudaFuncSetAttribute(ltx_attn<64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
     attention(std::integral_constant<int, 128>{}, "attention, 128 per head");
     attention(std::integral_constant<int, 64>{}, "attention, 64 per head");
     ck(cudaGetLastError());
-    block(40, 150);
-    block(150, 40);
+    block<X>(40, 150);
+    block<X>(150, 40);
+}
+
+int main() {
+    ltx25::allow_shared_memory();
+    kernels<XStage>("Q8_0");
+    kernels<bf16>("BF16");
     failed_allocation();
     printf(bad ? "%d checks FAILED\n" : "all checks passed\n", bad);
     return bad != 0;

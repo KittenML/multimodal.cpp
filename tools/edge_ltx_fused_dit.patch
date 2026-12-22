@@ -9,7 +9,7 @@ index f472f74..1e2656d 100644
 +if(ED_GGML_CUDA)
 +    # Built here and not in ggml-cuda, whose -use_fast_math would change its results.
 +    target_sources(edgedit PRIVATE src/dit_models/ltx25_cuda/ltx25_dit_api.cu)
-+    target_link_libraries(edgedit PRIVATE CUDA::cublas)
++    target_link_libraries(edgedit PRIVATE CUDA::cublas CUDA::cublasLt)
 +endif()
 +
  if(ED_ENABLE_CUDA_MODULATION AND ED_GGML_CUDA)
@@ -181,7 +181,7 @@ index 5a04239..2e1967c 100644
  
      std::shared_ptr<LTXAVEmbedder> conditioner_;
      std::shared_ptr<LTXAVModel> diffusion_;
-+    // The fused Q8_0 denoiser (ED_LTX_FUSED_DIT). Requests it does not support, or that do not fit, use diffusion_.
++    // The fused denoiser (ED_LTX_FUSED_DIT). Requests it does not support, or that do not fit, use diffusion_.
 +    std::unique_ptr<ltx25_dit, decltype(&ltx25_dit_close)> fused_dit_{nullptr, ltx25_dit_close};
      std::shared_ptr<LTXVideoVAE> video_vae_;
      std::shared_ptr<LTXV::LTXAudioVAERunner> audio_vae_;

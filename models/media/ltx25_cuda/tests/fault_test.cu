@@ -1,8 +1,9 @@
 // CUDA and cuBLAS calls that fail once, at chosen places of a clip. After each failure the caller must find no error
 // left behind, be able to allocate, and have all memory back; the next clip must have the same bytes as before. Build
-// and run: nvcc -O3 -std=c++17 -arch=native -I <ggml>/include fault_test.cu <ggml>/libggml-base.a -lcublas -lgomp -o
-// fault_test
-// ./fault_test ltx-2.5-22b-dev-q8_0.gguf
+// and run: nvcc -O3 -std=c++17 -arch=native -I <ggml>/include fault_test.cu <ggml>/libggml-base.a -lcublas -lcublasLt
+// -lgomp -o fault_test
+// ./fault_test ltx-2.5-22b-dev-q8_0.gguf (or the bf16 file, on a card that can hold it)
+#include <cublasLt.h>
 #include <cublas_v2.h>
 #include <atomic>
 #include <cstdio>
@@ -52,6 +53,10 @@ static cublasStatus_t test_gemm(cublasHandle_t h, cublasOperation_t a, cublasOpe
     }
     return cublasSgemm(h, a, b, m, n, k, x, A, la, B, lb, y, C, lc);
 }
+template <class... Args>
+static cublasStatus_t test_matmul(Args... args) {
+    return now_fails("cublasLtMatmul") ? CUBLAS_STATUS_INTERNAL_ERROR : cublasLtMatmul(args...);
+}
 #define cudaMalloc test_malloc
 #define cudaMemcpyAsync test_copy
 #define cudaGraphLaunch test_launch
@@ -59,6 +64,7 @@ static cublasStatus_t test_gemm(cublasHandle_t h, cublasOperation_t a, cublasOpe
 #define cublasCreate test_create
 #undef cublasSgemm
 #define cublasSgemm test_gemm
+#define cublasLtMatmul test_matmul
 #include "../ltx25_dit_api.cu"
 #undef cudaMalloc
 
@@ -140,6 +146,10 @@ int main(int argc, char** argv) {
         run(s, 0);
     run("launch in prepare", 4);
     run("graph launch", 1);
+    fail = "cublasLtMatmul", left = -1, calls = 0;
+    clip(.1f, got);
+    ltx25_dit_release(e);
+    if (calls) run("cublasLtMatmul", 100);  // BF16 weights
     printf("cublasCreate at open\n");
     fail = "cublasCreate", left = 0;
     expect(!ltx25_dit_open(argv[1], 0, 0, error, sizeof error), "open did not report the failure");
