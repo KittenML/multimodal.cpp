@@ -282,23 +282,48 @@ class ModulationTable {
           set_tensor<float>(cases[references].input, embeddings[step][references]);
         modulation.run();
         for (size_t references = 0; references < cases.size(); ++references) {
-          auto& values = values_[references][step * kLayerCount + layer];
-          values.resize(ggml_nbytes(cases[references].output));
-          ggml_backend_tensor_get(cases[references].output, values.data(), 0, values.size());
+          const size_t bytes = ggml_nbytes(cases[references].output);
+          values_[references].resize(bytes * kSteps * kLayerCount);
+          ggml_backend_tensor_get(cases[references].output, values_[references].data() + (step * kLayerCount + layer) * bytes, 0, bytes);
         }
       }
     }
   }
 
   ggml_type type() const { return type_; }
-  void set(ggml_tensor* target, size_t step, size_t layer, bool references) const {
-    const auto& values = values_[references][step * kLayerCount + layer];
-    ggml_backend_tensor_set(target, values.data(), 0, values.size());
-  }
+  // Every step and layer of a request, without or with references.
+  std::span<const uint8_t> values(bool references) const { return values_[references]; }
 
  private:
   ggml_type type_;
-  std::array<std::array<std::vector<uint8_t>, kSteps * kLayerCount>, 2> values_;
+  std::array<std::vector<uint8_t>, 2> values_;
+};
+
+// The table of one request on the device. A small upload for each layer would wait behind the uploads of whole layers.
+class RequestModulation {
+ public:
+  RequestModulation(ggml_backend_t backend, std::span<const uint8_t> values, ggml_tensor* target)
+      : target_(target), context_(make_context(2 * ggml_tensor_overhead())) {
+    table_ = ggml_new_tensor_3d(context_.get(), target->type, target->ne[0], target->ne[1], kSteps * kLayerCount);
+    entry_ = ggml_view_2d(context_.get(), table_, target->ne[0], target->ne[1], table_->nb[1], 0);
+    storage_.reset(ggml_backend_alloc_ctx_tensors(context_.get(), backend));
+    if (!storage_ || values.size() != ggml_nbytes(table_))
+      throw std::runtime_error("could not allocate the MiniMax-H3 modulation on the requested device");
+    ggml_backend_tensor_set(table_, values.data(), 0, values.size());
+  }
+
+  void select(size_t step, size_t layer) const {
+    entry_->view_offs = (step * kLayerCount + layer) * table_->nb[2];
+    entry_->data = static_cast<char*>(table_->data) + entry_->view_offs;
+    ggml_backend_tensor_copy(entry_, target_);
+  }
+
+ private:
+  ggml_tensor* target_;
+  Context context_;
+  Buffer storage_{nullptr, ggml_backend_buffer_free};
+  ggml_tensor* table_ = nullptr;
+  ggml_tensor* entry_ = nullptr;
 };
 
 // The blocks' weights on a device with its own memory. Resident layers are uploaded while the first step runs and stay; the
@@ -656,6 +681,7 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
   auto* block_result = minimax_h3_image_block(block.operations(), hidden, block_modulation, modulation_rows, cosine, sine,
                                               image_block(w), resident_activations, fused_attention);
   block.prepare({block_result}, false);
+  const RequestModulation layer_modulation(backend, modulation.values(layout.reference_rows != 0), block_modulation);
   std::vector<float> cos_values(tokens * 96), sin_values(tokens * 96);
   for (size_t row = 0; row < tokens; ++row) {
     for (size_t axis = 0; axis < 3; ++axis) {
@@ -699,7 +725,7 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
       check_cancelled(cancelled);
       if (layers) layers->use(layer, (kSteps - step) * kLayerCount - layer);
       else load_layer(model, kImageKeys, kImagePrefix + std::to_string(layer) + ".", w);
-      modulation.set(block_modulation, step, layer, layout.reference_rows != 0);
+      layer_modulation.select(step, layer);
       block.run();
       if (layer + 1 < kLayerCount) ggml_backend_tensor_copy(block_result, hidden);
     }
