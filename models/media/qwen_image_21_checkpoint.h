@@ -16,6 +16,11 @@ ggml_type qwen_image_21_cpu_weight_type(ggml_type stored);
 
 class QwenImage21Checkpoint {
  public:
+  static constexpr int kBlocks = 32;
+
+  // Whether `index` is one of `count` items spread evenly over `total`.
+  static constexpr bool spread(int index, int count, int total) { return (index + 1) * count / total > index * count / total; }
+
   // stream_blocks stages one block at a time from pinned host memory or from the mapped files on Metal.
   // float16_blocks: keep the BF16 matrices of resident blocks as F16 (same size), for matmuls with F16 sums (fast_f16_sums.h).
   QwenImage21Checkpoint(const std::filesystem::path& transformer, ggml_backend* backend, bool widen_cpu_weights,
@@ -30,6 +35,14 @@ class QwenImage21Checkpoint {
   bool bf16() const { return bf16_; }
   // Device block the staged uploads fill, or nullptr without stream_blocks.
   const QwenImage21BlockWeights* staged_block() const;
+  // With pinned blocks: how many of them are staged. The others get a copy on the device until the next call. The staged ones are
+  // spread evenly, so each upload runs behind the blocks before it. Nothing may be running. False: the device had no room for
+  // the copies, so all blocks are staged.
+  bool stage_blocks(int count);
+  int staged_blocks() const;
+  bool staged(size_t index) const;
+  // Block `index` on the device: its own tensors, or staged_block().
+  const QwenImage21BlockWeights& device_block(size_t index) const;
   // staged_block()'s device tensors, and the page-locked host bytes of block index in the same order (for an upload).
   std::vector<ggml_tensor*> staged_slot() const;
   std::vector<const void*> block_sources(size_t index) const;

@@ -1063,9 +1063,13 @@ struct QwenImage21Pipeline::Model {
     if (image_latents.size() != size_t(positive.sequence.image_tokens) * 64)
       throw std::invalid_argument("Qwen Image latent count does not match the reference and target grids");
     constexpr size_t kBlockNodes = 256;
+    // Products that share an input then convert it once instead of each on its own, and GGML does it in the norm before them.
+    const bool round_inputs = bf16_denoise_gemm && std::string_view(ggml_backend_name(backend)).starts_with("ROCm");
     const auto& projection = transformer.projection();
-    const auto* slot = transformer.staged_block();
     const size_t blocks = transformer.blocks().size();
+    std::vector<size_t> streamed;
+    for (size_t block = 0; block < blocks; ++block)
+      if (transformer.staged(block)) streamed.push_back(block);
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(32 << 20);
     auto* ctx = operations.get();
@@ -1105,7 +1109,7 @@ struct QwenImage21Pipeline::Model {
       rows.begin = graph(outputs, kBlockNodes);
       const auto& mod = rows.conditioning.modulation;
       for (size_t block = 0; block < blocks; ++block) {
-        const auto& weights = slot ? *slot : transformer.blocks()[block];
+        const auto& weights = transformer.device_block(block);
         outputs.clear();
         for (size_t i = 0; i < prompts.size(); ++i) {
           const auto& prompt = prompts[i];
@@ -1113,8 +1117,10 @@ struct QwenImage21Pipeline::Model {
           auto* attended = qwen_image_21_attention(ctx, rows.hidden[i], mod[0], mod[1],
                                                    prefix ? prompt.coordinates : prompt.target_coordinates,
                                                    prefix ? prompt.mask : nullptr, weights.attention, &prompt.cache[block],
-                                                   prefix ? std::span<ggml_tensor*>(captured) : std::span<ggml_tensor*>{}, false, true);
-          outputs.push_back(ggml_cpy(ctx, qwen_image_21_feed_forward(ctx, attended, mod[2], mod[3], weights.feed_forward), rows.hidden[i]));
+                                                   prefix ? std::span<ggml_tensor*>(captured) : std::span<ggml_tensor*>{}, false, true,
+                                                   round_inputs);
+          auto* updated = qwen_image_21_feed_forward(ctx, attended, mod[2], mod[3], weights.feed_forward, round_inputs);
+          outputs.push_back(ggml_cpy(ctx, updated, rows.hidden[i]));
         }
         rows.blocks.push_back(graph(outputs, kBlockNodes));
       }
@@ -1139,7 +1145,7 @@ struct QwenImage21Pipeline::Model {
     // The stream comes first, so the check for GGML's scratch counts its staging copy. On a nearly full card the blocks go
     // without that copy, which is only slower.
     std::unique_ptr<vc::GgmlWeightStream> stream;
-    if (slot) stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot(), text.copy_queue());
+    if (!streamed.empty()) stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot(), text.copy_queue());
     try {
       memory->prepare(data.get(), graphs);
     } catch (const std::runtime_error&) {
@@ -1147,7 +1153,7 @@ struct QwenImage21Pipeline::Model {
       stream->drop_staging();
       memory->prepare(data.get(), graphs);
     }
-    if (stream) stream->prefetch(transformer.block_sources(0));
+    if (stream) stream->prefetch(transformer.block_sources(streamed.front()));
     upload_prefix_input(prompts.front(), positive);
     if (negative) upload_prefix_input(prompts.back(), *negative);
     if (reference) set(reference, image_latents.data());
@@ -1158,6 +1164,7 @@ struct QwenImage21Pipeline::Model {
       if (ggml_backend_graph_compute_async(backend, work) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("Qwen Image graph compute failed");
     };
+    size_t taken = 0;
     for (int step = 0; step < steps; ++step) {
       check_cancel();
       const auto active = qwen_image_21_timestep(sigmas[step]);
@@ -1167,9 +1174,10 @@ struct QwenImage21Pipeline::Model {
       if (step == 0) submit(prefix.begin);
       submit(image.begin);
       for (size_t block = 0; block < blocks; ++block) {
-        if (stream) {
+        if (transformer.staged(block)) {
           stream->take();
-          if (block + 1 < blocks || step + 1 < steps) stream->prefetch(transformer.block_sources((block + 1) % blocks));
+          // the next one to stream loads while this block and the resident ones after it compute
+          if (++taken < streamed.size() * steps) stream->prefetch(transformer.block_sources(streamed[taken % streamed.size()]));
         }
         if (step == 0) submit(prefix.blocks[block]);
         submit(image.blocks[block]);
@@ -1299,6 +1307,18 @@ QwenImage21Pipeline::QwenImage21Pipeline(const std::filesystem::path& checkpoint
                                     float16_sums)) {}
 
 QwenImage21Pipeline::~QwenImage21Pipeline() = default;
+
+int QwenImage21Pipeline::stream_denoise_blocks(int count) {
+  static_assert(kDenoiseBlocks == QwenImage21Checkpoint::kBlocks);
+  if (!model_->flash_attention) throw std::invalid_argument("Qwen Image streams a part of its denoising blocks only with flash_attention");
+  std::lock_guard lock(model_->mutex);
+  auto& transformer = model_->transformer;
+  if (model_->memory) model_->memory->release();  // kept from the last request, and its graphs may still run in it
+  if (!transformer.stage_blocks(count))
+    std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"no room to keep more "
+                         "transformer blocks on the device\"}\n");
+  return transformer.staged_blocks();
+}
 
 QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                                                 const std::function<void()>& check_cancel, std::span<const float> noise,
