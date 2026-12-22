@@ -191,15 +191,15 @@ struct EpiResid {
                                fmaf(y[i * 4 + 2], w[i].z, a[i].z), fmaf(y[i * 4 + 3], w[i].w, a[i].w));
     }
     // the same for 4 values, after a BF16 GEMM
-    __device__ __forceinline__ void operator()(int m, int n, float4 y) const {
+    __device__ __forceinline__ float4 operator()(int m, int n, float4 y) const {
         float4* p = (float4*)(x + (size_t)n * D + m);
         const float4 a = *p, t = *(const float4*)(gate.t + m), g = *(const float4*)(gate.mod(n) + m);
         if (bias) {
             const float4 b = *(const float4*)(bias + m);
             y = make_float4(y.x + b.x, y.y + b.y, y.z + b.z, y.w + b.w);
         }
-        *p = make_float4(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
-                         fmaf(y.w, t.w + g.w, a.w));
+        return *p = make_float4(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
+                                fmaf(y.w, t.w + g.w, a.w));
     }
 };
 // GELU (tanh form) then quantize for the second feed-forward GEMM: the wide F32 intermediate never touches memory
@@ -618,9 +618,22 @@ __global__ __launch_bounds__(256, 1) void ltx_attn(const half* __restrict__ Q, c
 
 // ---- 6. BF16: sections 1 and 4 with the threads laid out as in ltx_epilogue ----
 // The arithmetic and the order of the sums are the same, so the results are the same bits.
-template <bool NORM>
-__global__ __launch_bounds__(128) void ltx_norm_mod_bf16(const float* __restrict__ x, int D, int nout, NormOut o0,
-                                                         NormOut o1) {
+// Where the norm reads the state: from memory, or from the GEMM and residual update before it, which saves one read of
+// the whole state.
+struct FromState {
+    const float* x;
+    int D;
+    __device__ __forceinline__ float4 operator()(int m, int n) const { return *(const float4*)(x + (size_t)n * D + m); }
+};
+struct FromGemm {
+    const float* y;
+    EpiResid e;
+    __device__ __forceinline__ float4 operator()(int m, int n) const {
+        return e(m, n, *(const float4*)(y + (size_t)n * e.D + m));
+    }
+};
+template <bool NORM, class From>
+__global__ __launch_bounds__(128) void ltx_norm_mod_bf16(From from, int D, int nout, NormOut o0, NormOut o1) {
     __shared__ __align__(16) float row[4096];
     __shared__ float part[4];
     const int n = blockIdx.x, i = threadIdx.x;
@@ -629,7 +642,7 @@ __global__ __launch_bounds__(128) void ltx_norm_mod_bf16(const float* __restrict
 #pragma unroll
     for (int j = 0; j < 8; ++j)
         if (j * 512 < D) {
-            v[j] = ((const float4*)(x + (size_t)n * D))[j * 128 + i];
+            v[j] = from(j * 512 + i * 4, n);
             if (NORM) ((float4*)row)[j * 128 + i] = v[j];
         }
     if (NORM) {
