@@ -1,8 +1,23 @@
 diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
-index 4c639a8e6dc6610dfe784a9b46f5bfa89e2a8456..6c07458b21f5d83e60c43957c8405b8e9907e220 100644
+index 4c639a8e6dc6610dfe784a9b46f5bfa89e2a8456..e67e2e872e072c860bc84da087c86a268482f89a 100644
 --- a/src/core/backend/ggml/ggml_extend.hpp
 +++ b/src/core/backend/ggml/ggml_extend.hpp
-@@ -6096,7 +6096,7 @@ protected:
+@@ -6088,7 +6088,13 @@ protected:
+         ggml_backend_buffer_set_usage(partial_runtime_params_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+ 
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+-        ed_mapped_weights::Uploader* uploader = mapped_uploader();
++        ed_mapped_weights::Uploader* uploader = nullptr;  // started only for weights that lie in a mapped file
++        for (const auto& pair : partial_offload_pairs) {
++            if (ed_mapped_weights::is_file_backed(pair.first)) {
++                uploader = mapped_uploader();
++                break;
++            }
++        }
+         std::vector<ed_mapped_weights::Copy> mapped_copies;
+ #endif
+         for (auto& pair : partial_offload_pairs) {
+@@ -6096,7 +6102,7 @@ protected:
              ggml_tensor* offload_tensor = pair.second;
  
  #if defined(ED_ENABLE_ASYNC_OFFLOAD)
@@ -552,7 +567,7 @@ index d72a1549710af7dd55421d1b81a2c2aa329bef6e..7764d3bf8712866af2ce20d1b27a547f
          ggml_build_forward_expand(gf, hidden_states);
  
 diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
-index 74842d8d128cf24b1da6645d8c7845f03150bf21..f0882d83e9656f0d615932447a856002fa23bdaf 100644
+index 74842d8d128cf24b1da6645d8c7845f03150bf21..4d5c48254a1b83d09162702fc2e275e78cd88c1e 100644
 --- a/src/dit_models/pipelines/wan_pipeline.cpp
 +++ b/src/dit_models/pipelines/wan_pipeline.cpp
 @@ -161,6 +161,28 @@ static const char* safe_cstr(const char* p) {
@@ -688,7 +703,7 @@ index 74842d8d128cf24b1da6645d8c7845f03150bf21..f0882d83e9656f0d615932447a856002
      }
      WanVideoConditionPack conditions;
      emit_phase_marker("encode", "begin");
-+    if (stage_weights_ && !mmap_weights_) {
++    if (stage_weights_) {  // with mmap_weights too: the card cannot use mapped weights in place
 +        bind_text_weights();
 +    }
      if (stage_weights_ && !load_weights(*conditioner_, *loader_, load_threads_, mmap_weights_, {"model.", "first_stage_model.", "tae."})) {

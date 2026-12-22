@@ -348,10 +348,10 @@ index 1f3faeab21017ecde2c4857e5a451118a4f9819f..839284c2dbd22efe6acceaea53ba8a81
      return build(ctx, backend, Op::Gelu, w->type, w->ne[1], x->ne[1], 1, 0.0f, {x, w, b});
  }
 diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
-index f85972b3e71d54120de5fbf6097a7c49a8aa345a..d16da0e857c8995642211aeff7df98656be55cbe 100644
+index ab4779836141a94e05f877fdeac0a5ac71c9101d..f0261108583d487ea3e0ea0b6d8bd5184b3e715b 100644
 --- a/src/dit_models/models/wan.hpp
 +++ b/src/dit_models/models/wan.hpp
-@@ -4189,12 +4189,16 @@ namespace WAN {
+@@ -4191,12 +4191,16 @@ namespace WAN {
              };
              const auto attention = [&](const std::string& name, ggml_tensor* in, ggml_tensor* kv, ggml_tensor* rope) -> ggml_tensor* {
                  const std::string norm_q = name + ".norm_q.weight", norm_k = name + ".norm_k.weight";

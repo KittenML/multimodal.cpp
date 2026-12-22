@@ -323,7 +323,7 @@ index 0dae75d70e9dd13335f6744ba5abe5176b2d0020..4dbc38594aae9a53a14006d6f569ea36
                          int& tile_size_y,
                          float& tile_overlap,
 diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
-index 11407a8784b5850ff20dfa08d9e4c9d8a55623e3..f85972b3e71d54120de5fbf6097a7c49a8aa345a 100644
+index 11407a8784b5850ff20dfa08d9e4c9d8a55623e3..ab4779836141a94e05f877fdeac0a5ac71c9101d 100644
 --- a/src/dit_models/models/wan.hpp
 +++ b/src/dit_models/models/wan.hpp
 @@ -2140,9 +2140,33 @@ namespace WAN {
@@ -674,7 +674,7 @@ index 11407a8784b5850ff20dfa08d9e4c9d8a55623e3..f85972b3e71d54120de5fbf6097a7c49
          ggml_tensor* decode_partial(GGMLRunnerContext* ctx,
                                      ggml_tensor* z,
                                      int i,
-@@ -3409,6 +3395,16 @@ namespace WAN {
+@@ -3409,6 +3395,18 @@ namespace WAN {
              return gf;
          }
  
@@ -685,14 +685,16 @@ index 11407a8784b5850ff20dfa08d9e4c9d8a55623e3..f85972b3e71d54120de5fbf6097a7c49
 +                native          = ae.native_convolutions(&runner_ctx);
 +                return build_graph(z, true);
 +            });
-+            return native && bytes > 0 ? bytes + edgedit::ggml_ext::kCausalConv3dScratchBytes : 0;
++            // The weights of an offloaded decoder are on the card while it runs.
++            const size_t weights = params_backend != runtime_backend ? get_params_buffer_size() : 0;
++            return native && bytes > 0 ? bytes + weights + edgedit::ggml_ext::kCausalConv3dScratchBytes : 0;
 +        }
 +
          sd::Tensor<float> _compute(const int n_threads,
                                     const sd::Tensor<float>& z,
                                     bool decode_graph) override {
 diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
-index f0882d83e9656f0d615932447a856002fa23bdaf..1b5c63cdfc7f0d0d0c848f0bbae7427aceac6006 100644
+index 4d5c48254a1b83d09162702fc2e275e78cd88c1e..e8c8a40abac786919984841c0d100290736d545f 100644
 --- a/src/dit_models/pipelines/wan_pipeline.cpp
 +++ b/src/dit_models/pipelines/wan_pipeline.cpp
 @@ -1621,7 +1621,7 @@ sd::Tensor<float> WanPipeline::sample_video_latent(const ed_video_generation_par

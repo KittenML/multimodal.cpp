@@ -187,7 +187,7 @@ index 1e93b4676e746646ab2ccfcc7d8473d0a0e0c5fe..454728b18f148d9b2689a0d6cb7d7b60
 +// Memory that the node takes from the backend's scratch pool while it runs, 0 for any other node.
 +size_t ed_cuda_wan_dit_scratch_bytes(const ggml_tensor * dst);
 diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
-index 6c07458b21f5d83e60c43957c8405b8e9907e220..879e5e0dbbd99b3ea101aef93d582a76fb872539 100644
+index e67e2e872e072c860bc84da087c86a268482f89a..ca5bb7a8502995593e13b25aa650fcb3cd7eca13 100644
 --- a/src/core/backend/ggml/ggml_extend.hpp
 +++ b/src/core/backend/ggml/ggml_extend.hpp
 @@ -34,6 +34,9 @@
@@ -210,7 +210,7 @@ index 6c07458b21f5d83e60c43957c8405b8e9907e220..879e5e0dbbd99b3ea101aef93d582a76
      bool circular_x_enabled    = false;
      bool circular_y_enabled    = false;
  
-@@ -6709,6 +6715,13 @@ protected:
+@@ -6715,6 +6721,13 @@ protected:
              }
              return std::nullopt;
          }
@@ -270,7 +270,7 @@ index 7764d3bf8712866af2ce20d1b27a547f9c7a8667..664fced65ad73b8ede31e56f47ede5ac
          model.init(params_ctx, tensor_storage_map, prefix);
      }
 diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
-index d16da0e857c8995642211aeff7df98656be55cbe..f32d3689fdb66a381de506e4e9953966081defca 100644
+index f0261108583d487ea3e0ea0b6d8bd5184b3e715b..fcb416710a7d4f5777ec76f52a3393897dd2f000 100644
 --- a/src/dit_models/models/wan.hpp
 +++ b/src/dit_models/models/wan.hpp
 @@ -3265,6 +3265,7 @@ namespace WAN {
@@ -281,7 +281,7 @@ index d16da0e857c8995642211aeff7df98656be55cbe..f32d3689fdb66a381de506e4e9953966
              ae.init(params_ctx, tensor_storage_map, prefix);
          }
  
-@@ -4984,6 +4985,7 @@ namespace WAN {
+@@ -4986,6 +4987,7 @@ namespace WAN {
                    const std::string prefix                       = "",
                    SDVersion version                              = VERSION_WAN2)
              : GGMLRunner(backend, offload_params_to_cpu) {
@@ -290,7 +290,7 @@ index d16da0e857c8995642211aeff7df98656be55cbe..f32d3689fdb66a381de506e4e9953966
              for (auto pair : tensor_storage_map) {
                  std::string tensor_name = pair.first;
 diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
-index 1b5c63cdfc7f0d0d0c848f0bbae7427aceac6006..c050f653cba6f6f614834980e0129301953cc3e5 100644
+index e8c8a40abac786919984841c0d100290736d545f..5200232f6e70ab705449a3a324cd4b9f1315b218 100644
 --- a/src/dit_models/pipelines/wan_pipeline.cpp
 +++ b/src/dit_models/pipelines/wan_pipeline.cpp
 @@ -178,7 +178,8 @@ static size_t text_encoder_device_bytes(const ModelLoader& loader) {
