@@ -408,6 +408,7 @@
         ],
         "env": {
           "MM_EDGE_GPU": "rocm",
+          "MM_EDGE_LTX_COMPACT": "1",
           "MM_EDGE_EXTRA_CMAKE": "-DGGML_NATIVE=OFF"
         }
       },

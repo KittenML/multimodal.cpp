@@ -114,7 +114,7 @@ multimodal run ltx-2.5:f32 "A red kite sways over a grassy field" --device cuda:
 
 ```text
 error: ltx-2.5:f32 is not available on CUDA
-hint: available here: q8_0 (default), q4_k
+hint: available here: q8_0 (default), bf16, q4_k
 ```
 
 An out-of-range parameter gets the accepted range.

@@ -1,6 +1,7 @@
 #include "catalog.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -115,6 +116,7 @@ int main(int argc, char** argv) {
     require(mm::runner_environment(ltx_q4, "metal", path) == metal_env,
             "LTX Metal runner environment should include the tokenizer and paired context settings");
     const auto& ltx_q8 = ltx.precisions.at("q8_0");
+    const auto& ltx_bf16 = ltx.precisions.at("bf16");
     auto cuda_env = common_env;
     cuda_env.insert({
         {"ED_LTX_PREPARE_CONTEXT", "1"},
@@ -122,13 +124,36 @@ int main(int argc, char** argv) {
         {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
         {"ED_LTX_COMPACT_MODULATION", "1"},
     });
+    require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
+            "LTX Q4_K CUDA runner environment should keep the denoiser on the GPU between steps");
+    cuda_env.insert({"ED_LTX_FUSED_DIT", "auto"});
     require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
-                mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
-            "LTX Q8_0 and Q4_K CUDA runner environments should keep the denoiser on the GPU between steps");
-    require(mm::runner_environment(ltx_q4, "rocm", path) == common_env &&
-                mm::runner_environment(ltx_q8, "rocm", path) == common_env &&
-                mm::runner_environment(ltx_q8, "cpu", path) == common_env,
-            "other LTX runner environments should include only the tokenizer");
+                mm::runner_environment(ltx_bf16, "cuda", path) == cuda_env,
+            "LTX Q8_0 and BF16 CUDA runner environments should also use the fused denoiser");
+#ifndef _WIN32
+    setenv("ED_LTX_FUSED_DIT", "0", 1);
+    require(mm::runner_environment(ltx_q8, "cuda", path).at("ED_LTX_FUSED_DIT") == "0",
+            "a variable that the user has set should win over the catalog's");
+    unsetenv("ED_LTX_FUSED_DIT");
+#endif
+    require(mm::runner_environment(ltx_q8, "cpu", path) == common_env,
+            "LTX CPU runner environment should include only the tokenizer");
+    auto rocm_env = common_env;
+    rocm_env.insert({
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+        {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
+        {"ED_LTX_COMPACT_MODULATION", "1"},
+        {"ED_HIP_FA_MMA", "1"},
+    });
+    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+      require(mm::runner_environment(ltx.precisions.at(tag), "rocm", path) == rocm_env,
+              "LTX ROCm runner environment should prepare the prompt once and use matrix-core attention");
+    const json cuda_bf16_options{{"threads", 4}, {"max_vram_gb", 1000}, {"dit_offload", true},
+                                 {"vae_offload", true}, {"mapped_weights", true}};
+    require(mm::runner_config(ltx, ltx_bf16, "cuda", path).at("models").at(0).at("options") == cuda_bf16_options,
+            "LTX CUDA BF16 should budget all free VRAM, not a fixed 23.3 GB");
+    require(mm::memory_gb(ltx_bf16, "cuda") == 37.8193359375, "LTX CUDA BF16 memory should be the measured peak");
     const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
                              {"vae_offload", true}, {"text_encoder_offload", true},
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};
@@ -186,6 +211,45 @@ int main(int argc, char** argv) {
                 qwen_image.precisions.at("q4_k").backends == cpu_metal,
             "Qwen Image Q8_0 and Q4_K should run on CPU and Metal only");
     require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
+#if defined(__linux__)
+    // One thread per CPU core on Linux; accelerators keep four host threads.
+    mm::set_target_platform("", 20);
+    const auto image_threads = [&](const char* tag, const char* backend) {
+      return mm::runner_config(qwen_image, qwen_image.precisions.at(tag), backend, path)
+          .at("models").at(0).at("options").at("threads").get<int>();
+    };
+    for (const auto* tag : {"bf16", "f16", "f32", "q8_0", "q4_k"})
+      require(image_threads(tag, "cpu") == 20, "Qwen Image should use every CPU core on Linux");
+    require(image_threads("bf16", "cuda") == 4, "Qwen Image should keep four host threads on CUDA");
+    mm::set_target_platform("", 0);
+#endif
+    {
+      const auto system_root = std::filesystem::absolute("cgroup-test");
+      const auto cpus_with = [&](const std::map<std::string, std::string>& files) {
+        std::filesystem::remove_all(system_root);
+        for (const auto& [name, text] : files) {
+          std::filesystem::create_directories((system_root / name).parent_path());
+          std::ofstream(system_root / name) << text << '\n';
+        }
+        return mm::cgroup_cpus(64, system_root);
+      };
+      const std::string self = "proc/self/cgroup", v2 = "sys/fs/cgroup/", v1 = "sys/fs/cgroup/cpu/";
+      require(cpus_with({}) == 64, "no control groups means no CPU limit");
+      require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "max 100000"}}) == 64, "max is not a CPU limit");
+      require(cpus_with({{self, "0::/"}, {v2 + "cpu.max", "400000 100000"}}) == 4, "a container's CPU limit is ignored");
+      require(cpus_with({{v2 + "cpu.max", "50000 100000"}}) == 1, "half a CPU should give one thread");
+      require(cpus_with({{self, "0::/a.slice/b.service"}, {v2 + "a.slice/b.service/cpu.max", "800000 100000"},
+                         {v2 + "a.slice/cpu.max", "600000 100000"}}) == 6, "a service's CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a\n4:cpu,cpuacct:/a\n0::/a"}, {v1 + "a/cpu.cfs_quota_us", "300000"},
+                         {v1 + "a/cpu.cfs_period_us", "100000"}}) == 3, "a cgroup v1 CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a\n4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "200000"},
+                         {v1 + "cpu.cfs_period_us", "100000"}}) == 2, "a cgroup v1 container's CPU limit is ignored");
+      require(cpus_with({{self, "5:cpuset:/a"}, {v1 + "a/cpu.cfs_quota_us", "300000"},
+                         {v1 + "a/cpu.cfs_period_us", "100000"}}) == 64, "a cpuset group is not a CPU limit");
+      require(cpus_with({{self, "4:cpuacct,cpu:/docker/x"}, {v1 + "cpu.cfs_quota_us", "-1"},
+                         {v1 + "cpu.cfs_period_us", "100000"}}) == 64, "a cgroup v1 quota of -1 is not a limit");
+      std::filesystem::remove_all(system_root);
+    }
     const auto image_shared = std::filesystem::path("Qwen-Image-2.1-GGUF/shared");
     for (const auto& [tag, precision] : qwen_image.precisions) {
       const auto assets = mm::runner_config(qwen_image, precision, "cpu", path).at("models").at(0).at("assets");
@@ -237,7 +301,7 @@ int main(int argc, char** argv) {
                 flux_q4.memory_by_backend.at("cuda").source == "measured",
             "FLUX packed CUDA peaks should be labeled as measurements");
     require(flux.precisions.at("bf16").memory_by_backend.at("cuda").source == "measured" &&
-                mm::format_memory_gb(bf16_memory) == "22 GB",
+                mm::format_memory_gb(bf16_memory) == "15 GB",
             "FLUX CUDA BF16 should show its measured peak in decimal GB");
     mm::Precision memory_fallback;
     memory_fallback.memory_gb = 2.5;

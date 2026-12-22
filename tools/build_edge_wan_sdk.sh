@@ -16,7 +16,8 @@ case "$gpu" in
         [[ $(uname -s) == Darwin ]] || gpu_flags+=(-DGGML_LLAMAFILE=ON -DGGML_CPU_SGEMM_BLAS=ON)
         ;;
     cuda)
-        arch=${2:-89}
+        # 90 -> 90a: the LTX denoiser's WGMMA attention needs sm_90a. Unlike 90, it does not run on newer cards: list those too.
+        arch=$(sed -E 's/\b90\b/90a/g' <<<"${2:-89}")
         gpu_flags=(-DED_GGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=$arch")
         ;;
     rocm)
@@ -227,6 +228,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_async_view_refresh.patch)
         # Read back only the prompt's real tokens from the text encoder, not its padding to 1,024: less host memory.
         patches+=(edge_ltx_gemma_trim_hidden.patch)
+        # Decode the video in one piece instead of overlapping tiles when that fits in the memory that is free then.
+        patches+=(edge_ltx_vae_one_piece.patch)
         # A text encoder that runs out of GPU memory fails its request, not the server.
         patches+=(edge_ltx_gemma_allocation_failure.patch)
         # Keep the DiT on the GPU between steps in more cases: size the I2V residency check from the per-frame graph that
@@ -258,6 +261,10 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
+    # ED_LTX_FUSED_DIT=1: run Q8_0 and BF16 LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in
+    # below); auto (set by the catalog): the same, but not under WSL2. Off when unset. Requests it does not support, or that
+    # do not fit in memory, stay on the route above. The patch does not apply on the route that streams BF16 weights.
+    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
@@ -275,8 +282,17 @@ if [[ $gpu == rocm && $ltx_compact == 1 ]]; then
               edge_ltx_low_vram.patch edge_ltx_rocm_phase_memory.patch edge_ltx_gemma_valid_tokens.patch
               edge_ltx_hip_fused_modulation.patch
               edge_ltx_hip_async_offload.patch edge_ltx_vae_pixelnorm_transpose.patch
-              edge_ltx_low_vram_view_cuts.patch edge_ltx_graph_cut_keep_compute.patch)
+              edge_ltx_low_vram_view_cuts.patch)
+    # dit_segment_mb and streamed budgets turn the async ring on: a slot that cannot be allocated must not count as uploaded.
+    patches+=(edge_ltx_hip_ring_slot_failure.patch edge_ltx_graph_cut_keep_compute.patch)
+    # The runner also serves Wan: keep its output, the fused modulation kernels are for LTX only on HIP.
+    patches+=(edge_ltx_hip_wan_modulation.patch)
+    # A text encoder that runs out of GPU memory fails its request, not the server.
+    patches+=(edge_ltx_rocm_gemma_allocation_failure.patch)
     ggml_patches+=(edge_ggml_hip_mmq_bias.patch)  # FA MMA and im2col_3d are in the ROCm base list
+    # The compact route keeps 13 GB and more on the card. Under WSL, load the weights in blocks of 512 MiB at most: on one of
+    # five RX 9070 XT PCs the driver hung on larger ones. Native Linux keeps one block per buffer.
+    ggml_patches+=(edge_ggml_hip_wsl_block_size.patch)
 fi
 # CPU: run the prompt connectors once per request (residency patch route, on by default on CPU) and build only
 # the AdaLN coefficients each call uses, without repeat copies (I2V per-token timesteps).
@@ -311,6 +327,11 @@ if [[ $gpu == rocm ]]; then
     #                           are expanded so both GEMMs stay on the strided-batched BLAS route.
     if [[ $ltx_compact == 1 ]]; then
         patches+=(edge_bf16_act_round_ltx.patch)
+        # Keep Gemma's token table in its file type in host memory and send only the prompt's rows to the GPU, as Metal does
+        # (3,840 MiB F32 for the Q4_K pack); the second patch leaves the table out of the staged weights.
+        patches+=(edge_ltx_gemma_host_embed.patch edge_ltx_gemma_host_embed_stage.patch)
+        # Size the I2V residency check from the per-frame graph that runs, so the DiT stays on the GPU on 16 GB cards.
+        patches+=(edge_ltx_residency_fit.patch)
     else
         patches+=(edge_bf16_act_round.patch)
     fi
@@ -318,6 +339,9 @@ if [[ $gpu == rocm ]]; then
     ggml_patches+=(edge_ggml_bf16_gemm_f32_out.patch edge_ggml_hip_bf16_blaslt.patch edge_ggml_bf16_round_fusion.patch
                    edge_ggml_hip_bf16_vec.patch edge_ggml_hip_bf16_batched_cvt.patch
                    edge_ggml_hip_blaslt_bias_fusion.patch)
+fi
+if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
+    cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
 fi
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"

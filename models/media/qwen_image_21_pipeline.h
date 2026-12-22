@@ -41,7 +41,8 @@ class QwenImage21Pipeline {
                                bool stream_text_weights = false, bool cpu_blas = false,
                                bool stream_denoise_blocks = false, bool cache_edit_prefix = false,
                                bool transpose_attention_values = false, bool direct_vae_convolution = false,
-                               bool bf16_denoise_gemm = false, bool flash_attention = false);
+                               bool bf16_denoise_gemm = false, bool flash_attention = false,
+                               bool accelerator_text = false);
   ~QwenImage21Pipeline();
 
   QwenImage21Output generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
