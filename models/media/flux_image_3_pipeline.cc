@@ -2,6 +2,7 @@
 
 #include "flux_image_3_text.h"
 #include "flux_image_3_vae.h"
+#include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
 #include "qwen_image_21.h"
 
@@ -79,9 +80,9 @@ class ImageGemmRoute {
 
 class Graph {
  public:
-  Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend,
+  Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend, GpuScratch& scratch,
         ggml_backend* blas = nullptr, ggml_cgraph* graph = nullptr)
-      : backend_(backend), graph_(graph ? graph : ggml_new_graph_custom(operations, 16384, false)),
+      : backend_(backend), scratch_(scratch), graph_(graph ? graph : ggml_new_graph_custom(operations, 16384, false)),
         inputs_(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free),
         workspace_(nullptr, &ggml_gallocr_free),
         scheduler_(nullptr, &ggml_backend_sched_free) {
@@ -110,6 +111,7 @@ class Graph {
     workspace_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
     if (!workspace_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
       throw std::runtime_error("FLUX Image graph buffer allocation failed");
+    if (!scratch_.fits(graph_)) throw std::runtime_error("FLUX Image graph scratch allocation failed");
   }
 
   void compute() const {
@@ -118,10 +120,12 @@ class Graph {
                                    : ggml_backend_graph_compute(backend_, graph_);
     if (status != GGML_STATUS_SUCCESS)
       throw std::runtime_error("FLUX Image graph execution failed");
+    scratch_.ran(graph_);
   }
 
  private:
   ggml_backend* backend_;
+  GpuScratch& scratch_;
   ggml_cgraph* graph_;
   Buffer inputs_;
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
@@ -178,7 +182,7 @@ struct FluxImage3Pipeline::Model {
                               tuning.prompt_upsampler),
         denoiser(diffusion, device, storage, tuning.cpu_repack,
                  tuning.fused_attention && !denoiser_blas && flux_image_3_fused_supported(device)),
-        fused_attention(denoiser.fused()), vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
+        fused_attention(denoiser.fused()), scratch(device), vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
         bfloat16_conditioning(tuning.bfloat16_conditioning && flux_image_3_bfloat_conditioning_supported(device)),
@@ -197,7 +201,7 @@ struct FluxImage3Pipeline::Model {
     auto* source = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, image.width, image.height, 3);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     auto* posterior = vae.encode(operations.get(), source, graph);
-    Graph execution(operations.get(), data.get(), posterior, backend, nullptr, graph);
+    Graph execution(operations.get(), data.get(), posterior, backend, scratch, nullptr, graph);
     std::vector<float> input(pixels * 3);
     for (size_t i = 0; i < pixels; ++i)
       for (size_t c = 0; c < 3; ++c) input[c * pixels + i] = image.rgb[3 * i + c] / 127.5f - 1.0f;
@@ -249,7 +253,7 @@ struct FluxImage3Pipeline::Model {
       } else if (float16_activations) {
         flux_image_3_float32_weights(text_operations.get(), hidden);
       }
-      Graph projection(text_operations.get(), text_data.get(), hidden, backend, blas);
+      Graph projection(text_operations.get(), text_data.get(), hidden, backend, scratch, blas);
       set(tokens, text_tokens.data());
       projection.compute();
       text_hidden = read(hidden, size_t(counts[2] * model_width));
@@ -294,7 +298,7 @@ struct FluxImage3Pipeline::Model {
     }
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
     if (bfloat16_matmuls && !float32_compute) flux_image_3_bfloat16_matmuls(operations.get(), next);
-    Graph execution(operations.get(), data.get(), next, backend, blas);
+    Graph execution(operations.get(), data.get(), next, backend, scratch, blas);
     const auto zero = qwen_image_21_timestep(0.0f);
     for (size_t i = 0; i < streams.size(); ++i) {
       if (!streams[i].tokens) continue;
@@ -338,7 +342,7 @@ struct FluxImage3Pipeline::Model {
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 2 * width, 2 * height, kLatentChannels);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
     auto* image = vae.decode(operations.get(), input, graph);
-    Graph execution(operations.get(), data.get(), image, backend, nullptr, graph);
+    Graph execution(operations.get(), data.get(), image, backend, scratch, nullptr, graph);
     const auto unpacked = layout(tokens, width, height, false);
     set(input, unpacked.data());
     execution.compute();
@@ -354,6 +358,7 @@ struct FluxImage3Pipeline::Model {
   FluxImage3Text text;
   FluxImage3Checkpoint denoiser;
   bool fused_attention;
+  mutable GpuScratch scratch;  // of the image backend; one request runs at a time
   FluxImage3Vae vae;
   // Same prompt -> same encoding, so a hit returns the identical tensor the encoder would compute.
   std::shared_ptr<const FluxImage3Prompt> encode(std::string_view prompt, const std::function<void()>& check_cancel) const {

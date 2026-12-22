@@ -1,6 +1,7 @@
 #include "flux_image_3_text.h"
 
 #include "flux_image_3.h"
+#include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
 #include "qwen3_vl_text.h"
@@ -69,6 +70,7 @@ struct FluxImage3Text::Model {
         weights(gguf(checkpoint) ? checkpoint : checkpoint / "model.safetensors.index.json", true),
         embedding(weights.at("model.language_model.embed_tokens.weight")), parameters(context(1 << 20)),
         buffer(nullptr, &ggml_backend_buffer_free), uploader(nullptr, &ggml_backend_free), backend(device), stream_device(stream_device),
+        scratch(stream_device ? stream_device : device),
         float32_compute(float32_compute) {
     // Streamed text on a CPU reads each layer's BF16 weights in place from the mapped GGUF and drops its pages
     // after the layer runs, so the encoder never holds more than one layer (the weights are read once per prompt).
@@ -218,11 +220,13 @@ struct FluxImage3Text::Model {
         ggml_gallocr_new(ggml_backend_get_default_buffer_type(device)), &ggml_gallocr_free);
     if (!workspace || !ggml_gallocr_alloc_graph(workspace.get(), graph))
       throw std::runtime_error("FLUX text graph allocation failed");
+    if (!scratch.fits(graph)) throw std::runtime_error("FLUX text graph scratch allocation failed");
 
     fill_inputs(ids, real, input, cosines, sines, mask);
     const auto compute = [&] {
       if (ggml_backend_graph_compute(device, graph) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("FLUX text graph execution failed");
+      scratch.ran(graph);
     };
     std::vector<float> output(count * kWidth * (kLayers / 4));
     if (stream_device || mapped_layers) {
@@ -312,6 +316,8 @@ struct FluxImage3Text::Model {
       if (!half.workspace || !half.loaded || !half.computed || !ggml_gallocr_alloc_graph(half.workspace.get(), half.graph))
         throw std::runtime_error("FLUX text graph allocation failed");
     }
+    for (const auto& half : halves)
+      if (!scratch.fits(half.graph)) throw std::runtime_error("FLUX text graph scratch allocation failed");
     struct Drain {  // nothing queued may outlive the buffers above, also when a request is cancelled
       ggml_backend* first;
       ggml_backend* second;
@@ -339,6 +345,7 @@ struct FluxImage3Text::Model {
       if ((i + 1) % 4 == 0) ggml_backend_tensor_copy_async(stream_device, stream_device, input, taps[i / 4]);
     }
     ggml_backend_synchronize(stream_device);
+    for (const auto& half : halves) scratch.ran(half.graph);
     const size_t count = input->ne[1];
     std::vector<float> output(count * kWidth * taps.size()), rows(count * kWidth);
     for (size_t tap = 0; tap < taps.size(); ++tap) {
@@ -358,6 +365,7 @@ struct FluxImage3Text::Model {
   Backend uploader;  // copies streamed layers while stream_device computes
   ggml_backend* backend;
   ggml_backend* stream_device;
+  mutable GpuScratch scratch;  // of the backend that runs the layers
   bool float32_compute;
   bool mapped_layers = false;
   bool prequantized = false;
