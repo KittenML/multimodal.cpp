@@ -1238,7 +1238,11 @@ class MiniMaxH3ImageRuntime::Impl {
   }
 
   void prepare_modulation() {
-    if (!modulation_) modulation_ = std::make_unique<ModulationTable>(device_, transformer_, ring_.get(), resident_activations_);
+    if (modulation_) return;
+    // The table has the type the blocks compute in, which follows their own weights: a Q4_K file keeps the modulation
+    // matrices in BF16, because their rows of 2,688 values are not whole Q4_K blocks.
+    const bool bf16 = resident_activations_ && transformer_.at(kImagePrefix + "0.attn.to_q.weight").type == GGML_TYPE_BF16;
+    modulation_ = std::make_unique<ModulationTable>(device_, transformer_, ring_.get(), bf16);
   }
 
   static Backend open_backend(const std::string& name, int threads) {
