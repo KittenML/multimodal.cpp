@@ -47,6 +47,8 @@ The Linux CPU pack accepts a reference recording per request. Save a mono PCM WA
 multimodal run drama 'Hello there.' --in ref_audio=reference.wav --in ref_text=reference.txt -o clone.wav
 ```
 
+The HTTP example uses `jq`.
+
 ```sh
 base64 < reference.wav | tr -d '\n' | jq -Rs --rawfile transcript reference.txt \
   '{"model":"drama","input":"Hello there.","reference_text":$transcript,"response_format":"wav","reference_audio_b64":.}' |

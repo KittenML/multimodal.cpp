@@ -10,7 +10,7 @@
 //              -> Perth watermark per block (perth.h) -> PCM16 (x * 32767, clip, truncate) or F32
 // Output bytes depend only on (text, voice, sampler, seed): MM_CAP_SEEDED_DETERMINISM and MM_CAP_BATCH_INVARIANT.
 //
-// Pack directory (mm_model_desc.pack): vieneu-cpu.vcpk (LM), moss-codec.vcpk, perth.vcpk, voices.vcpk, voices.tsv,
+// Pack directory (mm_model_desc.pack): vieneu-cpu (LM), moss-codec, perth, voices (each .gguf or .vcpk), voices.tsv,
 // model.json, sea_g2p.bin, tokenizer.json (tools/build_pack.sh writes it with manifest.json).
 // Options (options_json, all optional): lm_cpus "0-4", worker_cpus "6-10", max_rows 16, max_pos 1024, leadin 4,
 // block 8, frame_cap 300, workers 64, solo_codec_threads 4, max_chars 256, min_chunk_chars 20, watermark true,
@@ -56,6 +56,7 @@ namespace {
 using vcvn::Perth;
 using vcvn::Sha256;
 using vcvn::Vcpk;
+using vcvn::vcpk_file;
 
 constexpr int kRate = 48000;
 constexpr int kHidden = 768;
@@ -457,7 +458,7 @@ class VieneuCpu final : public vc::ModelInstance {
     // A shared copy named by an option replaces the pack's own file, for loading and for the manifest check.
     const auto pack_file = [&](const std::string& name) {
       if (name == "sea_g2p.bin") return o.string_or("sea_g2p_bin", dir + "/" + name);
-      if (name == "perth.vcpk") return o.string_or("perth", dir + "/" + name);
+      if (name == "perth.vcpk" || name == "perth.gguf") return o.string_or("perth", dir + "/" + name);
       return dir + "/" + name;
     };
     // Pack integrity: with mm_model_desc.sha256 (the sha256 of manifest.json), check it and every file it lists.
@@ -517,7 +518,7 @@ class VieneuCpu final : public vc::ModelInstance {
     // embeddings for the prompt rows (bf16-exact tables of the LM pack, widened exactly)
     {
       std::string err;
-      if (!lmpack_.open(dir + "/vieneu-cpu.vcpk", &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, err, "pack");
+      if (!lmpack_.open(vcpk_file(dir, "vieneu-cpu"), &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, err, "pack");
       emb_text_ = lmpack_.data<uint16_t>("emb.text", size_t(419) * kHidden, &err);
       emb_audio_ = lmpack_.data<uint16_t>("emb.audio", size_t(kNvq) * 1024 * kHidden, &err);
       if (!emb_text_ || !emb_audio_) return Status::Error(MM_ERR_INVALID_ARGUMENT, "LM pack: " + err, "pack");
@@ -526,7 +527,7 @@ class VieneuCpu final : public vc::ModelInstance {
     {
       std::string err;
       Vcpk vp;
-      if (!vp.open(dir + "/voices.vcpk", &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, err, "pack");
+      if (!vp.open(vcpk_file(dir, "voices"), &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, err, "pack");
       std::ifstream f(dir + "/voices.tsv");
       std::string line;
       default_voice_ = 0;
@@ -548,12 +549,12 @@ class VieneuCpu final : public vc::ModelInstance {
         const float* an = vp.data<float>(pre + "anchor", kHidden, &err);
         const auto* ce = vp.find(pre + "codes");
         if (!ha || !an || !ce || ce->ndim != 2 || ce->shape[1] != kNvq)
-          return Status::Error(MM_ERR_INVALID_ARGUMENT, "voices.vcpk: " + err, "pack");
+          return Status::Error(MM_ERR_INVALID_ARGUMENT, "voices pack: " + err, "pack");
         v.has_anchor = ha[0] != 0;
         v.anchor.assign(an, an + kHidden);
         v.ref_frames = int(ce->shape[0]);
         const int32_t* cd = vp.data<int32_t>(pre + "codes", size_t(v.ref_frames) * kNvq, &err);
-        if (!cd && v.ref_frames) return Status::Error(MM_ERR_INVALID_ARGUMENT, "voices.vcpk: " + err, "pack");
+        if (!cd && v.ref_frames) return Status::Error(MM_ERR_INVALID_ARGUMENT, "voices pack: " + err, "pack");
         if (cd) v.codes.assign(cd, cd + size_t(v.ref_frames) * kNvq);
         if (col[3] == "1") default_voice_ = int(voices_.size());
         voices_.push_back(std::move(v));
@@ -564,13 +565,13 @@ class VieneuCpu final : public vc::ModelInstance {
     fe_ = vnfe_create(pack_file("sea_g2p.bin").c_str(), (dir + "/tokenizer.json").c_str());
     if (!fe_) return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("frontend: ") + vnfe_last_error(), "pack");
     std::string err;
-    codec_ = vcmc::Codec::load(dir + "/moss-codec.vcpk", &err);
+    codec_ = vcmc::Codec::load(vcpk_file(dir, "moss-codec"), &err);
     if (!codec_) return Status::Error(MM_ERR_INVALID_ARGUMENT, "codec: " + err, "pack");
-    perth_ = Perth::load(pack_file("perth.vcpk"), &err);
+    perth_ = Perth::load(o.string_or("perth", vcpk_file(dir, "perth")), &err);
     if (!perth_) return Status::Error(MM_ERR_INVALID_ARGUMENT, "perth: " + err, "pack");
     // LM (its scheduler + pool pin themselves to lm_cpus)
     const std::vector<int> lm = parse_cpus(opt_.lm_cpus);
-    lm_ = vcvn_create((dir + "/vieneu-cpu.vcpk").c_str(), lm.data(), int(lm.size()), opt_.max_rows, opt_.max_pos);
+    lm_ = vcvn_create(vcpk_file(dir, "vieneu-cpu").c_str(), lm.data(), int(lm.size()), opt_.max_rows, opt_.max_pos);
     if (!lm_) return Status::Error(MM_ERR_INVALID_ARGUMENT, std::string("LM: ") + vcvn_last_error(), "pack");
     if (opt_.solo_codec_threads > 1) solo_ = std::make_unique<PoolPar>(opt_.solo_codec_threads, worker_cpus_);
     host_bytes_ = lmpack_.bytes() + codec_->weight_bytes();

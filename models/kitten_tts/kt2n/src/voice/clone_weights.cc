@@ -8,6 +8,7 @@
 #include <map>
 #include <stdexcept>
 
+#include "../core/container.h"
 #include "../core/json.h"
 #include "kt2n/platform.h"
 #include "kt2n/sha256.h"
@@ -142,19 +143,29 @@ CloneWeightsFile CloneWeightsFile::open(const std::string& path, const CloneWeig
   f.size_ = map_size;
   f.base_ = map;
   const uint8_t* b = f.base_;
-  // Header (FORMAT "Header", same container as the engine file; only the magic differs).
-  if (std::memcmp(b, kMagic, 8) != 0) fail(path, "magic is not KT2NS3G1");
-  if (rd32(b + 8) != 1) fail(path, "version != 1");
-  if (rd32(b + 12) != 0) fail(path, "flags != 0");
-  const uint64_t meta_off = rd64(b + 16), meta_len = rd64(b + 24), data_off = rd64(b + 32), data_len = rd64(b + 40),
-                 file_len = rd64(b + 48);
-  for (int i = 56; i < 64; ++i)
-    if (b[i]) fail(path, "reserved header bytes not zero");
-  if (meta_off != kHeader) fail(path, "meta_off != 64");
-  if (meta_len > f.size_ - kHeader) fail(path, "metadata past the end of the file");
-  if (data_off != ((kHeader + meta_len + kAlign - 1) / kAlign) * kAlign) fail(path, "data_off not the first 4096 boundary");
-  if (file_len != f.size_ || data_off > file_len || data_len != file_len - data_off || data_len % kAlign)
-    fail(path, "file_len / data_len do not match the file");
+  uint64_t meta_off, meta_len, data_off, data_len;
+  if (kt2n::container::is_gguf(b, f.size_)) {
+    try {
+      const auto l = kt2n::container::gguf_layout(b, f.size_, {kMagic, 8});
+      meta_off = l.meta_off, meta_len = l.meta_len, data_off = l.data_off, data_len = l.data_len;
+    } catch (const std::exception& e) {
+      fail(path, e.what());
+    }
+  } else {
+    // Header (FORMAT "Header", same container as the engine file; only the magic differs).
+    if (std::memcmp(b, kMagic, 8) != 0) fail(path, "magic is not KT2NS3G1");
+    if (rd32(b + 8) != 1) fail(path, "version != 1");
+    if (rd32(b + 12) != 0) fail(path, "flags != 0");
+    meta_off = rd64(b + 16), meta_len = rd64(b + 24), data_off = rd64(b + 32), data_len = rd64(b + 40);
+    const uint64_t file_len = rd64(b + 48);
+    for (int i = 56; i < 64; ++i)
+      if (b[i]) fail(path, "reserved header bytes not zero");
+    if (meta_off != kHeader) fail(path, "meta_off != 64");
+    if (meta_len > f.size_ - kHeader) fail(path, "metadata past the end of the file");
+    if (data_off != ((kHeader + meta_len + kAlign - 1) / kAlign) * kAlign) fail(path, "data_off not the first 4096 boundary");
+    if (file_len != f.size_ || data_off > file_len || data_len != file_len - data_off || data_len % kAlign)
+      fail(path, "file_len / data_len do not match the file");
+  }
   json::Value meta;
   try {
     meta = json::parse(std::string_view(reinterpret_cast<const char*>(b + meta_off), meta_len));

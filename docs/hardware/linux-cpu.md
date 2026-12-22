@@ -17,7 +17,7 @@ export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 On a machine with an NVIDIA or AMD GPU, the installer picks the GPU build. To install the CPU build there, run this instead.
 
 ```sh
-sh install.sh --backend cpu
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --backend cpu
 ```
 
 See [Install](../install.md) for the install location and how to uninstall.

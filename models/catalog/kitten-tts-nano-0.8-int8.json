@@ -30,20 +30,19 @@
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "default_on": ["cpu", "cuda"],
       "files": [
-        "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8-int8.onnx",
-        "KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8.tar",
-        "KittenTTS/phonemizer-data-en.tar"
+        "KittenTTS-0.8-GGUF/kitten-tts-nano-0.8-int8.gguf",
+        "KittenTTS-0.8-GGUF/phonemizer-data-en.tar"
       ],
       "memory_gb": 0,
       "server_config": {
         "name": "kitten-tts-nano-0.8-int8",
         "backend": "multimodal",
-        "pack": "$file:KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8.tar",
+        "pack": "$file:KittenTTS-0.8-GGUF/kitten-tts-nano-0.8-int8.gguf",
         "revision": "84781d74e29ee25217551556398b42f80593a813",
         "dtype": "fp32",
         "quant": "int8",
         "plugin": "kitten",
-        "options": {"input": "text", "model": "$file:KittenTTS/kitten-tts-nano-0.8/kitten-tts-nano-0.8-int8.onnx", "phonemizer_data": "$file:KittenTTS/phonemizer-data-en.tar"}
+        "options": {"input": "text", "phonemizer_data": "$file:KittenTTS-0.8-GGUF/phonemizer-data-en.tar"}
       }
     }
   },

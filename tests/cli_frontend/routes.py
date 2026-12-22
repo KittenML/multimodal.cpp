@@ -108,12 +108,18 @@ class Runner(BaseHTTPRequestHandler):
         parts = {}
         for part in form.iter_parts():
             parts[part.get_param("name", header="content-disposition")] = part.get_payload(decode=True)
-        assert parts["model"] == b"fake-whisper" and parts["file"] == wav_bytes(), parts.keys()
+        assert parts["model"] in (b"fake-whisper", b"fake-kitten-asr-tiny") and parts["file"] == wav_bytes(), parts.keys()
         if self.path.endswith("translations"):
             assert parts["language"] == b"es" and parts["response_format"] == b"srt", parts
             self.reply(b"1\n00:00:00,000 --> 00:00:01,000\nhello\n", "text/plain")
         else:
             assert parts["stream"] == b"true" and parts["response_format"] == b"text", parts
+            if parts["model"] == b"fake-kitten-asr-tiny":
+                delta = b'data: {"type":"transcript.text.delta","delta":"hello wrong"}\n\n'
+                snapshot = b'data: {"type":"transcript.text.snapshot","text":"hello world"}\n\n'
+                final = b'data: {"type":"transcript.text.done","text":"hello world again"}\n\n'
+                self.stream("text/event-stream", [delta, snapshot[:20], snapshot[20:], final])
+                return
             delta = b'data: {"type":"transcript.text.delta","delta":"hello"}\n\n'
             final = b'data: {"type":"transcript.text.done","text":"hello world"}\n\n'
             self.stream("text/event-stream", [delta[:12], delta[12:], final])
@@ -167,6 +173,8 @@ def fixtures(root):
              {"voice": dict(type="string", flag="--voice"), "speed": dict(type="float")}, ["wav", "pcm"], True)
     manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text", "srt"], True)
+    manifest(catalog, "kitten-asr-tiny", "transcription", "/v1/audio/transcriptions", ["transcribe"],
+             {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text"], True)
     manifest(catalog, "image", "image", "/v1/images/generations", ["t2i", "i2i"],
              {"prompt": text, "image": dict(image, tasks=["i2i"])},
              {"seed": dict(type="int", flag="--seed")}, ["png"])
@@ -243,6 +251,14 @@ def test(executable, root):
     payload = json.loads(result.stdout)
     assert payload["text"] == "hello world" and payload["timings"]["first_output"] > 0
     print("PASS multipart translation and streamed transcription JSON")
+
+    result = cli("kitten-asr-tiny", "ref.wav", "--stream", "-o", "-")
+    assert result.stdout == b"hello world again\n", result.stdout
+    result = cli("kitten-asr-tiny", "ref.wav", "--stream", "--json", "-o", "-")
+    assert json.loads(result.stdout)["text"] == "hello world again"
+    cli("kitten-asr-tiny", "ref.wav", "--stream", "-o", "corrected.txt")
+    assert (root / "corrected.txt").read_bytes() == b"hello world again\n"
+    print("PASS revised KittenASR streaming output in stdout, JSON and file")
 
     cli("image", "a kite", "--seed", "42", "-o", "generated.png")
     cli("image", "a kite", "--task", "i2i", "--in", "image=ref.png", "--seed", "42", "-o", "edited.png")

@@ -54,6 +54,15 @@ TEST(rejects_bad_tables) {
   CHECK(w.size() == 1);
 }
 
+TEST(loads_published_legacy_lane_table) {
+  constexpr auto table = R"({"schema":"voicecpp.lanes.v1","entries":[
+    {"model":"indic-conformer","lane":"*","mode":"ort-cpu","backend":"ort-cpu","tier":"X","status":"active"}]})";
+  vc::LanesTable t;
+  CHECK(vc::LanesTable::parse(table, &t).ok());
+  const auto* e = t.resolve("indic-conformer", "cpu-x86_64", "ort-cpu");
+  CHECK(e && e->backend == "ort-cpu");
+}
+
 TEST(repo_lanes_json_parses_and_matches_builtin) {
   const char* src = std::getenv("MM_SOURCE_DIR");
   CHECK(src != nullptr);

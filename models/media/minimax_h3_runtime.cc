@@ -10,7 +10,7 @@
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
+#include "ggml_cpu_backend.h"
 
 #include <algorithm>
 #include <array>
@@ -114,7 +114,7 @@ class Graph {
   void run() const {
     // place() rebinds host weight tensors after allocation; views of them (reshape, permute, view) still hold the
     // address they got at allocation, so point every view at its source again (view_src is always the root tensor).
-    if (ggml_backend_is_cpu(backend_)) {
+    if (is_cpu_backend(backend_)) {
       for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
         auto* node = ggml_graph_node(graph_, i);
         if (node->view_src) node->data = static_cast<char*>(node->view_src->data) + node->view_offs;
@@ -435,7 +435,7 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, std::span<
                                            linear(head, model, "norm_out.linear"), projection};
   auto* velocity = minimax_h3_image_velocity(head.operations(), final_state, final_time, time_rows, layout.text_rows, output);
   head.prepare({velocity});
-  const bool device = !ggml_backend_is_cpu(backend);
+  const bool device = !is_cpu_backend(backend);
   if (offload_budget_mib >= 0 && device) {
     size_t layer_bytes = 0;
     for (auto* tensor : w) layer_bytes += ggml_nbytes(tensor);
@@ -852,7 +852,7 @@ class MiniMaxH3ImageRuntime::Impl {
     ggml_backend_load_all();
     Backend result(ggml_backend_init_by_name(name.c_str(), nullptr), ggml_backend_free);
     if (!result) throw std::invalid_argument("MiniMax-H3 backend unavailable " + name);
-    if (threads && ggml_backend_is_cpu(result.get())) ggml_backend_cpu_set_n_threads(result.get(), threads);
+    if (threads && is_cpu_backend(result.get())) set_cpu_threads(result.get(), threads);
     return result;
   }
 
