@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -220,11 +221,39 @@ unsigned available_cpus() {
   return logical ? logical : 4;
 }
 
+// The CPUs a container's cgroup quota allows (whole CPUs, at least one), or `cpus` without a quota.
+unsigned within_quota(unsigned cpus) {
+  std::ifstream cgroup(target_cpus ? "" : "/sys/fs/cgroup/cpu.max");
+  unsigned quota, period;
+  return cgroup >> quota >> period && period ? std::min(cpus, std::max(1u, quota / period)) : cpus;
+}
+
+// Physical cores among the CPUs this process may use. Dense matrix kernels gain nothing from the second hardware thread
+// of a core, and AMX tiles lose time when both threads share the tile unit.
+unsigned available_cores() {
+#if defined(__linux__)
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (!target_cpus && sched_getaffinity(0, sizeof(set), &set) == 0) {
+    std::set<std::string> cores;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+      if (!CPU_ISSET(cpu, &set)) continue;
+      std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/topology/thread_siblings_list");
+      std::string siblings;
+      if (!std::getline(file, siblings)) return available_cpus();  // no topology: every CPU counts
+      cores.insert(std::move(siblings));
+    }
+    if (!cores.empty()) return unsigned(cores.size());
+  }
+#endif
+  return available_cpus();
+}
+
 unsigned cpu_limit(std::string_view limit) {
 #if defined(__ANDROID__)
   // Phones have no SMT, so the desktop "half" limits (one thread per physical core) become the performance cores.
   const unsigned phone = android_performance_cores(available_cpus());
-  if (limit == "quota" || limit == "half-quota") return std::min(phone, 128u);
+  if (limit == "quota" || limit == "half-quota" || limit == "cores") return std::min(phone, 128u);
   if (limit == "half-hardware-16") return std::min(phone, 16u);
 #endif
   if (limit == "half-hardware-16") {
@@ -232,13 +261,11 @@ unsigned cpu_limit(std::string_view limit) {
     return std::clamp(logical / 2, 1u, 16u);
   }
   unsigned cpus = available_cpus();
+  // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
+  constexpr unsigned max_threads = 128;
+  if (limit == "cores") return std::min(max_threads, within_quota(available_cores()));
   if (limit == "quota" || limit == "half-quota") {
-    std::ifstream cgroup(target_cpus ? "" : "/sys/fs/cgroup/cpu.max");
-    unsigned quota, period;
-    if (cgroup >> quota >> period && period)
-      cpus = std::min(cpus, std::max(1u, quota / period));
-    // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
-    constexpr unsigned max_threads = 128;
+    cpus = within_quota(cpus);
     return std::min(max_threads, limit == "half-quota" ? std::max(1u, cpus / 2) : cpus);
   }
   unsigned maximum;

@@ -163,6 +163,18 @@ int main(int argc, char** argv) {
                 qwen_image.precisions.at("q4_k").backends == cpu_metal,
             "Qwen Image Q8_0 and Q4_K should run on CPU and Metal only");
     require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
+#if defined(__linux__)
+    // One thread per CPU core on Linux; accelerators keep four host threads.
+    mm::set_target_platform("", 20);
+    const auto image_threads = [&](const char* tag, const char* backend) {
+      return mm::runner_config(qwen_image, qwen_image.precisions.at(tag), backend, path)
+          .at("models").at(0).at("options").at("threads").get<int>();
+    };
+    for (const auto* tag : {"bf16", "f16", "f32", "q8_0", "q4_k"})
+      require(image_threads(tag, "cpu") == 20, "Qwen Image should use every CPU core on Linux");
+    require(image_threads("bf16", "cuda") == 4, "Qwen Image should keep four host threads on CUDA");
+    mm::set_target_platform("", 0);
+#endif
     const auto image_shared = std::filesystem::path("Qwen-Image-2.1-GGUF/shared");
     for (const auto& [tag, precision] : qwen_image.precisions) {
       const auto assets = mm::runner_config(qwen_image, precision, "cpu", path).at("models").at(0).at("assets");
