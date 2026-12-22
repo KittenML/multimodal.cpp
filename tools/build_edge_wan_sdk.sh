@@ -228,6 +228,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         # Keep the DiT on the GPU between steps in more cases: size the I2V residency check from the per-frame graph that
         # runs and, when the weights still miss the budget, release what earlier clips left allocated.
         patches+=(edge_ltx_residency_fit.patch)
+        # On a miss also release the text encoder's retained graph-cut chunks (16 GB cards, Q4_K).
+        patches+=(edge_ltx_release_encoder_pool.patch)
     fi
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
