@@ -29,8 +29,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
-For recordings longer than 30 seconds, ask for time marks, or part of the text can be lost without any error: on 24 English recordings of 31 s to 9 min on an NVIDIA GPU, 39% of words were wrong or missing, against 7% with time marks. Over HTTP send `-F response_format=verbose_json` (the text is in `text`); on the command line add `--set timestamps=segment`. With time marks a phrase can instead repeat many times, and Hindi can fail with HTTP 503 for a few seconds.
-
 ### Languages
 
 Set a language hint, such as `en` for English.

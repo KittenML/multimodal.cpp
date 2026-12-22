@@ -20,8 +20,9 @@ mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_t
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LABELS cpu)
-mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LABELS cpu)
+mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
+mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
 if(WIN32)
   add_library(mm_win_pipe_holder SHARED core/win_pipe_holder.cc)
   target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
@@ -113,6 +114,11 @@ if(Python3_Interpreter_FOUND)
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>"
       "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
     set_tests_properties(multimodal_runner_lifetime PROPERTIES LABELS cpu TIMEOUT 30)
+  endif()
+  if(TARGET multimodal-server AND TARGET mm_model_stub AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mm_asr_text COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/asr_text.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 30)
   endif()
 endif()
 

@@ -815,7 +815,7 @@ void HttpSession::send_error(const vc::Error& e, bool log) {
   else if (e.http == 429 || e.http == 503)
     vc::log_json({{"event", "request"}, {"rid", rid_}, {"route", route_}, {"model", model_}, {"status", e.http},
                   {"code", e.code}, {"outcome", "rejected"}, {"dur_ms", (vc::now_ns() - t0_) / 1e6}});
-  send_simple(http::status(e.http ? e.http : 500), "application/json", e.to_json().dump(), e.http == 413, extra);
+  send_simple(http::status(e.http ? e.http : 500), "application/json", vc::dump_text(e.to_json()), e.http == 413, extra);
 }
 
 void HttpSession::speech() {
@@ -1095,7 +1095,7 @@ void HttpSession::deliver_file_done(uint64_t batch, size_t index, int status, js
   active_ = false;
   log_done(200, "ok");
   if (asr_format_ == "text") return send_simple(http::status::ok, "text/plain; charset=utf-8", std::move(lines));
-  send_simple(http::status::ok, "application/json", json{{"transcripts", transcripts}}.dump());
+  send_simple(http::status::ok, "application/json", vc::dump_text(json{{"transcripts", transcripts}}));
 }
 
 // Cancels the backend work of the current request: one request, or one per file.
@@ -1322,7 +1322,7 @@ void HttpSession::deliver_event(const json& ev) {
   const auto send_delta = [&](const std::string& text) {
     if (!headers_sent_) begin_stream("text/event-stream");
     if (!t_first_) t_first_ = vc::now_ns();
-    enqueue(chunk("data: " + json{{"type", "transcript.text.delta"}, {"delta", text}}.dump() + "\n\n"));
+    enqueue(chunk("data: " + vc::dump_text(json{{"type", "transcript.text.delta"}, {"delta", text}}) + "\n\n"));
   };
   if (type == "transcript.text.delta" && sse_) {
     // A model that streams a segment's text as it decodes sends all of it this way, so its segment adds nothing.
@@ -1332,10 +1332,10 @@ void HttpSession::deliver_event(const json& ev) {
     asr_partial_ = true;
     if (!headers_sent_) begin_stream("text/event-stream");
     if (!t_first_) t_first_ = vc::now_ns();
-    enqueue(chunk("data: " + ev.dump() + "\n\n"));
+    enqueue(chunk("data: " + vc::dump_text(ev) + "\n\n"));
   } else if (type == "segment") {
     asr_segments_.push_back(ev["segment"]);
-    if (sse_ && !std::exchange(asr_partial_, false)) send_delta(ev["segment"].value("text", ""));
+    if (sse_ && !std::exchange(asr_partial_, false)) send_delta(ev.value("delta", ev["segment"].value("text", "")));
   }
   if (outq_bytes_ > srv_.opt.max_buffered) {
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
@@ -1358,7 +1358,7 @@ void HttpSession::deliver_done(int status, json info) {
         info["data"] = json::array({{{"b64_json", *image}}});
         info["created"] = std::time(nullptr);
       }
-      auto body = info.dump();
+      auto body = vc::dump_text(info);
       bytes_ = body.size();
       log_done(200, "ok");
       return send_simple(http::status::ok, "application/json", std::move(body));
@@ -1370,7 +1370,7 @@ void HttpSession::deliver_done(int status, json info) {
         if (!headers_sent_) begin_stream("text/event-stream");
         json event = {{"type", "transcript.text.done"}, {"text", text}};
         if (info.contains("effective")) event["effective"] = info["effective"];
-        enqueue(chunk("data: " + event.dump() + "\n\n"));
+        enqueue(chunk("data: " + vc::dump_text(event) + "\n\n"));
         enqueue("0\r\n\r\n");
         finish_after_write_ = true;
         log_done(200, "ok");
@@ -1386,7 +1386,7 @@ void HttpSession::deliver_done(int status, json info) {
                     {"duration", info.value("duration", audio_s_)}, {"text", text}, {"segments", segs}};
         if (want_words_ && info.contains("words")) out["words"] = info["words"];
         if (info.contains("effective")) out["effective"] = info["effective"];
-        body = out.dump();
+        body = vc::dump_text(out);
       } else if (asr_format_ == "srt" || asr_format_ == "vtt") {
         ctype = "text/plain; charset=utf-8";
         const bool vtt = asr_format_ == "vtt";
@@ -1400,7 +1400,7 @@ void HttpSession::deliver_done(int status, json info) {
       } else {
         json out = {{"text", text}};
         if (info.contains("effective")) out["effective"] = info["effective"];
-        body = out.dump();
+        body = vc::dump_text(out);
       }
       active_ = false;
       log_done(200, "ok");
@@ -1481,7 +1481,7 @@ void HttpSession::fail_after_done(int status, const json& info) {
   // Mid-stream failure: SSE gets an error event and a clean end; raw audio is aborted (truncated transfer).
   log_done(e.http, "error_mid_stream", json{{"code", e.code}});
   if (sse_) {
-    enqueue(chunk("data: " + json{{"type", "error"}, {"error", e.to_json()["error"]}}.dump() + "\n\n"));
+    enqueue(chunk("data: " + vc::dump_text(json{{"type", "error"}, {"error", e.to_json()["error"]}}) + "\n\n"));
     enqueue("0\r\n\r\n");
     finish_after_write_ = true;
     keep_alive_ = false;
@@ -1857,7 +1857,7 @@ void WsSession::deliver_audio(std::string&& b) {
 void WsSession::deliver_event(const json& ev) {
   if (closed_ || finished_) return;
   if (!asr_) return send_text(ev);
-  std::string data = ev.dump();
+  std::string data = vc::dump_text(ev);
   if (outq_bytes_ + data.size() > srv_.opt.max_buffered) {
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
     srv_.host->cancel(id_, 0);
@@ -1922,7 +1922,7 @@ void WsSession::fail(const vc::Error& e, websocket::close_code code) {
   close(code, e.code);
 }
 
-void WsSession::send_text(const json& j) { push(j.dump(), true); }
+void WsSession::send_text(const json& j) { push(vc::dump_text(j), true); }
 
 void WsSession::push(std::string data, bool text) {
   if (closed_ || closing_) return;

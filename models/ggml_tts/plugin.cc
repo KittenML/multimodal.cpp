@@ -35,6 +35,7 @@
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/registry.h"
+#include "vc/transcript.h"
 
 namespace {
 using vc::Status;
@@ -251,7 +252,7 @@ class ReferenceTranscriber final : public vc::EventSink {
     std::lock_guard lock(mutex_);
     if (id != id_) return;
     if (event.kind == MM_EVENT_TRANSCRIPT && event.is_final && !event.text.empty()) {
-      if (!transcript_.empty() && transcript_.back() != ' ' && event.text.front() != ' ') transcript_ += ' ';
+      transcript_ += vc::joint(transcript_, event.text);
       transcript_ += event.text;
     } else if (event.kind == MM_EVENT_DONE) {
       if (event.status != MM_OK)

@@ -27,6 +27,7 @@
 #include <nlohmann/json.hpp>
 
 #include "vc/audio.h"
+#include "vc/transcript.h"
 
 #if !defined(_WIN32)
 extern char** environ;
@@ -82,6 +83,12 @@ inline bool valid_request_id(std::string_view s) {
   return true;
 }
 
+// JSON that carries text from a model: a byte that is not UTF-8 becomes U+FFFD. nlohmann's plain dump() throws instead,
+// and an exception in the reply path ends the process.
+inline std::string dump_text(const nlohmann::json& j) {
+  return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 // One JSON object per line on stderr. Never pass request text or audio here.
 inline void log_json(nlohmann::json j) {
   static std::mutex mu;
@@ -99,7 +106,7 @@ inline void log_json(nlohmann::json j) {
                 tm.tm_hour, tm.tm_min, tm.tm_sec, int(ms % 1000));
   j["ts"] = ts;
   if (!j.contains("level")) j["level"] = "info";
-  const std::string line = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+  const std::string line = dump_text(j) + "\n";
   std::lock_guard<std::mutex> lk(mu);
   std::fwrite(line.data(), 1, line.size(), stderr);
 }
