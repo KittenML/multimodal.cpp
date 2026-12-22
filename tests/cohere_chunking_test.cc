@@ -1,6 +1,7 @@
 #include "../models/cohere_asr/chunking.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -63,6 +64,21 @@ int main() {
   if (next != long_audio.size()) {
     std::fprintf(stderr, "noise: chunks end at %zu of %zu\n", next, long_audio.size());
     ++failures;
+  }
+
+  // Coefficients from the publisher's processor (transformers 5.27.1), as [filter, bin]. The pack's BF16 copy of
+  // each is off by up to 1 part in 256, far outside this tolerance.
+  const auto filters = mm_cohere_asr::mel_filters();
+  if (filters.size() != 128 * 257) return 1;
+  const struct { int filter, bin; float value; } published[] = {
+      {0, 1, 0x1.d0f00ap-6f}, {1, 2, 0x1.ca6056p-7f}, {127, 250, 0x1.564e9p-8f}, {127, 255, 0x1.c868bep-11f},
+      {40, 33, 0.0f}};
+  for (const auto& [filter, bin, value] : published) {
+    const float got = filters[filter * 257 + bin];
+    if (std::abs(got - value) > 1e-6f * value) {
+      std::fprintf(stderr, "mel filter %d bin %d: got %a, expected %a\n", filter, bin, got, value);
+      ++failures;
+    }
   }
   return failures == 0 ? 0 : 1;
 }
