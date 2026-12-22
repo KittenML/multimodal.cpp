@@ -1,6 +1,7 @@
 *.patch text eol=lf
 # CRLF context lines of the engine sources.
 /tools/edge_wan_cuda_text_parts.patch -text
+/tools/edge_wan_cuda_full_card.patch -text
 # Kitten engines: keep their bytes (line endings included) on every checkout.
 /models/kitten_tts/lite/** -text
 /models/kitten_tts/kt2n/** -text
