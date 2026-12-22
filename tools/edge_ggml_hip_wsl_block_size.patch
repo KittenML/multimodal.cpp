@@ -1,0 +1,49 @@
+--- a/src/ggml-alloc.c
++++ b/src/ggml-alloc.c
+@@ -521,7 +521,7 @@
+ 
+         if (galloc->buf_tallocs[i] == NULL) {
+             size_t alignment = ggml_backend_buft_get_alignment(bufts[i]);
+-            size_t max_size = ggml_backend_buft_get_max_size(bufts[i]);
++            size_t max_size = SIZE_MAX;  // one block: when split, tensors above the limit share no memory and need GBs more
+             galloc->buf_tallocs[i] = ggml_dyn_tallocr_new(alignment, max_size);
+         }
+     }
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -124,6 +124,7 @@
+ #include <climits>
+ #include <cstdlib>
+ #include <cstring>
++#include <filesystem>
+ #include <string>
+ #include <vector>
+ #include <unordered_map>
+@@ -1750,11 +1751,26 @@
+     GGML_UNUSED(buft);
+ }
+ 
++static size_t ggml_backend_cuda_buffer_type_get_max_size(ggml_backend_buffer_type_t buft) {
++#if defined(GGML_USE_HIP)
++    // WSL (/dev/dxg): on some PCs the GPU driver never finishes work on blocks of 1 GiB or more once most of the card is
++    // in use, although it reports free memory. Blocks up to 512 MiB work there. Weights only: ggml-alloc.c ignores the
++    // limit for graph memory.
++    static const bool wsl = [] { std::error_code ec; return std::filesystem::exists("/dev/dxg", ec); }();
++    if (wsl) {
++        return 512ull * 1024 * 1024;
++    }
++#endif
++    return SIZE_MAX;
++
++    GGML_UNUSED(buft);
++}
++
+ static const ggml_backend_buffer_type_i ggml_backend_cuda_buffer_type_interface = {
+     /* .get_name         = */ ggml_backend_cuda_buffer_type_get_name,
+     /* .alloc_buffer     = */ ggml_backend_cuda_buffer_type_alloc_buffer,
+     /* .get_alignment    = */ ggml_backend_cuda_buffer_type_get_alignment,
+-    /* .get_max_size     = */ NULL, // defaults to SIZE_MAX
++    /* .get_max_size     = */ ggml_backend_cuda_buffer_type_get_max_size,
+     /* .get_alloc_size   = */ ggml_backend_cuda_buffer_type_get_alloc_size,
+     /* .is_host          = */ NULL,
+ };

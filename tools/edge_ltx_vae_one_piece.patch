@@ -1,0 +1,50 @@
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 2a5626d..b4a3f73 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1279,12 +1279,39 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+     if (target_latent_frames > 0 && video_latent.shape()[2] > target_latent_frames) {
+         video_latent = sd::ops::slice(video_latent, 2, 0, target_latent_frames);
+     }
+-    sd::Tensor<float> video = video_vae_->decode(runtime_->n_threads(),
+-                                                 video_latent,
+-                                                 runtime_->vae_tiling(),
+-                                                 true,
+-                                                 runtime_->circular_x(),
+-                                                 runtime_->circular_y());
++    // Tiles overlap, so they compute part of the picture twice and blend the seams. Decode in one piece when the weights
++    // and the buffer, with 1 GiB to spare, fit in the memory that is free now and in the space that the denoiser's weights
++    // took (so that one piece never raises the clip's peak). With ED_LTX_DIT_SEGMENT_MB the denoiser takes little memory on
++    // purpose, so the tiles stay.
++    ed_tiling_params_t tiling = runtime_->vae_tiling();
++    const char* segment = std::getenv("ED_LTX_DIT_SEGMENT_MB");
++    if (tiling.enabled && runtime_->vae_backend() == runtime_->backend() &&
++        (segment == nullptr || std::atoi(segment) <= 0)) {
++        const size_t buffer = video_vae_->measure_decode_compute_buffer_at(static_cast<int>(video_latent.shape()[0]),
++                                                                            static_cast<int>(video_latent.shape()[1]),
++                                                                            static_cast<int>(video_latent.shape()[2]));
++        const size_t needed = buffer + video_vae_->get_params_buffer_size() + (size_t{1} << 30);
++        const size_t limit  = std::min(runtime_->phase_staging_budget_bytes(), diffusion_->get_params_buffer_size());
++        tiling.enabled      = buffer == 0 || needed > limit;
++        LOG_INFO("LTX video decode in %s: one piece needs %.2f GB, limit %.2f GB",
++                 tiling.enabled ? "tiles" : "one piece",
++                 needed / (1024.0 * 1024.0 * 1024.0),
++                 limit / (1024.0 * 1024.0 * 1024.0));
++    }
++    const auto decode_video = [&] {
++        return video_vae_->decode(runtime_->n_threads(),
++                                  video_latent,
++                                  tiling,
++                                  true,
++                                  runtime_->circular_x(),
++                                  runtime_->circular_y());
++    };
++    sd::Tensor<float> video = decode_video();
++    if (video.empty() && !tiling.enabled && runtime_->vae_tiling().enabled) {
++        LOG_WARN("LTX video decode in one piece failed, trying tiles");
++        tiling = runtime_->vae_tiling();
++        video  = decode_video();
++    }
+     if (video.empty() || video.dim() != 5) {
+         set_error(error, "LTX-2.3 video VAE decode failed");
+         return ED_STATUS_GENERATION_FAILED;

@@ -1,6 +1,7 @@
 #include "catalog.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -114,14 +115,61 @@ int main(int argc, char** argv) {
     });
     require(mm::runner_environment(ltx_q4, "metal", path) == metal_env,
             "LTX Metal runner environment should include the tokenizer and paired context settings");
-    require(mm::runner_environment(ltx_q4, "cuda", path) == common_env &&
-                mm::runner_environment(ltx.precisions.at("q8_0"), "cuda", path) == common_env,
-            "LTX CUDA runner environment should include only the tokenizer");
+    const auto& ltx_q8 = ltx.precisions.at("q8_0");
+    const auto& ltx_bf16 = ltx.precisions.at("bf16");
+    auto cuda_env = common_env;
+    cuda_env.insert({
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+        {"ED_LTX_COMPACT_MODULATION", "1"},
+    });
+    require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
+            "LTX Q4_K CUDA runner environment should keep the denoiser on the GPU between steps");
+    cuda_env.insert({"ED_LTX_FUSED_DIT", "auto"});
+    require(mm::runner_environment(ltx_q8, "cuda", path) == cuda_env &&
+                mm::runner_environment(ltx_bf16, "cuda", path) == cuda_env,
+            "LTX Q8_0 and BF16 CUDA runner environments should also use the fused denoiser");
+#ifndef _WIN32
+    setenv("ED_LTX_FUSED_DIT", "0", 1);
+    require(mm::runner_environment(ltx_q8, "cuda", path).at("ED_LTX_FUSED_DIT") == "0",
+            "a variable that the user has set should win over the catalog's");
+    unsetenv("ED_LTX_FUSED_DIT");
+#endif
+    require(mm::runner_environment(ltx_q8, "cpu", path) == common_env,
+            "LTX CPU runner environment should include only the tokenizer");
+    auto rocm_env = common_env;
+    rocm_env.insert({
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+        {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
+        {"ED_LTX_COMPACT_MODULATION", "1"},
+        {"ED_HIP_FA_MMA", "1"},
+    });
+    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+      require(mm::runner_environment(ltx.precisions.at(tag), "rocm", path) == rocm_env,
+              "LTX ROCm runner environment should prepare the prompt once and use matrix-core attention");
+    const json cuda_bf16_options{{"threads", 4}, {"max_vram_gb", 1000}, {"dit_offload", true},
+                                 {"vae_offload", true}, {"mapped_weights", true}};
+    require(mm::runner_config(ltx, ltx_bf16, "cuda", path).at("models").at(0).at("options") == cuda_bf16_options,
+            "LTX CUDA BF16 should budget all free VRAM, not a fixed 23.3 GB");
+    require(mm::memory_gb(ltx_bf16, "cuda") == 37.8193359375, "LTX CUDA BF16 memory should be the measured peak");
     const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
                              {"vae_offload", true}, {"text_encoder_offload", true},
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};
     require(mm::runner_config(ltx, ltx_q4, "metal", path).at("models").at(0).at("options") == metal_options,
             "LTX Metal runner options should match the verified preset");
+    for (const auto* backend : {"cuda", "rocm", "cpu", "metal"}) {
+      const bool slow = std::string_view(backend) == "cpu" || std::string_view(backend) == "metal";
+      const int frames = slow ? 9 : 49, steps = slow ? 6 : 20;
+      require(mm::param_default(ltx.params.at("frames"), backend) == frames &&
+                  mm::param_default(ltx.params.at("steps"), backend) == steps,
+              "LTX should default to a short test clip on CPU and Metal only");
+      const auto defaults = mm::runner_config(ltx, ltx_q4, backend, path).at("models").at(0).at("defaults");
+      require(defaults.value("num_frames", 49) == frames && defaults.value("steps", 20) == steps &&
+                  defaults.contains("negative_prompt"),
+              "the LTX server defaults should match the command line's");
+    }
     require(ltx_q4.memory_by_backend.at("metal").source == "measured" &&
                 mm::format_memory_gb(mm::memory_gb(ltx_q4, "metal")) == "7.7 GB",
             "LTX Metal should show a measured 7.7 GB process footprint");

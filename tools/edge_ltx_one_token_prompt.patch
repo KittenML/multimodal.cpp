@@ -1,0 +1,26 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+index 9fb849f..714d9b4 100644
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -1895,7 +1895,8 @@ struct LTXAVTextProjectionRunner : public GGMLRunner {
+             ggml_build_forward_expand(graph, out);
+             return graph;
+         };
+-        return take_or_empty(GGMLRunner::compute<float>(get_graph, n_threads, true, false));
++        // An empty prompt is one token, and ggml_n_dims does not count a last dimension of 1.
++        return restore_trailing_singleton_dims(GGMLRunner::compute<float>(get_graph, n_threads, true, false), 2);
+     }
+ };
+ 
+diff --git a/src/dit_models/models/ltxv.hpp b/src/dit_models/models/ltxv.hpp
+index 6b2f311..befee60 100644
+--- a/src/dit_models/models/ltxv.hpp
++++ b/src/dit_models/models/ltxv.hpp
+@@ -1926,6 +1926,7 @@ namespace LTXV {
+             if (input.empty() || input.shape().size() < 2 ||
+                 input.shape()[0] != config.cross_attention_dim + config.audio_cross_attention_dim ||
+                 input.shape()[1] >= 1024 || !config.use_connector || !config.use_audio_connector) {
++                LOG_WARN("LTX connectors are not run before the denoiser (text context: %zu dimensions, %zu values)", input.shape().size(), static_cast<size_t>(input.numel()));
+                 return input;
+             }
+             auto get_graph = [&]() -> ggml_cgraph* {

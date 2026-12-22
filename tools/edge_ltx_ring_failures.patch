@@ -1,0 +1,82 @@
+diff --git a/src/core/backend/ggml/ggml_extend.hpp b/src/core/backend/ggml/ggml_extend.hpp
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -6394,6 +6394,17 @@ protected:
+         slot.active  = false;
+         slot.seg_idx = SIZE_MAX;
+     }
++
++    // End of a pass, completed or failed: put the host pointers back and free the ring's device memory.
++    void async_free_slot_buffers() {
++        for (auto& s : async_slots_) async_restore_slot(s);  // no-op for inactive slots
++        for (auto& s : async_slots_) {
++            if (s.buffer != nullptr) { ggml_backend_buffer_free(s.buffer); s.buffer = nullptr; }
++            s.buffer_capacity = 0;
++            if (s.copy_done_event != nullptr) { ed_async_offload_event_destroy(s.copy_done_event); s.copy_done_event = nullptr; }
++        }
++        async_cpu_src_.clear();
++    }
+ #endif  // ED_ENABLE_ASYNC_OFFLOAD
+ 
+     void restore_partial_params() {
+@@ -7164,7 +7175,8 @@ protected:
+             if (!segment_output.has_value()) {
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+                 if (async_prefetch_on) {
+-                    for (auto& s : async_slots_) async_restore_slot(s);
++                    ggml_backend_synchronize(runtime_backend);  // the failed segment's upload can still be on its way
++                    async_free_slot_buffers();
+                 }
+ #endif
+                 free_cache_ctx_and_buffer();
+@@ -7198,15 +7210,7 @@ protected:
+         }
+ #if defined(ED_ENABLE_ASYNC_OFFLOAD)
+         if (async_prefetch_on) {
+-            // Restore the last segment's slot (its compute is done) + drain both slots.
+-            for (auto& s : async_slots_) async_restore_slot(s);  // no-op for inactive slots
+-            // Free the persistent per-slot buffers + events now that the run is done.
+-            for (auto& s : async_slots_) {
+-                if (s.buffer != nullptr) { ggml_backend_buffer_free(s.buffer); s.buffer = nullptr; }
+-                s.buffer_capacity = 0;
+-                if (s.copy_done_event != nullptr) { ed_async_offload_event_destroy(s.copy_done_event); s.copy_done_event = nullptr; }
+-            }
+-            async_cpu_src_.clear();
++            async_free_slot_buffers();
+             if (async_offload_debug()) {
+                 LOG_INFO("%s [async] prefetch loop done, slots drained", get_desc().c_str());
+             }
+@@ -7275,7 +7279,7 @@ public:
+     // not report that. So time each pass in slices: what a slice takes beyond its own fastest time is lost to other programs.
+     // All slices do nearly the same work (within 1.5x), which gives the first pass a reference too.
+     // Streaming uploads while it computes, so it adds an upload minus the healthy pass; count at least half an upload, so
+-    // that noise in long passes does not add up. Once the losses exceed that by one more upload, stop the pass
++    // that small delays in long passes add up more slowly. Once the losses exceed that by one more upload, stop the pass
+     // (GGML_STATUS_ABORTED); the caller streams it instead. An idle program displaces weights once, which costs less.
+     ggml_status compute_with_staged_params(ggml_cgraph* gf) {
+         std::vector<double> slices;
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -105,9 +105,11 @@ private:
+     bool active_ = false;
+ };
+ 
+-// A streamed denoiser uses small segments, prefetched through the async ring, unless the user set one of the two.
++// A streamed denoiser uses small segments, prefetched through the async ring, unless the user set one of the two. The server's
++// "offload" option sets ED_ASYNC_OFFLOAD as well, together with ED_LTX_STREAM_RESIDENT, but does not choose a segment size.
+ void stream_through_ring(LTXAVModel& diffusion, PhaseParamsGuard<LTXAVModel>& phase_guard) {
+-    if (std::getenv("ED_LTX_DIT_SEGMENT_MB") != nullptr || std::getenv("ED_ASYNC_OFFLOAD") != nullptr) {
++    if (std::getenv("ED_LTX_DIT_SEGMENT_MB") != nullptr ||
++        (std::getenv("ED_ASYNC_OFFLOAD") != nullptr && std::getenv("ED_LTX_STREAM_RESIDENT") == nullptr)) {
+         return;
+     }
+     diffusion.ltx.set_async_offload_default(3);
+@@ -1108,6 +1110,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             } else {
+                 LOG_WARN("LTX-2.3 %s phase staging failed; using segmented offload",
+                          phase != nullptr ? phase : "base");
++                stream_through_ring(*diffusion_, phase_guard);
+             }
+         } else {
+             LOG_INFO("LTX-2.3 %s phase staging skipped: weights %.2f GB + reserve %.2f GB exceed %.2f GB budget "

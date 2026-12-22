@@ -1182,6 +1182,7 @@ public:
     void allow_stream() { read_budget_ = std::numeric_limits<size_t>::max(); }
     bool exceeded_budget() const { return read_budget_ == 0; }
     bool close_after_response = false;
+    bool unread_body = false;  // the request was rejected before its body was read
     httplib::Server::Handler deferred;
     bool listening() const { return listener_ != INVALID_SOCKET; }
     const std::atomic<socket_t>& listener() const { return listener_; }
@@ -1369,11 +1370,28 @@ private:
         }
     }
 
+    // Closing a socket with unread bytes resets the connection, and the client can lose an answer it has not read yet.
+    // So end our side, then read what the client still sends until it closes. This stops after one to two seconds, so
+    // a client that uploads longer than that can still lose the answer.
+    static void drain(socket_t socket) {
+#ifdef _WIN32
+        ::shutdown(socket, SD_SEND);
+#else
+        ::shutdown(socket, SHUT_WR);
+#endif
+        std::array<char, 16384> unread;
+        const auto deadline = Clock::now() + 1s;
+        while (Clock::now() < deadline && wire::select_read(socket, 1, 0) > 0 &&
+               wire::read_socket(socket, unread.data(), unread.size(), 0) > 0) {
+        }
+    }
+
     bool process_and_close_socket(socket_t socket) override {
         auto stream = std::shared_ptr<ProxyStream>(
             new ProxyStream(socket, read_timeout_sec_, read_timeout_usec_, write_timeout_sec_,
                             write_timeout_usec_, svr_sock_),
             [this, socket](ProxyStream* client) {
+            if (client->unread_body) drain(socket);
             delete client;
             std::lock_guard lock(mutex_);
             active_.erase(socket);
@@ -2024,7 +2042,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
     request_log = {};
     const auto reject = [&](int status, std::string message, std::string hint, std::string code) {
-      downstream_stream->close_after_response = true;
+      downstream_stream->close_after_response = downstream_stream->unread_body = true;
       error_response(res, status, std::move(message), std::move(hint), std::move(code));
       return httplib::Server::HandlerResponse::Handled;
     };
@@ -2091,7 +2109,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   });
   server.set_error_handler([](const httplib::Request& req, httplib::Response& response) {
     if (!response.body.empty()) return;
-    downstream_stream->close_after_response = true;
+    downstream_stream->close_after_response = downstream_stream->unread_body = true;
     if (downstream_stream->exceeded_budget()) {
       error_response(response, 413, "request exceeds the router's size limit",
                      "send a smaller request", "request_too_large");
@@ -2239,7 +2257,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   const auto route = [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       if (downstream_stream->exceeded_budget()) {
-        downstream_stream->close_after_response = true;
+        downstream_stream->close_after_response = downstream_stream->unread_body = true;
         throw ServeError{413, "request exceeds the router's size limit", "send a smaller request", "request_too_large"};
       }
       const bool websocket = is_websocket_upgrade(req);

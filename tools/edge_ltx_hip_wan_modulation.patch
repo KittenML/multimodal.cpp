@@ -1,0 +1,35 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -479,6 +479,10 @@
+ if(ED_ENABLE_CUDA_MODULATION AND (ED_GGML_CUDA OR ED_GGML_HIP))
+     target_compile_definitions(edgedit PRIVATE ED_ENABLE_CUDA_MODULATION)
+ endif()
++if(ED_GGML_HIP)
++    # The fused kernels round differently. On HIP only LTX uses them; Wan keeps its separate operations and its output.
++    target_compile_definitions(edgedit PRIVATE ED_WAN_SPLIT_MODULATION)
++endif()
+ 
+ if(ED_GGML_CUDA OR ED_GGML_HIP)
+     target_compile_definitions(edgedit PRIVATE ED_ENABLE_ASYNC_OFFLOAD)
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -4076,7 +4076,7 @@
+ 
+     static ggml_tensor* modulate_shift_scale(ggml_context* ctx, ggml_tensor* x, ggml_tensor* shift, ggml_tensor* scale) {
+         // Equivalent to: modulate_add(x + modulate_mul(x, scale), shift).
+-#ifdef ED_ENABLE_CUDA_MODULATION
++#if defined(ED_ENABLE_CUDA_MODULATION) && !defined(ED_WAN_SPLIT_MODULATION)
+         if (ggml_n_dims(shift) == 3 && ggml_n_dims(scale) == 3 && shift->ne[2] == scale->ne[2]) {
+             const int64_t T = shift->ne[2];
+             if (T > 0 && x->ne[1] % T == 0) {
+@@ -4097,7 +4097,7 @@
+     }
+ 
+     static ggml_tensor* residual_gate(ggml_context* ctx, ggml_tensor* residual, ggml_tensor* x, ggml_tensor* gate) {
+-#ifdef ED_ENABLE_CUDA_MODULATION
++#if defined(ED_ENABLE_CUDA_MODULATION) && !defined(ED_WAN_SPLIT_MODULATION)
+         if (auto fused = edgedit::ggml_ext::fused_residual_gate_custom(ctx, residual, x, gate)) {
+             return fused;
+         }
