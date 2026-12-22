@@ -1,0 +1,63 @@
+A start image larger than the clip is shrunk by averaging the stored values, without rounding. Before, it was averaged in linear
+light and rounded to 8 bits, so fine detail came out brighter. The publisher samples the stored values bilinearly, without
+averaging: the same thing at half the size, sharper below it. An image of the clip's size is unchanged.
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -221,13 +221,14 @@
+         crop_y = (source_height - crop_height) / 2;
+     }
+ 
+-    std::vector<uint8_t> cropped(static_cast<size_t>(crop_width) * crop_height * 3);
++    // Averages the stored values without rounding. In linear light fine detail would come out brighter than the publisher's.
++    std::vector<float> cropped(static_cast<size_t>(crop_width) * crop_height * 3);
+     for (int y = 0; y < crop_height; ++y) {
+         for (int x = 0; x < crop_width; ++x) {
+             const uint8_t* source = image.data +
+                                     (static_cast<size_t>(crop_y + y) * source_width + crop_x + x) *
+                                         source_channels;
+-            uint8_t* destination = cropped.data() +
++            float* destination = cropped.data() +
+                                    (static_cast<size_t>(y) * crop_width + x) * 3;
+             for (int channel = 0; channel < 3; ++channel) {
+                 destination[channel] = source[std::min(channel, source_channels - 1)];
+@@ -235,7 +236,7 @@
+         }
+     }
+ 
+-    std::vector<uint8_t> resized(static_cast<size_t>(preprocess_width) * preprocess_height * 3);
++    std::vector<float> resized(static_cast<size_t>(preprocess_width) * preprocess_height * 3);
+     if (crop_width == preprocess_width && crop_height == preprocess_height) {
+         resized = std::move(cropped);
+     } else if (!stbir_resize(cropped.data(),
+@@ -246,7 +247,7 @@
+                              preprocess_width,
+                              preprocess_height,
+                              0,
+-                             STBIR_TYPE_UINT8,
++                             STBIR_TYPE_FLOAT,
+                              3,
+                              STBIR_ALPHA_CHANNEL_NONE,
+                              0,
+@@ -254,7 +255,7 @@
+                              STBIR_EDGE_CLAMP,
+                              STBIR_FILTER_BOX,
+                              STBIR_FILTER_BOX,
+-                             STBIR_COLORSPACE_SRGB,
++                             STBIR_COLORSPACE_LINEAR,
+                              nullptr)) {
+         return {};
+     }
+@@ -262,10 +263,10 @@
+     sd::Tensor<float> tensor({preprocess_width, preprocess_height, 3, 1});
+     for (int y = 0; y < preprocess_height; ++y) {
+         for (int x = 0; x < preprocess_width; ++x) {
+-            const uint8_t* pixel = resized.data() +
++            const float* pixel = resized.data() +
+                                    (static_cast<size_t>(y) * preprocess_width + x) * 3;
+             for (int channel = 0; channel < 3; ++channel) {
+-                tensor.index(x, y, channel, 0) = static_cast<float>(pixel[channel]) / 255.f;
++                tensor.index(x, y, channel, 0) = pixel[channel] / 255.f;
+             }
+         }
+     }

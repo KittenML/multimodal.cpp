@@ -99,6 +99,7 @@ if [[ $gpu == ios ]]; then
     patches+=(edge_wan_ios_mmap_windows.patch edge_wan_apple_cpu_text.patch edge_wan_ios_cpu_vae.patch)
 fi
 patches+=(edge_umt5_real_prefix.patch)  # umT5 encodes only the real prompt tokens (padding is masked, then zeroed)
+patches+=(edge_ltx_start_image.patch)  # LTX start images larger than the clip are averaged as stored, not in linear light
 patches+=(edge_wan_prompt_clean.patch)  # Wan prompts cleaned like the publisher's (white space, curly quotes, full-width ASCII, HTML entities) and cut at 512 tokens
 if [[ $gpu == cuda && ${MM_EDGE_LTX_COMPACT:-0} != 1 ]]; then
     # Not with MM_EDGE_LTX_COMPACT=1: the LTX residency patches rewrite the same ggml_extend.hpp code.
@@ -266,6 +267,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     # below); auto (set by the catalog): the same, but not under WSL2. Off when unset. Requests it does not support, or that
     # do not fit in memory, stay on the route above. The patch does not apply on the route that streams BF16 weights.
     [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
+    # The distilled LTX-2.5 model's recipe: 8 fixed ancestral steps, then 3 at full size after the x2 latent upscaler.
+    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_distilled.patch edge_ltx_two_pass.patch)
 fi
 # CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
 # does not take keeps ggml's operators.
