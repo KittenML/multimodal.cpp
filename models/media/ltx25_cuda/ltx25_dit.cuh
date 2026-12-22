@@ -420,16 +420,27 @@ struct Work {  // buffers shared by all blocks
         ax = P.get<float>((size_t)B * TA * kDA);
     }
 };
+// Shared memory of one ltx_attn block. sm_90a code runs on compute capability 9.0 only and has a larger layout there.
+// The other code also runs with that size, so a build without sm_90a is safe too.
+template <int DH>
+int attn_shared() {
+    static_assert(sizeof(AttnSh90<DH>) >= sizeof(AttnSh<DH>), "both kernels must fit");
+    int dev = 0, major = 0, minor = 0;
+    LTX_CK(cudaGetDevice(&dev));
+    LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
+    LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
+    return major == 9 && minor == 0 ? sizeof(AttnSh90<DH>) : sizeof(AttnSh<DH>);
+}
 inline void allow_shared_memory() {
     LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiProj>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiResid>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     LTX_CK(
         cudaFuncSetAttribute(ltx_gemm<EpiGelu<XStage>>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
     LTX_CK(
-        cudaFuncSetAttribute(ltx_attn<XStage, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
-    LTX_CK(cudaFuncSetAttribute(ltx_attn<XStage, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
-    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<128>)));
-    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(AttnSh<64>)));
+        cudaFuncSetAttribute(ltx_attn<XStage, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<128>()));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<XStage, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<64>()));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<128>()));
+    LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<64>()));
 }
 
 // BF16 GEMMs on cuBLASLt, sums in F32: y[N][M] = W[M][K] x[N][K]. y is F32, or BF16 after a GELU (tanh form) in F32.
@@ -493,9 +504,10 @@ class Blas {
 };
 
 // One transformer block for a batch of w.B; updates w.vx and w.ax in place.
-// Input: XStage for Q8_0 weights, bf16 for BF16.
+// Input: XStage for Q8_0 weights, bf16 for BF16. A block's last updates also make the first inputs of the next block.
 template <class Input>
-void run_block(const Block& b, const Cond& c, const Work& w, Blas& blas, cudaStream_t st) {
+void run_block(const Block& b, const Block* next, bool first, const Cond& c, const Work& w, Blas& blas,
+               cudaStream_t st) {
     const int B = w.B, TV = w.TV, TA = w.TA, TC = w.TC, DV = kDV, DA = kDA, H = kH;
     constexpr bool kBF16 = std::is_same<Input, bf16>::value;
     auto gemm = [&](const Mat& a, const void* x, int N, auto e) {
@@ -515,15 +527,25 @@ void run_block(const Block& b, const Cond& c, const Work& w, Blas& blas, cudaStr
     };
     auto norm = [&](const float* x, int N, int D, NormOut o, NormOut p = {}) {
         if (kBF16)
-            ltx_norm_mod_bf16<true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
+            ltx_norm_mod_bf16<true><<<N, 128, 0, st>>>(FromState{x, D}, D, p.out ? 2 : 1, o, p);
         else
             ltx_norm_mod<Input, true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
     };
     auto context = [&](const float* x, int N, int D, NormOut o) {
         if (kBF16)
-            ltx_norm_mod_bf16<false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
+            ltx_norm_mod_bf16<false><<<N, 128, 0, st>>>(FromState{x, D}, D, 1, o, NormOut{});
         else
             ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
+    };
+    // the GEMM that updates the state, then the norm that reads it
+    auto update = [&](const Mat& a, const void* x, int N, const EpiResid& e, NormOut o, NormOut p = {}) {
+        if (kBF16 && o.out) {
+            blas.run(a, x, w.y, N, false, st);
+            ltx_norm_mod_bf16<true><<<N, 128, 0, st>>>(FromGemm{w.y, e}, e.D, p.out ? 2 : 1, o, p);
+            return;
+        }
+        gemm(a, x, N, e);
+        if (o.out) norm(e.x, N, e.D, o, p);
     };
     auto norm_rope = [&](int DH, int D, const NormRope& q, const NormRope& k) {
         const auto run = [&](auto* kernel) { kernel<<<q.N + k.N, 128, 0, st>>>(q, k, D); };
@@ -552,60 +574,65 @@ void run_block(const Block& b, const Cond& c, const Work& w, Blas& blas, cudaStr
         const dim3 grid((Tq + 127) / 128, B * H);
         if (!kBF16) norm_rope(p.DH, p.D, q, k);
         if (p.DH == 128)
-            ltx_attn<Input, 128><<<grid, 256, sizeof(AttnSh<128>), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
+            ltx_attn<Input, 128><<<grid, 256, attn_shared<128>(), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
         else
-            ltx_attn<Input, 64><<<grid, 256, sizeof(AttnSh<64>), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
+            ltx_attn<Input, 64><<<grid, 256, attn_shared<64>(), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
     };
-    auto self = [&](const Proj& p, float* x, int T, void* X, void* Y, Ada shift, Ada scale, Ada gate, const float* cs,
-                    const float* sn) {
+    auto self = [&](const Proj& p, float* x, int T, void* X, void* Y, Ada gate, const float* cs, const float* sn,
+                    NormOut o) {
         const int D = p.D;
-        norm(x, B * T, D, {scale, shift, X});
         const NormRope q{w.q, p.qn, cs, sn, w.hq, B * T, T, D}, k{w.k, p.kn, cs, sn, w.hk, B * T, T, D};
         project(p.all, X, B * T, EpiProj{0, D, 2 * D, 3 * D, D, p.DH, T, w.q, w.k, w.g, w.hv, p.b_all}, q, k);
         attention(p, Y, T, T, q, k);
-        gemm(p.out, Y, B * T, EpiResid{x, D, p.b_out, gate});
+        update(p.out, Y, B * T, EpiResid{x, D, p.b_out, gate}, o);
     };
     // X and C: query and context inputs, already normalised and modulated
     auto cross = [&](const Proj& p, float* x, int DX, int Tq, int Tk, void* X, void* C, void* Y, Ada gate,
-                     const float* qc, const float* qs, const float* kc, const float* ks) {
+                     const float* qc, const float* qs, const float* kc, const float* ks, NormOut o, NormOut o2 = {}) {
         const int D = p.D;
         const NormRope q{w.q, p.qn, qc, qs, w.hq, B * Tq, Tq, D}, k{w.k, p.kn, kc, ks, w.hk, B * Tk, Tk, D};
         project(p.qg, X, B * Tq, EpiProj{0, -1, -1, D, D, p.DH, Tq, w.q, nullptr, w.g, nullptr, p.b_qg}, q, k);
         project(p.kv, C, B * Tk, EpiProj{-1, 0, D, -1, D, p.DH, Tk, nullptr, w.k, nullptr, w.hv, p.b_kv}, q, k);
         attention(p, Y, Tq, Tk, q, k);
-        gemm(p.out, Y, B * Tq, EpiResid{x, DX, p.b_out, gate});
+        update(p.out, Y, B * Tq, EpiResid{x, DX, p.b_out, gate}, o, o2);
     };
     auto V = [&](int p) { return Ada{b.sv + p * DV, c.v_mod + p * DV, 9 * DV, c.idx_v}; };
     auto A = [&](int p) { return Ada{b.sa + p * DA, c.a_mod + p * DA, 9 * DA, c.idx_0}; };
     auto CV = [&](int p) { return Ada{b.cv + p * DV, c.v_cmod + p * DV, 4 * DV, c.idx_v}; };
     auto CA = [&](int p) { return Ada{b.ca + p * DA, c.a_cmod + p * DA, 4 * DA, c.idx_0}; };
 
-    // video self-attention, then video to text
-    self(b.v1, w.vx, TV, w.X1, w.X2, V(0), V(1), V(2), c.v_cos, c.v_sin);
-    norm(w.vx, B * TV, DV, {V(7), V(6), w.X1});
+    auto first_v = [&](const Block& n) {
+        return NormOut{{n.sv + DV, c.v_mod + DV, 9 * DV, c.idx_v}, {n.sv, c.v_mod, 9 * DV, c.idx_v}, w.X1};
+    };
+    auto first_a = [&](const Block& n) {
+        return NormOut{{n.sa + DA, c.a_mod + DA, 9 * DA, c.idx_0}, {n.sa, c.a_mod, 9 * DA, c.idx_0}, w.XA1};
+    };
+    if (first) {
+        norm(w.vx, B * TV, DV, first_v(b));
+        norm(w.ax, B * TA, DA, first_a(b));
+    }
+    // video self-attention, then video to text. Both directions between video and audio read the state from after that,
+    // so the two inputs of each stream are made in one pass.
+    self(b.v1, w.vx, TV, w.X1, w.X2, V(2), c.v_cos, c.v_sin, {V(7), V(6), w.X1});
     context(c.v_ctx, B * TC, DV,
             {Ada{b.pv + DV, c.v_pmod + DV, 2 * DV, c.idx_0}, Ada{b.pv, c.v_pmod, 2 * DV, c.idx_0}, w.Xc});
-    cross(b.v2, w.vx, DV, TV, TC, w.X1, w.Xc, w.X2, V(8), nullptr, nullptr, nullptr, nullptr);
+    cross(b.v2, w.vx, DV, TV, TC, w.X1, w.Xc, w.X2, V(8), nullptr, nullptr, nullptr, nullptr, {CV(0), CV(1), w.X1},
+          {CV(2), CV(3), w.Xf});
     // audio self-attention, then audio to text
-    self(b.a1, w.ax, TA, w.XA1, w.XA2, A(0), A(1), A(2), c.a_cos, c.a_sin);
-    norm(w.ax, B * TA, DA, {A(7), A(6), w.XA1});
+    self(b.a1, w.ax, TA, w.XA1, w.XA2, A(2), c.a_cos, c.a_sin, {A(7), A(6), w.XA1});
     context(c.a_ctx, B * TC, DA,
             {Ada{b.pa + DA, c.a_pmod + DA, 2 * DA, c.idx_0}, Ada{b.pa, c.a_pmod, 2 * DA, c.idx_0}, w.Xc});
-    cross(b.a2, w.ax, DA, TA, TC, w.XA1, w.Xc, w.XA2, A(8), nullptr, nullptr, nullptr, nullptr);
-    // Both directions read the state from before audio-to-video, so the two inputs of each stream are made in one pass.
-    norm(w.vx, B * TV, DV, {CV(0), CV(1), w.X1}, {CV(2), CV(3), w.Xf});
-    norm(w.ax, B * TA, DA, {CA(0), CA(1), w.XA1}, {CA(2), CA(3), w.XA2});
+    cross(b.a2, w.ax, DA, TA, TC, w.XA1, w.Xc, w.XA2, A(8), nullptr, nullptr, nullptr, nullptr, {CA(0), CA(1), w.XA1},
+          {CA(2), CA(3), w.XA2});
     cross(b.av, w.vx, DV, TV, TA, w.X1, w.XA1, w.X2, Ada{b.cv + 4 * DV, c.v_cgate, DV, c.idx_0}, c.vc_cos, c.vc_sin,
-          c.ac_cos, c.ac_sin);
+          c.ac_cos, c.ac_sin, {V(4), V(3), w.X1});
     cross(b.va, w.ax, DA, TA, TV, w.XA2, w.Xf, w.XA1, Ada{b.ca + 4 * DA, c.a_cgate, DA, c.idx_0}, c.ac_cos, c.ac_sin,
-          c.vc_cos, c.vc_sin);
+          c.vc_cos, c.vc_sin, {A(4), A(3), w.XA1});
     // feed-forward, video then audio
-    norm(w.vx, B * TV, DV, {V(4), V(3), w.X1});
     gemm_gelu(b.f1, w.X1, B * TV, nullptr);
-    gemm(b.f2, w.Xf, B * TV, EpiResid{w.vx, DV, nullptr, V(5)});
-    norm(w.ax, B * TA, DA, {A(4), A(3), w.XA1});
+    update(b.f2, w.Xf, B * TV, EpiResid{w.vx, DV, nullptr, V(5)}, next ? first_v(*next) : NormOut{});
     gemm_gelu(b.g1, w.XA1, B * TA, b.bg1);
-    gemm(b.g2, w.Xf, B * TA, EpiResid{w.ax, DA, b.bg2, A(5)});
+    update(b.g2, w.Xf, B * TA, EpiResid{w.ax, DA, b.bg2, A(5)}, next ? first_a(*next) : NormOut{});
 }
 
 // ---- outside the blocks ----
@@ -974,8 +1001,10 @@ class Dit {
         ltx_embed<<<w.B * w.TV, 128, 0, st>>>(tmp_, vinb_, vkey_, mark_, w.vx, kDV, w.TV);
         linear(ain_, a_lat, tmp_, kDA, 128, w.TA);
         ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, w.ax, kDA, w.TA);
-        for (const Block& b : b_)
-            bf16_weights() ? run_block<bf16>(b, c, w, blas_, st) : run_block<XStage>(b, c, w, blas_, st);
+        for (int i = 0; i < kBlocks; ++i) {
+            const auto run = bf16_weights() ? run_block<bf16> : run_block<XStage>;
+            run(b_[i], i + 1 < kBlocks ? &b_[i + 1] : nullptr, i == 0, c, w, blas_, st);
+        }
         ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(w.vx, vtab_, v_emb_, c.idx_v, kDV);
         linear(vout_, w.vx, v_vel, 128, kDV, w.B * w.TV);
         ltx_bias_silu<<<w.B * w.TV, 128, 0, st>>>(v_vel, voutb_, 128, 0);

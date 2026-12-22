@@ -150,7 +150,7 @@ On CUDA, `ltx-2.5:bf16` needs about 38 GB of device memory. Use it on a card wit
 
 On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. This needs the whole denoiser and the clip to fit in free memory: about 21 GB for `q8_0` and 38 GB for `bf16` at 768x448 and 49 frames. All other requests run on edge-dit.cpp's denoiser, and the server log names the reason:
 
-- Requests without audio, with a last-frame image or with input audio.
+- Requests with a last-frame image or with input audio.
 - Servers started with `--offload`, when edge-dit.cpp's denoiser fits in that budget. It then stays loaded between clips, for example `q8_0` with `--offload auto` on 32 GB. For our denoiser, leave `--offload` out.
 - With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the 23.3 GiB that `q8_0` may use by default.
 

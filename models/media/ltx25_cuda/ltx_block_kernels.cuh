@@ -191,15 +191,15 @@ struct EpiResid {
                                fmaf(y[i * 4 + 2], w[i].z, a[i].z), fmaf(y[i * 4 + 3], w[i].w, a[i].w));
     }
     // the same for 4 values, after a BF16 GEMM
-    __device__ __forceinline__ void operator()(int m, int n, float4 y) const {
+    __device__ __forceinline__ float4 operator()(int m, int n, float4 y) const {
         float4* p = (float4*)(x + (size_t)n * D + m);
         const float4 a = *p, t = *(const float4*)(gate.t + m), g = *(const float4*)(gate.mod(n) + m);
         if (bias) {
             const float4 b = *(const float4*)(bias + m);
             y = make_float4(y.x + b.x, y.y + b.y, y.z + b.z, y.w + b.w);
         }
-        *p = make_float4(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
-                         fmaf(y.w, t.w + g.w, a.w));
+        return *p = make_float4(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
+                                fmaf(y.w, t.w + g.w, a.w));
     }
 };
 // GELU (tanh form) then quantize for the second feed-forward GEMM: the wide F32 intermediate never touches memory
@@ -474,12 +474,185 @@ struct AttnSh {
         float ep[8][16][DH];
     };
 };
+// The end of an attention kernel: divides by the softmax sums, multiplies by the gate and stores.
+template <class X, int DH>
+__device__ __forceinline__ void attn_store(float (&ep)[8][16][DH], const float* o, float (&sum)[2],
+                                           const float* __restrict__ gate, X* __restrict__ out, int Tq, int H) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, q0 = blockIdx.x * 128, bh = blockIdx.y, r8 = lane >> 2,
+              c4 = lane & 3;
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        sum[h] += __shfl_xor_sync(~0u, sum[h], 1);
+        sum[h] += __shfl_xor_sync(~0u, sum[h], 2);
+        sum[h] = 1.f / sum[h];
+    }
+#pragma unroll
+    for (int j = 0; j < DH / 8; ++j)
+#pragma unroll
+        for (int l = 0; l < 4; ++l) ep[warp][r8 + (l >> 1) * 8][j * 8 + 2 * c4 + (l & 1)] = o[j * 4 + l] * sum[l >> 1];
+    __syncwarp();
+    const int r = lane & 15, t = q0 + warp * 16 + r, b = bh / H, h = bh % H;
+    if (t < Tq) {
+        const int n = b * Tq + t;
+        const float g = gate[(size_t)n * H + h];
+#pragma unroll
+        for (int c = lane >> 4; c < DH / 32; c += 2) {
+            float y[32];
+            rd32(y, &ep[warp][r][c * 32]);
+#pragma unroll
+            for (int i = 0; i < 32; ++i) y[i] *= g;
+            store(out, H * DH, n, h * (DH / 32) + c, y);
+        }
+    }
+}
+
+// ---- 5b. Attention on compute capability 9.0: WGMMA ----
+// The same sums as ltx_attn, bit for bit. WGMMA (PTX ISA 9.7.17) reads its operands straight from shared memory and one
+// instruction serves 4 warps, so K and V are read once for 64 queries instead of once for 16, and no thread issues
+// loads for them. Only code built for sm_90a has it; the launch size is chosen by attn_shared().
+template <int DH>
+struct alignas(1024) AttnSh90 {
+    // 128-byte swizzle: 64 columns of 8 rows are one 1 KB unit, and the 16-byte columns of row r are XORed with r & 7
+    half q[2][DH / 64][64][64];
+    union {
+        struct {
+            half k[kAttnST][DH / 64][64][64], v[kAttnST][DH / 64][64][64];
+        } s;
+        float ep[8][16][DH];
+    };
+};
+#ifdef __CUDA_ARCH_FEAT_SM90_ALL
+constexpr int kAttnBlocks = 2;  // on one SM at the same time: 128 registers a thread
+__device__ __forceinline__ void wg_fence() { asm volatile("wgmma.fence.sync.aligned;" ::: "memory"); }
+__device__ __forceinline__ void wg_finish() {
+    asm volatile("wgmma.commit_group.sync.aligned;\nwgmma.wait_group.sync.aligned 0;" ::: "memory");
+}
+// Matrix descriptor (PTX ISA 9.7.17.5.1.2.2). lead: bytes to the next 64 values of a row, only for a transposed B.
+// The next 8 rows are 1 KB further.
+__device__ __forceinline__ uint64_t wg_desc(const void* p, uint32_t lead = 16) {
+    return (uint64_t)((sh(p) & 0x3FFFF) >> 4) | (uint64_t)(lead >> 4) << 16 | (uint64_t)(1024 >> 4) << 32 | 1ull << 62;
+}
+#define LTX_D4(i) "+f"(d[i]), "+f"(d[i + 1]), "+f"(d[i + 2]), "+f"(d[i + 3])
+#define LTX_D16(i) LTX_D4(i), LTX_D4(i + 4), LTX_D4(i + 8), LTX_D4(i + 12)
+#define LTX_D32(i) LTX_D16(i), LTX_D16(i + 16)
+#define LTX_R32 \
+    "%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15, " \
+    "%16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31"
+#define LTX_R64 LTX_R32 \
+    ", %32, %33, %34, %35, %36, %37, %38, %39, %40, %41, %42, %43, %44, %45, %46, %47, " \
+    "%48, %49, %50, %51, %52, %53, %54, %55, %56, %57, %58, %59, %60, %61, %62, %63"
+// d[64][64] (+)= q[64][16] k[64][16]^T
+__device__ __forceinline__ void wg_qk(float (&d)[32], uint64_t q, uint64_t k, bool add) {
+    asm volatile("{\n.reg .pred p;\nsetp.ne.b32 p, %34, 0;\nwgmma.mma_async.sync.aligned.m64n64k16.f32.f16.f16 {" LTX_R32
+                 "}, %32, %33, p, 1, 1, 0, 0;\n}"
+                 : LTX_D32(0)
+                 : "l"(q), "l"(k), "r"((int)add));
+}
+// d[64][DH] += p[64][16] v[16][DH]
+__device__ __forceinline__ void wg_pv(float (&d)[32], const uint32_t (&p)[4], uint64_t v) {
+    asm volatile("wgmma.mma_async.sync.aligned.m64n64k16.f32.f16.f16 {" LTX_R32
+                 "}, {%32, %33, %34, %35}, %36, 1, 1, 1, 1;"
+                 : LTX_D32(0)
+                 : "r"(p[0]), "r"(p[1]), "r"(p[2]), "r"(p[3]), "l"(v));
+}
+__device__ __forceinline__ void wg_pv(float (&d)[64], const uint32_t (&p)[4], uint64_t v) {
+    asm volatile("wgmma.mma_async.sync.aligned.m64n128k16.f32.f16.f16 {" LTX_R64
+                 "}, {%64, %65, %66, %67}, %68, 1, 1, 1, 1;"
+                 : LTX_D32(0), LTX_D32(32)
+                 : "r"(p[0]), "r"(p[1]), "r"(p[2]), "r"(p[3]), "l"(v));
+}
+template <class X, int DH>
+__device__ __forceinline__ void attn90(AttnSh90<DH>& s, const half* __restrict__ Q, const half* __restrict__ Kp,
+                                       const half* __restrict__ V, const float* __restrict__ gate, X* __restrict__ out,
+                                       int Tq, int Tk, int H) {
+    constexpr int NC = DH / 8, KK = DH / 16, NJ = DH / 8;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, wg = tid >> 7, q0 = blockIdx.x * 128,
+              bh = blockIdx.y, nst = (Tk + 63) / 64, r8 = lane >> 2, c4 = lane & 3;
+    const half *gq = Q + (size_t)bh * Tq * DH, *gk = Kp + (size_t)bh * Tk * DH, *gv = V + (size_t)bh * Tk * DH;
+#pragma unroll
+    for (int i = tid; i < 128 * NC; i += 256) {
+        const int r = i / NC, c = i % NC;
+        cpa16(&s.q[r >> 6][c >> 3][r & 63][((c & 7) ^ (r & 7)) * 8], gq + (size_t)min(q0 + r, Tq - 1) * DH + c * 8);
+    }
+    auto load = [&](int k) {
+#pragma unroll
+        for (int i = tid; i < 64 * NC; i += 256) {
+            const int r = i / NC, c = i % NC;
+            const size_t g = (size_t)min(k * 64 + r, Tk - 1) * DH + c * 8;
+            cpa16(&s.s.k[k % kAttnST][c >> 3][r][((c & 7) ^ (r & 7)) * 8], gk + g);
+            cpa16(&s.s.v[k % kAttnST][c >> 3][r][((c & 7) ^ (r & 7)) * 8], gv + g);
+        }
+        cpa_commit();
+    };
+    float o[NJ * 4], mx[2] = {-1e30f, -1e30f}, sum[2] = {0.f, 0.f};
+#pragma unroll
+    for (int i = 0; i < NJ * 4; ++i) o[i] = 0.f;
+    const float scale = 1.4426950408889634f / sqrtf((float)DH);  // as in ltx_attn
+    load(0);
+    for (int k = 0; k < nst; ++k) {
+        cpa_wait<0>();
+        asm volatile("fence.proxy.async;" ::: "memory");  // what the threads copied is visible to WGMMA
+        __syncthreads();
+        if (k + 1 < nst) load(k + 1);
+        const int st = k % kAttnST;
+        float c[32];
+        wg_fence();
+#pragma unroll
+        for (int i = 0; i < KK; ++i)
+            wg_qk(c, wg_desc(&s.q[wg][i >> 2][0][(i & 3) * 16]), wg_desc(&s.s.k[st][i >> 2][0][(i & 3) * 16]), i > 0);
+        wg_finish();
+        const bool tail = (k + 1) * 64 > Tk;
+        float nm[2] = {mx[0], mx[1]}, ns[2] = {0.f, 0.f};
+#pragma unroll
+        for (int j = 0; j < 32; ++j) {
+            c[j] *= scale;
+            if (tail && k * 64 + (j >> 2) * 8 + 2 * c4 + (j & 1) >= Tk) c[j] = -1e30f;
+        }
+        uint32_t pf[4][4];
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) nm[h] = fmaxf(nm[h], fmaxf(c[j * 4 + h * 2], c[j * 4 + h * 2 + 1]));
+            nm[h] = fmaxf(nm[h], __shfl_xor_sync(~0u, nm[h], 1));
+            nm[h] = fmaxf(nm[h], __shfl_xor_sync(~0u, nm[h], 2));
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const float a = ex2(c[j * 4 + h * 2] - nm[h]), b = ex2(c[j * 4 + h * 2 + 1] - nm[h]);
+                ns[h] += a + b;
+                pf[j >> 1][(j & 1) * 2 + h] = pack2(a, b);
+            }
+            const float f = ex2(mx[h] - nm[h]);
+            sum[h] = fmaf(sum[h], f, ns[h]);
+            mx[h] = nm[h];
+#pragma unroll
+            for (int i = 0; i < NJ; ++i) {
+                o[i * 4 + h * 2] *= f;
+                o[i * 4 + h * 2 + 1] *= f;
+            }
+        }
+        wg_fence();
+#pragma unroll
+        for (int i = 0; i < 4; ++i) wg_pv(o, pf[i], wg_desc(&s.s.v[st][0][i * 16][0], sizeof s.s.v[0][0]));
+        wg_finish();
+        __syncthreads();
+    }
+    attn_store<X, DH>(s.ep, o, sum, gate, out, Tq, H);
+}
+#else
+constexpr int kAttnBlocks = 1;
+#endif
+
+// ---- 5c. Attention elsewhere: mma.sync ----
 // CTA: 128 queries of one head, 8 warps of 16; 64 keys per stage. Row r's 16-byte columns are XORed with r so that
 // ldmatrix hits all banks.
 template <class X, int DH>
-__global__ __launch_bounds__(256, 1) void ltx_attn(const half* __restrict__ Q, const half* __restrict__ Kp,
+__global__ __launch_bounds__(256, kAttnBlocks) void ltx_attn(const half* __restrict__ Q, const half* __restrict__ Kp,
                                                    const half* __restrict__ V, const float* __restrict__ gate,
                                                    X* __restrict__ out, int Tq, int Tk, int H) {
+#ifdef __CUDA_ARCH_FEAT_SM90_ALL
+    extern __shared__ __align__(1024) char sm_[];
+    attn90<X, DH>(*(AttnSh90<DH>*)sm_, Q, Kp, V, gate, out, Tq, Tk, H);
+#else
     extern __shared__ __align__(16) char sm_[];
     AttnSh<DH>& s = *(AttnSh<DH>*)sm_;
     constexpr int NC = DH / 8, KK = DH / 16,
@@ -590,37 +763,28 @@ __global__ __launch_bounds__(256, 1) void ltx_attn(const half* __restrict__ Q, c
             }
         __syncthreads();
     }
-#pragma unroll
-    for (int h = 0; h < 2; ++h) {
-        sum[h] += __shfl_xor_sync(~0u, sum[h], 1);
-        sum[h] += __shfl_xor_sync(~0u, sum[h], 2);
-        sum[h] = 1.f / sum[h];
-    }
-#pragma unroll
-    for (int j = 0; j < NJ; ++j)
-#pragma unroll
-        for (int l = 0; l < 4; ++l) s.ep[warp][r8 + (l >> 1) * 8][j * 8 + 2 * c4 + (l & 1)] = o[j][l] * sum[l >> 1];
-    __syncwarp();
-    const int r = lane & 15, t = q0 + warp * 16 + r, b = bh / H, h = bh % H;
-    if (t < Tq) {
-        const int n = b * Tq + t;
-        const float g = gate[(size_t)n * H + h];
-#pragma unroll
-        for (int c = lane >> 4; c < DH / 32; c += 2) {
-            float y[32];
-            rd32(y, &s.ep[warp][r][c * 32]);
-#pragma unroll
-            for (int i = 0; i < 32; ++i) y[i] *= g;
-            store(out, H * DH, n, h * (DH / 32) + c, y);
-        }
-    }
+    attn_store<X, DH>(s.ep, o[0], sum, gate, out, Tq, H);
+#endif
 }
 
 // ---- 6. BF16: sections 1 and 4 with the threads laid out as in ltx_epilogue ----
 // The arithmetic and the order of the sums are the same, so the results are the same bits.
-template <bool NORM>
-__global__ __launch_bounds__(128) void ltx_norm_mod_bf16(const float* __restrict__ x, int D, int nout, NormOut o0,
-                                                         NormOut o1) {
+// Where the norm reads the state: from memory, or from the GEMM and residual update before it, which saves one read of
+// the whole state.
+struct FromState {
+    const float* x;
+    int D;
+    __device__ __forceinline__ float4 operator()(int m, int n) const { return *(const float4*)(x + (size_t)n * D + m); }
+};
+struct FromGemm {
+    const float* y;
+    EpiResid e;
+    __device__ __forceinline__ float4 operator()(int m, int n) const {
+        return e(m, n, *(const float4*)(y + (size_t)n * e.D + m));
+    }
+};
+template <bool NORM, class From>
+__global__ __launch_bounds__(128) void ltx_norm_mod_bf16(From from, int D, int nout, NormOut o0, NormOut o1) {
     __shared__ __align__(16) float row[4096];
     __shared__ float part[4];
     const int n = blockIdx.x, i = threadIdx.x;
@@ -629,7 +793,7 @@ __global__ __launch_bounds__(128) void ltx_norm_mod_bf16(const float* __restrict
 #pragma unroll
     for (int j = 0; j < 8; ++j)
         if (j * 512 < D) {
-            v[j] = ((const float4*)(x + (size_t)n * D))[j * 128 + i];
+            v[j] = from(j * 512 + i * 4, n);
             if (NORM) ((float4*)row)[j * 128 + i] = v[j];
         }
     if (NORM) {

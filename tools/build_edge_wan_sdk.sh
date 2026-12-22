@@ -16,7 +16,8 @@ case "$gpu" in
         [[ $(uname -s) == Darwin ]] || gpu_flags+=(-DGGML_LLAMAFILE=ON -DGGML_CPU_SGEMM_BLAS=ON)
         ;;
     cuda)
-        arch=${2:-89}
+        # 90 -> 90a: the LTX denoiser's WGMMA attention needs sm_90a. Both run on compute capability 9.0 only.
+        arch=$(sed -E 's/\b90\b/90a/g' <<<"${2:-89}")
         gpu_flags=(-DED_GGML_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=$arch")
         ;;
     rocm)
