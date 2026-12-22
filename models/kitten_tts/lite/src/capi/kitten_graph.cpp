@@ -7,6 +7,7 @@
 //   kt08g_api_version()                  1
 //   kt08g_init("cuda")                   0, or -1 with kt08g_last_error() saying why (no driver, old driver, no GPU)
 //   kt08g_device()                       "<GPU name> (compute capability X.Y, driver CUDA A.B)"
+//   kt08g_set_device(index)              0 / -1; the calling thread's GPU
 //   kt08g_load(arch, weights)            a model, or NULL (kt08g_last_error)
 //   kt08g_set_speed(model, speed)        0 / -1
 //   kt08g_forward(model, n, names, data, sizes)   0 / -1; float32 inputs, shapes from the arch file as in Python
@@ -98,6 +99,11 @@ KT08G_API const char* kt08g_device(void) {
                   driver / 1000, (driver % 1000) / 10);
     text = buf;
     return text.c_str();
+}
+
+KT08G_API int kt08g_set_device(int index) {
+    const cudaError_t e = cudaSetDevice(index);
+    return e == cudaSuccess ? 0 : fail(std::string("cannot use NVIDIA GPU ") + std::to_string(index) + ": " + cudaGetErrorString(e));
 }
 
 KT08G_API void* kt08g_load(const char* arch_path, const char* weights_path) {
