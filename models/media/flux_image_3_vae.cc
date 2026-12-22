@@ -55,6 +55,13 @@ class VaeGraph {
   }
 
   ggml_tensor* normalize(ggml_tensor* input, const std::string& name) const {
+    if (direct_convolution_) {  // GPU ops broadcast per channel: same values without two transposed copies
+      const auto channels = [&](const char* suffix) {
+        return ggml_reshape_3d(context_, weights_.at(name + suffix), 1, 1, input->ne[2]);
+      };
+      auto* norm = ggml_mul(context_, ggml_group_norm(context_, input, 32, 1e-6f), channels(".weight"));
+      return ggml_add(context_, norm, channels(".bias"));
+    }
     auto* norm = channels_first(ggml_group_norm(context_, input, 32, 1e-6f));
     return spatial_first(ggml_add(context_, ggml_mul(context_, norm, weights_.at(name + ".weight")),
                                   weights_.at(name + ".bias")));
