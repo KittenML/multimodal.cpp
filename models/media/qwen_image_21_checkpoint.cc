@@ -263,6 +263,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
                  weight("modulation.1.weight", kChannels, 4 * kChannels),
                  weight("norm_out.linear.weight", kChannels, kChannels),
                  weight("proj_out.weight", kChannels, 64)};
+  bf16_ = !gguf || records.at("transformer_blocks.0.attn.to_q.weight").type == GGML_TYPE_BF16;
   const auto resident = locations.size();
   if (stream_blocks) {
     storage_->host.reset(ggml_init({512 * ggml_tensor_overhead(), nullptr, true}));

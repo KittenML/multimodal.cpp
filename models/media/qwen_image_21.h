@@ -14,6 +14,8 @@ namespace vc::media {
 // CPU transformer then keeps its GGUF BF16 weights instead of expanding them to F32.
 // Set MM_QWEN_IMAGE_CPU_GEMM=0 before launch to force ggml's CPU matmul.
 bool qwen_image_21_cpu_gemm_available();
+// True when round_inputs below makes the CPU GEMM faster.
+bool qwen_image_21_cpu_gemm_rounds();
 
 // weight [in, out] x input [in, tokens] -> [out, tokens] with FP32 accumulation: the CPU projection GEMM for
 // host-resident F32/BF16 weights when available, ggml_mul_mat otherwise.
@@ -110,6 +112,7 @@ struct QwenImage21PrefixKV {
 // transpose_values (CPU only) has queries as GEMM rows (padded to 16) in the attention-value product.
 // rotary_table (CPU GEMM only, from cpu_rotary_table) replaces the graph of small operations by the fused ones in
 // cpu_gemm.h; transpose_values is then unused.
+// round_inputs (CPU only) rounds the inputs of BF16 projections to BF16 where that is faster (cpu_gemm_rounds).
 // Positions hold integer frame, height, and width coordinates for each token.
 // Scale and gate are the (1 + scale) and tanh(gate) rows from qwen_image_21_condition.
 // The additive mask uses [key, query] dimensions and covers text and image blocks.
@@ -127,6 +130,7 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    std::span<ggml_tensor*> capture = {},
                                    bool transpose_values = false,
                                    int64_t flash_queries = 0,
+                                   bool round_inputs = false,
                                    ggml_tensor* rotary_table = nullptr);
 
 struct QwenImage21FeedForwardWeights {
@@ -140,7 +144,8 @@ ggml_tensor* qwen_image_21_feed_forward(ggml_context* context,
                                       ggml_tensor* hidden,
                                       ggml_tensor* scale,
                                       ggml_tensor* gate,
-                                      const QwenImage21FeedForwardWeights& weights);
+                                      const QwenImage21FeedForwardWeights& weights,
+                                      bool round_inputs = false);
 
 struct QwenImage21BlockWeights {
   QwenImage21AttentionWeights attention;
@@ -161,6 +166,7 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
                                      std::span<const QwenImage21PrefixKV> prefixes = {},
                                      std::span<ggml_tensor*> capture = {},
                                      bool transpose_values = false,
-                                     bool flash_attention = false);
+                                     bool flash_attention = false,
+                                     bool round_inputs = false);
 
 }  // namespace vc::media

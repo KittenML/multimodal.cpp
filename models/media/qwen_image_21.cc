@@ -35,9 +35,14 @@ ggml_tensor* linear(ggml_context* context, ggml_tensor* weight, ggml_tensor* inp
 }
 
 // The input of one or more projections, packed once for all of them where the CPU GEMM packs its activations.
-ggml_tensor* projection_input(ggml_context* context, std::initializer_list<const ggml_tensor*> weights, ggml_tensor* input) {
-  const bool gemm = std::all_of(weights.begin(), weights.end(), [&](const auto* weight) { return host_gemm(weight, input); });
-  return gemm ? cpu_gemm_pack_input(context, cpu_gemm_kernel(), input) : input;
+// round_inputs lets BF16 weights use the kernel's BF16 activation mode.
+ggml_tensor* projection_input(ggml_context* context, std::initializer_list<const ggml_tensor*> weights, ggml_tensor* input,
+                              bool round_inputs) {
+  for (const auto* weight : weights) {
+    if (!host_gemm(weight, input)) return input;
+    round_inputs &= weight->type == GGML_TYPE_BF16;
+  }
+  return cpu_gemm_pack_input(context, cpu_gemm_kernel(), input, round_inputs);
 }
 
 ggml_tensor* adaptive_norm(ggml_context* context, ggml_tensor* hidden, ggml_tensor* scale) {
@@ -97,6 +102,8 @@ ggml_tensor* qwen_image_21_linear(ggml_context* context, ggml_tensor* weight, gg
 }
 
 bool qwen_image_21_cpu_gemm_available() { return cpu_gemm_kernel() != CpuGemm::none; }
+
+bool qwen_image_21_cpu_gemm_rounds() { return cpu_gemm_rounds(cpu_gemm_kernel()); }
 
 QwenImage21Sequence qwen_image_21_sequence(std::span<const uint8_t> image_slots,
                                           std::span<const QwenImage21ImageShape> shapes) {
@@ -250,9 +257,11 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    std::span<ggml_tensor*> capture,
                                    bool transpose_values,
                                    int64_t flash_queries,
+                                   bool round_inputs,
                                    ggml_tensor* rotary_table) {
   const int64_t tokens = hidden->ne[1];
-  auto* features = projection_input(context, {weights.query, weights.key, weights.value}, modulated_norm(context, hidden, scale));
+  auto* features = projection_input(context, {weights.query, weights.key, weights.value}, modulated_norm(context, hidden, scale),
+                                    round_inputs);
   if (rotary_table) {
     auto* query = cpu_rotary_heads(context, linear(context, weights.query, features), weights.query_norm, rotary_table);
     auto* key = cpu_rotary_heads(context, linear(context, weights.key, features), weights.key_norm, rotary_table);
@@ -267,7 +276,7 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
     }
     auto* combined = cpu_attention(context, cpu_gemm_kernel(), query, key, value, prefix ? prefix->keys : nullptr,
                                    prefix ? prefix->values : nullptr, mask);
-    auto* projected = linear(context, weights.output, combined);
+    auto* projected = linear(context, weights.output, projection_input(context, {weights.output}, combined, round_inputs));
     return gated_residual(context, hidden, projected, gate);
   }
   const auto project_heads = [&](ggml_tensor* transform, ggml_tensor* normalization) {
@@ -340,11 +349,14 @@ ggml_tensor* qwen_image_21_feed_forward(ggml_context* context,
                                       ggml_tensor* hidden,
                                       ggml_tensor* scale,
                                       ggml_tensor* gate,
-                                      const QwenImage21FeedForwardWeights& weights) {
-  auto* features = projection_input(context, {weights.projection, weights.gate_projection}, modulated_norm(context, hidden, scale));
+                                      const QwenImage21FeedForwardWeights& weights,
+                                      bool round_inputs) {
+  auto* features = projection_input(context, {weights.projection, weights.gate_projection}, modulated_norm(context, hidden, scale),
+                                    round_inputs);
   auto* up = linear(context, weights.projection, features);
   auto* gated = linear(context, weights.gate_projection, features);
-  auto* projected = linear(context, weights.output, ggml_swiglu_split(context, gated, up));
+  auto* projected = linear(context, weights.output, projection_input(context, {weights.output}, ggml_swiglu_split(context, gated, up),
+                                                                      round_inputs));
   return gated_residual(context, hidden, projected, gate);
 }
 
@@ -362,7 +374,8 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
                                      std::span<const QwenImage21PrefixKV> prefixes,
                                      std::span<ggml_tensor*> capture,
                                      bool transpose_values,
-                                     bool flash_attention) {
+                                     bool flash_attention,
+                                     bool round_inputs) {
   // Without text, the image holds only target rows (cached-prefix steps).
   auto* hidden = text ? qwen_image_21_project_input(context, text, image, joint_indices, projection)
                       : linear(context, projection.image_in, image);
@@ -373,8 +386,8 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
     hidden = qwen_image_21_attention(context, hidden, mod[0], mod[1], positions, mask, blocks[i].attention,
                                      prefixes.empty() ? nullptr : &prefixes[i],
                                      capture.empty() ? capture : capture.subspan(i * 2, 2), transpose_values,
-                                     flash_attention && prefixes.empty() ? target_tokens : 0, rotary_table);
-    hidden = qwen_image_21_feed_forward(context, hidden, mod[2], mod[3], blocks[i].feed_forward);
+                                     flash_attention && prefixes.empty() ? target_tokens : 0, round_inputs, rotary_table);
+    hidden = qwen_image_21_feed_forward(context, hidden, mod[2], mod[3], blocks[i].feed_forward, round_inputs);
   }
   return qwen_image_21_project_output(context, hidden, conditioning.embedding, timestep_indices, target_tokens, projection);
 }

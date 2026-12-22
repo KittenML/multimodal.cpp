@@ -646,8 +646,13 @@ struct QwenImage21Pipeline::Model {
     auto* graph = build_graph(operations.get(), next, float_denoise_inputs, cast_denoise_weights, captures,
                               bf16_denoise_gemm);
     Context cached_operations(nullptr, &ggml_free);
-    ggml_cgraph* cached_graph = nullptr;
-    ggml_tensor* cached_next = nullptr;
+    struct Cached {
+      ggml_cgraph* graph;
+      ggml_tensor* next;
+    };
+    std::vector<Cached> cached;  // the cached-prefix step, then its variant with BF16 activations where that is faster
+    // The first quarter of the steps, but at least two, fixes the composition, so it keeps FP32 activations.
+    const int exact_steps = transformer.bf16() && qwen_image_21_cpu_gemm_rounds() ? std::max(2, (steps + 3) / 4) : steps;
     if (cache_prefix) {
       cached_operations = tensor_context(16 << 20);
       auto* ctx = cached_operations.get();
@@ -659,11 +664,15 @@ struct QwenImage21Pipeline::Model {
         target_coordinates[axis] = target_rows(positive_input.coordinates[axis]);
       auto* target_latents = ggml_view_2d(ctx, image, 64, target_tokens, image->nb[1],
                                           (image_tokens - target_tokens) * image->nb[1]);
-      auto* target_prediction = qwen_image_21_transformer(ctx, nullptr, target_latents, nullptr, timesteps,
-          target_rows(positive_input.timestep_indices), target_coordinates, nullptr, target_tokens,  // target rows see every key
-          transformer.projection(), transformer.blocks(), prefixes, {}, transpose_attention_values);
-      cached_next = ggml_add(ctx, target_latents, ggml_mul(ctx, target_prediction, delta));
-      cached_graph = build_graph(ctx, cached_next, float_denoise_inputs, cast_denoise_weights);
+      auto* target_timesteps = target_rows(positive_input.timestep_indices);
+      for (const bool round_inputs : {false, true}) {
+        if (round_inputs && exact_steps >= steps) break;
+        auto* target_prediction = qwen_image_21_transformer(ctx, nullptr, target_latents, nullptr, timesteps, target_timesteps,
+            target_coordinates, nullptr, target_tokens,  // no mask: target rows see every key
+            transformer.projection(), transformer.blocks(), prefixes, {}, transpose_attention_values, false, round_inputs);
+        auto* cached_next = ggml_add(ctx, target_latents, ggml_mul(ctx, target_prediction, delta));
+        cached.push_back({build_graph(ctx, cached_next, float_denoise_inputs, cast_denoise_weights), cached_next});
+      }
     }
     auto storage = allocate(data.get(), backend);
     Workspace workspace(nullptr, &ggml_gallocr_free);
@@ -696,7 +705,15 @@ struct QwenImage21Pipeline::Model {
       stream->prefetch(transformer.block_sources(0));
     }
     // shortcut: the cached-prefix graph always runs on the plain CPU backend (cpu_blas is not used for it).
-    auto cached_workspace = cached_graph ? workspace_for(cached_workspace_, cached_graph) : Workspace(nullptr, &ggml_gallocr_free);
+    if (!cached.empty()) {
+      // Every step copies its result out, so both variants share one workspace. It is sized for the larger one before
+      // either is placed: growing it later would move the tensors of the other.
+      if (!cached_workspace_) cached_workspace_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
+      bool placed = bool(cached_workspace_);
+      for (const auto& variant : cached) placed = placed && ggml_gallocr_reserve(cached_workspace_.get(), variant.graph);
+      for (const auto& variant : cached) placed = placed && ggml_gallocr_alloc_graph(cached_workspace_.get(), variant.graph);
+      if (!placed) throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    }
     upload_denoise_input(positive_input, positive);
     if (negative) upload_denoise_input(negative_input, *negative);
     set(image, image_latents.data());
@@ -709,9 +726,10 @@ struct QwenImage21Pipeline::Model {
       ggml_backend_tensor_set(timesteps, active.data(), 0, sizeof(active));
       const float interval = sigmas[step + 1] - sigmas[step];
       set(delta, &interval);
-      if (step > 0 && cached_graph) {
-        compute(backend, cached_graph);
-        ggml_backend_tensor_copy(cached_next, target);
+      if (step > 0 && !cached.empty()) {
+        const auto& variant = step < exact_steps ? cached.front() : cached.back();
+        compute(backend, variant.graph);
+        ggml_backend_tensor_copy(variant.next, target);
         continue;
       }
       if (staged_block) {
@@ -727,7 +745,7 @@ struct QwenImage21Pipeline::Model {
           if (stream) {
             stream->take();
             if (layer + 1 < transformer.blocks().size()) stream->prefetch(transformer.block_sources(layer + 1));
-            else if (step + 1 < steps && !cached_graph) stream->prefetch(transformer.block_sources(0));
+            else if (step + 1 < steps && cached.empty()) stream->prefetch(transformer.block_sources(0));
           } else {
             transformer.upload_mapped_block(layer);
           }
