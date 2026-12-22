@@ -15,6 +15,7 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <cmath>
 #include <future>
@@ -535,7 +536,19 @@ class EdgeVideoBackend final : public Backend {
     params.frames_ready = [](const ed_video_t* frames, void* start) { (*static_cast<decltype(encode)*>(start))(*frames); };
     params.frames_ready_user_data = &encode;
 #endif
-    if (ed_generate_video(context_.get(), &params, &video) != ED_STATUS_OK) {
+    // The engine counts its steps and has no callback, so they are read while it works.
+    std::promise<void> finished;
+    auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
+      for (int last = 0; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
+        const int step = ed_context_progress_current_step(context_.get());
+        const int steps = ed_context_progress_total_steps(context_.get());
+        if (step > last && step <= steps) worker_.progress(last = step, steps);
+      }
+    });
+    // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.
+    const auto stop = std::shared_ptr<void>(nullptr, [&](void*) { finished.set_value(); });
+    const auto status = ed_generate_video(context_.get(), &params, &video);
+    if (status != ED_STATUS_OK) {
       const auto* message = ed_get_last_error(context_.get());
       throw std::runtime_error(message ? message : "Edge-dit video generation failed");
     }

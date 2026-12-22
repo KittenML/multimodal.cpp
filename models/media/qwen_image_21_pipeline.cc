@@ -785,9 +785,9 @@ struct QwenImage21Pipeline::Model {
 
   std::vector<float> denoise(const DenoiseCondition& positive, const DenoiseCondition* negative,
                              float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
-                             const std::function<void()>& check_cancel) const {
+                             const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
     if (flash_attention && !transformer.uses_mapped_blocks())
-      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel);
+      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel, step_done);
     const int steps = int(sigmas.size()) - 1;
     const int64_t image_tokens = positive.sequence.image_tokens;
     const int64_t target_tokens = positive.sequence.target_tokens;
@@ -972,6 +972,7 @@ struct QwenImage21Pipeline::Model {
       if (step > 0 && cached) {
         compute(backend, cached);
         ggml_backend_tensor_copy(cached_next, target);
+        if (step_done) step_done(step + 1);
         continue;
       }
       if (staged_block) {
@@ -1002,6 +1003,7 @@ struct QwenImage21Pipeline::Model {
         compute(backend, graph);
       }
       ggml_backend_tensor_copy(next, target);
+      if (step_done) step_done(step + 1);
     }
     return read_floats(target);
   }
@@ -1011,7 +1013,7 @@ struct QwenImage21Pipeline::Model {
   // own graph over a shared workspace, so its weights can be resident or arrive in the streaming slot just before it runs.
   std::vector<float> denoise_split(const DenoiseCondition& positive, const DenoiseCondition* negative,
                                    float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
-                                   const std::function<void()>& check_cancel) const {
+                                   const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
     const int steps = int(sigmas.size()) - 1;
     const int64_t target_tokens = positive.sequence.target_tokens;
     const int64_t reference_tokens = positive.sequence.image_tokens - target_tokens;
@@ -1139,6 +1141,7 @@ struct QwenImage21Pipeline::Model {
       }
       submit(end);
       ggml_backend_synchronize(backend);
+      if (step_done) step_done(step + 1);
     }
     memory->ran(graphs);
     return read_floats(target);
@@ -1279,7 +1282,8 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
                                                 const std::function<void()>& check_cancel, std::span<const float> noise,
                                                 std::span<const QwenImage21Reference> references, int output_resolution,
                                                 std::optional<std::string_view> negative_prompt, float guidance_scale,
-                                                std::span<const float> sigmas) const {
+                                                std::span<const float> sigmas,
+                                                const std::function<void(int)>& step_done) const {
   if (prompt.empty() || width < 32 || height < 32 || width > 1024 || height > 1024 ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
@@ -1376,7 +1380,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   if (negative_tokens) negative = condition(*negative_tokens);
   phase("text");
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas);
-  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel);
+  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel, step_done);
   phase("denoise");
   check_cancel();
   auto rgba = model_->decode(latents, grid_width, grid_height);

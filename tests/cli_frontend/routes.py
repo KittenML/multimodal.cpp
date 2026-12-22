@@ -47,7 +47,7 @@ class Runner(BaseHTTPRequestHandler):
     def json_reply(self, body, status=200):
         self.reply(json.dumps(body).encode(), "application/json", status)
 
-    def stream(self, content_type, frames, pause=False, complete=True):
+    def stream(self, content_type, frames, pause=False, complete=True, pause_after=None):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Transfer-Encoding", "chunked")
@@ -59,6 +59,8 @@ class Runner(BaseHTTPRequestHandler):
                 deadline = time.monotonic() + 5
                 while not Path("release-stream").exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
+            if index == pause_after:
+                time.sleep(1.2)  # the progress line starts after half a second
         if complete:
             self.wfile.write(b"0\r\n\r\n")
         else:
@@ -131,8 +133,15 @@ class Runner(BaseHTTPRequestHandler):
     def media(self, body):
         assert body["prompt"] == "a kite" and body["response_format"] == "b64_json", body
         if self.path == "/v1/clips":
-            assert body["model"] == "fake-video" and body["num_frames"] == 9, body
+            assert body["model"] == "fake-video", body
+            if body.get("stream"):  # a terminal follows the steps
+                steps = [b'data: {"type":"video_generation.progress","step":%d,"steps":4}\n\n' % n for n in (1, 2)]
+                result = {"type": "video_generation.completed", "b64_json": base64.b64encode(MP4).decode()}
+                self.stream("text/event-stream", [*steps, b"data: " + json.dumps(result).encode() + b"\n\n"], pause_after=1)
+                return
+            assert body["num_frames"] == 9, body
             assert body["task"] == "i2v" and base64.b64decode(body["image"]) == PNG, body
+            assert "stream" not in body, body
             self.json_reply({"video_b64": base64.b64encode(MP4).decode()})
         else:
             assert body["model"] == "fake-image" and body["seed"] in (42, -1), body
@@ -299,6 +308,22 @@ def test(executable, root):
     assert "seed" not in json.loads(result.stdout), result.stdout
     cli("image", "a kite", "--size", "auto", "-o", "auto.png")
     print("PASS random seed report, output area without a size and automatic size")
+    if os.name != "nt":
+        import pty
+        ours, theirs = pty.openpty()
+        result = subprocess.run([executable, "run", "video", "a kite", "-o", "steps.mp4", "--device", "cpu"],
+                                timeout=15, **dict(options, stderr=theirs))
+        os.close(theirs)
+        shown = b""
+        while select.select([ours], [], [], 0)[0]:
+            try:
+                shown += os.read(ours, 65536)
+            except OSError:
+                break
+        os.close(ours)
+        assert result.returncode == 0 and (root / "steps.mp4").read_bytes() == MP4, shown
+        assert b"[========--------]" in shown and b"step 2 of 4" in shown, shown
+        print("PASS a terminal shows the steps of a video")
 
 
 def test_installed(executable, root, backend="cpu"):

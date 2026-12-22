@@ -316,7 +316,7 @@ class FluxImageBackend final : public Backend {
       caption = boxed ? reconcile_boxes(text, boxes) : text;
     }
     auto output = runtime_.generate(caption, width, height, steps, settings.at("seed").get<uint64_t>(), references, check_cancel,
-                                    {}, settings.at("flow_shift").get<float>());
+                                    {}, settings.at("flow_shift").get<float>(), [&](int step) { queue_.progress(step, steps); });
     check_cancel();
     auto effective = identity_;
     effective.update(settings);

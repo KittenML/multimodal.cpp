@@ -121,9 +121,18 @@ All three routes take a JSON `prompt` and `model`. Optional fields include `size
 
 `seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. A field that the route does not use gets a 400 that names it and lists the accepted ones.
 
+Add `stream:true` to follow the steps. The answer is then a list of server-sent events, one after each step and one with the result in `b64_json`. Video steps shorter than 0.1 s can share one event:
+
+```text
+data: {"step":3,"steps":16,"type":"image_generation.progress"}
+data: {"b64_json":"...","created_at":1797940000,"format":"png","type":"image_generation.completed"}
+```
+
+The names start with `image_edit` for edits and `video_generation` for clips. A request that fails before its first step gets an HTTP error, and one that fails later ends with an `error` event. Closing the connection stops the work.
+
 ### POST /v1/images/generations
 
-Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes`, `flow_shift`, `sigmas` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"`, `output_compression:100` and `stream:false`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.
+Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes`, `flow_shift`, `sigmas` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"` and `output_compression:100`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.
 
 ### POST /v1/images/edits
 

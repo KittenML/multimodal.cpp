@@ -130,6 +130,12 @@ if(Python3_Interpreter_FOUND)
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 30)
   endif()
+  find_package(PNG QUIET)
+  if(TARGET multimodal-server AND PNG_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mm_media_progress COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/media_progress.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_media_progress PROPERTIES LABELS cpu TIMEOUT 30)
+  endif()
 endif()
 
 if(MM_BUILD_CLI AND NOT CMAKE_CROSSCOMPILING)
