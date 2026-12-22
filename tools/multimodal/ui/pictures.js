@@ -1,0 +1,269 @@
+// The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
+import {$, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawEmpty, drop, esc, eventsOf, fields, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, select, soundOf, tool, value, wavHeader} from "./app.js";
+import {micOpen} from "./transcribe.js";
+
+export const PICTURES = {image: "Describe a picture and see it", video: "Describe a scene and watch it"};
+const SHAPES = [["Square", 1], ["Landscape", 4 / 3], ["Portrait", 3 / 4], ["Wide", 16 / 9], ["Tall", 9 / 16]];
+const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // every model takes sides in multiples of 32, and one frame plus a multiple of 8
+const queue = [];
+let now = null; // the one the model is working on
+
+// Size and length
+const ORDER = ["image", "end_image", "audio"]; // the server lists them by name
+const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main).sort(([a], [b]) => ORDER.indexOf(a) - ORDER.indexOf(b));
+const isSound = input => input.types.includes("wav");
+function sizeFor(m, ratio, area = value(m, "width") * value(m, "height")) {
+  const {width, height} = m.params, w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
+  const side = (v, p) => Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / STEP) * STEP));
+  return [side(w, width), side(h, height)];
+}
+const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
+export function drawShapes(m) {
+  const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), fps = frames && value(m, "fps"), now = frames && value(m, "frames");
+  const areas = [1, 2.25, 4].map(k => k * width.default * height.default).filter(area => area <= width.max * height.max);
+  const sizes = [...new Set([[w, h], ...areas.map(area => sizeFor(m, w / h, area))].map(size => size.join(" x ")))].sort((a, b) => a.split(" x ")[0] - b.split(" x ")[0]);
+  const lengths = frames && [...new Set([now, frames.default, ...SECONDS.map(s => 8 * Math.round(fps * s / 8) + 1)])].filter(n => n <= frames.max).sort((a, b) => a - b);
+  const shape = ratio => { const [a, b] = ratio > 1 ? [20, 20 / ratio] : [20 * ratio, 20]; return `<svg class="shape" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - a / 2}" y="${12 - b / 2}" width="${a}" height="${b}" rx="2.5"/></svg>`; };
+  return `<h2>Shape</h2><div class="cards shapes">${SHAPES.map(([name, ratio]) => `<button type="button" id="s-${name}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b>${name}</b></button>`).join("")}</div>
+    <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : ""}</div>`;
+}
+export function pickSize(m, {shape, size, frames}) {
+  if (frames) return set(m, {frames: Number(frames)});
+  const [width, height] = size ? size.split(" x ").map(Number) : sizeFor(m, Number(shape));
+  set(m, {width, height});
+  drawBox();
+}
+
+// What a picture starts from
+const slot = (kind, role, input) => isSound(input) ? "Sound" : role === "end_image" ? "Last frame" : kind === "video" ? "First frame" : "Add a picture";
+export function drawRefs(m) {
+  const {refs} = S[S.kind];
+  $("#refs").innerHTML = roles(m).map(([role, input]) => {
+    const have = refs[role] ?? [], most = input.max_items ?? 1, name = slot(S.kind, role, input);
+    return have.slice(0, most).map((ref, i) => `<div class="shot">${ref.url ? `<img src="${ref.url}" alt="${esc(ref.name)}">` : `${icon("speech")}<span>${esc(ref.name)}</span>`}<button type="button" data-unref="${role} ${i}" aria-label="Remove ${esc(ref.name)}" title="Remove">${icon("close")}</button></div>`).join("")
+      + (have.length < most ? `<label class="shot">${icon(isSound(input) ? "speech" : "image")}<span>${name}</span><input type="file" data-ref="${role}" aria-label="${name}" accept="${isSound(input) ? "audio/*,video/*" : "image/*"}" ${most > 1 ? "multiple" : ""}></label>` : "");
+  }).join("");
+}
+const drawn = blob => createImageBitmap(blob).catch(() => { throw {message: "That file could not be read as a picture.", hint: "Try a PNG, JPEG or WebP file."}; });
+// With no role, the first free place takes the file.
+export async function addRefs(files, role) {
+  const {kind} = S, at = S[kind], m = S.manifests[at.model];
+  at.problem = null;
+  try {
+    for (const file of files) {
+      const sound = /^(audio|video)\//.test(file.type), fits = roles(m).filter(([, input]) => isSound(input) === sound);
+      const to = role ?? (fits.find(([name, input]) => (at.refs[name]?.length ?? 0) < (input.max_items ?? 1)) ?? fits[0])?.[0];
+      if (!to) throw {message: "This model cannot use that file.", hint: "Choose another model, or continue without it."};
+      const most = m.inputs[to].max_items ?? 1, ref = {name: file.name || "Picture", blob: file};
+      if (isSound(m.inputs[to])) await decode(file, 48000).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
+      else {
+        const {width, height} = await drawn(file);
+        if (!Object.values(at.refs).some(list => list.some(ref => ref.url))) { const [w, h] = sizeFor(m, width / height); set(m, {width: w, height: h}); }
+        ref.url = URL.createObjectURL(file);
+      }
+      const list = at.refs[to] ??= [];
+      if (list.length >= most) unref(kind, to, most - 1);
+      list.push(ref);
+    }
+  } catch (error) { at.problem = error.message ? error : {message: String(error), hint: ""}; }
+  if (S.kind === kind) drawBox();
+}
+export function unref(kind, role, i) {
+  const [ref] = S[kind].refs[role].splice(i, 1);
+  if (ref?.url) URL.revokeObjectURL(ref.url);
+}
+// Models refuse pictures of an odd size. A frame fills the video; a picture to change keeps its own shape, up to the largest side.
+// shortcut: ten detailed pictures can pass the 18 MB of one request; send JPEG once the image route takes it.
+async function prepare(m, kind, ref, input, width, height) {
+  if (isSound(input)) { const {pcm} = await decode(ref.blob, 48000); return {name: ref.name, blob: new Blob([wavHeader(pcm.length * 2, 48000), pcm], {type: "audio/wav"})}; }
+  const image = await drawn(ref.blob), most = Math.min(2048, m.params.width.max), k = Math.min(1, most / Math.max(image.width, image.height));
+  const side = v => Math.max(2 * STEP, Math.round(v * k / STEP) * STEP), [w, h] = kind === "video" ? [width, height] : [side(image.width), side(image.height)];
+  return {name: ref.name, blob: await cut(image, image.width, image.height, w, h).convertToBlob({type: "image/png"})};
+}
+function cut(image, from, high, w, h) { // the middle of the picture, in the shape asked for
+  const canvas = new OffscreenCanvas(w, h), k = Math.max(w / from, h / high);
+  canvas.getContext("2d").drawImage(image, (w - from * k) / 2, (h - high * k) / 2, from * k, high * k);
+  return canvas;
+}
+
+// The queue
+const chance = () => Math.floor(Math.random() * 2 ** 31);
+export async function create() {
+  const {kind} = S, at = S[kind], text = $("#text").value.trim(), m = S.manifests[at.model];
+  if (!text) return $("#text").focus();
+  at.problem = null;
+  const all = params(m, true), refs = {};
+  all.seed ??= chance();
+  try {
+    for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all.width, all.height)));
+  } catch (error) { at.problem = error; return drawBox(); }
+  $("#text").value = "";
+  grow();
+  add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, name: m.name, set: all, values: {...S.values[m.id]}, refs, format: m.outputs.default, width: all.width, height: all.height});
+}
+function add(what) {
+  const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
+  S.takes.push(take);
+  queue.push(take);
+  $("#tiles").prepend(tile(take));
+  if (now?.take.kind !== take.kind || current()?.done) select(take);
+  if (matchMedia("(max-width:720px)").matches) $("#stage").scrollIntoView({block: "start"}); // there the results are under the form
+  drawEmpty();
+  drawBox();
+  work();
+}
+async function work() {
+  if (now || !queue.length) return;
+  const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0}, watch = setInterval(tell, 500);
+  isCold(job);
+  redraw(take);
+  try {
+    const m = await manifest(take.model), inputs = {};
+    for (const [role, list] of Object.entries(take.refs)) {
+      const all = await Promise.all(list.map(async ({blob}) => base64(new Uint8Array(await blob.arrayBuffer()))));
+      inputs[role] = m.inputs[role].max_items > 1 ? all : all[0];
+    }
+    const response = await api("/v1/generate", {body: {model: take.key, prompt: take.text, params: {...take.set, stream: true}, inputs}, signal: job.stop.signal});
+    let last;
+    for await (const event of eventsOf(response)) {
+      if (event.error) throw event.error;
+      if (!event.steps) { last = event; continue; }
+      job.at = performance.now();
+      if (!job.step) { job.first = event.step; job.since = job.at; }
+      Object.assign(job, {step: event.step, steps: event.steps});
+      tell();
+    }
+    if (!last?.b64_json) throw {message: "The model stopped before the end.", hint: "Try again, or choose a smaller size."};
+    const file = new Blob([Uint8Array.from(atob(last.b64_json), c => c.charCodeAt(0))], {type: take.kind === "video" ? "video/mp4" : "image/png"});
+    take.took = performance.now() - job.began;
+    Object.assign(take, await look(take.kind, file));
+    take.done = true;
+    await keep(take, file);
+  } catch (error) {
+    drop(take);
+    if (error.name !== "AbortError") {
+      S[take.kind].problem = error.message ? error : {message: String(error), hint: ""};
+      if (S.kind === take.kind && !$("#text").value) { $("#text").value = take.text; grow(); }
+    }
+  }
+  clearInterval(watch);
+  now = null;
+  if (take.done) redraw(take, true);
+  drawBox();
+  work();
+}
+const picture = async (kind, url) => {
+  if (kind === "image") { const image = new Image(); image.src = url; await image.decode(); return image; }
+  const film = document.createElement("video");
+  Object.assign(film, {muted: true, preload: "auto", src: url});
+  await new Promise((done, fail) => { film.onloadeddata = done; film.onerror = fail; });
+  return film;
+};
+async function look(kind, file) { // a small copy for the grid
+  const url = URL.createObjectURL(file);
+  try {
+    const image = await picture(kind, url), width = image.videoWidth ?? image.naturalWidth, height = image.videoHeight ?? image.naturalHeight, k = Math.min(1, 320 / Math.min(width, height));
+    return {width, height, seconds: image.duration ?? 0, thumb: await cut(image, width, height, Math.round(width * k), Math.round(height * k)).convertToBlob({type: "image/webp", quality: .8})};
+  } catch { return {}; } finally { URL.revokeObjectURL(url); } // a browser that cannot open it can still save it
+}
+async function lastFrame(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const film = await picture("video", url);
+    await new Promise(done => { film.onseeked = done; film.currentTime = Math.max(0, film.duration - .01); });
+    return await cut(film, film.videoWidth, film.videoHeight, film.videoWidth, film.videoHeight).convertToBlob({type: "image/png"});
+  } finally { URL.revokeObjectURL(url); }
+}
+
+// Results
+function state(take) {
+  if (now?.take !== take) return "Waiting";
+  if (!now.step) return `${now.cold ? "Loading the model" : "Starting"}, ${clock((performance.now() - now.began) / 1000)}`;
+  if (now.step === now.steps) return "Finishing";
+  const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;
+  return `Step ${now.step} of ${now.steps}` + (left >= 90 ? `, ${Math.round(left / 60)} min left` : left >= 1 ? `, ${Math.round(left)} s left` : "");
+}
+function tell() {
+  if (!now) return;
+  const {take, step, steps = 1} = now;
+  for (const el of document.querySelectorAll(`[data-of="${take.id}"]`)) if (el.tagName === "PROGRESS") el.value = step / steps; else el.textContent = state(take);
+}
+const waiting = take => `<progress data-of="${take.id}" value="${now?.take === take ? now.step / (now.steps ?? 1) : 0}" aria-label="Progress"></progress>`;
+const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : waiting(take);
+function tile(take) {
+  const el = document.createElement("li");
+  el.id = "t-" + take.id;
+  el.innerHTML = `<button type="button" data-tool="select" aria-label="${esc(take.text)}" title="${esc(take.text)}">${inside(take)}${take.seconds ? `<small>${take.seconds.toFixed(1)} s</small>` : ""}</button>`;
+  $("img", el)?.addEventListener("load", event => URL.revokeObjectURL(event.target.src));
+  if (take.id === S.on) el.setAttribute("aria-current", "true");
+  return el;
+}
+export const drawTiles = () => $("#tiles").replaceChildren(...S.takes.filter(t => t.kind === S.kind).reverse().map(tile));
+function redraw(take, fresh) {
+  document.getElementById("t-" + take.id)?.replaceWith(tile(take));
+  if (S.kind === take.kind && S.on === take.id) select(take, take.kind, fresh);
+}
+let shown = "";
+export async function drawStage(fresh) {
+  const take = current(), el = $("#stage"), url = shown;
+  if (!take) el.replaceChildren();
+  else if (!take.done) el.innerHTML = `<div class="wait"><canvas width="${take.width}" height="${take.height}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
+  else {
+    const file = await soundOf(take).catch(() => null);
+    if (current() !== take) return;
+    if (!file) el.innerHTML = "<p>This one is no longer in the browser.</p>";
+    else {
+      shown = URL.createObjectURL(file);
+      el.innerHTML = take.kind === "video" ? `<video src="${shown}" controls loop playsinline></video>` : `<button type="button" data-tool="large" title="Full screen"><img src="${shown}" alt="${esc(take.text)}"></button>`;
+      const film = $("video", el);
+      if (film) film.onerror = () => { el.innerHTML = "<p>This browser cannot play the video. Save the file instead.</p>"; };
+      if (film && fresh && !micOpen()) film.play().catch(() => {});
+    }
+  }
+  if (url && url !== shown) URL.revokeObjectURL(url);
+}
+export const pictureTools = take => tool("again", "Make another") + tool("edit", "Change the prompt") + (take.kind === "image" ? tool("image", "Use as a reference") + tool("video", "Make a video from it") : tool("next", "Continue from the last frame")) + tool("save", `Save ${take.format.toUpperCase()}`);
+export const pictureFacts = take => [take.name, `${take.width} x ${take.height}`, take.seconds && `${take.seconds.toFixed(1)} s long`, take.set.steps && `${take.set.steps} steps`, `seed ${take.set.seed}`, take.took && `made in ${(take.took / 1000).toFixed(1)} s`].filter(Boolean).join(", ");
+
+// Returns nothing where the common tools of every result do the work.
+const start = (kind, blob, name) => { // from a result
+  S[kind].refs.image?.slice().forEach(() => unref(kind, "image", 0));
+  S.kind = kind;
+  location.hash = kind === "image" ? "images" : "video";
+  return addRefs([new File([blob], name, {type: "image/png"})], "image").then(() => $("#text").focus());
+};
+export function usePicture(take, name) {
+  if (name === "cancel") {
+    if (now?.take === take) now.stop.abort(); else { queue.splice(queue.indexOf(take), 1); drop(take); }
+  } else if (name === "again") {
+    if (!S.models.has(take.model) || !has(take.model, take.key.split(":")[1])) note("Download that model again first."); else add({...take, thumb: null, took: 0, set: {...take.set, seed: chance()}});
+  } else if (name === "edit") edit(take);
+  else if (name === "large") { if (document.fullscreenElement) document.exitFullscreen(); else $("#stage").requestFullscreen?.(); }
+  else if (["image", "video", "next", "save"].includes(name)) soundOf(take).then(async file => {
+    if (name === "save") download(file, take.text.slice(0, 40), take.format);
+    else if (name === "next") await start("video", await lastFrame(file), "last-frame.png");
+    else await start(name, file, "picture.png");
+  }).catch(() => note("This one is no longer in the browser."));
+  else return;
+  return true;
+}
+async function edit(take) {
+  if (!S.models.has(take.model)) return note("That model is not in this version.");
+  const at = S[take.kind];
+  S.picked[take.model] = take.key.slice(take.model.length + 1);
+  S.values[take.model] = {...take.values, width: take.set.width, height: take.set.height};
+  for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
+  for (const role in take.refs) at.refs[role] = take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
+  await choose(take.model);
+  $("#text").value = take.text;
+  grow();
+  drawBox();
+  $("#text").focus();
+}
+export function pictureCommand(take, m, view) {
+  const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => name === "seed" || v !== m.params[name].default)), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
+  if (view === "Command") return ["multimodal run", take.key, quote(take.text), ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`].join(" ");
+  const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
+  const body = {model: take.key, prompt: take.text, params: chosen, ...files.length && {inputs}};
+  return `curl ${location.origin}/v1/generate -H 'Content-Type: application/json' -d '${JSON.stringify(body).replaceAll("'", "'\\''")}'`;
+}
