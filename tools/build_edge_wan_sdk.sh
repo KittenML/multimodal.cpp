@@ -234,6 +234,11 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # restores im2col_3d.
     patches+=(edge_wan_cuda_conv3d.patch)
     ggml_patches+=(edge_wan_cuda_conv3d_ggml.patch)
+    # DiT: norm + modulation, Q/K norm + RoPE + head split, GELU and gated residual run as one kernel each and hand the
+    # 16-bit matmuls their inputs directly. With the attention kernel below, sampling 16.2 -> 11.0 s on the 4090 and 13.3 ->
+    # 9.8 s on the 5090. F16 and BF16 weights; ED_CUDA_WAN_FUSED=0 restores the ggml graph.
+    patches+=(edge_wan_cuda_fused_block.patch)
+    ggml_patches+=(edge_wan_cuda_fused_block_ggml.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
