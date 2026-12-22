@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -48,9 +49,11 @@ class WeightRing {
   ggml_backend_t queue() const { return queue_.get(); }
 
   // Uploads every group in order. On the calling thread, before(i) runs ahead of the group's first copy and after(i) once its
-  // last copy is queued; the source bytes of group i are no longer needed then.
+  // last copy is queued; the source bytes of group i are no longer needed then. copied(source, bytes) runs on a worker thread
+  // as soon as the ring holds that piece; it must not throw. Work done there does not hold up the bus, work in after() does.
   template <class Before, class After>
-  void run(std::span<const std::vector<Copy>> groups, const Before& before, const After& after) {
+  void run(std::span<const std::vector<Copy>> groups, const Before& before, const After& after,
+           const std::function<void(const uint8_t*, size_t)>& copied = {}) {
     struct Chunk {
       ggml_tensor* target;
       const uint8_t* source;
@@ -78,6 +81,7 @@ class WeightRing {
         if (stop) return;
         lock.unlock();
         std::memcpy(ring + slot * kChunk, chunks[index].source, chunks[index].bytes);
+        if (copied) copied(chunks[index].source, chunks[index].bytes);
         lock.lock();
         filled[slot] = true;
         changed.notify_all();

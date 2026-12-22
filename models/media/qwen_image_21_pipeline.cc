@@ -796,9 +796,8 @@ class TextEncoder {
       ggml_backend_event_record(half.computed.get(), text_device_);
       const size_t layer = group / 2;
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
-      if (discard_converted_pages_)
-        for (size_t i = 0; i < kTextWeights.size(); ++i)
-          if ((i >= kTextAttentionWeights) == bool(group % 2)) weights_.discard(*sources_[layer][i]);
+    }, [&](const uint8_t* data, size_t bytes) {
+      if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
     });
     ggml_backend_synchronize(text_device_);
     memory.encoded(graphs);
