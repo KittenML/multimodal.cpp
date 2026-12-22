@@ -399,7 +399,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     for (const auto& [name, param] : model->params) {
       if ((explicit_size && (name == "width" || name == "height")) ||
           (explicit_axes && name == "size")) continue;
-      if (!params.contains(name) && !param.def.is_null()) params[name] = param.def;
+      if (params.contains(name)) continue;
+      if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
     warn_low_memory(*model, precision, device, options.offload, id);
   }
