@@ -35,7 +35,10 @@ struct GenerationResult {
 
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream);
 void probe_output(const std::string& output);
-std::string read_input_file(const std::string& path);
+
+// The most that one request may hold, and one with recordings to transcribe: an hour of 16 kHz WAV is 115 MB.
+constexpr std::size_t max_request_mb = 25, max_recording_mb = 256;
+std::string read_input_file(const std::string& path, std::size_t limit_mb = max_request_mb);
 
 GenerationResult generate(const Model& model, const Precision& precision, int port, const json& params, const json& inputs,
                           const std::string& prompt, const std::string& task, std::string output,
