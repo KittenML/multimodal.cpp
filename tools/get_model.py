@@ -1636,9 +1636,11 @@ def qwen_image(backend, destination, precision=None, *, ready=False):
             # Same as the CLI catalog: the 17.5 GB BF16 text encoder loaded whole swapped a 16 GB Mac to death.
             model["options"].update(stream_text_weights=True, discard_text_pages=True, accelerator_vision=False)
         if backend == "rocm":
-            model["options"]["discard_text_pages"] = True
+            # Same as the CLI catalog.
+            model["options"].update(stream_edit_text=False, accelerator_text=True, discard_text_pages=True,
+                                    direct_vae_convolution=True, flash_attention=True)
             if precision in (None, "bf16"):
-                model["options"].update(stream_text_weights=True, stream_edit_text=False)
+                model["options"]["bf16_denoise_gemm"] = True
         (pack / "server.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
         if backend != "cpu":
             # Low-memory setting: denoising blocks and VAE staged from page-locked host memory, vision encoder on CPU.

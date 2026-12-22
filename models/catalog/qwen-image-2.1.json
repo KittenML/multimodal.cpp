@@ -78,10 +78,12 @@
           },
           "rocm": {
             "options": {
-              "stream_edit_text": true,
+              "accelerator_text": true,
               "accelerator_vision": true,
               "device": "ROCm0",
-              "discard_text_pages": true
+              "discard_text_pages": true,
+              "direct_vae_convolution": true,
+              "flash_attention": true
             }
           }
         }
@@ -146,11 +148,13 @@
           },
           "rocm": {
             "options": {
-              "stream_edit_text": false,
+              "accelerator_text": true,
               "accelerator_vision": true,
               "device": "ROCm0",
               "discard_text_pages": true,
-              "stream_text_weights": true
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "bf16_denoise_gemm": true
             }
           }
         }
@@ -207,10 +211,12 @@
           },
           "rocm": {
             "options": {
-              "stream_edit_text": true,
+              "accelerator_text": true,
               "accelerator_vision": true,
               "device": "ROCm0",
-              "discard_text_pages": true
+              "discard_text_pages": true,
+              "direct_vae_convolution": true,
+              "flash_attention": true
             }
           }
         }
