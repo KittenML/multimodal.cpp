@@ -41,8 +41,11 @@ std::map<std::string, GgufRecord, std::less<>> read_gguf_records(const std::file
 // .gguf), without a second weight copy.
 class MiniMaxH3Weights {
  public:
+  // With pinned_host, the tensors that `pinned` selects (all of them without it) are read into page-locked memory; the
+  // others stay mapped.
   explicit MiniMaxH3Weights(const std::filesystem::path& index_or_shard, bool release_pages = false,
-                           ggml_backend_buffer_type_t pinned_host = nullptr);
+                           ggml_backend_buffer_type_t pinned_host = nullptr,
+                           const std::function<bool(std::string_view)>& pinned = {});
   ~MiniMaxH3Weights();
   MiniMaxH3Weights(const MiniMaxH3Weights&) = delete;
   MiniMaxH3Weights& operator=(const MiniMaxH3Weights&) = delete;

@@ -6,7 +6,6 @@
 #include "minimax_h3_vae.h"
 #include "minimax_h3_vision.h"
 #include "minimax_h3_weights.h"
-#include "ggml_weight_stream.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -162,16 +161,16 @@ constexpr std::array kConditionerKeys{
     "self_attn.q_norm.weight", "self_attn.k_norm.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
     "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight"};
 constexpr std::array kImageKeys{
-    "adaln_proj.linear.weight", "adaln_proj.linear.bias", "norm1.weight", "attn.to_q.weight", "attn.to_k.weight",
-    "attn.to_v.weight", "attn.norm_q.weight", "attn.norm_k.weight", "attn.to_out.0.weight", "norm2.weight",
-    "ff.net.0.proj.weight", "ff.net.2.weight"};
+    "norm1.weight", "attn.to_q.weight", "attn.to_k.weight", "attn.to_v.weight", "attn.norm_q.weight",
+    "attn.norm_k.weight", "attn.to_out.0.weight", "norm2.weight", "ff.net.0.proj.weight", "ff.net.2.weight"};
+const std::string kImagePrefix = "transformer_blocks.";
+constexpr const char* kModulationKey = ".adaln_proj.linear";
 
 template<size_t N>
 std::array<ggml_tensor*, N> load_layout(Graph& graph, const MiniMaxH3Weights& model,
-                                       const std::array<const char*, N>& names, const std::string& prefix,
-                                       size_t first = 0) {
+                                       const std::array<const char*, N>& names, const std::string& prefix) {
   std::array<ggml_tensor*, N> dest{};
-  for (size_t part = first; part < N; ++part) dest[part] = graph.weight(model, prefix + names[part]);
+  for (size_t part = 0; part < N; ++part) dest[part] = graph.weight(model, prefix + names[part]);
   return dest;
 }
 
@@ -181,40 +180,203 @@ void load_layer(const MiniMaxH3Weights& model, const std::array<const char*, N>&
   for (size_t part = 0; part < N; ++part) place(model, dest[part], model.at(prefix + names[part]));
 }
 
-MiniMaxH3ImageBlockWeights image_block(const std::array<ggml_tensor*, kImageKeys.size()>& w) {
-  return {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]};
+using ImageLayer = std::array<ggml_tensor*, kImageKeys.size()>;
+
+MiniMaxH3ImageBlockWeights image_block(const ImageLayer& w) {
+  return {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]};
 }
 
-class DenoisingLayerCache {
+// The modulation of every block at every sampling step, computed once. It depends on the fixed schedule and on whether
+// there are reference rows (their timestep is a second one), not on the request.
+class ModulationTable {
  public:
-  DenoisingLayerCache(ggml_backend_t backend, const MiniMaxH3Weights& model, const std::string& prefix, size_t count)
-      : context_(make_context(2 << 20)), storage_(nullptr, ggml_backend_buffer_free), layers_(count) {
-    if (count == 0) return;
-    for (size_t layer = 0; layer < count; ++layer) {
-      for (size_t index = 0; index < kImageKeys.size(); ++index) {
-        const auto name = prefix + std::to_string(layer) + "." + kImageKeys[index];
-        layers_[layer][index] = model.tensor(context_.get(), name, model.at(name).type);
+  ModulationTable(ggml_backend_t backend, const MiniMaxH3Weights& model, bool bf16_activations) {
+    Graph time(backend), modulation(backend);
+    const auto input = linear(time, model, "time_embedder.linear_1");
+    const auto output = linear(time, model, "time_embedder.linear_2");
+    const std::string first = kImagePrefix + "0" + kModulationKey;
+    const MiniMaxH3ImageLinearWeights weights{modulation.weight(model, first + ".weight"), modulation.weight(model, first + ".bias")};
+    struct Case {
+      ggml_tensor *timesteps, *embedding, *input, *output;
+    };
+    std::array<Case, 2> cases;
+    for (size_t references = 0; references < cases.size(); ++references) {
+      auto& entry = cases[references];
+      const int64_t times = references ? 2 : 1;
+      entry.timesteps = time.input(GGML_TYPE_F32, times);
+      entry.embedding = minimax_h3_image_time(time.operations(), entry.timesteps, input, output);
+      entry.input = modulation.input(GGML_TYPE_F32, kTimeWidth, times);
+      entry.output = minimax_h3_image_modulation(modulation.operations(), entry.input, weights, bf16_activations);
+    }
+    time.prepare({cases[0].embedding, cases[1].embedding});
+    modulation.prepare({cases[0].output, cases[1].output}, false);
+    type_ = cases[0].output->type;
+
+    std::array<std::array<std::vector<float>, 2>, kSteps> embeddings;
+    for (size_t step = 0; step < kSteps; ++step) {
+      for (size_t references = 0; references < cases.size(); ++references) {
+        MiniMaxH3ImageLayout layout;
+        layout.reference_rows = references;
+        set_tensor<float>(cases[references].timesteps, minimax_h3_image_step(layout, step).timesteps);
+      }
+      time.run();
+      for (size_t references = 0; references < cases.size(); ++references)
+        embeddings[step][references] = read_tensor(cases[references].embedding);
+    }
+    for (size_t layer = 0; layer < kLayerCount; ++layer) {
+      const auto name = kImagePrefix + std::to_string(layer) + kModulationKey;
+      for (const auto& [tensor, part] : {std::pair{weights.weight, ".weight"}, std::pair{weights.bias, ".bias"}}) {
+        const auto& source = model.at(name + part);
+        model.upload(tensor, source);
+        model.release(source);  // not needed again
+      }
+      for (size_t step = 0; step < kSteps; ++step) {
+        for (size_t references = 0; references < cases.size(); ++references)
+          set_tensor<float>(cases[references].input, embeddings[step][references]);
+        modulation.run();
+        for (size_t references = 0; references < cases.size(); ++references) {
+          auto& values = values_[references][step * kLayerCount + layer];
+          values.resize(ggml_nbytes(cases[references].output));
+          ggml_backend_tensor_get(cases[references].output, values.data(), 0, values.size());
+        }
       }
     }
-    storage_.reset(ggml_backend_alloc_ctx_tensors(context_.get(), backend));
-    if (!storage_) throw std::runtime_error("could not allocate resident MiniMax-H3 denoising layers");
-    for (const auto& layer : layers_)
-      for (auto* tensor : layer) model.upload(tensor, model.at(tensor->name));
   }
 
-  bool copy(size_t layer, const std::array<ggml_tensor*, kImageKeys.size()>& dest) const {
-    if (layer >= layers_.size()) return false;
-    for (size_t index = 0; index < dest.size(); ++index) {
-      if (ggml_backend_buffer_is_host(dest[index]->buffer)) dest[index]->data = layers_[layer][index]->data;
-      else ggml_backend_tensor_copy(layers_[layer][index], dest[index]);
-    }
-    return true;
+  ggml_type type() const { return type_; }
+  void set(ggml_tensor* target, size_t step, size_t layer, bool references) const {
+    const auto& values = values_[references][step * kLayerCount + layer];
+    ggml_backend_tensor_set(target, values.data(), 0, values.size());
   }
 
  private:
-  Context context_;
-  Buffer storage_;
-  std::vector<std::array<ggml_tensor*, kImageKeys.size()>> layers_;
+  ggml_type type_;
+  std::array<std::array<std::vector<uint8_t>, kSteps * kLayerCount>, 2> values_;
+};
+
+// The blocks' weights on a device with its own memory. Resident layers are uploaded while the first step runs and stay; the
+// others take turns in two places, so that the next one crosses the bus while the block computes with the current one.
+// Resident layers are spread evenly over the model: each gives the bus one more block of time for the next upload.
+class DenoisingLayers {
+ public:
+  DenoisingLayers(ggml_backend_t backend, const MiniMaxH3Weights& model) : compute_(backend), model_(model) {
+    if (!model.release_after_upload()) {  // those uploads release mapped pages as soon as they have finished
+      auto* device = ggml_backend_get_device(backend);
+      if (const Event event(ggml_backend_event_new(device)); event) copy_.reset(ggml_backend_dev_init(device, nullptr));
+    }
+    for (auto& place : streamed_) {
+      if (!allocate(place)) throw std::runtime_error("could not allocate MiniMax-H3 denoising layers on the requested device");
+    }
+    for (auto* tensor : streamed_[0].tensors) layer_bytes_ += ggml_nbytes(tensor);
+  }
+  ~DenoisingLayers() {
+    if (copy_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
+  }
+  DenoisingLayers(const DenoisingLayers&) = delete;
+  DenoisingLayers& operator=(const DenoisingLayers&) = delete;
+
+  size_t layer_bytes() const { return layer_bytes_; }
+
+  // Keeps `count` layers, or with `fewer` as many of them as the device has room for.
+  void keep(size_t count, bool fewer) {
+    count = std::min(count, kLayerCount - streamed_.size());  // the last two stay in the places of the streamed ones
+    while (resident_.size() < count) {
+      Place place;
+      if (!allocate(place)) {
+        if (fewer) break;
+        throw std::runtime_error("could not allocate resident MiniMax-H3 denoising layers");
+      }
+      resident_.push_back(std::move(place));
+    }
+  }
+
+  // Tensors for a graph; use() points them at a layer.
+  ImageLayer graph_tensors() {
+    context_ = make_context(kImageKeys.size() * ggml_tensor_overhead());
+    for (size_t i = 0; i < graph_.size(); ++i) graph_[i] = ggml_dup_tensor(context_.get(), streamed_[0].tensors[i]);
+    point_at(streamed_[0]);
+    return graph_;
+  }
+
+  // Makes `layer` the one the next graph run computes with and queues uploads for the `remaining` layers of the request
+  // (this one included). The previous graph run must have finished.
+  void use(size_t layer, size_t remaining) {
+    if (!copy_) remaining = 1;  // nothing to gain from an upload that runs before the block instead of beside it
+    size_t other = kLayerCount;  // the streamed layer that must keep its place
+    for (size_t ahead = 0, streamed = 0; ahead < std::min(remaining, kLayerCount) && streamed < streamed_.size(); ++ahead) {
+      const size_t next = (layer + ahead) % kLayerCount;
+      load(place_of(next, other), next);
+      if (!is_resident(next)) other = next, ++streamed;
+    }
+    const auto& place = place_of(layer, kLayerCount);
+    if (copy_) ggml_backend_event_wait(compute_, place.uploaded.get());
+    point_at(place);
+  }
+
+ private:
+  struct BackendFree { void operator()(ggml_backend_t backend) const { ggml_backend_free(backend); } };
+  struct EventFree { void operator()(ggml_backend_event_t event) const { ggml_backend_event_free(event); } };
+  using Event = std::unique_ptr<ggml_backend_event, EventFree>;
+
+  struct Place {
+    Context context{nullptr, ggml_free};
+    Buffer storage{nullptr, ggml_backend_buffer_free};
+    Event uploaded;
+    ImageLayer tensors{};
+    size_t layer = kLayerCount;  // none
+  };
+
+  static std::string name(size_t layer, size_t part) { return kImagePrefix + std::to_string(layer) + "." + kImageKeys[part]; }
+
+  bool allocate(Place& place) const {
+    place.context = make_context(kImageKeys.size() * ggml_tensor_overhead());
+    for (size_t part = 0; part < place.tensors.size(); ++part)
+      place.tensors[part] = model_.tensor(place.context.get(), name(0, part), model_.at(name(0, part)).type);
+    place.storage.reset(ggml_backend_alloc_ctx_tensors(place.context.get(), compute_));
+    if (copy_) place.uploaded.reset(ggml_backend_event_new(ggml_backend_get_device(compute_)));
+    return place.storage && (!copy_ || place.uploaded);
+  }
+
+  size_t residents_before(size_t layer) const { return layer * resident_.size() / kLayerCount; }
+  bool is_resident(size_t layer) const { return residents_before(layer + 1) > residents_before(layer); }
+
+  // Where `layer` is or, for a streamed one that is nowhere yet, the place that does not hold `other`.
+  Place& place_of(size_t layer, size_t other) {
+    if (is_resident(layer)) return resident_[residents_before(layer)];
+    for (auto& place : streamed_)
+      if (place.layer == layer) return place;
+    return streamed_[streamed_[0].layer == other];
+  }
+
+  void load(Place& place, size_t layer) const {
+    if (place.layer == layer) return;
+    place.layer = layer;
+    for (size_t part = 0; part < place.tensors.size(); ++part) {
+      const auto& source = model_.at(name(layer, part));
+      auto* tensor = place.tensors[part];
+      if (copy_ && source.type == tensor->type && source.bytes == ggml_nbytes(tensor))
+        ggml_backend_tensor_set_async(copy_.get(), tensor, source.data, 0, source.bytes);
+      else
+        model_.upload(tensor, source);  // converts
+    }
+    if (copy_) ggml_backend_event_record(place.uploaded.get(), copy_.get());
+  }
+
+  void point_at(const Place& place) {
+    for (size_t part = 0; part < graph_.size(); ++part) {
+      graph_[part]->data = place.tensors[part]->data;
+      graph_[part]->buffer = place.tensors[part]->buffer;
+    }
+  }
+
+  ggml_backend_t compute_;
+  const MiniMaxH3Weights& model_;
+  size_t layer_bytes_ = 0;
+  std::array<Place, 2> streamed_;
+  std::vector<Place> resident_;
+  Context context_{nullptr, ggml_free};
+  ImageLayer graph_{};
+  std::unique_ptr<ggml_backend, BackendFree> copy_;  // a second queue of the device; destroyed before the places
 };
 
 std::span<const float> embedding_row(const MiniMaxH3Weight& embedding, int32_t token, std::span<float> result) {
@@ -368,22 +530,22 @@ std::vector<float> encode_text(ggml_backend_t backend, const MiniMaxH3Weights& m
   return read_tensor(output);
 }
 
-// Offload: how many denoising layers stay resident. Room = free device memory minus one staging layer and a reserve
-// for the driver and later buffers, capped by an explicit budget (counted against everything already on the device).
+// Offload: how many more denoising layers fit on the device. Room = free device memory minus a reserve for the driver and
+// later buffers, capped by an explicit budget (counted against everything already on the device).
 size_t offload_resident_layers(ggml_backend_t backend, size_t layer_bytes, int64_t budget_mib) {
   size_t free = 0, total = 0;
   ggml_backend_dev_memory(ggml_backend_get_device(backend), &free, &total);
   constexpr size_t kReserve = size_t(1) << 30;
-  size_t room = free > kReserve + layer_bytes ? free - kReserve - layer_bytes : 0;
+  size_t room = free > kReserve ? free - kReserve : 0;
   if (budget_mib > 0) {
     const size_t budget = size_t(budget_mib) << 20, used = total - free;
-    room = std::min(room, budget > used + layer_bytes ? budget - used - layer_bytes : size_t{});
+    room = std::min(room, budget > used ? budget - used : size_t{});
   }
   return std::min(kLayerCount, layer_bytes ? room / layer_bytes : kLayerCount);
 }
 
-void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, std::span<float> patches,
-               std::span<const float> text, const MiniMaxH3ImageLayout& layout, bool resident_activations,
+void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const ModulationTable& modulation,
+               std::span<float> patches, std::span<const float> text, const MiniMaxH3ImageLayout& layout, bool resident_activations,
                size_t resident_denoising_layers, int64_t offload_budget_mib, const std::atomic_bool& cancelled) {
   Graph embed(backend), block(backend), head(backend);
   const size_t tokens = layout.positions.size();
@@ -393,8 +555,8 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, std::span<
   auto* text_tensor = embed.input(GGML_TYPE_F32, kTextWidth, layout.text_rows);
   auto* time_tensor = embed.input(GGML_TYPE_F32, times);
   const std::string refiner = "token_refiner.refiner_blocks.";
-  std::array refiners{image_block(load_layout(embed, model, kImageKeys, refiner + "0.", 2)),
-                      image_block(load_layout(embed, model, kImageKeys, refiner + "1.", 2))};
+  std::array refiners{image_block(load_layout(embed, model, kImageKeys, refiner + "0.")),
+                      image_block(load_layout(embed, model, kImageKeys, refiner + "1."))};
   const MiniMaxH3ImageInputWeights initial{linear(embed, model, "proj_in"), linear(embed, model, "context_embedder"),
       linear(embed, model, "time_embedder.linear_1"), linear(embed, model, "time_embedder.linear_2"), refiners,
       embed.weight(model, "token_refiner.final_norm.weight")};
@@ -403,13 +565,16 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, std::span<
   set_tensor<float>(text_tensor, text);
 
   auto* hidden = block.input(GGML_TYPE_F32, kHiddenWidth, tokens);
-  auto* shared_time = block.input(GGML_TYPE_F32, kTimeWidth, times);
-  auto* modulation = block.input(GGML_TYPE_I32, tokens);
+  auto* block_modulation = block.input(modulation.type(), 6 * kHiddenWidth, 3 * times);
+  auto* modulation_rows = block.input(GGML_TYPE_I32, tokens);
   auto* cosine = block.rotary(96, tokens);
   auto* sine = block.rotary(96, tokens);
-  const std::string prefix = "transformer_blocks.";
-  const auto w = load_layout(block, model, kImageKeys, prefix + "0.");
-  auto* block_result = minimax_h3_image_block(block.operations(), hidden, shared_time, modulation, cosine, sine,
+  // Host-visible memory (CPU, unified memory) holds the weights in place instead (place()).
+  std::unique_ptr<DenoisingLayers> layers;
+  if (!ggml_backend_buft_is_host(ggml_backend_get_default_buffer_type(backend)))
+    layers = std::make_unique<DenoisingLayers>(backend, model);
+  const auto w = layers ? layers->graph_tensors() : load_layout(block, model, kImageKeys, kImagePrefix + "0.");
+  auto* block_result = minimax_h3_image_block(block.operations(), hidden, block_modulation, modulation_rows, cosine, sine,
                                               image_block(w), resident_activations);
   block.prepare({block_result}, false);
   std::vector<float> cos_values(tokens * 96), sin_values(tokens * 96);
@@ -435,55 +600,27 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, std::span<
                                            linear(head, model, "norm_out.linear"), projection};
   auto* velocity = minimax_h3_image_velocity(head.operations(), final_state, final_time, time_rows, layout.text_rows, output);
   head.prepare({velocity});
-  const bool device = !is_cpu_backend(backend);
-  if (offload_budget_mib >= 0 && device) {
-    size_t layer_bytes = 0;
-    for (auto* tensor : w) layer_bytes += ggml_nbytes(tensor);
-    resident_denoising_layers = offload_resident_layers(backend, layer_bytes, offload_budget_mib);
+  if (layers) {
+    const bool automatic = offload_budget_mib >= 0;
+    layers->keep(automatic ? offload_resident_layers(backend, layers->layer_bytes(), offload_budget_mib) : resident_denoising_layers,
+                 automatic);
   }
-  DenoisingLayerCache cache(backend, model, prefix, resident_denoising_layers);
-  // Streamed layers whose stored bytes are the device bytes go through a double-buffered upload: the next layer
-  // copies in while this one computes. Others (dtype conversion, CPU) keep the synchronous load_layer().
-  const auto sources = [&](size_t layer) {
-    std::vector<const void*> result;
-    for (size_t part = 0; part < w.size(); ++part) {
-      const auto& source = model.at(prefix + std::to_string(layer) + "." + kImageKeys[part]);
-      if (source.type != w[part]->type || source.bytes != ggml_nbytes(w[part])) return std::vector<const void*>{};
-      result.push_back(source.data);
-    }
-    return result;
-  };
-  std::unique_ptr<vc::GgmlWeightStream> stream;
-  // Host-visible slots (CPU, unified memory) bind the weights in place instead (place()).
-  // Synchronous uploads release mapped pages only after the device copy has finished.
-  if (!model.release_after_upload() && device && !ggml_backend_buffer_is_host(w[0]->buffer) &&
-      resident_denoising_layers < kLayerCount &&
-      !sources(resident_denoising_layers).empty())
-    stream = std::make_unique<vc::GgmlWeightStream>(backend, std::vector<ggml_tensor*>(w.begin(), w.end()));
-  if (stream) stream->prefetch(sources(resident_denoising_layers));
   std::vector<int32_t> indices(tokens);
   for (size_t step = 0; step < kSteps; ++step) {
     const auto sampling = minimax_h3_image_step(layout, step);
     set_tensor<float>(images, patches);
     set_tensor<float>(time_tensor, sampling.timesteps);
-    set_tensor<int32_t>(modulation, sampling.modulation_rows);
+    set_tensor<int32_t>(modulation_rows, sampling.modulation_rows);
     std::transform(sampling.modulation_rows.begin(), sampling.modulation_rows.end(), indices.begin(),
                    [](int32_t index) { return index / 3; });
     set_tensor<int32_t>(time_rows, indices);
     embed.run();
     ggml_backend_tensor_copy(embedded.packed_hidden, hidden);
-    ggml_backend_tensor_copy(embedded.time_embedding, shared_time);
     for (size_t layer = 0; layer < kLayerCount; ++layer) {
       check_cancelled(cancelled);
-      if (cache.copy(layer, w)) {
-      } else if (stream) {
-        stream->take();
-        // Queue the next streamed layer (the first one of the next step after the last layer) to overlap this one.
-        if (layer + 1 < kLayerCount) stream->prefetch(sources(layer + 1));
-        else if (step + 1 < kSteps) stream->prefetch(sources(resident_denoising_layers));
-      } else {
-        load_layer(model, kImageKeys, prefix + std::to_string(layer) + ".", w);
-      }
+      if (layers) layers->use(layer, (kSteps - step) * kLayerCount - layer);
+      else load_layer(model, kImageKeys, kImagePrefix + std::to_string(layer) + ".", w);
+      modulation.set(block_modulation, step, layer, layout.reference_rows != 0);
       block.run();
       if (layer + 1 < kLayerCount) ggml_backend_tensor_copy(block_result, hidden);
     }
@@ -718,7 +855,9 @@ class MiniMaxH3ImageRuntime::Impl {
         transformer_(weights(model / "transformer_diffusers", "diffusion_pytorch_model.safetensors.index.json"),
                      release_weight_pages && !pin_denoising_weights,
                      pinned_host(backend_.get(), pin_denoising_weights || (offload_budget_mib >= 0 && !release_weight_pages),
-                                 offload_budget_mib >= 0)),
+                                 offload_budget_mib >= 0),
+                     [](std::string_view name) { return name.find(kModulationKey) == std::string_view::npos; }),
+        modulation_(backend_.get(), transformer_, resident_activations),
         vae_(weights(model / "vae_diffusers", "diffusion_pytorch_model.safetensors"), release_weight_pages),
         resident_activations_(resident_activations),
         resident_denoising_layers_(resident_denoising_layers),
@@ -829,7 +968,7 @@ class MiniMaxH3ImageRuntime::Impl {
       for (size_t x = 0; x < grid.width; ++x)
         for (size_t c = 0; c < kChannels; ++c)
           patches[offset + packed(grid, c, y, x)] = noise[c * plane + y * grid.width + x];
-    diffusion(backend_.get(), transformer_, patches, text, layout, resident_activations_, resident_denoising_layers_, offload_budget_mib_, cancelled_);
+    diffusion(backend_.get(), transformer_, modulation_, patches, text, layout, resident_activations_, resident_denoising_layers_, offload_budget_mib_, cancelled_);
     if (!cached && prompt_cache_entries_) {
       computed.key = std::move(key);
       conditioning_.push_front(std::move(computed));
@@ -875,6 +1014,7 @@ class MiniMaxH3ImageRuntime::Impl {
   Backend backend_;
   MiniMaxH3Weights text_;
   MiniMaxH3Weights transformer_;
+  ModulationTable modulation_;
   MiniMaxH3Weights vae_;
   bool resident_activations_;
   size_t resident_denoising_layers_;

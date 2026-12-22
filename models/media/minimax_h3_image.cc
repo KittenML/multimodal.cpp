@@ -54,14 +54,9 @@ class Block {
   Block(ggml_context* context, const MiniMaxH3ImageBlockWeights& weights, bool resident = false)
       : ctx_(context), weights_(weights), bf16_(weights.query->type == GGML_TYPE_BF16), resident_(resident && bf16_) {}
 
-  ggml_tensor* run(ggml_tensor* hidden, ggml_tensor* timesteps, ggml_tensor* modulation_rows,
+  ggml_tensor* run(ggml_tensor* hidden, ggml_tensor* modulation, ggml_tensor* modulation_rows,
                    ggml_tensor* cosine, ggml_tensor* sine) const {
     const auto channels = hidden->ne[0];
-    // The shared timestep embedding stays in FP32 through SiLU. Only its projection inputs are rounded.
-    auto* activated = round(ggml_silu(ctx_, timesteps));
-    auto* projected = project(ctx_, weights_.modulation, activated);
-    auto* modulation = round(ggml_add(ctx_, projected, as_float(ctx_, weights_.modulation_bias)));
-    modulation = ggml_reshape_2d(ctx_, modulation, 6 * channels, kModalities * timesteps->ne[1]);
     const auto select = [&](int part) {
       auto* rows = ggml_view_2d(ctx_, modulation, channels, modulation->ne[1], modulation->nb[1],
                                 part * channels * modulation->nb[0]);
@@ -156,15 +151,33 @@ class Block {
 
 }  // namespace
 
+ggml_tensor* minimax_h3_image_time(ggml_context* context, ggml_tensor* timesteps, const MiniMaxH3ImageLinearWeights& input,
+                                 const MiniMaxH3ImageLinearWeights& output) {
+  auto* features = ggml_timestep_embedding(context, timesteps, 256, 10000);
+  return affine(context, ggml_silu(context, affine(context, features, input)), output);
+}
+
+ggml_tensor* minimax_h3_image_modulation(ggml_context* context, ggml_tensor* time_embedding,
+                                       const MiniMaxH3ImageLinearWeights& weights, bool bf16_activations) {
+  const bool bf16 = weights.weight->type == GGML_TYPE_BF16;
+  const auto round = [&](ggml_tensor* tensor) {
+    return bf16 && bf16_activations ? ggml_cast(context, tensor, GGML_TYPE_BF16) : as_activation(context, tensor, bf16);
+  };
+  // The time embedding stays in FP32 through SiLU. Only the inputs of the projection are rounded.
+  auto* projected = project(context, weights.weight, round(ggml_silu(context, time_embedding)));
+  auto* modulation = round(ggml_add(context, projected, as_float(context, weights.bias)));
+  return ggml_reshape_2d(context, modulation, modulation->ne[0] / kModalities, kModalities * time_embedding->ne[1]);
+}
+
 ggml_tensor* minimax_h3_image_block(ggml_context* context,
                                   ggml_tensor* hidden,
-                                  ggml_tensor* timesteps,
+                                  ggml_tensor* modulation,
                                   ggml_tensor* modulation_rows,
                                   ggml_tensor* cosine,
                                   ggml_tensor* sine,
                                   const MiniMaxH3ImageBlockWeights& weights,
                                   bool bf16_activations) {
-  return Block(context, weights, bf16_activations).run(hidden, timesteps, modulation_rows, cosine, sine);
+  return Block(context, weights, bf16_activations).run(hidden, modulation, modulation_rows, cosine, sine);
 }
 
 MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
@@ -177,9 +190,7 @@ MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
   for (const auto& refiner : weights.text_refiners) text = Block(context, refiner).refine(text);
   text = normalized(context, text, weights.text_norm, bf16);
   auto* patches = as_activation(context, affine(context, image_patches, weights.patch), bf16);
-  auto* time_features = ggml_timestep_embedding(context, timesteps, 256, 10000);
-  auto* time_hidden = ggml_silu(context, affine(context, time_features, weights.time_in));
-  return {ggml_concat(context, text, patches, 1), affine(context, time_hidden, weights.time_out)};
+  return {ggml_concat(context, text, patches, 1), minimax_h3_image_time(context, timesteps, weights.time_in, weights.time_out)};
 }
 
 ggml_tensor* minimax_h3_image_velocity(ggml_context* context,
