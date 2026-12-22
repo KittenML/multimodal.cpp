@@ -455,9 +455,9 @@ class VcBackend final : public Backend {
     req->tts = false;
     req->asr_stream = stream;
     req->input_samples = p.pcm.size();
-    // Cohere and KittenASR copy PCM in asr_submit. Other plugins may read it asynchronously.
+    // Cohere, KittenASR and Nemotron copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
-    const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-");
+    const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-") || plugin_.starts_with("nemotron-");
     if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;
