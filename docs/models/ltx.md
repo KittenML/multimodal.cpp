@@ -30,7 +30,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Image to video
 
-Save a PNG as `day.png` to guide the first frame.
+Save a PNG or JPEG, here `day.png`, to guide the first frame.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --in image=day.png -o guided.mp4
@@ -48,7 +48,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') \
 
 ### Last-frame guidance
 
-Save a PNG as `night.png` to guide the last frame. Pair it with `day.png` to guide both ends of the clip.
+Save a second one, here `night.png`, to guide the last frame. Pair it with `day.png` to guide both ends of the clip.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --in image=day.png --in end_image=night.png -o two-frames.mp4

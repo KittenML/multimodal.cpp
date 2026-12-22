@@ -143,11 +143,19 @@ int main() {
   CHECK(vc::jpeg_scans(kBase) == 1);
   CHECK(vc::jpeg_scans(bytes_of(kProgressive, sizeof(kProgressive))) == 10);
   CHECK(vc::jpeg_scans(kBase.substr(0, 2) + "\x11\x22" + kBase.substr(2)) == 1);  // padding does not hide a scan
+  // 100 scans still decode, 101 are refused: the progressive file's last scan, repeated.
+  const std::string progressive = bytes_of(kProgressive, sizeof(kProgressive));
+  const auto last = progressive.rfind("\xff\xda");
+  const std::string scan = progressive.substr(last, progressive.size() - 2 - last);
+  std::string many = progressive.substr(0, progressive.size() - 2);
+  for (int i = 10; i < 100; ++i) many += scan;
+  std::string allowed = many + "\xff\xd9";
+  CHECK(vc::jpeg_scans(allowed) == 100 && vc::jpeg_to_png(allowed));
+  std::string refused = many + scan + "\xff\xd9";
+  CHECK(!vc::jpeg_to_png(refused));
+  // Scan markers in a comment, or after the image as in a motion photo, are not scans.
   std::string markers;
   for (int i = 0; i < 101; ++i) markers += std::string("\xff\xda\x00\x02", 4);
-  std::string scans = kBase.substr(0, kBase.size() - 2) + markers + "\xff\xd9";
-  CHECK(!vc::jpeg_to_png(scans));
-  // The same bytes in a comment, or after the image as in a motion photo, are not scans.
   const std::string comment = std::string("\xff\xfe", 2) + char((markers.size() + 2) >> 8) +
                               char((markers.size() + 2) & 0xff) + markers;
   CHECK(corners(kBase.substr(0, 2) + comment + kBase.substr(2)) == "32x16 rbgw");

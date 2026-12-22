@@ -12,7 +12,7 @@
   "tasks": ["t2v", "i2v"],
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
-    "image": {"types": ["png"], "tasks": ["i2v"], "required": true, "server": "image"}
+    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2v"], "required": true, "server": "image"}
   },
   "params": {
     "width": {"type": "int", "server": "width", "default": 768, "min": 32, "max": 4096, "step": 32,
