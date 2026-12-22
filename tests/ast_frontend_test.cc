@@ -1,5 +1,6 @@
-// The AST front end against values from torchaudio and the publisher's feature extractor.
+// The AST front end against values from torchaudio and the publisher's feature extractor, and its GELU.
 #include "../models/ast_audioset/frontend.h"
+#include "../models/ast_audioset/gelu.h"
 
 #include "mm_test.h"
 
@@ -62,6 +63,17 @@ TEST(resampling_matches_torchaudio) {
   const auto c = mm_ast::resample_16k(signal(44101, 4410), 44101);
   CHECK(c.size() == 1600);
   for (int i : {1, 7}) CHECK(std::fabs(c[i] - b[i]) < 1e-3f);
+}
+
+TEST(gelu_matches_libm) {
+  std::vector<float> in;
+  for (int i = -12000; i <= 12000; ++i) in.push_back(static_cast<float>(i) * 0.001f);
+  std::vector<float> out(in.size());
+  mm_ast::gelu_erf(in.data(), out.data(), static_cast<int64_t>(in.size()));
+  for (size_t i = 0; i < in.size(); ++i) {
+    const double x = in[i], exact = 0.5 * x * (1 + std::erf(x / std::numbers::sqrt2));
+    CHECK(std::fabs(out[i] - exact) <= 5e-7 * std::max(1.0, std::fabs(x)));
+  }
 }
 
 int main() { return vctest::run_all(); }

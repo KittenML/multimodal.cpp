@@ -1,6 +1,7 @@
 #include "ast.h"
 
 #include "frontend.h"
+#include "gelu.h"
 
 #include <gguf.h>
 
@@ -33,6 +34,12 @@ constexpr float kEps = 1e-12f;
 
 struct Norm { ggml_tensor *w, *b; };
 struct Linear { ggml_tensor *w, *b; };
+
+// One thread's share of a CPU GELU node.
+void gelu_task(ggml_tensor* dst, const ggml_tensor* src, int ith, int nth, void*) {
+  const int64_t n = ggml_nelements(src), begin = n * ith / nth, end = n * (ith + 1) / nth;
+  gelu_erf(static_cast<const float*>(src->data) + begin, static_cast<float*>(dst->data) + begin, end - begin);
+}
 
 }  // namespace
 
@@ -217,6 +224,7 @@ std::vector<float> Model::run(const std::vector<float>& patches) {
       ggml_init({arena.size(), arena.data(), true}), ggml_free);
   ggml_context* c = context.get();
 
+  const bool cpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
   const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, ggml_mul_mat(c, l.w, x), l.b); };
   const auto norm = [&](const Norm& n, ggml_tensor* x) {
     return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), n.w), n.b);
@@ -267,7 +275,8 @@ std::vector<float> Model::run(const std::vector<float>& patches) {
     }
     x = ggml_add(c, leading(x), linear(layer.o, ggml_reshape_2d(c, a, kDim, queries)));
     ggml_tensor* f = linear(layer.up, norm(layer.ffn_norm, x));
-    x = ggml_add(c, x, linear(layer.down, ggml_gelu_erf(c, f)));
+    f = cpu ? ggml_map_custom1(c, f, gelu_task, GGML_N_TASKS_MAX, nullptr) : ggml_gelu_erf(c, f);
+    x = ggml_add(c, x, linear(layer.down, f));
   }
   x = norm(w_->norm, x);
   const auto token = [&](int i) { return ggml_cont(c, ggml_view_2d(c, x, kDim, 1, x->nb[1], i * x->nb[1])); };
