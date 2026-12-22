@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #if defined(__ANDROID__) || defined(MM_QWEN_ROCM)
 #include <chrono>
@@ -43,13 +44,23 @@ extern "C" {
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/registry.h"
+#include "missed_speech.h"
 
 namespace {
 namespace fs = std::filesystem;
 using vc::Status;
 constexpr int kSampleRate = 16000;
 constexpr size_t kMaxSamples = 60 * kSampleRate;
+// Seconds of silence before and after a recording, in the order in which they find the most missed speech.
+constexpr std::pair<double, double> kSilences[] = {{0.25, 0.5}, {0.1, 0.25}};
 
+
+// Silence that was put before a recording is taken out of the times.
+struct Recording {
+  double silence = 0;  // seconds
+  double length = double(kMaxSamples) / kSampleRate + 1;
+  double at(double seconds) const { return std::clamp(seconds - silence, 0.0, length); }
+};
 
 struct TimedWord {
   std::string text;
@@ -173,19 +184,20 @@ NativeNeMo open_native_nemo(const vc::LoadContext& ctx, bool enabled) {
 }
 
 std::vector<vc::EventRecord> nemo_parakeet_segments(const nemo_speech_asr_result* result, std::string_view transcript,
-                                                    bool want_words) {
+                                                    bool want_words, const Recording& recording) {
   if (transcript.empty()) return {};
   const size_t count = nemo_speech_asr_result_word_count(result, 0);
   if (!count) throw std::runtime_error("NeMo Parakeet returned no word timings");
   vc::EventRecord segment;
   segment.text = transcript;
-  segment.t0_ms = nemo_speech_asr_result_word_start_time(result, 0, 0);
+  const auto at = [&](int32_t ms) { return std::llround(recording.at(ms / 1000.0) * 1000); };
+  segment.t0_ms = at(nemo_speech_asr_result_word_start_time(result, 0, 0));
   segment.t1_ms = 0;
   std::string words = "[";
   for (size_t index = 0; index < count; ++index) {
     const char* word = nemo_speech_asr_result_word_text(result, 0, index);
-    const int32_t start = nemo_speech_asr_result_word_start_time(result, 0, index);
-    const int32_t end = nemo_speech_asr_result_word_end_time(result, 0, index);
+    const int64_t start = at(nemo_speech_asr_result_word_start_time(result, 0, index));
+    const int64_t end = at(nemo_speech_asr_result_word_end_time(result, 0, index));
     if (!word || !*word || start < 0 || end < start || end > (kMaxSamples / kSampleRate + 1) * 1000)
       throw std::runtime_error("NeMo Parakeet returned invalid word timings");
     if (end > segment.t1_ms) segment.t1_ms = end;
@@ -271,13 +283,16 @@ void check_speech(speech_status status) {
   throw std::runtime_error(error ? error : "speech.cpp ASR failed");
 }
 
-std::vector<vc::EventRecord> speech_parakeet_segments(const speech_result* result, bool want_words) {
+std::vector<vc::EventRecord> speech_parakeet_segments(const speech_result* result, bool want_words,
+                                                      const Recording& recording = {}) {
   if (const char* reason = speech_result_untimed(result); reason && *reason)
     throw std::runtime_error(reason);
-  auto check_time = [](double start, double end) {
+  auto check_time = [&](double& start, double& end) {
     if (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end < start ||
-        end > kMaxSamples / kSampleRate + 1)
+        end > kMaxSamples / kSampleRate + 2)
       throw std::runtime_error("Parakeet TDT returned invalid timings");
+    start = recording.at(start);
+    end = recording.at(end);
   };
   constexpr std::string_view spaces = " \t\r\n";
   std::vector<vc::EventRecord> segments;
@@ -407,6 +422,7 @@ struct Job {
   std::vector<float> pcm;
   int32_t timestamps = MM_TIMESTAMPS_NONE;
   int cancellation = MM_OK;
+  Recording recording{};
 #if defined(MM_SHERPA_SPEECH_CPP) || defined(MM_QWEN_ROCM)
   std::string prompt{};
 #endif
@@ -875,7 +891,7 @@ class Instance final : public vc::ModelInstance {
 #endif
   }
 
-  std::string transcribe(const Job& job, std::vector<vc::EventRecord>& segments, std::string& fields) {
+  std::string transcribe(const Job& job, std::vector<vc::EventRecord>& segments, std::string& fields, Moments& words) {
 #if defined(MM_SHERPA_SPEECH_CPP)
     if (speech_) {
       speech_request* raw_request = nullptr;
@@ -883,8 +899,7 @@ class Instance final : public vc::ModelInstance {
       SpeechRequest request(raw_request, speech_request_free);
       check_speech(speech_request_set_audio(request.get(), job.pcm.data(), job.pcm.size(), job.rate));
       if (!decode_on_cpu_) check_speech(speech_request_set_bool(request.get(), SPEECH_OPT_DECODE_ON_CPU, 0));
-      if (job.timestamps != MM_TIMESTAMPS_NONE)
-        check_speech(speech_request_set_bool(request.get(), SPEECH_OPT_TIMESTAMPS, 1));
+      if (!qwen_) check_speech(speech_request_set_bool(request.get(), SPEECH_OPT_TIMESTAMPS, 1));
       if (!job.language.empty())
         check_speech(speech_request_set_string(request.get(), SPEECH_OPT_LANGUAGE, job.language.c_str()));
       if (!job.prompt.empty())
@@ -904,7 +919,13 @@ class Instance final : public vc::ModelInstance {
       const char* text = result ? speech_result_text(result) : nullptr;
       if (!text) throw std::runtime_error("speech.cpp returned no transcript");
       if (job.timestamps != MM_TIMESTAMPS_NONE)
-        segments = speech_parakeet_segments(result, job.timestamps == MM_TIMESTAMPS_WORD);
+        segments = speech_parakeet_segments(result, job.timestamps == MM_TIMESTAMPS_WORD, job.recording);
+      for (size_t i = 0; !qwen_ && i < speech_result_token_count(result); ++i) {
+        const char* piece = nullptr;
+        double start = 0, end = 0;
+        check_speech(speech_result_token(result, i, &start, &end, &piece));
+        words.emplace_back(job.recording.at(start), job.recording.at(end));
+      }
       if (qwen_) {
         std::string languages;
         std::string first_language;
@@ -946,7 +967,7 @@ class Instance final : public vc::ModelInstance {
 #if defined(MM_NEMO_ROCM)
     if (native_nemo_) {
       auto options = nemo_speech_asr_recognition_options_default();
-      options.enable_word_time_offsets = job.timestamps != MM_TIMESTAMPS_NONE;
+      options.enable_word_time_offsets = true;
       options.enable_automatic_punctuation = true;
       nemo_speech_asr_result* handle = nullptr;
       const auto status = nemo_speech_asr_recognize_f32(native_nemo_.get(), &options, job.pcm.data(),
@@ -957,14 +978,45 @@ class Instance final : public vc::ModelInstance {
       const char* text = nemo_speech_asr_result_transcript(result.get(), 0);
       if (!text) throw std::runtime_error("NeMo Speech returned no transcript");
       if (job.timestamps != MM_TIMESTAMPS_NONE)
-        segments = nemo_parakeet_segments(result.get(), text, job.timestamps == MM_TIMESTAMPS_WORD);
+        segments = nemo_parakeet_segments(result.get(), text, job.timestamps == MM_TIMESTAMPS_WORD, job.recording);
+      for (size_t i = 0; i < nemo_speech_asr_result_word_count(result.get(), 0); ++i) {
+        words.emplace_back(job.recording.at(nemo_speech_asr_result_word_start_time(result.get(), 0, i) / 1000.0),
+                           job.recording.at(nemo_speech_asr_result_word_end_time(result.get(), 0, i) / 1000.0));
+      }
       return text;
     }
 #endif
     (void)job;
     (void)segments;
+    (void)words;
     throw std::runtime_error("no ASR runtime for this request is enabled in this build");
   }
+
+  // Tries a recording with a second or more of sound without words again, with silence around it, if the deadline leaves
+  // time for a try as long as the first one, which `took` nanoseconds.
+  void find_missed_speech(Job& job, std::string& text, std::vector<vc::EventRecord>& segments, const Moments& words,
+                          int64_t took) {
+    double missed = missed_speech(job.pcm, job.rate, words);
+    if (missed <= 1) return;
+    const auto pcm = job.pcm;
+    for (const auto& [before, after] : kSilences) {
+      if (missed <= 1 || (job.deadline > 0 && vc::monotonic_ns() + took >= job.deadline)) return;
+      job.recording = {before, double(pcm.size()) / job.rate};
+      job.pcm.assign(size_t(before * job.rate), 0.0f);
+      job.pcm.insert(job.pcm.end(), pcm.begin(), pcm.end());
+      job.pcm.resize(job.pcm.size() + size_t(after * job.rate), 0.0f);
+      std::vector<vc::EventRecord> found_segments;
+      std::string fields;
+      Moments found;
+      auto found_text = transcribe(job, found_segments, fields, found);
+      const double left = missed_speech(pcm, job.rate, found);
+      if (left >= missed) continue;
+      missed = left;
+      text = std::move(found_text);
+      segments = std::move(found_segments);
+    }
+  }
+
   void work() {
     while (true) {
       Job job{};
@@ -1013,8 +1065,12 @@ class Instance final : public vc::ModelInstance {
       vc::EventRecord transcript;
       std::vector<vc::EventRecord> segments;
       if (!cancelled && !expired()) {
-        try { transcript.text = transcribe(job, segments, transcript.fields_json); }
-        catch (const std::exception& error) { status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what()); }
+        try {
+          Moments words;
+          const int64_t began = vc::monotonic_ns();
+          transcript.text = transcribe(job, segments, transcript.fields_json, words);
+          if (!qwen_) find_missed_speech(job, transcript.text, segments, words, vc::monotonic_ns() - began);
+        } catch (const std::exception& error) { status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what()); }
       }
       {
         std::lock_guard lock(mutex_);
