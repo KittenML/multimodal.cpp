@@ -306,6 +306,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # eight ggml nodes in F16.
     patches+=(edge_ltx_cuda_sound.patch)
     ggml_patches+=(edge_ltx_cuda_sound_ggml.patch)
+    # LTX video decoder: its 3x3x3 convolutions use the node above. 121 frames at 768x448 then decode in one piece beside
+    # the denoiser on an 80 GB card, so its weights stay loaded. ED_CUDA_CONV3D has no effect on it.
+    patches+=(edge_ltx_cuda_vae_node.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
