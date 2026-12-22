@@ -711,7 +711,10 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
       embed.weight(model, "token_refiner.final_norm.weight")};
   const auto embedded = minimax_h3_image_embed(embed.operations(), images, text_tensor, time_tensor, initial, fused_attention);
   const auto activations = modulation.type();
-  auto* packed_hidden = activations == GGML_TYPE_F32 ? embedded.packed_hidden : ggml_cast(embed.operations(), embedded.packed_hidden, activations);
+  const auto converted = [](Graph& graph, ggml_tensor* tensor, ggml_type type) {
+    return tensor->type == type ? tensor : ggml_cast(graph.operations(), tensor, type);
+  };
+  auto* packed_hidden = converted(embed, embedded.packed_hidden, activations);
   embed.prepare({packed_hidden, embedded.time_embedding});
   set_tensor<float>(text_tensor, text);
 
@@ -751,12 +754,14 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
   const auto projection = linear(head, model, pdd + "0");
   const MiniMaxH3ImageOutputWeights output{head.weight(model, "norm_out.norm.weight"),
                                            linear(head, model, "norm_out.linear"), projection};
-  auto* velocity = minimax_h3_image_velocity(head.operations(), activations == GGML_TYPE_F32 ? final_state : ggml_cast(head.operations(), final_state, GGML_TYPE_F32), final_time, time_rows, layout.text_rows, output);
+  auto* velocity = minimax_h3_image_velocity(head.operations(), converted(head, final_state, GGML_TYPE_F32), final_time, time_rows,
+                                             layout.text_rows, output);
   head.prepare({velocity});
   if (layers) {
     const bool automatic = offload_budget_mib >= 0;
-    layers->keep(automatic ? offload_resident_layers(backend, layers->layer_bytes(), layers->kept_bytes(), offload_budget_mib) : resident_denoising_layers,
-                 automatic);
+    if (automatic)
+      resident_denoising_layers = offload_resident_layers(backend, layers->layer_bytes(), layers->kept_bytes(), offload_budget_mib);
+    layers->keep(resident_denoising_layers, automatic);
   }
   std::vector<int32_t> indices(tokens);
   for (size_t step = 0; step < kSteps; ++step) {
@@ -1158,7 +1163,8 @@ class MiniMaxH3ImageRuntime::Impl {
         for (size_t c = 0; c < kChannels; ++c)
           patches[offset + packed(grid, c, y, x)] = noise[c * plane + y * grid.width + x];
     prepare_modulation();
-    diffusion(backend_.get(), transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(), resident_denoising_layers_, offload_budget_mib_, cancelled_);
+    diffusion(backend_.get(), transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
+              resident_denoising_layers_, offload_budget_mib_, cancelled_);
     if (!cached && prompt_cache_entries_) {
       computed.key = std::move(key);
       conditioning_.push_front(std::move(computed));

@@ -19,6 +19,7 @@
 #if defined(__linux__)
 #include <sched.h>
 #include <sys/syscall.h>
+#include <sys/sysinfo.h>
 #include <sys/uio.h>
 #endif
 
@@ -258,6 +259,13 @@ class MiniMaxH3Weights::Mapping {
     auto* arena = ggml_new_tensor_1d(arena_.get(), GGML_TYPE_I8, int64_t(total));
     registered_ = RegisteredMemory::create(arena_.get(), ggml_backend_buft_get_device(type));
     if (registered_) {
+#if defined(__linux__)
+      // It asks for huge pages. With most of the memory holding file pages the kernel would have to clear room for each of
+      // them, at a tenth of the speed.
+      struct sysinfo memory{};
+      if (sysinfo(&memory) == 0 && uint64_t(memory.freeram) * memory.mem_unit < total + total / 4)
+        madvise(arena->data, total, MADV_NOHUGEPAGE);
+#endif
       fill(arena->data);
       if (!registered_->lock()) registered_.reset();
     }
