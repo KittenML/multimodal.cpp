@@ -313,6 +313,9 @@ if [[ $gpu == rocm ]]; then
     #                           are expanded so both GEMMs stay on the strided-batched BLAS route.
     if [[ $ltx_compact == 1 ]]; then
         patches+=(edge_bf16_act_round_ltx.patch)
+        # Keep Gemma's token table in its file type in host memory and send only the prompt's rows to the GPU, as Metal does
+        # (3,840 MiB F32 for the Q4_K pack); the second patch leaves the table out of the staged weights.
+        patches+=(edge_ltx_gemma_host_embed.patch edge_ltx_gemma_host_embed_stage.patch)
     else
         patches+=(edge_bf16_act_round.patch)
     fi
