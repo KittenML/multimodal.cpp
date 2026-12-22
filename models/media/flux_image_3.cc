@@ -1,5 +1,7 @@
 #include "flux_image_3.h"
 
+#include "fast_f16_sums.h"
+
 #include <ggml-backend.h>
 #include <ggml.h>
 
@@ -405,6 +407,12 @@ void flux_image_3_bfloat16_matmuls(ggml_context* context, ggml_tensor* output) {
     if (!ggml_prec_set_acc(node, GGML_PREC_BF16))
       throw std::runtime_error("GGML refused the BF16 matmul precision for a FLUX matmul");
   }
+}
+
+void flux_image_3_float16_sums(ggml_context* context, ggml_tensor* output) {
+  auto* graph = ggml_new_graph_custom(context, 16384, false);
+  ggml_build_forward_expand(graph, output);
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) allow_float16_sums(ggml_graph_node(graph, i));
 }
 
 }  // namespace vc::media

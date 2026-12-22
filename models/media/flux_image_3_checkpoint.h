@@ -16,8 +16,10 @@ class FluxImage3Checkpoint {
   // cpu_repack (CPU backend, packed storage): Q4_K/Q4_0 matmul weights go to GGML's CPU_REPACK buffer, which interleaves
   // 8 rows at load so the matmuls run as GEMM tiles (ARM dotprod/i8mm, x86 AVX2) instead of one-row dot products.
   // fused: ask for FluxImage3BlockWeights::fused_in (same types and total size); fused() tells whether the file allows it.
+  // float16_blocks: keep the BF16 matrices of the blocks as F16 (same size), for flux_image_3_float16_sums. Those of the
+  // text stream stay BF16: with so few tokens the F16 kernel is slower than the BLAS.
   FluxImage3Checkpoint(const std::filesystem::path& file, ggml_backend* backend, FluxImage3WeightStorage storage,
-                       bool cpu_repack = false, bool fused = false);
+                       bool cpu_repack = false, bool fused = false, bool float16_blocks = false);
   ~FluxImage3Checkpoint();
   FluxImage3Checkpoint(const FluxImage3Checkpoint&) = delete;
   FluxImage3Checkpoint& operator=(const FluxImage3Checkpoint&) = delete;

@@ -1,5 +1,6 @@
 #include "flux_image_3_pipeline.h"
 
+#include "fast_f16_sums.h"
 #include "flux_image_3_text.h"
 #include "flux_image_3_vae.h"
 #include "gpu_scratch.h"
@@ -90,8 +91,9 @@ class Graph {
     ggml_build_forward_expand(graph_, output);
     for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
       auto* node = ggml_graph_node(graph_, i);
-      // FP32 unless a pass already chose BF16 for this matmul (flux_image_3_bfloat16_matmuls)
-      if (node->op == GGML_OP_MUL_MAT && ggml_prec_get_acc(node) != GGML_PREC_BF16) ggml_prec_set_acc(node, GGML_PREC_F32);
+      // FP32 unless a pass already chose for this matmul (flux_image_3_bfloat16_matmuls, flux_image_3_float16_sums)
+      const auto sums = ggml_prec_get_acc(node);
+      if (node->op == GGML_OP_MUL_MAT && sums != GGML_PREC_BF16 && sums != GGML_PREC_F16) ggml_prec_set_acc(node, GGML_PREC_F32);
     }
     if (!inputs_) throw std::runtime_error("FLUX Image graph input allocation failed");
     if (blas) {
@@ -179,8 +181,9 @@ struct FluxImage3Pipeline::Model {
                               stream_text ? (tuning.map_cpu_text ? text_device : device) : nullptr,
                               tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8,
                               tuning.prompt_upsampler),
+        float16_sums(tuning.float16_sums && !tuning.float32_compute && has_fast_f16_sums(device)),
         denoiser(diffusion, device, storage, tuning.cpu_repack,
-                 tuning.fused_attention && !tuning.cpu_repack && !denoiser_blas && flux_image_3_fused_supported(device)),
+                 tuning.fused_attention && !tuning.cpu_repack && !denoiser_blas && flux_image_3_fused_supported(device), float16_sums),
         fused_attention(denoiser.fused()), scratch(device), vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
@@ -297,6 +300,7 @@ struct FluxImage3Pipeline::Model {
     }
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
     if (bfloat16_matmuls && !float32_compute) flux_image_3_bfloat16_matmuls(operations.get(), next);
+    if (float16_sums) flux_image_3_float16_sums(operations.get(), next);
     Graph execution(operations.get(), data.get(), next, backend, scratch, blas);
     const auto zero = qwen_image_21_timestep(0.0f);
     for (size_t i = 0; i < streams.size(); ++i) {
@@ -355,6 +359,7 @@ struct FluxImage3Pipeline::Model {
 
   ggml_backend* backend;
   FluxImage3Text text;
+  bool float16_sums;
   FluxImage3Checkpoint denoiser;
   bool fused_attention;
   mutable GpuScratch scratch;  // of the image backend; one request runs at a time

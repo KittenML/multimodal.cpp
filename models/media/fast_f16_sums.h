@@ -1,0 +1,60 @@
+#pragma once
+
+#include <ggml-alloc.h>
+#include <ggml-backend.h>
+#include <ggml.h>
+
+#include <cstddef>
+#include <memory>
+#include <span>
+#include <stdexcept>
+
+namespace vc::media {
+
+// Whether the backend runs matmuls marked GGML_PREC_F16 in the kernel of tools/ggml_cuda_f16_sums.patch: tensor cores of
+// GeForce GPUs add up products twice as fast in F16 as in FP32. The kernel adds up at most 256 products in F16 and the
+// rest in FP32, and scales its input, so it is closer to FP32 than a BF16 matmul.
+inline bool has_fast_f16_sums(ggml_backend* backend) {
+  auto* device = ggml_backend_get_device(backend);
+  auto* registry = device ? ggml_backend_dev_backend_reg(device) : nullptr;
+  auto* ask = registry ? reinterpret_cast<bool (*)(ggml_backend_dev_t)>(
+                             ggml_backend_reg_get_proc_address(registry, "ggml_backend_dev_fast_f16_sums"))
+                       : nullptr;
+  return ask && ask(device);
+}
+
+// Lets a matmul over an F16 weight or a flash attention add up products in F16. The kernel takes rows of whole 64s, and a
+// single row (time, modulation) is no work for it.
+inline void allow_float16_sums(ggml_tensor* node) {
+  const auto *weight = node->src[0], *input = node->src[1];
+  const bool matmul = node->op == GGML_OP_MUL_MAT && weight->op == GGML_OP_NONE && weight->type == GGML_TYPE_F16 &&
+                      weight->ne[0] % 64 == 0 && input->ne[1] > 1;
+  if ((matmul || node->op == GGML_OP_FLASH_ATTN_EXT) && !ggml_prec_set_acc(node, GGML_PREC_F16))
+    throw std::runtime_error("GGML refused F16 sums");
+}
+
+// Weights for those matmuls: F16 tensors that were filled with the BF16 values of the file, converted where they lie. F16
+// has more mantissa bits than BF16; only values below 6e-5 lose some.
+inline void bfloat16_to_float16_in_place(ggml_backend* backend, std::span<ggml_tensor* const> tensors) {
+  if (tensors.empty()) return;
+  const size_t nodes = 2 * tensors.size() + 8;
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> context(
+      ggml_init({2 * nodes * ggml_tensor_overhead() + ggml_graph_overhead_custom(nodes, false), nullptr, true}), &ggml_free);
+  if (!context) throw std::runtime_error("F16 weight conversion failed");
+  auto* graph = ggml_new_graph_custom(context.get(), nodes, false);
+  for (auto* tensor : tensors) {
+    if (tensor->type != GGML_TYPE_F16 || !ggml_is_contiguous(tensor)) throw std::invalid_argument("not an F16 weight");
+    auto* source = ggml_new_tensor_1d(context.get(), GGML_TYPE_BF16, ggml_nelements(tensor));
+    auto* target = ggml_new_tensor_1d(context.get(), GGML_TYPE_F16, ggml_nelements(tensor));
+    if (ggml_backend_tensor_alloc(tensor->buffer, source, tensor->data) != GGML_STATUS_SUCCESS ||
+        ggml_backend_tensor_alloc(tensor->buffer, target, tensor->data) != GGML_STATUS_SUCCESS)
+      throw std::runtime_error("F16 weight conversion failed");
+    ggml_build_forward_expand(graph, ggml_cpy(context.get(), source, target));
+  }
+  const std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> views(
+      ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
+  if (!views || !ggml_gallocr_alloc_graph(views.get(), graph) || ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS)
+    throw std::runtime_error("F16 weight conversion failed");
+}
+
+}  // namespace vc::media
