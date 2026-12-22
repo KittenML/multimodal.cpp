@@ -315,6 +315,11 @@ if [[ $gpu == rocm ]]; then
     ggml_patches+=(edge_ggml_bf16_gemm_f32_out.patch edge_ggml_hip_bf16_blaslt.patch edge_ggml_bf16_round_fusion.patch
                    edge_ggml_hip_bf16_vec.patch edge_ggml_hip_bf16_batched_cvt.patch
                    edge_ggml_hip_blaslt_bias_fusion.patch)
+    # Wan on Radeon RX 7000 (cooperative matrices), used when the GPU supports the nodes; other GPUs keep the portable graph.
+    # VAE: a 3D convolution kernel without an im2col buffer that also reads the feature cache, upsamples and adds the
+    # shortcut. The whole clip is decoded at once when that fits in memory, else in tiles.
+    patches+=(edge_wan_hip_vae_fused.patch)
+    ggml_patches+=(edge_ggml_hip_conv3d_wmma.patch)
 fi
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
@@ -392,6 +397,7 @@ for patch in ${ggml_patches[@]+"${ggml_patches[@]}"}; do
         edge_ggml_cuda_im2col_3d.patch) printf 'cuda_im2col_3d_columns enabled\n' ;;
         edge_ggml_hip_mmq_bias.patch) printf 'hip_mmq_bias_fusion enabled\n' ;;
         edge_ggml_hip_cpy_index32.patch) printf 'hip_cpy_index32 enabled\n' ;;
+        edge_ggml_hip_conv3d_wmma.patch) printf 'hip_conv3d_wmma enabled\n' ;;
         *) continue ;;
     esac >>"$prefix/share/licenses/edge-dit/revisions.txt"
 done
