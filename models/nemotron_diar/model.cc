@@ -1,0 +1,231 @@
+#include "model.h"
+
+#include "../cohere_asr/pack_file.h"
+
+#include <gguf.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <new>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+
+namespace mm_diar {
+namespace {
+
+constexpr int kHeads = 8, kHeadDim = kDim / kHeads, kHidden = 2048, kLayers = 31;
+constexpr int kHead = 192;  // width of the speaker head
+constexpr float kEps = 1e-5f;
+
+[[noreturn]] void fail(const std::string& what) { throw std::runtime_error("Nemotron diarization pack: " + what); }
+
+struct Norm { ggml_tensor *w, *b; };
+struct Linear { ggml_tensor *w, *b; };  // b is null for the biasless projections
+struct Layer {
+  Norm attn_norm, ffn_norm;
+  Linear q, k, v, o, up, down;
+};
+
+}  // namespace
+
+struct Model::Weights {
+  Linear proj_in, head_proj, upsample, dense, out;
+  Norm input_norm, norm;
+  std::array<Layer, kLayers> layers;
+};
+
+Model::Model(const std::filesystem::path& path, int threads, bool exact_attention, ggml_backend_t backend)
+    : backend_(backend), w_(std::make_unique<Weights>()), exact_attention_(exact_attention) {
+  struct Gguf {
+    gguf_context* p = nullptr;
+    ~Gguf() { if (p) gguf_free(p); }
+  } gguf;
+  try {
+    // The shared loader's own messages name the Cohere pack it was written for.
+    if (!std::filesystem::is_regular_file(path)) fail("cannot open " + path.string());
+    pack_ = std::make_unique<mm_cohere_asr::PackFile>(path);
+    const auto read = [](void* source, void* output, uint64_t offset, size_t length) {
+      return static_cast<const mm_cohere_asr::PackFile*>(source)->read(offset, output, length);
+    };
+    gguf.p = gguf_init_from_callback(read, pack_.get(), 1 << 20, pack_->size(), {true, &weights_context_});
+    if (!gguf.p) fail("not a GGUF file");
+    if (gguf_get_alignment(gguf.p) != 32) fail("bad alignment");
+    const auto architecture = gguf_find_key(gguf.p, "general.architecture");
+    if (architecture < 0 || gguf_get_kv_type(gguf.p, architecture) != GGUF_TYPE_STRING ||
+        std::strcmp(gguf_get_val_str(gguf.p, architecture), "nemotron_diar")) {
+      fail("not a Nemotron diarization pack");
+    }
+
+    // Matmul matrices may be at any precision ggml multiplies; everything else is F32.
+    const auto tensor = [&](const std::string& name, bool matrix, int64_t n0, int64_t n1 = 1, int64_t n2 = 1) {
+      ggml_tensor* t = ggml_get_tensor(weights_context_, name.c_str());
+      const bool type = t && (t->type == GGML_TYPE_F32 ||
+                              (matrix && (t->type == GGML_TYPE_BF16 || t->type == GGML_TYPE_F16 ||
+                                          ggml_is_quantized(t->type))));
+      if (!type || t->ne[0] != n0 || t->ne[1] != n1 || t->ne[2] != n2 || t->ne[3] != 1) {
+        fail("tensor " + name + " is missing or has the wrong type or shape");
+      }
+      return t;
+    };
+    const auto linear = [&](const std::string& name, int64_t in, int64_t out) {
+      return Linear{tensor(name + ".weight", true, in, out), tensor(name + ".bias", false, out)};
+    };
+    const auto unbiased = [&](const std::string& name, int64_t in, int64_t out) {
+      return Linear{tensor(name + ".weight", true, in, out), nullptr};
+    };
+    const auto norm = [&](const std::string& name) {
+      return Norm{tensor(name + ".weight", false, kDim), tensor(name + ".bias", false, kDim)};
+    };
+    w_->proj_in = unbiased("proj_in", kStacked, kDim);
+    w_->input_norm = norm("input_norm");
+    w_->norm = norm("norm");
+    w_->head_proj = linear("head_proj", kDim, kHead);
+    w_->upsample = {tensor("upsample.weight", false, 3, kHead, kStack * kHead),
+                    tensor("upsample.bias", false, kStack * kHead)};
+    w_->dense = linear("classifier.dense", kHead, kHead);
+    w_->out = linear("classifier.out", kHead, kSpeakers);
+    for (int i = 0; i < kLayers; ++i) {
+      const std::string p = "blk." + std::to_string(i) + ".";
+      w_->layers[i] = {norm(p + "attn_norm"),           norm(p + "ffn_norm"),
+                       unbiased(p + "attn_q", kDim, kDim), unbiased(p + "attn_k", kDim, kDim),
+                       unbiased(p + "attn_v", kDim, kDim), linear(p + "attn_o", kDim, kDim),
+                       linear(p + "ffn_up", kDim, kHidden), linear(p + "ffn_down", kHidden, kDim)};
+    }
+    ggml_tensor* silence = tensor("silence_embeds", false, kDim);
+
+    std::vector<mm_cohere_asr::PackTensor> placed;
+    const uint64_t data = gguf_get_data_offset(gguf.p);
+    for (int64_t i = 0; i < gguf_get_n_tensors(gguf.p); ++i) {
+      placed.push_back({ggml_get_tensor(weights_context_, gguf_get_tensor_name(gguf.p, i)),
+                        data + gguf_get_tensor_offset(gguf.p, i)});
+    }
+    std::sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
+    weights_buffer_ = mm_cohere_asr::place_weights(*pack_, placed, weights_context_, backend_);
+    ggml_backend_buffer_set_usage(weights_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+
+    auto* device = ggml_backend_get_device(backend_);
+    if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+      // Looked up at run time: release CPU builds load the backend as a module (GGML_BACKEND_DL).
+      const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
+          ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
+      if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
+      set_threads(backend_, threads);
+    }
+    silence_.resize(kDim);
+    ggml_backend_tensor_get(silence, silence_.data(), 0, ggml_nbytes(silence));
+    allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+  } catch (...) {
+    if (weights_buffer_) ggml_backend_buffer_free(weights_buffer_);
+    if (weights_context_) ggml_free(weights_context_);
+    ggml_backend_free(backend_);
+    throw;
+  }
+}
+
+Model::~Model() {
+  if (allocator_) ggml_gallocr_free(allocator_);
+  if (weights_buffer_) ggml_backend_buffer_free(weights_buffer_);
+  if (weights_context_) ggml_free(weights_context_);
+  ggml_backend_free(backend_);
+}
+
+// shortcut: one stream per graph, built at every step because the frame count moves as the FIFO fills and drains.
+// Batch streams and reuse the graph once a profile shows where the time goes.
+void Model::run(std::span<const float> cached, std::span<const float> mel, int pad, std::vector<float>* embeds,
+                std::vector<float>* logits) {
+  const int64_t old = static_cast<int64_t>(cached.size() / kDim), fresh = static_cast<int64_t>(mel.size() / kStacked);
+  const int64_t n = old + fresh, keys = n - pad;
+  constexpr size_t kNodes = 4096;
+  static thread_local std::vector<uint8_t> arena(ggml_tensor_overhead() * kNodes +
+                                                 ggml_graph_overhead_custom(kNodes, false));
+  std::unique_ptr<ggml_context, void (*)(ggml_context*)> context(
+      ggml_init({arena.size(), arena.data(), true}), ggml_free);
+  ggml_context* c = context.get();
+
+  const auto linear = [&](const Linear& l, ggml_tensor* x) {
+    ggml_tensor* y = ggml_mul_mat(c, l.w, x);
+    return l.b ? ggml_add(c, y, l.b) : y;
+  };
+  const auto norm = [&](const Norm& m, ggml_tensor* x) {
+    return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), m.w), m.b);
+  };
+  const auto input = [&](ggml_tensor* t) {
+    ggml_set_input(t);
+    return t;
+  };
+
+  ggml_tensor* frames = input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kStacked, fresh));
+  ggml_tensor* embed = linear(w_->proj_in, frames);  // [dim, fresh]
+  ggml_set_output(embed);
+  ggml_tensor* state = old ? input(ggml_new_tensor_2d(c, GGML_TYPE_F32, kDim, old)) : nullptr;
+  ggml_tensor* positions = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, n));  // restart at 0 every step
+  ggml_tensor* x = norm(w_->input_norm, state ? ggml_concat(c, state, embed, 1) : embed);  // [dim, n]
+
+  const float scale = 1.f / std::sqrt(static_cast<float>(kHeadDim));
+  for (const Layer& layer : w_->layers) {
+    ggml_tensor* normed = norm(layer.attn_norm, x);
+    // [dim, n] -> [head dim, heads, n], rotated for q and k (split halves, over the whole head) -> [head dim, n, heads]
+    const auto heads = [&](const Linear& l, bool rotate) {
+      ggml_tensor* t = ggml_reshape_3d(c, linear(l, normed), kHeadDim, kHeads, n);
+      if (rotate) {
+        t = ggml_rope_ext(c, t, positions, nullptr, kHeadDim, GGML_ROPE_TYPE_NEOX, 0, 10000.f, 1.f, 0.f, 1.f, 0.f, 0.f);
+      }
+      return ggml_cont(c, ggml_permute(c, t, 0, 2, 1, 3));
+    };
+    ggml_tensor* q = heads(layer.q, true);
+    // Padding sits at the end, so attending to the first keys frames leaves it out.
+    const auto kept = [&](ggml_tensor* t) {
+      return pad ? ggml_cont(c, ggml_view_3d(c, t, kHeadDim, keys, kHeads, t->nb[1], t->nb[2], 0)) : t;
+    };
+    ggml_tensor* k = kept(heads(layer.k, true));
+    ggml_tensor* v = kept(heads(layer.v, false));
+    ggml_tensor* a;
+    if (exact_attention_) {
+      // Scale the queries, not the much larger weights: 1/8 is a power of two, so the result is bit for bit the same.
+      ggml_tensor* weights = ggml_soft_max_inplace(c, ggml_mul_mat(c, k, ggml_scale(c, q, scale)));  // [keys, n, heads]
+      ggml_tensor* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
+      a = ggml_cont(c, ggml_permute(c, ggml_mul_mat(c, vt, weights), 0, 2, 1, 3));
+    } else {
+      a = ggml_flash_attn_ext(c, q, k, v, nullptr, scale, 0.0f, 0.0f);  // [head dim, heads, n]
+    }
+    x = ggml_add(c, x, linear(layer.o, ggml_reshape_2d(c, a, kDim, n)));
+    x = ggml_add(c, x, linear(layer.down, ggml_gelu_erf(c, linear(layer.up, norm(layer.ffn_norm, x)))));
+  }
+
+  // The head: a 3-tap convolution (zero padded) makes 8 sub-frames of each 80 ms frame, then a two-layer classifier.
+  ggml_tensor* h = linear(w_->head_proj, norm(w_->norm, x));  // [head, n]
+  h = ggml_reshape_3d(c, ggml_cont(c, ggml_transpose(c, h)), n, kHead, 1);
+  // An F32 im2col: ggml_conv_1d would round the activations to F16.
+  ggml_tensor* columns = ggml_im2col(c, w_->upsample.w, h, 1, 0, 1, 0, 1, 0, false, GGML_TYPE_F32);  // [3 head, n]
+  ggml_tensor* up = ggml_mul_mat(c, ggml_reshape_2d(c, w_->upsample.w, 3 * kHead, kStack * kHead),
+                                 ggml_reshape_2d(c, columns, 3 * kHead, n));  // [8 head, n]
+  up = ggml_reshape_2d(c, ggml_add(c, up, w_->upsample.b), kHead, kStack * n);
+  ggml_tensor* out = linear(w_->out, ggml_relu(c, linear(w_->dense, ggml_relu(c, up))));  // [speakers, 8 n]
+  ggml_set_output(out);
+
+  ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
+  ggml_build_forward_expand(graph, out);
+  if (!ggml_gallocr_alloc_graph(allocator_, graph)) {
+    // A failed reserve keeps the graph's shape without a buffer, and the next run would use it: start over.
+    ggml_gallocr_free(allocator_);
+    allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+    throw std::runtime_error("cannot allocate the diarization graph");
+  }
+  ggml_backend_tensor_set(frames, mel.data(), 0, ggml_nbytes(frames));
+  if (state) ggml_backend_tensor_set(state, cached.data(), 0, ggml_nbytes(state));
+  std::vector<int32_t> index(static_cast<size_t>(n));
+  std::iota(index.begin(), index.end(), 0);
+  ggml_backend_tensor_set(positions, index.data(), 0, ggml_nbytes(positions));
+  if (ggml_backend_graph_compute(backend_, graph) != GGML_STATUS_SUCCESS) {
+    throw std::runtime_error("diarization graph compute failed");
+  }
+  embeds->resize(static_cast<size_t>(fresh) * kDim);
+  ggml_backend_tensor_get(embed, embeds->data(), 0, ggml_nbytes(embed));
+  logits->resize(static_cast<size_t>(kStack * n) * kSpeakers);
+  ggml_backend_tensor_get(out, logits->data(), 0, ggml_nbytes(out));
+}
+
+}  // namespace mm_diar
