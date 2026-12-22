@@ -134,17 +134,20 @@ class RequestMemory {
   // they pass on live in the tensors.
   void prepare(ggml_context* context, std::span<ggml_cgraph* const> graphs) {
     ggml_backend_synchronize(backend_);  // a cancelled request may still be running in this memory
+    const auto forget_places = [&] {
+      for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
+        tensor->buffer = nullptr;
+        tensor->data = nullptr;
+      }
+    };
+    forget_places();  // of a call that failed
     const size_t bytes = ggml_backend_alloc_ctx_tensors_from_buft_size(context, ggml_backend_get_default_buffer_type(backend_));
     // Memory kept from another phase or a larger request may be in the way. Linux refuses memory on a full card; WSL never
     // does, and moves the model weights out instead.
     if (!place(context, bytes) || !reserve(graphs) || !pool_.fits(graphs) ||
         (available() < kFull && ggml_backend_buffer_get_size(tensors_.get()) > bytes)) {
-      tensors_.reset();
-      scratch_.reset();
-      for (auto* tensor = ggml_get_first_tensor(context); tensor; tensor = ggml_get_next_tensor(context, tensor)) {
-        tensor->buffer = nullptr;
-        tensor->data = nullptr;
-      }
+      release();
+      forget_places();
       if (!place(context, bytes)) throw std::runtime_error("Qwen Image tensor allocation failed");
       if (!reserve(graphs)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
       if (!pool_.fits(graphs)) throw std::runtime_error("Qwen Image graph scratch allocation failed");
@@ -152,6 +155,13 @@ class RequestMemory {
     for (auto* graph : graphs)
       if (!ggml_gallocr_reserve(scratch_.get(), graph) || !ggml_gallocr_alloc_graph(scratch_.get(), graph))
         throw std::runtime_error("Qwen Image graph workspace allocation failed");
+  }
+
+  // Frees the memory. Only between phases: the results of the last one must have been read.
+  void release() {
+    ggml_backend_synchronize(backend_);
+    tensors_.reset();
+    scratch_.reset();
   }
 
   // These graphs have run, so GGML's pool holds what they took.
@@ -484,7 +494,9 @@ class TextEncoder {
       return tensor;
     }, false, is_cpu_backend(device));
     if (loading) {
-      weights.buffer = allocate(weights.context.get(), device);
+      weights.buffer.reset(ggml_backend_alloc_ctx_tensors(weights.context.get(), device));
+      if (!weights.buffer && memory_ && vision_device_) memory_->release();  // kept from an earlier request
+      if (!weights.buffer) weights.buffer = allocate(weights.context.get(), device);
       ggml_backend_buffer_set_usage(weights.buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
       for (const auto& [key, tensor] : weights.tensors)
         weights_.upload(tensor, weights_.at(key), discard_converted_pages_);
@@ -868,6 +880,11 @@ struct QwenImage21Pipeline::Model {
     Workspace workspace{nullptr, &ggml_gallocr_free};
   };
 
+  // The VAE's weights when they are staged. What the denoiser leaves in memory makes room for them.
+  std::shared_ptr<void> acquire_vae() const {
+    return vae.acquire([this] { if (memory) memory->release(); });
+  }
+
   // Memory for the VAE's tensors and graphs. Hold the result while they run.
   Placement place_vae(ggml_context* data, std::span<ggml_cgraph* const> graphs) const {
     if (memory) {
@@ -1178,12 +1195,18 @@ struct QwenImage21Pipeline::Model {
     std::vector<ggml_cgraph*> graphs{prefix.begin, image.begin, end};
     graphs.insert(graphs.end(), prefix.blocks.begin(), prefix.blocks.end());
     graphs.insert(graphs.end(), image.blocks.begin(), image.blocks.end());
-    memory->prepare(data.get(), graphs);
+    // The stream comes first, so the check for GGML's scratch counts its staging copy. On a nearly full card the blocks go
+    // without that copy, which is only slower.
     std::unique_ptr<vc::GgmlWeightStream> stream;
-    if (slot) {
-      stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
-      stream->prefetch(transformer.block_sources(0));
+    if (slot) stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
+    try {
+      memory->prepare(data.get(), graphs);
+    } catch (const std::runtime_error&) {
+      if (!stream || !stream->overlapped()) throw;
+      stream->drop_staging();
+      memory->prepare(data.get(), graphs);
     }
+    if (stream) stream->prefetch(transformer.block_sources(0));
     upload_prefix_input(prompts.front(), positive);
     if (negative) upload_prefix_input(prompts.back(), *negative);
     if (reference) set(reference, image_latents.data());
@@ -1221,7 +1244,7 @@ struct QwenImage21Pipeline::Model {
   void encode_reference(QwenImage21Extent extent, std::span<const uint8_t> rgba, std::vector<float>& latents) const {
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(16 << 20);
-    const auto staged_vae = vae.acquire();
+    const auto staged_vae = acquire_vae();
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, extent.width, extent.height, 4);
     auto* output = vae.encode(operations.get(), input);
     auto* graph = build_graph(operations.get(), output, true);
@@ -1245,7 +1268,7 @@ struct QwenImage21Pipeline::Model {
   std::vector<uint8_t> decode(std::span<const float> latents, int width, int height) const {
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(16 << 20);
-    const auto staged_vae = vae.acquire();
+    const auto staged_vae = acquire_vae();
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width, height, 64);
     ggml_tensor* output;
     std::vector<ggml_cgraph*> graphs;

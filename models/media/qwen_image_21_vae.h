@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 
 struct ggml_backend;
@@ -18,7 +19,8 @@ class QwenImage21Vae {
   ~QwenImage21Vae();
 
   // Call before building a graph with encode/decode; hold the result until the graph has run. Empty when not staged.
-  std::shared_ptr<void> acquire() const;
+  // `make_room` runs when the device has no room for the weights; they are then tried once more.
+  std::shared_ptr<void> acquire(const std::function<void()>& make_room = {}) const;
 
   // Decode an unnormalized [width, height, 64] latent to planar RGBA in [-1, 1].
   ggml_tensor* decode(ggml_context* context, ggml_tensor* latent) const;

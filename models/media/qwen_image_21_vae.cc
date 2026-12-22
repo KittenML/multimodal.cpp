@@ -301,7 +301,7 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
 
 QwenImage21Vae::~QwenImage21Vae() = default;
 
-std::shared_ptr<void> QwenImage21Vae::acquire() const {
+std::shared_ptr<void> QwenImage21Vae::acquire(const std::function<void()>& make_room) const {
   if (storage_->host_tensors.empty()) return nullptr;
   auto staged = std::make_shared<StagedVae>();
   staged->context.reset(ggml_init({(storage_->host_tensors.size() + 1) * ggml_tensor_overhead(), nullptr, true}));
@@ -309,6 +309,10 @@ std::shared_ptr<void> QwenImage21Vae::acquire() const {
   std::vector<ggml_tensor*> device;
   for (auto* host : storage_->host_tensors) device.push_back(ggml_dup_tensor(staged->context.get(), host));
   staged->buffer.reset(ggml_backend_alloc_ctx_tensors(staged->context.get(), storage_->backend));
+  if (!staged->buffer && make_room) {
+    make_room();
+    staged->buffer.reset(ggml_backend_alloc_ctx_tensors(staged->context.get(), storage_->backend));
+  }
   if (!staged->buffer) throw std::runtime_error("Qwen Image 2.1 staged VAE does not fit on the device");
   for (size_t i = 0; i < device.size(); ++i)
     ggml_backend_tensor_set(device[i], storage_->host_tensors[i]->data, 0, ggml_nbytes(device[i]));
