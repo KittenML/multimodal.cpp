@@ -421,7 +421,11 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   e->streams = streams;
   e->chunk = chunk;
   e->chunks = chunks;
-  e->context.reset(new_context(kNodes));
+  // ggml-cuda keeps a captured graph for each first-node address for 10 s. Building at the same address every time
+  // leaves one capture, updated in place, instead of one for each block length seen lately.
+  encoder_memory_.resize(ggml_tensor_overhead() * kNodes + ggml_graph_overhead_custom(kNodes, false));
+  e->context.reset(ggml_init({encoder_memory_.size(), encoder_memory_.data(), true}));
+  if (!e->context) throw std::bad_alloc();
   ggml_context* c = e->context.get();
   const int64_t frames = static_cast<int64_t>(chunk) * chunks, total = frames * streams;
   const int64_t window = kLeft + chunk, distances = kLeft + 2 * chunk - 1, rows = static_cast<int64_t>(kHeads) * streams;
@@ -466,10 +470,15 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   // Subsampling: [mel, time, 1, streams] -> [width, time, channels, streams] after each stride-two convolution.
   const auto bias = [&](ggml_tensor* t, ggml_tensor* b) { return ggml_add(c, t, ggml_reshape_3d(c, b, 1, 1, kChannels)); };
   auto* columns = ggml_im2col(c, w_->conv_in.w, e->mel, 2, 2, 2, 0, 1, 1, true, GGML_TYPE_F32);
-  auto* y = times(ggml_reshape_2d(c, w_->conv_in.w, 9, kChannels), flat(columns, 9));
-  y = ggml_reshape_4d(c, y, kChannels, columns->ne[1], columns->ne[2], streams);
-  y = ggml_cont(c, ggml_permute(c, y, 2, 0, 1, 3));
-  y = ggml_relu(c, ggml_mul(c, bias(y, w_->conv_in.b), e->mask1));
+  // The columns go on the left of the multiply, which gives [frequency, time, channels, streams] directly. These are
+  // the encoder's largest tensors, so reordering the other product would hold two of them at once.
+  auto* kernel = ggml_reshape_3d(c, w_->conv_in.w, 9, kChannels, 1);
+  auto* y = times(ggml_reshape_3d(c, columns, 9, columns->ne[1] * columns->ne[2], streams),
+                  ggml_repeat_4d(c, kernel, 9, kChannels, streams, 1));
+  y = ggml_reshape_4d(c, y, columns->ne[1], columns->ne[2], kChannels, streams);
+  // In place: ggml does not reuse memory through the reshape on its own.
+  y = ggml_add_inplace(c, y, ggml_reshape_3d(c, w_->conv_in.b, 1, 1, kChannels));
+  y = ggml_relu_inplace(c, ggml_mul_inplace(c, y, e->mask1));
   for (int i = 0; i < 2; ++i) {
     const int64_t keep = i == 0 ? 33 : 17;
     // Depthwise 3x3, stride two, on [frequency, time, channels, streams].

@@ -109,6 +109,7 @@ class Model {
   std::vector<int> free_slots_;
 
   ggml_gallocr_t encoder_alloc_ = nullptr, decoder_alloc_ = nullptr;
+  std::vector<uint8_t> encoder_memory_;  // every encoder graph is built here, see build_encoder
   std::unique_ptr<Encoder> encoder_;
   std::unique_ptr<Decoder> decoder_;
 };
