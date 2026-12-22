@@ -18,7 +18,8 @@ constexpr int kHeads = 32;
 constexpr float kNormEpsilon = 1e-6f;
 
 bool gemm_shapes(const ggml_tensor* weight, const ggml_tensor* input) {
-  return (weight->type == GGML_TYPE_F32 || weight->type == GGML_TYPE_BF16) && input->type == GGML_TYPE_F32 &&
+  const bool floats = weight->type == GGML_TYPE_F32 || weight->type == GGML_TYPE_BF16 || weight->type == GGML_TYPE_F16;
+  return floats && input->type == GGML_TYPE_F32 &&
          weight->nb[0] == ggml_type_size(weight->type) && input->nb[0] == sizeof(float) && input->ne[0] == weight->ne[0] &&
          input->ne[2] == weight->ne[2] && weight->ne[3] == 1 && input->ne[3] == 1;
 }

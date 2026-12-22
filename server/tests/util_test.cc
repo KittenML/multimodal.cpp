@@ -61,7 +61,7 @@ static void edge_mp4_test() {
 #include "cpu_gemm.h"
 
 // Every CPU GEMM this machine can run, against a double-precision reference: a partial output panel (37 = 32 + 5), a depth
-// tail (523 = 2x256 + 11), token tails for the 6, 8 and 32 row tiles, and two batches, for F32 and BF16 weights.
+// tail (523 = 2x256 + 11), token tails for the 6, 8 and 32 row tiles, and two batches, for F32, BF16 and F16 weights.
 // The FMA kernels must also give the bytes of one FMA per depth step in order, whatever the thread count.
 static void cpu_gemm_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tokens) {
   using vc::media::CpuGemm;
@@ -79,6 +79,11 @@ static void cpu_gemm_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tok
     std::vector<ggml_bf16_t> narrow(wv.size());
     ggml_fp32_to_bf16_row(wv.data(), narrow.data(), int64_t(narrow.size()));
     ggml_bf16_to_fp32_row(narrow.data(), wv.data(), int64_t(wv.size()));
+    ggml_backend_tensor_set(w, narrow.data(), 0, ggml_nbytes(w));
+  } else if (type == GGML_TYPE_F16) {
+    std::vector<ggml_fp16_t> narrow(wv.size());
+    ggml_fp32_to_fp16_row(wv.data(), narrow.data(), int64_t(narrow.size()));
+    ggml_fp16_to_fp32_row(narrow.data(), wv.data(), int64_t(wv.size()));
     ggml_backend_tensor_set(w, narrow.data(), 0, ggml_nbytes(w));
   } else {
     ggml_backend_tensor_set(w, wv.data(), 0, ggml_nbytes(w));
@@ -334,7 +339,7 @@ static void cpu_rotary_test() {
 static void cpu_gemm_tests() {
   if (!vc::media::cpu_gemm_kernels().empty()) cpu_rotary_test();
   for (const auto kernel : vc::media::cpu_gemm_kernels()) {
-    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16})
+    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16})
       for (const int64_t tokens : {2, 13, 45}) cpu_gemm_test(kernel, type, tokens);
     cpu_gemm_packed_weight_test(kernel);
     cpu_conv_test(kernel, 3, 1, 1);

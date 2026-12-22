@@ -8,7 +8,8 @@ struct ggml_tensor;
 
 namespace vc::media {
 
-// Cache-blocked x86 products y[n][m] = sum_k x[n][k] * w[m][k]: F32 activations, F32 or BF16 weights, FP32 accumulation.
+// Cache-blocked x86 products y[n][m] = sum_k x[n][k] * w[m][k]: F32 activations, F32, F16 or BF16 weights, FP32
+// accumulation.
 //   avx2, avx512: one FMA per depth step in order, so both give the same bytes at any thread count.
 //   amx:          BF16 tile products. Every F32 value is split into its BF16 rounding and the BF16 remainder, which
 //                 keeps about 16 significant bits, close to FP32 results.

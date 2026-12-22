@@ -12,6 +12,7 @@
 #include <memory>
 #include <new>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
@@ -37,7 +38,7 @@ bool cpu_gemm_packed_weight(const ggml_tensor* weight) { return weight->extra ==
 #ifdef MM_CPU_GEMM
 namespace {
 
-#define MM_AVX2 __attribute__((target("avx2,fma")))
+#define MM_AVX2 __attribute__((target("avx2,fma,f16c")))
 #define MM_AVX512 __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl")))
 #define MM_BF16 __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx512bf16")))
 #define MM_AMX __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx512bf16,amx-tile,amx-bf16")))
@@ -132,10 +133,12 @@ MM_AVX2 inline __m256 load8(const float* x) { return _mm256_loadu_ps(x); }
 MM_AVX2 inline __m256 load8(const ggml_bf16_t* x) {
   return _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(x))), 16));
 }
+MM_AVX2 inline __m256 load8(const ggml_fp16_t* x) { return _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(x))); }
 inline float widen(float value) { return value; }
 inline float widen(ggml_bf16_t value) { return ggml_bf16_to_fp32(value); }
+inline float widen(ggml_fp16_t value) { return ggml_fp16_to_fp32(value); }
 
-// panel[k][j] = w[j][k] for `rows` (<= 16) weight rows and `depth` columns; BF16 widens exactly to F32. Missing rows
+// panel[k][j] = w[j][k] for `rows` (<= 16) weight rows and `depth` columns; BF16 and F16 widen exactly to F32. Missing rows
 // are zero; the vector path covers full panels in steps of 8 columns and scalars cover the tails.
 template <typename Weight>
 MM_AVX2 void pack_panel(const Weight* w, size_t row_stride, int depth, int rows, float* panel) {
@@ -298,6 +301,10 @@ MM_BF16 inline void split(__m512 x0, __m512 x1, __m512i& rounded, __m512i& remai
 MM_BF16 inline void split(const float* x, __mmask32 mask, __m512i& rounded, __m512i& remainder) {
   split(_mm512_maskz_loadu_ps(__mmask16(mask), x), _mm512_maskz_loadu_ps(__mmask16(mask >> 16), x + 16), rounded, remainder);
 }
+MM_BF16 inline void split(const ggml_fp16_t* x, __mmask32 mask, __m512i& rounded, __m512i& remainder) {
+  const __m512i halves = _mm512_maskz_loadu_epi16(mask, x);
+  split(_mm512_cvtph_ps(_mm512_castsi512_si256(halves)), _mm512_cvtph_ps(_mm512_extracti64x4_epi64(halves, 1)), rounded, remainder);
+}
 
 // The activation tiles of `rows` x `depth` elements: for every 16 rows and 32 columns one tile of rounded values and, for
 // two terms, one of remainders. Missing rows and columns are zero.
@@ -352,8 +359,9 @@ MM_BF16 void bf16_tile(const char* x, const char* const w[2], int columns, float
 #undef MM_STORE
 }
 
-// One F32 weight panel as tiles of rounded values and tiles of remainders, in the pair order of pack_pairs.
-MM_BF16 void pack_split_pairs(const float* w, size_t stride, int outputs, int depth, char* rounded, char* remainder) {
+// One F32 or F16 weight panel as tiles of rounded values and tiles of remainders, in the pair order of pack_pairs.
+template <typename Weight>
+MM_BF16 void pack_split_pairs(const Weight* w, size_t stride, int outputs, int depth, char* rounded, char* remainder) {
   for (int k = 0; k < depth; k += kTileDepth) {
     const auto mask = first_columns(depth - k);
     __m512i high[16], low[16];
@@ -519,7 +527,7 @@ void gemm_block(Mode mode, const Weights<Weight>& weights, int64_t k0, int depth
       remainder[j] = panels.tiles[j][1];
 #ifdef MM_CPU_GEMM_BF16
       if (mode.tiles()) {
-        if constexpr (sizeof(Weight) == 2) pack_pairs(w + k0, weights.stride, count, depth, panels.tiles[j][0]);
+        if constexpr (std::is_same_v<Weight, ggml_bf16_t>) pack_pairs(w + k0, weights.stride, count, depth, panels.tiles[j][0]);
         else pack_split_pairs(w + k0, weights.stride, count, depth, panels.tiles[j][0], panels.tiles[j][1]);
         continue;
       }
@@ -540,7 +548,7 @@ void gemm_block(Mode mode, const Weights<Weight>& weights, int64_t k0, int depth
         const int columns = (depth + kTileDepth - 1) / kTileDepth;
         const size_t group_bytes = size_t(columns) * mode.terms() * kTileBytes;
         const auto* x0 = tiles + n / kPanel * group_bytes;
-        constexpr bool split = sizeof(Weight) == 4;
+        constexpr bool split = !std::is_same_v<Weight, ggml_bf16_t>;
         if (mode.kernel != CpuGemm::amx)
           for (int half = 0; half < kPanel; half += 8) bf16_tile(x0 + half * 64, rounded, columns, out + half * stride, stride, accumulate);
         else if (mode.rounded)
@@ -617,7 +625,9 @@ struct TileScope {
 void gemm_op(ggml_tensor* output, int thread, int threads, void* userdata) {
   const auto mode = mode_of(userdata);
   const TileScope scope(mode.kernel);
-  if (output->src[0]->type == GGML_TYPE_BF16) gemm<ggml_bf16_t>(output, mode, thread, threads);
+  const auto type = output->src[0]->type;
+  if (type == GGML_TYPE_BF16) gemm<ggml_bf16_t>(output, mode, thread, threads);
+  else if (type == GGML_TYPE_F16) gemm<ggml_fp16_t>(output, mode, thread, threads);
   else gemm<float>(output, mode, thread, threads);
 }
 
@@ -893,6 +903,7 @@ void attention_op(ggml_tensor* output, int thread, int threads, void* userdata) 
 std::vector<CpuGemm> cpu_gemm_kernels() {
   std::vector<CpuGemm> kernels;
 #ifdef MM_CPU_GEMM
+  // Every CPU with AVX2 has F16C, which GCC 10 has no name for here.
   if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) kernels.push_back(CpuGemm::avx2);
   if (!kernels.empty() && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
       __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl"))
