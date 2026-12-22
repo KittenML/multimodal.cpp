@@ -12,7 +12,7 @@ namespace vc::media {
 
 class FluxImage3Vae {
  public:
-  FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode);
+  FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode = false);
   ~FluxImage3Vae();
   FluxImage3Vae(const FluxImage3Vae&) = delete;
   FluxImage3Vae& operator=(const FluxImage3Vae&) = delete;
@@ -27,6 +27,7 @@ class FluxImage3Vae {
   struct Storage;
   std::unique_ptr<Storage> storage_;
   bool direct_decode_;
+  bool direct_encode_;
 };
 
 }  // namespace vc::media
