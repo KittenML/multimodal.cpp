@@ -95,9 +95,7 @@ void mux_packets(AVFormatContext* format, AVStream* stream, AVCodecContext* code
   }
 }
 
-}  // namespace
-
-std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio) {
+std::string encode_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio, bool fixed_quantiser) {
   Mp4Output output;
   check_av(avformat_alloc_output_context2(&output.format, nullptr, "mp4", nullptr), "create MP4 container");
   auto* format = output.format;
@@ -121,6 +119,13 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
     if (format->oformat->flags & AVFMT_GLOBALHEADER) candidate->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     AVDictionary* options = nullptr;
     if (name == "libx264") av_dict_set(&options, "crf", "18", 0);
+    // OpenH264 has no CRF, and its rate control spends more bits on these short clips for a worse picture.
+    // With a fixed quantiser the bit rate only selects the H.264 level the file declares: noisy clips reach
+    // about 2 bits per pixel, and 50 Mbit/s keeps 1920x1088 at level 4.1, which hardware players accept.
+    else if (name == "libopenh264" && fixed_quantiser) {
+      candidate->qmin = candidate->qmax = 16;
+      candidate->bit_rate = std::min<int64_t>(2LL * width * height * fps, 50'000'000);
+    }
     else candidate->bit_rate = 2'000'000;
     const int status = avcodec_open2(candidate, encoder, &options);
     av_dict_free(&options);
@@ -233,6 +238,18 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
   if (!data || size <= 0 || static_cast<size_t>(size) > max_encoded_bytes)
     throw std::runtime_error("Edge-dit MP4 output was empty or exceeded the output limit");
   return base64(std::string_view(reinterpret_cast<const char*>(bytes), size));
+}
+
+}  // namespace
+
+std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio) {
+  // At a fixed quantiser OpenH264 fails on a frame larger than the raw picture (white noise) and long noisy
+  // clips can pass the output limit; its rate control avoids both.
+  try {
+    return encode_mp4(video, width, height, fps, include_audio, true);
+  } catch (const std::runtime_error&) {
+    return encode_mp4(video, width, height, fps, include_audio, false);
+  }
 }
 
 namespace {

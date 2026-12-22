@@ -3,6 +3,8 @@
 #include <functional>
 #include <cstring>
 #include <iostream>
+#include <random>
+#include <vector>
 
 #include "host.h"
 #include "util.h"
@@ -44,6 +46,14 @@ static void edge_mp4_test() {
     CHECK(mp4.find("avc1") != mp4.npos || mp4.find("mp4v") != mp4.npos);
     CHECK((mp4.find("mp4a") != mp4.npos) == include_audio);
   }
+  // White noise is larger than the raw picture at OpenH264's fixed quantiser; the clip must still be written.
+  constexpr int noise_side = 128;
+  std::vector<uint8_t> noise(noise_side * noise_side * 3);
+  std::mt19937 random;
+  for (auto& value : noise) value = static_cast<uint8_t>(random());
+  ed_image_t noisy{noise_side, noise_side, 3, noise.data()};
+  ed_video_t clip{&noisy, 1, nullptr, 0, 0, 0};
+  CHECK(!vc::encode_edge_mp4(clip, noise_side, noise_side, fps, false).empty());
 }
 #endif
 
