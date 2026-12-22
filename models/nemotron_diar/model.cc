@@ -3,12 +3,15 @@
 #include "../cohere_asr/pack_file.h"
 #include "gelu.h"
 
+#include "vc/cpu/kernels.h"
+
 #include <gguf.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <new>
 #include <numeric>
 #include <stdexcept>
@@ -24,11 +27,33 @@ constexpr float kEps = 1e-5f;
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("Nemotron diarization pack: " + what); }
 
 struct Norm { ggml_tensor *w, *b; };
-struct Linear { ggml_tensor *w, *b; };  // b is null for the biasless projections
+// A weight matrix repacked for the repo's CPU GEMM.
+struct Packed {
+  vc::cpu::PackedB b;
+  const float* bias;
+};
+struct Linear {
+  ggml_tensor *w, *b;  // b is null for the biasless projections
+  const Packed* cpu = nullptr;
+};
 struct Layer {
   Norm attn_norm, ffn_norm;
   Linear q, k, v, o, up, down;
 };
+
+// One thread's share of a CPU matmul node: out = x . W^T + bias, plus the second input when there is one.
+void linear_task(ggml_tensor* dst, int ith, int nth, void* data) {
+  const Packed& packed = *static_cast<const Packed*>(data);
+  const ggml_tensor *x = dst->src[0], *residual = dst->src[1];
+  vc::cpu::Epilogue epilogue;
+  epilogue.bias = packed.bias;
+  if (residual) {
+    epilogue.residual = static_cast<const float*>(residual->data);
+    epilogue.ld_residual = dst->ne[0];
+  }
+  vc::cpu::gemm_rank(static_cast<const float*>(x->data), x->ne[0], packed.b, static_cast<float*>(dst->data), dst->ne[0],
+                     static_cast<int>(x->ne[1]), epilogue, ith, nth);
+}
 
 // One thread's share of a CPU GELU node.
 void gelu_task(ggml_tensor* dst, const ggml_tensor* src, int ith, int nth, void*) {
@@ -42,6 +67,7 @@ struct Model::Weights {
   Linear proj_in, head_proj, upsample, dense, out;
   Norm input_norm, norm;
   std::array<Layer, kLayers> layers;
+  std::deque<Packed> packed;  // a deque: Linear::cpu points into it
 };
 
 Model::Model(const std::filesystem::path& path, int threads, bool exact_attention, ggml_backend_t backend)
@@ -120,6 +146,26 @@ Model::Model(const std::filesystem::path& path, int threads, bool exact_attentio
           ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
       if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
       set_threads(backend_, threads);
+      // The repo's F32 GEMM is about a quarter faster than ggml's on these shapes; it needs its own copy of the
+      // weights. Other precisions, and x86 without AVX2, stay on ggml.
+      if (vc::platform::best_isa() != vc::platform::Isa::kScalar) {
+        const auto pack = [&](Linear& l, int in, int out) {
+          if (l.w->type != GGML_TYPE_F32) return;
+          l.cpu = &w_->packed.emplace_back(
+              Packed{vc::cpu::pack_b_nr(static_cast<const float*>(l.w->data), in, out, in, true, 16),
+                     l.b ? static_cast<const float*>(l.b->data) : nullptr});
+        };
+        pack(w_->proj_in, kStacked, kDim);
+        pack(w_->head_proj, kDim, kHead);
+        pack(w_->upsample, 3 * kHead, kStack * kHead);
+        pack(w_->dense, kHead, kHead);
+        pack(w_->out, kHead, kSpeakers);
+        for (Layer& layer : w_->layers) {
+          for (Linear* l : {&layer.q, &layer.k, &layer.v, &layer.o}) pack(*l, kDim, kDim);
+          pack(layer.up, kDim, kHidden);
+          pack(layer.down, kHidden, kDim);
+        }
+      }
     }
     silence_.resize(kDim);
     ggml_backend_tensor_get(silence, silence_.data(), 0, ggml_nbytes(silence));
@@ -152,9 +198,16 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
       ggml_init({arena.size(), arena.data(), true}), ggml_free);
   ggml_context* c = context.get();
 
-  const auto linear = [&](const Linear& l, ggml_tensor* x) {
+  // x . W^T + bias, plus residual when given: one node for the packed CPU GEMM.
+  const auto linear = [&](const Linear& l, ggml_tensor* x, ggml_tensor* residual = nullptr) {
+    if (l.cpu) {
+      ggml_tensor* args[] = {x, residual};
+      return ggml_custom_4d(c, GGML_TYPE_F32, l.cpu->b.N, x->ne[1], 1, 1, args, residual ? 2 : 1, linear_task,
+                            GGML_N_TASKS_MAX, const_cast<Packed*>(l.cpu));
+    }
     ggml_tensor* y = ggml_mul_mat(c, l.w, x);
-    return l.b ? ggml_add(c, y, l.b) : y;
+    if (l.b) y = ggml_add(c, y, l.b);
+    return residual ? ggml_add(c, residual, y) : y;
   };
   const auto norm = [&](const Norm& m, ggml_tensor* x) {
     return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), m.w), m.b);
@@ -199,10 +252,10 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
     } else {
       a = ggml_flash_attn_ext(c, q, k, v, nullptr, scale, 0.0f, 0.0f);  // [head dim, heads, n]
     }
-    x = ggml_add(c, x, linear(layer.o, ggml_reshape_2d(c, a, kDim, n)));
+    x = linear(layer.o, ggml_reshape_2d(c, a, kDim, n), x);
     ggml_tensor* f = linear(layer.up, norm(layer.ffn_norm, x));
     f = cpu ? ggml_map_custom1(c, f, gelu_task, GGML_N_TASKS_MAX, nullptr) : ggml_gelu_erf(c, f);
-    x = ggml_add(c, x, linear(layer.down, f));
+    x = linear(layer.down, f, x);
   }
 
   // The head: a 3-tap convolution (zero padded) makes 8 sub-frames of each 80 ms frame, then a two-layer classifier.
@@ -210,9 +263,10 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
   h = ggml_reshape_3d(c, ggml_cont(c, ggml_transpose(c, h)), n, kHead, 1);
   // An F32 im2col: ggml_conv_1d would round the activations to F16.
   ggml_tensor* columns = ggml_im2col(c, w_->upsample.w, h, 1, 0, 1, 0, 1, 0, false, GGML_TYPE_F32);  // [3 head, n]
-  ggml_tensor* up = ggml_mul_mat(c, ggml_reshape_2d(c, w_->upsample.w, 3 * kHead, kStack * kHead),
-                                 ggml_reshape_2d(c, columns, 3 * kHead, n));  // [8 head, n]
-  up = ggml_reshape_2d(c, ggml_add(c, up, w_->upsample.b), kHead, kStack * n);
+  const Linear upsample{ggml_reshape_2d(c, w_->upsample.w, 3 * kHead, kStack * kHead), w_->upsample.b,
+                        w_->upsample.cpu};
+  ggml_tensor* up = linear(upsample, ggml_reshape_2d(c, columns, 3 * kHead, n));  // [8 head, n]
+  up = ggml_reshape_2d(c, up, kHead, kStack * n);
   ggml_tensor* out = linear(w_->out, ggml_relu(c, linear(w_->dense, ggml_relu(c, up))));  // [speakers, 8 n]
   ggml_set_output(out);
 
