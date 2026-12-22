@@ -291,8 +291,7 @@ inline std::string fallback_name(const fs::path& archive, uintmax_t size, long l
 }
 }  // namespace data_archive_detail
 
-// max_len: the longest extraction directory the caller can use (default: no limit).
-inline std::string resolve_data_dir(const std::string& path, size_t max_len = static_cast<size_t>(-1)) {
+inline std::string resolve_data_dir(const std::string& path) {
   namespace fs = std::filesystem;
   using namespace data_archive_detail;
   std::error_code ec;
@@ -303,11 +302,8 @@ inline std::string resolve_data_dir(const std::string& path, size_t max_len = st
   const uintmax_t size = fs::file_size(archive);
   const long long mtime = mtime_ticks(archive);
   const fs::path beside = archive.string() + ".d";
-  if (beside.string().size() <= max_len && materialize(archive, beside, size, mtime)) return beside.string();
+  if (materialize(archive, beside, size, mtime)) return beside.string();
   const fs::path temp = fs::temp_directory_path() / fallback_name(archive, size, mtime);
-  if (temp.string().size() > max_len)
-    throw std::runtime_error("data archive: " + path + " cannot be extracted to a path of at most " +
-                             std::to_string(max_len) + " characters (" + temp.string() + " is too long); set TMPDIR to a shorter directory");
   if (materialize(archive, temp, size, mtime)) return temp.string();
   throw std::runtime_error("data archive: no writable directory to extract " + path);
 }
@@ -315,9 +311,6 @@ inline std::string resolve_data_dir(const std::string& path, size_t max_len = st
 // espeak_data option: an espeak-ng-data directory, or a .tar whose top level holds espeak-ng-data/.
 inline std::string resolve_espeak_data(const std::string& path) {
   if (!data_archive_detail::has_tar_suffix(path)) return path;
-  // eSpeak-ng 1.52 keeps its data path in char[160] (speech.c), so the whole path must be under 160 characters;
-  // a long cache directory then extracts to the short temp-directory copy instead of beside the archive.
-  constexpr size_t kLimit = 159, kSuffix = sizeof("/espeak-ng-data") - 1;
-  return resolve_data_dir(path, kLimit - kSuffix) + "/espeak-ng-data";
+  return resolve_data_dir(path) + "/espeak-ng-data";
 }
 }  // namespace vc

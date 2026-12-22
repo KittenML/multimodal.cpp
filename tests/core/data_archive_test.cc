@@ -1,5 +1,4 @@
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -284,32 +283,5 @@ TEST(extraction_is_private_and_links_are_not_trusted) {
   fs::remove_all(dir);
 }
 #endif
-
-// eSpeak-ng 1.52 keeps its data path in char[160]: a deep cache directory must extract to the short temp copy.
-TEST(espeak_data_path_stays_under_160_characters) {
-  const auto base = scratch("deep");
-  fs::path deep = base;
-  while (deep.string().size() < 170) deep /= "dddddddddddddddd";
-  fs::create_directories(deep);
-  write(deep / "a.tar", tar_bytes({{"espeak-ng-data/", "", '5'}, {"espeak-ng-data/voices/!v/en", "hello", '0'}}));
-  const auto got = vc::resolve_espeak_data((deep / "a.tar").string());
-  CHECK(got.size() < 160);
-  CHECK_STR(slurp(fs::path(got) / "voices/!v/en"), std::string("hello"));
-  CHECK(!fs::exists(deep / "a.tar.d"));
-  CHECK_STR(vc::resolve_espeak_data((deep / "a.tar").string()), got);
-  std::error_code ec;
-  fs::remove_all(fs::path(got).parent_path(), ec);
-#if !defined(_WIN32)
-  // Even the temp copy is too long: a clear error that names the limit, not a silent bad path.
-  const char* old_tmp = std::getenv("TMPDIR");
-  const std::string saved = old_tmp ? old_tmp : "";
-  setenv("TMPDIR", deep.string().c_str(), 1);
-  std::string what;
-  try { vc::resolve_espeak_data((deep / "a.tar").string()); } catch (const std::runtime_error& e) { what = e.what(); }
-  if (old_tmp) setenv("TMPDIR", saved.c_str(), 1); else unsetenv("TMPDIR");
-  CHECK(what.find("at most 144 characters") != std::string::npos);
-#endif
-  fs::remove_all(base, ec);
-}
 
 TEST_MAIN
