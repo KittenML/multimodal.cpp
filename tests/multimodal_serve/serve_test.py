@@ -494,13 +494,6 @@ def streaming(router):
             assert byte + response.read() == first + last, f"{mime} payload changed"
 
     # Status 200 is sent before the rest is known, so the request list says what went wrong after it.
-    def listed(error):
-        deadline = time.monotonic() + 6
-        while (entry := expect_ok(router.request("/v1/requests"))["data"][0]).get("error") != error:
-            assert time.monotonic() < deadline, entry
-            time.sleep(0.02)
-        assert entry["status"] == 200, entry
-
     assert "error" not in expect_ok(router.request("/v1/requests"))["data"][0]
     for content, error in (("sse-error", "no memory left"), ("sse-stop", "the model runner stopped during the answer")):
         with closing(router.stream(content)) as conn:
@@ -508,11 +501,11 @@ def streaming(router):
                 conn.getresponse().read()
             except http.client.IncompleteRead:
                 assert content == "sse-stop"
-        listed(error)
+        listed(router, error)
     (router.state / "release").unlink()
     with closing(router.stream("pcm")) as conn:
         assert conn.getresponse().read(1) == b"f"
-    listed("the client left during the answer")
+    listed(router, "the client left during the answer")
 
 
 def queue(router):
@@ -691,7 +684,11 @@ def crash(router):
     assert len(router.starts("ltx")) == 1 and router.healthy(router.port), err
     assert speech(router)["runner"] == RUNNERS[VOICE]
     # What a developer sees of both: newest first, with the reason of a failure and none of the content.
-    spoken, failed = expect_ok(router.request("/v1/requests"))["data"]
+    deadline = time.monotonic() + 6
+    while len(both := expect_ok(router.request("/v1/requests"))["data"]) < 2:  # listed once the reply is sent
+        assert time.monotonic() < deadline, both
+        time.sleep(0.02)
+    spoken, failed = both
     assert (spoken["path"], spoken["model"], spoken["status"], spoken["loaded"]) == (SPEECH, f"{VOICE}:q8_0", 200, True), spoken
     assert failed["status"] == 503 and "exit 42" in failed["error"] and 0 <= spoken["time"] - failed["time"] < 60000, failed
     assert "flowers" not in str(failed) and "error" not in spoken and spoken["ms"] > 0, (spoken, failed)
@@ -710,6 +707,14 @@ def recover_load(router):
     assert not router.healthy(first["port"]) and not router.healthy(second["port"])
     assert router.healthy(third["port"]), third
     print(f"Cold load retried once and returned HTTP 200 in {elapsed:.3f} s after both idle runners stopped")
+
+
+def listed(router, error, status=200):
+    deadline = time.monotonic() + 6
+    while (entry := expect_ok(router.request("/v1/requests"))["data"][0]).get("error") != error:
+        assert time.monotonic() < deadline, entry
+        time.sleep(0.02)
+    assert entry["status"] == status, entry
 
 
 def router_cli(router, *args, code=0, port=None):
@@ -947,6 +952,12 @@ def websocket_deferred(router):
             message.get("session", message)["model"] = RUNNERS[model]
             opcode, payload = ws_frame(stream)
             assert opcode == 1 and json.loads(payload) == message, (opcode, payload)
+    with ws_connect(router, f"{ASR}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "nope"}}).encode())
+        refused = json.loads(ws_frame(stream)[1])["error"]
+        assert refused["code"] == "model_not_found", refused
+    listed(router, refused["message"], 101)
     print("WebSocket requests selected models from a speech request and a nested ASR session")
 
 
