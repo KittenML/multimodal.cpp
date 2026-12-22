@@ -657,12 +657,10 @@ struct QwenImage21Pipeline::Model {
       std::array<ggml_tensor*, 3> target_coordinates{};
       for (size_t axis = 0; axis < target_coordinates.size(); ++axis)
         target_coordinates[axis] = target_rows(positive_input.coordinates[axis]);
-      auto* target_mask = ggml_view_2d(ctx, positive_input.mask, joint, target_tokens, positive_input.mask->nb[1],
-                                       prefix_tokens * positive_input.mask->nb[1]);
       auto* target_latents = ggml_view_2d(ctx, image, 64, target_tokens, image->nb[1],
                                           (image_tokens - target_tokens) * image->nb[1]);
       auto* target_prediction = qwen_image_21_transformer(ctx, nullptr, target_latents, nullptr, timesteps,
-          target_rows(positive_input.timestep_indices), target_coordinates, target_mask, target_tokens,
+          target_rows(positive_input.timestep_indices), target_coordinates, nullptr, target_tokens,  // target rows see every key
           transformer.projection(), transformer.blocks(), prefixes, {}, transpose_attention_values);
       cached_next = ggml_add(ctx, target_latents, ggml_mul(ctx, target_prediction, delta));
       cached_graph = build_graph(ctx, cached_next, float_denoise_inputs, cast_denoise_weights);
