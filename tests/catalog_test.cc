@@ -136,10 +136,19 @@ int main(int argc, char** argv) {
             "a variable that the user has set should win over the catalog's");
     unsetenv("ED_LTX_FUSED_DIT");
 #endif
-    require(mm::runner_environment(ltx_q4, "rocm", path) == common_env &&
-                mm::runner_environment(ltx_q8, "rocm", path) == common_env &&
-                mm::runner_environment(ltx_q8, "cpu", path) == common_env,
-            "other LTX runner environments should include only the tokenizer");
+    require(mm::runner_environment(ltx_q8, "cpu", path) == common_env,
+            "LTX CPU runner environment should include only the tokenizer");
+    auto rocm_env = common_env;
+    rocm_env.insert({
+        {"ED_LTX_PREPARE_CONTEXT", "1"},
+        {"ED_LTX_RESIDENT_CONNECTORS_ONLY", "1"},
+        {"ED_LTX_RESIDENT_DENOISE_ONLY", "1"},
+        {"ED_LTX_COMPACT_MODULATION", "1"},
+        {"ED_HIP_FA_MMA", "1"},
+    });
+    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+      require(mm::runner_environment(ltx.precisions.at(tag), "rocm", path) == rocm_env,
+              "LTX ROCm runner environment should prepare the prompt once and use matrix-core attention");
     const json cuda_bf16_options{{"threads", 4}, {"max_vram_gb", 1000}, {"dit_offload", true},
                                  {"vae_offload", true}, {"mapped_weights", true}};
     require(mm::runner_config(ltx, ltx_bf16, "cuda", path).at("models").at(0).at("options") == cuda_bf16_options,
