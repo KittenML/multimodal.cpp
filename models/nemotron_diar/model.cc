@@ -1,6 +1,7 @@
 #include "model.h"
 
 #include "../cohere_asr/pack_file.h"
+#include "gelu.h"
 
 #include <gguf.h>
 
@@ -28,6 +29,12 @@ struct Layer {
   Norm attn_norm, ffn_norm;
   Linear q, k, v, o, up, down;
 };
+
+// One thread's share of a CPU GELU node.
+void gelu_task(ggml_tensor* dst, const ggml_tensor* src, int ith, int nth, void*) {
+  const int64_t n = ggml_nelements(src), begin = n * ith / nth, end = n * (ith + 1) / nth;
+  gelu_erf(static_cast<const float*>(src->data) + begin, static_cast<float*>(dst->data) + begin, end - begin);
+}
 
 }  // namespace
 
@@ -165,6 +172,7 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
   ggml_tensor* x = norm(w_->input_norm, state ? ggml_concat(c, state, embed, 1) : embed);  // [dim, n]
 
   const float scale = 1.f / std::sqrt(static_cast<float>(kHeadDim));
+  const bool cpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
   for (const Layer& layer : w_->layers) {
     ggml_tensor* normed = norm(layer.attn_norm, x);
     // [dim, n] -> [head dim, heads, n], rotated for q and k (split halves, over the whole head) -> [head dim, n, heads]
@@ -192,7 +200,9 @@ void Model::run(std::span<const float> cached, std::span<const float> mel, int p
       a = ggml_flash_attn_ext(c, q, k, v, nullptr, scale, 0.0f, 0.0f);  // [head dim, heads, n]
     }
     x = ggml_add(c, x, linear(layer.o, ggml_reshape_2d(c, a, kDim, n)));
-    x = ggml_add(c, x, linear(layer.down, ggml_gelu_erf(c, linear(layer.up, norm(layer.ffn_norm, x)))));
+    ggml_tensor* f = linear(layer.up, norm(layer.ffn_norm, x));
+    f = cpu ? ggml_map_custom1(c, f, gelu_task, GGML_N_TASKS_MAX, nullptr) : ggml_gelu_erf(c, f);
+    x = ggml_add(c, x, linear(layer.down, f));
   }
 
   // The head: a 3-tap convolution (zero padded) makes 8 sub-frames of each 80 ms frame, then a two-layer classifier.

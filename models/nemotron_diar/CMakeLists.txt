@@ -11,5 +11,7 @@ elseif(MM_GPU STREQUAL "CUDA")
 elseif(MM_GPU STREQUAL "HIP")
   target_link_libraries(mm_model_nemotron_diar PUBLIC ggml::ggml-hip)
 endif()
+# GCC keeps the float comparisons in the CPU GELU's clamp as branches, and so does not vectorise it, without this.
+set_source_files_properties(model.cc PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-fno-trapping-math>")
 mm_target(mm_model_nemotron_diar)
 set_target_properties(mm_model_nemotron_diar PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

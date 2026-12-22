@@ -1,9 +1,13 @@
-// The diarization plugin's host logic with made-up probabilities: the speaker cache through overflow, ties and two
-// compressions, and speaker turns with the post-processing settings.
+// The diarization plugin's host code with made-up numbers: the speaker cache through overflow, ties and two
+// compressions, speaker turns with the post-processing settings, and the CPU GELU against libm.
+#include "../models/nemotron_diar/gelu.h"
 #include "../models/nemotron_diar/speaker_cache.h"
 #include "../models/nemotron_diar/turns.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -144,11 +148,26 @@ void turns() {
         {2 * kSpeakers, 1000, 375}, "pooled probabilities");
 }
 
+void gelu() {
+  std::vector<float> in;
+  for (int i = -12000; i <= 12000; ++i) in.push_back(static_cast<float>(i) * 0.001f);
+  std::vector<float> out(in.size());
+  mm_diar::gelu_erf(in.data(), out.data(), static_cast<int64_t>(in.size()));
+  for (size_t i = 0; i < in.size(); ++i) {
+    const double x = in[i], exact = 0.5 * x * (1 + std::erf(x / std::numbers::sqrt2));
+    if (std::fabs(out[i] - exact) <= 5e-7 * std::max(1.0, std::fabs(x))) continue;
+    std::fprintf(stderr, "gelu(%g) = %g, libm %g\n", x, static_cast<double>(out[i]), exact);
+    ++failures;
+    return;
+  }
+}
+
 }  // namespace
 
 int main() {
   fifo();
   compression();
   turns();
+  gelu();
   return failures == 0 ? 0 : 1;
 }
