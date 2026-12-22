@@ -72,9 +72,9 @@ using vc::json;
 namespace {
 
 #ifdef MM_GGML_MEDIA
-bool decode_media_reference(std::string_view input, std::string& output) {
+bool decode_media_reference(std::string_view input, std::string& output, size_t most = 18u << 20) {
   constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  if (input.empty() || input.size() % 4 || input.size() > (18u << 20)) return false;
+  if (input.empty() || input.size() % 4 || input.size() > most) return false;
   output.reserve(input.size() / 4 * 3);
   for (size_t at = 0; at < input.size(); at += 4) {
     const auto a = alphabet.find(input[at]), b = alphabet.find(input[at + 1]);
@@ -643,10 +643,10 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (p.prompt.empty() || p.prompt.size() > srv_.opt.max_input_chars || p.prompt.find('\0') != std::string::npos)
       return send_error(invalid("prompt", "expected nonempty text within the prompt limit"));
     // The engines decode PNG.
-    // shortcut: converts on the request thread (at worst about 1 s for each 4096x4096 image); move it to the worker
+    // shortcut: converts on the request thread (seconds for a 64 megapixel image); move it to the worker
     // if the runner ever faces untrusted clients.
     const auto picture = [](const std::string& text, std::string& out) {
-      return decode_media_reference(text, out) && vc::jpeg_to_png(out);
+      return decode_media_reference(text, out, 34u << 20) && vc::photo_to_png(out);  // 25 MiB, all a request may hold
     };
     if (const auto ref = body.find("image"); ref != body.end()) {
       if (task == "image" && ref->is_array()) {
@@ -654,16 +654,16 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
         for (const auto& item : *ref) {
           std::string image;
           if (!item.is_string() || !picture(item.get_ref<const std::string&>(), image))
-            return send_error(invalid("image", "expected base64-encoded PNG or JPEG images in request order"));
+            return send_error(invalid("image", "expected base64-encoded PNG or JPEG images of at most 25 MiB and 64 megapixels, in request order"));
           p.image_references.push_back(std::move(image));
         }
       } else if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.reference)) {
-        return send_error(invalid("image", "expected a base64-encoded PNG or JPEG image of at most 4096 pixels a side"));
+        return send_error(invalid("image", "expected a base64-encoded PNG or JPEG image of at most 25 MiB and 64 megapixels"));
       }
     }
     if (const auto ref = body.find("end_image"); task == "video" && ref != body.end()) {
       if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.end_reference)) {
-        return send_error(invalid("end_image", "expected a base64-encoded PNG or JPEG end image for a video request"));
+        return send_error(invalid("end_image", "expected a base64-encoded PNG or JPEG end image of at most 25 MiB and 64 megapixels for a video request"));
       }
     }
     if (const auto ref = body.find("audio_reference"); task == "video" && ref != body.end()) {

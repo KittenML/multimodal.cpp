@@ -53,6 +53,10 @@ def main(server):
                 assert last["type"] == name + ".completed" and last["b64_json"] == whole["image_b64"], last
                 assert last["effective"] == whole["effective"] and "image_b64" not in last, last
 
+            # A picture may use all that a request may hold.
+            status, _, response = post(port, EDITS, prompt="x", steps=1, image=base64.b64encode(bytes(18 << 20)).decode())
+            assert status == 200, response.read()
+
             # Before the first step a failure is an HTTP error, later it is an event.
             for body, code in (({"prompt": ""}, 400), ({"prompt": "x", "stream": "yes"}, 400), ({"prompt": "fail 0"}, 500)):
                 status, kind, response = post(port, IMAGES, **{"stream": True, **body})

@@ -96,11 +96,21 @@ struct Decoded {
   }
 };
 
-Decoded decode(const std::string& png) {
+std::string encode(const Decoded& from) {
+  png_image image{};
+  image.version = PNG_IMAGE_VERSION;
+  image.width = from.width, image.height = from.height, image.format = PNG_FORMAT_RGBA;
+  png_alloc_size_t length = PNG_IMAGE_PNG_SIZE_MAX(image);
+  std::string png(length, '\0');
+  CHECK(png_image_write_to_memory(&image, png.data(), &length, 0, from.pixels.data(), 0, nullptr));
+  return png.substr(0, length);
+}
+
+Decoded decode(const std::string& png, bool alpha = false) {
   png_image image{};
   image.version = PNG_IMAGE_VERSION;
   CHECK(png_image_begin_read_from_memory(&image, png.data(), png.size()));
-  image.format = PNG_FORMAT_RGB;
+  image.format = alpha ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB;
   Decoded result{image.width, image.height, std::string(PNG_IMAGE_SIZE(image), '\0')};
   CHECK(png_image_finish_read(&image, nullptr, result.pixels.data(), 0, nullptr));
   return result;
@@ -108,7 +118,7 @@ Decoded decode(const std::string& png) {
 
 // The size of the PNG made from `jpeg` and the colour at each corner: top left, top right, bottom left, bottom right.
 std::string corners(std::string jpeg) {
-  CHECK(vc::jpeg_to_png(jpeg));
+  CHECK(vc::photo_to_png(jpeg));
   const auto image = decode(jpeg);
   std::string result = std::to_string(image.width) + "x" + std::to_string(image.height) + " ";
   for (const unsigned y : {1u, image.height - 2})
@@ -132,14 +142,37 @@ int main() {
       CHECK(corners(with_orientation(orientation, little)) == upright[orientation - 1]);
 
   std::string other = "\x89PNG\r\n";
-  CHECK(vc::jpeg_to_png(other) && other == "\x89PNG\r\n");
+  CHECK(vc::photo_to_png(other) && other == "\x89PNG\r\n");
   std::string headless = kBase.substr(0, 40);
-  CHECK(!vc::jpeg_to_png(headless));
+  CHECK(!vc::photo_to_png(headless));
   std::string huge = kBase;
   const auto frame = huge.find("\xff\xc0");
   CHECK(frame != std::string::npos);
-  huge[frame + 5] = 0x13, huge[frame + 6] = char(0x89);  // height 5001
-  CHECK(!vc::jpeg_to_png(huge));
+  huge[frame + 5] = huge[frame + 7] = 0x1f, huge[frame + 6] = huge[frame + 8] = 0x41;  // 8001x8001
+  CHECK(!vc::photo_to_png(huge));
+
+  // A side over 4096 pixels: scaled down with its proportions, right side up and as opaque as it was.
+  std::string tall = with_orientation(6, true);
+  const auto size = tall.find("\xff\xc0");
+  tall[size + 7] = 0x20, tall[size + 8] = 0x00;  // 8192x16: the first blocks hold the picture, the rest is missing
+  CHECK(vc::photo_to_png(tall));
+  const auto turned = decode(tall);
+  CHECK(turned.width == 8 && turned.height == 4096);
+  Decoded wide{5000, 40, {}};
+  for (unsigned y = 0; y < wide.height; ++y)
+    for (unsigned x = 0; x < wide.width; ++x)
+      wide.pixels += y < 20 ? std::string("\xff\x00\x00\xff", 4) : x < 2500 ? std::string("\x00\xff\x00\x00", 4) : std::string("\x00\x00\xff\x80", 4);
+  std::string png = encode(wide);
+  CHECK(vc::photo_to_png(png));
+  const auto shrunk = decode(png, true);
+  CHECK(shrunk.width == 4096 && shrunk.height == 33);
+  const auto pixel = [&](unsigned x, unsigned y) { return shrunk.pixels.substr((size_t(y) * shrunk.width + x) * 4, 4); };
+  CHECK(pixel(0, 0) == std::string("\xff\x00\x00\xff", 4) && pixel(4095, 15) == pixel(0, 0));
+  CHECK(pixel(4095, 32) == std::string("\x00\x00\xff\x80", 4) && pixel(0, 32)[3] == 0);
+  CHECK(pixel(100, 16).substr(0, 3) == std::string("\xff\x00\x00", 3));  // the green under the transparent half stays hidden
+  Decoded many_pixels{9000, 8000, std::string(size_t(9000) * 8000 * 4, '\0')};
+  std::string bomb = encode(many_pixels);
+  CHECK(!vc::photo_to_png(bomb));
   CHECK(vc::jpeg_scans(kBase) == 1);
   CHECK(vc::jpeg_scans(bytes_of(kProgressive, sizeof(kProgressive))) == 10);
   CHECK(vc::jpeg_scans(kBase.substr(0, 2) + "\x11\x22" + kBase.substr(2)) == 1);  // padding does not hide a scan
@@ -150,9 +183,9 @@ int main() {
   std::string many = progressive.substr(0, progressive.size() - 2);
   for (int i = 10; i < 100; ++i) many += scan;
   std::string allowed = many + "\xff\xd9";
-  CHECK(vc::jpeg_scans(allowed) == 100 && vc::jpeg_to_png(allowed));
+  CHECK(vc::jpeg_scans(allowed) == 100 && vc::photo_to_png(allowed));
   std::string refused = many + scan + "\xff\xd9";
-  CHECK(!vc::jpeg_to_png(refused));
+  CHECK(!vc::photo_to_png(refused));
   // Scan markers in a comment, or after the image as in a motion photo, are not scans.
   std::string markers;
   for (int i = 0; i < 101; ++i) markers += std::string("\xff\xda\x00\x02", 4);
@@ -168,7 +201,7 @@ int main() {
     for (int i = 0; i < 16; ++i) blocks.push_back(std::memset(std::malloc(size), 0xab, size));
     for (void* block : blocks) std::free(block);
   }
-  CHECK(vc::jpeg_to_png(truncated));
+  CHECK(vc::photo_to_png(truncated));
   const auto unwritten = decode(truncated);
   for (unsigned y = 0; y < unwritten.height; ++y)
     for (unsigned x = 0; x < unwritten.width; ++x) CHECK(unwritten.at(x, y)[0] == 0 && unwritten.at(x, y)[2] == 0);
