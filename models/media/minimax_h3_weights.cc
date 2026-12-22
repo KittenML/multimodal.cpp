@@ -308,6 +308,19 @@ void MiniMaxH3Weights::discard(const MiniMaxH3Weight& source) const {
 #endif
 }
 
+void MiniMaxH3Weights::discard_piece(const uint8_t* data, size_t bytes) noexcept {
+#if defined(_WIN32)
+  (void)data, (void)bytes;
+#else
+  // Both ends round down, so a page that two pieces share is released with the second one. A reader that still needs it
+  // faults it back from the page cache.
+  static const auto page_size = uintptr_t(sysconf(_SC_PAGESIZE));
+  const auto first = reinterpret_cast<uintptr_t>(data);
+  const auto start = first / page_size * page_size, end = (first + bytes) / page_size * page_size;
+  if (end > start) (void)madvise(reinterpret_cast<void*>(start), end - start, MADV_DONTNEED);
+#endif
+}
+
 void MiniMaxH3Weights::upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages) const {
   for (int dim = 0; dim < GGML_MAX_DIMS; ++dim) {
     if (source.shape[dim] != target->ne[dim]) throw std::runtime_error("MiniMax-H3 shape mismatch for " + std::string(target->name));

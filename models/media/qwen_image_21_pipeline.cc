@@ -82,7 +82,7 @@ Context tensor_context(size_t bytes) {
 
 Buffer allocate(ggml_context* context, ggml_backend_t backend) {
   Buffer buffer(ggml_backend_alloc_ctx_tensors(context, backend), &ggml_backend_buffer_free);
-  if (!buffer) throw std::runtime_error("Qwen Image tensor allocation failed");
+  if (!buffer) throw QwenImage21OutOfMemory("Qwen Image tensor allocation failed");
   return buffer;
 }
 
@@ -120,7 +120,7 @@ ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_
 Workspace allocate_graph(ggml_backend_t backend, ggml_cgraph* graph) {
   Workspace memory(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
   if (!memory || !ggml_gallocr_alloc_graph(memory.get(), graph))
-    throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    throw QwenImage21OutOfMemory("Qwen Image graph workspace allocation failed");
   return memory;
 }
 
@@ -148,13 +148,13 @@ class RequestMemory {
         (available() < kFull && ggml_backend_buffer_get_size(tensors_.get()) > bytes)) {
       release();
       forget_places();
-      if (!place(context, bytes)) throw std::runtime_error("Qwen Image tensor allocation failed");
-      if (!reserve(graphs)) throw std::runtime_error("Qwen Image graph workspace allocation failed");
-      if (!pool_.fits(graphs)) throw std::runtime_error("Qwen Image graph scratch allocation failed");
+      if (!place(context, bytes)) throw QwenImage21OutOfMemory("Qwen Image tensor allocation failed");
+      if (!reserve(graphs)) throw QwenImage21OutOfMemory("Qwen Image graph workspace allocation failed");
+      if (!pool_.fits(graphs)) throw QwenImage21OutOfMemory("Qwen Image graph scratch allocation failed");
     }
     for (auto* graph : graphs)
       if (!ggml_gallocr_reserve(scratch_.get(), graph) || !ggml_gallocr_alloc_graph(scratch_.get(), graph))
-        throw std::runtime_error("Qwen Image graph workspace allocation failed");
+        throw QwenImage21OutOfMemory("Qwen Image graph workspace allocation failed");
   }
 
   // Frees the memory. Only between phases: the results of the last one must have been read.
@@ -648,6 +648,9 @@ class TextEncoder {
     return read_prompt(output, tokens);
   }
 
+  // The ring's queue, for other uploads between requests. Null without accelerator text.
+  ggml_backend_t copy_queue() const { return ring_ ? ring_->queue() : nullptr; }
+
  private:
   struct TextInput {
     ggml_tensor* hidden;
@@ -793,9 +796,8 @@ class TextEncoder {
       ggml_backend_event_record(half.computed.get(), text_device_);
       const size_t layer = group / 2;
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
-      if (discard_converted_pages_)
-        for (size_t i = 0; i < kTextWeights.size(); ++i)
-          if ((i >= kTextAttentionWeights) == bool(group % 2)) weights_.discard(*sources_[layer][i]);
+    }, [&](const uint8_t* data, size_t bytes) {
+      if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
     });
     ggml_backend_synchronize(text_device_);
     memory.encoded(graphs);
@@ -873,7 +875,7 @@ struct QwenImage21Pipeline::Model {
     if (!slot) slot.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)));
     if (!slot || !ggml_gallocr_alloc_graph(slot.get(), graph)) {
       slot.reset();  // a failed allocator must not serve the next request
-      throw std::runtime_error("Qwen Image graph workspace allocation failed");
+      throw QwenImage21OutOfMemory("Qwen Image graph workspace allocation failed");
     }
     return Workspace(nullptr, &ggml_gallocr_free);
   }
@@ -1052,7 +1054,7 @@ struct QwenImage21Pipeline::Model {
     // Pinned host uploads overlap compute. Metal fills the slot directly from the mapping below.
     std::unique_ptr<vc::GgmlWeightStream> stream;
     if (staged_block && !transformer.uses_mapped_blocks()) {
-      stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
+      stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot(), text.copy_queue());
       stream->prefetch(transformer.block_sources(0));
     }
     // shortcut: the cached-prefix graph always runs on the plain CPU backend (cpu_blas is not used for it).
@@ -1201,7 +1203,7 @@ struct QwenImage21Pipeline::Model {
     // The stream comes first, so the check for GGML's scratch counts its staging copy. On a nearly full card the blocks go
     // without that copy, which is only slower.
     std::unique_ptr<vc::GgmlWeightStream> stream;
-    if (slot) stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
+    if (slot) stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot(), text.copy_queue());
     try {
       memory->prepare(data.get(), graphs);
     } catch (const std::runtime_error&) {

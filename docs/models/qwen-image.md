@@ -2,7 +2,7 @@
 
 ## Run it
 
-The weights are for non-commercial research and evaluation. Use `--offload auto` when BF16 generation exceeds device memory.
+The weights are for non-commercial research and evaluation. On AMD GPUs, the server streams the transformer from system memory when it does not fit on the card. On NVIDIA GPUs, use `--offload auto` when BF16 generation exceeds device memory.
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
@@ -61,4 +61,4 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ## Precision and memory
 
-BF16 is the default and uses about 34 GB of disk. The ready precisions share a text encoder, VAE and tokenizer. On NVIDIA GPUs, budget about 18 GB of GPU memory for BF16 generation and 23 GB for editing one image at 1024x1024. On Apple silicon, Q8_0 (the default there) and Q4_K run on Metal and the CPU; Metal reads the transformer blocks from the mapped file, so a 16 GB Mac is enough. Q8_0 downloads about 25 GB and Q4_K about 20 GB. See `multimodal show qwen-image-2.1` for available precisions. For conversion and runtime builds, see [Build from source](../build.md#development-builds).
+BF16 is the default and uses about 34 GB of disk. The ready precisions share a text encoder, VAE and tokenizer. On NVIDIA GPUs, budget about 18 GB of GPU memory for BF16 generation and 23 GB for editing one image at 1024x1024. On AMD GPUs, a 16 GB card is enough. When the whole model does not fit, the transformer stays in system memory (about 16 GB of it), and 1024x1024 generation needs about 5 GB of GPU memory and editing one image about 9 GB. On Apple silicon, Q8_0 (the default there) and Q4_K run on Metal and the CPU; Metal reads the transformer blocks from the mapped file, so a 16 GB Mac is enough. Q8_0 downloads about 25 GB and Q4_K about 20 GB. See `multimodal show qwen-image-2.1` for available precisions. For conversion and runtime builds, see [Build from source](../build.md#development-builds).
