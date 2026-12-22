@@ -339,151 +339,74 @@ void ada_in1d_epi_fp32(const float* feat, float* out,
     const double _t0_ada = _profile_ada ? now_ms() : 0.0;
     // Two-pass variance: pass 1 = mean, pass 2 = centered sum-of-squares.
     // Avoids catastrophic cancellation when |mean| >> std (e.g. mean≈-40, std≈0.4).
-    std::vector<float> sum_c(C, 0.f);
+    // Each pass adds the rows in kAdaBlocks fixed blocks and then the block sums in block order. The blocks do not
+    // depend on the thread count, so the statistics (and the audio) are the same for 1, 2, 4 threads. Before, the
+    // rows were split per thread and the thread sums added up, which changed the float rounding with the team size.
+    constexpr int kAdaBlocks = 16;
     std::vector<float> mean_c(C), inv_std_c(C);
-
+    std::vector<float> part((size_t)kAdaBlocks * C);
+    bool par = false;
 #ifdef _OPENMP
-    const int max_threads = omp_get_max_threads();
-    if (max_threads > 1 && !omp_in_parallel() && (size_t)T * C >= 32768) {
-        std::vector<float> thread_sum((size_t)max_threads * C, 0.f);
-#pragma omp parallel num_threads(max_threads)
-        {
-            const int tid = omp_get_thread_num();
-            float* local = thread_sum.data() + (size_t)tid * C;
-#pragma omp for schedule(static)
-            for (int t = 0; t < T; ++t) {
-                const float* x = feat + (size_t)t * C;
-                int c = 0;
-#ifdef __ARM_NEON
-                for (; c + 4 <= C; c += 4) {
-                    float32x4_t vs = vld1q_f32(local + c);
-                    vst1q_f32(local + c, vaddq_f32(vs, vld1q_f32(x + c)));
-                }
-#elif defined(__AVX512F__)
-                for (; c + 16 <= C; c += 16) {
-                    __m512 vs = _mm512_loadu_ps(local + c);
-                    _mm512_storeu_ps(local + c, _mm512_add_ps(vs, _mm512_loadu_ps(x + c)));
-                }
-#elif defined(__AVX2__)
-                for (; c + 8 <= C; c += 8) {
-                    __m256 vs = _mm256_loadu_ps(local + c);
-                    _mm256_storeu_ps(local + c, _mm256_add_ps(vs, _mm256_loadu_ps(x + c)));
-                }
+    par = omp_get_max_threads() > 1 && !omp_in_parallel() && (size_t)T * C >= 32768;
 #endif
-                for (; c < C; ++c) local[c] += x[c];
-            }
-        }
-
-        const float inv_T = 1.f / (float)T;
-#pragma omp parallel for schedule(static) num_threads(max_threads)
-        for (int c = 0; c < C; ++c) {
-            float sum = 0.f;
-            for (int tid = 0; tid < max_threads; ++tid)
-                sum += thread_sum[(size_t)tid * C + c];
-            sum_c[c] = sum;
-            mean_c[c] = sum * inv_T;
-        }
-
-        std::vector<float> var_c(C, 0.f);
-        std::vector<float> thread_var((size_t)max_threads * C, 0.f);
-#pragma omp parallel num_threads(max_threads)
-        {
-            const int tid = omp_get_thread_num();
-            float* local = thread_var.data() + (size_t)tid * C;
-#pragma omp for schedule(static)
-            for (int t = 0; t < T; ++t) {
-                const float* x = feat + (size_t)t * C;
-                int c = 0;
-#ifdef __ARM_NEON
-                for (; c + 4 <= C; c += 4) {
-                    float32x4_t vd = vsubq_f32(vld1q_f32(x + c), vld1q_f32(mean_c.data() + c));
-                    float32x4_t va = vld1q_f32(local + c);
-                    vst1q_f32(local + c, vfmaq_f32(va, vd, vd));
-                }
-#elif defined(__AVX512F__)
-                for (; c + 16 <= C; c += 16) {
-                    __m512 vd = _mm512_sub_ps(_mm512_loadu_ps(x + c), _mm512_loadu_ps(mean_c.data() + c));
-                    __m512 va = _mm512_loadu_ps(local + c);
-                    _mm512_storeu_ps(local + c, _mm512_fmadd_ps(vd, vd, va));
-                }
-#elif defined(__AVX2__)
-                for (; c + 8 <= C; c += 8) {
-                    __m256 vd = _mm256_sub_ps(_mm256_loadu_ps(x + c), _mm256_loadu_ps(mean_c.data() + c));
-                    __m256 va = _mm256_loadu_ps(local + c);
-                    _mm256_storeu_ps(local + c, _mm256_fmadd_ps(vd, vd, va));
-                }
-#endif
-                for (; c < C; ++c) {
-                    float d = x[c] - mean_c[c];
-                    local[c] += d * d;
-                }
-            }
-        }
-
-#pragma omp parallel for schedule(static) num_threads(max_threads)
-        for (int c = 0; c < C; ++c) {
-            float var = 0.f;
-            for (int tid = 0; tid < max_threads; ++tid)
-                var += thread_var[(size_t)tid * C + c];
-            var_c[c] = var;
-            inv_std_c[c] = 1.f / sqrtf(var * inv_T + eps);
-        }
-    } else
-#endif
-    {
-    // Pass 1: accumulate sum per channel → mean
-    for (int t = 0; t < T; ++t) {
-        const float* x = feat + (size_t)t * C;
-        int c = 0;
-#ifdef __ARM_NEON
-        for (; c + 4 <= C; c += 4) {
-            float32x4_t vs = vld1q_f32(sum_c.data() + c);
-            vst1q_f32(sum_c.data() + c, vaddq_f32(vs, vld1q_f32(x + c)));
-        }
-#elif defined(__AVX512F__)
-        for (; c + 16 <= C; c += 16) {
-            __m512 vs = _mm512_loadu_ps(sum_c.data() + c);
-            _mm512_storeu_ps(sum_c.data() + c, _mm512_add_ps(vs, _mm512_loadu_ps(x + c)));
-        }
-#elif defined(__AVX2__)
-        for (; c + 8 <= C; c += 8) {
-            __m256 vs = _mm256_loadu_ps(sum_c.data() + c);
-            _mm256_storeu_ps(sum_c.data() + c, _mm256_add_ps(vs, _mm256_loadu_ps(x + c)));
-        }
-#endif
-        for (; c < C; ++c) sum_c[c] += x[c];
-    }
+    (void)par;  // only read by the OpenMP pragmas
     const float inv_T = 1.f / (float)T;
-    for (int c = 0; c < C; ++c) mean_c[c] = sum_c[c] * inv_T;
 
-    // Pass 2: accumulate centered sum-of-squares per channel
-    std::vector<float> var_c(C, 0.f);
-    for (int t = 0; t < T; ++t) {
-        const float* x = feat + (size_t)t * C;
-        int c = 0;
+    // Pass 1: per-block sums of the rows, then the mean.
+#pragma omp parallel for schedule(static) if(par)
+    for (int b = 0; b < kAdaBlocks; ++b) {
+        float* acc = part.data() + (size_t)b * C;
+        std::fill(acc, acc + C, 0.f);
+        for (int t = (int)((long long)b * T / kAdaBlocks); t < (int)((long long)(b + 1) * T / kAdaBlocks); ++t) {
+            const float* x = feat + (size_t)t * C;
+            int c = 0;
 #ifdef __ARM_NEON
-        for (; c + 4 <= C; c += 4) {
-            float32x4_t vd  = vsubq_f32(vld1q_f32(x + c), vld1q_f32(mean_c.data() + c));
-            float32x4_t va  = vld1q_f32(var_c.data() + c);
-            vst1q_f32(var_c.data() + c, vfmaq_f32(va, vd, vd));
-        }
+            for (; c + 4 <= C; c += 4) vst1q_f32(acc + c, vaddq_f32(vld1q_f32(acc + c), vld1q_f32(x + c)));
 #elif defined(__AVX512F__)
-        for (; c + 16 <= C; c += 16) {
-            __m512 vd = _mm512_sub_ps(_mm512_loadu_ps(x + c), _mm512_loadu_ps(mean_c.data() + c));
-            __m512 va = _mm512_loadu_ps(var_c.data() + c);
-            _mm512_storeu_ps(var_c.data() + c, _mm512_fmadd_ps(vd, vd, va));
-        }
+            for (; c + 16 <= C; c += 16) _mm512_storeu_ps(acc + c, _mm512_add_ps(_mm512_loadu_ps(acc + c), _mm512_loadu_ps(x + c)));
 #elif defined(__AVX2__)
-        for (; c + 8 <= C; c += 8) {
-            __m256 vd = _mm256_sub_ps(_mm256_loadu_ps(x + c), _mm256_loadu_ps(mean_c.data() + c));
-            __m256 va = _mm256_loadu_ps(var_c.data() + c);
-            _mm256_storeu_ps(var_c.data() + c, _mm256_fmadd_ps(vd, vd, va));
-        }
+            for (; c + 8 <= C; c += 8) _mm256_storeu_ps(acc + c, _mm256_add_ps(_mm256_loadu_ps(acc + c), _mm256_loadu_ps(x + c)));
 #endif
-        for (; c < C; ++c) { float d = x[c] - mean_c[c]; var_c[c] += d * d; }
+            for (; c < C; ++c) acc[c] += x[c];
+        }
     }
-    for (int c = 0; c < C; ++c)
-        inv_std_c[c] = 1.f / sqrtf(var_c[c] * inv_T + eps);
+    for (int c = 0; c < C; ++c) {
+        float sum = 0.f;
+        for (int b = 0; b < kAdaBlocks; ++b) sum += part[(size_t)b * C + c];
+        mean_c[c] = sum * inv_T;
+    }
+
+    // Pass 2: per-block centered sums of squares, then the inverse standard deviation.
+#pragma omp parallel for schedule(static) if(par)
+    for (int b = 0; b < kAdaBlocks; ++b) {
+        float* acc = part.data() + (size_t)b * C;
+        std::fill(acc, acc + C, 0.f);
+        for (int t = (int)((long long)b * T / kAdaBlocks); t < (int)((long long)(b + 1) * T / kAdaBlocks); ++t) {
+            const float* x = feat + (size_t)t * C;
+            int c = 0;
+#ifdef __ARM_NEON
+            for (; c + 4 <= C; c += 4) {
+                float32x4_t vd = vsubq_f32(vld1q_f32(x + c), vld1q_f32(mean_c.data() + c));
+                vst1q_f32(acc + c, vfmaq_f32(vld1q_f32(acc + c), vd, vd));
+            }
+#elif defined(__AVX512F__)
+            for (; c + 16 <= C; c += 16) {
+                __m512 vd = _mm512_sub_ps(_mm512_loadu_ps(x + c), _mm512_loadu_ps(mean_c.data() + c));
+                _mm512_storeu_ps(acc + c, _mm512_fmadd_ps(vd, vd, _mm512_loadu_ps(acc + c)));
+            }
+#elif defined(__AVX2__)
+            for (; c + 8 <= C; c += 8) {
+                __m256 vd = _mm256_sub_ps(_mm256_loadu_ps(x + c), _mm256_loadu_ps(mean_c.data() + c));
+                _mm256_storeu_ps(acc + c, _mm256_fmadd_ps(vd, vd, _mm256_loadu_ps(acc + c)));
+            }
+#endif
+            for (; c < C; ++c) { float d = x[c] - mean_c[c]; acc[c] += d * d; }
+        }
+    }
+    for (int c = 0; c < C; ++c) {
+        float var = 0.f;
+        for (int b = 0; b < kAdaBlocks; ++b) var += part[(size_t)b * C + c];
+        inv_std_c[c] = 1.f / sqrtf(var * inv_T + eps);
     }
 
     const int ek = epi ? epi->kind : 0;

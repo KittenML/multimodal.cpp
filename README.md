@@ -106,7 +106,9 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speech | [`kitten-tts-2-nano`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
 | Speech | [`kitten-tts-2-pico`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
 | Speech | [`kitten-tts-micro-0.8`](docs/models/kittentts.md) | f32 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-micro-0.8-int8`](docs/models/kittentts.md) | int8 | CPU, CUDA (Linux) |
 | Speech | [`kitten-tts-mini-0.8`](docs/models/kittentts.md) | f32 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-mini-0.8-int8`](docs/models/kittentts.md) | int8 | CPU, CUDA (Linux) |
 | Speech | [`kitten-tts-nano-0.8`](docs/models/kittentts.md) | f32 | CPU, CUDA (Linux) |
 | Speech | [`kitten-tts-nano-0.8-int8`](docs/models/kittentts.md) | int8 | CPU, CUDA (Linux) |
 | Speech | [`kokoro`](docs/models/kokoro.md) | f32, bf16, f16, q4_k, f32-multilingual | CPU, CUDA, ROCm, Metal |

@@ -2,6 +2,7 @@
 #include "weights_loader.hpp"
 #include "weight_cache.hpp"
 #include "utils/file_open.hpp"
+#include "utils/gguf.hpp"
 #include <algorithm>
 #include <chrono>
 #include <typeinfo>
@@ -158,40 +159,51 @@ void load_weights(const std::string& weights_path,
     const long long file_size = file.size();
     if (memory_stats) memory_stats->mapped = file.mapped();
 
-    char magic[4];
-    file.read_at(0, magic, 4, "magic");
-    if (memcmp(magic, "W1X1", 4) != 0)
-        throw std::runtime_error("Bad magic in " + weights_path + " (expected W1X1)");
-
-    uint32_t version, num_entries;
-    file.read_at(4, &version,     4, "version");
-    file.read_at(8, &num_entries, 4, "num_entries");
-
     struct IndexEntry {
         char     name[64];
         uint64_t offset;
         uint32_t nbytes;
         uint32_t _pad;
     };
-    if (file_size >= 0 && (unsigned long long)num_entries * sizeof(IndexEntry) > (unsigned long long)file_size)
-        throw std::runtime_error("Bad index in " + weights_path + " (more entries than the file can hold)");
     std::unordered_map<std::string, IndexEntry> index;
-    index.reserve(num_entries);
-    for (uint32_t i = 0; i < num_entries; ++i) {
-        IndexEntry e;
-        file.read_at(12 + (uint64_t)i * sizeof(IndexEntry), &e, sizeof(e), "index_entry");
-        e.name[63] = '\0';
-        if (e.nbytes < 4 || (file_size >= 0 && (e.offset > (uint64_t)file_size ||
-                                                e.nbytes > (uint64_t)file_size - e.offset)))
-            throw std::runtime_error("Bad index entry for tensor " + std::string(e.name) + " in " + weights_path +
-                                     " (outside the file)");
-        index[std::string(e.name)] = e;
+    KtGguf gguf;
+    if (!kt_read_gguf(weights_path, &gguf)) {
+        char magic[4];
+        file.read_at(0, magic, 4, "magic");
+        if (memcmp(magic, "W1X1", 4) != 0)
+            throw std::runtime_error("Bad magic in " + weights_path + " (expected W1X1)");
+
+        uint32_t version, num_entries;
+        file.read_at(4, &version,     4, "version");
+        file.read_at(8, &num_entries, 4, "num_entries");
+
+        if (file_size >= 0 && (unsigned long long)num_entries * sizeof(IndexEntry) > (unsigned long long)file_size)
+            throw std::runtime_error("Bad index in " + weights_path + " (more entries than the file can hold)");
+        index.reserve(num_entries);
+        for (uint32_t i = 0; i < num_entries; ++i) {
+            IndexEntry e;
+            file.read_at(12 + (uint64_t)i * sizeof(IndexEntry), &e, sizeof(e), "index_entry");
+            e.name[63] = '\0';
+            if (e.nbytes < 4 || (file_size >= 0 && (e.offset > (uint64_t)file_size ||
+                                                    e.nbytes > (uint64_t)file_size - e.offset)))
+                throw std::runtime_error("Bad index entry for tensor " + std::string(e.name) + " in " + weights_path +
+                                         " (outside the file)");
+            index[std::string(e.name)] = e;
+        }
     }
     file.release_touched();
 
     // Finds a tensor, reads and checks its header; on success gives where its data starts and how many bytes it has.
     auto locate = [&](const std::string& tensor_name, std::vector<int32_t>& shape_out,
                       uint64_t& data_offset, size_t& data_bytes) -> bool {
+        if (!gguf.tensors.empty()) {
+            auto t = gguf.tensors.find(tensor_name);
+            if (t == gguf.tensors.end()) return false;
+            shape_out = t->second.shape;
+            data_offset = t->second.offset;
+            data_bytes = t->second.nbytes;
+            return true;
+        }
         auto it = index.find(tensor_name);
         if (it == index.end()) return false;
         const IndexEntry& e = it->second;

@@ -9,6 +9,14 @@ if(NOT TARGET mm_kitten_lite_sdk)
   # A static Linux Lite SDK built with OpenMP leaves its runtime symbols
   # for the final runner link. Shared SDKs carry their runtime dependency.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND MM_KITTEN_NATIVE_LIB MATCHES "\\.a$")
+    # Link libgomp statically (the compiler knows where its libgomp.a is): the runner then needs no libgomp.so.1.
+    if(NOT OpenMP_gomp_LIBRARY)
+      execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-file-name=libgomp.a
+        OUTPUT_VARIABLE MM_LIBGOMP_A OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+      if(IS_ABSOLUTE "${MM_LIBGOMP_A}" AND EXISTS "${MM_LIBGOMP_A}")
+        set(OpenMP_gomp_LIBRARY "${MM_LIBGOMP_A}" CACHE FILEPATH "static libgomp")
+      endif()
+    endif()
     find_package(OpenMP QUIET COMPONENTS CXX)
     if(OpenMP_CXX_FOUND)
       target_link_libraries(mm_kitten_lite_sdk INTERFACE "$<LINK_ONLY:OpenMP::OpenMP_CXX>")

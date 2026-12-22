@@ -120,13 +120,13 @@
         "sdk_dirs": ["${sdk}/clone", "${sdk}/ort"]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-mini-0.8-int8", "kitten-tts-micro-0.8", "kitten-tts-micro-0.8-int8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-linux-x64-1.23.2"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
@@ -243,16 +243,19 @@
         ]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-mini-0.8-int8", "kitten-tts-micro-0.8", "kitten-tts-micro-0.8-int8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-linux-x64-gpu-1.23.2"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-gpu-1.23.2.tgz", "-o", "${downloads}/ort-gpu-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-gpu-1.23.2.tgz", "-C", "${sdk}"],
           ["bash", "-euo", "pipefail", "-c", "rm -f \"${sdk}\"/onnxruntime-linux-x64-gpu-1.23.2/lib/libonnxruntime_providers_tensorrt.so"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep/cuda", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_CUDA_LIBRARY=ON", "-DENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON"],
+          ["cmake", "--build", "${build}-dep/cuda", "--target", "kt08_cuda", "--parallel", "${jobs}"],
+          ["cmake", "--install", "${build}-dep/cuda", "--component", "cuda_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy", "${root}/models/kitten_tts/lite/LICENSE", "${root}/models/kitten_tts/lite/NOTICE", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy_directory", "${root}/models/kitten_tts/lite/licenses", "${sdk}/lite/share/licenses/kitten-tts/licenses"]
@@ -526,13 +529,13 @@
         "sdk_dirs": ["${ggml}"]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-mini-0.8-int8", "kitten-tts-micro-0.8", "kitten-tts-micro-0.8-int8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-linux-aarch64-1.23.2", "-DMM_CPU_ISA=NEON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
           ["curl", "-fL", "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-aarch64-1.23.2.tgz", "-o", "${downloads}/ort-1.23.2.tgz"],
           ["tar", "-xzf", "${downloads}/ort-1.23.2.tgz", "-C", "${sdk}"],
-          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_CUDA=OFF"],
+          ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
@@ -766,7 +769,7 @@
         "sdk_dirs": ["${ggml}"]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-mini-0.8-int8", "kitten-tts-micro-0.8", "kitten-tts-micro-0.8-int8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-osx-arm64-1.23.2", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
@@ -875,7 +878,7 @@
         ]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-mini-0.8-int8", "kitten-tts-micro-0.8", "kitten-tts-micro-0.8-int8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;kitten_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-win-x64-1.23.2", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
         "sdk": [
@@ -1190,7 +1193,7 @@
         "sdk_dirs": ["${ggml}"]
       },
       "kitten-tts": {
-        "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
+        "models": ["kitten-tts-mini-0.8", "kitten-tts-mini-0.8-int8", "kitten-tts-micro-0.8", "kitten-tts-micro-0.8-int8", "kitten-tts-nano-0.8", "kitten-tts-nano-0.8-int8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
         "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;kitten_tts", "-DMM_KITTEN_NATIVE_ROOT=${sdk}/lite", "-DMM_KITTEN_ORT_ROOT=${sdk}/onnxruntime-android-1.23.2"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
