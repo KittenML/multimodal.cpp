@@ -148,17 +148,17 @@ Q8_0 is the default on CPU, CUDA, and ROCm, with an estimated 30 GB memory budge
 
 On CUDA, `ltx-2.5:bf16` needs about 38 GB of device memory. Use it on a card with 48 GB or more. On a smaller card the weights stream during every step, a clip takes minutes and Q8_0 is faster, so keep Q8_0 there.
 
-On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. This needs the whole denoiser and the clip to fit in free memory and under the limit that you set with `--offload`: about 21 GB for `q8_0` and 38 GB for `bf16` at 768x448 and 49 frames. All other requests run on edge-dit.cpp's denoiser, and the server log names the reason:
+On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. This needs the whole denoiser and the clip to fit in free memory: about 21 GB for `q8_0` and 38 GB for `bf16` at 768x448 and 49 frames. All other requests run on edge-dit.cpp's denoiser, and the server log names the reason:
 
 - Requests without audio, with a last-frame image or with input audio.
-- `--offload auto` on a card where edge-dit.cpp's denoiser stays loaded between clips, for example `q8_0` on 32 GB.
-- With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the default limit of 23.3 GiB.
+- Servers started with `--offload`, when edge-dit.cpp's denoiser fits in that budget. It then stays loaded between clips, for example `q8_0` with `--offload auto` on 32 GB. For our denoiser, leave `--offload` out.
+- With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the 23.3 GiB that `q8_0` may use by default.
 
 The two denoisers round differently, so the same request and seed can give a slightly different clip on the other one. When another program holds memory, or when a clip is close to the limit, the choice can change from one request to the next. Set `ED_LTX_FUSED_DIT=0` in the server's environment to always use edge-dit.cpp's denoiser.
 
 Under WSL2 our denoiser is off by default, because it does not notice when Windows moves its weights out of GPU memory to make room for another program, and the clip then takes much longer. If no other program uses much of the card, turn it on with `ED_LTX_FUSED_DIT=1`. The native Windows build does not contain it.
 
-Between clips our denoiser keeps its weights on the card if the text encoder and the video decoder also fit beside them, in free memory and under the limit: about 66 GiB in total for `bf16` and 38 GiB for `q8_0`, which its default limit rules out. The waiting server then holds that memory (about 36 GiB for `bf16`), and other programs cannot use it. A lower limit prevents this.
+Between clips our denoiser keeps its weights on the card if the text encoder and the video decoder also fit beside them, in free memory and under the model's memory limit. For `bf16` that takes about 66 GiB in total. `q8_0` would need 38 GiB, more than its limit of 23.3 GiB, so it never keeps them. The waiting server then holds about 36 GiB, and other programs cannot use that memory. To prevent this, set `ED_LTX_FUSED_DIT=0`; clips then take longer. If you run `multimodal-server` with your own config file, a lower `max_vram_gb` prevents it too, at the cost of loading the weights for every clip.
 
 On Apple silicon with 16 GB of memory, use `ltx-2.5:q4_k` with its default offload settings. It is the only Metal precision and uses about 7.7 GB of peak process memory.
 
