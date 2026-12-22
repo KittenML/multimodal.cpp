@@ -37,6 +37,15 @@ ggml_tensor* normalized(ggml_context* ctx, ggml_tensor* input, ggml_tensor* weig
 }
 
 ggml_tensor* project(ggml_context* ctx, ggml_tensor* weight, ggml_tensor* input) {
+#ifdef MM_MINIMAX_H3_Q4K_FP16_SUMS
+  // For Q4_K weights the GPU kernel (CUDA, and the same source on ROCm) keeps the sum of every 32 inputs in FP16. The gated
+  // activations of some text rows pass its range, so they are divided by a power of two on the way in and the result is
+  // multiplied by it.
+  if (weight->type == GGML_TYPE_Q4_K) {
+    constexpr float kRoom = 64;
+    return ggml_scale(ctx, ggml_mul_mat(ctx, weight, ggml_scale(ctx, input, 1 / kRoom)), kRoom);
+  }
+#endif
   auto* output = ggml_mul_mat(ctx, weight, input);
 #ifdef MM_MINIMAX_H3_CUDA_FP16_ACCUMULATION
   // FP16 denoising projections can overflow in CUDA's default FP16 compute path.
