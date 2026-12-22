@@ -376,6 +376,10 @@ def routing(router):
     transcribed = expect_ok(router.request(ASR, multipart, "multipart/form-data; boundary=serve-test"))
     assert transcribed["route"] == ASR and transcribed["multipart"], transcribed
     assert RUNNERS["whisper"] in transcribed["contents"] and "RIFF\x00sample" in transcribed["contents"], transcribed
+    # A recording may be larger than any other request.
+    large = expect_ok(router.request(ASR, multipart.replace(b"sample\r\n", b"sample" * 5_000_000 + b"\r\n"), "multipart/form-data; boundary=serve-test"))
+    assert len(large["contents"]) > 30_000_000, len(large["contents"])
+    assert "256 MiB" in refused_size(router, ASR, 300_000_000) and "25 MiB" in refused_size(router, SPEECH, 30_000_000)
     router.pull_fixture("ltx")
     video = expect_ok(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}))
     assert video["route"] == CLIPS and video["request"]["model"] == RUNNERS["ltx"], video
@@ -1045,7 +1049,18 @@ def downloads(router):
         assert router.process.wait(timeout=4) == 130
 
 
+def refused_size(router, path, size):
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.putrequest("POST", path)
+        conn.putheader("Content-Length", str(size))
+        conn.endheaders()
+        response = conn.getresponse()
+        assert response.status == 413, response.status
+        return json.loads(response.read())["error"]["message"]
+
+
 def downloads_network(router):
+    assert "25 MiB" in refused_size(router, ASR, 30_000_000)
     for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
                                ("GET", "/v1/system", None), ("GET", "/v1/requests", None),
                                ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),

@@ -1,6 +1,7 @@
 #include "runner.h"
 
 #include "iphone.h"
+#include "request.h"
 
 #include "httplib.h"
 
@@ -759,6 +760,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
                                   "--drain-timeout-s", "2",
                                   // Match the CLI's one-hour read timeout; the runner's own 600 s default cut long CPU jobs.
                                   "--request-timeout-s", "3600",
+                                  // The router and the CLI have checked the size of a request before it comes here.
+                                  "--max-body-mb", std::to_string(max_recording_mb + 1),
                                   "--max-speech-body-mb", "9", "--ffmpeg", path_arg(runner_ffmpeg_path())};
     if (options.threads > 0) {
         args.emplace_back("--threads");

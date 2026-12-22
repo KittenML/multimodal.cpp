@@ -3,7 +3,7 @@ import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, 
 import {listed, star} from "./library.js";
 
 const RATE = 16000; // what the models listen to
-const LIMIT = 24e6, WHOLE = LIMIT / 2 / RATE; // bytes one request may hold, and the seconds of sound that fit in them
+const LIMIT = 250e6, WHOLE = 750; // bytes one request may hold, and the seconds of sound that this page opens itself
 const wav = (parts, bytes) => new Blob([wavHeader(bytes, RATE), ...parts], {type: "audio/wav"});
 
 // One transcript, and the work on it
@@ -99,7 +99,7 @@ export async function useFile(file, mic) {
       take.bars = squeeze(meter.heights);
       await post(take, wav([small.pcm], small.pcm.length * 2), "sound.wav");
     } else {
-      if (file.size > LIMIT) throw {message: "This file is too large.", hint: "Use a file under 24 MB, for example an MP3."};
+      if (file.size > LIMIT) throw {message: "This file is too large.", hint: "Use a file under 250 MB, for example an MP3."};
       take.bars = [0];
       await post(take, file, "sound." + take.format);
     }
