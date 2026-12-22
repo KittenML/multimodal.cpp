@@ -35,7 +35,9 @@ class MiniMaxH3ImageRuntime {
                         bool pin_denoising_weights = false, int threads = 0, size_t prompt_cache_entries = 4,
                         // >= 0: keep as many denoising layers resident as fit (0 = free memory, else this many MiB)
                         // and stream the rest from pinned memory, double-buffered; overrides resident_denoising_layers.
-                        int64_t offload_budget_mib = -1);
+                        int64_t offload_budget_mib = -1,
+                        // One attention kernel per block where the backend has it, instead of a score tensor in memory.
+                        bool fused_attention = false);
   ~MiniMaxH3ImageRuntime();
   MiniMaxH3ImageRuntime(const MiniMaxH3ImageRuntime&) = delete;
   MiniMaxH3ImageRuntime& operator=(const MiniMaxH3ImageRuntime&) = delete;
