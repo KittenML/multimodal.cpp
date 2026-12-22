@@ -1,6 +1,6 @@
 // LTX-2.5 video+audio denoiser on CUDA. Written from Lightricks' LTX-2 reference (c3a7efb): model.py, transformer.py,
 // transformer_args.py, rope.py. Precision: Q8_0 weights with Q8_0-quantized inputs, or BF16 weights with BF16 inputs,
-// and F32 sums; attention F16 q/k/v with F32 sums; everything else F32.
+// and F32 sums, which a BF16 multiplication rounds to BF16; attention F16 q/k/v with F32 sums; everything else F32.
 #pragma once
 #include "ltx_block_kernels.cuh"
 #include <cublasLt.h>
@@ -385,12 +385,16 @@ size_t input_size(int N, int K) {
     return std::is_same<X, bf16>::value ? (size_t)N * K : (size_t)(N + 127) / 128 * (K / 64);
 }
 struct Work {  // buffers shared by all blocks
+    cudaStream_t st = nullptr;
     int B, TV, TA, TC;
     void *X1, *X2, *Xc, *Xf, *XA1, *XA2;  // GEMM inputs
     float *q = nullptr, *k = nullptr;     // Q8_0 only
-    float* y = nullptr;                   // BF16 only: the output of a GEMM
-    float *g, *vx, *ax;
+    bf16* y = nullptr;                    // BF16 only: the output of a GEMM
+    float* g;
+    void *vx, *ax;  // the states: BF16 or F32, see EpiResid
     half *hq, *hk, *hv;
+    // Context inputs that each modality makes for the other, for even and for odd blocks
+    void *v_for_a[2], *a_for_v[2];
     template <class X>
     void init(Pool& P, int b, int tv, int ta, int tc) {
         B = b;
@@ -407,7 +411,7 @@ struct Work {  // buffers shared by all blocks
         XA1 = xs(B * TA, kDV);
         XA2 = xs(B * TA, kDV);
         if (std::is_same<X, bf16>::value)
-            y = P.get<float>((size_t)B * std::max((size_t)Tq * (3 * kDV + kH), (size_t)T * 2 * kDV));
+            y = P.get<bf16>((size_t)B * std::max((size_t)Tq * (3 * kDV + kH), (size_t)T * 2 * kDV));
         else {
             q = P.get<float>((size_t)B * Tq * kDV);
             k = P.get<float>((size_t)B * T * kDV);
@@ -416,8 +420,29 @@ struct Work {  // buffers shared by all blocks
         hq = P.get<half>((size_t)B * Tq * kDV);
         hk = P.get<half>((size_t)B * T * kDV);
         hv = P.get<half>((size_t)B * T * kDV);
-        vx = P.get<float>((size_t)B * TV * kDV);
-        ax = P.get<float>((size_t)B * TA * kDA);
+        using State = std::conditional_t<std::is_same<X, bf16>::value, bf16, float>;
+        vx = P.get<State>((size_t)B * TV * kDV);
+        ax = P.get<State>((size_t)B * TA * kDA);
+        v_for_a[0] = v_for_a[1] = Xf;
+        a_for_v[0] = a_for_v[1] = XA1;
+    }
+    // BF16 only: buffers for the audio kernels on a stream of their own. They then run beside the video kernels, on SMs
+    // that those leave idle, for example in a GEMM's last round. The states and the GEMM inputs stay shared. What one
+    // modality makes for the other has two buffers: block i + 1 may write while block i is still read.
+    Work audio(Pool& P, cudaStream_t s) {
+        for (void*& p : v_for_a) p = P.get<bf16>((size_t)B * TV * kDV);
+        for (void*& p : a_for_v) p = P.get<bf16>((size_t)B * TA * kDA);
+        Work a = *this;
+        const size_t T = std::max({TV, TA, TC});
+        a.st = s;
+        a.Xc = P.get<bf16>((size_t)B * TC * kDA);
+        a.Xf = P.get<bf16>((size_t)B * TA * 4 * kDA);
+        a.y = P.get<bf16>(B * std::max((size_t)TA * (3 * kDA + kH), T * 2 * kDA));
+        a.g = P.get<float>((size_t)B * TA * kH);
+        a.hq = P.get<half>((size_t)B * TA * kDA);
+        a.hk = P.get<half>(B * T * kDA);
+        a.hv = P.get<half>(B * T * kDA);
+        return a;
     }
 };
 // Shared memory of one ltx_attn block. sm_90a code runs on compute capability 9.0 only and has a larger layout there.
@@ -443,8 +468,11 @@ inline void allow_shared_memory() {
     LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<64>()));
 }
 
-// BF16 GEMMs on cuBLASLt, sums in F32: y[N][M] = W[M][K] x[N][K]. y is F32, or BF16 after a GELU (tanh form) in F32.
-// It could add a bias too, but for a BF16 y only one that is rounded to BF16.
+// BF16 GEMMs on cuBLASLt, sums in F32: y[N][M] = W[M][K] x[N][K]. y is BF16, on request after a GELU (tanh form) in
+// F32. It could add a bias too, but only one that is rounded to BF16.
+// cuBLASLt cuts y into tiles and gives each SM one at a time. A last round of a few tiles takes as long as a full one:
+// 4096 x 4704 is 3.15 rounds on an RTX PRO 6000 and takes 4. There, tokens 0 to 4479 (2.98 rounds) and then the other
+// 224 (smaller tiles) take 18% less. first() finds such a cut from the number of rounds that cuBLASLt reports.
 class Blas {
     struct Plan {
         cublasLtMatmulDesc_t op = nullptr;
@@ -453,10 +481,19 @@ class Blas {
     };
     // Its best algorithms need less than 1 KB. With no workspace at all it picks others, up to 31% slower.
     static constexpr size_t kWork = 1u << 20;
+    static constexpr int kStreams = 2;  // each has a workspace: GEMMs of two streams can run at the same time
     cublasLtHandle_t h_ = nullptr;
     void* work_ = nullptr;
+    std::map<cudaStream_t, int> streams_;
     std::map<std::array<int, 4>, Plan> plans_;  // made once for each shape
-    Plan plan(int M, int K, int N, bool gelu) const {
+    std::map<std::array<int, 4>, int> first_;
+    const Plan& plan(int M, int K, int N, bool gelu) {
+        const std::array<int, 4> shape{M, K, N, gelu};
+        auto i = plans_.find(shape);
+        if (i == plans_.end()) i = plans_.emplace(shape, make_plan(M, K, N, gelu)).first;
+        return i->second;
+    }
+    Plan make_plan(int M, int K, int N, bool gelu) const {
         Plan p;
         const cublasOperation_t t = CUBLAS_OP_T;
         const cublasLtEpilogue_t e = gelu ? CUBLASLT_EPILOGUE_GELU : CUBLASLT_EPILOGUE_DEFAULT;
@@ -465,7 +502,7 @@ class Blas {
         LTX_CK(cublasLtMatmulDescSetAttribute(p.op, CUBLASLT_MATMUL_DESC_EPILOGUE, &e, sizeof e));
         LTX_CK(cublasLtMatrixLayoutCreate(&p.w, CUDA_R_16BF, K, M, K));
         LTX_CK(cublasLtMatrixLayoutCreate(&p.x, CUDA_R_16BF, K, N, K));
-        LTX_CK(cublasLtMatrixLayoutCreate(&p.y, gelu ? CUDA_R_16BF : CUDA_R_32F, M, N, M));
+        LTX_CK(cublasLtMatrixLayoutCreate(&p.y, CUDA_R_16BF, M, N, M));
         cublasLtMatmulPreference_t limit;
         LTX_CK(cublasLtMatmulPreferenceCreate(&limit));
         LTX_CK(cublasLtMatmulPreferenceSetAttribute(limit, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &kWork,
@@ -474,7 +511,36 @@ class Blas {
         LTX_CK(cublasLtMatmulAlgoGetHeuristic(h_, p.op, p.w, p.x, p.y, p.y, limit, 1, &p.best, &found));
         cublasLtMatmulPreferenceDestroy(limit);
         if (!found) throw std::runtime_error("LTX-2.5: cuBLAS has no BF16 multiplication for this shape");
+        // For few tokens it cuts the sums over K and rounds each part to BF16: 1.4 times the rounding error. Not here.
+        const int parts = 1;
+        const uint32_t none = CUBLASLT_REDUCTION_SCHEME_NONE;
+        cublasLtMatmulAlgo_t* algo = &p.best.algo;
+        LTX_CK(cublasLtMatmulAlgoConfigSetAttribute(algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &parts, sizeof parts));
+        LTX_CK(cublasLtMatmulAlgoConfigSetAttribute(algo, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME, &none, sizeof none));
+        LTX_CK(cublasLtMatmulAlgoCheck(h_, p.op, p.w, p.x, p.y, p.y, algo, &p.best));  // counts the rounds again
+        // The check also sets the workspace anew. More than kWork would reach into the other stream's part.
+        if (p.best.workspaceSize > kWork) throw std::runtime_error("LTX-2.5: cuBLAS needs more workspace than there is");
         return p;
+    }
+    // How many tokens to multiply in a first call; N if one call is as good.
+    int first(int M, int K, int N, bool gelu) {
+        const std::array<int, 4> shape{M, K, N, gelu};
+        const auto known = first_.find(shape);
+        if (known != first_.end()) return known->second;
+        auto room = [&](int n) {  // tokens that would fill the rounds of n tokens
+            const float rounds = plan(M, K, n, gelu).best.wavesCount;
+            return n * std::ceil(rounds) / rounds;
+        };
+        int best = N;
+        float limit = .9f * room(N);  // the estimate is good to a few percent
+        for (int n = (N - 1) / 128 * 128; n >= N / 2 && n > 0; n -= 128) {
+            const float both = room(n) + room(N - n);
+            if (both < limit) {
+                best = n;
+                limit = .99f * both;
+            }
+        }
+        return first_[shape] = best;
     }
 
  public:
@@ -490,24 +556,46 @@ class Blas {
     }
     void open() {
         LTX_CK(cublasLtCreate(&h_));
-        work_ = device_alloc(kWork);
+        work_ = device_alloc(kStreams * kWork);
     }
     void run(const Mat& a, const void* x, void* y, int N, bool gelu, cudaStream_t st) {
-        const std::array<int, 4> shape{a.M, a.K, N, gelu};
-        auto i = plans_.find(shape);
-        if (i == plans_.end()) i = plans_.emplace(shape, plan(a.M, a.K, N, gelu)).first;
-        const Plan& p = i->second;
+        const int n = first(a.M, a.K, N, gelu);
+        part(a, x, y, 0, n, gelu, st);
+        if (n < N) part(a, x, y, n, N - n, gelu, st);
+    }
+    // tokens n0 to n0 + n - 1
+    void part(const Mat& a, const void* x, void* y, int n0, int n, bool gelu, cudaStream_t st) {
+        const Plan& p = plan(a.M, a.K, n, gelu);
+        x = (const bf16*)x + (size_t)n0 * a.K;
+        y = (bf16*)y + (size_t)n0 * a.M;
+        const int i = streams_.emplace(st, (int)streams_.size()).first->second;
+        if (i >= kStreams) throw std::runtime_error("LTX-2.5: more streams than cuBLAS workspaces");
         const float one = 1.f, zero = 0.f;
-        LTX_CK(cublasLtMatmul(h_, p.op, &one, a.w, p.w, x, p.x, &zero, y, p.y, y, p.y, &p.best.algo, work_,
-                              p.best.workspaceSize, st));
+        LTX_CK(cublasLtMatmul(h_, p.op, &one, a.w, p.w, x, p.x, &zero, y, p.y, y, p.y, &p.best.algo,
+                              (char*)work_ + i * kWork, p.best.workspaceSize, st));
     }
 };
 
 // One transformer block for a batch of w.B; updates w.vx and w.ax in place.
 // Input: XStage for Q8_0 weights, bf16 for BF16. A block's last updates also make the first inputs of the next block.
+// i: the number of the block. video, audio: the same, or two streams for BF16 weights; see Work::audio.
 template <class Input>
-void run_block(const Block& b, const Block* next, bool first, const Cond& c, const Work& w, Blas& blas,
-               cudaStream_t st) {
+void run_block(const Block& b, const Block* next, int i, const Cond& c, const Work& video, const Work& audio,
+               Blas& blas) {
+    Work w = video;  // the buffers and the stream that the functions below use
+    cudaStream_t st = video.st;
+    auto now = [&](const Work& x) {
+        w = x;
+        st = x.st;
+    };
+    auto wait = [&](const Work& x, const Work& y) {  // what x does next starts after what y has done so far
+        if (x.st == y.st) return;
+        cudaEvent_t e;
+        LTX_CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+        LTX_CK(cudaEventRecord(e, y.st));
+        LTX_CK(cudaStreamWaitEvent(x.st, e));
+        LTX_CK(cudaEventDestroy(e));
+    };
     const int B = w.B, TV = w.TV, TA = w.TA, TC = w.TC, DV = kDV, DA = kDA, H = kH;
     constexpr bool kBF16 = std::is_same<Input, bf16>::value;
     auto gemm = [&](const Mat& a, const void* x, int N, auto e) {
@@ -525,15 +613,15 @@ void run_block(const Block& b, const Block* next, bool first, const Cond& c, con
         else
             gemm(a, x, N, EpiGelu<Input>{(Input*)w.Xf, a.M, bias});
     };
-    auto norm = [&](const float* x, int N, int D, NormOut o, NormOut p = {}) {
+    auto norm = [&](const void* x, int N, int D, NormOut o, NormOut p = {}) {
         if (kBF16)
-            ltx_norm_mod_bf16<true><<<N, 128, 0, st>>>(FromState{x, D}, D, p.out ? 2 : 1, o, p);
+            ltx_norm_mod_bf16<true><<<N, 128, 0, st>>>(FromState<bf16>{(bf16*)x, D}, D, p.out ? 2 : 1, o, p);
         else
-            ltx_norm_mod<Input, true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
+            ltx_norm_mod<Input, true><<<N, 128, 0, st>>>((float*)x, D, p.out ? 2 : 1, o, p);
     };
     auto context = [&](const float* x, int N, int D, NormOut o) {
         if (kBF16)
-            ltx_norm_mod_bf16<false><<<N, 128, 0, st>>>(FromState{x, D}, D, 1, o, NormOut{});
+            ltx_norm_mod_bf16<false><<<N, 128, 0, st>>>(FromState<float>{x, D}, D, 1, o, NormOut{});
         else
             ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
     };
@@ -578,7 +666,7 @@ void run_block(const Block& b, const Block* next, bool first, const Cond& c, con
         else
             ltx_attn<Input, 64><<<grid, 256, attn_shared<64>(), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
     };
-    auto self = [&](const Proj& p, float* x, int T, void* X, void* Y, Ada gate, const float* cs, const float* sn,
+    auto self = [&](const Proj& p, void* x, int T, void* X, void* Y, Ada gate, const float* cs, const float* sn,
                     NormOut o) {
         const int D = p.D;
         const NormRope q{w.q, p.qn, cs, sn, w.hq, B * T, T, D}, k{w.k, p.kn, cs, sn, w.hk, B * T, T, D};
@@ -587,7 +675,7 @@ void run_block(const Block& b, const Block* next, bool first, const Cond& c, con
         update(p.out, Y, B * T, EpiResid{x, D, p.b_out, gate}, o);
     };
     // X and C: query and context inputs, already normalised and modulated
-    auto cross = [&](const Proj& p, float* x, int DX, int Tq, int Tk, void* X, void* C, void* Y, Ada gate,
+    auto cross = [&](const Proj& p, void* x, int DX, int Tq, int Tk, void* X, void* C, void* Y, Ada gate,
                      const float* qc, const float* qs, const float* kc, const float* ks, NormOut o, NormOut o2 = {}) {
         const int D = p.D;
         const NormRope q{w.q, p.qn, qc, qs, w.hq, B * Tq, Tq, D}, k{w.k, p.kn, kc, ks, w.hk, B * Tk, Tk, D};
@@ -607,32 +695,42 @@ void run_block(const Block& b, const Block* next, bool first, const Cond& c, con
     auto first_a = [&](const Block& n) {
         return NormOut{{n.sa + DA, c.a_mod + DA, 9 * DA, c.idx_0}, {n.sa, c.a_mod, 9 * DA, c.idx_0}, w.XA1};
     };
-    if (first) {
+    if (i == 0) {
         norm(w.vx, B * TV, DV, first_v(b));
         norm(w.ax, B * TA, DA, first_a(b));
+        wait(audio, video);
     }
+    void *const v_for_a = video.v_for_a[i % 2], *const a_for_v = video.a_for_v[i % 2];
     // video self-attention, then video to text. Both directions between video and audio read the state from after that,
     // so the two inputs of each stream are made in one pass.
     self(b.v1, w.vx, TV, w.X1, w.X2, V(2), c.v_cos, c.v_sin, {V(7), V(6), w.X1});
     context(c.v_ctx, B * TC, DV,
             {Ada{b.pv + DV, c.v_pmod + DV, 2 * DV, c.idx_0}, Ada{b.pv, c.v_pmod, 2 * DV, c.idx_0}, w.Xc});
     cross(b.v2, w.vx, DV, TV, TC, w.X1, w.Xc, w.X2, V(8), nullptr, nullptr, nullptr, nullptr, {CV(0), CV(1), w.X1},
-          {CV(2), CV(3), w.Xf});
+          {CV(2), CV(3), v_for_a});
     // audio self-attention, then audio to text
+    now(audio);
     self(b.a1, w.ax, TA, w.XA1, w.XA2, A(2), c.a_cos, c.a_sin, {A(7), A(6), w.XA1});
     context(c.a_ctx, B * TC, DA,
             {Ada{b.pa + DA, c.a_pmod + DA, 2 * DA, c.idx_0}, Ada{b.pa, c.a_pmod, 2 * DA, c.idx_0}, w.Xc});
-    cross(b.a2, w.ax, DA, TA, TC, w.XA1, w.Xc, w.XA2, A(8), nullptr, nullptr, nullptr, nullptr, {CA(0), CA(1), w.XA1},
+    cross(b.a2, w.ax, DA, TA, TC, w.XA1, w.Xc, w.XA2, A(8), nullptr, nullptr, nullptr, nullptr, {CA(0), CA(1), a_for_v},
           {CA(2), CA(3), w.XA2});
-    cross(b.av, w.vx, DV, TV, TA, w.X1, w.XA1, w.X2, Ada{b.cv + 4 * DV, c.v_cgate, DV, c.idx_0}, c.vc_cos, c.vc_sin,
+    wait(audio, video);
+    wait(video, audio);
+    now(video);
+    cross(b.av, w.vx, DV, TV, TA, w.X1, a_for_v, w.X2, Ada{b.cv + 4 * DV, c.v_cgate, DV, c.idx_0}, c.vc_cos, c.vc_sin,
           c.ac_cos, c.ac_sin, {V(4), V(3), w.X1});
-    cross(b.va, w.ax, DA, TA, TV, w.XA2, w.Xf, w.XA1, Ada{b.ca + 4 * DA, c.a_cgate, DA, c.idx_0}, c.ac_cos, c.ac_sin,
+    now(audio);
+    cross(b.va, w.ax, DA, TA, TV, w.XA2, v_for_a, w.XA1, Ada{b.ca + 4 * DA, c.a_cgate, DA, c.idx_0}, c.ac_cos, c.ac_sin,
           c.vc_cos, c.vc_sin, {A(4), A(3), w.XA1});
     // feed-forward, video then audio
+    now(video);
     gemm_gelu(b.f1, w.X1, B * TV, nullptr);
     update(b.f2, w.Xf, B * TV, EpiResid{w.vx, DV, nullptr, V(5)}, next ? first_v(*next) : NormOut{});
+    now(audio);
     gemm_gelu(b.g1, w.XA1, B * TA, b.bg1);
     update(b.g2, w.Xf, B * TA, EpiResid{w.ax, DA, b.bg2, A(5)}, next ? first_a(*next) : NormOut{});
+    if (!next) wait(video, audio);
 }
 
 // ---- outside the blocks ----
@@ -643,27 +741,30 @@ __global__ void ltx_bias_silu(float* y, const float* bias, int D, int silu) {
     }
 }
 // Projected latent -> state, for every batch row, plus the keyframe marker on marked tokens.
-__global__ void ltx_embed(const float* y, const float* bias, const float* key, const uint8_t* mark, float* x, int D,
+template <class S>
+__global__ void ltx_embed(const float* y, const float* bias, const float* key, const uint8_t* mark, S* x, int D,
                           int T) {
     const int t = blockIdx.x % T;
     const float m = mark && mark[t];
     for (int i = threadIdx.x; i < D; i += blockDim.x)
-        x[(size_t)blockIdx.x * D + i] = y[(size_t)t * D + i] + bias[i] + (key ? m * key[i] : 0.f);
+        put(x + (size_t)blockIdx.x * D + i, y[(size_t)t * D + i] + bias[i] + (key ? m * key[i] : 0.f));
 }
-// LayerNorm (no weights, eps 1e-6), then x * (1 + scale) + shift; table rows: 0 shift, 1 scale. In place.
-__global__ void ltx_out_norm(float* x, const float* table, const float* emb, const int* idx, int D) {
+// LayerNorm (no weights, eps 1e-6), then x * (1 + scale) + shift; table rows: 0 shift, 1 scale.
+template <class S>
+__global__ void ltx_out_norm(const S* x, float* out, const float* table, const float* emb, const int* idx, int D) {
     __shared__ float r[2][4];
-    float* p = x + (size_t)blockIdx.x * D;
+    const S* p = x + (size_t)blockIdx.x * D;
+    out += (size_t)blockIdx.x * D;
     const float* e = emb + (size_t)idx[blockIdx.x] * D;
     const int s = threadIdx.x >> 5;
     float a = 0.f, b = 0.f;
-    for (int i = threadIdx.x; i < D; i += 128) a += p[i];
+    for (int i = threadIdx.x; i < D; i += 128) a += get(p + i);
     for (int i = 16; i; i >>= 1) a += __shfl_xor_sync(~0u, a, i);
     if (!(threadIdx.x & 31)) r[0][s] = a;
     __syncthreads();
     const float mean = (r[0][0] + r[0][1] + r[0][2] + r[0][3]) / D;
     for (int i = threadIdx.x; i < D; i += 128) {
-        const float v = p[i] - mean;
+        const float v = get(p + i) - mean;
         b += v * v;
     }
     for (int i = 16; i; i >>= 1) b += __shfl_xor_sync(~0u, b, i);
@@ -671,7 +772,7 @@ __global__ void ltx_out_norm(float* x, const float* table, const float* emb, con
     __syncthreads();
     const float inv = rsqrtf((r[1][0] + r[1][1] + r[1][2] + r[1][3]) / D + 1e-6f);
     for (int i = threadIdx.x; i < D; i += 128)
-        p[i] = (p[i] - mean) * inv * (1.f + table[D + i] + e[i]) + table[i] + e[i];
+        out[i] = (get(p + i) - mean) * inv * (1.f + table[D + i] + e[i]) + table[i] + e[i];
 }
 
 // One request's fixed inputs. Positions are [axis][token][start,end] as in the reference; axes: 3 for video, 1 for
@@ -711,11 +812,11 @@ class Dit {
     uint8_t* mark_;
     float *v_emb_, *a_emb_;
     Pool weights, clip;
-    Work w;
+    Work w, wa_;
     Cond c{};
     // latents [T][128]; velocities [B][T][128], row 0 conditional
     float *v_lat = nullptr, *a_lat = nullptr, *v_vel = nullptr, *a_vel = nullptr;
-    cudaStream_t st = nullptr;
+    cudaStream_t st = nullptr, audio_st_ = nullptr;
     Src find(const std::string& n) const {
         auto i = t_.find(n);
         if (i == t_.end()) throw std::runtime_error("LTX-2.5: the GGUF has no tensor " + n);
@@ -744,6 +845,7 @@ class Dit {
         ggml_free(gc);
         LTX_CK(cublasCreate(&bl_));
         LTX_CK(cudaStreamCreate(&st));
+        LTX_CK(cudaStreamCreate(&audio_st_));
         LTX_CK(cublasSetStream(bl_, st));
         allow_shared_memory();
         type_ = find("transformer_blocks.0.attn1.to_q.weight").type;
@@ -758,7 +860,8 @@ class Dit {
     ~Dit() {
         drop_request();
         if (bl_) cublasDestroy(bl_);
-        if (st) cudaStreamDestroy(st);
+        for (cudaStream_t s : {st, audio_st_})
+            if (s) cudaStreamDestroy(s);
         gguf_free(g_);
         close(fd_);
     }
@@ -988,6 +1091,8 @@ class Dit {
         c.v_ctx = (float*)up(v_ctx, (size_t)B * r.tc * kDV * 4);
         c.a_ctx = (float*)up(a_ctx, (size_t)B * r.tc * kDA * 4);
         bf16_weights() ? w.init<bf16>(P, B, r.tv, r.ta, r.tc) : w.init<XStage>(P, B, r.tv, r.ta, r.tc);
+        w.st = st;
+        wa_ = bf16_weights() ? w.audio(P, audio_st_) : w;
         v_lat = P.get<float>((size_t)r.tv * 128);
         a_lat = P.get<float>((size_t)r.ta * 128);
         v_vel = P.get<float>((size_t)B * r.tv * 128);
@@ -996,20 +1101,23 @@ class Dit {
         LTX_CK(cudaDeviceSynchronize());
         up_.release();  // the read buffer: check_room() counts it again for the weights
     }
+    template <class X>
     void enqueue() {
+        using State = std::conditional_t<std::is_same<X, bf16>::value, bf16, float>;
+        State *vx = (State*)w.vx, *ax = (State*)w.ax;
         linear(vin_, v_lat, tmp_, kDV, 128, w.TV);
-        ltx_embed<<<w.B * w.TV, 128, 0, st>>>(tmp_, vinb_, vkey_, mark_, w.vx, kDV, w.TV);
+        ltx_embed<<<w.B * w.TV, 128, 0, st>>>(tmp_, vinb_, vkey_, mark_, vx, kDV, w.TV);
         linear(ain_, a_lat, tmp_, kDA, 128, w.TA);
-        ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, w.ax, kDA, w.TA);
-        for (int i = 0; i < kBlocks; ++i) {
-            const auto run = bf16_weights() ? run_block<bf16> : run_block<XStage>;
-            run(b_[i], i + 1 < kBlocks ? &b_[i + 1] : nullptr, i == 0, c, w, blas_, st);
-        }
-        ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(w.vx, vtab_, v_emb_, c.idx_v, kDV);
-        linear(vout_, w.vx, v_vel, 128, kDV, w.B * w.TV);
+        ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, ax, kDA, w.TA);
+        for (int i = 0; i < kBlocks; ++i)
+            run_block<X>(b_[i], i + 1 < kBlocks ? &b_[i + 1] : nullptr, i, c, w, wa_, blas_);
+        // F32 from here on: in place, or in the BF16 blocks' largest buffer
+        float *v = w.y ? (float*)w.y : (float*)w.vx, *a = w.y ? (float*)w.y : (float*)w.ax;
+        ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(vx, v, vtab_, v_emb_, c.idx_v, kDV);
+        linear(vout_, v, v_vel, 128, kDV, w.B * w.TV);
         ltx_bias_silu<<<w.B * w.TV, 128, 0, st>>>(v_vel, voutb_, 128, 0);
-        ltx_out_norm<<<w.B * w.TA, 128, 0, st>>>(w.ax, atab_, a_emb_, c.idx_0, kDA);
-        linear(aout_, w.ax, a_vel, 128, kDA, w.B * w.TA);
+        ltx_out_norm<<<w.B * w.TA, 128, 0, st>>>(ax, a, atab_, a_emb_, c.idx_0, kDA);
+        linear(aout_, a, a_vel, 128, kDA, w.B * w.TA);
         ltx_bias_silu<<<w.B * w.TA, 128, 0, st>>>(a_vel, aoutb_, 128, 0);
     }
     void select_step(int s) {
@@ -1020,7 +1128,7 @@ class Dit {
         if (exec_) return;
         LTX_CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
         try {
-            enqueue();
+            bf16_weights() ? enqueue<bf16>() : enqueue<XStage>();
             LTX_CK(cudaGetLastError());
         } catch (...) {
             cudaStreamEndCapture(st,
