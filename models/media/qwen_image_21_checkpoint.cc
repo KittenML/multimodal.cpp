@@ -1,6 +1,9 @@
 #include "qwen_image_21_checkpoint.h"
 
+#include "cpu_gemm.h"
+#include "ggml_cpu_backend.h"
 #include "minimax_h3_weights.h"
+#include "weight_ring.h"
 
 #include <ggml.h>
 #include <ggml-alloc.h>
@@ -10,14 +13,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace vc::media {
 namespace {
@@ -54,7 +60,84 @@ struct WeightLocation {
   uint64_t offset;
   size_t bytes;
   ggml_type stored;  // the type of the bytes in the file
+  std::filesystem::path path;
 };
+
+// True if every F32 value has a zero low half, so it is a BF16 value.
+bool exact_bf16(const char* bytes, size_t count) {
+  uint32_t low = 0;
+  for (size_t i = 0; i < count; ++i) {
+    uint32_t bits;
+    std::memcpy(&bits, bytes + i * sizeof(bits), sizeof(bits));
+    low |= bits & 0xffffu;
+  }
+  return low == 0;
+}
+
+// A CPU buffer is plain memory, so a few threads read whole tensors straight into place, or through a small buffer when
+// the tensor keeps another type than the file, and put them in the CPU GEMM's order.
+void load_to_host(const std::vector<WeightLocation>& locations) {
+  constexpr size_t kChunk = 8 * 1024 * 1024;
+  std::atomic<size_t> next{0};
+  std::mutex mutex;
+  std::string error;
+  const auto fail = [&](const std::string& reason) {
+    next = locations.size();
+    const std::lock_guard lock(mutex);
+    if (error.empty()) error = reason;
+  };
+  const auto load = [&] {
+    std::ifstream file;
+    std::filesystem::path open;
+    std::vector<char> encoded;
+    for (size_t i; (i = next++) < locations.size();) {
+      const auto& location = locations[i];
+      const std::string name = location.tensor->name;
+      if (open != location.path) {
+        open = location.path;
+        file = std::ifstream(open, std::ios::binary);
+      }
+      file.seekg(location.offset);
+      auto* data = static_cast<char*>(location.tensor->data);
+      const auto type = location.tensor->type;
+      if (type == location.stored) {
+        if (!file.read(data, location.bytes)) return fail("Qwen Image 2.1 checkpoint read failed for " + name);
+      } else {
+        const auto to_float = location.stored == GGML_TYPE_BF16 ? nullptr : ggml_get_type_traits(location.stored)->to_float;
+        const size_t block = ggml_type_size(location.stored), chunk = kChunk / block * block;
+        encoded.resize(std::min(chunk, location.bytes));
+        for (size_t position = 0; position < location.bytes; position += chunk) {
+          const size_t count = std::min(chunk, location.bytes - position);
+          if (!file.read(encoded.data(), count)) return fail("Qwen Image 2.1 checkpoint read failed for " + name);
+          const size_t first = position / block * ggml_blck_size(location.stored), elements = count / block * ggml_blck_size(location.stored);
+          if (type == GGML_TYPE_BF16) {  // only chosen for F32 files that hold BF16 values
+            if (!exact_bf16(encoded.data(), elements)) return fail("Qwen Image 2.1 F32 weight " + name + " mixes BF16 and other values");
+            ggml_fp32_to_bf16_row(reinterpret_cast<const float*>(encoded.data()), reinterpret_cast<ggml_bf16_t*>(data) + first, elements);
+          } else if (location.stored == GGML_TYPE_BF16) {
+            ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t*>(encoded.data()), reinterpret_cast<float*>(data) + first, elements);
+          } else if (to_float) {
+            to_float(encoded.data(), reinterpret_cast<float*>(data) + first, elements);
+          } else {
+            return fail("cannot widen Qwen Image weight " + name);
+          }
+        }
+      }
+      cpu_gemm_pack_weight(cpu_gemm_kernel(), location.tensor);
+    }
+  };
+  const auto run = [&] {
+    try {
+      load();
+    } catch (const std::exception& e) {
+      fail(e.what());
+    }
+  };
+  std::vector<std::thread> threads;
+  for (unsigned i = 1; i < std::clamp(std::thread::hardware_concurrency(), 1u, 8u); ++i) threads.emplace_back(run);
+  run();
+  for (auto& thread : threads) thread.join();
+  if (!error.empty()) throw std::runtime_error(error);
+}
 
 }  // namespace
 
@@ -113,11 +196,23 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   // (checked exact while loading) and the graph widens them back to F32 on the device before each FP32 matmul
   // (cast_denoise_weights). This halves the pinned host memory and the upload bytes; the FP32 arithmetic is unchanged.
   bool narrow_streamed = false;
+  // On the CPU, such an F32 file is held as BF16 too when the CPU GEMM reads it: half the memory and the same products.
+  const bool cpu = is_cpu_backend(backend) && !stream_blocks;
+  bool narrow_cpu = cpu && !widen_cpu_weights && cpu_gemm_kernel() != CpuGemm::none;
+  if (narrow_cpu) {
+    std::vector<char> sample(1 << 16);
+    for (const auto& [name, record] : records) {
+      if (record.type != GGML_TYPE_F32 || record.dimensions != 2) continue;
+      const size_t bytes = std::min<size_t>(sample.size(), record.bytes);
+      gguf_file.seekg(record.offset);
+      narrow_cpu = narrow_cpu && gguf_file.read(sample.data(), bytes) && exact_bf16(sample.data(), bytes / sizeof(float));
+    }
+  }
   auto* tensors = storage_->context.get();
   const auto weight = [&](const std::string& name, int64_t width, int64_t rows) {
     // One-dimensional weights (norm scales) are always expanded to float32, as before.
     const auto type_for = [&](bool one_dimensional, ggml_type stored) {
-      if (narrow_streamed && !one_dimensional && stored == GGML_TYPE_F32) return GGML_TYPE_BF16;
+      if ((narrow_streamed || narrow_cpu) && !one_dimensional && stored == GGML_TYPE_F32) return GGML_TYPE_BF16;
       if (one_dimensional) return GGML_TYPE_F32;
       return widen_cpu_weights ? qwen_image_21_cpu_weight_type(stored) : stored;
     };
@@ -137,7 +232,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
       }
       auto* tensor = ggml_new_tensor_2d(tensors, type, width, rows);
       ggml_set_name(tensor, name.c_str());
-      locations.push_back({tensor, &gguf_file, record.offset, record.bytes, record.type});
+      locations.push_back({tensor, &gguf_file, record.offset, record.bytes, record.type, transformer});
       return tensor;
     }
     const auto filename = files.at(name).get<std::string>();
@@ -156,7 +251,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
       throw std::runtime_error("Qwen Image 2.1 checkpoint tensor exceeds its shard for " + name);
     auto* tensor = ggml_new_tensor_2d(tensors, type_for(shape.size() == 1, GGML_TYPE_BF16), width, rows);
     ggml_set_name(tensor, name.c_str());
-    locations.push_back({tensor, &shard.file, shard.data_start + start, bytes, GGML_TYPE_BF16});
+    locations.push_back({tensor, &shard.file, shard.data_start + start, bytes, GGML_TYPE_BF16, transformer / filename});
     return tensor;
   };
 
@@ -169,6 +264,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
                  weight("modulation.1.weight", kChannels, 4 * kChannels),
                  weight("norm_out.linear.weight", kChannels, kChannels),
                  weight("proj_out.weight", kChannels, 64)};
+  bf16_ = !gguf || records.at("transformer_blocks.0.attn.to_q.weight").type == GGML_TYPE_BF16;
   const auto resident = locations.size();
   if (stream_blocks) {
     storage_->host.reset(ggml_init({512 * ggml_tensor_overhead(), nullptr, true}));
@@ -220,6 +316,27 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("Qwen Image 2.1 checkpoint does not fit on the requested backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  if (cpu) {
+    load_to_host(locations);
+    return;
+  }
+  auto* accelerator = ggml_backend_get_device(backend);
+  if (gguf && WeightRing::available(accelerator)) {
+    // Device weights kept at their stored type cross the bus from several reader threads; the loop below does the rest.
+    const MiniMaxH3Weights mapped(transformer);
+    std::vector<std::vector<WeightRing::Copy>> groups;
+    std::vector<const MiniMaxH3Weight*> sources;
+    const auto direct = [&](const WeightLocation& location) {
+      return location.tensor->buffer == storage_->buffer.get() && location.tensor->type == location.stored;
+    };
+    for (const auto& location : locations) {
+      if (!direct(location)) continue;
+      sources.push_back(&mapped.at(location.tensor->name));
+      groups.push_back({{location.tensor, sources.back()->data}});
+    }
+    std::erase_if(locations, direct);
+    WeightRing(accelerator).run(groups, [](size_t) {}, [&](size_t group) { mapped.discard(*sources[group]); });
+  }
   constexpr size_t kChunk = 8 * 1024 * 1024;
   std::vector<char> encoded(kChunk);
   std::vector<float> expanded;
