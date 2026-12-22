@@ -248,6 +248,12 @@ def main(executable):
                     result = json.loads(cli("pull", name, "--json").stdout)
                     assert result["cache_hit"]
                 assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", code=4).stderr
+                dest.write_bytes(payload[:19])
+                with subprocess.Popen([executable, "run", "fixture-one", "Hello"], env=dict(env, MULTIMODAL_MCP_CALL="1"),
+                                      stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+                    assert run.wait(timeout=20) == 3 and "is incomplete\nhint: run: multimodal pull fixture-one" in run.stderr.read()
+                dest.write_bytes(payload)
+                assert cli("pull", "fixture-one").returncode == 0 and len(seen) == calls, "a run for an assistant downloads"
                 assert len(seen) == calls
 
                 # An edit that changes mtime must be repaired before even trying to start a runner.

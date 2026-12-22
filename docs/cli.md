@@ -9,6 +9,7 @@ multimodal show <model>
 multimodal rm <model[:precision]>
 multimodal ps [--host 127.0.0.1] [--port 8000]
 multimodal stop <model[:precision]> [--host 127.0.0.1] [--port 8000]
+multimodal mcp
 multimodal --version
 ```
 
@@ -182,6 +183,22 @@ multimodal run qwen3-tts-base "Hello" --voice anna -o hello.wav
 ```
 
 The folder is `%LOCALAPPDATA%\multimodal\voices` on Windows, or `voices` in `MULTIMODAL_HOME` if you set it.
+
+## Use from an assistant
+
+`multimodal mcp` gives an assistant the downloaded models as tools through the [Model Context Protocol](https://modelcontextprotocol.io): `list_models`, `speak`, `transcribe`, `make_image` and `make_video`. The assistant starts the command itself. In Claude Code, add it once.
+
+```sh
+claude mcp add multimodal -- multimodal mcp
+```
+
+Claude Desktop, Cursor and others read a settings file.
+
+```json
+{"mcpServers": {"multimodal": {"command": "multimodal", "args": ["mcp"]}}}
+```
+
+If the assistant does not find `multimodal`, write its full path. Then ask, for example, "Read notes.txt aloud with Kokoro". Results are new files in your Downloads folder, or where you ask for them. The tools never replace a file and never download a model. Each call loads its model and frees the memory afterwards, and a call that you cancel stops.
 
 ## Files and offline use
 
