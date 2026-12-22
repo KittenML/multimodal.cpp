@@ -336,10 +336,6 @@ class DenoisingLayers {
       auto* device = ggml_backend_get_device(backend);
       if (const Event event(ggml_backend_event_new(device)); event) copy_.reset(ggml_backend_dev_init(device, nullptr));
     }
-    for (auto& place : streamed_) {
-      if (!allocate(place)) throw std::runtime_error("could not allocate MiniMax-H3 denoising layers on the requested device");
-    }
-    for (auto* tensor : streamed_[0].tensors) layer_bytes_ += ggml_nbytes(tensor);
   }
   ~DenoisingLayers() {
     if (copy_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
@@ -347,25 +343,50 @@ class DenoisingLayers {
   DenoisingLayers(const DenoisingLayers&) = delete;
   DenoisingLayers& operator=(const DenoisingLayers&) = delete;
 
+  // Starts a request: tensors for its graph, which use() points at a layer.
+  const ImageLayer& start() {
+    for (auto& place : streamed_) {
+      while (!allocate(place)) {
+        if (resident_.empty()) throw std::runtime_error("could not allocate MiniMax-H3 denoising layers on the requested device");
+        resident_.pop_back();
+      }
+    }
+    layer_bytes_ = 0;
+    for (auto* tensor : streamed_[0].tensors) layer_bytes_ += ggml_nbytes(tensor);
+    graph_.create(streamed_[0]);
+    return graph_.tensors;
+  }
+
+  // Ends a request. The kept layers stay on the device for the next one.
+  void finish() {
+    if (copy_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
+    for (auto& place : streamed_) place = {};
+  }
+
   size_t layer_bytes() const { return layer_bytes_; }
+  size_t kept_bytes() const { return resident_.size() * layer_bytes_; }
 
   // Keeps `count` layers, or with `fewer` as many of them as the device has room for.
   void keep(size_t count, bool fewer) {
     count = std::min(count, kLayerCount - streamed_.size());  // the last two stay in the places of the streamed ones
+    while (resident_.size() > count) resident_.pop_back();
     while (resident_.size() < count) {
       Place place;
       if (!allocate(place)) {
         if (fewer) break;
+        resident_.clear();
         throw std::runtime_error("could not allocate resident MiniMax-H3 denoising layers");
       }
       resident_.push_back(std::move(place));
     }
   }
 
-  // Tensors for a graph; use() points them at a layer.
-  const ImageLayer& graph_tensors() {
-    graph_.create(streamed_[0]);
-    return graph_.tensors;
+  // Gives up kept layers until the device has `bytes` free. Between requests only.
+  void make_room(size_t bytes) {
+    for (size_t free = 0, total = 0; !resident_.empty(); resident_.pop_back()) {
+      ggml_backend_dev_memory(ggml_backend_get_device(compute_), &free, &total);
+      if (free >= bytes) return;
+    }
   }
 
   // Makes `layer` the one the next graph run computes with and queues uploads for the `remaining` layers of the request
@@ -634,11 +655,12 @@ std::vector<float> encode_text(ggml_backend_t backend, const MiniMaxH3Weights& m
   return read_tensor(output);
 }
 
-// Offload: how many more denoising layers fit on the device. Room = free device memory minus a reserve for the driver and
-// later buffers, capped by an explicit budget (counted against everything already on the device).
-size_t offload_resident_layers(ggml_backend_t backend, size_t layer_bytes, int64_t budget_mib) {
+// Offload: how many denoising layers fit on the device, those kept from the last request included. Room = free device memory
+// minus a reserve for the driver and later buffers, capped by an explicit budget (counted against everything else on the device).
+size_t offload_resident_layers(ggml_backend_t backend, size_t layer_bytes, size_t kept_bytes, int64_t budget_mib) {
   size_t free = 0, total = 0;
   ggml_backend_dev_memory(ggml_backend_get_device(backend), &free, &total);
+  free += kept_bytes;
   constexpr size_t kReserve = size_t(1) << 30;
   size_t room = free > kReserve ? free - kReserve : 0;
   if (budget_mib > 0) {
@@ -650,7 +672,8 @@ size_t offload_resident_layers(ggml_backend_t backend, size_t layer_bytes, int64
 
 void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const ModulationTable& modulation,
                std::span<float> patches, std::span<const float> text, const MiniMaxH3ImageLayout& layout, bool resident_activations,
-               bool fused_attention, size_t resident_denoising_layers, int64_t offload_budget_mib, const std::atomic_bool& cancelled) {
+               bool fused_attention, DenoisingLayers* layers, size_t resident_denoising_layers, int64_t offload_budget_mib,
+               const std::atomic_bool& cancelled) {
   Graph embed(backend), block(backend), head(backend);
   const size_t tokens = layout.positions.size();
   const size_t image_tokens = tokens - layout.text_rows;
@@ -675,11 +698,11 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
   auto* modulation_rows = block.input(GGML_TYPE_I32, tokens);
   auto* cosine = block.rotary(96, tokens);
   auto* sine = block.rotary(96, tokens);
-  // Host-visible memory (CPU, unified memory) holds the weights in place instead (place()).
-  std::unique_ptr<DenoisingLayers> layers;
-  if (!ggml_backend_buft_is_host(ggml_backend_get_default_buffer_type(backend)))
-    layers = std::make_unique<DenoisingLayers>(backend, model);
-  const auto w = layers ? layers->graph_tensors() : load_layout(block, model, kImageKeys, kImagePrefix + "0.");
+  struct Finish {
+    DenoisingLayers* layers;
+    ~Finish() { if (layers) layers->finish(); }
+  } const finish{layers};
+  const auto w = layers ? layers->start() : load_layout(block, model, kImageKeys, kImagePrefix + "0.");
   auto* block_result = minimax_h3_image_block(block.operations(), hidden, block_modulation, modulation_rows, cosine, sine,
                                               image_block(w), resident_activations, fused_attention);
   block.prepare({block_result}, false);
@@ -710,7 +733,7 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
   head.prepare({velocity});
   if (layers) {
     const bool automatic = offload_budget_mib >= 0;
-    layers->keep(automatic ? offload_resident_layers(backend, layers->layer_bytes(), offload_budget_mib) : resident_denoising_layers,
+    layers->keep(automatic ? offload_resident_layers(backend, layers->layer_bytes(), layers->kept_bytes(), offload_budget_mib) : resident_denoising_layers,
                  automatic);
   }
   std::vector<int32_t> indices(tokens);
@@ -998,6 +1021,9 @@ class MiniMaxH3ImageRuntime::Impl {
     if (resident_denoising_layers > kLayerCount) throw std::invalid_argument("MiniMax-H3 has fifty denoising layers");
     auto* device = ggml_backend_get_device(backend_.get());
     if (WeightRing::available(device)) ring_ = std::make_unique<WeightRing>(device);
+    // Host-visible memory (CPU, unified memory) holds the weights in place instead (place()).
+    if (!ggml_backend_buft_is_host(ggml_backend_get_default_buffer_type(backend_.get())))
+      layers_ = std::make_unique<DenoisingLayers>(backend_.get(), transformer_);
     auto config = vae_config(model);
     try {
       prepare_modulation();
@@ -1048,6 +1074,9 @@ class MiniMaxH3ImageRuntime::Impl {
     std::vector<MiniMaxH3ImageGrid> reference_grids;
     std::vector<float> reference_patches;
     std::vector<int32_t> text_modalities(tokens.size(), 1);
+    // The kept layers give way to the stages before and after them.
+    constexpr size_t kOtherStages = size_t(3) << 30, kReferenceStages = size_t(8) << 30;
+    if (layers_) layers_->make_room(references.empty() ? kOtherStages : kReferenceStages);
     for (const auto& reference : references) {
       check_cancelled(cancelled_);
       const size_t index = vision.size();
@@ -1107,7 +1136,7 @@ class MiniMaxH3ImageRuntime::Impl {
         for (size_t c = 0; c < kChannels; ++c)
           patches[offset + packed(grid, c, y, x)] = noise[c * plane + y * grid.width + x];
     prepare_modulation();
-    diffusion(backend_.get(), transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, resident_denoising_layers_, offload_budget_mib_, cancelled_);
+    diffusion(backend_.get(), transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(), resident_denoising_layers_, offload_budget_mib_, cancelled_);
     if (!cached && prompt_cache_entries_) {
       computed.key = std::move(key);
       conditioning_.push_front(std::move(computed));
@@ -1117,6 +1146,7 @@ class MiniMaxH3ImageRuntime::Impl {
       for (size_t x = 0; x < grid.width; ++x)
         for (size_t c = 0; c < kChannels; ++c)
           latent[(y * grid.width + x) * kChannels + c] = patches[offset + packed(grid, c, y, x)] * std_[c] + mean_[c];
+    if (layers_) layers_->make_room(kOtherStages);
     return decode(backend_.get(), vae_, grid.height, grid.width, latent, cancelled_);
   }
 
@@ -1159,6 +1189,7 @@ class MiniMaxH3ImageRuntime::Impl {
   MiniMaxH3Weights transformer_;
   std::unique_ptr<ModulationTable> modulation_;
   std::unique_ptr<WeightRing> ring_;
+  std::unique_ptr<DenoisingLayers> layers_;
   MiniMaxH3Weights vae_;
   bool resident_activations_;
   bool fused_attention_;
