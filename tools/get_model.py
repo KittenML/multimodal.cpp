@@ -1497,7 +1497,7 @@ def flux(backend, destination, precision=None, *, convert=False):
         # tools/flux_q8f16_ggml.patch). Perceptually equal to the FP32 pack, not bit-exact.
         options.update(device="ROCm0", weight_storage="packed", float16_activations=True)
     if backend == "cuda":
-        options["fused_attention"] = True
+        options.update(fused_attention=True, direct_vae_encode=True)
     if os.name == "nt" and backend == "cuda" and precision in (None, "q8_0"):
         options.update(device="CUDA0", weight_storage="packed", pin_text_weights=False, float32_compute=False)
     options["prompt_cache_mb"] = 64

@@ -168,7 +168,7 @@ struct FluxImage3Pipeline::Model {
                               tuning.prompt_upsampler),
         denoiser(diffusion, device, storage, tuning.cpu_repack,
                  tuning.fused_attention && !denoiser_blas && flux_image_3_fused_supported(device)),
-        fused_attention(denoiser.fused()), vae(vae_path, device, direct_vae_decode), blas(denoiser_blas),
+        fused_attention(denoiser.fused()), vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
         prompt_cache_bytes(tuning.prompt_cache_bytes) {
