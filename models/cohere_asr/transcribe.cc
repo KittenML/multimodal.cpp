@@ -567,7 +567,8 @@ class Transcriber::Model {
   std::unordered_map<std::string_view, Tensor*> by_name_;
   // F32 copies of the BF16 vectors (norm weights, biases) and convolution kernels, converted once at load: graphs
   // do not cast the vectors, and the convolutions run in F32. The graphs check_tensors builds create the kernels'
-  // copies, so they exist before the weights are read.
+  // copies, so they exist before the weights are read. With an 8-bit or 4-bit pack on a CPU it also holds the F16
+  // copy of the decoder's output matrix.
   std::unordered_map<std::string_view, Tensor*> widened_;
   // Projections of the same input, the attention query, key and value and the feed-forward gate and up, are stored
   // as the rows of one matrix, in group_ctx_, so each group runs as one matrix product. The named weights and
@@ -769,7 +770,7 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     widened_.emplace(name, copy);
   }
   // In the 8-bit and 4-bit packs the decoder's tied output matrix is BF16, so the CPU would round its activations to
-  // BF16 there. An F16 copy of the same values keeps them finer. BF16 packs are unchanged.
+  // BF16 there. An F16 copy (values below 2^-17 round by at most 2^-25) keeps them finer. BF16 packs are unchanged.
   if (const auto head = by_name_.find(kEmbedding);
       quantized && !accelerator_ && head != by_name_.end() && head->second->type == GGML_TYPE_BF16 &&
       ggml_is_matrix(head->second)) {
@@ -819,9 +820,10 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   ggml_backend_buffer_set_usage(vector_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   // The F32 and F16 copies are converted from the BF16 bytes in the pack: the weights themselves may be on a device
-  // the host cannot read.
-  std::vector<ggml_bf16_t> bf16;
-  std::vector<float> converted;
+  // the host cannot read. A slice at a time keeps the buffers small beside the model.
+  constexpr int64_t kSlice = 1 << 16;  // values
+  std::vector<ggml_bf16_t> bf16(kSlice);
+  std::vector<float> converted(kSlice);
   for (const auto& [tensor, offset] : placed) {
     const auto copy = widened_.find(tensor->name);
     if (copy == widened_.end()) continue;
@@ -829,18 +831,21 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       throw std::runtime_error(std::string("Cohere tensor is not BF16: ") + tensor->name);
     }
     const auto count = ggml_nelements(tensor);
-    bf16.resize(count);
-    converted.resize(count);
-    if (pack_file_->read(offset, bf16.data(), ggml_nbytes(tensor)) != ggml_nbytes(tensor)) {
-      throw std::runtime_error(std::string("cannot read Cohere tensor ") + tensor->name);
+    const auto size = ggml_type_size(copy->second->type);
+    for (int64_t first = 0; first < count; first += kSlice) {
+      const auto n = std::min(kSlice, count - first);
+      const auto bytes = static_cast<size_t>(n) * sizeof(ggml_bf16_t);
+      if (pack_file_->read(offset + first * sizeof(ggml_bf16_t), bf16.data(), bytes) != bytes) {
+        throw std::runtime_error(std::string("cannot read Cohere tensor ") + tensor->name);
+      }
+      ggml_bf16_to_fp32_row(bf16.data(), converted.data(), n);
+      const void* values = converted.data();
+      if (copy->second->type == GGML_TYPE_F16) {
+        ggml_fp32_to_fp16_row(converted.data(), reinterpret_cast<ggml_fp16_t*>(bf16.data()), n);
+        values = bf16.data();
+      }
+      ggml_backend_tensor_set(copy->second, values, first * size, n * size);
     }
-    ggml_bf16_to_fp32_row(bf16.data(), converted.data(), count);
-    const void* values = converted.data();
-    if (copy->second->type == GGML_TYPE_F16) {
-      ggml_fp32_to_fp16_row(converted.data(), reinterpret_cast<ggml_fp16_t*>(bf16.data()), count);
-      values = bf16.data();
-    }
-    ggml_backend_tensor_set(copy->second, values, 0, ggml_nbytes(copy->second));
   }
 }
 

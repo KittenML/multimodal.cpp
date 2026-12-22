@@ -22,8 +22,8 @@ static int check(ggml_type type) {
   auto* weights = ggml_new_tensor_2d(ctx.get(), type, width, vocab);
   auto* ids = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, 2);
   std::array<float, width * vocab> values{};
-  values[0] = 1;
-  values[1] = 2;
+  values[0] = 16;
+  values[1] = 1;
   values[width] = -1;
   values[width + 1] = 3;
   values[2 * width + 1] = -2;
@@ -52,7 +52,8 @@ static int check(ggml_type type) {
   std::array<float, 2 * vocab> output{};
   ggml_backend_tensor_get(logits, output.data(), 0, sizeof(output));
   // Dot products for the selected rows, in prompt order and then vocabulary order.
-  const std::array<float, 2 * vocab> expected = {-4, -6, 4, 5, 5, -4};
+  // 257 does not survive BF16, so this fails if the scores are rounded.
+  const std::array<float, 2 * vocab> expected = {-2, -6, 4, 257, -13, -2};
   for (size_t i = 0; i < expected.size(); ++i) {
     if (output[i] != expected[i]) {
       std::cerr << "Cohere logit mismatch at " << i << '\n';
