@@ -9,6 +9,7 @@
 #include <deque>
 #include <map>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
@@ -25,11 +26,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 #include "ggml-backend.h"
 #include "gguf.h"
 #include "../../../core/src/registry/json_lite.h"
 #include "whisper.h"
+#include "context_memory.h"
+#include "word_timing.h"
 
 namespace vc::whisper {
 namespace {
@@ -44,12 +50,20 @@ struct Options {
   int beam;
   bool flash_attention;
   bool short_audio_context;
-  bool word_timestamps;
+  bool word_timestamps;  // load the DTW alignment at start (every request then runs it)
+  bool words_on_demand;  // option absent, not a phone: load a second, aligning context at the first word request
   bool f32_weights;  // widen the GGUF's FP16 tensors to FP32 while loading (exact; faster on some CPUs)
   bool temperature_fallback;  // openai-whisper transcribe() fallback: retry at +0.2 when the thresholds fail
   std::string vad_model;  // whisper.cpp Silero VAD model; when set, only detected speech is decoded
   bool mmap;  // read the weights in place from the mmapped GGUF (whisper.cpp built with whisper_mapped_weights.patch)
 };
+
+// A phone has not been shown to fit a second copy of the model, so it still needs the load option.
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+constexpr bool kWordsOnDemand = false;
+#else
+constexpr bool kWordsOnDemand = true;
+#endif
 
 Options read_options(const std::string& text) {
   vc::json::Value value;
@@ -91,7 +105,9 @@ Options read_options(const std::string& text) {
   if (flash_attention && word_timestamps)
     throw std::invalid_argument("Whisper word_timestamps requires flash_attention=false");
   return {static_cast<int>(threads), static_cast<int>(beam), flash_attention,
-          value.bool_or("short_audio_context", false), word_timestamps, weight_type == "f32",
+          value.bool_or("short_audio_context", false), word_timestamps,
+          kWordsOnDemand && !value.get("word_timestamps"),
+          weight_type == "f32",
           value.bool_or("temperature_fallback", false), value.string_or("vad_model", ""), value.bool_or("mmap", true)};
 }
 
@@ -305,13 +321,46 @@ const char* gpu_prefix(int32_t device_kind) {
   }
 }
 
-Context open_model(const LoadContext& load, const Options& options, std::shared_ptr<Mapping>* mapping) {
+struct ModelSource {
+  std::filesystem::path pack;
+  int32_t device_kind, device;
+};
+
+std::filesystem::path model_file(const std::filesystem::path& pack) {
+  return std::filesystem::is_directory(pack) ? pack / "whisper-large-v3-turbo-f16.gguf" : pack;
+}
+
+// Free memory where this model's weights go. ggml reports all of host RAM as free on Linux.
+uint64_t free_memory_bytes(const ModelSource& source) {
+  const char* gpu = gpu_prefix(source.device_kind);
+#if defined(__linux__)
+  if (!gpu) {
+    std::ifstream meminfo("/proc/meminfo"), max("/sys/fs/cgroup/memory.max"),
+        current("/sys/fs/cgroup/memory.current"), stat("/sys/fs/cgroup/memory.stat");
+    return available_host_bytes(meminfo, max, current, stat);
+  }
+#endif
+  const auto device = gpu ? ggml_backend_dev_by_name((gpu + std::to_string(source.device)).c_str())
+                          : ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+  if (!device) return UINT64_MAX;
+  size_t free = 0, total = 0;
+  ggml_backend_dev_memory(device, &free, &total);
+  return free;
+}
+
+Status no_memory(const ModelSource& source, const std::string& what, uint64_t need, uint64_t free) {
+  const bool gpu = gpu_prefix(source.device_kind) != nullptr;
+  return Status::Error(gpu ? MM_ERR_GPU_MEMORY_LIMIT : MM_ERR_NOT_READY,
+                       std::string("not enough free ") + (gpu ? "device" : "host") + " memory " + what + ": " +
+                           std::to_string(need >> 20) + " MiB needed, " + std::to_string(free >> 20) + " MiB free");
+}
+
+Context open_model(const ModelSource& load, const Options& options, std::shared_ptr<Mapping>* mapping) {
 #ifdef MM_WHISPER_LOAD_GGML_BACKENDS
   static std::once_flag backends;
   std::call_once(backends, [] { ggml_backend_load_all(); });
 #endif
-  std::filesystem::path model(load.desc->pack);
-  if (std::filesystem::is_directory(model)) model /= "whisper-large-v3-turbo-f16.gguf";
+  const std::filesystem::path model = model_file(load.pack);
   if (!std::filesystem::is_regular_file(model))
     throw std::invalid_argument("missing Whisper GGUF pack " + model.string());
   auto config = whisper_context_default_params();
@@ -340,57 +389,25 @@ Context open_model(const LoadContext& load, const Options& options, std::shared_
   return context;
 }
 
-std::string aligned_words(whisper_context* context, int segment, const char* language, int64_t audio_end) {
-  struct Word {
-    std::string text;
-    int64_t start;
-  };
-  constexpr std::string_view whitespace = " \t\r\n";
+std::string aligned_words(whisper_context* context, int segment, const char* language, int64_t audio_end,
+                          int64_t* previous) {
   constexpr std::string_view unspaced_languages = " zh ja th lo my yue ";
   const bool split_subwords = language &&
       unspaced_languages.find(" " + std::string(language) + " ") != std::string_view::npos;
-  const int64_t segment_start = whisper_full_get_segment_t0(context, segment);
-  const int64_t segment_end = whisper_full_get_segment_t1(context, segment);
-  std::vector<Word> words;
-  bool after_space = true;
-  int64_t last_anchor = std::clamp(segment_start, int64_t{0}, audio_end);
-  bool has_alignment = false;
-  const int tokens = whisper_full_n_tokens(context, segment);
-  for (int index = 0; index < tokens; ++index) {
+  std::vector<TimedToken> tokens;
+  for (int index = 0; index < whisper_full_n_tokens(context, segment); ++index) {
     const auto token = whisper_full_get_token_data(context, segment, index);
-    if (token.id >= whisper_token_eot(context)) continue;
-    const auto piece = std::string_view(whisper_token_to_str(context, token.id));
-    if (token.t_dtw >= 0) {
-      // DTW shifts in 20 ms increments. The first token may use the segment boundary.
-      last_anchor = std::clamp(token.t_dtw, int64_t{0}, audio_end);
-      has_alignment = true;
-    }
-    for (size_t offset = 0; offset < piece.size(); ++offset) {
-      const char byte = piece[offset];
-      if (whitespace.find(byte) != std::string_view::npos) {
-        after_space = true;
-        continue;
-      }
-      const bool codepoint_start = (static_cast<unsigned char>(byte) & 0xc0) != 0x80;
-      if (after_space || (split_subwords && offset == 0 && codepoint_start)) {
-        if (!words.empty() && last_anchor < words.back().start)
-          throw std::runtime_error("Whisper returned out-of-order DTW alignment points");
-        words.push_back({{}, last_anchor});
-      }
-      words.back().text += byte;
-      after_space = false;
-    }
+    if (token.id < whisper_token_eot(context))
+      tokens.push_back({whisper_token_to_str(context, token.id), token.t_dtw});
   }
-  if (!words.empty() && !has_alignment)
-    throw std::runtime_error("Whisper returned no DTW alignment points");
+  const auto words = words_from_tokens(tokens, whisper_full_get_segment_t0(context, segment), audio_end,
+                                       split_subwords, previous);
   std::string json = "[";
   for (size_t index = 0; index < words.size(); ++index) {
     const auto& word = words[index];
-    const int64_t end = index + 1 < words.size() ? words[index + 1].start
-        : std::clamp(segment_end, word.start, audio_end);
     if (index != 0) json += ',';
     json += "{\"word\":" + vc::json::quote(word.text) + ",\"start\":" + std::to_string(word.start / 100.0) +
-        ",\"end\":" + std::to_string(end / 100.0) + '}';
+        ",\"end\":" + std::to_string(word.end / 100.0) + '}';
   }
   return json + ']';
 }
@@ -423,13 +440,14 @@ struct Job {
 class Instance final : public ModelInstance {
  public:
   Instance(const LoadContext& load, const Options& options)
-      : sink_(load.sink), options_(options), context_(open_model(load, options, &mapping_)), worker_([this] { work(); }) {}
+      : sink_(load.sink), options_(options), source_{load.desc->pack, load.device_kind, load.device},
+        context_(open_model(source_, options, &mapping_)), worker_([this] { work(); }) {}
   ~Instance() override { shutdown(); }
 
   void info(mm_model_info* output) const override {
     output->task = MM_TASK_ASR;
     output->caps = MM_CAP_ASR | MM_CAP_LANGUAGE_DETECT | MM_CAP_SEGMENT_TIMESTAMPS | MM_CAP_AUDIO_STREAM_IN;
-    if (options_.word_timestamps) output->caps |= MM_CAP_WORD_TIMESTAMPS;
+    if (options_.word_timestamps || options_.words_on_demand) output->caps |= MM_CAP_WORD_TIMESTAMPS;
     output->sample_rate = kSampleRate;
   }
 
@@ -523,15 +541,17 @@ class Instance final : public ModelInstance {
 
  private:
   Status admit(const RequestHandle& handle, const mm_asr_params& request, std::shared_ptr<Job>* out) {
-    if (request.timestamps == MM_TIMESTAMPS_WORD && !options_.word_timestamps)
-      return unsupported("word timestamps require the Whisper load option word_timestamps=true");
+    if (request.timestamps == MM_TIMESTAMPS_WORD && !options_.word_timestamps && !options_.words_on_demand)
+      return Status::Error(MM_ERR_UNSUPPORTED, "word timestamps require the Whisper load option word_timestamps=true",
+                           "timestamp_granularities");
     if (request.task != MM_ASR_TRANSCRIBE && request.task != MM_ASR_TRANSLATE)
       return Status::Error(MM_ERR_INVALID_REQUEST, "unknown task", "task");
     if (!(request.temperature >= 0 && request.temperature <= 1))
       return Status::Error(MM_ERR_INVALID_REQUEST, "temperature must be between 0 and 1", "temperature");
     if (request.beam_size < 0 || request.beam_size > 8)
       return Status::Error(MM_ERR_INVALID_REQUEST, "beam_size must be 0 (default) or 1..8", "beam_size");
-    bool vad = !options_.vad_model.empty();
+    // whisper.cpp does not map DTW points back from the VAD time base, so words never default to VAD.
+    bool vad = !options_.vad_model.empty() && request.timestamps != MM_TIMESTAMPS_WORD;
     if (request.control_json && *request.control_json) {
       vc::json::Value control;
       std::string error;
@@ -547,6 +567,8 @@ class Instance final : public ModelInstance {
     if (vad && options_.vad_model.empty())
       return Status::Error(MM_ERR_INVALID_REQUEST,
                            "vad=true requires the Whisper model option vad_model to point to a Silero VAD model", "vad");
+    if (vad && request.timestamps == MM_TIMESTAMPS_WORD)
+      return Status::Error(MM_ERR_UNSUPPORTED, "word timestamps do not work with vad; send vad=false", "vad");
     if (request.input != MM_AUDIO_IN_PCM_F32 || request.sample_rate != kSampleRate)
       return unsupported("audio input other than 16 kHz mono float32 PCM");
     auto job = std::make_shared<Job>();
@@ -588,7 +610,40 @@ class Instance final : public ModelInstance {
     return count;
   }
 
+  // DTW needs full attention and runs after every decoded window, so requests without words keep their own context.
+  // Either context is loaded here when missing, and only if it fits.
+  Status context_for(bool words, whisper_context** out) {
+    const bool separate = words && !options_.word_timestamps;
+    Context& context = separate ? words_context_ : context_;
+    if (!context) {
+      const uint64_t need = context_bytes(std::filesystem::file_size(model_file(source_.pack)), options_.f32_weights);
+      const uint64_t free = free_memory_bytes(source_);
+      if (free < need)
+        return no_memory(source_, separate ? "to load Whisper for word timestamps" : "to load Whisper", need, free);
+      auto options = options_;
+      if (separate) {
+        options.word_timestamps = true;
+        options.flash_attention = false;
+      }
+      context = open_model(source_, options, separate ? &words_mapping_ : &mapping_);
+    }
+    *out = context.get();
+    return Status::Ok();
+  }
+
   Status transcribe(Job& job) {
+    const bool want_words = job.timestamps == MM_TIMESTAMPS_WORD;
+    whisper_context* context = nullptr;
+    if (Status status = context_for(want_words, &context); !status.ok()) return status;
+    // whisper.cpp regrows its KV cache for more beams than before and cannot recover if that fails, so ask first.
+    const int decoders = job.temperature > 0 ? 1 : job.beam;  // whisper.cpp samples with one decoder
+    int& beams = context == words_context_.get() ? words_beams_ : beams_;
+    if (decoders > beams) {
+      // The new cache holds decoders + 2 copies of turbo's 10 MiB; the old one is freed first, which is the margin.
+      const uint64_t need = static_cast<uint64_t>(decoders + 2) * (10 << 20);
+      if (const uint64_t free = free_memory_bytes(source_); free < need)
+        return no_memory(source_, "for beam_size " + std::to_string(job.beam), need, free);
+    }
     auto params = whisper_full_default_params(job.beam == 1 ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
     params.n_threads = options_.threads;
     params.language = job.language.c_str();
@@ -600,7 +655,7 @@ class Instance final : public ModelInstance {
     params.no_timestamps = job.timestamps == MM_TIMESTAMPS_NONE;
     if (options_.short_audio_context && !options_.word_timestamps && params.no_timestamps &&
         job.pcm.size() <= kShortAudioSamples &&
-        whisper_model_n_audio_ctx(context_.get()) > kShortAudioContext)
+        whisper_model_n_audio_ctx(context) > kShortAudioContext)
       params.audio_ctx = kShortAudioContext;
     params.print_progress = params.print_realtime = params.print_timestamps = false;
     // temperature 0 = deterministic, no fallback (benchmark default); > 0 = sampling at that temperature. With the
@@ -616,7 +671,6 @@ class Instance final : public ModelInstance {
     params.abort_callback_user_data = &job;
     // Segments are published as whisper.cpp finishes each one, so long inputs stream text (HTTP stream=true) before
     // the whole clip is decoded. Word timestamps are aligned after decoding and published at the end.
-    const bool want_words = job.timestamps == MM_TIMESTAMPS_WORD;
     struct Progress { Instance* self; Job* job; int published; } progress{this, &job, 0};
     if (!want_words) {
       params.new_segment_callback = [](whisper_context*, whisper_state*, int, void* value) {
@@ -625,7 +679,15 @@ class Instance final : public ModelInstance {
       };
       params.new_segment_callback_user_data = &progress;
     }
-    const int rc = whisper_full(context_.get(), params, job.pcm.data(), static_cast<int>(job.pcm.size()));
+    const int rc = whisper_full(context, params, job.pcm.data(), static_cast<int>(job.pcm.size()));
+    // -7 = that regrow still failed (memory taken meanwhile): whisper.cpp has freed the context's state but kept the
+    // pointer, so using or freeing the context would touch freed memory. shortcut: its weights leak, then reload.
+    if (rc == -7) {
+      (void)(context == words_context_.get() ? words_context_ : context_).release();
+      beams = 1;
+    } else if (rc == 0 && whisper_full_n_segments(context) > 0) {  // the decoder ran, so the cache holds this many
+      beams = std::max(beams, decoders);
+    }
     if (const auto status = job.result(); status != MM_OK)
       return Status::Error(status, "Whisper transcription cancelled or expired");
     if (rc != 0) return Status::Error(MM_ERR_TRANSCRIPTION_FAILED, "whisper_full returned " + std::to_string(rc));
@@ -638,22 +700,23 @@ class Instance final : public ModelInstance {
       }
       return Status::Ok();
     }
-    const int language_id = whisper_full_lang_id(context_.get());
+    const int language_id = whisper_full_lang_id(context);
     const char* language = language_id >= 0 ? whisper_lang_str(language_id) : nullptr;
     const std::string metadata = language ? "\"language\":" + vc::json::quote(language) : std::string();
     const int64_t audio_end = static_cast<int64_t>(job.pcm.size()) * 100 / kSampleRate;
     std::vector<EventRecord> aligned;
-    const int count = whisper_full_n_segments(context_.get());
+    int64_t previous = 0;
+    const int count = whisper_full_n_segments(context);
     for (int i = 0; i < count; ++i) {
       EventRecord result;
       result.kind = MM_EVENT_TRANSCRIPT;
       result.is_final = 1;
       result.segment_index = i;
-      result.text = whisper_full_get_segment_text(context_.get(), i);
-      result.t0_ms = 10 * whisper_full_get_segment_t0(context_.get(), i);
-      result.t1_ms = 10 * whisper_full_get_segment_t1(context_.get(), i);
+      result.text = whisper_full_get_segment_text(context, i);
+      result.t0_ms = 10 * whisper_full_get_segment_t0(context, i);
+      result.t1_ms = 10 * whisper_full_get_segment_t1(context, i);
       result.fields_json = '{' + metadata + (metadata.empty() ? "" : ",") + "\"words\":" +
-          aligned_words(context_.get(), i, language, audio_end) + '}';
+          aligned_words(context, i, language, audio_end, &previous) + '}';
       aligned.push_back(std::move(result));
     }
     for (auto& segment : aligned) sink_->publish(job.id, std::move(segment));
@@ -701,8 +764,11 @@ class Instance final : public ModelInstance {
 
   EventSink* sink_;
   Options options_;
-  std::shared_ptr<Mapping> mapping_;  // declared before context_: unmapped only after whisper_free
+  ModelSource source_;
+  std::shared_ptr<Mapping> mapping_, words_mapping_;  // declared before the contexts: unmapped after whisper_free
   Context context_;
+  Context words_context_{nullptr, whisper_free};  // worker thread only
+  int beams_ = 1, words_beams_ = 1;               // decoders each context's KV cache holds; worker thread only
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<std::shared_ptr<Job>> queue_;
