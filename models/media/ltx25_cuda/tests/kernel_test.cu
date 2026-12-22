@@ -320,6 +320,10 @@ static void kernels(const char* format) {
         blas.run(a, gx, y0, N, false, nullptr);
         const V got = dense(down(y0, y.size()), N, a.M);
         check("cuBLAS alone (BF16)", got, y, 2.5e-3);
+        LTX_CK(cudaMemset(y0, 0, y.size() * 2));
+        blas.part(a, gx, y0, 0, 128, false, nullptr);
+        blas.part(a, gx, y0, 128, N - 128, false, nullptr);
+        check("cuBLAS in two parts (BF16)", dense(down(y0, y.size()), N, a.M), y, 2.5e-3);
         y = got;
     };
     {

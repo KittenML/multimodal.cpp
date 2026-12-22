@@ -445,6 +445,9 @@ inline void allow_shared_memory() {
 
 // BF16 GEMMs on cuBLASLt, sums in F32: y[N][M] = W[M][K] x[N][K]. y is BF16, on request after a GELU (tanh form) in
 // F32. It could add a bias too, but only one that is rounded to BF16.
+// cuBLASLt cuts y into tiles and gives each SM one at a time. A last round of a few tiles takes as long as a full one:
+// 4096 x 4704 is 3.15 rounds on an RTX PRO 6000 and takes 4. There, tokens 0 to 4479 (2.98 rounds) and then the other
+// 224 (smaller tiles) take 18% less. first() finds such a cut from the number of rounds that cuBLASLt reports.
 class Blas {
     struct Plan {
         cublasLtMatmulDesc_t op = nullptr;
@@ -456,7 +459,14 @@ class Blas {
     cublasLtHandle_t h_ = nullptr;
     void* work_ = nullptr;
     std::map<std::array<int, 4>, Plan> plans_;  // made once for each shape
-    Plan plan(int M, int K, int N, bool gelu) const {
+    std::map<std::array<int, 4>, int> first_;
+    const Plan& plan(int M, int K, int N, bool gelu) {
+        const std::array<int, 4> shape{M, K, N, gelu};
+        auto i = plans_.find(shape);
+        if (i == plans_.end()) i = plans_.emplace(shape, make_plan(M, K, N, gelu)).first;
+        return i->second;
+    }
+    Plan make_plan(int M, int K, int N, bool gelu) const {
         Plan p;
         const cublasOperation_t t = CUBLAS_OP_T;
         const cublasLtEpilogue_t e = gelu ? CUBLASLT_EPILOGUE_GELU : CUBLASLT_EPILOGUE_DEFAULT;
@@ -474,7 +484,34 @@ class Blas {
         LTX_CK(cublasLtMatmulAlgoGetHeuristic(h_, p.op, p.w, p.x, p.y, p.y, limit, 1, &p.best, &found));
         cublasLtMatmulPreferenceDestroy(limit);
         if (!found) throw std::runtime_error("LTX-2.5: cuBLAS has no BF16 multiplication for this shape");
+        // For few tokens it cuts the sums over K and rounds each part to BF16: 1.4 times the rounding error. Not here.
+        const int parts = 1;
+        const uint32_t none = CUBLASLT_REDUCTION_SCHEME_NONE;
+        cublasLtMatmulAlgo_t* algo = &p.best.algo;
+        LTX_CK(cublasLtMatmulAlgoConfigSetAttribute(algo, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &parts, sizeof parts));
+        LTX_CK(cublasLtMatmulAlgoConfigSetAttribute(algo, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME, &none, sizeof none));
+        LTX_CK(cublasLtMatmulAlgoCheck(h_, p.op, p.w, p.x, p.y, p.y, algo, &p.best));  // counts the rounds again
         return p;
+    }
+    // How many tokens to multiply in a first call; N if one call is as good.
+    int first(int M, int K, int N, bool gelu) {
+        const std::array<int, 4> shape{M, K, N, gelu};
+        const auto known = first_.find(shape);
+        if (known != first_.end()) return known->second;
+        auto room = [&](int n) {  // tokens that would fill the rounds of n tokens
+            const float rounds = plan(M, K, n, gelu).best.wavesCount;
+            return n * std::ceil(rounds) / rounds;
+        };
+        int best = N;
+        float limit = .9f * room(N);  // the estimate is good to a few percent
+        for (int n = (N - 1) / 128 * 128; n >= N / 2 && n > 0; n -= 128) {
+            const float both = room(n) + room(N - n);
+            if (both < limit) {
+                best = n;
+                limit = .99f * both;
+            }
+        }
+        return first_[shape] = best;
     }
 
  public:
@@ -493,10 +530,15 @@ class Blas {
         work_ = device_alloc(kWork);
     }
     void run(const Mat& a, const void* x, void* y, int N, bool gelu, cudaStream_t st) {
-        const std::array<int, 4> shape{a.M, a.K, N, gelu};
-        auto i = plans_.find(shape);
-        if (i == plans_.end()) i = plans_.emplace(shape, plan(a.M, a.K, N, gelu)).first;
-        const Plan& p = i->second;
+        const int n = first(a.M, a.K, N, gelu);
+        part(a, x, y, 0, n, gelu, st);
+        if (n < N) part(a, x, y, n, N - n, gelu, st);
+    }
+    // tokens n0 to n0 + n - 1
+    void part(const Mat& a, const void* x, void* y, int n0, int n, bool gelu, cudaStream_t st) {
+        const Plan& p = plan(a.M, a.K, n, gelu);
+        x = (const bf16*)x + (size_t)n0 * a.K;
+        y = (bf16*)y + (size_t)n0 * a.M;
         const float one = 1.f, zero = 0.f;
         LTX_CK(cublasLtMatmul(h_, p.op, &one, a.w, p.w, x, p.x, &zero, y, p.y, y, p.y, &p.best.algo, work_,
                               p.best.workspaceSize, st));
