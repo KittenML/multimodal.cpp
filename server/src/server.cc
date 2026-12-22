@@ -639,7 +639,10 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
     if (p.prompt.empty() || p.prompt.size() > srv_.opt.max_input_chars || p.prompt.find('\0') != std::string::npos)
       return send_error(invalid("prompt", "expected nonempty text within the prompt limit"));
-    const auto picture = [](const std::string& text, std::string& out) {  // the engines decode PNG
+    // The engines decode PNG.
+    // shortcut: converts on the request thread (at worst about 1 s for each 4096x4096 image); move it to the worker
+    // if the runner ever faces untrusted clients.
+    const auto picture = [](const std::string& text, std::string& out) {
       return decode_media_reference(text, out) && vc::jpeg_to_png(out);
     };
     if (const auto ref = body.find("image"); ref != body.end()) {
