@@ -667,7 +667,7 @@ json image_form(const httplib::Request& request) {
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
             if (field.content.size() > max_reference_bytes)  // the runner's limit, with a clearer message
-                throw ServeError{413, "each image must be at most 13.5 MiB", "send a smaller PNG", "request_too_large"};
+                throw ServeError{413, "each image must be at most 13.5 MiB", "send a smaller image", "request_too_large"};
             images.push_back(httplib::detail::base64_encode(field.content));
         } else if (name == "mask") {
             invalid_proxy_input("masks are not supported", "describe the change in the prompt");
