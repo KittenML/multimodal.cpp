@@ -1,7 +1,5 @@
 // Streams mapped weights to a GPU without keeping a page-locked copy of the model: worker threads copy the next chunks from
-// the mapped file into a small page-locked ring while earlier chunks cross the bus on a copy queue of their own. The ring fits
-// in the CPU's last-level cache, so a byte is read from memory once. In a ring larger than the cache it is also written to
-// memory and read back for the bus, and memory bandwidth, not the bus, sets the pace.
+// the mapped file into a small page-locked ring while earlier chunks cross the bus on a copy queue of their own.
 #pragma once
 
 #include <ggml-alloc.h>
@@ -21,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+#include "registered_memory.h"
+
 namespace vc::media {
 
 class WeightRing {
@@ -36,13 +36,13 @@ class WeightRing {
     return properties.caps.async && properties.caps.events && ggml_backend_dev_host_buffer_type(device);
   }
 
-  explicit WeightRing(ggml_backend_dev_t device) {
+  explicit WeightRing(ggml_backend_dev_t device) : shape_(is_cuda(device) ? kCached : kLarge) {
     if (!available(device))
       throw std::invalid_argument("streamed weights need a device with page-locked host memory, async copies and events");
     queue_.reset(ggml_backend_dev_init(device, nullptr));
-    buffer_.reset(ggml_backend_buft_alloc_buffer(ggml_backend_dev_host_buffer_type(device), kSlots * kChunk));
-    for (auto& event : events_) event.reset(ggml_backend_event_new(device));
-    if (!queue_ || !buffer_ || !events_.back()) throw std::runtime_error("streamed weight ring allocation failed");
+    buffer_.reset(ggml_backend_buft_alloc_buffer(ggml_backend_dev_host_buffer_type(device), shape_.slots * shape_.chunk));
+    for (size_t i = 0; i < shape_.slots; ++i) events_[i].reset(ggml_backend_event_new(device));
+    if (!queue_ || !buffer_ || !events_[shape_.slots - 1]) throw std::runtime_error("streamed weight ring allocation failed");
   }
 
   // The copy queue: before() and after() order it against graph work with events.
@@ -59,28 +59,29 @@ class WeightRing {
       const uint8_t* source;
       size_t offset, bytes;
     };
+    const auto [chunk_bytes, slots, in_flight] = shape_;
     std::vector<Chunk> chunks;
     std::vector<size_t> ends;
     for (const auto& group : groups) {
       for (const auto& copy : group)
-        for (size_t offset = 0, size = ggml_nbytes(copy.target); offset < size; offset += kChunk)
-          chunks.push_back({copy.target, copy.source + offset, offset, std::min(kChunk, size - offset)});
+        for (size_t offset = 0, size = ggml_nbytes(copy.target); offset < size; offset += chunk_bytes)
+          chunks.push_back({copy.target, copy.source + offset, offset, std::min(chunk_bytes, size - offset)});
       ends.push_back(chunks.size());
     }
     auto* ring = static_cast<uint8_t*>(ggml_backend_buffer_get_base(buffer_.get()));
     std::mutex mutex;
     std::condition_variable changed;
     size_t next = 0, sent = 0;  // chunks claimed by a worker, chunks whose upload has finished
-    std::array<bool, kSlots> filled{};
+    std::array<bool, kMaxSlots> filled{};
     bool stop = false;
-    const auto fill = [&] {
+    const auto fill = [&, chunk_bytes = chunk_bytes, slots = slots] {
       std::unique_lock lock(mutex);
       while (!stop && next < chunks.size()) {
-        const size_t index = next++, slot = index % kSlots;
-        changed.wait(lock, [&] { return stop || index < sent + kSlots; });
+        const size_t index = next++, slot = index % slots;
+        changed.wait(lock, [&] { return stop || index < sent + slots; });
         if (stop) return;
         lock.unlock();
-        std::memcpy(ring + slot * kChunk, chunks[index].source, chunks[index].bytes);
+        std::memcpy(ring + slot * chunk_bytes, chunks[index].source, chunks[index].bytes);
         if (copied) copied(chunks[index].source, chunks[index].bytes);
         lock.lock();
         filled[slot] = true;
@@ -109,21 +110,21 @@ class WeightRing {
     for (size_t group = 0; group < groups.size(); ++group) {
       before(group);
       for (; index < ends[group]; ++index) {
-        const size_t slot = index % kSlots;
+        const size_t slot = index % slots;
         {
           std::unique_lock lock(mutex);
           changed.wait(lock, [&] { return filled[slot]; });
           filled[slot] = false;
         }
         const auto& chunk = chunks[index];
-        ggml_backend_tensor_set_async(queue_.get(), chunk.target, ring + slot * kChunk, chunk.offset, chunk.bytes);
+        ggml_backend_tensor_set_async(queue_.get(), chunk.target, ring + slot * chunk_bytes, chunk.offset, chunk.bytes);
         ggml_backend_event_record(events_[slot].get(), queue_.get());
         // Only this thread waits for the device: some drivers spin there, and spinning workers starve the copies.
-        if (index < kInFlight) continue;
-        ggml_backend_event_synchronize(events_[(index - kInFlight) % kSlots].get());
+        if (index < in_flight) continue;
+        ggml_backend_event_synchronize(events_[(index - in_flight) % slots].get());
         {
           std::lock_guard lock(mutex);
-          sent = index - kInFlight + 1;
+          sent = index - in_flight + 1;
         }
         changed.notify_all();
       }
@@ -132,14 +133,21 @@ class WeightRing {
   }
 
  private:
-  static constexpr size_t kChunk = size_t(1) << 20, kSlots = 16, kInFlight = 4, kThreads = 4;
+  struct Shape { size_t chunk, slots, in_flight; };
+  // This ring fits in the CPU's last-level cache, so a byte is read from memory once. From a larger ring it is also written
+  // to memory and read back for the bus, and memory bandwidth, not the bus, sets the pace.
+  static constexpr Shape kCached{size_t(1) << 20, 16, 4};
+  // Each copy with its event costs about 55 us in AMD's runtime, more than the cache saves: few large pieces are faster.
+  static constexpr Shape kLarge{size_t(16) << 20, 12, 6};
+  static constexpr size_t kMaxSlots = 16, kThreads = 4;
   struct BackendFree { void operator()(ggml_backend_t backend) const { ggml_backend_free(backend); } };
   struct BufferFree { void operator()(ggml_backend_buffer_t buffer) const { ggml_backend_buffer_free(buffer); } };
   struct EventFree { void operator()(ggml_backend_event_t event) const { ggml_backend_event_free(event); } };
 
+  const Shape shape_;
   std::unique_ptr<ggml_backend, BackendFree> queue_;
   std::unique_ptr<ggml_backend_buffer, BufferFree> buffer_;
-  std::array<std::unique_ptr<ggml_backend_event, EventFree>, kSlots> events_;
+  std::array<std::unique_ptr<ggml_backend_event, EventFree>, kMaxSlots> events_;
 };
 
 }  // namespace vc::media
