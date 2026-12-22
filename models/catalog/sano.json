@@ -30,31 +30,28 @@
       "backends": ["cpu", "cuda", "rocm"],
       "default_on": ["cpu", "cuda", "rocm"],
       "files": [
-        "SanoTTS/amy/amy-f32.gguf",
-        "SanoTTS/amy/config.json",
-        "SanoTTS/cuda/config.tsv",
-        "SanoTTS/cuda/index.tsv",
-        "SanoTTS/cuda/phonemes.tsv",
-        "SanoTTS/cuda/weights.fp16.bin",
+        "SanoTTS-GGUF/amy/amy-f32.gguf",
+        "SanoTTS-GGUF/amy/config.json",
+        "SanoTTS-GGUF/cuda/sano-amy-f16.gguf",
         "SanoTTS/espeak/libespeak-ng.so",
-        "SanoTTS/espeak/NOTICE.md",
-        "SanoTTS/espeak/espeak-ng-data.tar"
+        "SanoTTS-GGUF/espeak/NOTICE.md",
+        "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
       ],
       "memory_gb": 0,
       "server_config": {
         "name": "sano",
         "backend": "multimodal",
-        "pack": "$dir:SanoTTS/amy/amy-f32.gguf",
+        "pack": "$dir:SanoTTS-GGUF/amy/amy-f32.gguf",
         "revision": "4a8194aa1dd958033ee449b3ad30c37e536b216e",
         "dtype": "fp32",
         "quant": "none",
         "default_voice": "amy",
         "options": {
           "espeak_library": "$file:SanoTTS/espeak/libespeak-ng.so",
-          "espeak_data": "$file:SanoTTS/espeak/espeak-ng-data.tar"
+          "espeak_data": "$file:SanoTTS-GGUF/espeak/espeak-ng-data.tar"
         },
         "$backend": {
-          "cuda": {"pack": "$dir:SanoTTS/cuda/weights.fp16.bin"}
+          "cuda": {"pack": "$file:SanoTTS-GGUF/cuda/sano-amy-f16.gguf"}
         }
       }
     }

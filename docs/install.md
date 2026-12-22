@@ -34,7 +34,7 @@ Linux packages are built on Ubuntu 24.04. macOS packages need macOS 15 or later.
 On Linux x86-64, pass `--backend cpu`, `--backend cuda` or `--backend rocm` to override detection. This command installs the CPU build.
 
 ```sh
-sh install.sh --backend cpu
+curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --backend cpu
 ```
 
 ## Windows
@@ -55,7 +55,7 @@ For iPhone, install Multimodal.cpp on your computer and run with `--device iphon
 
 ## What's included
 
-Each download includes the CLI, model runtimes, eSpeak NG with its data and LGPL FFmpeg. OpenMP libraries are included where needed. CUDA and ROCm downloads also include CPU support and the GPU runtime libraries. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
+Each download includes the CLI, model runtimes, eSpeak NG with its data and LGPL FFmpeg. OpenMP libraries are included where needed. CUDA and ROCm packages also include CPU support. The CUDA installer downloads a separate runtime when compatible CUDA libraries are missing. The ROCm archive includes its GPU libraries. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
 
 x86-64 downloads require AVX2. For an older CPU, see [Build from source](build.md#cpu). CPU and Metal need no separate driver. For GPU drivers, WSL2 setup and supported GPU generations, see [NVIDIA](hardware/nvidia.md#what-you-need) and [AMD](hardware/amd.md#what-you-need).
 

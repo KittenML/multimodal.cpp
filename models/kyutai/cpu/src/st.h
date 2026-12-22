@@ -1,4 +1,4 @@
-// Read-only safetensors files, memory-mapped (weights are used in place: zero copy, page cache backed).
+// Read-only safetensors (or GGUF) files, memory-mapped (weights are used in place: zero copy, page cache backed).
 #pragma once
 #include <cstdint>
 #include <map>

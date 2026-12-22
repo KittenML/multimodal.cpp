@@ -44,6 +44,7 @@
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <TargetConditionals.h>
 #endif
 #if defined(_WIN32)
 #include <io.h>
@@ -1301,9 +1302,21 @@ void HttpSession::deliver_event(const json& ev) {
     // A model that streams a segment's text as it decodes sends all of it this way, so its segment adds nothing.
     asr_partial_ = true;
     send_delta(ev.value("delta", ""));
+  } else if (type == "transcript.text.snapshot" && sse_) {
+    asr_partial_ = true;
+    if (!headers_sent_) begin_stream("text/event-stream");
+    if (!t_first_) t_first_ = vc::now_ns();
+    enqueue(chunk("data: " + ev.dump() + "\n\n"));
   } else if (type == "segment") {
     asr_segments_.push_back(ev["segment"]);
     if (sse_ && !std::exchange(asr_partial_, false)) send_delta(ev["segment"].value("text", ""));
+  }
+  if (outq_bytes_ > srv_.opt.max_buffered) {
+    srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
+    cancel_backend(0);
+    log_done(499, "slow_reader");
+    done_ = true;
+    abort_connection();
   }
 }
 
@@ -1841,6 +1854,7 @@ void WsSession::deliver_done(int status, json info) {
     json done = {{"type", asr_ ? "transcript.text.done" : "speech.done"}};
     if (asr_) {
       done["text"] = info.value("text", "");
+      if (info.contains("effective")) done["effective"] = info["effective"];
       if (auto timestamps = cfg_.find("timestamp_granularities"); timestamps != cfg_.end() && !timestamps->empty()) {
         if (info.contains("segments")) done["segments"] = std::move(info["segments"]);
         if (info.contains("words")) done["words"] = std::move(info["words"]);
@@ -2085,8 +2099,13 @@ int main(int argc, char** argv) {
 #endif
 #endif
     if (!fec && !exe.empty())
-      for (const char* rel : {"../share/multimodal/lanes.json", "../../../config/lanes.json", "../../config/lanes.json",
-                             "../../../../config/lanes.json"}) {
+      for (const char* rel : {
+#if defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
+               // The runner app embeds this resource beside its executable.
+               "lanes.json",
+#endif
+               "../share/multimodal/lanes.json", "../../../config/lanes.json", "../../config/lanes.json",
+               "../../../../config/lanes.json"}) {
         const auto p = exe.parent_path() / rel;
         if (std::filesystem::exists(p, fec)) {
           o.lanes_json = std::filesystem::weakly_canonical(p, fec).string();

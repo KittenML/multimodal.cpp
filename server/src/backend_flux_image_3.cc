@@ -4,7 +4,7 @@
 #include "util.h"
 
 #include <ggml-backend.h>
-#include <ggml-cpu.h>
+#include "ggml_cpu_backend.h"
 #include <png.h>
 
 #include <algorithm>
@@ -25,14 +25,14 @@ Device open_device(const std::string& name, int threads) {
   ggml_backend_load_all();
   Device result(ggml_backend_init_by_name(name.c_str(), nullptr), &ggml_backend_free);
   if (!result) throw std::runtime_error("FLUX Image device is unavailable " + name);
-  if (ggml_backend_is_cpu(result.get())) ggml_backend_cpu_set_n_threads(result.get(), threads);
+  if (media::is_cpu_backend(result.get())) media::set_cpu_threads(result.get(), threads);
   return result;
 }
 
 Device open_denoiser_blas(bool enabled, int threads, ggml_backend* image_backend) {
   Device blas(nullptr, &ggml_backend_free);
   if (!enabled) return blas;
-  if (!ggml_backend_is_cpu(image_backend)) throw std::invalid_argument("FLUX Image cpu_blas requires a CPU device");
+  if (!media::is_cpu_backend(image_backend)) throw std::invalid_argument("FLUX Image cpu_blas requires a CPU device");
   blas.reset(ggml_backend_init_by_name("BLAS", nullptr));
   if (!blas) throw std::runtime_error("FLUX Image cpu_blas requires a GGML BLAS backend");
   const auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(blas.get()));
@@ -197,7 +197,7 @@ media::FluxImage3Tuning flux_tuning(const json& options, ggml_backend* image_bac
   const bool automatic = parse_offload(options).streams();
   const bool pinnable = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(image_backend)) != nullptr;
   const bool text_q8 = options.value("text_q8", false);
-  const bool map_cpu_text = automatic && !pinnable && ggml_backend_is_cpu(text_backend) &&
+  const bool map_cpu_text = automatic && !pinnable && media::is_cpu_backend(text_backend) &&
                             !options.value("text_float32", true) && !text_q8 && text_path.extension() == ".gguf";
   media::FluxImage3Tuning tuning{options.value("float32_compute", false), options.value("text_float32_compute", false),
           automatic ? pinnable : options.value("pin_text_weights", false), text_q8,
