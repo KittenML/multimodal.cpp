@@ -19,6 +19,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -143,9 +144,8 @@ std::string sha256(const fs::path& path, const DownloadOptions& options) {
 
 class CacheLock {
  public:
-  CacheLock(const fs::path& dir, const DownloadOptions& options = {}) {
-    fs::create_directories(dir);
-    const auto path = dir / ".lock";
+  explicit CacheLock(const fs::path& path, const DownloadOptions& options = {}) {
+    fs::create_directories(path.parent_path());
 #ifdef _WIN32
     lock_.reset(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -197,6 +197,11 @@ fs::path marker_path(const fs::path& dir, const std::string& key) {
   return dir / ".refs" / (key + ".json");
 }
 
+fs::path model_lock_path(fs::path marker) { return marker.replace_extension(".lock"); }
+
+// Held only while references are read or changed. The cache lock is held until a pull has its last file.
+fs::path refs_lock_path(const fs::path& dir) { return dir / ".refs" / ".lock"; }
+
 bool cache_file_matches(const fs::path& path, const std::string& data) {
   if (!regular_file(path) || fs::file_size(path) != data.size()) return false;
   std::ifstream file(path, std::ios::binary);
@@ -221,6 +226,33 @@ std::string verification_stamp(const fs::path& path, const std::string& hash) {
          std::to_string(static_cast<long long>(
              std::chrono::duration_cast<std::chrono::nanoseconds>(fs::last_write_time(path).time_since_epoch()).count())) + '\n';
 }
+
+fs::path claim_path(fs::path marker) { return marker.replace_extension(".pull.json"); }
+
+// Names the files of a running pull beside the references of finished ones, so `rm` of another model keeps the shared
+// files without waiting for the pull. A claim that a killed process left behind goes with the next pull or rm.
+class Claim {
+ public:
+  Claim(const fs::path& dir, const fs::path& marker, const std::string& files, const DownloadOptions& options) : dir_(dir) {
+    if (marker.empty() || cache_file_matches(marker, files)) return;
+    CacheLock lock(refs_lock_path(dir_), options);
+    path_ = claim_path(marker);
+    write_cache_file(path_, files);
+  }
+  ~Claim() {
+    if (path_.empty()) return;
+    try {
+      CacheLock lock(refs_lock_path(dir_));
+      fs::remove(path_);
+    } catch (const std::exception&) {
+    }
+  }
+  Claim(const Claim&) = delete;
+  Claim& operator=(const Claim&) = delete;
+
+ private:
+  fs::path dir_, path_;
+};
 
 class Progress {
  public:
@@ -878,7 +910,7 @@ void download_pinned(const std::string& address, const fs::path& dest, const std
 
 void download_url(const std::string& address, const fs::path& dest, const std::string& sha256_hex,
                   const DownloadOptions& options) {
-  CacheLock lock(dest.parent_path(), options);
+  CacheLock lock(dest.parent_path() / ".lock", options);
   if (regular_file(dest) && sha256(dest, options) == sha256_hex) return;
   fs::remove(dest);
   download_pinned(address, dest, sha256_hex, options);
@@ -915,7 +947,12 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     if (files.empty()) return {};
     for (const auto& file : files) pinned_hash(file);
     const auto marker = options.cache_key.empty() ? fs::path() : marker_path(files_dir, options.cache_key);
-    CacheLock lock(files_dir, options);
+    const auto names = json(files).dump() + '\n';
+    // The cache lock comes first: a pull waiting for its turn must not hold up `rm` of its model.
+    CacheLock lock(files_dir / ".lock", options);
+    std::optional<CacheLock> model_lock;
+    if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
+    const Claim claim(files_dir, marker, names, options);
     PullResult result;
     for (const auto& file : files) {
       check_interrupt(options);
@@ -945,7 +982,11 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
         write_cache_file(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
       }
     }
-    if (!marker.empty()) write_cache_file(marker, json(files).dump() + '\n');
+    if (!marker.empty()) {
+      // Windows refuses to replace a reference that `rm` is reading.
+      CacheLock refs(refs_lock_path(files_dir), options);
+      write_cache_file(marker, names);
+    }
     return result;
   } catch (const std::system_error& error) {
     throw DownloadError(error.what(), cache_hint);
@@ -957,12 +998,15 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
   try {
     if (!fs::exists(files_dir)) return 0;
     const auto marker = cache_key.empty() ? fs::path() : marker_path(files_dir, cache_key);
-    CacheLock lock(files_dir);
+    const auto claim = marker.empty() ? fs::path() : claim_path(marker);
+    std::optional<CacheLock> model_lock;
+    if (!marker.empty()) model_lock.emplace(model_lock_path(marker));
+    CacheLock lock(refs_lock_path(files_dir));
     std::set<std::string> kept(retain.begin(), retain.end());
     const auto refs = files_dir / ".refs";
     if (fs::exists(refs)) {
       for (const auto& ref : fs::directory_iterator(refs)) {
-        if (ref.path() == marker || ref.path().extension() != ".json") continue;
+        if (ref.path() == marker || ref.path() == claim || ref.path().extension() != ".json") continue;
         if (!regular_file(ref.path())) continue;
         std::ifstream input(ref.path());
         const auto shared = json::parse(input, nullptr, false);
@@ -995,7 +1039,10 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
         if (regular_file(lock)) fs::remove(lock);
       }
     }
-    if (!marker.empty()) fs::remove(marker);
+    if (!marker.empty()) {
+      fs::remove(claim);
+      fs::remove(marker);
+    }
     return removed;
   } catch (const std::system_error& error) {
     throw DownloadError(error.what(), cache_hint);
