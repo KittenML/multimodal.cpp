@@ -1,0 +1,14 @@
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1049,7 +1049,10 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             diffusion_->free_compute_buffer();
+             if (audio_vae_) {
+                 audio_vae_->free_compute_buffer();
+             }
++            // The text encoder also keeps its graph-cut chunks (per-layer hidden states, about 600 MiB) for the next
++            // prompt. compute() has already copied its result to the host, so nothing in this request reads them.
++            conditioner_->llm->free_cache_ctx_and_buffer();
+             budget = runtime_->phase_staging_budget_bytes();
+         }
+         if (fits(budget)) {

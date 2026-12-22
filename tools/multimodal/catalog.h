@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -17,6 +18,7 @@ using json = nlohmann::json;
 struct Param {
   std::string name, type, flag, server;
   json def;
+  std::map<std::string, json> backend_def;  // backends whose default differs
   std::optional<double> min, max;
   std::vector<std::string> values;
   std::optional<double> step;
@@ -77,6 +79,8 @@ struct Catalog {
 std::string default_precision(const Model&, std::string_view backend);
 // Resolve "$cpu_platform" patches and "$cpu_limit" for another machine (the iPhone: "ios-arm64", 6 cores).
 void set_target_platform(std::string_view cpu_platform, unsigned cpus);
+// The CPUs that this process's control groups allow (whole CPUs, at least one), or `cpus` without a limit.
+unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root);
 // Catalog budgets and device probes use GiB. Text and SI suffixes use decimal GB.
 inline constexpr double gib_in_gb = 1.073741824;
 double memory_gb(const Precision&, std::string_view backend);
@@ -98,8 +102,20 @@ bool converted_any(const Precision&, const std::filesystem::path& dir);
 std::string conversion_hint(const Precision&, std::string_view backend, const std::filesystem::path& dir);
 // Point a runner config at GPU `index`: the multimodal engine entry and any "CUDA<n>"/"ROCm<n>" model device option.
 void select_gpu(json& config, std::string_view backend, int index);
+// Wan on a Radeon card, in GiB. The transformer stays on the GPU between requests where 4 GiB of the budget remain beside
+// it, but the decoder needs 6 GiB of workspace beside its weights: on a 16 GB card a clip then fails after its last step.
+// True where only the transformer fits, so that every part has to be loaded for its phase.
+inline bool wan_loads_by_phase(double transformer, double decoder, double card, double budget) {
+  return transformer + 4 <= std::min(card, budget) && transformer + decoder + 6 > card;
+}
+json param_default(const Param&, std::string_view backend);
 std::map<std::string, std::string> runner_environment(const Precision&, std::string_view backend,
                                                       const std::filesystem::path& files_dir);
+// The catalog name of a parameter given by that name or by its API name ("num_frames" for Wan's "frames"); an unknown
+// name comes back unchanged.
+std::string param_name(const Model&, std::string_view name);
+// --threads for one entry of a runner config: every CPU thread count the model has.
+void set_threads(json& model_config, int threads);
 std::string validate_request(const Model&, const json& params, const json& inputs,
                              std::string_view task);
 

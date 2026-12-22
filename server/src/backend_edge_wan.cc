@@ -95,9 +95,7 @@ void mux_packets(AVFormatContext* format, AVStream* stream, AVCodecContext* code
   }
 }
 
-}  // namespace
-
-std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio) {
+std::string encode_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio, bool fixed_quantiser) {
   Mp4Output output;
   check_av(avformat_alloc_output_context2(&output.format, nullptr, "mp4", nullptr), "create MP4 container");
   auto* format = output.format;
@@ -115,12 +113,24 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
     candidate->width = width;
     candidate->height = height;
     candidate->pix_fmt = AV_PIX_FMT_YUV420P;
+    // Without all four tags Chrome guesses the matrix from the height: BT.601 below 720 lines, BT.709 from there.
+    candidate->color_primaries = AVCOL_PRI_BT709;
+    candidate->color_trc = AVCOL_TRC_BT709;
+    candidate->colorspace = AVCOL_SPC_BT709;
+    candidate->color_range = AVCOL_RANGE_MPEG;
     candidate->time_base = {1, fps};
     candidate->framerate = {fps, 1};
     candidate->thread_count = 4;
     if (format->oformat->flags & AVFMT_GLOBALHEADER) candidate->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     AVDictionary* options = nullptr;
     if (name == "libx264") av_dict_set(&options, "crf", "18", 0);
+    // OpenH264 has no CRF, and its rate control spends more bits on these short clips for a worse picture.
+    // With a fixed quantiser the bit rate only selects the H.264 level the file declares: noisy clips reach
+    // about 2 bits per pixel, and 50 Mbit/s keeps 1920x1088 at level 4.1, which hardware players accept.
+    else if (name == "libopenh264" && fixed_quantiser) {
+      candidate->qmin = candidate->qmax = 16;
+      candidate->bit_rate = std::min<int64_t>(2LL * width * height * fps, 50'000'000);
+    }
     else candidate->bit_rate = 2'000'000;
     const int status = avcodec_open2(candidate, encoder, &options);
     av_dict_free(&options);
@@ -178,6 +188,8 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
       sws_getContext(width, height, AV_PIX_FMT_RGB24, width, height, codec->pix_fmt,
                      SWS_BICUBIC, nullptr, nullptr, nullptr), &sws_freeContext);
   if (!frame || !packet || !scaler) throw std::bad_alloc();
+  const int* bt709 = sws_getCoefficients(SWS_CS_ITU709);
+  check_av(sws_setColorspaceDetails(scaler.get(), bt709, 1, bt709, 0, 0, 1 << 16, 1 << 16), "set BT.709 colours");
   frame->format = codec->pix_fmt;
   frame->width = width;
   frame->height = height;
@@ -235,6 +247,18 @@ std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int 
   return base64(std::string_view(reinterpret_cast<const char*>(bytes), size));
 }
 
+}  // namespace
+
+std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio) {
+  // At a fixed quantiser OpenH264 fails on a frame larger than the raw picture (white noise) and long noisy
+  // clips can pass the output limit; its rate control avoids both.
+  try {
+    return encode_mp4(video, width, height, fps, include_audio, true);
+  } catch (const std::runtime_error&) {
+    return encode_mp4(video, width, height, fps, include_audio, false);
+  }
+}
+
 namespace {
 
 class EdgeVideoBackend final : public Backend {
@@ -243,7 +267,8 @@ class EdgeVideoBackend final : public Backend {
       : name_(name), ltx_(cfg.value("backend", "") == "edge-ltx"), identity_(cfg.at("identity")), assets_(cfg.at("assets")), context_(nullptr, &ed_free_context),
         worker_([this] { ed_context_request_cancel(context_.get()); }) {
     if (!identity_.is_object()) throw std::invalid_argument("Edge-dit model identity must be an object");
-    defaults_ = {{"width", 512}, {"height", 320}, {"num_frames", 9}, {"fps", 24}, {"steps", 6},
+    defaults_ = {{"width", ltx_ ? 768 : 512}, {"height", ltx_ ? 448 : 320}, {"num_frames", ltx_ ? 49 : 9},
+                 {"fps", 24}, {"steps", ltx_ ? 20 : 6},
                  {"seed", 84037}, {"guidance_scale", ltx_ ? 3.0 : 6.0}, {"audio", ltx_}, {"negative_prompt", ""}};
     // Publisher Wan exposes the flow shift (sample_shift). Edge-dit's Wan pipeline is Euler-only, so no solver choice.
     if (!ltx_) defaults_.update({{"flow_shift", 3.0}});
@@ -307,7 +332,9 @@ class EdgeVideoBackend final : public Backend {
       params.auto_allocate = true;
       params.max_vram_gb = float(offload.budget_mib) / 1024.0f;
       params.dit_offload = params.text_encoder_offload = params.vae_offload = false;
-      params.stage_weights = false;
+      // On a CPU there is no device memory to place weights in: staging keeps the peak low.
+      const char* device = std::getenv("ED_BACKEND");
+      params.stage_weights = params.stage_weights && device && std::string_view(device) == "cpu";
       // LTX DiT larger than the budget: keep as many blocks resident as fit, stream the rest through the async
       // prefetch ring (edge_ltx_stream_resident.patch; ignored by SDK builds without it).
       if (ltx_) {

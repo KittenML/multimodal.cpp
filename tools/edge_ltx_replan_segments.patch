@@ -1,0 +1,18 @@
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index e17db20..8d6b588 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1052,6 +1052,13 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             conditioner_->llm->free_cache_ctx_and_buffer();
+             budget = runtime_->phase_staging_budget_bytes();
+         }
++        // The segments were planned for the memory that was free when the model was opened, and another program can have
++        // taken some of it since. Plan for what is free now, with the slack and minimum of finalize_auto_segment_budget.
++        constexpr size_t gib = size_t{1} << 30;
++        const char* segment = std::getenv("ED_LTX_DIT_SEGMENT_MB");
++        if (segment == nullptr || std::atoi(segment) <= 0) {
++            diffusion_->set_max_graph_vram_bytes(std::min(runtime_->max_graph_vram_bytes(), std::max(budget, 3 * gib) - 2 * gib));
++        }
+         if (fits(budget)) {
+             if (phase_guard.stage(denoise_weights)) {
+                 LOG_INFO("LTX-2.3 %s phase staged %.2f GB of diffusion weights once for %d steps "

@@ -1,0 +1,57 @@
+diff --git a/src/ggml-cuda/fattn-mma-f16.cuh b/src/ggml-cuda/fattn-mma-f16.cuh
+index 2cc3381..1be6aac 100644
+--- a/src/ggml-cuda/fattn-mma-f16.cuh
++++ b/src/ggml-cuda/fattn-mma-f16.cuh
+@@ -1061,9 +1061,9 @@ template<int DKQ, int ncols> struct mma_tile_sizes {
+     using T_A_KQ  = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED>; // row-major
+     using T_B_KQ  = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED>; // column-major
+     using T_C_KQ  = tile<16, 16, float, DATA_LAYOUT_I_MAJOR>;          // column-major
+-    using T_A_VKQ = tile<32,  8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED>; // row-major
++    using T_A_VKQ = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED>; // row-major
+     using T_B_VKQ = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED>; // column-major
+-    using T_C_VKQ = tile<16, 16, half2, DATA_LAYOUT_I_MAJOR>;          // column-major
++    using T_C_VKQ = tile<16, 16, float, DATA_LAYOUT_I_MAJOR>;          // column-major, FP32: FP16 sums round at every tile
+ };
+ template<int ncols> struct mma_tile_sizes<80, ncols> {
+     using T_A_KQ  = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED>; // row-major
+@@ -1102,9 +1102,9 @@ template<int DKQ, int ncols> struct mma_tile_sizes {
+     using T_A_KQ  = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR>;           // row-major
+     using T_B_KQ  = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR>;           // column-major
+     using T_C_KQ  = tile<16, 16, float, DATA_LAYOUT_I_MAJOR>;           // column-major
+-    using T_A_VKQ = tile<32,  8, half2, DATA_LAYOUT_I_MAJOR>;           // row-major
++    using T_A_VKQ = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR>;           // row-major
+     using T_B_VKQ = tile<16,  8, half2, DATA_LAYOUT_I_MAJOR>;           // column-major
+-    using T_C_VKQ = tile<16, 16, half2, DATA_LAYOUT_I_MAJOR_SCRAMBLED>; // column-major
++    using T_C_VKQ = tile<16, 16, float, DATA_LAYOUT_I_MAJOR>;           // column-major, FP32: FP16 sums round at every tile
+ };
+ template<int ncols> struct mma_tile_sizes<80, ncols> {
+     using T_A_KQ  = tile<16,  8, half2>; // row-major
+@@ -1239,12 +1239,11 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
+     T_B_KQ    Q_B[(Q_in_reg ? DKQp/(2*T_B_KQ::J) : 1)];
+ #if defined(TURING_MMA_AVAILABLE)
+     T_C_VKQ VKQ_C[cols_per_warp == 8 ? DVp/T_C_VKQ::I : DVp/(2*T_C_VKQ::J)];
+-#elif defined(AMD_WMMA_256B_AVAILABLE)
+-    T_C_VKQ VKQ_C[DVp % 32 != 0      ? DVp/T_C_VKQ::J : DVp/(2*T_C_VKQ::J)];
++#elif defined(AMD_WMMA_AVAILABLE)
++    constexpr bool VKQ_fp32 = std::is_same_v<decltype(T_C_VKQ::x), float[T_C_VKQ::ne]>;
++    T_C_VKQ VKQ_C[VKQ_fp32           ? DVp/T_C_VKQ::J : DVp/(2*T_C_VKQ::J)];
+ #elif defined(AMD_MFMA_AVAILABLE)
+     T_C_VKQ VKQ_C[                                      DVp/T_C_VKQ::J];
+-#elif defined(AMD_WMMA_AVAILABLE)
+-    T_C_VKQ VKQ_C[                                      DVp/(2*T_C_VKQ::J)];
+ #else // Volta
+     T_C_VKQ VKQ_C[                                      DVp/(2*T_C_VKQ::J)];
+ #endif // defined(TURING_MMA_AVAILABLE)
+diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
+--- a/src/ggml-cuda/fattn.cu
++++ b/src/ggml-cuda/fattn.cu
+@@ -862,7 +862,8 @@ static best_fattn_kernel ggml_cuda_flash_attn_ext_get_kernel
+ 
+     // Mask-less attention with many queries (e.g. vision encoders) cannot use the GQA tiles above.
+     // The WMMA kernel is still much faster than the tile kernel for this case:
+-    if (amd_wmma_available(cc) && !mask && Q->ne[0] <= 256 && Q->ne[1] >= 128) {
++    // With a mask too when the op asks for FP32 sums: the tile kernel adds up the values in FP16.
++    if (amd_wmma_available(cc) && (!mask || (mask->ne[2] == 1 && ggml_prec_get_acc(dst) == GGML_PREC_F32)) && Q->ne[0] <= 256 && Q->ne[1] >= 128) {
+         return BEST_FATTN_KERNEL_MMA_F16;
+     }
+ 

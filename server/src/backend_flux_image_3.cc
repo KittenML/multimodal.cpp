@@ -1,6 +1,7 @@
 #include "offload_option.h"
 #include "buffered_media_queue.h"
 #include "flux_image_3_pipeline.h"
+#include "png_encode.h"
 #include "util.h"
 
 #include <ggml-backend.h>
@@ -60,20 +61,6 @@ RgbImage read_png(const std::string& bytes) {
   RgbImage image{png.width, png.height, std::vector<uint8_t>(PNG_IMAGE_SIZE(png))};
   if (!png_image_finish_read(&png, nullptr, image.pixels.data(), 0, nullptr)) throw std::invalid_argument(png.message);
   return image;
-}
-
-std::string write_png(const std::vector<uint8_t>& pixels, int width, int height) {
-  png_image png{};
-  png.version = PNG_IMAGE_VERSION;
-  png.width = width;
-  png.height = height;
-  png.format = PNG_FORMAT_RGB;
-  // A size probe encodes the PNG. Reserve libpng's bound to encode it once.
-  png_alloc_size_t bytes = PNG_IMAGE_PNG_SIZE_MAX(png);
-  std::string result(bytes, '\0');
-  if (!png_image_write_to_memory(&png, result.data(), &bytes, 0, pixels.data(), 0, nullptr)) throw std::runtime_error(png.message);
-  result.resize(bytes);
-  return result;
 }
 
 Error invalid(std::string field, std::string detail) {
@@ -188,7 +175,8 @@ int activation_planes(const json& options) {
 // Automatic offload streams text layers while the denoiser stays resident.
 json flux_options(json options) {
   if (const auto offload = parse_offload(options); offload.streams()) options["stream_text"] = true;
-  else if (offload.mode == Offload::Mode::none) options.update({{"stream_text", false}, {"text_device", options.value("device", "CUDA0")}});
+  else if (offload.mode == Offload::Mode::none)
+    options.update({{"stream_text", false}, {"pin_text_weights", false}, {"text_device", options.value("device", "CUDA0")}});
   return options;
 }
 
@@ -204,6 +192,8 @@ media::FluxImage3Tuning flux_tuning(const json& options, ggml_backend* image_bac
           options.value("prompt_cache_mb", size_t(0)) << 20, options.value("prompt_upsampler", false),
           activation_planes(options), options.value("float16_activations", false), map_cpu_text};
   tuning.bfloat16_matmuls = options.value("bfloat16_matmuls", false);
+  tuning.bfloat16_conditioning = options.value("bfloat16_conditioning", false);
+  tuning.direct_vae_encode = options.value("direct_vae_encode", false);
   tuning.fused_attention = options.value("fused_attention", false);
   tuning.cpu_repack = options.value("cpu_repack", false);
   return tuning;
@@ -288,6 +278,9 @@ class FluxImageBackend final : public Backend {
     if (!steps.is_number_integer() || steps.get<int64_t>() < 1 || steps.get<int64_t>() > 100)
       return invalid("steps", "expected an integer between 1 and 100");
     if (!settings.at("prompt_upsampling").is_boolean()) return invalid("prompt_upsampling", "expected true or false");
+    const auto& shift = settings.at("flow_shift");
+    if (!shift.is_number() || !(shift.get<double>() > 0 && shift.get<double>() <= 20))
+      return invalid("flow_shift", "expected a number above 0 and at most 20");
     if (settings.at("guidance_scale") != 1) return invalid("guidance_scale", "the distilled checkpoint uses guidance scale 1");
     if (const auto& boxes = settings.at("boxes"); !boxes.is_null()) {
       try {
@@ -321,7 +314,8 @@ class FluxImageBackend final : public Backend {
       text = text.substr(first, text.find_last_not_of(" \t\n\r\f\v") - first + 1);
       caption = boxed ? reconcile_boxes(text, boxes) : text;
     }
-    auto output = runtime_.generate(caption, width, height, steps, settings.at("seed").get<uint64_t>(), references, check_cancel);
+    auto output = runtime_.generate(caption, width, height, steps, settings.at("seed").get<uint64_t>(), references, check_cancel,
+                                    {}, settings.at("flow_shift").get<float>());
     check_cancel();
     auto effective = identity_;
     effective.update(settings);
@@ -329,7 +323,7 @@ class FluxImageBackend final : public Backend {
     if (caption != prompt) effective["prompt"] = caption;  // the caption the image model received, as the publisher reports it
     effective["model"] = name_;
     effective["steps_run"] = steps;
-    return {{"image_b64", base64(write_png(output.rgb, width, height))}, {"format", "png"},
+    return {{"image_b64", base64(encode_png(output.rgb.data(), width, height, 3))}, {"format", "png"},
             {"effective", std::move(effective)}, {"cache", json::array()}};
   }
 
@@ -338,7 +332,7 @@ class FluxImageBackend final : public Backend {
   json options_;
   std::string device_;
   json defaults_{{"width", 512}, {"height", 512}, {"steps", 16}, {"guidance_scale", 1}, {"seed", 417}, {"boxes", nullptr},
-                 {"prompt_upsampling", false}};
+                 {"prompt_upsampling", false}, {"flow_shift", 16}};
   json upsampler_prompts_;
   Device image_backend_;
   Device text_backend_;

@@ -7,9 +7,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -104,6 +106,9 @@ Model load_model(const std::filesystem::path& path) {
     param.flag = entry.value("flag", "");
     param.server = entry.value("server", name);
     param.def = entry.value("default", json{});
+    const auto by_backend = entry.value("$backend", json::object());
+    for (const auto& [backend, patch] : by_backend.items())
+      param.backend_def[backend] = patch.at("default");
     if (entry.contains("min")) param.min = entry.at("min").get<double>();
     if (entry.contains("max")) param.max = entry.at("max").get<double>();
     if (entry.contains("step")) param.step = entry.at("step").get<double>();
@@ -220,11 +225,34 @@ unsigned available_cpus() {
   return logical ? logical : 4;
 }
 
+unsigned within_quota(unsigned cpus) { return target_cpus ? cpus : cgroup_cpus(cpus, "/"); }
+
+// Physical cores among the CPUs this process may use. Dense matrix kernels gain nothing from the second hardware thread
+// of a core, and AMX tiles lose time when both threads share the tile unit.
+unsigned available_cores() {
+#if defined(__linux__)
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (!target_cpus && sched_getaffinity(0, sizeof(set), &set) == 0) {
+    std::set<std::string> cores;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+      if (!CPU_ISSET(cpu, &set)) continue;
+      std::ifstream file("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/topology/thread_siblings_list");
+      std::string siblings;
+      if (!std::getline(file, siblings)) return available_cpus();  // no topology: every CPU counts
+      cores.insert(std::move(siblings));
+    }
+    if (!cores.empty()) return unsigned(cores.size());
+  }
+#endif
+  return available_cpus();
+}
+
 unsigned cpu_limit(std::string_view limit) {
 #if defined(__ANDROID__)
   // Phones have no SMT, so the desktop "half" limits (one thread per physical core) become the performance cores.
   const unsigned phone = android_performance_cores(available_cpus());
-  if (limit == "quota" || limit == "half-quota") return std::min(phone, 128u);
+  if (limit == "quota" || limit == "half-quota" || limit == "cores") return std::min(phone, 128u);
   if (limit == "half-hardware-16") return std::min(phone, 16u);
 #endif
   if (limit == "half-hardware-16") {
@@ -232,13 +260,11 @@ unsigned cpu_limit(std::string_view limit) {
     return std::clamp(logical / 2, 1u, 16u);
   }
   unsigned cpus = available_cpus();
+  // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
+  constexpr unsigned max_threads = 128;
+  if (limit == "cores") return std::min(max_threads, within_quota(available_cores()));
   if (limit == "quota" || limit == "half-quota") {
-    std::ifstream cgroup(target_cpus ? "" : "/sys/fs/cgroup/cpu.max");
-    unsigned quota, period;
-    if (cgroup >> quota >> period && period)
-      cpus = std::min(cpus, std::max(1u, quota / period));
-    // Runners accept at most 128 threads (the sherpa plugin rejects more), and no model here scales past that.
-    constexpr unsigned max_threads = 128;
+    cpus = within_quota(cpus);
     return std::min(max_threads, limit == "half-quota" ? std::max(1u, cpus / 2) : cpus);
   }
   unsigned maximum;
@@ -390,7 +416,7 @@ std::string validate_param(const Model& model, const Param& param, const json& v
       voices.remove_prefix(plus + 1);
     }
   }
-  if (type == "size") {
+  if (type == "size" && !contains(param.values, text)) {
     const auto separator = text.find('x');
     if (separator == std::string::npos) return used + " must be WIDTHxHEIGHT" + model_name;
     const auto width = dimension(std::string_view(text).substr(0, separator));
@@ -493,6 +519,33 @@ std::vector<const Model*> Catalog::all() const {
 void set_target_platform(std::string_view cpu_platform, unsigned cpus) {
   target_cpu_platform = cpu_platform;
   target_cpus = cpus;
+}
+
+unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root) {
+  std::ifstream groups(system_root / "proc/self/cgroup");
+  // "0::/group" is cgroup v2 and "4:cpu,cpuacct:/group" the CPU controller of v1. A container's own group is often the
+  // mount root, so the root is always read.
+  std::string line = "0::/";
+  do {
+    const auto controllers = line.find(':') + 1, group = line.find(':', controllers) + 1;
+    if (!controllers || !group) continue;
+    const bool v2 = group == controllers + 1;
+    if (!v2 && ("," + line.substr(controllers, group - 1 - controllers) + ",").find(",cpu,") == std::string::npos) continue;
+    const auto top = system_root / (v2 ? "sys/fs/cgroup" : "sys/fs/cgroup/cpu");
+    // The limits of the groups above also hold.
+    for (auto path = std::filesystem::path(line.substr(group)).relative_path();; path = path.parent_path()) {
+      long long quota = 0, period = 0;  // "max" and -1 mean no limit
+      if (v2) {
+        std::ifstream(top / path / "cpu.max") >> quota >> period;
+      } else {
+        std::ifstream(top / path / "cpu.cfs_quota_us") >> quota;
+        std::ifstream(top / path / "cpu.cfs_period_us") >> period;
+      }
+      if (quota > 0 && period > 0) cpus = unsigned(std::min<long long>(cpus, std::max(1LL, quota / period)));
+      if (path.empty()) break;
+    }
+  } while (std::getline(groups, line));
+  return cpus;
 }
 
 std::string default_precision(const Model& model, std::string_view backend) {
@@ -633,6 +686,11 @@ void select_gpu(json& config, std::string_view backend, int index) {
   }
 }
 
+json param_default(const Param& param, std::string_view backend) {
+  const auto own = param.backend_def.find(std::string(backend));
+  return own == param.backend_def.end() ? param.def : own->second;
+}
+
 std::map<std::string, std::string> runner_environment(const Precision& precision, std::string_view backend,
                                                       const std::filesystem::path& files_dir) {
   if (precision.runner_env.is_null() || precision.runner_env.empty()) return {};
@@ -641,7 +699,25 @@ std::map<std::string, std::string> runner_environment(const Precision& precision
   env.erase("$backend");
   apply_patch(env, patches, backend);
   resolve_config(env, std::filesystem::absolute(files_dir));
-  return env.get<std::map<std::string, std::string>>();
+  auto result = env.get<std::map<std::string, std::string>>();
+  // These are defaults: a variable that the user has set wins.
+  for (auto& [name, value] : result) {
+    if (const char* own = std::getenv(name.c_str())) value = own;
+  }
+  return result;
+}
+
+std::string param_name(const Model& model, std::string_view name) {
+  if (!model.params.contains(std::string(name)))
+    for (const auto& [key, param] : model.params)
+      if (param.server == name) return key;
+  return std::string(name);
+}
+
+void set_threads(json& model_config, int threads) {
+  auto& options = model_config["options"];
+  options["threads"] = threads;
+  if (options.contains("text_threads")) options["text_threads"] = threads;
 }
 
 std::string validate_request(const Model& model, const json& params, const json& inputs,
@@ -850,10 +926,12 @@ std::string render_show(const Model& model) {
     for (const auto& [key, param] : model.params) {
       auto values = join(param.values);
       if (param.min || param.max)
-        values = (param.min ? number(*param.min) : "-") + " to " + (param.max ? number(*param.max) : "-");
+        values = (param.min ? number(*param.min) : "-") + " to " + (param.max ? number(*param.max) : "-") +
+                 (values.empty() ? "" : " or " + values);
       auto default_value = param.def.is_string() ? param.def.get<std::string>() : param.def.dump();
       if (param.def.is_number_integer() && (param.type == "float" || param.type == "number"))
         default_value += ".0";
+      for (const auto& [backend, value] : param.backend_def) default_value += ", " + backend + " " + value.dump();
       params.push_back({param.status.empty() ? key : key + " (" + param.status + ")",
                        param.type, param.def.is_null() ? "-" : default_value,
                        values, param.flag});

@@ -96,10 +96,10 @@ void json_response(httplib::Response& response, int status, const json& value) {
 }
 
 void error_response(httplib::Response& response, int status, std::string message,
-                    std::string hint, std::string code) {
-  json_response(response, status, {{"error", {{"message", std::move(message)},
-                                             {"hint", std::move(hint)},
-                                             {"code", std::move(code)}}}});
+                    std::string hint, std::string code, const std::string& param = {}) {
+  json error{{"message", std::move(message)}, {"hint", std::move(hint)}, {"code", std::move(code)}};
+  if (!param.empty()) error["param"] = param;
+  json_response(response, status, {{"error", std::move(error)}});
 }
 
 double quantity(const std::string& text, const std::string& flag,
@@ -241,8 +241,8 @@ class RunnerPool {
         auto config = runner_config(model, precision, device.backend, files);
         select_gpu(config, device.backend, device.index);
         auto& entry = config["models"].at(0);
-        if (options_.threads) entry["options"]["threads"] = options_.threads;
-        if (!offload.is_null()) entry["options"]["offload"] = offload;
+        if (options_.threads) set_threads(entry, options_.threads);
+        set_offload(entry, offload, device);
         std::ofstream output(path);
         output << config.dump(2) << '\n';
         output.close();
@@ -662,7 +662,8 @@ constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
 // The OpenAI SDK and Open WebUI upload image edits as a form. The runner takes JSON with base64 images.
 json image_form(const httplib::Request& request) {
     constexpr std::string_view typed[] = {"n", "width", "height", "steps", "seed", "noise_seed", "guidance_scale",
-                                          "min_generation_area", "output_resolution", "prompt_upsampling", "boxes"};
+                                          "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
+                                          "flow_shift", "sigmas", "stream", "output_compression"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
@@ -910,9 +911,24 @@ std::string proxy_text(const json& value) {
 ForwardRequest generic_request(const httplib::Request& request, const Model& model, const Precision& precision, bool phone) {
     const auto body = proxy_json(request);
     auto inputs = body.value("inputs", json::object());
-    auto params = body.value("params", json::object());
-    if (!inputs.is_object() || !params.is_object())
+    const auto given = body.value("params", json::object());
+    if (!inputs.is_object() || !given.is_object())
         invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name");
+    if (model.kind == "image" || model.kind == "video") {
+        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params"};
+        for (const auto& [key, value] : body.items()) {
+            const bool no_effect = value.is_null() || key == "user" || (key == "stream" && value == false) ||
+                                   (key == "n" && value == 1) || (key == "response_format" && value == "b64_json");
+            if (!no_effect && std::find(accepted.begin(), accepted.end(), key) == accepted.end())
+                invalid_proxy_input("'" + key + "' is not a field of this request",
+                                    "send settings in params and files in inputs; see GET /v1/models/" + model.id);
+        }
+    }
+    auto params = json::object();
+    for (const auto& [key, value] : given.items()) {
+        if (!params.emplace(param_name(model, key), value).second)
+            invalid_proxy_input("'" + key + "' sets a param that is already set under its other name", "send one of the two");
+    }
 
     for (auto field : {"task", "prompt"}) {
         if (body.contains(field) && !body.at(field).is_string())
@@ -1182,6 +1198,7 @@ public:
     void allow_stream() { read_budget_ = std::numeric_limits<size_t>::max(); }
     bool exceeded_budget() const { return read_budget_ == 0; }
     bool close_after_response = false;
+    bool unread_body = false;  // the request was rejected before its body was read
     httplib::Server::Handler deferred;
     bool listening() const { return listener_ != INVALID_SOCKET; }
     const std::atomic<socket_t>& listener() const { return listener_; }
@@ -1369,11 +1386,28 @@ private:
         }
     }
 
+    // Closing a socket with unread bytes resets the connection, and the client can lose an answer it has not read yet.
+    // So end our side, then read what the client still sends until it closes. This stops after one to two seconds, so
+    // a client that uploads longer than that can still lose the answer.
+    static void drain(socket_t socket) {
+#ifdef _WIN32
+        ::shutdown(socket, SD_SEND);
+#else
+        ::shutdown(socket, SHUT_WR);
+#endif
+        std::array<char, 16384> unread;
+        const auto deadline = Clock::now() + 1s;
+        while (Clock::now() < deadline && wire::select_read(socket, 1, 0) > 0 &&
+               wire::read_socket(socket, unread.data(), unread.size(), 0) > 0) {
+        }
+    }
+
     bool process_and_close_socket(socket_t socket) override {
         auto stream = std::shared_ptr<ProxyStream>(
             new ProxyStream(socket, read_timeout_sec_, read_timeout_usec_, write_timeout_sec_,
                             write_timeout_usec_, svr_sock_),
             [this, socket](ProxyStream* client) {
+            if (client->unread_body) drain(socket);
             delete client;
             std::lock_guard lock(mutex_);
             active_.erase(socket);
@@ -1540,10 +1574,13 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
     response.headers = end_to_end_headers(runner.response.headers);
     response.headers.erase("Content-Encoding");
     const int status = runner.response.status;
+    const auto param = lookup("param", "");
     error_response(response, status,
                    lookup("message", "The model runner returned HTTP " + std::to_string(status) + "."),
-                   lookup("hint", status >= 500 ? "Check the runner log and retry." : "Check the request and model parameters."),
-                   lookup("code", "runner_error"));
+                   lookup("hint", status >= 500 ? "Check the runner log and retry."
+                                  : param.empty() ? "Check the request and model parameters."
+                                                  : "Check the value of '" + param + "'."),
+                   lookup("code", "runner_error"), param);
 }
 
 void proxy_http(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,
@@ -2024,7 +2061,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
     request_log = {};
     const auto reject = [&](int status, std::string message, std::string hint, std::string code) {
-      downstream_stream->close_after_response = true;
+      downstream_stream->close_after_response = downstream_stream->unread_body = true;
       error_response(res, status, std::move(message), std::move(hint), std::move(code));
       return httplib::Server::HandlerResponse::Handled;
     };
@@ -2091,7 +2128,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   });
   server.set_error_handler([](const httplib::Request& req, httplib::Response& response) {
     if (!response.body.empty()) return;
-    downstream_stream->close_after_response = true;
+    downstream_stream->close_after_response = downstream_stream->unread_body = true;
     if (downstream_stream->exceeded_budget()) {
       error_response(response, 413, "request exceeds the router's size limit",
                      "send a smaller request", "request_too_large");
@@ -2239,7 +2276,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   const auto route = [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       if (downstream_stream->exceeded_budget()) {
-        downstream_stream->close_after_response = true;
+        downstream_stream->close_after_response = downstream_stream->unread_body = true;
         throw ServeError{413, "request exceeds the router's size limit", "send a smaller request", "request_too_large"};
       }
       const bool websocket = is_websocket_upgrade(req);

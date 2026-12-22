@@ -1,0 +1,145 @@
+#pragma once
+
+#include <ggml-backend.h>
+
+#include <algorithm>
+#include <bitset>
+#include <cstddef>
+#include <memory>
+#include <span>
+#include <string_view>
+
+namespace vc::media {
+
+// GGML's CUDA and ROCm backends take scratch for some operations from a pool that grows while a graph runs, and load the
+// kernels of an operation onto the card at its first use. They end the process when there is no memory for either. This
+// checks for that memory before a graph runs, so a full card fails one request instead.
+class GpuScratch {
+ public:
+  explicit GpuScratch(ggml_backend* backend) : backend_(backend) {
+    const std::string_view name = ggml_backend_name(backend);
+    rocm_ = name.starts_with("ROCm");
+    pooled_ = rocm_ || name.starts_with("CUDA");
+  }
+
+  // Whether the card has room for the blocks and kernels still missing to run `graphs` one after another. Call it when the
+  // graphs' own memory is allocated, and ran() after the graphs.
+  bool fits(ggml_cgraph* graph) { return fits({&graph, 1}); }
+  bool fits(std::span<ggml_cgraph* const> graphs) {
+    const auto need = needed(graphs);
+    // Nothing to do when a graph that asked for as much has run before: the pool has the blocks.
+    size_t growth = 0;
+    if (need.convolution > had_.convolution || need.input > had_.input) growth = need.convolution;
+    if (need.other > had_.other || need.rest > had_.rest) growth = std::max({growth, need.other, need.rest});
+    const size_t kernels = loaded(graphs) ? 0 : kKernels;
+    if (growth == 0) return kernels == 0 || room(kernels);
+    if (room(2 * growth + kernels)) return true;  // the blocks before the largest one take less than that one
+    // On a nearly full card the pool on AMD GPUs frees the blocks that are not in use, and the one on NVIDIA GPUs grows by the
+    // difference. Count only on the padded input of a convolution: its size is exact, the others are upper bounds. An
+    // operation's first block may occupy it, whatever its size, and the rest then needs new memory.
+    const size_t most = std::max({need.convolution, need.other, need.rest});
+    const size_t after_input = std::max(most > had_.input ? most - had_.input : 0, need.rest);
+    const bool enough = room(most + kernels) || (had_.input > 0 && room(after_input + kernels));
+    had_ = {};
+    return enough;
+  }
+
+  void ran(ggml_cgraph* graph) { ran({&graph, 1}); }
+  void ran(std::span<ggml_cgraph* const> graphs) {
+    const auto need = needed(graphs);
+    had_ = {std::max(had_.convolution, need.convolution), std::max(had_.input, need.input), std::max(had_.other, need.other),
+            std::max(had_.rest, need.rest)};
+    launched(graphs);
+  }
+  // Only the kernels of `graphs` count as loaded, not their scratch: for graphs that take much less than the bound here.
+  void launched(std::span<ggml_cgraph* const> graphs) {
+    for (auto* graph : graphs) {
+      for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) loaded_.set(kernel(ggml_graph_node(graph, i)));
+    }
+  }
+
+ private:
+  static constexpr size_t kKernels = 96 << 20;  // the most that the kernels of a graph take on the card
+
+  static size_t kernel(const ggml_tensor* node) {
+    return size_t(node->op) * GGML_TYPE_COUNT + (node->src[0] ? node->src[0]->type : node->type);
+  }
+  bool loaded(std::span<ggml_cgraph* const> graphs) const {
+    if (!pooled_) return true;
+    for (auto* graph : graphs) {
+      for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        if (!loaded_[kernel(ggml_graph_node(graph, i))]) return false;
+      }
+    }
+    return true;
+  }
+
+  // The most that one operation takes: a convolution, its padded input alone, any other operation, and what any of them
+  // takes after its first block.
+  struct Need {
+    size_t convolution = 0, input = 0, other = 0, rest = 0;
+  };
+
+  bool room(size_t bytes) const {
+    constexpr size_t kDriver = 4 << 20;  // the driver rounds blocks up
+    const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> block(
+        ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend_), bytes + kDriver), &ggml_backend_buffer_free);
+    return block != nullptr;
+  }
+
+  Need needed(std::span<ggml_cgraph* const> graphs) const {
+    Need most;
+    if (!pooled_) return most;
+    for (auto* graph : graphs) add(graph, most);
+    if (!rocm_) most.rest = 0;  // the pool on NVIDIA GPUs is one block that grows
+    return most;
+  }
+
+  void add(ggml_cgraph* graph, Need& most) const {
+    constexpr size_t kPartialSums = 64 << 20;  // the most that attention, or a convolution over a small map, keeps
+    constexpr int64_t kSmallMap = 8 << 20;     // values
+    const auto rounded = [](size_t bytes) { return bytes + bytes / 20; };  // the pool on AMD GPUs adds 5% to every block
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+      const auto* node = ggml_graph_node(graph, i);
+      const auto *left = node->src[0], *right = node->src[1];
+      size_t first = 0, rest = 0;
+      if (node->op == GGML_OP_CONV_2D) {  // the padded input and an FP32 kernel, both in FP16
+        const int64_t width = right->ne[0] + 2 * node->op_params[2], height = right->ne[1] + 2 * node->op_params[3];
+        first = width * height * right->ne[2] * right->ne[3] * 2;
+        if (left->type == GGML_TYPE_F32) rest = ggml_nelements(left) * 2;
+        if (ggml_nelements(node) < kSmallMap) rest += kPartialSums;
+      } else if (node->op == GGML_OP_FLASH_ATTN_EXT) {
+        first = kPartialSums;
+        if (rocm_) {  // the kernel for matrix units packs keys and values
+          first = std::max<size_t>(first, ggml_nelements(right) * 2);
+          rest = ggml_nelements(node->src[2]) * 2;
+        }
+      } else if (node->op != GGML_OP_MUL_MAT) {
+        continue;
+      } else if (ggml_prec_get_acc(node) == GGML_PREC_F32 && ggml_prec_get_src(node, 1) != GGML_PREC_F16) {
+        if (left->type != GGML_TYPE_F32) first = ggml_nelements(left) * 4;
+        if (right->type != GGML_TYPE_F32) (first ? rest : first) = ggml_nelements(right) * 4;
+      } else if (left->type != GGML_TYPE_F32) {  // the converted input, and the result
+        first = ggml_nelements(right) * 2;
+        rest = ggml_nelements(node) * 2;
+        if (rocm_ && ggml_is_quantized(left->type) && left->type != GGML_TYPE_Q8_0) {  // unpacked weights, then the input
+          rest = std::max(first, rest);
+          first = ggml_nelements(left) * 2;
+        }
+      }
+      first = rounded(first);
+      rest = rounded(rest);
+      auto& kind = node->op == GGML_OP_CONV_2D ? most.convolution : most.other;
+      kind = std::max(kind, first + rest);
+      if (node->op == GGML_OP_CONV_2D) most.input = std::max(most.input, first);
+      most.rest = std::max(most.rest, rest);
+    }
+  }
+
+  ggml_backend* backend_;
+  bool rocm_, pooled_;
+  Need had_;  // of the graphs that have run
+  std::bitset<size_t(GGML_OP_COUNT) * GGML_TYPE_COUNT> loaded_;  // operations and weight types of the graphs that have run
+};
+
+}  // namespace vc::media

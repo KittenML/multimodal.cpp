@@ -292,6 +292,7 @@ def routing(router):
     assert generated["port"] == first["port"] and router.starts(VOICE) == [first["port"]], generated
     upstream_error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "reject"}), 422)
     assert upstream_error["message"] == "fake runner rejected input", upstream_error
+    assert upstream_error["param"] == "input" and "'input'" in upstream_error["hint"], upstream_error
 
     translated = expect_ok(router.request("/v1/generate", {
         "model": "whisper", "task": "translate", "inputs": {"audio": "UklGRg=="},
@@ -339,6 +340,13 @@ def routing(router):
         "model": "ltx", "prompt": "flowers", "params": {"stream": True},
     }), 400)
     assert "does not support streamed output" in err["message"], err
+    named = {"model": "ltx", "prompt": "flowers", "params": {"num_frames": 49}}
+    assert expect_ok(router.request("/v1/generate", named))["request"]["num_frames"] == 49
+    expect_ok(router.request("/v1/generate", {**named, "stream": False, "n": 1, "response_format": "b64_json", "user": "u"}))
+    named["params"]["frames"] = 49
+    assert "under its other name" in expect_error(router.request("/v1/generate", named), 400)["message"]
+    err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "steps": 4}), 400)
+    assert "'steps' is not a field" in err["message"] and "params" in err["hint"], err
     print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
 
 
@@ -703,6 +711,14 @@ def image_form(router):
     big = ("image", b"\x89PNG" + bytes(14 << 20), "big.png")
     assert expect_error(form(*fields, big), 413)["code"] == "request_too_large"
     expect_error(form(*fields, path=IMAGES), 415)
+    # The body of a rejected upload is never read. The connection must still end cleanly, or the client loses the answer.
+    with socket.create_connection(("127.0.0.1", router.port), timeout=4) as conn:
+        conn.sendall(f"POST {IMAGES} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data\r\n"
+                     "Content-Length: 65536\r\n\r\n".encode() + bytes(32768))
+        time.sleep(0.1)
+        conn.sendall(bytes(32768))
+        answer = b"".join(iter(lambda: conn.recv(4096), b""))
+        assert answer.startswith(b"HTTP/1.1 415") and b"unsupported_media_type" in answer, answer
     generated = expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite", "size": "auto"}))
     assert generated["request"] == {"model": "fake-image", "prompt": "kite"}, generated
     print("Image edit uploads reach the runner as JSON")

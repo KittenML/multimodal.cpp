@@ -1,0 +1,18 @@
+diff --git a/src/dit_models/components/autoencoders/ltx_audio_vae.hpp b/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
+index fa5f745..bd6ba71 100644
+--- a/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
++++ b/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
+@@ -217,7 +217,12 @@ namespace LTXV {
+             x = ggml_ext_pad_ext(ctx, x, static_cast<int>(left_pad), 0, 0, 0, 0, 0, 0, 0);
+         }
+ 
+-        auto frames = ggml_conv_1d(ctx, forward_basis, x, hop_length, 0, 1);
++        // One waveform at a time: ggml_conv_1d swaps the batch and output-channel axes when both exceed 1.
++        ggml_tensor* frames = nullptr;
++        for (int64_t i = 0; i < x->ne[2]; ++i) {
++            auto one = ggml_conv_1d(ctx, forward_basis, ggml_ext_slice(ctx, x, 2, i, i + 1), hop_length, 0, 1);
++            frames   = frames == nullptr ? one : ggml_concat(ctx, frames, one, 2);
++        }
+         GGML_ASSERT(frames->ne[0] == frame_count);
+         GGML_ASSERT(frames->ne[1] == stft_channels);
+         GGML_ASSERT(frames->ne[2] == channels * batch);
