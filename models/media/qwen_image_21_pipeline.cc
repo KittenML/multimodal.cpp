@@ -8,6 +8,7 @@
 #include "qwen_image_21_preprocess.h"
 #include "qwen_image_21_vae.h"
 #include "qwen_image_tokenizer.h"
+#include "weight_ring.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -38,6 +39,7 @@ using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 using Workspace = std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)>;
+using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
 
 class CpuGraphCancellation {
  public:
@@ -241,6 +243,7 @@ constexpr std::array kTextWeights{
     &Qwen3VLTextWeights::value, &Qwen3VLTextWeights::query_norm, &Qwen3VLTextWeights::key_norm,
     &Qwen3VLTextWeights::projection, &Qwen3VLTextWeights::output_norm, &Qwen3VLTextWeights::gate,
     &Qwen3VLTextWeights::up, &Qwen3VLTextWeights::down};
+constexpr size_t kTextAttentionWeights = 7;  // input_norm to projection; the rest belong to the MLP
 // The seven projection matrices among kTextWeights (the rest are norm scales).
 constexpr std::array<bool, kTextWeights.size()> kTextProjection{false, true, true, true, false, false, true, false, true, true, true};
 
@@ -342,13 +345,14 @@ struct VisionWeights {
 class TextEncoder {
  public:
   TextEncoder(const std::filesystem::path& index, ggml_backend_t backend, bool discard_converted_pages,
-              ggml_backend_t stream_device, ggml_backend_t vision_device, bool stream_weights)
+              ggml_backend_t stream_device, ggml_backend_t vision_device, bool stream_weights, ggml_backend_t text_device)
       : weights_(index), embedding_(weights_.at("model.language_model.embed_tokens.weight")),
         constants_(tensor_context(1 << 20)), buffer_(nullptr, &ggml_backend_buffer_free), backend_(backend),
         discard_converted_pages_(discard_converted_pages), stream_device_(stream_device), vision_device_(vision_device),
-        stream_weights_(stream_weights) {
+        stream_weights_(stream_weights || text_device), text_device_(text_device) {
     if (stream_device_ == backend_) throw std::invalid_argument("Qwen Image edit text streaming requires an accelerator");
-    direct_ = stream_weights_ && !stream_device_ && is_cpu_backend(backend_) && qwen_image_21_cpu_gemm_available();
+    if (text_device_) ring_ = std::make_unique<WeightRing>(ggml_backend_get_device(text_device_));
+    direct_ = stream_weights_ && !text_device_ && !stream_device_ && is_cpu_backend(backend_) && qwen_image_21_cpu_gemm_available();
     if (embedding_.type != GGML_TYPE_BF16 || embedding_.shape[0] != 4096)
       throw std::runtime_error("unexpected Qwen Image text embedding weights");
     constexpr std::array names{
@@ -372,6 +376,8 @@ class TextEncoder {
       if (stream_weights_) sources_.push_back(sources);
       for (size_t i = 0; i < names.size(); ++i)
         if (kTextProjection[i] && sources[i]->type != GGML_TYPE_BF16) direct_ = false;
+      if (text_device_ && std::any_of(sources.begin(), sources.end(), [](const auto* source) { return source->type != GGML_TYPE_BF16; }))
+        throw std::invalid_argument("Qwen Image accelerator_text needs the BF16 text encoder");
     }
     if (!stream_weights_) {
       buffer_ = allocate(constants_.get(), backend_);
@@ -478,10 +484,9 @@ class TextEncoder {
       throw std::invalid_argument("Qwen Image prompt exceeds the token limit or has invalid reference offsets");
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(16 << 20);
-    auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, width, count);
-    auto* cosine = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 64, 1, count);
-    auto* sine = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, 64, 1, count);
-    auto* mask = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, count, count);
+    const auto inputs = text_input(data.get(), count);
+    if (ring_) return encode_on_accelerator(std::move(data), inputs, tokens, references, check_cancel);
+    const auto [input, cosine, sine, mask] = inputs;
     const bool streamed = stream_weights_ || (!references.empty() && stream_device_);
     const auto device = streamed && stream_device_ ? stream_device_ : backend_;
     // CPU streaming: the projection GEMM reads each layer's BF16 matrices straight from the mapped GGUF
@@ -517,6 +522,57 @@ class TextEncoder {
     auto* graph = build_graph(operations.get(), output, false);
     auto storage = allocate(data.get(), device);
     auto workspace = allocate_graph(device, graph);
+    std::vector<float> values;
+    if (!references.empty()) values.resize(count * width);
+    const auto upload_features = [&](ggml_tensor* tensor, size_t layer) {
+      fill_features(values, tokens, references, layer);
+      set(tensor, values.data());
+    };
+    fill(inputs, tokens, references);
+    if (streamed) {
+      // Stage one FP32 layer. The state and rotary tensors stay resident
+      // while all layers use the same graph and scratch space.
+      for (size_t layer = 0; layer < layers_.size(); ++layer) {
+        check_cancel();
+        for (size_t i = 0; i < kTextWeights.size(); ++i) {
+          const auto member = kTextWeights[i];
+          if (direct && kTextProjection[i]) continue;
+          if (stream_weights_) weights_.upload(staged.*member, *sources_[layer][i], discard_converted_pages_);
+          else ggml_backend_tensor_copy(layers_[layer].*member, staged.*member);
+        }
+        if (direct) point(layer);
+        if (deepstack[0] && layer <= deepstack.size()) upload_features(deepstack[0], layer);
+        compute(device, graph);
+        if (direct && discard_converted_pages_)
+          for (size_t i = 0; i < kTextWeights.size(); ++i)
+            if (kTextProjection[i]) weights_.discard(*sources_[layer][i]);
+        if (layer + 1 < layers_.size()) ggml_backend_tensor_copy(output, input);
+      }
+    } else {
+      if (!references.empty())
+        for (size_t layer = 0; layer < deepstack.size(); ++layer) upload_features(deepstack[layer], layer);
+      compute(device, graph);
+    }
+    return read_prompt(output, tokens);
+  }
+
+ private:
+  struct TextInput {
+    ggml_tensor* hidden;
+    ggml_tensor* cosine;
+    ggml_tensor* sine;
+    ggml_tensor* mask;
+  };
+
+  static TextInput text_input(ggml_context* data, int64_t count) {
+    return {ggml_new_tensor_2d(data, GGML_TYPE_F32, kTextWidth, count), ggml_new_tensor_3d(data, GGML_TYPE_F32, 64, 1, count),
+            ggml_new_tensor_3d(data, GGML_TYPE_F32, 64, 1, count), ggml_new_tensor_2d(data, GGML_TYPE_F32, count, count)};
+  }
+
+  // Token and reference embeddings, their rotary positions and the causal mask.
+  void fill(const TextInput& inputs, const QwenImageTokens& tokens, std::span<const VisionEmbedding> references) const {
+    const auto count = static_cast<int64_t>(tokens.ids.size());
+    constexpr int width = kTextWidth;
     std::vector<float> embeddings(count * width), cosines(count * 64), sines(count * 64), triangle(count * count);
     const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding_.data);
     for (int64_t row = 0; row < count; ++row) {
@@ -552,52 +608,109 @@ class TextEncoder {
       std::copy(ref.tokens.begin(), ref.tokens.end(), embeddings.begin() + offset * width);
     }
     text_positions(tokens.ids.size());
-    std::vector<float> values;
-    if (!references.empty()) values.resize(count * width);
-    const auto upload_features = [&](ggml_tensor* tensor, size_t layer) {
-      std::fill(values.begin(), values.end(), 0.0f);
-      if (layer < deepstack.size()) {
-        for (size_t i = 0; i < references.size(); ++i) {
-          const auto& source = references[i].deepstack[layer];
-          std::copy(source.begin(), source.end(), values.begin() + tokens.reference_offsets[i] * width);
-        }
-      }
-      set(tensor, values.data());
-    };
-    set(input, embeddings.data());
-    set(cosine, cosines.data());
-    set(sine, sines.data());
-    set(mask, triangle.data());
-    if (streamed) {
-      // Stage one FP32 layer. The state and rotary tensors stay resident
-      // while all layers use the same graph and scratch space.
-      for (size_t layer = 0; layer < layers_.size(); ++layer) {
-        check_cancel();
-        for (size_t i = 0; i < kTextWeights.size(); ++i) {
-          const auto member = kTextWeights[i];
-          if (direct && kTextProjection[i]) continue;
-          if (stream_weights_) weights_.upload(staged.*member, *sources_[layer][i], discard_converted_pages_);
-          else ggml_backend_tensor_copy(layers_[layer].*member, staged.*member);
-        }
-        if (direct) point(layer);
-        if (deepstack[0] && layer <= deepstack.size()) upload_features(deepstack[0], layer);
-        compute(device, graph);
-        if (direct && discard_converted_pages_)
-          for (size_t i = 0; i < kTextWeights.size(); ++i)
-            if (kTextProjection[i]) weights_.discard(*sources_[layer][i]);
-        if (layer + 1 < layers_.size()) ggml_backend_tensor_copy(output, input);
-      }
-    } else {
-      if (!references.empty())
-        for (size_t layer = 0; layer < deepstack.size(); ++layer) upload_features(deepstack[layer], layer);
-      compute(device, graph);
+    set(inputs.hidden, embeddings.data());
+    set(inputs.cosine, cosines.data());
+    set(inputs.sine, sines.data());
+    set(inputs.mask, triangle.data());
+  }
+
+  // One layer's DeepStack rows: zero outside the reference tokens and after the last DeepStack layer.
+  static void fill_features(std::vector<float>& values, const QwenImageTokens& tokens,
+                            std::span<const VisionEmbedding> references, size_t layer) {
+    std::fill(values.begin(), values.end(), 0.0f);
+    for (size_t i = 0; i < references.size() && layer < references[i].deepstack.size(); ++i) {
+      const auto& source = references[i].deepstack[layer];
+      std::copy(source.begin(), source.end(), values.begin() + tokens.reference_offsets[i] * kTextWidth);
     }
-    std::vector<float> result((tokens.ids.size() - tokens.system_tokens) * width);
-    ggml_backend_tensor_get(output, result.data(), tokens.system_tokens * width * sizeof(float), result.size() * sizeof(float));
+  }
+
+  static std::vector<float> read_prompt(ggml_tensor* output, const QwenImageTokens& tokens) {
+    std::vector<float> result((tokens.ids.size() - tokens.system_tokens) * kTextWidth);
+    ggml_backend_tensor_get(output, result.data(), tokens.system_tokens * kTextWidth * sizeof(float), result.size() * sizeof(float));
     return result;
   }
 
- private:
+  // The whole encoder on the accelerator in the checkpoint's BF16 arithmetic, with one layer of weights there at a time.
+  // Each layer is two graphs, attention and MLP, with their own weights: while one half computes, the copy queue already
+  // loads the next weights of the other half.
+  std::vector<float> encode_on_accelerator(Context data, const TextInput& inputs, const QwenImageTokens& tokens,
+                                           std::span<const VisionEmbedding> references,
+                                           const std::function<void()>& check_cancel) const {
+    struct Half {
+      ggml_cgraph* graph{};
+      Workspace workspace{nullptr, &ggml_gallocr_free};
+      Event loaded{nullptr, &ggml_backend_event_free}, computed{nullptr, &ggml_backend_event_free};
+    };
+    auto operations = tensor_context(16 << 20);
+    auto* ctx = operations.get();
+    Qwen3VLTextWeights staged{};
+    for (size_t i = 0; i < kTextWeights.size(); ++i) {
+      const auto* like = layers_.front().*kTextWeights[i];
+      staged.*kTextWeights[i] = ggml_new_tensor(data.get(), GGML_TYPE_BF16, ggml_n_dims(like), like->ne);
+    }
+    auto* residual = ggml_dup_tensor(data.get(), inputs.hidden);
+    std::vector<ggml_tensor*> deepstack;
+    std::vector<ggml_cgraph*> additions;
+    const auto graph = [&](ggml_tensor* output) { return build_graph(ctx, output, true, false, {}, true, 1024); };
+    if (!references.empty()) {
+      for (size_t i = 0; i < references.front().deepstack.size(); ++i) {
+        deepstack.push_back(ggml_dup_tensor(data.get(), inputs.hidden));
+        auto* sum = ggml_cast(ctx, ggml_add(ctx, inputs.hidden, deepstack.back()), GGML_TYPE_BF16);
+        additions.push_back(graph(ggml_cpy(ctx, sum, inputs.hidden)));
+      }
+    }
+    std::array<Half, 2> halves;
+    halves[0].graph = graph(ggml_cpy(ctx, qwen3_vl_text_attention(ctx, inputs.hidden, inputs.cosine, inputs.sine, inputs.mask, staged), residual));
+    halves[1].graph = graph(ggml_cpy(ctx, qwen3_vl_text_mlp(ctx, residual, staged), inputs.hidden));
+    auto* device = ggml_backend_get_device(text_device_);
+    const auto storage = allocate(data.get(), text_device_);
+    for (auto& half : halves) {
+      half.workspace = allocate_graph(text_device_, half.graph);
+      half.loaded.reset(ggml_backend_event_new(device));
+      half.computed.reset(ggml_backend_event_new(device));
+      if (!half.loaded || !half.computed) throw std::runtime_error("Qwen Image text events are unavailable");
+    }
+    Workspace sums(nullptr, &ggml_gallocr_free);
+    if (!additions.empty()) sums = allocate_graph(text_device_, additions.front());
+    for (size_t i = 1; i < additions.size(); ++i)
+      if (!ggml_gallocr_alloc_graph(sums.get(), additions[i])) throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    fill(inputs, tokens, references);
+    std::vector<float> values(deepstack.empty() ? 0 : ggml_nelements(inputs.hidden));
+    for (size_t layer = 0; layer < deepstack.size(); ++layer) {
+      fill_features(values, tokens, references, layer);
+      set(deepstack[layer], values.data());
+    }
+    std::vector<std::vector<WeightRing::Copy>> groups(2 * layers_.size());
+    for (size_t layer = 0; layer < layers_.size(); ++layer)
+      for (size_t i = 0; i < kTextWeights.size(); ++i)
+        groups[2 * layer + (i >= kTextAttentionWeights)].push_back({staged.*kTextWeights[i], sources_[layer][i]->data});
+    const auto submit = [&](ggml_cgraph* work) {
+      if (ggml_backend_graph_compute_async(text_device_, work) != GGML_STATUS_SUCCESS)
+        throw std::runtime_error("Qwen Image graph compute failed");
+    };
+    struct Drain {  // queued work may not outlive the tensors above, also when the request is cancelled
+      ggml_backend_t backend;
+      ~Drain() { ggml_backend_synchronize(backend); }
+    } const drain{text_device_};
+    ring_->run(groups, [&](size_t group) {
+      check_cancel();
+      if (group >= halves.size()) ggml_backend_event_wait(ring_->queue(), halves[group % 2].computed.get());
+    }, [&](size_t group) {
+      auto& half = halves[group % 2];
+      ggml_backend_event_record(half.loaded.get(), ring_->queue());
+      ggml_backend_event_wait(text_device_, half.loaded.get());
+      submit(half.graph);
+      ggml_backend_event_record(half.computed.get(), text_device_);
+      const size_t layer = group / 2;
+      if (group % 2 && layer < additions.size()) submit(additions[layer]);
+      if (discard_converted_pages_)
+        for (size_t i = 0; i < kTextWeights.size(); ++i)
+          if ((i >= kTextAttentionWeights) == bool(group % 2)) weights_.discard(*sources_[layer][i]);
+    });
+    ggml_backend_synchronize(text_device_);
+    return read_prompt(inputs.hidden, tokens);
+  }
+
   MiniMaxH3Weights weights_;
   const MiniMaxH3Weight& embedding_;
   Context constants_;
@@ -607,6 +720,8 @@ class TextEncoder {
   ggml_backend_t stream_device_;
   ggml_backend_t vision_device_;
   bool stream_weights_;
+  ggml_backend_t text_device_;
+  std::unique_ptr<WeightRing> ring_;  // with text_device_
   bool direct_ = false;
   std::vector<Qwen3VLTextWeights> layers_;
   std::vector<std::array<const MiniMaxH3Weight*, kTextWeights.size()>> sources_;
@@ -626,7 +741,8 @@ struct QwenImage21Pipeline::Model {
         int threads, std::string_view device, bool float_denoise_inputs,
         bool cast_denoise_weights, bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
         bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks, bool cache_edit_prefix,
-        bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention)
+        bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
+        bool accelerator_text)
       : text_backend(cpu_backend(threads)),
         accelerator(device == "CPU" ? nullptr : ggml_backend_init_by_name(std::string(device).c_str(), nullptr),
                     &ggml_backend_free),
@@ -636,7 +752,7 @@ struct QwenImage21Pipeline::Model {
         text(weights_file(shared_checkpoint, "text_encoder.gguf", "text_encoder/model.safetensors.index.json"),
              text_backend.get(), discard_text_pages,
              stream_edit_text ? compute_device() : nullptr, accelerator_vision ? compute_device() : nullptr,
-             stream_text_weights),
+             stream_text_weights, accelerator_text ? compute_device() : nullptr),
         transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
                     device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks),
         // With the AVX2 GEMM, im2col convolutions beat the direct ones (VAE decode 256x256 ~1.7 s vs ~2.6 s).
@@ -1096,12 +1212,13 @@ QwenImage21Pipeline::QwenImage21Pipeline(const std::filesystem::path& checkpoint
                                          bool discard_text_pages, bool stream_edit_text, bool accelerator_vision,
                                          bool stream_text_weights, bool cpu_blas, bool stream_denoise_blocks,
                                          bool cache_edit_prefix, bool transpose_attention_values,
-                                         bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention)
+                                         bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
+                                         bool accelerator_text)
     : model_(std::make_unique<Model>(checkpoint, shared_checkpoint, threads, device,
                                     float_denoise_inputs, cast_denoise_weights,
                                     discard_text_pages, stream_edit_text, accelerator_vision, stream_text_weights,
                                     cpu_blas, stream_denoise_blocks, cache_edit_prefix, transpose_attention_values,
-                                    direct_vae_convolution, bf16_denoise_gemm, flash_attention)) {}
+                                    direct_vae_convolution, bf16_denoise_gemm, flash_attention, accelerator_text)) {}
 
 QwenImage21Pipeline::~QwenImage21Pipeline() = default;
 

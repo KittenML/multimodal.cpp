@@ -73,7 +73,8 @@ class QwenImageBackend final : public Backend {
                  config.value("options", json::object()).value("transpose_attention_values", false),
                  config.value("options", json::object()).value("direct_vae_convolution", false),
                  config.value("options", json::object()).value("bf16_denoise_gemm", false),
-                 config.value("options", json::object()).value("flash_attention", false)),
+                 config.value("options", json::object()).value("flash_attention", false),
+                 config.value("options", json::object()).value("accelerator_text", false)),
         queue_([this] { cancelled_.store(true); }) {
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = check(defaults_)) throw std::invalid_argument(error.message);
