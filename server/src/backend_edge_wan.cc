@@ -243,7 +243,8 @@ class EdgeVideoBackend final : public Backend {
       : name_(name), ltx_(cfg.value("backend", "") == "edge-ltx"), identity_(cfg.at("identity")), assets_(cfg.at("assets")), context_(nullptr, &ed_free_context),
         worker_([this] { ed_context_request_cancel(context_.get()); }) {
     if (!identity_.is_object()) throw std::invalid_argument("Edge-dit model identity must be an object");
-    defaults_ = {{"width", 512}, {"height", 320}, {"num_frames", 9}, {"fps", 24}, {"steps", 6},
+    defaults_ = {{"width", ltx_ ? 768 : 512}, {"height", ltx_ ? 448 : 320}, {"num_frames", ltx_ ? 49 : 9},
+                 {"fps", 24}, {"steps", ltx_ ? 20 : 6},
                  {"seed", 84037}, {"guidance_scale", ltx_ ? 3.0 : 6.0}, {"audio", ltx_}, {"negative_prompt", ""}};
     // Publisher Wan exposes the flow shift (sample_shift). Edge-dit's Wan pipeline is Euler-only, so no solver choice.
     if (!ltx_) defaults_.update({{"flow_shift", 3.0}});

@@ -93,7 +93,7 @@ jq -n --rawfile ref1 <(base64 < beat.wav | tr -d '\n') \
 
 ### Generation settings
 
-Set size, frame count, frame rate, sampling steps, seed, guidance and a negative prompt. The frame count must be one plus a multiple of eight.
+Set size, frame count, frame rate, sampling steps, seed, guidance and a negative prompt. The frame count must be one plus a multiple of eight. Without settings you get 49 frames (2 seconds) at 768x448 with 20 steps on NVIDIA and AMD cards. On CPUs and Apple silicon, which are far slower, you get a short test clip of 9 frames with 6 steps. Fewer steps are faster but look worse.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --size 768x448 --set frames=49 --set fps=24 --steps 20 --seed 42 --set guidance=3 --set negative=blurry -o settings.mp4
