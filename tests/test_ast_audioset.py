@@ -1,4 +1,4 @@
-"""Check a running server's AST AudioSet answers against the publisher's F32 logits.
+"""Check that a running server gives the publisher's top five AST AudioSet classes for one recording, logits within 0.05.
 
   python3 tests/test_ast_audioset.py speech.wav [--url http://127.0.0.1:8000]
 
