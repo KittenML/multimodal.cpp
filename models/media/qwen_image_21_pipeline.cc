@@ -87,9 +87,10 @@ Buffer allocate(ggml_context* context, ggml_backend_t backend) {
 // BF16 and runs the tensor-core GEMM with FP32 accumulation (cuBLAS/hipBLAS COMPUTE_32F) instead of widening the
 // weights and running an FP32 GEMM. Activation-by-activation products (attention) keep the FP32 flags.
 ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_inputs, bool cast_weights = false,
-                         std::span<ggml_tensor* const> extra_outputs = {}, bool bf16_weight_gemm = false) {
+                         std::span<ggml_tensor* const> extra_outputs = {}, bool bf16_weight_gemm = false,
+                         size_t nodes = 8192) {
   const auto expand = [&] {
-    auto* graph = ggml_new_graph_custom(context, 8192, false);
+    auto* graph = ggml_new_graph_custom(context, nodes, false);
     ggml_set_output(output);
     ggml_build_forward_expand(graph, output);
     for (auto* extra : extra_outputs) {
@@ -263,6 +264,31 @@ struct DenoiseInput {
   std::array<ggml_tensor*, 3> coordinates{};
 };
 
+// The rows before the target (text and reference images) of one prompt, with their keys and values in every block.
+struct PrefixInput {
+  ggml_tensor* prompt{};
+  ggml_tensor* indices{};
+  ggml_tensor* mask{};
+  std::array<ggml_tensor*, 3> coordinates{};
+  std::array<ggml_tensor*, 3> target_coordinates{};
+  std::vector<QwenImage21PrefixKV> cache;
+};
+
+PrefixInput prefix_input(ggml_context* context, const DenoiseCondition& condition, size_t blocks) {
+  const auto rows = static_cast<int64_t>(condition.sequence.joint_indices.size()) - condition.sequence.target_tokens;
+  PrefixInput input;
+  input.prompt = ggml_new_tensor_2d(context, GGML_TYPE_F32, kTextWidth, condition.embeddings.size() / kTextWidth);
+  input.indices = ggml_new_tensor_1d(context, GGML_TYPE_I32, rows);
+  input.mask = ggml_new_tensor_2d(context, GGML_TYPE_F16, rows, rows);
+  for (auto*& coordinate : input.coordinates) coordinate = ggml_new_tensor_1d(context, GGML_TYPE_I32, rows);
+  for (auto*& coordinate : input.target_coordinates)
+    coordinate = ggml_new_tensor_1d(context, GGML_TYPE_I32, condition.sequence.target_tokens);
+  for (size_t block = 0; block < blocks; ++block)
+    input.cache.push_back({ggml_new_tensor_3d(context, GGML_TYPE_F16, 128, 32, rows),
+                           ggml_new_tensor_3d(context, GGML_TYPE_F16, 128, 32, rows)});
+  return input;
+}
+
 DenoiseInput denoise_input(ggml_context* context, const DenoiseCondition& condition) {
   const auto joint = static_cast<int64_t>(condition.sequence.joint_indices.size());
   DenoiseInput input;
@@ -274,22 +300,37 @@ DenoiseInput denoise_input(ggml_context* context, const DenoiseCondition& condit
   return input;
 }
 
+// Causal text rows and fully connected images, for the first rows of the sequence.
+std::vector<ggml_fp16_t> attention_mask(const QwenImage21Sequence& sequence, size_t rows) {
+  std::vector<ggml_fp16_t> mask(rows * rows);
+  const auto blocked = ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity());
+  for (size_t row = 0; row < rows; ++row) {
+    for (size_t key = row + 1; key < rows; ++key) {
+      if (sequence.image_ids[row] < 0 || sequence.image_ids[row] != sequence.image_ids[key]) mask[row * rows + key] = blocked;
+    }
+  }
+  return mask;
+}
+
 void upload_denoise_input(const DenoiseInput& input, const DenoiseCondition& condition) {
   const auto& sequence = condition.sequence;
   set(input.prompt, condition.embeddings.data());
   set(input.indices, sequence.joint_indices.data());
   set(input.timestep_indices, sequence.timestep_indices.data());
   for (size_t i = 0; i < input.coordinates.size(); ++i) set(input.coordinates[i], sequence.positions[i].data());
-  const size_t joint = sequence.joint_indices.size();
-  std::vector<ggml_fp16_t> attention_mask(joint * joint);
-  const auto blocked = ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity());
-  for (size_t row = 0; row < joint; ++row) {
-    for (size_t key = row + 1; key < joint; ++key) {
-      if (sequence.image_ids[row] < 0 || sequence.image_ids[row] != sequence.image_ids[key])
-        attention_mask[row * joint + key] = blocked;
-    }
+  set(input.mask, attention_mask(sequence, sequence.joint_indices.size()).data());
+}
+
+void upload_prefix_input(const PrefixInput& input, const DenoiseCondition& condition) {
+  const auto& sequence = condition.sequence;
+  const size_t rows = input.indices->ne[0];
+  set(input.prompt, condition.embeddings.data());
+  set(input.indices, sequence.joint_indices.data());
+  for (size_t i = 0; i < input.coordinates.size(); ++i) {
+    set(input.coordinates[i], sequence.positions[i].data());
+    set(input.target_coordinates[i], sequence.positions[i].data() + rows);
   }
-  set(input.mask, attention_mask.data());
+  set(input.mask, attention_mask(sequence, rows).data());
 }
 
 struct VisionWeights {
@@ -633,6 +674,8 @@ struct QwenImage21Pipeline::Model {
   std::vector<float> denoise(const DenoiseCondition& positive, const DenoiseCondition* negative,
                              float guidance_scale, std::span<const float> image_latents, int steps,
                              const std::function<void()>& check_cancel) const {
+    if (flash_attention && !transformer.uses_mapped_blocks())
+      return denoise_split(positive, negative, guidance_scale, image_latents, steps, check_cancel);
     const int64_t image_tokens = positive.sequence.image_tokens;
     const int64_t target_tokens = positive.sequence.target_tokens;
     if (image_latents.size() != size_t(image_tokens) * 64)
@@ -659,7 +702,7 @@ struct QwenImage21Pipeline::Model {
     const auto predict = [&](const DenoiseInput& input) {
       return qwen_image_21_transformer(operations.get(), input.prompt, image, input.indices, timesteps,
           input.timestep_indices, input.coordinates, input.mask, target_tokens, transformer.projection(),
-          transformer.blocks(), prefixes, captures, transpose_attention_values, flash_attention);
+          transformer.blocks(), prefixes, captures, transpose_attention_values);
     };
     const auto positive_input = denoise_input(data.get(), positive);
     DenoiseInput negative_input;
@@ -696,8 +739,7 @@ struct QwenImage21Pipeline::Model {
         }
         const auto& mod = branch.staged.modulation;
         auto* attended = qwen_image_21_attention(operations.get(), branch.hidden, mod[0], mod[1], input->coordinates,
-                                                 input->mask, staged_block->attention, nullptr, {}, false,
-                                                 flash_attention ? target_tokens : 0);
+                                                 input->mask, staged_block->attention);
         branch.output = qwen_image_21_feed_forward(operations.get(), attended, mod[2], mod[3], staged_block->feed_forward);
         block_outputs.push_back(branch.output);
         branches.push_back(branch);
@@ -747,7 +789,7 @@ struct QwenImage21Pipeline::Model {
         if (round_inputs && exact_steps >= steps) break;
         auto* target_prediction = qwen_image_21_transformer(ctx, nullptr, target_latents, nullptr, timesteps, target_timesteps,
             target_coordinates, nullptr, target_tokens,  // no mask: target rows see every key
-            transformer.projection(), transformer.blocks(), prefixes, {}, transpose_attention_values, false, round_inputs);
+            transformer.projection(), transformer.blocks(), prefixes, {}, transpose_attention_values, round_inputs);
         auto* cached_next = ggml_add(ctx, target_latents, ggml_mul(ctx, target_prediction, delta));
         cached.push_back({build_graph(ctx, cached_next, float_denoise_inputs, cast_denoise_weights), cached_next});
       }
@@ -838,6 +880,137 @@ struct QwenImage21Pipeline::Model {
         compute(backend, graph);
       }
       ggml_backend_tensor_copy(next, target);
+    }
+    return read_floats(target);
+  }
+
+  // Text and reference rows never attend to the target and keep the t = 0 timestep, so their keys and values are the same
+  // at every step: the first step computes them, and every step runs only the target rows against them. Each block is its
+  // own graph over a shared workspace, so its weights can be resident or arrive in the streaming slot just before it runs.
+  std::vector<float> denoise_split(const DenoiseCondition& positive, const DenoiseCondition* negative,
+                                   float guidance_scale, std::span<const float> image_latents, int steps,
+                                   const std::function<void()>& check_cancel) const {
+    const int64_t target_tokens = positive.sequence.target_tokens;
+    const int64_t reference_tokens = positive.sequence.image_tokens - target_tokens;
+    if (image_latents.size() != size_t(positive.sequence.image_tokens) * 64)
+      throw std::invalid_argument("Qwen Image latent count does not match the reference and target grids");
+    constexpr size_t kBlockNodes = 256;
+    const auto& projection = transformer.projection();
+    const auto* slot = transformer.staged_block();
+    const size_t blocks = transformer.blocks().size();
+    auto data = tensor_context(1 << 20);
+    auto operations = tensor_context(32 << 20);
+    auto* ctx = operations.get();
+    auto* target = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 64, target_tokens);
+    auto* reference = reference_tokens ? ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 64, reference_tokens) : nullptr;
+    auto* delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
+
+    // One set of rows moving through the blocks. Its state tensors carry the rows and the modulation between graphs.
+    struct Rows {
+      ggml_tensor* timestep{};
+      std::vector<ggml_tensor*> hidden;  // one per prompt
+      QwenImage21Conditioning conditioning{};
+      ggml_cgraph* begin{};
+      std::vector<ggml_cgraph*> blocks;
+      Workspace begin_workspace{nullptr, &ggml_gallocr_free}, block_workspace{nullptr, &ggml_gallocr_free};
+    };
+    const auto graph = [&](std::span<ggml_tensor* const> outputs, size_t nodes) {
+      return build_graph(ctx, outputs.front(), float_denoise_inputs, cast_denoise_weights, outputs.subspan(1), bf16_denoise_gemm, nodes);
+    };
+    std::vector<PrefixInput> prompts{prefix_input(data.get(), positive, blocks)};
+    if (negative) prompts.push_back(prefix_input(data.get(), *negative, blocks));
+    const auto build = [&](Rows& rows, bool prefix) {
+      rows.timestep = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
+      const auto conditioning = qwen_image_21_condition(ctx, rows.timestep, nullptr, projection);
+      std::vector<ggml_tensor*> outputs;
+      const auto keep = [&](ggml_tensor* value) {
+        auto* state = ggml_dup_tensor(data.get(), value);
+        outputs.push_back(ggml_cpy(ctx, value, state));
+        return state;
+      };
+      rows.conditioning.embedding = keep(conditioning.embedding);
+      for (size_t i = 0; i < conditioning.modulation.size(); ++i) rows.conditioning.modulation[i] = keep(conditioning.modulation[i]);
+      for (const auto& prompt : prompts) {
+        rows.hidden.push_back(keep(prefix ? qwen_image_21_project_input(ctx, prompt.prompt, reference, prompt.indices, projection)
+                                          : qwen_image_21_linear(ctx, projection.image_in, target)));
+      }
+      rows.begin = graph(outputs, kBlockNodes);
+      const auto& mod = rows.conditioning.modulation;
+      for (size_t block = 0; block < blocks; ++block) {
+        const auto& weights = slot ? *slot : transformer.blocks()[block];
+        outputs.clear();
+        for (size_t i = 0; i < prompts.size(); ++i) {
+          const auto& prompt = prompts[i];
+          std::array<ggml_tensor*, 2> captured{};
+          auto* attended = qwen_image_21_attention(ctx, rows.hidden[i], mod[0], mod[1],
+                                                   prefix ? prompt.coordinates : prompt.target_coordinates,
+                                                   prefix ? prompt.mask : nullptr, weights.attention, &prompt.cache[block],
+                                                   prefix ? std::span<ggml_tensor*>(captured) : std::span<ggml_tensor*>{}, false, true);
+          outputs.push_back(ggml_cpy(ctx, qwen_image_21_feed_forward(ctx, attended, mod[2], mod[3], weights.feed_forward), rows.hidden[i]));
+        }
+        rows.blocks.push_back(graph(outputs, kBlockNodes));
+      }
+    };
+    Rows prefix, image;
+    build(prefix, true);
+    build(image, false);
+    const auto predict = [&](ggml_tensor* hidden) {
+      return qwen_image_21_project_output(ctx, hidden, image.conditioning.embedding, nullptr, target_tokens, projection);
+    };
+    auto* prediction = predict(image.hidden.front());
+    if (negative) {
+      auto* unconditional = predict(image.hidden.back());
+      prediction = ggml_add(ctx, unconditional, ggml_scale(ctx, ggml_sub(ctx, prediction, unconditional), guidance_scale));
+    }
+    ggml_tensor* const next[] = {ggml_cpy(ctx, ggml_add(ctx, target, ggml_mul(ctx, prediction, delta)), target)};
+    auto* end = graph(next, kBlockNodes);
+
+    auto storage = allocate(data.get(), backend);
+    const auto reserve = [&](Rows& rows) {
+      rows.begin_workspace = allocate_graph(backend, rows.begin);
+      rows.block_workspace = allocate_graph(backend, rows.blocks.front());
+      // The blocks have one shape, so they get the same addresses in the first block's buffer.
+      for (size_t block = 1; block < blocks; ++block)
+        if (!ggml_gallocr_alloc_graph(rows.block_workspace.get(), rows.blocks[block]))
+          throw std::runtime_error("Qwen Image graph workspace allocation failed");
+    };
+    reserve(image);
+    reserve(prefix);
+    auto end_workspace = allocate_graph(backend, end);
+    std::unique_ptr<vc::GgmlWeightStream> stream;
+    if (slot) {
+      stream = std::make_unique<vc::GgmlWeightStream>(backend, transformer.staged_slot());
+      stream->prefetch(transformer.block_sources(0));
+    }
+    upload_prefix_input(prompts.front(), positive);
+    if (negative) upload_prefix_input(prompts.back(), *negative);
+    if (reference) set(reference, image_latents.data());
+    set(target, image_latents.data() + reference_tokens * 64);
+    const auto frozen = qwen_image_21_timestep(0.0f);
+    set(prefix.timestep, frozen.data());
+    const auto submit = [&](ggml_cgraph* work) {
+      if (ggml_backend_graph_compute_async(backend, work) != GGML_STATUS_SUCCESS)
+        throw std::runtime_error("Qwen Image graph compute failed");
+    };
+    const auto sigmas = qwen_image_21_sigmas(target_tokens, steps);
+    for (int step = 0; step < steps; ++step) {
+      check_cancel();
+      const auto active = qwen_image_21_timestep(sigmas[step]);
+      set(image.timestep, active.data());
+      const float interval = sigmas[step + 1] - sigmas[step];
+      set(delta, &interval);
+      if (step == 0) submit(prefix.begin);
+      submit(image.begin);
+      for (size_t block = 0; block < blocks; ++block) {
+        if (stream) {
+          stream->take();
+          if (block + 1 < blocks || step + 1 < steps) stream->prefetch(transformer.block_sources((block + 1) % blocks));
+        }
+        if (step == 0) submit(prefix.blocks[block]);
+        submit(image.blocks[block]);
+      }
+      submit(end);
+      ggml_backend_synchronize(backend);
     }
     return read_floats(target);
   }

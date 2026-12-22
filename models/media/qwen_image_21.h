@@ -70,7 +70,7 @@ struct QwenImage21Conditioning {
   std::array<ggml_tensor*, 4> modulation;
 };
 
-// Joint indices select projected text rows followed by projected image rows.
+// Joint indices select projected text rows followed by projected image rows. Without an image the text rows are the result.
 ggml_tensor* qwen_image_21_project_input(ggml_context* context,
                                        ggml_tensor* text,
                                        ggml_tensor* image,
@@ -81,11 +81,13 @@ ggml_tensor* qwen_image_21_project_input(ggml_context* context,
 // timestep used by the text and reference-image tokens.
 std::array<float, 256> qwen_image_21_timestep(float timestep);
 
+// Without timestep indices every token shares the single timestep: the modulation is one broadcast row.
 QwenImage21Conditioning qwen_image_21_condition(ggml_context* context,
                                                ggml_tensor* timesteps,
                                                ggml_tensor* timestep_indices,
                                                const QwenImage21ProjectionWeights& weights);
 
+// Without timestep indices the hidden rows are the target rows of one timestep.
 ggml_tensor* qwen_image_21_project_output(ggml_context* context,
                                         ggml_tensor* hidden,
                                         ggml_tensor* embedding,
@@ -102,8 +104,9 @@ struct QwenImage21AttentionWeights {
   ggml_tensor* key_norm;
 };
 
-// Keys and values of the target-independent edit prefix (text and reference tokens), per block.
+// Keys and values of the target-independent prefix (text and reference tokens), per block.
 // keys: [head width, prefix tokens, heads]; values: [prefix tokens, head width, heads].
+// With flash attention both are F16 [head width, heads, prefix tokens].
 struct QwenImage21PrefixKV {
   ggml_tensor* keys;
   ggml_tensor* values;
@@ -116,9 +119,9 @@ struct QwenImage21PrefixKV {
 // Positions hold integer frame, height, and width coordinates for each token.
 // Scale and gate are the (1 + scale) and tanh(gate) rows from qwen_image_21_condition.
 // The additive mask uses [key, query] dimensions and covers text and image blocks.
-// flash_queries > 0 (accelerators): the last flash_queries query rows, whose mask rows are all zero (the target image),
-// run through ggml_flash_attn_ext without a mask (F16 keys and values, F32 softmax and accumulation); earlier rows keep
-// the masked F32 path on their own mask rows. Not combined with prefix or transpose_values.
+// flash (accelerators) runs ggml_flash_attn_ext with F16 keys and values and an F32 softmax: with a capture the rows are the
+// whole masked prefix, with a prefix they are target rows, which see every key and need no mask (GGML HIP has its
+// cooperative-matrix kernel only for that case). Not combined with transpose_values.
 ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    ggml_tensor* hidden,
                                    ggml_tensor* scale,
@@ -129,7 +132,7 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    const QwenImage21PrefixKV* prefix = nullptr,
                                    std::span<ggml_tensor*> capture = {},
                                    bool transpose_values = false,
-                                   int64_t flash_queries = 0,
+                                   bool flash = false,
                                    bool round_inputs = false,
                                    ggml_tensor* rotary_table = nullptr);
 
@@ -166,7 +169,6 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
                                      std::span<const QwenImage21PrefixKV> prefixes = {},
                                      std::span<ggml_tensor*> capture = {},
                                      bool transpose_values = false,
-                                     bool flash_attention = false,
                                      bool round_inputs = false);
 
 }  // namespace vc::media

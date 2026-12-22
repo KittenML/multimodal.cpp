@@ -16,6 +16,7 @@ namespace {
 constexpr int kHeadWidth = 128;
 constexpr int kHeads = 32;
 constexpr float kNormEpsilon = 1e-6f;
+constexpr std::array<int, 3> kRopeWidths{16, 56, 56};  // frame, height, width channels of each head
 
 bool gemm_shapes(const ggml_tensor* weight, const ggml_tensor* input) {
   const bool floats = weight->type == GGML_TYPE_F32 || weight->type == GGML_TYPE_BF16 || weight->type == GGML_TYPE_F16;
@@ -70,11 +71,10 @@ ggml_tensor* gelu_tanh(ggml_context* context, ggml_tensor* value) {
 ggml_tensor* rotate_heads(ggml_context* context,
                           ggml_tensor* heads,
                           const std::array<ggml_tensor*, 3>& positions) {
-  constexpr std::array<int, 3> widths{16, 56, 56};
   size_t offset = 0;
   ggml_tensor* rotated = nullptr;
-  for (size_t axis = 0; axis < widths.size(); ++axis) {
-    const int width = widths[axis];
+  for (size_t axis = 0; axis < kRopeWidths.size(); ++axis) {
+    const int width = kRopeWidths[axis];
     auto* selection = ggml_view_3d(context, heads, width, heads->ne[1], heads->ne[2], heads->nb[1], heads->nb[2], offset);
     auto* axis_heads = ggml_rope_ext(context, ggml_cont(context, selection), positions[axis], nullptr, width,
                                     GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
@@ -82,6 +82,18 @@ ggml_tensor* rotate_heads(ggml_context* context,
     offset += ggml_element_size(heads) * width;
   }
   return rotated;
+}
+
+// The same rotation as three in-place ropes on one tensor: no slices, copies or concatenation. Accelerators only: the CPU
+// rope computes sines for the whole head on every call.
+ggml_tensor* rotate_heads_in_place(ggml_context* context, ggml_tensor* heads, const std::array<ggml_tensor*, 3>& positions) {
+  int offset = 0;
+  for (size_t axis = 0; axis < kRopeWidths.size(); ++axis) {
+    heads = ggml_rope_set_offset(ggml_rope_ext(context, heads, positions[axis], nullptr, kRopeWidths[axis], GGML_ROPE_TYPE_NORMAL,
+                                               0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f), offset);
+    offset += kRopeWidths[axis];
+  }
+  return heads;
 }
 
 // GGML CUDA on sm_80+ runs an F32 matmul with at most 16 activation columns as TF32 tensor-core MMF, which
@@ -201,6 +213,7 @@ ggml_tensor* qwen_image_21_project_input(ggml_context* context,
                                    ggml_scale_bias(context, weights.text_norm, 1.0f, 1.0f));
   auto* text_features = gelu_tanh(context, project_text(context, weights.text_in, text_normalized));
   auto* text_tokens = project_text(context, weights.text_out, text_features);
+  if (!image) return text_tokens;
   auto* image_tokens = linear(context, weights.image_in, image);
   return ggml_get_rows(context, ggml_concat(context, text_tokens, image_tokens, 1), joint_indices);
 }
@@ -223,7 +236,8 @@ QwenImage21Conditioning qwen_image_21_condition(ggml_context* context,
                                                const QwenImage21ProjectionWeights& weights) {
   auto* features = ggml_silu(context, linear(context, weights.time_in, timesteps));
   auto* embedding = ggml_silu(context, linear(context, weights.time_out, features));
-  auto* rows = ggml_get_rows(context, linear(context, weights.modulation, embedding), timestep_indices);
+  auto* rows = linear(context, weights.modulation, embedding);
+  if (timestep_indices) rows = ggml_get_rows(context, rows, timestep_indices);
   const auto channels = embedding->ne[0];
   std::array<ggml_tensor*, 4> modulation{};
   for (size_t index = 0; index < modulation.size(); ++index) {
@@ -240,7 +254,9 @@ ggml_tensor* qwen_image_21_project_output(ggml_context* context,
                                         ggml_tensor* timestep_indices,
                                         int64_t target_tokens,
                                         const QwenImage21ProjectionWeights& weights) {
-  auto* scale = ggml_get_rows(context, linear(context, weights.final_scale, embedding), timestep_indices);
+  auto* scale = linear(context, weights.final_scale, embedding);
+  if (!timestep_indices) return linear(context, weights.output, adaptive_norm(context, hidden, scale));
+  scale = ggml_get_rows(context, scale, timestep_indices);
   const auto offset = hidden->ne[1] - target_tokens;
   auto* target = ggml_view_2d(context, hidden, hidden->ne[0], target_tokens, hidden->nb[1], offset * hidden->nb[1]);
   auto* target_scale = ggml_view_2d(context, scale, scale->ne[0], target_tokens, scale->nb[1], offset * scale->nb[1]);
@@ -257,7 +273,7 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                    const QwenImage21PrefixKV* prefix,
                                    std::span<ggml_tensor*> capture,
                                    bool transpose_values,
-                                   int64_t flash_queries,
+                                   bool flash,
                                    bool round_inputs,
                                    ggml_tensor* rotary_table) {
   const int64_t tokens = hidden->ne[1];
@@ -282,11 +298,36 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
   }
   const auto project_heads = [&](ggml_tensor* transform, ggml_tensor* normalization) {
     auto* projected = ggml_reshape_3d(context, linear(context, transform, features), kHeadWidth, kHeads, tokens);
-    auto* normalized = ggml_mul(context, ggml_rms_norm(context, projected, kNormEpsilon), normalization);
-    return ggml_cont(context, ggml_permute(context, rotate_heads(context, normalized, positions), 0, 2, 1, 3));
+    return ggml_mul(context, ggml_rms_norm(context, projected, kNormEpsilon), normalization);
   };
-  auto* query = project_heads(weights.query, weights.query_norm);
-  auto* key = project_heads(weights.key, weights.key_norm);
+  const float attention_scale = 1.0f / std::sqrt(float(kHeadWidth));
+  const auto by_head = [&](ggml_tensor* heads) { return ggml_permute(context, heads, 0, 2, 1, 3); };
+  if (flash) {
+    // Everything stays [head width, heads, tokens]; the attention kernel reads permuted views, so nothing is copied.
+    auto* query = rotate_heads_in_place(context, project_heads(weights.query, weights.query_norm), positions);
+    auto* key = rotate_heads_in_place(context, project_heads(weights.key, weights.key_norm), positions);
+    auto* value = ggml_reshape_3d(context, linear(context, weights.value, features), kHeadWidth, kHeads, tokens);
+    if (!capture.empty()) {
+      key = capture[0] = ggml_cpy(context, key, prefix->keys);
+      value = capture[1] = ggml_cpy(context, value, prefix->values);
+    } else {
+      key = ggml_cast(context, key, GGML_TYPE_F16);
+      value = ggml_cast(context, value, GGML_TYPE_F16);
+      if (prefix) {
+        key = ggml_concat(context, prefix->keys, key, 2);
+        value = ggml_concat(context, prefix->values, value, 2);
+      }
+    }
+    auto* attended = ggml_flash_attn_ext(context, by_head(query), by_head(key), by_head(value), mask, attention_scale, 0.0f, 0.0f);
+    ggml_prec_set_acc(attended, GGML_PREC_F32);
+    auto* projected = linear(context, weights.output, ggml_reshape_2d(context, attended, kHeadWidth * kHeads, tokens));
+    return gated_residual(context, hidden, projected, gate);
+  }
+  const auto rotated = [&](ggml_tensor* transform, ggml_tensor* normalization) {
+    return ggml_cont(context, by_head(rotate_heads(context, project_heads(transform, normalization), positions)));
+  };
+  auto* query = rotated(weights.query, weights.query_norm);
+  auto* key = rotated(weights.key, weights.key_norm);
   auto* value = ggml_reshape_3d(context, linear(context, weights.value, features), kHeadWidth, kHeads, tokens);
   auto* values_by_token = ggml_cont(context, ggml_permute(context, value, 1, 2, 0, 3));
   if (prefix && capture.empty()) {
@@ -299,33 +340,6 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
                                                 key->nb[1], key->nb[2], 0), prefix->keys);
     capture[1] = ggml_cpy(context, ggml_view_3d(context, values_by_token, prefix->values->ne[0], kHeadWidth, kHeads,
                                                 values_by_token->nb[1], values_by_token->nb[2], 0), prefix->values);
-  }
-  const float attention_scale = 1.0f / std::sqrt(float(kHeadWidth));
-  if (flash_queries > 0 && flash_queries <= tokens && !prefix && !transpose_values) {
-    // Target rows see every key (all-zero mask rows), so they need no mask. Without one, GGML HIP runs the WMMA
-    // flash-attention kernel on RDNA3 (with a mask and no grouped heads it falls back to the slower tile kernel) and
-    // never materialises the [tokens, tokens, heads] F32 score matrix (2.2 GB for a 1024^2 image).
-    const int64_t masked = tokens - flash_queries;
-    auto* keys = ggml_cast(context, key, GGML_TYPE_F16);
-    auto* values = ggml_cast(context, ggml_permute(context, value, 0, 2, 1, 3), GGML_TYPE_F16);
-    auto* open_query = ggml_view_3d(context, query, kHeadWidth, flash_queries, kHeads, query->nb[1], query->nb[2],
-                                    masked * query->nb[1]);
-    auto* flash = ggml_flash_attn_ext(context, open_query, keys, values, nullptr, attention_scale, 0.0f, 0.0f);
-    ggml_prec_set_acc(flash, GGML_PREC_F32);
-    auto* combined = ggml_reshape_2d(context, flash, kHeadWidth * kHeads, flash_queries);  // result is [width, heads, rows]
-    if (masked > 0) {
-      // Text and reference rows: the masked F32 path on their first mask rows (contiguous [keys, masked] view).
-      auto* masked_query = ggml_view_3d(context, query, kHeadWidth, masked, kHeads, query->nb[1], query->nb[2], 0);
-      auto* masked_rows = ggml_view_2d(context, mask, mask->ne[0], masked, mask->nb[1], 0);
-      auto* attention = ggml_soft_max_ext(context, ggml_mul_mat(context, key, masked_query), masked_rows,
-                                          attention_scale, 0.0f);
-      auto* attended = ggml_mul_mat(context, values_by_token, attention);
-      auto* prefix_rows = ggml_reshape_2d(context, ggml_cont(context, ggml_permute(context, attended, 0, 2, 1, 3)),
-                                          kHeadWidth * kHeads, masked);
-      combined = ggml_concat(context, prefix_rows, combined, 1);
-    }
-    auto* projected = linear(context, weights.output, combined);
-    return gated_residual(context, hidden, projected, gate);
   }
   auto* scores = ggml_mul_mat(context, key, query);
   auto* attention = ggml_soft_max_ext(context, scores, mask, attention_scale, 0.0f);
@@ -375,7 +389,6 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
                                      std::span<const QwenImage21PrefixKV> prefixes,
                                      std::span<ggml_tensor*> capture,
                                      bool transpose_values,
-                                     bool flash_attention,
                                      bool round_inputs) {
   // Without text, the image holds only target rows (cached-prefix steps).
   auto* hidden = text ? qwen_image_21_project_input(context, text, image, joint_indices, projection)
@@ -386,8 +399,8 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
   for (size_t i = 0; i < blocks.size(); ++i) {
     hidden = qwen_image_21_attention(context, hidden, mod[0], mod[1], positions, mask, blocks[i].attention,
                                      prefixes.empty() ? nullptr : &prefixes[i],
-                                     capture.empty() ? capture : capture.subspan(i * 2, 2), transpose_values,
-                                     flash_attention && prefixes.empty() ? target_tokens : 0, round_inputs, rotary_table);
+                                     capture.empty() ? capture : capture.subspan(i * 2, 2), transpose_values, false,
+                                     round_inputs, rotary_table);
     hidden = qwen_image_21_feed_forward(context, hidden, mod[2], mod[3], blocks[i].feed_forward, round_inputs);
   }
   return qwen_image_21_project_output(context, hidden, conditioning.embedding, timestep_indices, target_tokens, projection);
