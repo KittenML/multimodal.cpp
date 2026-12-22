@@ -517,6 +517,12 @@ int main(int argc, char** argv) {
       require(helper() == environment / "bin" / "python", "Mithi should prefer bin/python when it exists");
       std::filesystem::remove_all(root);
     }
+    // Wan's files: transformer and decoder.
+    require(mm::wan_loads_by_phase(9.3, 1.3, 16, 21), "Wan mixed on a 16 GB Radeon should load each part for its phase");
+    require(!mm::wan_loads_by_phase(9.3, 1.3, 20, 21) && !mm::wan_loads_by_phase(9.3, 1.3, 24, 21), "Wan mixed fits 20 GB");
+    require(!mm::wan_loads_by_phase(9.3, 1.3, 12, 21), "Wan mixed is streamed on a 12 GB Radeon");
+    require(!mm::wan_loads_by_phase(5, 1.3, 16, 21), "Wan q8_0 fits 16 GB");
+    require(!mm::wan_loads_by_phase(18.6, 2.6, 24, 21), "Wan f32 is streamed on a 24 GB Radeon");
     std::cout << "Loaded " << catalog.all().size() << " models and checked aliases, requests and rendering.\n";
     return 0;
   } catch (const std::exception& error) {

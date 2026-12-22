@@ -486,7 +486,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   select_gpu(config, device.backend, device.index);
   auto& model_config = config["models"].at(0);
   if (options.threads != 0) set_threads(model_config, options.threads);
-  if (!offload.is_null()) model_config["options"]["offload"] = std::move(offload);
+  set_offload(model_config, offload, device);
   auto path = write_config(home, key, config);
   RunOptions run;
   run.home = home;
