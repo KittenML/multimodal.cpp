@@ -1354,8 +1354,8 @@ public:
     bool is_readable() const override {
         if (pending()) return true;
         if (peer_ == INVALID_SOCKET) return socket_.is_readable();
-        // Runners started by serve allow 3600 s per request (start_runner), so wait as long plus a margin.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3620);
+        // Runners started by serve allow 3600 s per request (start_runner), and up to four hours for a recording that long.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4 * 3600 + 20);
         while (listening() && wire::is_socket_alive(peer_)) {
             const auto ready = wire::select_read(socket(), 0, 200000);
             if (ready != 0) return ready > 0;

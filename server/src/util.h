@@ -196,10 +196,10 @@ inline bool parse_multipart(std::string_view content_type, std::string_view body
 }
 
 // ------------------------------------------------------------------------------------ audio decoding
-constexpr size_t kMaxDecodeSeconds = 3600;
-inline constexpr char kTooLong[] = "the recording is longer than one hour; send it in parts";
+constexpr size_t kMaxDecodeSeconds = 4 * 3600;  // 0.9 GB of samples
+inline constexpr char kTooLong[] = "the recording is longer than 4 hours; send it in parts";
 #if !defined(_WIN32)
-// Any container ffmpeg can read -> mono float32 at `rate`, in a child process with a time limit.
+// Any container ffmpeg can read -> mono float32 at `rate`, in a child process that is stopped after `timeout_ms` without a sample.
 inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int rate, std::vector<float>* out,
                           std::string* err, int timeout_ms = 30000) {
   int in_pipe[2], out_pipe[2];
@@ -244,7 +244,7 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
   });
   std::string raw;
   char buf[65536];
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   bool timed_out = false;
   while (true) {
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
@@ -257,6 +257,7 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
     ssize_t n = read(out_pipe[0], buf, sizeof(buf));
     if (n <= 0) break;
     raw.append(buf, size_t(n));
+    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     if (raw.size() > kMaxDecodeSeconds * rate * 4) break;
   }
   const bool too_long = raw.size() > kMaxDecodeSeconds * rate * 4;
@@ -295,7 +296,7 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
       at += sent;
     }
   });
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   const auto remaining = [&] {
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
     return static_cast<DWORD>(std::max<int64_t>(0, left.count()));
@@ -308,6 +309,7 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
     rc = win::transfer(child.output.get(), buf, sizeof(buf), false, remaining(), &got);
     if (rc != ERROR_SUCCESS || got == 0) break;
     raw.append(buf, got);
+    deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     if (raw.size() > kMaxDecodeSeconds * rate * 4) break;
   }
   const bool too_long = raw.size() > kMaxDecodeSeconds * rate * 4;
