@@ -6,14 +6,31 @@
 #include <span>
 #include <vector>
 
+struct ggml_backend;
 struct ggml_context;
 struct ggml_tensor;
 
 namespace vc::media {
 
+struct MiniMaxH3ImageLinearWeights {
+  ggml_tensor* weight;
+  ggml_tensor* bias;
+};
+
+// The embedding of each sampling timestep, [2688, timesteps] in FP32.
+ggml_tensor* minimax_h3_image_time(ggml_context* context,
+                                 ggml_tensor* timesteps,
+                                 const MiniMaxH3ImageLinearWeights& input,
+                                 const MiniMaxH3ImageLinearWeights& output);
+
+// One block's shifts, scales (plus one) and gates, [6 * 5376, 3 modalities * timesteps]. They depend on the timestep
+// alone, and the weights are two fifths of the block, so callers compute them once and keep the result.
+ggml_tensor* minimax_h3_image_modulation(ggml_context* context,
+                                       ggml_tensor* time_embedding,
+                                       const MiniMaxH3ImageLinearWeights& weights,
+                                       bool bf16_activations = false);
+
 struct MiniMaxH3ImageBlockWeights {
-  ggml_tensor* modulation;
-  ggml_tensor* modulation_bias;
   ggml_tensor* attention_norm;
   ggml_tensor* query;
   ggml_tensor* key;
@@ -26,22 +43,21 @@ struct MiniMaxH3ImageBlockWeights {
   ggml_tensor* feed_forward_output;
 };
 
-// Hidden is [5376, tokens], timesteps is [2688, distinct timesteps] in FP32,
-// and modulation_rows indexes timestep * 3 + modality for each packed token.
-// Rotary cosine and sine have shape [96, 1, tokens] and act on each of the 56 heads.
+// Hidden is [5376, tokens] and the result has its type. Modulation is the result of minimax_h3_image_modulation
+// and modulation_rows indexes its rows (timestep * 3 + modality) for each packed token.
+// Rotary cosine and sine have shape [96, 1, tokens] and act on each of the 56 heads. The first half of each sine row is negated.
 ggml_tensor* minimax_h3_image_block(ggml_context* context,
                                   ggml_tensor* hidden,
-                                  ggml_tensor* timesteps,
+                                  ggml_tensor* modulation,
                                   ggml_tensor* modulation_rows,
                                   ggml_tensor* cosine,
                                   ggml_tensor* sine,
                                   const MiniMaxH3ImageBlockWeights& weights,
-                                  bool bf16_activations = false);
+                                  bool bf16_activations = false,
+                                  bool fused_attention = false);
 
-struct MiniMaxH3ImageLinearWeights {
-  ggml_tensor* weight;
-  ggml_tensor* bias;
-};
+// Whether the backend has the kernel that fused_attention needs.
+bool minimax_h3_image_fused_supported(ggml_backend* backend);
 
 struct MiniMaxH3ImageInputWeights {
   MiniMaxH3ImageLinearWeights patch;
@@ -61,7 +77,8 @@ MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
                                              ggml_tensor* image_patches,
                                              ggml_tensor* text_embeddings,
                                              ggml_tensor* timesteps,
-                                             const MiniMaxH3ImageInputWeights& weights);
+                                             const MiniMaxH3ImageInputWeights& weights,
+                                             bool fused_attention = false);
 
 struct MiniMaxH3ImageOutputWeights {
   ggml_tensor* norm;
