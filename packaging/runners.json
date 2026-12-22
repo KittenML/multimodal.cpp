@@ -124,6 +124,7 @@
           ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON", "-DENABLE_CUDA=OFF"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
+          ["bash", "-euo", "pipefail", "-c", "cp -L \"$(gcc -print-file-name=libgomp.so.1)\" \"${sdk}/lite/lib/libgomp.so.1\""],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy", "${root}/models/kitten_tts/lite/LICENSE", "${root}/models/kitten_tts/lite/NOTICE", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy_directory", "${root}/models/kitten_tts/lite/licenses", "${sdk}/lite/share/licenses/kitten-tts/licenses"]
@@ -266,6 +267,7 @@
           ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep/cuda", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_CUDA_LIBRARY=ON", "-DENABLE_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=${arch}", "-DENABLE_OPENMP=OFF", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_X86_AVX2=ON"],
           ["cmake", "--build", "${build}-dep/cuda", "--target", "kt08_cuda", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep/cuda", "--component", "cuda_library", "--prefix", "${sdk}/lite"],
+          ["bash", "-euo", "pipefail", "-c", "cp -L \"$(gcc -print-file-name=libgomp.so.1)\" \"${sdk}/lite/lib/libgomp.so.1\""],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy", "${root}/models/kitten_tts/lite/LICENSE", "${root}/models/kitten_tts/lite/NOTICE", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy_directory", "${root}/models/kitten_tts/lite/licenses", "${sdk}/lite/share/licenses/kitten-tts/licenses"]
