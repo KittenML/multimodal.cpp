@@ -67,10 +67,16 @@ __device__ __forceinline__ float4 load4(const bf16* p) {  // a BF16 value is the
     return make_float4(__uint_as_float(v.x << 16), __uint_as_float(v.x & 0xffff0000u), __uint_as_float(v.y << 16),
                        __uint_as_float(v.y & 0xffff0000u));
 }
+__device__ __forceinline__ float4 load4(const float* p) { return *(const float4*)p; }
 __device__ __forceinline__ uint2 to_bf16(float a, float b, float c, float d) {
     const __nv_bfloat162 l = __floats2bfloat162_rn(a, b), h = __floats2bfloat162_rn(c, d);
     return make_uint2(*(const uint32_t*)&l, *(const uint32_t*)&h);
 }
+// one value of the state
+__device__ __forceinline__ float get(const float* p) { return *p; }
+__device__ __forceinline__ float get(const bf16* p) { return __bfloat162float(*(const __nv_bfloat16*)p); }
+__device__ __forceinline__ void put(float* p, float v) { *p = v; }
+__device__ __forceinline__ void put(bf16* p, float v) { *(__nv_bfloat16*)p = __float2bfloat16_rn(v); }
 
 // ---- 1. RMS norm + (1 + scale) * x + shift, up to two differently modulated outputs of the same input ----
 struct NormOut {
@@ -170,12 +176,12 @@ struct EpiProj {
 // x += (y + bias) * gate. All loads come before the first store: alternating 16-byte loads and stores of the same rows
 // cost 4x (1464 vs 349 us)
 struct EpiResid {
-    float* x;
+    void* x;  // the state: F32 with Q8_0 weights; BF16, as in the reference, with BF16 weights
     int D;
     const float* bias;
     Ada gate;
     __device__ __forceinline__ void operator()(int m, int n, float (&y)[32]) const {
-        float4 *p = (float4*)(x + (size_t)n * D + m), a[8], w[8];
+        float4 *p = (float4*)((float*)x + (size_t)n * D + m), a[8], w[8];
         const float4 *t = (const float4*)(gate.t + m), *g = (const float4*)(gate.mod(n) + m),
                      *b = (const float4*)(bias + m);
 #pragma unroll
@@ -196,16 +202,18 @@ struct EpiResid {
             p[i] = make_float4(fmaf(y[i * 4], w[i].x, a[i].x), fmaf(y[i * 4 + 1], w[i].y, a[i].y),
                                fmaf(y[i * 4 + 2], w[i].z, a[i].z), fmaf(y[i * 4 + 3], w[i].w, a[i].w));
     }
-    // the same for 4 values, after a BF16 GEMM
+    // the same for 4 values, after a BF16 GEMM; returns what the state then holds
     __device__ __forceinline__ float4 operator()(int m, int n, float4 y) const {
-        float4* p = (float4*)(x + (size_t)n * D + m);
-        const float4 a = *p, t = *(const float4*)(gate.t + m), g = *(const float4*)(gate.mod(n) + m);
+        bf16* p = (bf16*)x + (size_t)n * D + m;
+        const float4 a = load4(p), t = *(const float4*)(gate.t + m), g = *(const float4*)(gate.mod(n) + m);
         if (bias) {
             const float4 b = *(const float4*)(bias + m);
             y = make_float4(y.x + b.x, y.y + b.y, y.z + b.z, y.w + b.w);
         }
-        return *p = make_float4(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
+        const uint2 v = to_bf16(fmaf(y.x, t.x + g.x, a.x), fmaf(y.y, t.y + g.y, a.y), fmaf(y.z, t.z + g.z, a.z),
                                 fmaf(y.w, t.w + g.w, a.w));
+        *(uint2*)p = v;
+        return load4((const bf16*)&v);
     }
 };
 // GELU (tanh form) then quantize for the second feed-forward GEMM: the wide F32 intermediate never touches memory
@@ -584,7 +592,7 @@ __device__ __forceinline__ void attn90(AttnSh90<DH>& s, const half* __restrict__
         cpa16(&s.q[r >> 6][c >> 3][r & 63][((c & 7) ^ (r & 7)) * 8], gq + (size_t)min(q0 + r, Tq - 1) * DH + c * 8);
     }
     // This thread copies the 16-byte column c0 of the rows r0, r0 + RS, ..., so its addresses are one address plus
-    // constants. From a loop over all pieces the compiler computed each address: 280 of the 650 instructions of a stage.
+    // constants. From a loop over all pieces the compiler computed each address, 280 of a stage's 650 instructions.
     constexpr int RS = 256 / NC, kStage = 64 * DH;
     const int c0 = tid % NC, r0 = tid / NC;
     half* const d0 = &s.s.k[0][c0 >> 3][r0][((c0 & 7) ^ (r0 & 7)) * 8];
@@ -799,10 +807,11 @@ __global__ __launch_bounds__(256, kAttnBlocks) void ltx_attn(const half* __restr
 // The arithmetic and the order of the sums are the same, so the results are the same bits.
 // Where the norm reads the state: from memory, or from the GEMM and residual update before it, which saves one read of
 // the whole state.
+template <class S>
 struct FromState {
-    const float* x;
+    const S* x;
     int D;
-    __device__ __forceinline__ float4 operator()(int m, int n) const { return *(const float4*)(x + (size_t)n * D + m); }
+    __device__ __forceinline__ float4 operator()(int m, int n) const { return load4(x + (size_t)n * D + m); }
 };
 struct FromGemm {
     const bf16* y;

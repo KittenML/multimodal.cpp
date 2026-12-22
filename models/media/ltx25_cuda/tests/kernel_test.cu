@@ -137,6 +137,16 @@ static std::vector<X> input(const V& x, int N, int K) {
     } else
         return tiles<XStage>(quant(x, N, K, false));
 }
+// The state of the blocks: BF16 with BF16 weights, F32 with Q8_0 weights
+template <class X>
+static auto state(const V& x) {
+    if constexpr (std::is_same<X, bf16>::value)
+        return up(input<bf16>(x, 0, 0));
+    else
+        return up(x);
+}
+static V values(const bf16* p, size_t n) { return dense(down(p, n), 0, 0); }
+static V values(const float* p, size_t n) { return down(p, n); }
 static V matmul(const V& W, const V& X, int M, int N, int K) {
     V y((size_t)N * M);
 #pragma omp parallel for
@@ -206,6 +216,7 @@ static void block(int TV, int TA) {
     c.ac_cos = c.ac_sin = table((size_t)TA * kDA / 2);
     c.idx_v = c.idx_0 = dev<int>((size_t)B * std::max({TV, TA, TC}));
     const V v0 = rnd((size_t)B * TV * kDV), a0 = rnd((size_t)B * TA * kDA);
+    auto *v1 = state<X>(v0), *a1 = state<X>(a0);
     Blas blas;
     blas.open();
     std::vector<V> out;
@@ -223,13 +234,13 @@ static void block(int TV, int TA) {
         }
         w.TV = a.TV = TV;
         w.TA = a.TA = TA;
-        ck(cudaMemcpy(w.vx, v0.data(), v0.size() * 4, cudaMemcpyHostToDevice));
-        ck(cudaMemcpy(w.ax, a0.data(), a0.size() * 4, cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(w.vx, v1, v0.size() * sizeof(*v1), cudaMemcpyDeviceToDevice));
+        ck(cudaMemcpy(w.ax, a1, a0.size() * sizeof(*a1), cudaMemcpyDeviceToDevice));
         run_block<X>(b, &b, 0, c, w, a, blas);
         run_block<X>(b, nullptr, 1, c, w, a, blas);
         ck(cudaGetLastError());
-        V v = down(w.vx, v0.size());
-        const V va = down(w.ax, a0.size());
+        V v = values((decltype(v1))w.vx, v0.size());
+        const V va = values((decltype(a1))w.ax, a0.size());
         v.insert(v.end(), va.begin(), va.end());
         out.push_back(v);
     }
@@ -293,7 +304,7 @@ static void kernels(const char* format) {
                 y[(size_t)n * D + d] = nx[(size_t)n * D + d] * (1.f + scale.at(row[n], d)) + shift.at(row[n], d);
         const NormOut out{scale.ada, shift.ada, o};
         if (kBF16)
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState{up(x), D}, D, 1, out, NormOut{});
+            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState<bf16>{(bf16*)state<X>(x), D}, D, 1, out, NormOut{});
         else
             ltx_norm_mod<X, true><<<N, 128>>>(up(x), D, 1, out, NormOut{});
         check("norm + modulation", dense(down(o, input_size<X>(N, D)), N, D), dense(input<X>(y, N, D), N, D), 1e-3);
@@ -340,25 +351,27 @@ static void kernels(const char* format) {
         V w;
         const ltx25::Mat a = weights(M, w);
         const V bias = rnd(M);
-        const V r0 = rnd((size_t)N * M, 3.f);
-        float* r = up(r0);
+        auto* r = state<X>(rnd((size_t)N * M, 3.f));
+        const V r0 = values(r, (size_t)N * M);
         V y = matmul(w, dx, M, N, D);
         rounded(a, y);
         for (int n = 0; n < N; ++n)
             for (int m = 0; m < M; ++m)
                 y[(size_t)n * M + m] = r0[(size_t)n * M + m] + (y[(size_t)n * M + m] + bias[m]) * gate.at(row[n], m);
+        if (kBF16) y = dense(input<bf16>(y, N, M), N, M);
         gemm(a, EpiResid{r, M, up(bias), gate.ada});
-        check("GEMM + bias + gate + residual", down(r, r0.size()), y, exact);
+        // BF16: a few sums lie so close to the middle of two values that they round to the other one
+        check("GEMM + bias + gate + residual", values(r, r0.size()), y, kBF16 ? 1e-4 : exact);
         if (kBF16) {  // the update and the norm after it in one launch: the same bits as in two
             const size_t n = (size_t)N * M;
             bf16* o[4];
             for (bf16*& p : o) p = dev<bf16>(n);
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState{r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
+            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState<bf16>{(bf16*)r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
                                                 NormOut{shift.ada, scale.ada, o[1]});
-            float* s = up(r0);
+            auto* s = state<X>(r0);
             ltx_norm_mod_bf16<true><<<N, 128>>>(FromGemm{y0, EpiResid{s, M, up(bias), gate.ada}}, M, 2,
                                                 NormOut{scale.ada, shift.ada, o[2]}, NormOut{shift.ada, scale.ada, o[3]});
-            check("residual + norm: residual", down(s, n), down(r, n), 0);
+            check("residual + norm: residual", values(s, n), values(r, n), 0);
             for (int i = 0; i < 2; ++i)
                 check("residual + norm: norm", dense(down(o[i + 2], n), N, M), dense(down(o[i], n), N, M), 0);
         }

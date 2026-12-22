@@ -390,7 +390,8 @@ struct Work {  // buffers shared by all blocks
     void *X1, *X2, *Xc, *Xf, *XA1, *XA2;  // GEMM inputs
     float *q = nullptr, *k = nullptr;     // Q8_0 only
     bf16* y = nullptr;                    // BF16 only: the output of a GEMM
-    float *g, *vx, *ax;
+    float* g;
+    void *vx, *ax;  // the states: BF16 or F32, see EpiResid
     half *hq, *hk, *hv;
     // Context inputs that each modality makes for the other, for even and for odd blocks
     void *v_for_a[2], *a_for_v[2];
@@ -419,8 +420,9 @@ struct Work {  // buffers shared by all blocks
         hq = P.get<half>((size_t)B * Tq * kDV);
         hk = P.get<half>((size_t)B * T * kDV);
         hv = P.get<half>((size_t)B * T * kDV);
-        vx = P.get<float>((size_t)B * TV * kDV);
-        ax = P.get<float>((size_t)B * TA * kDA);
+        using State = std::conditional_t<std::is_same<X, bf16>::value, bf16, float>;
+        vx = P.get<State>((size_t)B * TV * kDV);
+        ax = P.get<State>((size_t)B * TA * kDA);
         v_for_a[0] = v_for_a[1] = Xf;
         a_for_v[0] = a_for_v[1] = XA1;
     }
@@ -609,15 +611,15 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
         else
             gemm(a, x, N, EpiGelu<Input>{(Input*)w.Xf, a.M, bias});
     };
-    auto norm = [&](const float* x, int N, int D, NormOut o, NormOut p = {}) {
+    auto norm = [&](const void* x, int N, int D, NormOut o, NormOut p = {}) {
         if (kBF16)
-            ltx_norm_mod_bf16<true><<<N, 128, 0, st>>>(FromState{x, D}, D, p.out ? 2 : 1, o, p);
+            ltx_norm_mod_bf16<true><<<N, 128, 0, st>>>(FromState<bf16>{(bf16*)x, D}, D, p.out ? 2 : 1, o, p);
         else
-            ltx_norm_mod<Input, true><<<N, 128, 0, st>>>(x, D, p.out ? 2 : 1, o, p);
+            ltx_norm_mod<Input, true><<<N, 128, 0, st>>>((float*)x, D, p.out ? 2 : 1, o, p);
     };
     auto context = [&](const float* x, int N, int D, NormOut o) {
         if (kBF16)
-            ltx_norm_mod_bf16<false><<<N, 128, 0, st>>>(FromState{x, D}, D, 1, o, NormOut{});
+            ltx_norm_mod_bf16<false><<<N, 128, 0, st>>>(FromState<float>{x, D}, D, 1, o, NormOut{});
         else
             ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
     };
@@ -662,7 +664,7 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
         else
             ltx_attn<Input, 64><<<grid, 256, attn_shared<64>(), st>>>(w.hq, w.hk, w.hv, w.g, (Input*)Y, Tq, Tk, H);
     };
-    auto self = [&](const Proj& p, float* x, int T, void* X, void* Y, Ada gate, const float* cs, const float* sn,
+    auto self = [&](const Proj& p, void* x, int T, void* X, void* Y, Ada gate, const float* cs, const float* sn,
                     NormOut o) {
         const int D = p.D;
         const NormRope q{w.q, p.qn, cs, sn, w.hq, B * T, T, D}, k{w.k, p.kn, cs, sn, w.hk, B * T, T, D};
@@ -671,7 +673,7 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
         update(p.out, Y, B * T, EpiResid{x, D, p.b_out, gate}, o);
     };
     // X and C: query and context inputs, already normalised and modulated
-    auto cross = [&](const Proj& p, float* x, int DX, int Tq, int Tk, void* X, void* C, void* Y, Ada gate,
+    auto cross = [&](const Proj& p, void* x, int DX, int Tq, int Tk, void* X, void* C, void* Y, Ada gate,
                      const float* qc, const float* qs, const float* kc, const float* ks, NormOut o, NormOut o2 = {}) {
         const int D = p.D;
         const NormRope q{w.q, p.qn, qc, qs, w.hq, B * Tq, Tq, D}, k{w.k, p.kn, kc, ks, w.hk, B * Tk, Tk, D};
@@ -737,27 +739,30 @@ __global__ void ltx_bias_silu(float* y, const float* bias, int D, int silu) {
     }
 }
 // Projected latent -> state, for every batch row, plus the keyframe marker on marked tokens.
-__global__ void ltx_embed(const float* y, const float* bias, const float* key, const uint8_t* mark, float* x, int D,
+template <class S>
+__global__ void ltx_embed(const float* y, const float* bias, const float* key, const uint8_t* mark, S* x, int D,
                           int T) {
     const int t = blockIdx.x % T;
     const float m = mark && mark[t];
     for (int i = threadIdx.x; i < D; i += blockDim.x)
-        x[(size_t)blockIdx.x * D + i] = y[(size_t)t * D + i] + bias[i] + (key ? m * key[i] : 0.f);
+        put(x + (size_t)blockIdx.x * D + i, y[(size_t)t * D + i] + bias[i] + (key ? m * key[i] : 0.f));
 }
-// LayerNorm (no weights, eps 1e-6), then x * (1 + scale) + shift; table rows: 0 shift, 1 scale. In place.
-__global__ void ltx_out_norm(float* x, const float* table, const float* emb, const int* idx, int D) {
+// LayerNorm (no weights, eps 1e-6), then x * (1 + scale) + shift; table rows: 0 shift, 1 scale.
+template <class S>
+__global__ void ltx_out_norm(const S* x, float* out, const float* table, const float* emb, const int* idx, int D) {
     __shared__ float r[2][4];
-    float* p = x + (size_t)blockIdx.x * D;
+    const S* p = x + (size_t)blockIdx.x * D;
+    out += (size_t)blockIdx.x * D;
     const float* e = emb + (size_t)idx[blockIdx.x] * D;
     const int s = threadIdx.x >> 5;
     float a = 0.f, b = 0.f;
-    for (int i = threadIdx.x; i < D; i += 128) a += p[i];
+    for (int i = threadIdx.x; i < D; i += 128) a += get(p + i);
     for (int i = 16; i; i >>= 1) a += __shfl_xor_sync(~0u, a, i);
     if (!(threadIdx.x & 31)) r[0][s] = a;
     __syncthreads();
     const float mean = (r[0][0] + r[0][1] + r[0][2] + r[0][3]) / D;
     for (int i = threadIdx.x; i < D; i += 128) {
-        const float v = p[i] - mean;
+        const float v = get(p + i) - mean;
         b += v * v;
     }
     for (int i = 16; i; i >>= 1) b += __shfl_xor_sync(~0u, b, i);
@@ -765,7 +770,7 @@ __global__ void ltx_out_norm(float* x, const float* table, const float* emb, con
     __syncthreads();
     const float inv = rsqrtf((r[1][0] + r[1][1] + r[1][2] + r[1][3]) / D + 1e-6f);
     for (int i = threadIdx.x; i < D; i += 128)
-        p[i] = (p[i] - mean) * inv * (1.f + table[D + i] + e[i]) + table[i] + e[i];
+        out[i] = (get(p + i) - mean) * inv * (1.f + table[D + i] + e[i]) + table[i] + e[i];
 }
 
 // One request's fixed inputs. Positions are [axis][token][start,end] as in the reference; axes: 3 for video, 1 for
@@ -1094,20 +1099,23 @@ class Dit {
         LTX_CK(cudaDeviceSynchronize());
         up_.release();  // the read buffer: check_room() counts it again for the weights
     }
+    template <class X>
     void enqueue() {
+        using State = std::conditional_t<std::is_same<X, bf16>::value, bf16, float>;
+        State *vx = (State*)w.vx, *ax = (State*)w.ax;
         linear(vin_, v_lat, tmp_, kDV, 128, w.TV);
-        ltx_embed<<<w.B * w.TV, 128, 0, st>>>(tmp_, vinb_, vkey_, mark_, w.vx, kDV, w.TV);
+        ltx_embed<<<w.B * w.TV, 128, 0, st>>>(tmp_, vinb_, vkey_, mark_, vx, kDV, w.TV);
         linear(ain_, a_lat, tmp_, kDA, 128, w.TA);
-        ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, w.ax, kDA, w.TA);
-        for (int i = 0; i < kBlocks; ++i) {
-            const auto run = bf16_weights() ? run_block<bf16> : run_block<XStage>;
-            run(b_[i], i + 1 < kBlocks ? &b_[i + 1] : nullptr, i, c, w, wa_, blas_);
-        }
-        ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(w.vx, vtab_, v_emb_, c.idx_v, kDV);
-        linear(vout_, w.vx, v_vel, 128, kDV, w.B * w.TV);
+        ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, ax, kDA, w.TA);
+        for (int i = 0; i < kBlocks; ++i)
+            run_block<X>(b_[i], i + 1 < kBlocks ? &b_[i + 1] : nullptr, i, c, w, wa_, blas_);
+        // F32 from here on: in place, or in the BF16 blocks' largest buffer
+        float *v = w.y ? (float*)w.y : (float*)w.vx, *a = w.y ? (float*)w.y : (float*)w.ax;
+        ltx_out_norm<<<w.B * w.TV, 128, 0, st>>>(vx, v, vtab_, v_emb_, c.idx_v, kDV);
+        linear(vout_, v, v_vel, 128, kDV, w.B * w.TV);
         ltx_bias_silu<<<w.B * w.TV, 128, 0, st>>>(v_vel, voutb_, 128, 0);
-        ltx_out_norm<<<w.B * w.TA, 128, 0, st>>>(w.ax, atab_, a_emb_, c.idx_0, kDA);
-        linear(aout_, w.ax, a_vel, 128, kDA, w.B * w.TA);
+        ltx_out_norm<<<w.B * w.TA, 128, 0, st>>>(ax, a, atab_, a_emb_, c.idx_0, kDA);
+        linear(aout_, a, a_vel, 128, kDA, w.B * w.TA);
         ltx_bias_silu<<<w.B * w.TA, 128, 0, st>>>(a_vel, aoutb_, 128, 0);
     }
     void select_step(int s) {
@@ -1118,7 +1126,7 @@ class Dit {
         if (exec_) return;
         LTX_CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
         try {
-            enqueue();
+            bf16_weights() ? enqueue<bf16>() : enqueue<XStage>();
             LTX_CK(cudaGetLastError());
         } catch (...) {
             cudaStreamEndCapture(st,
