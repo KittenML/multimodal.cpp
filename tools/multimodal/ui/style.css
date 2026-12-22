@@ -104,7 +104,7 @@ label.shot:hover{background:var(--press);color:var(--ink)}
 .shapes button{flex-direction:column;justify-content:center;gap:4px;min-height:74px;padding:8px 4px;font-size:14px;text-align:center}
 .shape{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8}
 #left select{background-color:var(--card)}
-.name{display:flex;gap:8px}.name>:first-child{flex:1;min-width:0}
+.name{display:flex;gap:8px}.chips{display:flex;flex-wrap:wrap;gap:6px}.fields .chip{min-height:42px}.fields .chip[aria-pressed=true]{background:var(--tone);color:var(--on)}.name>:first-child{flex:1;min-width:0}
 .box .ref{min-height:98px;margin-bottom:10px;background:var(--soft);font-size:16px}
 .box .ref:has(:disabled){pointer-events:none}
 #meter,#level{flex:1;min-width:0;height:56px;fill:none;stroke:var(--bad);stroke-width:2.6;stroke-linecap:round}
