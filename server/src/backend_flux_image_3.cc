@@ -278,6 +278,9 @@ class FluxImageBackend final : public Backend {
     if (!steps.is_number_integer() || steps.get<int64_t>() < 1 || steps.get<int64_t>() > 100)
       return invalid("steps", "expected an integer between 1 and 100");
     if (!settings.at("prompt_upsampling").is_boolean()) return invalid("prompt_upsampling", "expected true or false");
+    const auto& shift = settings.at("flow_shift");
+    if (!shift.is_number() || !(shift.get<double>() > 0 && shift.get<double>() <= 20))
+      return invalid("flow_shift", "expected a number above 0 and at most 20");
     if (settings.at("guidance_scale") != 1) return invalid("guidance_scale", "the distilled checkpoint uses guidance scale 1");
     if (const auto& boxes = settings.at("boxes"); !boxes.is_null()) {
       try {
@@ -311,7 +314,8 @@ class FluxImageBackend final : public Backend {
       text = text.substr(first, text.find_last_not_of(" \t\n\r\f\v") - first + 1);
       caption = boxed ? reconcile_boxes(text, boxes) : text;
     }
-    auto output = runtime_.generate(caption, width, height, steps, settings.at("seed").get<uint64_t>(), references, check_cancel);
+    auto output = runtime_.generate(caption, width, height, steps, settings.at("seed").get<uint64_t>(), references, check_cancel,
+                                    {}, settings.at("flow_shift").get<float>());
     check_cancel();
     auto effective = identity_;
     effective.update(settings);
@@ -328,7 +332,7 @@ class FluxImageBackend final : public Backend {
   json options_;
   std::string device_;
   json defaults_{{"width", 512}, {"height", 512}, {"steps", 16}, {"guidance_scale", 1}, {"seed", 417}, {"boxes", nullptr},
-                 {"prompt_upsampling", false}};
+                 {"prompt_upsampling", false}, {"flow_shift", 16}};
   json upsampler_prompts_;
   Device image_backend_;
   Device text_backend_;

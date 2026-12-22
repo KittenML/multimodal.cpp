@@ -695,6 +695,7 @@ json parse_params(const Model& model, const std::vector<Assignment>& options) {
         else if (key == "x_vector_only" && model.params.contains("x_vector_only_mode")) key = "x_vector_only_mode";
         else if (key == "guidance" && model.params.contains("guidance_scale")) key = "guidance_scale";
         else if (key == "negative" && model.params.contains("negative_prompt")) key = "negative_prompt";
+        else key = param_name(model, key);
       }
       assign(key, option);
       continue;

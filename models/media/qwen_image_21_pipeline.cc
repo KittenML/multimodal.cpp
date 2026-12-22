@@ -905,10 +905,11 @@ struct QwenImage21Pipeline::Model {
   }
 
   std::vector<float> denoise(const DenoiseCondition& positive, const DenoiseCondition* negative,
-                             float guidance_scale, std::span<const float> image_latents, int steps,
+                             float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
                              const std::function<void()>& check_cancel) const {
     if (flash_attention && !transformer.uses_mapped_blocks())
-      return denoise_split(positive, negative, guidance_scale, image_latents, steps, check_cancel);
+      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel);
+    const int steps = int(sigmas.size()) - 1;
     const int64_t image_tokens = positive.sequence.image_tokens;
     const int64_t target_tokens = positive.sequence.target_tokens;
     if (image_latents.size() != size_t(image_tokens) * 64)
@@ -1072,7 +1073,6 @@ struct QwenImage21Pipeline::Model {
     set(image, image_latents.data());
     const auto frozen = qwen_image_21_timestep(0.0f);
     ggml_backend_tensor_set(timesteps, frozen.data(), sizeof(frozen), sizeof(frozen));
-    const auto sigmas = qwen_image_21_sigmas(target_tokens, steps);
     for (int step = 0; step < steps; ++step) {
       check_cancel();
       const auto active = qwen_image_21_timestep(sigmas[step]);
@@ -1121,8 +1121,9 @@ struct QwenImage21Pipeline::Model {
   // at every step: the first step computes them, and every step runs only the target rows against them. Each block is its
   // own graph over a shared workspace, so its weights can be resident or arrive in the streaming slot just before it runs.
   std::vector<float> denoise_split(const DenoiseCondition& positive, const DenoiseCondition* negative,
-                                   float guidance_scale, std::span<const float> image_latents, int steps,
+                                   float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
                                    const std::function<void()>& check_cancel) const {
+    const int steps = int(sigmas.size()) - 1;
     const int64_t target_tokens = positive.sequence.target_tokens;
     const int64_t reference_tokens = positive.sequence.image_tokens - target_tokens;
     if (image_latents.size() != size_t(positive.sequence.image_tokens) * 64)
@@ -1222,7 +1223,6 @@ struct QwenImage21Pipeline::Model {
       if (ggml_backend_graph_compute_async(backend, work) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("Qwen Image graph compute failed");
     };
-    const auto sigmas = qwen_image_21_sigmas(target_tokens, steps);
     for (int step = 0; step < steps; ++step) {
       check_cancel();
       const auto active = qwen_image_21_timestep(sigmas[step]);
@@ -1366,7 +1366,8 @@ QwenImage21Pipeline::~QwenImage21Pipeline() = default;
 QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                                                 const std::function<void()>& check_cancel, std::span<const float> noise,
                                                 std::span<const QwenImage21Reference> references, int output_resolution,
-                                                std::optional<std::string_view> negative_prompt, float guidance_scale) const {
+                                                std::optional<std::string_view> negative_prompt, float guidance_scale,
+                                                std::span<const float> sigmas) const {
   if (prompt.empty() || width < 32 || height < 32 || width > 1024 || height > 1024 ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
@@ -1462,7 +1463,8 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   std::optional<DenoiseCondition> negative;
   if (negative_tokens) negative = condition(*negative_tokens);
   phase("text");
-  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, steps, check_cancel);
+  const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas);
+  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel);
   phase("denoise");
   check_cancel();
   auto rgba = model_->decode(latents, grid_width, grid_height);

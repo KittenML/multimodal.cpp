@@ -292,6 +292,7 @@ def routing(router):
     assert generated["port"] == first["port"] and router.starts(VOICE) == [first["port"]], generated
     upstream_error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "reject"}), 422)
     assert upstream_error["message"] == "fake runner rejected input", upstream_error
+    assert upstream_error["param"] == "input" and "'input'" in upstream_error["hint"], upstream_error
 
     translated = expect_ok(router.request("/v1/generate", {
         "model": "whisper", "task": "translate", "inputs": {"audio": "UklGRg=="},
@@ -339,6 +340,13 @@ def routing(router):
         "model": "ltx", "prompt": "flowers", "params": {"stream": True},
     }), 400)
     assert "does not support streamed output" in err["message"], err
+    named = {"model": "ltx", "prompt": "flowers", "params": {"num_frames": 49}}
+    assert expect_ok(router.request("/v1/generate", named))["request"]["num_frames"] == 49
+    expect_ok(router.request("/v1/generate", {**named, "stream": False, "n": 1, "response_format": "b64_json", "user": "u"}))
+    named["params"]["frames"] = 49
+    assert "under its other name" in expect_error(router.request("/v1/generate", named), 400)["message"]
+    err = expect_error(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "steps": 4}), 400)
+    assert "'steps' is not a field" in err["message"] and "params" in err["hint"], err
     print("Catalog, lazy start, warm reuse, JSON and multipart routes, and readable errors passed")
 
 
