@@ -79,7 +79,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/js
   -d '{"model":"qwen3-tts-base","input":"Hello","voice":"anna","response_format":"wav"}' -o hello.wav
 ```
 
-Use 5 to 30 seconds of one person, and at most 60. `text` is optional, but most models copy better with it. `GET /v1/audio/voices/anna/audio` returns the recording and `DELETE /v1/audio/voices/anna` deletes the voice. These three routes follow the same access rule as downloads. The [command line](cli.md#saved-voices) uses the same voices.
+Use 5 to 30 seconds of one person, and at most 60. `text` is optional, but most models copy better with it and some need it. `GET /v1/audio/voices/anna/audio` returns the recording and `DELETE /v1/audio/voices/anna` deletes the voice. These three routes follow the same access rule as downloads. With a network `--host`, saved voices are not listed and cannot be used. The [command line](cli.md#saved-voices) uses the same voices.
 
 ## POST /v1/generate
 

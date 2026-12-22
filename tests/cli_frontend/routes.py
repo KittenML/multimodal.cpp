@@ -87,7 +87,7 @@ class Runner(BaseHTTPRequestHandler):
     def speak(self, body):
         if body["model"] == "fake-copy":
             assert base64.b64decode(body["reference_audio_b64"]) == wav_bytes() and "voice" not in body, body
-            assert body["reference_text"] == body["input"], body
+            assert body.get("reference_text", "own recording") == body["input"], body
             return self.reply(wav_bytes(), "audio/wav")
         assert body["model"] == "fake-voice", body
         assert body["stream_format"] == "audio", body
@@ -233,6 +233,7 @@ def test(executable, root):
     (root / "cache" / "voices" / "anna.txt").write_text("her words\n", encoding="utf-8")
     cli("copy", "her words", "--voice", "anna", "-o", "anna.wav")
     cli("copy", "his words", "--voice", "anna", "--set", "ref_text=his words", "-o", "anna.wav")
+    cli("copy", "own recording", "--voice", "anna", "--in", "ref_audio=ref.wav", "-o", "anna.wav")
     assert b"saved voices: anna" in cli("copy", "her words", "--voice", "ana", code=1).stderr
     print("PASS saved voice by name")
 

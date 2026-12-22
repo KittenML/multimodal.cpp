@@ -10,6 +10,7 @@
 
 #include <httplib.h>
 
+#include "../../server/src/util.h"
 #include "vc/audio.h"
 #ifndef CPPHTTPLIB_OPENSSL_SUPPORT
 #ifdef _WIN32
@@ -1068,26 +1069,31 @@ std::string proxy_text(const json& value) {
 
 // A recording to save as a voice, in the form every model that copies a voice takes: mono 16-bit WAV, up to a minute.
 std::string voice_recording(const std::string& bytes) {
-    const auto u32 = [&](size_t at) {
-        std::uint32_t value = 0;
-        for (int i = 3; i >= 0; --i) value = value << 8 | static_cast<unsigned char>(bytes[at + i]);
-        return value;
-    };
-    // RIFF with a plain format block: format 1 and one channel, 16 bits per sample.
-    const bool ready = bytes.size() >= 44 && bytes.starts_with("RIFF") && bytes.substr(8, 8) == "WAVEfmt " &&
-                       u32(20) == (1u << 16 | 1u) && u32(24) >= 8000 && u32(32) == (16u << 16 | 2u);
-    auto wav = ready ? bytes : wav_from(bytes, 24000);
-    const double seconds = (static_cast<double>(wav.size()) - 44) / 2 / (ready ? u32(24) : 24000);
+    std::vector<float> sound;
+    std::string error;
+    int rate = 0;
+    if (!vc::decode_wav(bytes, &sound, &rate, &error) || !error.empty() || rate < 8000 || rate > 48000)
+        vc::decode_wav(wav_from(bytes, 24000), &sound, &rate, &error);
+    const double seconds = rate > 0 ? static_cast<double>(sound.size()) / rate : 0;
     if (seconds < 1 || seconds > 60)
         invalid_proxy_input("the recording must be 1 to 60 seconds long", "5 to 30 seconds of one person works best");
+    std::string wav = vc::wav_header(rate, static_cast<std::uint32_t>(sound.size() * 2));
+    for (const float value : sound) {
+        const auto sample = static_cast<std::uint16_t>(std::clamp(std::lround(value * 32768.0f), -32768l, 32767l));
+        wav += {static_cast<char>(sample & 0xff), static_cast<char>(sample >> 8)};
+    }
     return wav;
 }
+
+// A voice belongs to a person. A server on a network address does not list saved voices or speak with them.
+bool saved_voices_on = true;
 
 // The recording and the words of the saved voice that `fields` names, for a model that copies voices.
 std::optional<std::pair<std::string, std::string>> saved_for(const Model& model, const json& fields) {
     auto voice = fields.find("voice");
-    if (voice == fields.end() || voice_fields(model).audio.empty()) return std::nullopt;
-    const auto name = voice->is_object() ? voice->value("id", "") : voice->is_string() ? voice->get<std::string>() : "";
+    if (!saved_voices_on || voice == fields.end() || voice_fields(model).audio.empty()) return std::nullopt;
+    const auto& id = voice->is_object() && voice->contains("id") ? voice->at("id") : *voice;
+    const auto name = id.is_string() ? id.get<std::string>() : "";
     if (built_in_voice(model, name)) return std::nullopt;
     const auto saved = saved_voice(name);
     if (!saved) return std::nullopt;
@@ -1129,11 +1135,14 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     json fields = {{"model", model.server_model}};
 
     const auto copied = voice_fields(model);
-    if (const auto voice = saved_for(model, params); voice && !inputs.contains(copied.audio)) {
+    if (const auto voice = saved_for(model, params)) {
         params.erase("voice");
-        inputs[copied.audio] = httplib::detail::base64_encode(voice->first);
-        if (!voice->second.empty() && !copied.words.empty()) params.emplace(copied.words, voice->second);
-        else if (voice->second.empty() && !copied.sound_only.empty() && !params.contains(copied.words)) params.emplace(copied.sound_only, true);
+        if (!inputs.contains(copied.audio)) {  // else the recording of this request comes first
+            inputs[copied.audio] = httplib::detail::base64_encode(voice->first);
+            const bool words = params.contains(copied.words) || inputs.contains(copied.words_input);
+            if (!words && !voice->second.empty() && !copied.words.empty()) params[copied.words] = voice->second;
+            if (!words && voice->second.empty() && !copied.sound_only.empty()) params.emplace(copied.sound_only, true);
+        }
     }
 
     static constexpr std::array transport_keys{"stream", "response_format", "stream_format"};
@@ -1320,14 +1329,16 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     }
     auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
     body["model"] = model.server_model;
-    if (const auto voice = speech && !body.contains("reference_audio_b64") ? saved_for(model, body) : std::nullopt) {
+    if (const auto voice = speech ? saved_for(model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
         body.erase("voice");
-        body["reference_audio_b64"] = httplib::detail::base64_encode(voice->first);
-        if (!voice->second.empty() && !copied.words.empty()) body.emplace("reference_text", voice->second);
-        else if (voice->second.empty() && !copied.sound_only.empty() && !body.contains("reference_text") &&
-                 body.value("control", json::object()).is_object())
-            body["control"].emplace("x_vector_only_mode", true);
+        if (!body.contains("reference_audio_b64")) {  // else the recording of this request comes first
+            body["reference_audio_b64"] = httplib::detail::base64_encode(voice->first);
+            if (!voice->second.empty() && !copied.words.empty()) body.emplace("reference_text", voice->second);
+            else if (voice->second.empty() && !copied.sound_only.empty() && !body.contains("reference_text") &&
+                     body.value("control", json::object()).is_object())
+                body["control"].emplace("x_vector_only_mode", true);
+        }
     }
     if (speech)
         apply_param_defaults(model, [&](const std::string& field) { return body.contains(field); },
@@ -2387,6 +2398,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/ui/style.css", page(embedded(mm_ui_css), "text/css; charset=utf-8"));
     server.Get("/ui/app.js", page(embedded(mm_ui_js), "text/javascript; charset=utf-8"));
     server.Get("/ui/transcribe.js", page(embedded(mm_ui_transcribe), "text/javascript; charset=utf-8"));
+    server.Get("/ui/voices.js", page(embedded(mm_ui_voices), "text/javascript; charset=utf-8"));
     server.Get("/ui/mic.js", page(embedded(mm_ui_mic), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
     server.Get("/ui/kitten.svg", page(embedded(mm_ui_kitten), "image/svg+xml"));
@@ -2459,7 +2471,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
     json voices = json::array();
     for (const auto& name : names) voices.push_back({{"id", name}, {"name", name}});
-    if (copies)
+    if (copies && saved_voices_on)
       for (const auto& name : saved_voices())
         if (!names.contains(name)) voices.push_back({{"id", name}, {"name", name}, {"saved", true}});
     json_response(res, 200, {{"voices", std::move(voices)}});
@@ -2667,6 +2679,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       json_response(res, 200, {{"id", key}, {"object", "model"}, {"deleted", true}, {"removed_files", removed}});
     });
   });
+  std::mutex saving;  // one save or delete at a time, so that a recording never gets another request's words
   // Saved voices, with the fields of OpenAI's route for custom voices and `text` for the recording's words.
   server.Post("/v1/audio/voices", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
@@ -2678,9 +2691,15 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       for (const auto* model : catalog.all())
         if (built_in_voice(*model, name)) invalid_proxy_input("'" + name + "' is a voice of " + model->id, "choose another name");
       if (audio.empty()) invalid_proxy_input("a recording is required", "send it in the audio_sample form field");
+      try {
+        (void)json(text).dump();
+      } catch (const json::type_error&) {
+        invalid_proxy_input("form fields must be UTF-8 text", "encode the words as UTF-8");
+      }
+      const auto wav = voice_recording(audio);
+      std::lock_guard lock(saving);
       if (saved_voice(name))
         throw ServeError{409, "a voice named '" + name + "' exists", "choose another name, or delete it first", "voice_exists"};
-      const auto wav = voice_recording(audio);
       try {
         save_voice(name, wav, text);
       } catch (const fs::filesystem_error& ex) {
@@ -2702,6 +2721,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     respond(res, [&] {
       allow_management(req, true);
       const auto name = req.matches[1].str();
+      std::lock_guard lock(saving);
       if (!remove_voice(name)) throw ServeError{404, "no saved voice '" + name + "'", "see GET /v1/audio/voices", "voice_not_found"};
       json_response(res, 200, {{"id", name}, {"object", "audio.voice"}, {"deleted", true}});
     });
@@ -2762,7 +2782,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
                    "check the bind address or try a different --port");
   }
-  local_only = server.loopback_listener();
+  local_only = saved_voices_on = server.loopback_listener();
   if (!args.quiet) {
     std::cerr << "serving  " << args.host << ':' << args.port << "   idle " << args.keep_alive
               << "   runner memory " << format_memory_gb(max_memory) << '\n';

@@ -242,8 +242,7 @@ CliOptions with_saved_voice(const Model& model, CliOptions options) {
                                   [](const auto& param) { return param.flag == "--voice"; });
   const auto copied = std::any_of(options.inputs.begin(), options.inputs.end(),
                                   [&](const auto& input) { return input.name == fields.audio; });
-  if (fields.audio.empty() || copied || voice == options.params.end() || built_in_voice(model, voice->value))
-    return options;
+  if (fields.audio.empty() || voice == options.params.end() || built_in_voice(model, voice->value)) return options;
   const auto saved = saved_voice(voice->value);
   if (!saved) {
     if (model.params.contains("voice")) return options;
@@ -254,6 +253,7 @@ CliOptions with_saved_voice(const Model& model, CliOptions options) {
                                  : "saved voices: " + names);
   }
   options.params.erase(voice);
+  if (copied) return options;  // the recording of this command comes first
   const auto path = saved->audio.u8string();
   options.inputs.push_back({fields.audio, std::string(path.begin(), path.end()), "--in"});
   const auto given = [&](const std::string& name) {
@@ -261,9 +261,10 @@ CliOptions with_saved_voice(const Model& model, CliOptions options) {
     return name.empty() || std::any_of(options.params.begin(), options.params.end(), named) ||
            std::any_of(options.inputs.begin(), options.inputs.end(), named);
   };
+  if (given(fields.words) || (!fields.words_input.empty() && given(fields.words_input))) return options;
   if (!saved->words.empty()) {
-    if (!given(fields.words)) options.params.push_back({fields.words, saved->words, "--set"});
-  } else if (!given(fields.sound_only) && !given(fields.words)) {
+    options.params.push_back({fields.words, saved->words, "--set"});
+  } else if (!given(fields.sound_only)) {
     options.params.push_back({fields.sound_only, "true", "--set"});
   }
   return options;

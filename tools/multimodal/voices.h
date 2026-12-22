@@ -16,9 +16,10 @@ struct SavedVoice {
   std::string words;
 };
 
-// The names a model's catalog entry gives to the recording it copies, the recording's words, and copying without words.
+// The names a model's catalog entry gives to the recording it copies, the recording's words (as a parameter and as an
+// input), and copying without words.
 struct VoiceFields {
-  std::string audio, words, sound_only;
+  std::string audio, words, words_input, sound_only;
 };
 
 std::filesystem::path voices_dir();

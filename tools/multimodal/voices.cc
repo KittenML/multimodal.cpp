@@ -4,6 +4,7 @@
 #include "download.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -47,6 +48,12 @@ bool valid_voice_name(std::string_view name) {
   } catch (const json::type_error&) {
     return false;
   }
+  // Windows keeps these names for devices, also with an extension.
+  auto device = std::string(name.substr(0, name.find('.')));
+  std::transform(device.begin(), device.end(), device.begin(), [](unsigned char c) { return std::toupper(c); });
+  if (device == "CON" || device == "PRN" || device == "AUX" || device == "NUL" ||
+      (device.size() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device[3] >= '0' && device[3] <= '9'))
+    return false;
   return !name.empty() && name.size() <= 100 && name.front() != '.' && name.front() != ' ' && name.back() != '.' &&
          name.back() != ' ' && std::all_of(name.begin(), name.end(), [](unsigned char c) {
            return c >= 32 && c != 127 && std::string_view("/\\:*?\"<>|").find(static_cast<char>(c)) == std::string_view::npos;
@@ -91,9 +98,11 @@ bool remove_voice(const std::string& name) {
 VoiceFields voice_fields(const Model& model) {
   VoiceFields fields;
   if (model.kind != "speech") return fields;
-  for (const auto& [role, input] : model.inputs.items())
+  for (const auto& [role, input] : model.inputs.items()) {
     if (role == "ref_audio" || role == "reference_audio" || input.value("server", "") == "reference_audio_b64")
       fields.audio = role;
+    if (role == "ref_text" || input.value("server", "") == "reference_text") fields.words_input = role;
+  }
   for (const auto& [name, param] : model.params) {
     if (param.server == "reference_text") fields.words = name;
     if (param.server == "control.x_vector_only_mode") fields.sound_only = name;
