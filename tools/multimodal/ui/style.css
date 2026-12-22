@@ -241,9 +241,10 @@ button,.ref,#tabs a{transition:background-color .12s,color .12s}
 body{grid-template:minmax(0,1fr) auto auto/minmax(0,1fr)}
 main{grid-row:1}#player{grid-area:2/1;padding:10px 14px 6px;gap:0 12px}
 nav{grid-area:3/1;flex-direction:row;justify-content:space-around;gap:4px;padding:5px 8px max(5px,env(safe-area-inset-bottom));border-top:1px solid var(--line)}nav .cat{display:none}
-#tabs{display:contents}#tabs a,#memory,#theme{flex:1;width:auto;max-width:110px;margin:0;padding:6px 0 4px}#tabs small{right:calc(50% - 26px)}#theme{height:auto;align-self:stretch}
+#tabs{order:1;display:flex;justify-content:space-around;gap:4px}#tabs a{flex:1;min-width:0;max-width:110px;padding:6px 0 4px}#tabs small{right:calc(50% - 26px)}
 #create{display:block;overflow-y:auto}#left{padding:16px;overflow:visible}#left h1{display:none}#results{padding:10px 6px 16px;overflow:visible}#empty{height:auto}
-nav:not(:has(#to-models[aria-current])) :is(#memory,#theme){display:none}nav{flex-wrap:wrap}#tabs a{padding-inline:0}
+/* five entries fill the bar; memory and theme sit in a row above it on Models */
+nav:not(:has(#to-models[aria-current])) :is(#memory,#theme){display:none}nav{flex-wrap:wrap}#memory{display:flex;flex:1;justify-content:center;gap:6px;margin:0;padding:11px 0}#memory b{font-size:13px}#theme{margin:0}
 #stage :is(img,video,canvas){max-height:60dvh}#tiles{padding-inline:8px;grid-template-columns:repeat(auto-fill,minmax(92px,1fr))}#player.seen{grid-template-columns:minmax(0,1fr)}#player.seen .tools{grid-area:auto}
 .cards{display:flex;overflow-x:auto;margin-inline:-16px;padding-inline:16px;scrollbar-width:none}.cards button{flex:0 0 132px}.cards.shapes{gap:6px}.cards.shapes button{flex:1 0 56px;padding-inline:0;font-size:12.5px}.cards.wide button{flex-basis:200px}#paper{padding:4px 10px 24px}#paper .timed li{grid-template-columns:58px minmax(0,1fr)}
 #player .tools{grid-column:1/-1;justify-content:space-around}#player p{display:none}.wave{height:40px}.tools button:not(.chip){width:44px;min-height:44px}
