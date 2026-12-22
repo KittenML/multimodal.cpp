@@ -1,8 +1,10 @@
 #include "minimax_h3_image.h"
 
+#include <ggml-backend.h>
 #include <ggml.h>
 
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
 namespace vc::media {
@@ -49,10 +51,24 @@ ggml_tensor* affine(ggml_context* ctx, ggml_tensor* input, const MiniMaxH3ImageL
   return as_activation(ctx, ggml_add(ctx, projected, as_float(ctx, weights.bias)), bf16);
 }
 
+// Attention as one operation: the score of every pair of tokens stays in the kernel instead of going through memory twice
+// as a [tokens, tokens, heads] tensor. Inputs are [head width, heads, tokens]. Keys and values are read as FP16, which holds
+// BF16 values of its range exactly; scores and sums are FP32.
+ggml_tensor* fused_attention(ggml_context* ctx, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value) {
+  const auto by_head = [&](ggml_tensor* tensor, ggml_type type) {
+    return ggml_permute(ctx, tensor->type == type ? tensor : ggml_cast(ctx, tensor, type), 0, 2, 1, 3);
+  };
+  auto* attended = ggml_flash_attn_ext(ctx, by_head(query, GGML_TYPE_F32), by_head(key, GGML_TYPE_F16),
+                                       by_head(value, GGML_TYPE_F16), nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f, 0.0f);
+  ggml_prec_set_acc(attended, GGML_PREC_F32);
+  return attended;
+}
+
 class Block {
  public:
-  Block(ggml_context* context, const MiniMaxH3ImageBlockWeights& weights, bool resident = false)
-      : ctx_(context), weights_(weights), bf16_(weights.query->type == GGML_TYPE_BF16), resident_(resident && bf16_) {}
+  Block(ggml_context* context, const MiniMaxH3ImageBlockWeights& weights, bool resident, bool fused)
+      : ctx_(context), weights_(weights), bf16_(weights.query->type == GGML_TYPE_BF16), resident_(resident && bf16_),
+        fused_(fused) {}
 
   ggml_tensor* run(ggml_tensor* hidden, ggml_tensor* modulation, ggml_tensor* modulation_rows,
                    ggml_tensor* cosine, ggml_tensor* sine) const {
@@ -120,16 +136,21 @@ class Block {
     };
     const auto query_or_key = [&](ggml_tensor* projection, ggml_tensor* normalization) {
       auto* rotated = norm(heads(projection), normalization);
-      if (cosine) rotated = rotate(rotated, cosine, sine);
-      return ggml_cont(ctx_, ggml_permute(ctx_, rotated, 0, 2, 1, 3));
+      return cosine ? rotate(rotated, cosine, sine) : rotated;
     };
     auto* query = query_or_key(weights_.query, weights_.query_norm);
     auto* key = query_or_key(weights_.key, weights_.key_norm);
-    auto* value = ggml_cont(ctx_, ggml_permute(ctx_, heads(weights_.value), 1, 2, 0, 3));
-    auto* scores = ggml_mul_mat(ctx_, as_float(ctx_, key), as_float(ctx_, query));
-    auto* probability = ggml_soft_max_ext(ctx_, scores, nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f);
-    auto* attended = round(ggml_mul_mat(ctx_, as_float(ctx_, value), probability));
-    auto* merged = ggml_cont(ctx_, ggml_permute(ctx_, attended, 0, 2, 1, 3));
+    auto* value = heads(weights_.value);
+    ggml_tensor* merged = nullptr;
+    if (fused_) {
+      merged = round(fused_attention(ctx_, query, key, value));
+    } else {
+      const auto by_head = [&](ggml_tensor* tensor) { return ggml_cont(ctx_, ggml_permute(ctx_, tensor, 0, 2, 1, 3)); };
+      auto* scores = ggml_mul_mat(ctx_, as_float(ctx_, by_head(key)), as_float(ctx_, by_head(query)));
+      auto* probability = ggml_soft_max_ext(ctx_, scores, nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f);
+      auto* columns = ggml_cont(ctx_, ggml_permute(ctx_, value, 1, 2, 0, 3));
+      merged = by_head(round(ggml_mul_mat(ctx_, as_float(ctx_, columns), probability)));
+    }
     return round(project(ctx_, weights_.attention_output,
                          ggml_reshape_2d(ctx_, merged, kHeadWidth * kHeads, tokens)));
   }
@@ -147,6 +168,7 @@ class Block {
   const MiniMaxH3ImageBlockWeights& weights_;
   bool bf16_;
   bool resident_;
+  bool fused_;
 };
 
 }  // namespace
@@ -176,21 +198,28 @@ ggml_tensor* minimax_h3_image_block(ggml_context* context,
                                   ggml_tensor* cosine,
                                   ggml_tensor* sine,
                                   const MiniMaxH3ImageBlockWeights& weights,
-                                  bool bf16_activations) {
-  return Block(context, weights, bf16_activations).run(hidden, modulation, modulation_rows, cosine, sine);
+                                  bool bf16_activations, bool fused_attention) {
+  return Block(context, weights, bf16_activations, fused_attention).run(hidden, modulation, modulation_rows, cosine, sine);
 }
 
 MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
                                              ggml_tensor* image_patches,
                                              ggml_tensor* text_embeddings,
                                              ggml_tensor* timesteps,
-                                             const MiniMaxH3ImageInputWeights& weights) {
+                                             const MiniMaxH3ImageInputWeights& weights, bool fused_attention) {
   const bool bf16 = weights.text.weight->type == GGML_TYPE_BF16;
   auto* text = affine(context, text_embeddings, weights.text);
-  for (const auto& refiner : weights.text_refiners) text = Block(context, refiner).refine(text);
+  for (const auto& refiner : weights.text_refiners) text = Block(context, refiner, false, fused_attention).refine(text);
   text = normalized(context, text, weights.text_norm, bf16);
   auto* patches = as_activation(context, affine(context, image_patches, weights.patch), bf16);
   return {ggml_concat(context, text, patches, 1), minimax_h3_image_time(context, timesteps, weights.time_in, weights.time_out)};
+}
+
+bool minimax_h3_image_fused_supported(ggml_backend* backend) {
+  const std::unique_ptr<ggml_context, decltype(&ggml_free)> context(ggml_init({1 << 16, nullptr, true}), &ggml_free);
+  if (!context) return false;
+  auto* heads = ggml_new_tensor_3d(context.get(), GGML_TYPE_F32, kHeadWidth, kHeads, 256);
+  return ggml_backend_supports_op(backend, fused_attention(context.get(), heads, heads, heads));
 }
 
 ggml_tensor* minimax_h3_image_velocity(ggml_context* context,

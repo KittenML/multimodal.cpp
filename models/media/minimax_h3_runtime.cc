@@ -546,7 +546,7 @@ size_t offload_resident_layers(ggml_backend_t backend, size_t layer_bytes, int64
 
 void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const ModulationTable& modulation,
                std::span<float> patches, std::span<const float> text, const MiniMaxH3ImageLayout& layout, bool resident_activations,
-               size_t resident_denoising_layers, int64_t offload_budget_mib, const std::atomic_bool& cancelled) {
+               bool fused_attention, size_t resident_denoising_layers, int64_t offload_budget_mib, const std::atomic_bool& cancelled) {
   Graph embed(backend), block(backend), head(backend);
   const size_t tokens = layout.positions.size();
   const size_t image_tokens = tokens - layout.text_rows;
@@ -560,7 +560,7 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
   const MiniMaxH3ImageInputWeights initial{linear(embed, model, "proj_in"), linear(embed, model, "context_embedder"),
       linear(embed, model, "time_embedder.linear_1"), linear(embed, model, "time_embedder.linear_2"), refiners,
       embed.weight(model, "token_refiner.final_norm.weight")};
-  const auto embedded = minimax_h3_image_embed(embed.operations(), images, text_tensor, time_tensor, initial);
+  const auto embedded = minimax_h3_image_embed(embed.operations(), images, text_tensor, time_tensor, initial, fused_attention);
   embed.prepare({embedded.packed_hidden, embedded.time_embedding});
   set_tensor<float>(text_tensor, text);
 
@@ -575,7 +575,7 @@ void diffusion(ggml_backend_t backend, const MiniMaxH3Weights& model, const Modu
     layers = std::make_unique<DenoisingLayers>(backend, model);
   const auto w = layers ? layers->graph_tensors() : load_layout(block, model, kImageKeys, kImagePrefix + "0.");
   auto* block_result = minimax_h3_image_block(block.operations(), hidden, block_modulation, modulation_rows, cosine, sine,
-                                              image_block(w), resident_activations);
+                                              image_block(w), resident_activations, fused_attention);
   block.prepare({block_result}, false);
   std::vector<float> cos_values(tokens * 96), sin_values(tokens * 96);
   for (size_t row = 0; row < tokens; ++row) {
@@ -849,7 +849,7 @@ class MiniMaxH3ImageRuntime::Impl {
  public:
   Impl(const std::filesystem::path& model, const std::string& backend, bool resident_activations,
        size_t resident_denoising_layers, bool release_weight_pages, bool pin_denoising_weights, int threads,
-       size_t prompt_cache_entries, int64_t offload_budget_mib)
+       size_t prompt_cache_entries, int64_t offload_budget_mib, bool fused_attention)
       : backend_(open_backend(backend, threads)),
         text_(weights(model / "text_encoder", "model.safetensors.index.json"), release_weight_pages),
         transformer_(weights(model / "transformer_diffusers", "diffusion_pytorch_model.safetensors.index.json"),
@@ -857,14 +857,18 @@ class MiniMaxH3ImageRuntime::Impl {
                      pinned_host(backend_.get(), pin_denoising_weights || (offload_budget_mib >= 0 && !release_weight_pages),
                                  offload_budget_mib >= 0),
                      [](std::string_view name) { return name.find(kModulationKey) == std::string_view::npos; }),
-        modulation_(backend_.get(), transformer_, resident_activations),
         vae_(weights(model / "vae_diffusers", "diffusion_pytorch_model.safetensors"), release_weight_pages),
         resident_activations_(resident_activations),
+        fused_attention_(fused_attention && minimax_h3_image_fused_supported(backend_.get())),
         resident_denoising_layers_(resident_denoising_layers),
         offload_budget_mib_(offload_budget_mib),
         prompt_cache_entries_(prompt_cache_entries) {
     if (resident_denoising_layers > kLayerCount) throw std::invalid_argument("MiniMax-H3 has fifty denoising layers");
     auto config = vae_config(model);
+    try {
+      prepare_modulation();
+    } catch (const std::exception&) {  // a full card fails requests, not the start: the first one tries again
+    }
     mean_ = channel_configuration(config, "latents_mean");
     std_ = channel_configuration(config, "latents_std");
   }
@@ -968,7 +972,8 @@ class MiniMaxH3ImageRuntime::Impl {
       for (size_t x = 0; x < grid.width; ++x)
         for (size_t c = 0; c < kChannels; ++c)
           patches[offset + packed(grid, c, y, x)] = noise[c * plane + y * grid.width + x];
-    diffusion(backend_.get(), transformer_, modulation_, patches, text, layout, resident_activations_, resident_denoising_layers_, offload_budget_mib_, cancelled_);
+    prepare_modulation();
+    diffusion(backend_.get(), transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, resident_denoising_layers_, offload_budget_mib_, cancelled_);
     if (!cached && prompt_cache_entries_) {
       computed.key = std::move(key);
       conditioning_.push_front(std::move(computed));
@@ -985,6 +990,10 @@ class MiniMaxH3ImageRuntime::Impl {
 
  private:
   using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
+
+  void prepare_modulation() {
+    if (!modulation_) modulation_ = std::make_unique<ModulationTable>(backend_.get(), transformer_, resident_activations_);
+  }
 
   static Backend open_backend(const std::string& name, int threads) {
     if (threads < 0 || threads > 256) throw std::invalid_argument("MiniMax-H3 threads must be between 0 and 256");
@@ -1014,9 +1023,10 @@ class MiniMaxH3ImageRuntime::Impl {
   Backend backend_;
   MiniMaxH3Weights text_;
   MiniMaxH3Weights transformer_;
-  ModulationTable modulation_;
+  std::unique_ptr<ModulationTable> modulation_;
   MiniMaxH3Weights vae_;
   bool resident_activations_;
+  bool fused_attention_;
   size_t resident_denoising_layers_;
   int64_t offload_budget_mib_;
   size_t prompt_cache_entries_;
@@ -1028,10 +1038,11 @@ class MiniMaxH3ImageRuntime::Impl {
 
 MiniMaxH3ImageRuntime::MiniMaxH3ImageRuntime(const std::filesystem::path& model, std::string backend, bool resident_activations,
                                            size_t resident_denoising_layers, bool release_weight_pages, bool pin_denoising_weights,
-                                           int threads, size_t prompt_cache_entries, int64_t offload_budget_mib)
+                                           int threads, size_t prompt_cache_entries, int64_t offload_budget_mib,
+                                           bool fused_attention)
     : impl_(std::make_unique<Impl>(model, backend, resident_activations, resident_denoising_layers,
                                   release_weight_pages, pin_denoising_weights, threads,
-                                  prompt_cache_entries, offload_budget_mib)) {}
+                                  prompt_cache_entries, offload_budget_mib, fused_attention)) {}
 MiniMaxH3ImageRuntime::~MiniMaxH3ImageRuntime() = default;
 
 void MiniMaxH3ImageRuntime::request_cancel() noexcept { impl_->set_cancelled(true); }

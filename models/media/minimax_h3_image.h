@@ -6,6 +6,7 @@
 #include <span>
 #include <vector>
 
+struct ggml_backend;
 struct ggml_context;
 struct ggml_tensor;
 
@@ -52,7 +53,11 @@ ggml_tensor* minimax_h3_image_block(ggml_context* context,
                                   ggml_tensor* cosine,
                                   ggml_tensor* sine,
                                   const MiniMaxH3ImageBlockWeights& weights,
-                                  bool bf16_activations = false);
+                                  bool bf16_activations = false,
+                                  bool fused_attention = false);
+
+// Whether the backend has the kernel that fused_attention needs.
+bool minimax_h3_image_fused_supported(ggml_backend* backend);
 
 struct MiniMaxH3ImageInputWeights {
   MiniMaxH3ImageLinearWeights patch;
@@ -72,7 +77,8 @@ MiniMaxH3ImageInputState minimax_h3_image_embed(ggml_context* context,
                                              ggml_tensor* image_patches,
                                              ggml_tensor* text_embeddings,
                                              ggml_tensor* timesteps,
-                                             const MiniMaxH3ImageInputWeights& weights);
+                                             const MiniMaxH3ImageInputWeights& weights,
+                                             bool fused_attention = false);
 
 struct MiniMaxH3ImageOutputWeights {
   ggml_tensor* norm;

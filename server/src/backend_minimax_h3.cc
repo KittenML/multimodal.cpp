@@ -73,7 +73,8 @@ class MiniMaxH3Backend final : public Backend {
         runtime_(root_, options_.value("device", "CUDA0"), options_.value("resident_activations", false),
                  (parse_offload(options_).mode == Offload::Mode::none ? size_t{50} : options_.value("resident_denoising_layers", size_t{})), options_.value("release_weight_pages", false),
                  options_.value("pin_denoising_weights", false), options_.value("threads", 0),
-                 options_.value("prompt_cache_entries", size_t{4}), parse_offload(options_).runtime_budget_mib()),
+                 options_.value("prompt_cache_entries", size_t{4}), parse_offload(options_).runtime_budget_mib(),
+                 options_.value("fused_attention", false)),
         worker_([this] { runtime_.request_cancel(); }) {
     const auto pack_identity = cfg.value("identity", json::object());
     identity_["dtype"] = pack_identity.value("dtype", "bf16");
