@@ -707,7 +707,7 @@ def image_form(router):
     with socket.create_connection(("127.0.0.1", router.port), timeout=4) as conn:
         conn.sendall(f"POST {IMAGES} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data\r\n"
                      "Content-Length: 65536\r\n\r\n".encode() + bytes(32768))
-        time.sleep(0.3)
+        time.sleep(0.1)
         conn.sendall(bytes(32768))
         answer = b"".join(iter(lambda: conn.recv(4096), b""))
         assert answer.startswith(b"HTTP/1.1 415") and b"unsupported_media_type" in answer, answer
