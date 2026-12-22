@@ -248,6 +248,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # convolution node, decode 6.4 -> 2.4 s on the 4090 and 4.6 -> 1.45 s on the 5090; PSNR against the publisher's FP32
     # decoder 37.5-58.8 -> 65.2-84.9 dB (no blended borders).
     patches+=(edge_wan_cuda_whole_frames.patch)
+    # DiT attention: F16 products with F32 sums and an F32 online softmax for unmasked heads of width 128. One
+    # self-attention 1.59 -> 1.18 ms on the 5090, 1.83 -> 1.75 ms on the 4090.
+    patches+=(edge_wan_cuda_attention.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);

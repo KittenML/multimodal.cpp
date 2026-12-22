@@ -1,0 +1,371 @@
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_wan_attention.cuh b/src/core/backend/ggml/cuda/ed_cuda_wan_attention.cuh
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7d61b3377a5766f847b8256bae2ca313cd518d1
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/ed_cuda_wan_attention.cuh
+@@ -0,0 +1,271 @@
++#pragma once
++
++// Attention of the Wan transformer without a mask: softmax(Q K^T / sqrt(d)) V for heads of width 128. Products of F16
++// operands with F32 sums on the tensor cores (mma.sync m16n8k16), the softmax online and in F32.
++//
++// One CUDA block computes 128 queries of one head. Its 8 warps hold 16 queries each in registers and walk the keys in
++// steps of 64, which are copied to shared memory one step ahead.
++
++#include <cuda_bf16.h>
++#include <cuda_fp16.h>
++
++#include <cstdint>
++
++namespace wan_attention {
++
++constexpr int DIM     = 128;
++constexpr int QUERIES = 128;     // per CUDA block
++constexpr int KEYS    = 64;      // per step
++constexpr int THREADS = 256;
++constexpr int CHUNKS  = DIM/8;   // 16-byte pieces of a row
++constexpr int STAGES  = 2;
++
++union shared_data {
++    half  q[QUERIES][DIM];
++    struct {
++        half k[KEYS][DIM];
++        half v[KEYS][DIM];
++    } stage[STAGES];
++    float out[THREADS/32][16][DIM];
++};
++
++// Rows are 256 bytes, so the same piece of every row lies in the same shared-memory banks. XOR with the row number moves
++// it to a different bank for each of the 8 rows that one ldmatrix reads.
++__device__ __forceinline__ int piece(const int row, const int c) { return (c ^ (row & 7))*8; }
++
++// 16 bytes from global to shared memory in the background. Turing (compute capability 7.5) copies at once.
++#if __CUDA_ARCH__ == 750
++__device__ __forceinline__ void copy16(void * dst, const void * src) { *static_cast<uint4 *>(dst) = *static_cast<const uint4 *>(src); }
++__device__ __forceinline__ void copy_commit() {}
++template <int pending>
++__device__ __forceinline__ void copy_wait() {}
++#else
++__device__ __forceinline__ void copy16(void * dst, const void * src) {
++    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"((uint32_t) __cvta_generic_to_shared(dst)), "l"(src));
++}
++__device__ __forceinline__ void copy_commit() { asm volatile("cp.async.commit_group;"); }
++template <int pending>
++__device__ __forceinline__ void copy_wait() { asm volatile("cp.async.wait_group %0;" :: "n"(pending)); }
++#endif
++
++__device__ __forceinline__ void load4(uint32_t (&r)[4], const half * p) {
++    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
++                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"((uint32_t) __cvta_generic_to_shared(p)));
++}
++__device__ __forceinline__ void load4_transposed(uint32_t (&r)[4], const half * p) {
++    asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];"
++                 : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"((uint32_t) __cvta_generic_to_shared(p)));
++}
++// c[16][8] += a[16][16] b[16][8]. Turing has the same product in two halves of the inner dimension.
++__device__ __forceinline__ void multiply_add(float (&c)[4], const uint32_t (&a)[4], const uint32_t b0, const uint32_t b1) {
++#if __CUDA_ARCH__ == 750
++    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};"
++                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(b0));
++    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};"
++                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[2]), "r"(a[3]), "r"(b1));
++#else
++    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
++                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
++                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++#endif
++}
++__device__ __forceinline__ float power_of_2(const float x) {
++    float y;
++    asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
++    return y;
++}
++__device__ __forceinline__ uint32_t pack(const float a, const float b) {
++    const half2 h = __floats2half2_rn(a, b);
++    return *reinterpret_cast<const uint32_t *>(&h);
++}
++template <typename T> __device__ __forceinline__ uint32_t pack_out(float a, float b);
++template <> __device__ __forceinline__ uint32_t pack_out<half>(const float a, const float b) { return pack(a, b); }
++template <> __device__ __forceinline__ uint32_t pack_out<nv_bfloat16>(const float a, const float b) {
++    const nv_bfloat162 h = __floats2bfloat162_rn(a, b);
++    return *reinterpret_cast<const uint32_t *>(&h);
++}
++
++// Q, K, V [heads][tokens][DIM] -> dst [query tokens][heads*DIM]
++template <typename T>
++__global__ __launch_bounds__(THREADS, 1) void attention(const half * __restrict__ Q, const half * __restrict__ K, const half * __restrict__ V,
++                                                        T * __restrict__ dst, const int queries, const int keys, const int heads) {
++    extern __shared__ __align__(16) char memory[];
++    shared_data & s = *reinterpret_cast<shared_data *>(memory);
++
++    const int id   = threadIdx.x;
++    const int lane = id & 31;
++    const int warp = id >> 5;
++    const int row8 = lane & 7;   // ldmatrix: row that this lane's address points to
++    const int part = lane >> 3;  // ldmatrix: 8x8 part that this lane's address belongs to
++    const int mrow = lane >> 2;  // mma: row (of 8) in this lane's registers
++    const int mcol = 2*(lane & 3);
++    const int head = blockIdx.y;
++    const int q0   = blockIdx.x*QUERIES;
++    const int steps = (keys + KEYS - 1)/KEYS;
++    Q += (int64_t) head*queries*DIM;
++    K += (int64_t) head*keys*DIM;
++    V += (int64_t) head*keys*DIM;
++
++    // queries: global -> shared -> registers; rows past the end repeat the last one and are not written
++#pragma unroll
++    for (int i = id; i < QUERIES*CHUNKS; i += THREADS) {
++        const int row = i/CHUNKS, c = i % CHUNKS;
++        copy16(&s.q[row][piece(row, c)], Q + (int64_t) min(q0 + row, queries - 1)*DIM + c*8);
++    }
++    copy_commit();
++    copy_wait<0>();
++    __syncthreads();
++    uint32_t q[DIM/16][4];
++#pragma unroll
++    for (int i = 0; i < DIM/16; ++i) {
++        const int row = warp*16 + (part & 1)*8 + row8;
++        load4(q[i], &s.q[row][piece(row, i*2 + (part >> 1))]);
++    }
++    __syncthreads();
++
++    const auto fetch = [&](const int step) {
++#pragma unroll
++        for (int i = id; i < KEYS*CHUNKS; i += THREADS) {
++            const int row = i/CHUNKS, c = i % CHUNKS;
++            const int64_t from = (int64_t) min(step*KEYS + row, keys - 1)*DIM + c*8;
++            copy16(&s.stage[step % STAGES].k[row][piece(row, c)], K + from);
++            copy16(&s.stage[step % STAGES].v[row][piece(row, c)], V + from);
++        }
++        copy_commit();
++    };
++
++    // per lane: two queries (mrow and mrow + 8)
++    float out[DIM/8][4];
++    float top[2]   = {-1e30f, -1e30f}; // largest score so far
++    float total[2] = {0.0f, 0.0f};     // sum of 2^(score - top), this lane's keys only
++#pragma unroll
++    for (int j = 0; j < DIM/8; ++j) {
++#pragma unroll
++        for (int l = 0; l < 4; ++l) {
++            out[j][l] = 0.0f;
++        }
++    }
++    const float scale = 1.4426950408889634f/sqrtf((float) DIM); // log2(e)/sqrt(d): the softmax runs in powers of two
++
++    fetch(0);
++    for (int step = 0; step < steps; ++step) {
++        if (step + 1 < steps) {
++            fetch(step + 1);
++        } else {
++            copy_commit();
++        }
++        copy_wait<1>();
++        __syncthreads();
++        const auto & now = s.stage[step % STAGES];
++
++        float score[KEYS/8][4];
++#pragma unroll
++        for (int j = 0; j < KEYS/8; ++j) {
++#pragma unroll
++            for (int l = 0; l < 4; ++l) {
++                score[j][l] = 0.0f;
++            }
++#pragma unroll
++            for (int i = 0; i < DIM/16; i += 2) {
++                const int row = j*8 + row8;
++                uint32_t k[4];
++                load4(k, &now.k[row][piece(row, i*2 + part)]);
++                multiply_add(score[j], q[i], k[0], k[1]);
++                multiply_add(score[j], q[i + 1], k[2], k[3]);
++            }
++        }
++
++        const bool last = (step + 1)*KEYS > keys;
++        float new_top[2] = {top[0], top[1]};
++#pragma unroll
++        for (int j = 0; j < KEYS/8; ++j) {
++#pragma unroll
++            for (int l = 0; l < 4; ++l) {
++                score[j][l] = last && step*KEYS + j*8 + mcol + (l & 1) >= keys ? -1e30f : score[j][l]*scale;
++                new_top[l >> 1] = fmaxf(new_top[l >> 1], score[j][l]);
++            }
++        }
++#pragma unroll
++        for (int h = 0; h < 2; ++h) {
++            new_top[h] = fmaxf(new_top[h], __shfl_xor_sync(0xffffffffu, new_top[h], 1));
++            new_top[h] = fmaxf(new_top[h], __shfl_xor_sync(0xffffffffu, new_top[h], 2));
++            const float fade = power_of_2(top[h] - new_top[h]);
++            float sum = 0.0f;
++#pragma unroll
++            for (int j = 0; j < KEYS/8; ++j) {
++                score[j][h*2]     = power_of_2(score[j][h*2] - new_top[h]);
++                score[j][h*2 + 1] = power_of_2(score[j][h*2 + 1] - new_top[h]);
++                sum += score[j][h*2] + score[j][h*2 + 1];
++            }
++            total[h] = fmaf(total[h], fade, sum);
++            top[h]   = new_top[h];
++#pragma unroll
++            for (int j = 0; j < DIM/8; ++j) {
++                out[j][h*2]     *= fade;
++                out[j][h*2 + 1] *= fade;
++            }
++        }
++
++        uint32_t p[KEYS/16][4];
++#pragma unroll
++        for (int i = 0; i < KEYS/16; ++i) {
++            p[i][0] = pack(score[i*2][0], score[i*2][1]);
++            p[i][1] = pack(score[i*2][2], score[i*2][3]);
++            p[i][2] = pack(score[i*2 + 1][0], score[i*2 + 1][1]);
++            p[i][3] = pack(score[i*2 + 1][2], score[i*2 + 1][3]);
++        }
++#pragma unroll
++        for (int j = 0; j < DIM/8; ++j) {
++#pragma unroll
++            for (int i = 0; i < KEYS/16; i += 2) {
++                const int row = i*16 + part*8 + row8;
++                uint32_t v[4];
++                load4_transposed(v, &now.v[row][piece(row, j)]);
++                multiply_add(out[j], p[i], v[0], v[1]);
++                multiply_add(out[j], p[i + 1], v[2], v[3]);
++            }
++        }
++        __syncthreads();
++    }
++
++#pragma unroll
++    for (int h = 0; h < 2; ++h) {
++        total[h] += __shfl_xor_sync(0xffffffffu, total[h], 1);
++        total[h] += __shfl_xor_sync(0xffffffffu, total[h], 2);
++        total[h]  = 1.0f/total[h];
++    }
++    // back to whole rows: 32 consecutive values of one query per lane and pass
++#pragma unroll
++    for (int j = 0; j < DIM/8; ++j) {
++#pragma unroll
++        for (int l = 0; l < 4; ++l) {
++            s.out[warp][mrow + (l >> 1)*8][j*8 + mcol + (l & 1)] = out[j][l]*total[l >> 1];
++        }
++    }
++    __syncwarp();
++    const int row   = lane & 15;
++    const int token = q0 + warp*16 + row;
++    if (token < queries) {
++        T * to = dst + ((int64_t) token*heads + head)*DIM;
++#pragma unroll
++        for (int c = (lane >> 4)*32; c < DIM; c += 64) {
++#pragma unroll
++            for (int i = 0; i < 32; i += 8) {
++                const float * x = &s.out[warp][row][c + i];
++                *reinterpret_cast<uint4 *>(to + c + i) = make_uint4(pack_out<T>(x[0], x[1]), pack_out<T>(x[2], x[3]), pack_out<T>(x[4], x[5]), pack_out<T>(x[6], x[7]));
++            }
++        }
++    }
++}
++
++template <typename T>
++cudaError_t launch(cudaStream_t stream, const half * q, const half * k, const half * v, T * dst, const int queries, const int keys, const int heads) {
++    static const cudaError_t ready = cudaFuncSetAttribute(attention<T>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(shared_data));
++    if (ready != cudaSuccess) {
++        return ready;
++    }
++    attention<T><<<dim3((queries + QUERIES - 1)/QUERIES, heads), THREADS, sizeof(shared_data), stream>>>(q, k, v, dst, queries, keys, heads);
++    return cudaGetLastError();
++}
++
++} // namespace wan_attention
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu
+index 248d4b6ec06cd0e7c5f780b2de18cb0a7650aab9..ea37802b8fc89cfd6609aae6d43bd1e404d62566 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu
++++ b/src/core/backend/ggml/cuda/ed_cuda_wan_dit.cu
+@@ -2,6 +2,7 @@
+ 
+ #include "backend/ggml/ed_ggml_wan_dit_ext.hpp"
+ #include "common.cuh"
++#include "ed_cuda_wan_attention.cuh"
+ #include "unary.cuh"
+ 
+ #include <cuda_bf16.h>
+@@ -165,7 +166,11 @@ void run(ggml_backend_cuda_context & ctx, const Op op, ggml_tensor * dst) {
+     cudaStream_t  stream = ctx.stream();
+     const auto data = [&](const int i) { return dst->src[i] != nullptr ? (const float *) dst->src[i]->data : nullptr; };
+ 
+-    if (op == Op::NormModulate) {
++    if (op == Op::Attention) {
++        const ggml_tensor * k = dst->src[1];
++        CUDA_CHECK(wan_attention::launch<T>(stream, (const half *) x->data, (const half *) k->data, (const half *) dst->src[2]->data,
++            (T *) dst->data, tokens, (int) k->ne[1], (int) x->ne[2]));
++    } else if (op == Op::NormModulate) {
+         const ggml_tensor * shift = dst->src[1], * scale = dst->src[2];
+         wan_norm<T, false><<<tokens, THREADS, 32*sizeof(float2), stream>>>(data(0), data(2), data(1), (T *) dst->data, (int) x->ne[0],
+             (int) (tokens/scale->ne[2]), stride(scale, 2), stride(shift, 2), eps);
+@@ -208,6 +213,14 @@ bool ed_cuda_wan_dit_supported(const ggml_tensor * dst) {
+         return false;
+     }
+     const ggml_tensor * x = dst->src[0];
++    if (op == Op::Attention) {
++        const ggml_tensor * k = dst->src[1], * v = dst->src[2];
++        const auto heads = [&](const ggml_tensor * t) {
++            return t != nullptr && t->type == GGML_TYPE_F16 && ggml_is_contiguous(t) && t->ne[0] == wan_attention::DIM && t->ne[2] == x->ne[2] && t->ne[3] == 1;
++        };
++        return x != nullptr && heads(x) && heads(k) && heads(v) && ggml_are_same_shape(k, v) && is_half(dst->type) && ggml_is_contiguous(dst) &&
++               dst->ne[0] == x->ne[0]*x->ne[2] && dst->ne[1] == x->ne[1] && dst->ne[2]*dst->ne[3] == 1;
++    }
+     if (x == nullptr || !ggml_is_contiguous(x) || x->ne[2]*x->ne[3] != 1 || !ggml_is_contiguous(dst)) {
+         return false;
+     }
+@@ -242,7 +255,7 @@ bool ed_cuda_wan_dit_compute(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
+     if (op == Op::None) {
+         return false;
+     }
+-    const ggml_type type = op == Op::NormModulate || op == Op::NormAffine ? dst->type : dst->src[1]->type;
++    const ggml_type type = op == Op::NormModulate || op == Op::NormAffine || op == Op::Attention ? dst->type : dst->src[1]->type;
+     if (type == GGML_TYPE_F16) {
+         run<half>(ctx, op, dst);
+     } else {
+diff --git a/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp b/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp
+index 1f3faeab21017ecde2c4857e5a451118a4f9819f..839284c2dbd22efe6acceaea53ba8a8147ee48c1 100644
+--- a/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp
++++ b/src/core/backend/ggml/ed_ggml_wan_dit_ext.hpp
+@@ -21,6 +21,7 @@ enum class Op : uint32_t {
+     Heads,         // x, w, b, [norm], [pe]      -> w*x + b, RMS norm, RoPE; [d_head, tokens, heads] F32 or F16
+     Gelu,          // x, w, b                    -> gelu(w*x + b), type of w
+     Residual,      // x, w, b, residual, [gate]  -> residual + gate*(w*x + b), F32
++    Attention,     // q, k, v from Heads, F16    -> softmax(q k^T/sqrt(d_head)) v, [dim, tokens], F16/BF16
+ };
+ 
+ struct Header {  // ggml_custom_op_params
+@@ -81,6 +82,10 @@ inline ggml_tensor * heads(ggml_context * ctx, ggml_backend_t backend, ggml_tens
+     return build(ctx, backend, Op::Heads, type, w->ne[1]/n_head, x->ne[1], n_head, eps, {x, w, b, norm, pe});
+ }
+ 
++inline ggml_tensor * attention(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, ggml_type type) {
++    return build(ctx, backend, Op::Attention, type, q->ne[0]*q->ne[2], q->ne[1], 1, 0.0f, {q, k, v});
++}
++
+ inline ggml_tensor * gelu(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x, ggml_tensor * w, ggml_tensor * b) {
+     return build(ctx, backend, Op::Gelu, w->type, w->ne[1], x->ne[1], 1, 0.0f, {x, w, b});
+ }
+diff --git a/src/dit_models/models/wan.hpp b/src/dit_models/models/wan.hpp
+index f85972b3e71d54120de5fbf6097a7c49a8aa345a..d16da0e857c8995642211aeff7df98656be55cbe 100644
+--- a/src/dit_models/models/wan.hpp
++++ b/src/dit_models/models/wan.hpp
+@@ -4189,12 +4189,16 @@ namespace WAN {
+             };
+             const auto attention = [&](const std::string& name, ggml_tensor* in, ggml_tensor* kv, ggml_tensor* rope) -> ggml_tensor* {
+                 const std::string norm_q = name + ".norm_q.weight", norm_k = name + ".norm_k.weight";
+-                ggml_tensor* q = heads(in, name + ".q", norm_q.c_str(), rope, GGML_TYPE_F32);
++                ggml_tensor* q = heads(in, name + ".q", norm_q.c_str(), rope, GGML_TYPE_F16);
+                 ggml_tensor* k = heads(kv, name + ".k", norm_k.c_str(), rope, GGML_TYPE_F16);
+                 ggml_tensor* v = heads(kv, name + ".v", nullptr, nullptr, GGML_TYPE_F16);
+                 if (q == nullptr || k == nullptr || v == nullptr) {
+                     return nullptr;
+                 }
++                if (ggml_tensor* a = dit::attention(c, be, q, k, v, type)) {
++                    return a;
++                }
++                q              = heads(in, name + ".q", norm_q.c_str(), rope, GGML_TYPE_F32);
+                 ggml_tensor* a = ggml_flash_attn_ext(c, q, k, v, nullptr, 1.0f / std::sqrt(static_cast<float>(dim / num_heads)), 0, 0);
+                 ggml_flash_attn_ext_set_prec(a, GGML_PREC_F32);
+                 return ggml_backend_supports_op(be, a) ? ggml_reshape_2d(c, a, dim, in->ne[1]) : nullptr;
