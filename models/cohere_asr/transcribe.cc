@@ -749,8 +749,10 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   if (vocab_.at("<|endoftext|>") != 3 || vocab_.at("▁") != 13764) {
     throw std::runtime_error("invalid Cohere generation tokens");
   }
+  bool quantized = false;
   for (int64_t i = 0; i <= last; ++i) {
     const auto type = gguf_get_tensor_type(pack.get(), i);
+    quantized = quantized || ggml_is_quantized(type);
     if (type != GGML_TYPE_BF16 && !ggml_is_quantized(type)) {
       throw std::runtime_error("Cohere GGUF requires BF16 or ggml block-quantized tensors");
     }
@@ -765,6 +767,15 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
     auto* copy = ggml_new_tensor_1d(vector_ctx_.get(), GGML_TYPE_F32, tensor->ne[0]);
     ggml_set_name(copy, tensor->name);
     widened_.emplace(name, copy);
+  }
+  // In the 8-bit and 4-bit packs the decoder's tied output matrix is BF16, so the CPU would round its activations to
+  // BF16 there. An F16 copy of the same values keeps them finer. BF16 packs are unchanged.
+  if (const auto head = by_name_.find(kEmbedding);
+      quantized && !accelerator_ && head != by_name_.end() && head->second->type == GGML_TYPE_BF16 &&
+      ggml_is_matrix(head->second)) {
+    auto* copy = ggml_new_tensor_2d(vector_ctx_.get(), GGML_TYPE_F16, head->second->ne[0], head->second->ne[1]);
+    ggml_set_name(copy, kEmbedding);
+    widened_.emplace(head->first, copy);
   }
   // The CPU backend uses the runner's matrix kernels where the build and CPU support them.
   cpu_matmul_kernel_ = !accelerator_ && has_cpu_matmul_kernel();
@@ -807,8 +818,8 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
   if (!vector_buffer_) throw std::runtime_error("cannot allocate Cohere weights");
   ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
   ggml_backend_buffer_set_usage(vector_buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  // The F32 copies are converted from the BF16 bytes in the pack: the weights themselves may be on a device the
-  // host cannot read.
+  // The F32 and F16 copies are converted from the BF16 bytes in the pack: the weights themselves may be on a device
+  // the host cannot read.
   std::vector<ggml_bf16_t> bf16;
   std::vector<float> converted;
   for (const auto& [tensor, offset] : placed) {
@@ -824,7 +835,12 @@ Transcriber::Model::Model(const std::filesystem::path& path, int threads, Backen
       throw std::runtime_error(std::string("cannot read Cohere tensor ") + tensor->name);
     }
     ggml_bf16_to_fp32_row(bf16.data(), converted.data(), count);
-    ggml_backend_tensor_set(copy->second, converted.data(), 0, ggml_nbytes(copy->second));
+    const void* values = converted.data();
+    if (copy->second->type == GGML_TYPE_F16) {
+      ggml_fp32_to_fp16_row(converted.data(), reinterpret_cast<ggml_fp16_t*>(bf16.data()), count);
+      values = bf16.data();
+    }
+    ggml_backend_tensor_set(copy->second, values, 0, ggml_nbytes(copy->second));
   }
 }
 
@@ -1466,6 +1482,7 @@ void Transcriber::Model::encode(const std::vector<float>& features, int slot,
 // all read the same audio.
 Tensor* Transcriber::Model::decoder(ggml_context* g, DecoderPass& pass, int chunks, const DecoderMemory& memory) {
   auto* embedding = weight(kEmbedding, {1024, 16384});
+  if (const auto copy = widened_.find(kEmbedding); copy != widened_.end()) embedding = copy->second;
   auto* x = ggml_cast(g, embed_tokens(g, embedding, pass.tokens), GGML_TYPE_F32);
   const auto count = pass.count;
   const auto first = pass.first;

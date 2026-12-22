@@ -8,7 +8,8 @@
 #include <memory>
 #include <stdexcept>
 
-int main() {
+// The embedding is BF16 as the pack stores it, or the F16 copy the CPU uses with an 8-bit or 4-bit pack.
+static int check(ggml_type type) {
   using namespace mm_cohere_asr;
   constexpr int width = 32;
   constexpr int vocab = 3;
@@ -18,14 +19,18 @@ int main() {
       init_cpu_backend(), ggml_backend_free);
   if (!ctx || !backend) return 1;
 
-  auto* weights = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_BF16, width, vocab);
+  auto* weights = ggml_new_tensor_2d(ctx.get(), type, width, vocab);
   auto* ids = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, 2);
-  std::array<ggml_bf16_t, width * vocab> rows{};
-  rows[0] = ggml_fp32_to_bf16(1);
-  rows[1] = ggml_fp32_to_bf16(2);
-  rows[width] = ggml_fp32_to_bf16(-1);
-  rows[width + 1] = ggml_fp32_to_bf16(3);
-  rows[2 * width + 1] = ggml_fp32_to_bf16(-2);
+  std::array<float, width * vocab> values{};
+  values[0] = 1;
+  values[1] = 2;
+  values[width] = -1;
+  values[width + 1] = 3;
+  values[2 * width + 1] = -2;
+  std::array<uint16_t, width * vocab> rows{};  // BF16 and F16 are both two bytes.
+  for (size_t i = 0; i < rows.size(); ++i) {
+    rows[i] = type == GGML_TYPE_BF16 ? ggml_fp32_to_bf16(values[i]).bits : ggml_fp32_to_fp16(values[i]);
+  }
   const std::array<int32_t, 2> prompt = {2, 0};
 
   auto* hidden = embed_tokens(ctx.get(), weights, ids);
@@ -63,3 +68,5 @@ int main() {
   std::cerr << "Cohere projection accepted invalid hidden states\n";
   return 1;
 }
+
+int main() { return check(GGML_TYPE_BF16) || check(GGML_TYPE_F16); }
