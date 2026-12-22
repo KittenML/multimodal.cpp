@@ -112,9 +112,10 @@ def events(url, audio, session):
 
 
 def live(url, audio, lookahead):
-    """The final transcript of the audio sent over the live route."""
-    *_, done = events(url, audio, {"model": "nemotron-3.5-asr-streaming", "control": {"num_lookahead_tokens": lookahead}})
-    return done["text"]
+    """Sends the audio over the live route and returns the closing message, with word times."""
+    *_, done = events(url, audio, {"model": "nemotron-3.5-asr-streaming", "control": {"num_lookahead_tokens": lookahead},
+                                   "timestamp_granularities": ["word"]})
+    return done
 
 
 def main():
@@ -141,7 +142,10 @@ def main():
     with ThreadPoolExecutor(8) as pool:
         stream = pool.submit(live, args.url, minute, 0)
         uploads = list(pool.map(lambda _: transcribe(args.url, clips["25 s"], 3)["text"], range(6)))
-        assert stream.result() == transcribe(args.url, minute, 0)["text"], stream.result()
+        spoken, upload = stream.result(), transcribe(args.url, minute, 0)
+        assert spoken["text"] == upload["text"], spoken["text"]
+        assert [w["word"] for w in spoken["words"]] == [w["word"] for w in upload["words"]], spoken["words"]
+        assert max(abs(a["start"] - b["start"]) for a, b in zip(spoken["words"], upload["words"])) < 0.09, spoken["words"]
     assert uploads == [alone[("25 s", 3)]] * 6, uploads
     print("Nemotron matches the publisher's transcript and word times, alone, batched and beside a live stream")
 

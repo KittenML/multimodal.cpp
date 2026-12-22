@@ -72,6 +72,7 @@ struct Job {
   uint64_t id = 0;
   int64_t deadline = 0;
   bool stream = false, closed = false, words = false, partial = false;
+  std::chrono::steady_clock::time_point fed{};  // when a stream last sent audio
   bool tags = false;  // keep the language tags the model writes in auto mode (strip_lang_tags false)
   int chunk = 4;  // encoder frames per chunk: the lookahead plus one
   int prompt = mm_nemotron::kDefaultPrompt;
@@ -184,6 +185,7 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_AUDIO_TOO_LONG, "more than 30 minutes of audio is waiting; send it more slowly", "audio");
     }
     job->pcm.insert(job->pcm.end(), pcm.begin(), pcm.end());
+    job->fed = std::chrono::steady_clock::now();
     ready_.notify_one();
     return Status::Ok();
   }
@@ -338,8 +340,12 @@ class Instance final : public vc::ModelInstance {
       if (!batch.empty()) {
         // A step pads every request to its longest one, so after the first take those nearest its length. The first
         // is always taken, so none waits for ever.
-        const bool listening = std::any_of(jobs_.begin(), jobs_.end(),
-                                           [](const auto& job) { return job->stream; });
+        // Someone is waiting on a stream that is still sending, or has finished and wants its transcript. One that has
+        // paused does not slow the uploads.
+        const auto quiet = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+        const bool listening = std::any_of(jobs_.begin(), jobs_.end(), [quiet](const auto& job) {
+          return job->stream && (job->closed || job->fed > quiet);
+        });
         const int64_t block = std::max(1, (listening ? kLiveBlockFrames : kBlockFrames) / chunk);
         const int64_t budget = listening ? kBatchFrames / 4 : kBatchFrames;
         const auto length = [](const Work& item) { return std::min<int64_t>(ready_frames(*item.job), kBlockFrames); };
@@ -662,6 +668,7 @@ class Plugin final : public vc::ModelPlugin {
     if (streams) batch = static_cast<int>(streams->num);
 
     ggml_backend_t backend = nullptr;
+    mm_cohere_asr::load_backends();  // packaged builds ship each ggml backend, CUDA too, as a module
     if (!wanted) {
       backend = mm_cohere_asr::init_cpu_backend();
     } else if (const auto registry = ggml_backend_reg_by_name(wanted);

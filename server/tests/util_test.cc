@@ -12,6 +12,7 @@
 
 #include "host.h"
 #include "util.h"
+#include "ltx_weights.h"
 #include "offload_option.h"
 
 static int fails = 0;
@@ -405,7 +406,47 @@ static void cpu_gemm_tests() {
 }
 #endif
 
+// A dev file under the distilled model id (or the reverse) loads and makes bad clips, so the weights must be told apart.
+static void ltx_weights_test() {
+  using namespace vc;
+  using ltx_weights_detail::Row;
+  const auto path = (std::filesystem::temp_directory_path() / "mm_ltx_weights_test.gguf").string();
+  const auto identify = [&](const Row& row, uint32_t type, const std::string& prefix, bool cut = false) {
+    std::string file = "GGUF";
+    const auto put = [&](auto value) { file.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
+    const auto text = [&](const std::string& value) { put(uint64_t(value.size())), file += value; };
+    put(uint32_t{3}), put(uint64_t{2}), put(uint64_t{3});
+    text("general.architecture"), put(uint32_t{8}), text("ltxv");
+    text("general.alignment"), put(uint32_t{4}), put(uint32_t{64});
+    text("list"), put(uint32_t{9}), put(uint32_t{8}), put(uint64_t{2}), text("a"), text("bc");
+    text("other"), put(uint32_t{1}), put(uint64_t{16}), put(uint32_t{0}), put(uint64_t{0});
+    text(prefix + ltx_weights_detail::kTensor), put(uint32_t{2}), put(uint64_t{16}), put(uint64_t{1}), put(type), put(uint64_t{64});
+    file.resize((file.size() + 63) / 64 * 64 + 64, 'x');
+    for (const float value : row) {
+      uint32_t bits;
+      std::memcpy(&bits, &value, 4);
+      if (type == 30) put(uint16_t(bits >> 16));
+      else put(value);
+    }
+    if (cut) file.resize(file.size() - 8);
+    std::ofstream(path, std::ios::binary) << file;
+    return identify_ltx_weights(path);
+  };
+  const auto &dev = ltx_weights_detail::kDev, &distilled = ltx_weights_detail::kDistilled;
+  CHECK(identify(dev, 0, "") == LtxWeights::dev && identify(distilled, 0, "") == LtxWeights::distilled);
+  CHECK(identify(distilled, 30, "model.diffusion_model.") == LtxWeights::distilled);
+  CHECK(identify(dev, 8, "") == LtxWeights::unknown && identify(dev, 0, "", true) == LtxWeights::unknown);
+  Row mixed;
+  for (size_t i = 0; i < mixed.size(); ++i) mixed[i] = (dev[i] + distilled[i]) / 2;
+  CHECK(identify(mixed, 0, "") == LtxWeights::unknown);
+  std::filesystem::remove(path);
+  CHECK(identify_ltx_weights(path) == LtxWeights::unknown);
+  CHECK(ltx_weights_detail::widen(0x3c00, false) == 1.f && ltx_weights_detail::widen(0xc200, false) == -3.f &&
+        ltx_weights_detail::widen(0x0001, false) == std::ldexp(1.f, -24));
+}
+
 int main() {
+  ltx_weights_test();
 #ifdef MM_TEST_EDGE_MP4
   edge_mp4_test();
   edge_mp4_colour_test();

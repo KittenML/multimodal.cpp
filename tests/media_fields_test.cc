@@ -23,7 +23,7 @@ int main() {
                        {"seed", -1}, {"guidance_scale", 2}, {"negative_prompt", "blur"}, {"output_resolution", 512},
                        {"boxes", json::array()}, {"flow_shift", 8}, {"sigmas", {1, 0.5}}, {"n", 1}, {"response_format", "b64_json"}});
     accepted("video", {{"model", "m"}, {"prompt", "a kite"}, {"task", "flf2v"}, {"image", "AA=="}, {"end_image", "AA=="},
-                       {"num_frames", 9}, {"fps", 24}, {"noise_seed", 7}, {"flow_shift", 3}, {"audio", true}});
+                       {"num_frames", 9}, {"fps", 24}, {"noise_seed", 7}, {"flow_shift", 3}, {"strength", 0.5}, {"audio", true}});
     // What OpenAI image clients send for the only output this server has, and fields that change nothing here.
     accepted("image", {{"user", "u"}, {"quality", "high"}, {"style", "vivid"}, {"background", "auto"}, {"moderation", "low"},
                        {"input_fidelity", "high"}, {"output_format", "png"}, {"output_compression", 100}, {"stream", false},
@@ -40,6 +40,7 @@ int main() {
     refused("video", "seconds", "4", "is not a field of a video request");
     refused("video", "boxes", json::array(), "is not a field of a video request");
     refused("video", "output_resolution", 512, "is not a field of a video request");
+    refused("image", "strength", 0.5, "is not a field of an image request");
     refused("video", "quality", "high", "is not a field of a video request");
     refused("video", "stream", true, "not streamed");
   } catch (const std::exception& error) {

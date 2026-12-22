@@ -22,16 +22,23 @@ namespace mm_nemotron {
 // where half the logical count would leave half of them idle. shortcut: a cgroup CPU quota without a CPU set is not
 // read; set the threads option there.
 inline int default_threads() {
+  // One thread per physical core this process may run on. Many cloud and ARM CPUs have one thread per core, where
+  // half the logical count would leave half of them idle. shortcut: a cgroup CPU quota without a CPU set is not
+  // read; set the threads option there.
   int threads = static_cast<int>(std::thread::hardware_concurrency() / 2);
 #ifdef __linux__
   cpu_set_t cpus;
   if (sched_getaffinity(0, sizeof(cpus), &cpus) == 0) {
     const std::vector<int>& core_of = vc::platform::cpu_topology().core_of;
     std::set<int> cores;
+    int listed = 0;
     for (int cpu = 0; cpu < static_cast<int>(core_of.size()); ++cpu) {
-      if (CPU_ISSET(cpu, &cpus)) cores.insert(core_of[cpu]);
+      if (!CPU_ISSET(cpu, &cpus)) continue;
+      cores.insert(core_of[cpu]);
+      ++listed;
     }
-    if (!cores.empty()) threads = static_cast<int>(cores.size());
+    // A container that reports its own CPU count can allow CPUs the topology does not list.
+    threads = listed == CPU_COUNT(&cpus) ? static_cast<int>(cores.size()) : std::min(threads, CPU_COUNT(&cpus));
   }
 #endif
   return std::clamp(threads, 1, 16);

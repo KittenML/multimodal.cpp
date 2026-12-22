@@ -127,6 +127,34 @@ static V dense(const std::vector<XStage>& t, int N, int K) {
         }
     return d;
 }
+// Q4_K and Q5_K: the tile of row r and column k, and where its value is
+template <class Stage>
+static Stage& tile_at(std::vector<Stage>& t, int r, int k, int K, int& i) {
+    i = (r & 127) * 64 + (((k % 64 / 16) ^ ((r >> 1) & 3)) << 4) + k % 16;
+    return t[(size_t)(r / 128) * (K / 64) + k / 64];
+}
+// Random blocks in the file's format, and the weights they stand for (see ggml's dequantize_row_q4_K and q5_K)
+static std::vector<uint8_t> kquant(int type, int M, int K, V* w = nullptr) {
+    const bool q5 = type == GGML_TYPE_Q5_K;
+    const size_t bytes = q5 ? 176 : 144, n = (size_t)M * (K / 256);
+    std::vector<uint8_t> b(n * bytes);
+    for (auto& x : b) x = (uint8_t)rng();
+    if (w) w->resize(n * 256);
+    for (size_t i = 0; i < n; ++i) {
+        uint8_t* p = &b[i * bytes];
+        const half scale[2] = {__float2half(1e-4f * (1 + i % 7)), __float2half((q5 ? 1.6e-3f : 8e-4f) * (1 + i % 5))};
+        memcpy(p, scale, 4);
+        const uint8_t *s = p + 4, *high = p + 16, *low = p + (q5 ? 48 : 16);
+        for (int k = 0; w && k < 256; ++k) {
+            const int g = k / 32, l = k % 32;
+            const int sc = g < 4 ? s[g] & 63 : (s[g + 4] & 15) | (s[g - 4] >> 6) << 4;
+            const int mn = g < 4 ? s[g + 4] & 63 : s[g + 4] >> 4 | (s[g] >> 6) << 4;
+            const int q = (low[g / 2 * 32 + l] >> (g & 1) * 4 & 15) | (q5 ? (high[l] >> g & 1) << 4 : 0);
+            (*w)[i * 256 + k] = __half2float(scale[0]) * sc * q - __half2float(scale[1]) * mn;
+        }
+    }
+    return b;
+}
 // x as the input of a GEMM: an XStage or BF16
 template <class X>
 static std::vector<X> input(const V& x, int N, int K) {
@@ -137,6 +165,16 @@ static std::vector<X> input(const V& x, int N, int K) {
     } else
         return tiles<XStage>(quant(x, N, K, false));
 }
+// The state of the blocks: BF16 with BF16 weights, F32 with Q8_0 weights
+template <class X>
+static auto state(const V& x) {
+    if constexpr (std::is_same<X, bf16>::value)
+        return up(input<bf16>(x, 0, 0));
+    else
+        return up(x);
+}
+static V values(const bf16* p, size_t n) { return dense(down(p, n), 0, 0); }
+static V values(const float* p, size_t n) { return down(p, n); }
 static V matmul(const V& W, const V& X, int M, int N, int K) {
     V y((size_t)N * M);
 #pragma omp parallel for
@@ -149,14 +187,20 @@ static V matmul(const V& W, const V& X, int M, int N, int K) {
     return y;
 }
 
-// One block with more audio than video tokens, and the other way round: the same result from buffers that Work::init
+// Two blocks with more audio than video tokens, and the other way round: the same result from buffers that Work::init
 // sizes and from buffers sized for the longest input. A buffer that is too small runs into the next one and changes it.
 template <class X>
-static void block(int TV, int TA) {
+static void block(int TV, int TA, int type) {
     using namespace ltx25;
     const int B = 2, TC = 200;
     static const WStage tile = tiles<WStage>(quant(rnd(128 * 64, .02f), 128, 64, true))[0];
-    auto mat = [](int M, int K) {
+    Block b;
+    auto mat = [&](int M, int K) {
+        if (ltx25::is_kquant(type)) {
+            b.mats.push_back({up(kquant(type, M, K)), M, K, type, b.tiles});
+            b.tiles += (size_t)(M + 127) / 128 * (K / 64);
+            return b.mats.back();
+        }
         if (std::is_same<X, bf16>::value) return Mat{up(input<bf16>(rnd((size_t)M * K, .02f), M, K)), M, K};
         return Mat{up(std::vector<WStage>((size_t)(M + 127) / 128 * (K / 64), tile)), M, K};
     };
@@ -180,7 +224,6 @@ static void block(int TV, int TA) {
         p.b_out = table(DQ);
         return p;
     };
-    Block b;
     b.v1 = proj(kDV, kDV, kDV, true);
     b.v2 = proj(kDV, kDV, kDV, false);
     b.a1 = proj(kDA, kDA, kDA, true);
@@ -206,28 +249,38 @@ static void block(int TV, int TA) {
     c.ac_cos = c.ac_sin = table((size_t)TA * kDA / 2);
     c.idx_v = c.idx_0 = dev<int>((size_t)B * std::max({TV, TA, TC}));
     const V v0 = rnd((size_t)B * TV * kDV), a0 = rnd((size_t)B * TA * kDA);
+    auto *v1 = state<X>(v0), *a1 = state<X>(a0);
     Blas blas;
     blas.open();
     std::vector<V> out;
-    for (int n : {0, std::max({TV, TA, TC})}) {
+    cudaStream_t beside;
+    ck(cudaStreamCreate(&beside));
+    for (int n : {0, std::max({TV, TA, TC}), -1}) {  // -1: BF16 only, audio on a stream of its own, two blocks
+        if (n < 0 && !std::is_same<X, bf16>::value) break;
         Pool P;
-        Work w;
+        Work w, a;
         P.plan = true;
-        w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC);
-        P.reserve(P.bytes + (1 << 20));
-        w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC);
-        w.TV = TV;
-        w.TA = TA;
-        ck(cudaMemcpy(w.vx, v0.data(), v0.size() * 4, cudaMemcpyHostToDevice));
-        ck(cudaMemcpy(w.ax, a0.data(), a0.size() * 4, cudaMemcpyHostToDevice));
-        run_block<X>(b, nullptr, true, c, w, blas, nullptr);
+        for (int pass : {0, 1}) {
+            if (pass) P.reserve(P.bytes + (1 << 20));
+            w.init<X>(P, B, std::max(TV, n), std::max(TA, n), TC, b.tiles);
+            a = n < 0 ? w.audio(P, beside) : w;
+        }
+        w.TV = a.TV = TV;
+        w.TA = a.TA = TA;
+        ck(cudaMemcpy(w.vx, v1, v0.size() * sizeof(*v1), cudaMemcpyDeviceToDevice));
+        ck(cudaMemcpy(w.ax, a1, a0.size() * sizeof(*a1), cudaMemcpyDeviceToDevice));
+        run_block<X>(b, &b, 0, c, w, a, blas);
+        run_block<X>(b, nullptr, 1, c, w, a, blas);
         ck(cudaGetLastError());
-        V v = down(w.vx, v0.size());
-        const V a = down(w.ax, a0.size());
-        v.insert(v.end(), a.begin(), a.end());
+        V v = values((decltype(v1))w.vx, v0.size());
+        const V va = values((decltype(a1))w.ax, a0.size());
+        v.insert(v.end(), va.begin(), va.end());
         out.push_back(v);
     }
-    check(TV < TA ? "block, more audio tokens" : "block, more video tokens", out[0], out[1], 0);
+    ck(cudaStreamDestroy(beside));
+    const std::string s = TV < TA ? "blocks, more audio tokens" : "blocks, more video tokens";
+    check(s.c_str(), out[0], out[1], 0);
+    if (out.size() > 2) check((s + ", 2 streams").c_str(), out[2], out[0], 0);
 }
 // After a failed allocation we hand the clip over to ggml, which must not find our error.
 static void failed_allocation() {
@@ -250,12 +303,11 @@ static void failed_allocation() {
 }
 
 template <class X>
-static void kernels(const char* format) {
+static void kernels(const char* format, int type) {
     using ltx25::input_size;
     constexpr bool kBF16 = std::is_same<X, bf16>::value;
-    // Twice cuBLAS's own error: 2.4e-6 on an L40S against the same sums in 64 bits (the "cuBLAS alone" line). The
-    // tensor cores round a sum of BF16 products to F32 at every step; their int8 sums are exact.
-    const double exact = kBF16 ? 5e-6 : 2e-6;
+    const bool kquants = ltx25::is_kquant(type);
+    const double exact = 2e-6;
     printf("-- %s weights\n", format);
     ltx25::Blas blas;
     blas.open();
@@ -269,7 +321,8 @@ static void kernels(const char* format) {
         float at(int r, int d) const { return tab[d] + mod[(size_t)r * D + d]; }
     } scale, shift, gate;
     for (Mod* m : {&scale, &shift, &gate}) m->ada = {up(m->tab), up(m->mod), D, up(row)};
-    const V x = rnd((size_t)N * D, 2.f);
+    V x = rnd((size_t)N * D, 2.f);
+    if (kBF16) x = dense(input<bf16>(x, N, D), N, D);
     V nx(x.size());
     for (int n = 0; n < N; ++n) {
         double ms = 0;
@@ -285,7 +338,7 @@ static void kernels(const char* format) {
                 y[(size_t)n * D + d] = nx[(size_t)n * D + d] * (1.f + scale.at(row[n], d)) + shift.at(row[n], d);
         const NormOut out{scale.ada, shift.ada, o};
         if (kBF16)
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState{up(x), D}, D, 1, out, NormOut{});
+            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState<bf16>{(bf16*)state<X>(x), D}, D, 1, out, NormOut{});
         else
             ltx_norm_mod<X, true><<<N, 128>>>(up(x), D, 1, out, NormOut{});
         check("norm + modulation", dense(down(o, input_size<X>(N, D)), N, D), dense(input<X>(y, N, D), N, D), 1e-3);
@@ -293,9 +346,32 @@ static void kernels(const char* format) {
     const std::vector<X> hx = input<X>(x, N, D);
     const X* gx = up(hx);
     const V dx = dense(hx, N, D);
-    float* y0 = dev<float>((size_t)N * 4 * D);
+    bf16* y0 = dev<bf16>((size_t)N * 4 * D);
     // Random weights of M rows: on the device, and the values they hold
     auto weights = [&](int M, V& dense_w) {
+        if (kquants) {
+            const size_t n = (size_t)(M + 127) / 128 * (D / 64);
+            KStage* t = dev<KStage>(n);
+            V stored;
+            const auto run = [&](auto* kernel) {
+                kernel<<<dim3((M + 127) / 128, D / 256), 128>>>((const uint4*)up(kquant(type, M, D, &stored)), t, M, D);
+            };
+            run(type == GGML_TYPE_Q5_K ? ltx_tile_k<5> : ltx_tile_k<4>);
+            auto tiles = down(t, n);
+            dense_w.resize((size_t)M * D);
+            float worst = 0;
+            for (int m = 0, at; m < M; ++m)
+                for (int k = 0; k < D; ++k) {
+                    const KStage& s = tile_at(tiles, m, k, D, at);
+                    const float d = __half2float(s.D[m & 127]);
+                    dense_w[(size_t)m * D + k] = s.v[at] * d;
+                    worst = std::fmax(worst, std::fabs(s.v[at] * d - stored[(size_t)m * D + k]) / d);
+                }
+            bad += !(worst < .6f);
+            printf("%-34s off by up to %.2f steps (limit 0.6) %s\n", "weights as int8", worst,
+                   worst < .6f ? "ok" : "FAILED");
+            return ltx25::Mat{t, M, D, type};
+        }
         const V w = rnd((size_t)M * D, .02f);
         if (kBF16) {
             const auto t = input<bf16>(w, M, D);
@@ -307,40 +383,55 @@ static void kernels(const char* format) {
         return ltx25::Mat{up(tiles<WStage>(q)), M, D};
     };
     auto gemm = [&](const ltx25::Mat& a, auto e) {
-        if (kBF16) {
+        if constexpr (kBF16) {
             blas.run(a, gx, y0, N, false, nullptr);
             ltx_epilogue<<<N, 128>>>(y0, a.M, 0, e);
-        } else
+        } else if (kquants)
+            ltx_gemm_k<<<(a.M + 127) / 128 * ((N + 127) / 128), 256, sizeof(KSh)>>>((const KStage*)a.w, (const XStage*)gx,
+                                                                                    a.M, N, D, e);
+        else
             ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh)>>>(
                 (const WStage*)a.w, (const XStage*)gx, a.M, N, D, e);
+    };
+    // What a BF16 GEMM returns is checked here against the sums y. Then it takes their place, so that the kernels which
+    // read it are checked without the error of the rounding.
+    auto rounded = [&](const ltx25::Mat& a, V& y) {
+        if (!kBF16) return;
+        blas.run(a, gx, y0, N, false, nullptr);
+        const V got = dense(down(y0, y.size()), N, a.M);
+        check("cuBLAS alone (BF16)", got, y, 2.5e-3);
+        LTX_CK(cudaMemset(y0, 0, y.size() * 2));
+        blas.part(a, gx, y0, 0, 128, false, nullptr);
+        blas.part(a, gx, y0, 128, N - 128, false, nullptr);
+        check("cuBLAS in two parts (BF16)", dense(down(y0, y.size()), N, a.M), y, 2.5e-3);
+        y = got;
     };
     {
         const int M = D;
         V w;
         const ltx25::Mat a = weights(M, w);
         const V bias = rnd(M);
-        const V r0 = rnd((size_t)N * M, 3.f);
-        float* r = up(r0);
+        auto* r = state<X>(rnd((size_t)N * M, 3.f));
+        const V r0 = values(r, (size_t)N * M);
         V y = matmul(w, dx, M, N, D);
-        if (kBF16) {
-            blas.run(a, gx, y0, N, false, nullptr);
-            check("cuBLAS alone", down(y0, y.size()), y, exact);
-        }
+        rounded(a, y);
         for (int n = 0; n < N; ++n)
             for (int m = 0; m < M; ++m)
                 y[(size_t)n * M + m] = r0[(size_t)n * M + m] + (y[(size_t)n * M + m] + bias[m]) * gate.at(row[n], m);
+        if (kBF16) y = dense(input<bf16>(y, N, M), N, M);
         gemm(a, EpiResid{r, M, up(bias), gate.ada});
-        check("GEMM + bias + gate + residual", down(r, r0.size()), y, exact);
+        // BF16: a few sums lie so close to the middle of two values that they round to the other one
+        check("GEMM + bias + gate + residual", values(r, r0.size()), y, kBF16 ? 1e-4 : exact);
         if (kBF16) {  // the update and the norm after it in one launch: the same bits as in two
             const size_t n = (size_t)N * M;
             bf16* o[4];
             for (bf16*& p : o) p = dev<bf16>(n);
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState{r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
+            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState<bf16>{(bf16*)r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
                                                 NormOut{shift.ada, scale.ada, o[1]});
-            float* s = up(r0);
+            auto* s = state<X>(r0);
             ltx_norm_mod_bf16<true><<<N, 128>>>(FromGemm{y0, EpiResid{s, M, up(bias), gate.ada}}, M, 2,
                                                 NormOut{scale.ada, shift.ada, o[2]}, NormOut{shift.ada, scale.ada, o[3]});
-            check("residual + norm: residual", down(s, n), down(r, n), 0);
+            check("residual + norm: residual", values(s, n), values(r, n), 0);
             for (int i = 0; i < 2; ++i)
                 check("residual + norm: norm", dense(down(o[i + 2], n), N, M), dense(down(o[i], n), N, M), 0);
         }
@@ -352,6 +443,7 @@ static void kernels(const char* format) {
         const V bias = with_bias ? rnd(M, .1f) : V(M);
         X* o = dev<X>(input_size<X>(N, M));
         V y = matmul(w, dx, M, N, D);
+        if (with_bias) rounded(a, y);
         for (size_t i = 0; i < y.size(); ++i) {
             const float v = y[i] + bias[i % M];
             y[i] = .5f * v * (1.f + std::tanh(.7978845608028654f * (v + .044715f * v * v * v)));
@@ -368,7 +460,9 @@ static void kernels(const char* format) {
         const int T = N / 2;
         V w;
         const ltx25::Mat a = weights(M, w);
-        const V bias = rnd(M, .1f), y = matmul(w, dx, M, N, D);
+        const V bias = rnd(M, .1f);
+        V y = matmul(w, dx, M, N, D);
+        rounded(a, y);
         float *q = dev<float>((size_t)N * D), *k = dev<float>((size_t)N * D), *g = dev<float>((size_t)N * H);
         half* v = dev<half>((size_t)N * D);
         gemm(a, EpiProj{oq, ok, ov, og, D, DH, T, oq < 0 ? nullptr : q, ok < 0 ? nullptr : k, og < 0 ? nullptr : g,
@@ -398,7 +492,8 @@ static void kernels(const char* format) {
         V c(an.size()), s(an.size());
         for (size_t i = 0; i < an.size(); ++i) c[i] = std::cos(an[i]), s[i] = std::sin(an[i]);
         half *hq = dev<half>((size_t)N * D), *hk = dev<half>((size_t)N * D);
-        const NormRope a{up(x), up(w), up(c), up(s), hq, N, T, D};
+        auto rows = [&](const V& v, int row) { return kBF16 ? (const void*)up(input<bf16>(v, N, row)) : up(v); };
+        const NormRope a{rows(x, D), up(w), up(c), up(s), hq, N, T, D};
         NormRope b = a;
         b.out = hk;
         b.cs = b.sn = nullptr;
@@ -434,7 +529,7 @@ static void kernels(const char* format) {
         none.N = 0;
         ltx_qk_norm_rope<DH><<<N, 128>>>(whole, none, D);
         const V y0 = half_down(hq, yq.size());
-        wide.in = up(in) + D;
+        wide.in = kBF16 ? (const void*)(up(input<bf16>(in, N, row)) + D) : up(in) + D;
         wide.row = row;
         wide.bias = up(bias);
         wide.out = hk;
@@ -487,14 +582,16 @@ static void kernels(const char* format) {
     attention(std::integral_constant<int, 128>{}, "attention, 128 per head");
     attention(std::integral_constant<int, 64>{}, "attention, 64 per head");
     ck(cudaGetLastError());
-    block<X>(40, 150);
-    block<X>(150, 40);
+    block<X>(40, 150, type);
+    block<X>(150, 40, type);
 }
 
 int main() {
     ltx25::allow_shared_memory();
-    kernels<XStage>("Q8_0");
-    kernels<bf16>("BF16");
+    kernels<XStage>("Q8_0", GGML_TYPE_Q8_0);
+    kernels<bf16>("BF16", GGML_TYPE_BF16);
+    kernels<XStage>("Q4_K", GGML_TYPE_Q4_K);
+    kernels<XStage>("Q5_K", GGML_TYPE_Q5_K);
     failed_allocation();
     printf(bad ? "%d checks FAILED\n" : "all checks passed\n", bad);
     return bad != 0;

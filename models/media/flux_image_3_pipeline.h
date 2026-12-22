@@ -37,6 +37,7 @@ struct FluxImage3Tuning {
   bool map_cpu_text = false;          // stream the existing BF16 GGUF directly through the CPU text backend
   bool direct_vae_encode = false;     // reference images: convolutions without the im2col copy (nine times the input)
   bool bfloat16_matmuls = false;      // BF16 denoiser weights: BF16 tensor-core matmuls (FP32 accumulation on NVIDIA)
+  bool float16_sums = false;          // denoiser blocks: matmuls and attention with short F16 sums (fast_f16_sums.h)
   bool bfloat16_conditioning = false;  // time and modulation vectors rounded to BF16 as in the published BF16 pipeline
   bool fused_attention = false;       // denoiser attention as one flash-attention op (F16 K/V, FP32 scores and sums)
   bool cpu_repack = false;            // packed Q4_K/Q4_0 denoiser on a CPU: GGML CPU_REPACK GEMM layout (same types, other sum order)

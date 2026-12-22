@@ -1,0 +1,104 @@
+A start or end image that does not have the clip's size is resized like the publisher's: bilinear between the four stored values
+around each point, without averaging more of them, then cut around the middle. Before, a larger image was averaged in linear light
+and rounded to 8 bits, which put the first frame and the whole clip further from the publisher's. An image of the clip's size is
+unchanged.
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -202,70 +202,37 @@
+         return {};
+     }
+ 
+-    const int source_width = static_cast<int>(image.width);
++    // Fill the target and cut the rest around the middle, sampled like the publisher's torch.nn.functional.interpolate
++    // (bilinear, align_corners=False): between the four stored values around each point, without averaging more of them.
++    const int source_width  = static_cast<int>(image.width);
+     const int source_height = static_cast<int>(image.height);
+-    const int source_channels = static_cast<int>(image.channels);
+-    const float target_aspect = static_cast<float>(preprocess_width) /
+-                                static_cast<float>(preprocess_height);
+-    const float source_aspect = static_cast<float>(source_width) / static_cast<float>(source_height);
+-
+-    int crop_x = 0;
+-    int crop_y = 0;
+-    int crop_width = source_width;
+-    int crop_height = source_height;
+-    if (source_aspect > target_aspect) {
+-        crop_width = static_cast<int>(source_height * target_aspect);
+-        crop_x = (source_width - crop_width) / 2;
+-    } else if (source_aspect < target_aspect) {
+-        crop_height = static_cast<int>(source_width / target_aspect);
+-        crop_y = (source_height - crop_height) / 2;
+-    }
+-
+-    std::vector<uint8_t> cropped(static_cast<size_t>(crop_width) * crop_height * 3);
+-    for (int y = 0; y < crop_height; ++y) {
+-        for (int x = 0; x < crop_width; ++x) {
+-            const uint8_t* source = image.data +
+-                                    (static_cast<size_t>(crop_y + y) * source_width + crop_x + x) *
+-                                        source_channels;
+-            uint8_t* destination = cropped.data() +
+-                                   (static_cast<size_t>(y) * crop_width + x) * 3;
+-            for (int channel = 0; channel < 3; ++channel) {
+-                destination[channel] = source[std::min(channel, source_channels - 1)];
+-            }
+-        }
+-    }
+-
+-    std::vector<uint8_t> resized(static_cast<size_t>(preprocess_width) * preprocess_height * 3);
+-    if (crop_width == preprocess_width && crop_height == preprocess_height) {
+-        resized = std::move(cropped);
+-    } else if (!stbir_resize(cropped.data(),
+-                             crop_width,
+-                             crop_height,
+-                             0,
+-                             resized.data(),
+-                             preprocess_width,
+-                             preprocess_height,
+-                             0,
+-                             STBIR_TYPE_UINT8,
+-                             3,
+-                             STBIR_ALPHA_CHANNEL_NONE,
+-                             0,
+-                             STBIR_EDGE_CLAMP,
+-                             STBIR_EDGE_CLAMP,
+-                             STBIR_FILTER_BOX,
+-                             STBIR_FILTER_BOX,
+-                             STBIR_COLORSPACE_SRGB,
+-                             nullptr)) {
+-        return {};
+-    }
+-
++    const int channels      = static_cast<int>(image.channels);
++    const double scale      = std::max(static_cast<double>(preprocess_width) / source_width,
++                                       static_cast<double>(preprocess_height) / source_height);
++    const int full_width    = static_cast<int>(std::ceil(source_width * scale));
++    const int full_height   = static_cast<int>(std::ceil(source_height * scale));
++    struct Point {
++        int first, second;
++        float weight;
++    };
++    const auto sample = [](int position, int source, int full) {
++        const float at  = std::max(0.f, (position + 0.5f) * (static_cast<float>(source) / full) - 0.5f);
++        const int first = std::min(static_cast<int>(at), source - 1);
++        return Point{first, std::min(first + 1, source - 1), at - first};
++    };
+     sd::Tensor<float> tensor({preprocess_width, preprocess_height, 3, 1});
+     for (int y = 0; y < preprocess_height; ++y) {
++        const auto [top, bottom, down] = sample(y + (full_height - preprocess_height) / 2, source_height, full_height);
+         for (int x = 0; x < preprocess_width; ++x) {
+-            const uint8_t* pixel = resized.data() +
+-                                   (static_cast<size_t>(y) * preprocess_width + x) * 3;
++            const auto [left, right, across] = sample(x + (full_width - preprocess_width) / 2, source_width, full_width);
+             for (int channel = 0; channel < 3; ++channel) {
+-                tensor.index(x, y, channel, 0) = static_cast<float>(pixel[channel]) / 255.f;
++                const auto pixel = [&](int row, int column) {
++                    return static_cast<float>(image.data[(static_cast<size_t>(row) * source_width + column) * channels +
++                                                         std::min(channel, channels - 1)]);
++                };
++                const float above = pixel(top, left) * (1.f - across) + pixel(top, right) * across;
++                const float below = pixel(bottom, left) * (1.f - across) + pixel(bottom, right) * across;
++                tensor.index(x, y, channel, 0) = (above * (1.f - down) + below * down) / 255.f;
+             }
+         }
+     }

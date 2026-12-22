@@ -32,7 +32,7 @@ struct QwenImage21Reference {
 // The edit model preserves the source aspect ratio at the requested reference area.
 QwenImage21Extent qwen_image_21_reference_extent(QwenImage21Extent source, int output_resolution);
 
-// The device cannot hold what a request needs. With streamed denoising blocks a request needs about 13 GB less.
+// The device cannot hold what a request needs. Each denoising block that is streamed instead of kept there saves about 0.4 GB.
 class QwenImage21OutOfMemory : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;
@@ -49,8 +49,13 @@ class QwenImage21Pipeline {
                                bool stream_denoise_blocks = false, bool cache_edit_prefix = false,
                                bool transpose_attention_values = false, bool direct_vae_convolution = false,
                                bool bf16_denoise_gemm = false, bool flash_attention = false,
-                               bool accelerator_text = false);
+                               bool accelerator_text = false, bool float16_sums = false);
   ~QwenImage21Pipeline();
+
+  static constexpr int kDenoiseBlocks = 32;
+  // How many of the streamed denoising blocks the next requests stream; the others stay on the device until another call.
+  // Streams all of them when the device has no room for that. Frees the memory kept from the last request. Returns the number.
+  int stream_denoise_blocks(int count);
 
   // sigmas, before the resolution shift, replace the even schedule of `steps` steps.
   QwenImage21Output generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,

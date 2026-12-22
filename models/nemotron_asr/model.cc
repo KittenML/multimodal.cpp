@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -703,11 +704,19 @@ void Model::build_decoder(int streams, int window) {
 
 void Model::decode(std::span<DecoderState* const> states, const float* frames, int window, int32_t* ids) {
   const int streams = static_cast<int>(states.size());
-  if (!decoder_ || decoder_->streams != streams || decoder_->window != window) build_decoder(streams, window);
+  // The predictor multiplies one column per request. ggml's own CUDA kernel takes 4 to 16 columns and works in TF32
+  // even with NVIDIA_TF32_OVERRIDE=0, so with TF32 turned off such a step is padded to 17, which goes to cuBLAS. With
+  // TF32 allowed the padding changes no precision and costs about 8 % of the throughput of 8 to 32 requests.
+  static const bool tf32_off = [] {
+    const char* value = std::getenv("NVIDIA_TF32_OVERRIDE");
+    return value && std::strcmp(value, "0") == 0;
+  }();
+  const int columns = tf32_off && gpu() && streams > 3 && streams <= 16 ? 17 : streams;
+  if (!decoder_ || decoder_->streams != columns || decoder_->window != window) build_decoder(columns, window);
   Decoder& d = *decoder_;
-  std::vector<int32_t> tokens(streams);
-  std::vector<float> update(streams), lstm(static_cast<size_t>(4 * kState) * streams),
-      g(static_cast<size_t>(kState) * streams);
+  std::vector<int32_t> tokens(columns);
+  std::vector<float> update(columns), lstm(static_cast<size_t>(4 * kState) * columns),
+      g(static_cast<size_t>(kState) * columns);
   for (int b = 0; b < streams; ++b) {
     tokens[b] = states[b]->token;
     update[b] = states[b]->update;
@@ -719,11 +728,12 @@ void Model::decode(std::span<DecoderState* const> states, const float* frames, i
   set(d.update, update.data());
   set(d.state, lstm.data());
   set(d.g, g.data());
-  set(d.frames, frames);
+  // The padding columns' frames stay unset: nothing reads their results.
+  ggml_backend_tensor_set(d.frames, frames, 0, static_cast<size_t>(kState) * window * streams * sizeof(float));
   if (ggml_backend_graph_compute(backend_, d.graph) != GGML_STATUS_SUCCESS) {
     throw std::runtime_error("Nemotron decoder failed");
   }
-  ggml_backend_tensor_get(d.ids, ids, 0, ggml_nbytes(d.ids));
+  ggml_backend_tensor_get(d.ids, ids, 0, static_cast<size_t>(window) * streams * sizeof(int32_t));
   ggml_backend_tensor_get(d.next_state, lstm.data(), 0, ggml_nbytes(d.next_state));
   ggml_backend_tensor_get(d.next_g, g.data(), 0, ggml_nbytes(d.next_g));
   for (int b = 0; b < streams; ++b) {

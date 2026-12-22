@@ -85,7 +85,7 @@
             "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
           "cuda": {
-            "options": {"weight_storage": "packed", "float16_activations": false, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
+            "options": {"weight_storage": "packed", "float16_activations": false, "fused_attention": true, "float16_sums": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           }
         }
       }
@@ -155,7 +155,7 @@
             "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": false, "bfloat16_matmuls": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
           "cuda": {
-            "options": {"weight_storage": "packed", "float16_activations": false, "bfloat16_matmuls": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
+            "options": {"weight_storage": "packed", "float16_activations": false, "bfloat16_matmuls": true, "fused_attention": true, "float16_sums": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           }
         }
       }
@@ -210,7 +210,7 @@
             "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
           "cuda": {
-            "options": {"weight_storage": "packed", "float16_activations": false, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
+            "options": {"weight_storage": "packed", "float16_activations": false, "fused_attention": true, "float16_sums": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           }
         }
       }
@@ -288,7 +288,7 @@
             "queue_timeout_ms": 60000,
             "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
-          "cuda": {"options": {"weight_storage": "packed", "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}},
+          "cuda": {"options": {"weight_storage": "packed", "fused_attention": true, "float16_sums": true, "direct_vae_encode": true, "bfloat16_conditioning": true}},
           "metal": {
             "queue_timeout_ms": 600000,
             "options": {"device": "MTL0", "weight_storage": "packed", "pin_text_weights": null}
@@ -361,7 +361,7 @@
             "queue_timeout_ms": 60000,
             "options": {"device": "ROCm0", "weight_storage": "packed", "float16_activations": true, "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}
           },
-          "cuda": {"options": {"weight_storage": "packed", "fused_attention": true, "direct_vae_encode": true, "bfloat16_conditioning": true}},
+          "cuda": {"options": {"weight_storage": "packed", "fused_attention": true, "float16_sums": true, "direct_vae_encode": true, "bfloat16_conditioning": true}},
           "metal": {
             "queue_timeout_ms": 600000,
             "options": {"device": "MTL0", "weight_storage": "packed", "pin_text_weights": null}
