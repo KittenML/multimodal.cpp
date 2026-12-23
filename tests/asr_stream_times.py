@@ -71,7 +71,7 @@ def main(server):
             both = json.loads(post(port, [520000, 8000]))["transcripts"]
             assert [file["text"] for file in both] == [whole["text"], timed["text"]], both
             # 100 samples a second make a small file of a very long recording.
-            assert "longer than one hour" in post(port, [360100], rate=100, status=400)
+            assert "longer than 4 hours" in post(port, [1440100], rate=100, status=400)
         finally:
             process.terminate()
             process.wait(timeout=10)

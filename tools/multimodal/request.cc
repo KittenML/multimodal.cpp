@@ -405,7 +405,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
 
     httplib::Client client("127.0.0.1", port);
     client.set_connection_timeout(2, 0);
-    client.set_read_timeout(3600, 0);
+    client.set_read_timeout(asr ? 4 * 3600 + 20 : 3600, 0);  // the runner allows a recording as long as it lasts
     client.set_write_timeout(30, 0);
     client.set_keep_alive(false);
     const auto start = Clock::now();
