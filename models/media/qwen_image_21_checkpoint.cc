@@ -170,13 +170,16 @@ struct QwenImage21Checkpoint::Storage {
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{nullptr, &ggml_backend_buffer_free};
   std::unique_ptr<ggml_context, decltype(&ggml_free)> host{nullptr, &ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> host_buffer{nullptr, &ggml_backend_buffer_free};
+  // The streamed blocks' norm scales: apart, because they are widened while the matrices above may be the file's own bytes.
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> scales{nullptr, &ggml_free};
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> scales_buffer{nullptr, &ggml_backend_buffer_free};
   std::vector<ggml_tensor*> host_blocks;
   // Host blocks that also have a copy on the device, and which ones have not.
   std::unique_ptr<ggml_context, decltype(&ggml_free)> copies{nullptr, &ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> copies_buffer{nullptr, &ggml_backend_buffer_free};
   std::vector<QwenImage21BlockWeights> device_blocks;
   std::vector<bool> staged_blocks;
-  std::unique_ptr<MiniMaxH3Weights> mapped;
+  std::unique_ptr<MiniMaxH3Weights> mapped, pinned;  // Metal streams from the mapping; other devices from page-locked copies
   std::array<ggml_tensor*, 9> slot{};
   std::array<bool, 9> slot_bfloat16{};  // which positions are F16 on the device and BF16 on the host
   QwenImage21BlockWeights staged{};
@@ -224,6 +227,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     }
   }
   auto* tensors = storage_->context.get();
+  const auto place = [&](int64_t rows) { return rows == 1 && tensors == storage_->host.get() ? storage_->scales.get() : tensors; };
   const auto weight = [&](const std::string& name, int64_t width, int64_t rows) {
     // One-dimensional weights (norm scales) are always expanded to float32, as before.
     const auto type_for = [&](bool one_dimensional, ggml_type stored) {
@@ -246,7 +250,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
         std::fprintf(stderr, "{\"event\":\"route_fallback\",\"model\":\"qwen-image-2.1\",\"detail\":\"transformer GGUF holds "
                              "%s weights; the GGML graph reads them as stored\"}\n", ggml_type_name(record.type));
       }
-      auto* tensor = ggml_new_tensor_2d(tensors, type, width, rows);
+      auto* tensor = ggml_new_tensor_2d(place(rows), type, width, rows);
       ggml_set_name(tensor, name.c_str());
       locations.push_back({tensor, &gguf_file, record.offset, record.bytes, record.type, transformer});
       return tensor;
@@ -265,7 +269,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     const auto end = record.at("data_offsets").at(1).get<uint64_t>();
     if (start > end || end > shard.file_size - shard.data_start || end - start != bytes)
       throw std::runtime_error("Qwen Image 2.1 checkpoint tensor exceeds its shard for " + name);
-    auto* tensor = ggml_new_tensor_2d(tensors, type_for(shape.size() == 1, GGML_TYPE_BF16), width, rows);
+    auto* tensor = ggml_new_tensor_2d(place(rows), type_for(shape.size() == 1, GGML_TYPE_BF16), width, rows);
     ggml_set_name(tensor, name.c_str());
     locations.push_back({tensor, &shard.file, shard.data_start + start, bytes, GGML_TYPE_BF16, transformer / filename});
     return tensor;
@@ -281,9 +285,14 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
                  weight("norm_out.linear.weight", kChannels, kChannels),
                  weight("proj_out.weight", kChannels, 64)};
   const auto resident = locations.size();
+  const auto as_stored = [](const WeightLocation& location) {
+    return location.tensor->type == location.stored ||
+           (location.tensor->type == GGML_TYPE_F16 && location.stored == GGML_TYPE_BF16);
+  };
   if (stream_blocks) {
     storage_->host.reset(ggml_init({512 * ggml_tensor_overhead(), nullptr, true}));
-    if (!storage_->host) throw std::runtime_error("could not allocate Qwen Image 2.1 staged block metadata");
+    storage_->scales.reset(ggml_init({128 * ggml_tensor_overhead(), nullptr, true}));
+    if (!storage_->host || !storage_->scales) throw std::runtime_error("could not allocate Qwen Image 2.1 staged block metadata");
     tensors = storage_->host.get();
     // Measured on ROCm (RX 7900 XTX: peak RSS 28,278 -> 15,068 MiB, 13% faster, identical PNG); other backends keep F32.
     const auto* backend_name = backend ? ggml_backend_name(backend) : nullptr;
@@ -321,9 +330,26 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     storage_->staged = block_weights(slot);
     // Page-locked host memory lets each block upload run at full PCIe bandwidth and asynchronously.
     auto* device = ggml_backend_get_device(backend);
-    if (auto* pinned = ggml_backend_dev_host_buffer_type(device)) {
-      storage_->host_buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(storage_->host.get(), pinned));
-      if (!storage_->host_buffer) throw std::runtime_error("Qwen Image 2.1 staged host weights do not fit in memory");
+    auto* pinned = ggml_backend_dev_host_buffer_type(device);
+    const auto matrix = [](const WeightLocation& location) { return location.tensor->ne[1] > 1; };
+    if (pinned) {
+      storage_->scales_buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(storage_->scales.get(), pinned));
+      const auto host = locations.begin() + resident;
+      if (std::all_of(host, locations.end(), [&](const auto& location) { return !matrix(location) || as_stored(location); })) {
+        // Threads read the file into ordinary memory and lock it once: the driver's allocator took 9 s for these 13 GiB.
+        const auto path = gguf ? transformer : transformer / "diffusion_pytorch_model.safetensors.index.json";
+        storage_->pinned = std::make_unique<MiniMaxH3Weights>(path);
+        storage_->pinned->pin(pinned, [](std::string_view name) {
+          return name.starts_with("transformer_blocks.") && name.find(".norm_") == std::string_view::npos;
+        }, false);
+        for (auto at = host; at != locations.end(); ++at)
+          if (matrix(*at)) at->tensor->data = const_cast<uint8_t*>(storage_->pinned->at(at->tensor->name).data);
+        locations.erase(std::remove_if(host, locations.end(), matrix), locations.end());
+      } else {
+        storage_->host_buffer.reset(ggml_backend_alloc_ctx_tensors_from_buft(storage_->host.get(), pinned));
+      }
+      if (!storage_->scales_buffer || !(storage_->pinned || storage_->host_buffer))
+        throw std::runtime_error("Qwen Image 2.1 staged host weights do not fit in memory");
     } else {
       auto* registry = ggml_backend_dev_backend_reg(device);
       if (!registry || std::string_view(ggml_backend_reg_name(registry)) != "MTL")
@@ -348,10 +374,6 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   }
   // BF16 values that become F16 on the device cross the bus as they are.
   std::vector<ggml_tensor*> bfloat16_bytes;
-  const auto as_stored = [](const WeightLocation& location) {
-    return location.tensor->type == location.stored ||
-           (location.tensor->type == GGML_TYPE_F16 && location.stored == GGML_TYPE_BF16);
-  };
   for (const auto& location : locations)
     if (location.tensor->buffer == storage_->buffer.get() && as_stored(location) && location.tensor->type != location.stored)
       bfloat16_bytes.push_back(location.tensor);
@@ -468,7 +490,7 @@ const QwenImage21BlockWeights& QwenImage21Checkpoint::device_block(size_t index)
 
 bool QwenImage21Checkpoint::stage_blocks(int count) {
   auto& state = *storage_;
-  if (!state.host_buffer || count < 0 || count > kBlocks) throw std::invalid_argument("invalid number of staged Qwen Image blocks");
+  if (!state.scales_buffer || count < 0 || count > kBlocks) throw std::invalid_argument("invalid number of staged Qwen Image blocks");
   if (staged_blocks() == count) return true;
   state.copies_buffer.reset();
   state.copies.reset(ggml_init({kBlocks * state.slot.size() * ggml_tensor_overhead(), nullptr, true}));

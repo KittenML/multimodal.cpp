@@ -231,7 +231,7 @@ class MiniMaxH3Weights::Mapping {
 
   // Moves the selected tensors into page-locked memory. Several threads read, because one cannot keep up with a fast disk
   // or the page cache.
-  void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected) {
+  void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected, bool huge_pages = true) {
     constexpr size_t kPart = size_t(64) << 20;
     struct Part {
       const Shard* shard;
@@ -268,7 +268,7 @@ class MiniMaxH3Weights::Mapping {
       // It asks for huge pages. With most of the memory holding file pages the kernel would have to clear room for each of
       // them, at a tenth of the speed.
       struct sysinfo memory{};
-      if (sysinfo(&memory) == 0 && uint64_t(memory.freeram) * memory.mem_unit < total + total / 4)
+      if (!huge_pages || (sysinfo(&memory) == 0 && uint64_t(memory.freeram) * memory.mem_unit < total + total / 4))
         madvise(arena->data, total, MADV_NOHUGEPAGE);
 #endif
       fill(arena->data);
@@ -390,8 +390,9 @@ MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool relea
   mapping_->read(path);
   if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
-void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected) {
-  mapping_->pin(pinned_host, selected);
+void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected,
+                           bool huge_pages) {
+  mapping_->pin(pinned_host, selected, huge_pages);
 }
 bool MiniMaxH3Weights::mapped(const MiniMaxH3Weight& source) const { return mapping_->mapped(source); }
 MiniMaxH3Weights::~MiniMaxH3Weights() = default;
