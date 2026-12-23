@@ -21,6 +21,7 @@ namespace {
 constexpr int kSampleRate = 16000;
 constexpr int kMinimumSamples = 8000;
 constexpr int kMaxNewTokens = 448;
+constexpr size_t kCutRadius = 5 * kSampleRate;  // a cut is at most this far from the chunk length, and no chunk is shorter
 
 std::runtime_error kasr_error(std::string_view operation) {
   const char* error = kasr_last_error();
@@ -135,10 +136,9 @@ kasr_load_tuning load_tuning(const json::Value& values) {
 }
 
 size_t quiet_boundary(const std::vector<float>& samples, size_t start, size_t target) {
-  constexpr size_t radius = 5 * kSampleRate;
   constexpr size_t window = kSampleRate / 10;
-  const size_t left = std::max(start, target - radius);
-  const size_t right = std::min(samples.size(), target + radius);
+  const size_t left = std::max(start, target - kCutRadius);
+  const size_t right = std::min(samples.size() - kCutRadius, target + kCutRadius);
   if (right - left <= window) return target;
 
   double sum = 0.0;
@@ -204,6 +204,7 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   }
   if (const auto count = thread_count(options, "threads_batch")) params.n_threads_batch = count;
   params.use_gpu = device_kind != MM_DEVICE_CPU;
+  if (device_kind == MM_DEVICE_METAL) parallel_chunks_ = 1;  // not measured there yet
   params.audio_window = 0;  // The pinned publisher uses whole-clip SDPA for one clip.
   const auto decoder_utf8 = decoder.u8string();
   const auto encoder_utf8 = encoder.u8string();
@@ -234,10 +235,11 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
 }
 
 json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, const std::string& hint,
-                                const std::string& prompt, double max_chunk_sec,
+                                const std::string& prompt, double max_chunk_sec, int32_t parallel_chunks,
                                 const std::function<bool()>& cancelled, int64_t stream_id,
                                 const std::function<void(const std::string&)>& partial,
-                                std::vector<int32_t>* stream_draft) const {
+                                std::vector<int32_t>* stream_draft,
+                                const std::function<void(const json::Value&, int64_t)>& chunk_done) const {
   if (stream_id != 0 && max_chunk_sec > 0)
     throw std::invalid_argument("KittenASR streaming does not support chunking");
   const auto language = canonical_language(hint);
@@ -267,7 +269,6 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
   std::string tail = "<|im_end|>\n<|im_start|>assistant\n";
   if (!language->empty()) tail += "language " + *language + "<asr_text>";
   std::vector<float> padded;
-  std::string stitched, detected, previous_language;
   const auto infer = [&](size_t start, size_t end) {
     if (cancelled()) throw std::runtime_error("KittenASR request cancelled between chunks");
     const float* samples = input->data() + start;
@@ -305,10 +306,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
           const size_t open = raw.rfind('[');
           if (open != std::string::npos && raw.find(']', open) == std::string::npos) raw.resize(open);
         }
-        const auto part = decode_result(raw, *language, prompt, enriched_);
-        const auto text = stitched + part.string_or(enriched_ ? "enrich_text" : "text", "");
-        const auto current = transcription_result(text, detected, prompt, enriched_);
-        partial(current.string_or("text", ""));
+        partial(decode_result(raw, *language, prompt, enriched_).string_or("text", ""));
       };
     }
     const auto callback = [](const int32_t* tokens, int32_t count, void* user) -> int32_t {
@@ -342,21 +340,49 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
 
   const size_t chunk_size = max_chunk_sec > 0 ? size_t(max_chunk_sec * kSampleRate) : input->size();
   if (input->size() <= chunk_size) return infer(0, input->size());
-  for (size_t start = 0; start < input->size();) {
+  std::vector<std::pair<size_t, size_t>> chunks;
+  for (size_t start = 0; start < input->size(); start = chunks.back().second) {
     const size_t remaining = input->size() - start;
-    const size_t end = remaining <= chunk_size ? input->size() : quiet_boundary(*input, start, start + chunk_size);
-    auto part = infer(start, end);
-    if (part.get("error")) return part;
-    stitched += part.string_or(enriched_ ? "enrich_text" : "text", "");
-    const auto current_language = part.string_or("language", "");
-    if (!current_language.empty() && current_language != previous_language) {
-      if (!detected.empty()) detected += ',';
-      detected += current_language;
-      previous_language = current_language;
-    }
-    start = end;
+    chunks.emplace_back(start, remaining <= chunk_size + kCutRadius ? input->size() : quiet_boundary(*input, start, start + chunk_size));
   }
-  return transcription_result(stitched, detected, prompt, enriched_);
+
+  // Advance several chunks in every decode step, unless the caller wants each chunk's text while it grows.
+  std::vector<json::Value> parts;
+  if (!parallel_chunks) parallel_chunks = parallel_chunks_;
+  if (parallel_chunks > 1 && !partial) {
+    std::vector<const float*> samples;
+    std::vector<int32_t> counts;
+    for (const auto& [start, end] : chunks) {
+      samples.push_back(input->data() + start);
+      counts.push_back(static_cast<int32_t>(end - start));
+    }
+    if (counts.back() < kMinimumSamples) {  // only the last chunk can be this short
+      padded.assign(samples.back(), samples.back() + counts.back());
+      padded.resize(kMinimumSamples, 0.0f);
+      samples.back() = padded.data();
+      counts.back() = kMinimumSamples;
+    }
+    const std::vector<int32_t> budgets(chunks.size(), kMaxNewTokens);
+    std::vector<kasr_result> results(chunks.size());
+    const auto proceed = [](const int32_t*, int32_t, void* user) -> int32_t {
+      return !(*static_cast<const std::function<bool()>*>(user))();
+    };
+    if (kasr_transcribe_batch_progress(engine_.get(), static_cast<int32_t>(chunks.size()), samples.data(),
+                                       counts.data(), head.c_str(), tail.c_str(), budgets.data(), parallel_chunks,
+                                       proceed, const_cast<std::function<bool()>*>(&cancelled), results.data())) {
+      for (const auto& result : results)
+        parts.push_back(result.finish == 2 ? decode_error("KittenASR decoder context exhausted")
+                                           : decode_result(result.text ? result.text : "", *language, prompt, enriched_));
+    } else if (!cancelled()) {
+      // Most often the memory for several chunks is missing. One chunk at a time needs none on top.
+      std::fprintf(stderr, "KittenASR decodes this upload one chunk at a time: %s\n", kasr_last_error());
+    }
+  }
+  for (size_t i = 0;; ++i) {
+    auto part = parts.empty() ? infer(chunks[i].first, chunks[i].second) : std::move(parts[i]);
+    if (part.get("error") || i + 1 == chunks.size()) return part;
+    chunk_done(part, static_cast<int64_t>(chunks[i].second) * 1000 / kSampleRate);
+  }
 }
 
 void Runtime::release_stream(int64_t stream_id) const {

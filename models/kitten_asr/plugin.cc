@@ -17,12 +17,14 @@
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/registry.h"
+#include "vc/transcript.h"
 
 namespace {
 using vc::Status;
 constexpr int kSampleRate = 16000;
-constexpr int kMaxDuration = 60;
+constexpr int kMaxDuration = 60;  // of one chunk or stream
 constexpr int kMaxChunkedDuration = 600;
+constexpr int kDefaultChunk = 30;
 constexpr uint32_t kCaps = MM_CAP_ASR | MM_CAP_LANGUAGE_DETECT | MM_CAP_AUDIO_STREAM_IN;
 constexpr size_t kFirstSnapshotSamples = kSampleRate / 2;
 constexpr size_t kSnapshotIntervalSamples = kSampleRate;
@@ -34,6 +36,7 @@ struct Job {
   std::string language;
   std::string prompt;
   double max_chunk_sec;
+  int32_t parallel_chunks;
   std::vector<float> pcm;
   int32_t cancellation = MM_OK;
   bool partial = false;  // upload SSE asks for partial transcript text
@@ -62,7 +65,8 @@ class Instance final : public vc::ModelInstance {
     out->task = MM_TASK_ASR;
     out->caps = kCaps;
     out->sample_rate = kSampleRate;
-    out->max_audio_s = kMaxDuration;
+    // Longer recordings come in pieces of as many chunks as are decoded together, so that other requests run in between.
+    out->max_audio_s = std::max(kMaxDuration, runtime_->parallel_chunks() * kDefaultChunk);
   }
 
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& req) override {
@@ -71,24 +75,32 @@ class Instance final : public vc::ModelInstance {
         req.sample_rate < 8000 || req.sample_rate > 48000)
       return Status::Error(MM_ERR_INVALID_AUDIO, "expected mono float32 PCM at 8–48 kHz", "audio");
     const size_t samples = req.audio_len / sizeof(float);
-    double max_chunk_sec = 0;
+    double max_chunk_sec = samples > size_t(kMaxDuration) * req.sample_rate ? kDefaultChunk : 0;
+    int32_t parallel_chunks = 0;
     if (req.control_json) {
       vc::json::Value control;
       std::string error;
       if (!vc::json::parse(req.control_json, &control, &error) || !control.is_object())
         return Status::Error(MM_ERR_INVALID_REQUEST, "KittenASR control must be an object", "control");
-      const auto* value = control.get("max_chunk_sec");
-      if (control.obj.size() != 1 || !value)
-        return unsupported("KittenASR controls other than max_chunk_sec");
-      if (!value->is_number() || !std::isfinite(value->num) || value->num < 10 || value->num > 300)
-        return Status::Error(MM_ERR_INVALID_REQUEST, "max_chunk_sec must be between 10 and 300 seconds", "max_chunk_sec");
-      max_chunk_sec = value->num;
+      for (const auto& [name, value] : control.obj) {
+        if (name == "max_chunk_sec") {
+          if (!value.is_number() || !std::isfinite(value.num) || value.num < 10 || value.num > 300)
+            return Status::Error(MM_ERR_INVALID_REQUEST, "max_chunk_sec must be between 10 and 300 seconds", "max_chunk_sec");
+          max_chunk_sec = value.num;
+        } else if (name == "parallel_chunks") {
+          if (!value.is_number() || std::floor(value.num) != value.num || value.num < 1 || value.num > 16)
+            return Status::Error(MM_ERR_INVALID_REQUEST, "parallel_chunks must be an integer from 1 to 16", "parallel_chunks");
+          parallel_chunks = static_cast<int32_t>(value.num);
+        } else {
+          return unsupported("KittenASR controls other than max_chunk_sec and parallel_chunks");
+        }
+      }
     }
-    const int limit = max_chunk_sec > 0 ? kMaxChunkedDuration : kMaxDuration;
-    if (samples > size_t(limit) * req.sample_rate)
-      return Status::Error(MM_ERR_AUDIO_TOO_LONG, "maximum duration is " + std::to_string(limit) + " seconds", "audio");
+    if (samples > size_t(kMaxChunkedDuration) * req.sample_rate)
+      return Status::Error(MM_ERR_AUDIO_TOO_LONG,
+                           "maximum duration is " + std::to_string(kMaxChunkedDuration) + " seconds", "audio");
     auto job = std::make_shared<Job>(Job{handle.id, req.deadline_ns, req.sample_rate,
-        req.language ? req.language : "", req.prompt ? req.prompt : "", max_chunk_sec,
+        req.language ? req.language : "", req.prompt ? req.prompt : "", max_chunk_sec, parallel_chunks,
         std::vector<float>(samples)});
     job->partial = (req.flags & MM_REQ_PARTIAL_TEXT) != 0;
     std::memcpy(job->pcm.data(), req.audio, req.audio_len);
@@ -109,7 +121,7 @@ class Instance final : public vc::ModelInstance {
     if (req.deadline_ns > 0 && vc::monotonic_ns() >= req.deadline_ns)
       return Status::Error(MM_ERR_DEADLINE_EXCEEDED, "transcription deadline exceeded");
     auto job = std::make_shared<Job>(Job{handle.id, req.deadline_ns, req.sample_rate,
-        req.language ? req.language : "", req.prompt ? req.prompt : "", 0, {}});
+        req.language ? req.language : "", req.prompt ? req.prompt : "", 0, 1, {}});
     job->streaming = true;
     const char* draft = std::getenv("KITTEN_ASR_STREAM_DRAFT");
     job->reuse_draft = draft && std::strcmp(draft, "1") == 0;
@@ -257,20 +269,63 @@ class Instance final : public vc::ModelInstance {
 
   Status transcribe(Job& job, const std::vector<float>& pcm, bool final, vc::EventRecord* transcript,
                     bool* superseded, bool* yielded) {
-    std::string emitted;
+    std::string before;   // the text of the chunks that are done
+    std::string emitted;  // the part of the running chunk's text that was sent
+    int32_t chunk = 0;
+    int64_t start_ms = 0;
     const auto append = [&](const std::string& text) {
       if (!text.starts_with(emitted) || text.size() == emitted.size()) return;
       vc::EventRecord delta;
       delta.kind = MM_EVENT_TRANSCRIPT;
-      delta.text = text.substr(emitted.size());
-      delta.segment_index = 0;
+      delta.text = (emitted.empty() ? vc::joint(before, text) : "") + text.substr(emitted.size());
+      delta.segment_index = chunk;
       delta.is_final = 0;
       sink_->publish(job.id, std::move(delta));
       emitted = text;
     };
+    const auto complete = [&](const vc::json::Value& result, int64_t end_ms) {
+      const auto* text = result.get("text");
+      if (!text || !text->is_string()) throw std::runtime_error("KittenASR runtime returned no transcript field");
+      if (job.partial && !emitted.empty()) {
+        if (text->str.starts_with(emitted)) {
+          append(text->str);
+        } else {
+          // Final normalization of a pathological repetition can revise an earlier hypothesis.
+          // A correction is replacement text, never an append-only delta.
+          vc::EventRecord correction;
+          correction.kind = MM_EVENT_TRANSCRIPT;
+          correction.is_final = 0;
+          correction.t1_ms = end_ms;
+          vc::json::Value fields;
+          fields.type = vc::json::Value::Type::Object;
+          fields.obj.push_back({"partial_snapshot", result});
+          for (auto& [name, value] : fields.obj.back().second.obj)
+            if (name == "text") value.str = before + vc::joint(before, text->str) + text->str;
+          correction.fields_json = vc::json::dump(fields);
+          sink_->publish(job.id, std::move(correction));
+        }
+      }
+      transcript->kind = MM_EVENT_TRANSCRIPT;
+      transcript->text = text->str;
+      transcript->is_final = final;
+      transcript->segment_index = chunk;
+      transcript->t0_ms = start_ms;
+      transcript->t1_ms = end_ms;
+      transcript->fields_json = vc::json::dump(result);
+      if (chunk && text->str.empty()) transcript->kind = 0;  // a silent chunk is no segment
+    };
+    const auto chunk_done = [&](const vc::json::Value& result, int64_t end_ms) {
+      complete(result, end_ms);
+      ++chunk;
+      start_ms = end_ms;
+      emitted.clear();
+      if (transcript->text.empty()) return;
+      before += vc::joint(before, transcript->text) + transcript->text;
+      sink_->publish(job.id, std::move(*transcript));
+    };
     std::function<void(const std::string&)> partial;
     if (job.partial) partial = append;
-    auto result = runtime_->transcribe(pcm, job.rate, job.language, job.prompt, job.max_chunk_sec, [&] {
+    auto result = runtime_->transcribe(pcm, job.rate, job.language, job.prompt, job.max_chunk_sec, job.parallel_chunks, [&] {
       std::lock_guard lock(mutex_);
       if (job.cancellation != MM_OK || (job.deadline > 0 && vc::monotonic_ns() >= job.deadline)) return true;
       // Finishing a stale speculative decode is unnecessary once the complete, strictly larger window is queued.
@@ -288,38 +343,13 @@ class Instance final : public vc::ModelInstance {
         return true;
       }
       return false;
-    }, job.streaming ? static_cast<int64_t>(job.id) : 0, partial, job.reuse_draft ? &job.draft : nullptr);
+    }, job.streaming ? static_cast<int64_t>(job.id) : 0, partial, job.reuse_draft ? &job.draft : nullptr, chunk_done);
     if (const auto* error = result.get("error"); error && error->is_string()) {
       if (result.bool_or("invalid_language", false))
         return Status::Error(MM_ERR_INVALID_LANGUAGE, error->str, "language");
       return Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error->str);
     }
-    const auto* text = result.get("text");
-    if (!text || !text->is_string()) throw std::runtime_error("KittenASR runtime returned no transcript field");
-    if (job.partial && !emitted.empty()) {
-      if (text->str.starts_with(emitted)) {
-        append(text->str);
-      } else {
-        // Final normalization of a pathological repetition can revise an earlier hypothesis.
-        // A correction is replacement text, never an append-only delta.
-        vc::EventRecord correction;
-        correction.kind = MM_EVENT_TRANSCRIPT;
-        correction.is_final = 0;
-        correction.t1_ms = static_cast<int64_t>(pcm.size()) * 1000 / job.rate;
-        vc::json::Value fields;
-        fields.type = vc::json::Value::Type::Object;
-        fields.obj.push_back({"partial_snapshot", result});
-        correction.fields_json = vc::json::dump(fields);
-        sink_->publish(job.id, std::move(correction));
-      }
-    }
-    transcript->kind = MM_EVENT_TRANSCRIPT;
-    transcript->text = text->str;
-    transcript->is_final = final;
-    transcript->segment_index = 0;
-    transcript->t0_ms = 0;
-    transcript->t1_ms = static_cast<int64_t>(pcm.size()) * 1000 / job.rate;
-    transcript->fields_json = vc::json::dump(result);
+    complete(result, static_cast<int64_t>(pcm.size()) * 1000 / job.rate);
     return Status::Ok();
   }
 
@@ -433,7 +463,7 @@ class Instance final : public vc::ModelInstance {
         runtime_->release_stream(static_cast<int64_t>(job->id));
         streams_.erase(job->id);
       }
-      if (status.ok()) sink_->publish(job->id, std::move(transcript));
+      if (status.ok() && transcript.kind) sink_->publish(job->id, std::move(transcript));
       vc::EventRecord done;
       done.kind = MM_EVENT_DONE;
       done.status = status.code;

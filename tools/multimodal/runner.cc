@@ -791,6 +791,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
 #if defined(_WIN32)
     use_bundled_dlls(binary, launch_options);
 #endif
+    launch_options.environment["ED_LTX_STUCK_EXIT"] = std::to_string(runner_stuck_exit);
     if (runner == "gguf-asr" && options.backend == "cuda") {
         launch_options.environment["GGML_CUDA_MMQ_PREC"] = "q8";
     }
@@ -845,6 +846,13 @@ std::uint64_t runner_ram(const RunnerHandle& runner) {
     std::ifstream("/proc/" + std::to_string(runner.process_->pid) + "/statm") >> size >> resident;
     return resident * static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
 #endif
+}
+
+bool runner_stuck(const RunnerHandle& runner) {
+    if (!runner.process_) return false;
+    // Its sockets close first; giving 20 GB of GPU memory back takes the driver seconds.
+    for (int attempt = 0; attempt < 500 && runner_alive(runner); ++attempt) std::this_thread::sleep_for(20ms);
+    return !runner_alive(runner) && runner.process_->exit_code == runner_stuck_exit;
 }
 
 std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, std::string_view model,

@@ -83,7 +83,7 @@ bool check_cuda_runtime() {
 constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
-    "  run   <model[:precision]> [prompt|file] Run inference\n"
+    "  run   <model[:precision]> [text|file|-] Run inference\n"
     "  serve                                  Start the model router\n"
     "  ps                                     Models a running serve holds\n"
     "  stop  <model[:precision]>               Unload a model from serve\n"
@@ -92,6 +92,7 @@ constexpr std::string_view help =
     "  rm    <model[:precision]>               Remove cached weights\n"
     "  mcp                                    Tools for an assistant that starts this command\n\n"
     "Run options:\n"
+    "  -                   read the text or prompt from standard input\n"
     "  --in role=file      --set key=value    --task name\n"
     "  --device cpu|cuda:N|rocm:N|metal|iphone[:UDID]\n"
     "  --offload auto|none|SIZE\n"
@@ -399,6 +400,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       }
       if (prompt.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
         throw CliError(1, model->id + " needs text to speak", "pass nonblank text or a text file after the model name");
+      // Otherwise the model is downloaded and loaded first, and the request then fails as invalid JSON.
+      try {
+        static_cast<void>(json(prompt).dump());
+      } catch (const json::exception&) {
+        throw CliError(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
+      }
     }
     if (options.json && options.output == "-" && model->kind != "transcription") {
       throw CliError(1, "binary stdout cannot be combined with --json", "pass -o FILE to save the output");
@@ -554,14 +561,15 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (server && show_stages) std::cerr << "using    multimodal serve at " << address << '\n';
   const auto device_detail = label + " on " + device.label;
   // Starts this command's own model runner, unless one is kept from the recording before.
+  RunOptions run;
+  fs::path path;
   const auto load = [&] {
     json config = runner_config(*model, precision, device.backend, model_files);
     select_gpu(config, device.backend, device.index);
     auto& model_config = config["models"].at(0);
     if (options.threads != 0) set_threads(model_config, options.threads);
     set_offload(model_config, offload, device);
-    const auto path = started_before ? fs::path() : write_config(home, key, config);
-    RunOptions run;
+    if (!started_before) path = write_config(home, key, config);
     run.home = home;
     run.threads = options.threads;
     run.verbose = options.verbose;
@@ -621,13 +629,24 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       };
     }
   }
+  const auto request = [&] {
+    result = generate(*model, precision, server ? *server : runner.port, params, inputs, prompt, task, output,
+                      options.stream, options.json, options.verbose, progress, interrupted, audio_tap,
+                      server ? &target : nullptr);
+  };
   for (;;) {
     if (!server) load();
     generating = Clock::now();
     try {
-      result = generate(*model, precision, server ? *server : runner.port, params, inputs, prompt, task, output,
-                        options.stream, options.json, options.verbose, progress, interrupted, audio_tap,
-                        server ? &target : nullptr);
+      try {
+        request();
+      } catch (const RunnerConnectionError&) {
+        if (interrupted() || model->kind != "video" || !runner_stuck(runner)) throw;
+        std::cerr << runner_stuck_warning;
+        run.environment["ED_LTX_FUSED_DIT"] = "next";
+        runner = start_runner(precision.runner, path, run);
+        request();
+      }
       if (!phone_encoded.empty()) {
         const int code = encoder ? encoder->finish() : -1;
         std::error_code ignored;
@@ -650,7 +669,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;
       const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
       const bool invalid_input = response_error && (response_error->status == 400 || response_error->status == 422);
-      const auto failure = interrupted() || invalid_input ? std::nullopt : runner_request_failure(runner, id, connection_lost);
+      const auto* load_error = dynamic_cast<const RunnerError*>(&ex);  // the runner that should repeat the clip did not start
+      const auto failure = interrupted() || invalid_input ? std::nullopt
+                           : load_error                   ? std::optional(*load_error)
+                                                          : runner_request_failure(runner, id, connection_lost);
       if (!kept || !invalid_input || interrupted()) stop_runner(runner);
       if (interrupted()) {
         diagnostic("interrupted", "run the command again to retry");
