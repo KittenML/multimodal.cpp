@@ -146,6 +146,9 @@ class RunnerPool {
     double memory_gb = 0;
     std::list<socket_t> waiters;
     bool busy = false;
+    int requests = 0;  // admitted to the runner; busy also covers an unload
+    int seats = 1;     // requests the runner takes at once
+    bool loading = false;
     bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
     bool phone = false;
   };
@@ -192,12 +195,13 @@ class RunnerPool {
       lease->selecting = false;
     }
     Slot& slot = slots_[key];
-    if (slot.busy || !slot.waiters.empty()) {
+    if (!open(slot) || !slot.waiters.empty()) {
       if (waiting_ >= queue_limit_) overloaded();
       lease->waiter = slot.waiters.insert(slot.waiters.end(), client);
       ++waiting_;
     } else {
       slot.busy = true;
+      ++slot.requests;
     }
     lease->slot = &slot;
     return lease;
@@ -210,19 +214,34 @@ class RunnerPool {
     Slot& slot = *lease.slot;
     check_open();
     if (lease.waiter) {
-      while (!closing_ && (slot.busy || *lease.waiter != slot.waiters.begin()) && wire::is_socket_alive(client))
+      while (!closing_ && (!open(slot) || *lease.waiter != slot.waiters.begin()) && wire::is_socket_alive(client))
         changed_.wait_for(lock, disconnect_poll_interval);
       check_open();
       if (!wire::is_socket_alive(client))
         throw ServeError{499, "the client disconnected", "", "client_disconnected"};
       remove_waiter(lease);
       slot.busy = true;
+      ++slot.requests;
+      changed_.notify_all();  // the next waiter may fit too
     }
 
+    changed_.wait(lock, [&] { return !slot.loading; });  // two requests can find that the runner has died
+    check_open();
     if (slot.runner && runner_alive(*slot.runner)) {
       start = "warm";
     } else {
       start = "cold";
+      slot.loading = true;
+      struct Loaded {
+        RunnerPool& pool;
+        Slot& slot;
+        std::unique_lock<std::mutex>& lock;
+        ~Loaded() {
+          if (!lock.owns_lock()) lock.lock();
+          slot.loading = false;
+          pool.changed_.notify_all();
+        }
+      } const loaded{*this, slot, lock};
       if (slot.runner) unload(slot, lock);
       check_open();
       const bool convert = needs_conversion(model, precision);
@@ -266,6 +285,8 @@ class RunnerPool {
         options.files_dir = files_dir_;
         options.files = precision.files;
         const auto backend = entry.value("backend", "");
+        // An image runner that takes two requests encodes the next prompt while it computes an image.
+        slot.seats = model.kind == "image" ? entry.value("max_inflight", 1) : 1;
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
               ? "ROCm" + std::to_string(device.index) : device.backend;
@@ -382,6 +403,11 @@ class RunnerPool {
   }
 
  private:
+  // Whether the runner can take one more request now.
+  static bool open(const Slot& slot) {
+    return !slot.busy || (slot.runner && !slot.loading && !slot.unloading && slot.requests < slot.seats && runner_alive(*slot.runner));
+  }
+
   static bool idle(const Slot& slot) {
     return slot.runner && !slot.busy && slot.waiters.empty();
   }
@@ -478,7 +504,7 @@ class RunnerPool {
       remove_waiter(lease);
     } else {
       slot.last_used = Clock::now();
-      slot.busy = false;
+      if (--slot.requests == 0) slot.busy = false;
     }
     changed_.notify_all();
   }

@@ -25,14 +25,31 @@ inline bool has_fast_f16_sums(ggml_backend* backend) {
   return ask && ask(device);
 }
 
-// Lets a matmul over an F16 weight or a flash attention add up products in F16. The kernel takes rows of whole 64s, and a
+// Lets a matmul over an F16 weight, a flash attention or a convolution add up products in F16. The kernel takes rows of whole 64s, and a
 // single row (time, modulation) is no work for it.
 inline void allow_float16_sums(ggml_tensor* node) {
   const auto *weight = node->src[0], *input = node->src[1];
   const bool matmul = node->op == GGML_OP_MUL_MAT && weight->op == GGML_OP_NONE && weight->type == GGML_TYPE_F16 &&
                       weight->ne[0] % 64 == 0 && input->ne[1] > 1;
-  if ((matmul || node->op == GGML_OP_FLASH_ATTN_EXT) && !ggml_prec_set_acc(node, GGML_PREC_F16))
+  if ((matmul || node->op == GGML_OP_FLASH_ATTN_EXT || node->op == GGML_OP_CONV_2D) && !ggml_prec_set_acc(node, GGML_PREC_F16))
     throw std::runtime_error("GGML refused F16 sums");
+}
+
+// GGML runs the small operations around such products in the same kernels, if nothing else is placed on what a group reads
+// before its last operation is done. Names that input as one more source: for the SwiGLU of two products their input, for
+// attention heads behind a cached prefix the product they come from, or its input when they are not normalized.
+inline void keep_group_input(ggml_tensor* node) {
+  const auto product = [](const ggml_tensor* tensor) { return tensor && tensor->op == GGML_OP_MUL_MAT; };
+  if (node->op == GGML_OP_GLU && product(node->src[0]) && product(node->src[1]) && node->src[0]->src[1] == node->src[1]->src[1])
+    node->src[2] = node->src[0]->src[1];
+  if (node->op != GGML_OP_CONCAT || node->src[1]->op != GGML_OP_CPY) return;
+  bool normalized = false;
+  auto* heads = node->src[1]->src[0];
+  while (heads->op == GGML_OP_ROPE || heads->op == GGML_OP_MUL || heads->op == GGML_OP_RMS_NORM || heads->op == GGML_OP_RESHAPE) {
+    normalized |= heads->op == GGML_OP_RMS_NORM;
+    heads = heads->src[0];
+  }
+  if (product(heads)) node->src[2] = normalized ? heads : heads->src[1];
 }
 
 // Weights for those matmuls: F16 tensors that were filled with the BF16 values of the file, converted where they lie. F16

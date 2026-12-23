@@ -150,7 +150,7 @@ class Mirror(ThreadingHTTPServer):
 
 
 class Router:
-    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, mirror=False):
+    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, seats=None, mirror=False):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -162,6 +162,11 @@ class Router:
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": []}
+            path.write_text(json.dumps(manifest))
+        if seats is not None:
+            path = self.catalog / "flux.json"
+            manifest = json.loads(path.read_text())
+            manifest["precisions"]["q8_0"]["server_config"]["max_inflight"] = seats
             path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
@@ -509,6 +514,34 @@ def queue(router):
         assert response.read() == b"last"
         assert waiting.result(timeout=4)["port"] == first["port"]
     print("Same-runner request waited for the stream while an independent runner replied")
+
+
+def two_seats(router):
+    def image(prompt):
+        return expect_ok(router.request(IMAGES, {"model": "flux", "prompt": prompt}))
+
+    image("load")
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        try:
+            held = [executor.submit(image, "hold")]
+            time.sleep(0.2)
+            image("second")
+            assert not held[0].done(), "the runner answered one request while it held another"
+            held.append(executor.submit(image, "hold"))
+            time.sleep(0.2)
+            waiting = executor.submit(image, "third")
+            try:
+                waiting.result(timeout=0.2)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError("a third request went to a runner that takes two")
+        finally:
+            (router.state / "release").touch()
+        for request in (*held, waiting):
+            request.result(timeout=4)
+    assert len(router.starts("flux")) == 1
+    print("The runner had two requests at once and the third one waited")
 
 
 def overload(router):
@@ -1183,6 +1216,7 @@ def main():
         "keep_shared": (lambda router: keep_loaded(router, "0"), ["--max-memory", "100GB"], {}),
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {}),
+        "two_seats": (two_seats, [], {"seats": 2}),
         "overload": (overload, [], {"queue_limit": 24}),
         "trust": (trust, [], {}),
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
