@@ -47,7 +47,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Timestamps and subtitles
 
-Linux CPU supports word offsets in verbose JSON and segment offsets in SRT. ROCm returns word offsets and one segment per utterance.
+Linux CPU supports word offsets in verbose JSON. Save the transcript as `.srt` or `.vtt` for subtitles; long sentences are split into lines that fit on a screen. ROCm returns word offsets and one segment per utterance.
 
 ```sh
 multimodal run parakeet speech.wav --set timestamps=word -o words.verbose_json

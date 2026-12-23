@@ -35,9 +35,13 @@ void wait_for_release(const fs::path& state) {
     std::this_thread::sleep_for(10ms);
 }
 
-void stream(tcp::socket& socket, bool sse, const fs::path& state) {
+void stream(tcp::socket& socket, const std::string& kind, const fs::path& state) {
+  const bool sse = kind != "pcm";
   const std::string first = sse ? "data: first\n\n" : "first";
-  const std::string last = sse ? "data: last\n\n" : "last";
+  if (kind == "sse-memory") std::cerr << "cudaMalloc failed: out of memory\n";
+  const std::string last = kind == "sse-error" ? "data: {\"error\":{\"message\":\"no memory left\"},\"type\":\"error\"}\n\n"
+                           : kind == "sse-memory" ? "data: {\"error\":{\"message\":\"decode failed\"},\"type\":\"error\"}\n\n"
+                           : sse ? "data: last\n\n" : "last";
   http::response<http::empty_body> res{http::status::ok, 11};
   res.set(http::field::content_type, sse ? "text/event-stream" : "audio/pcm");
   res.set("X-Fake-Runner", "streaming");
@@ -49,15 +53,24 @@ void stream(tcp::socket& socket, bool sse, const fs::path& state) {
 
   wait_for_release(state);
 
-  net::write(socket, http::make_chunk(net::buffer(last)));
+  if (kind == "sse-stop") return;
+  // The blank line after the event may come in the next read.
+  const auto split = last.size() - (kind == "sse-memory");
+  net::write(socket, http::make_chunk(net::buffer(last.data(), split)));
+  if (split < last.size()) {
+    std::this_thread::sleep_for(100ms);
+    net::write(socket, http::make_chunk(net::buffer(last.data() + split, 1)));
+  }
   net::write(socket, http::make_chunk_last());
 }
 
 void serve(tcp::socket socket, const std::string& id, int port, const fs::path& state) {
   try {
     beast::flat_buffer buffer;
-    http::request<http::string_body> req;
-    http::read(socket, buffer, req);
+    http::request_parser<http::string_body> parser;
+    parser.body_limit(257u << 20);
+    http::read(socket, buffer, parser);
+    const auto req = parser.release();
     const std::string target(req.target());
     if (websocket::is_upgrade(req)) {
       websocket::stream<tcp::socket> ws(std::move(socket));
@@ -75,13 +88,14 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     json body = json::parse(req.body(), nullptr, false);
     const auto input = body.is_object() && body.contains("input") && body["input"].is_string()
         ? body["input"].get<std::string>() : "";
-    if (input == "sse" || input == "pcm") {
-      stream(socket, input == "sse", state);
+    if (input == "pcm" || input.starts_with("sse")) {
+      stream(socket, input, state);
       return;
     }
     if (body.is_object() && body.value("prompt", json()) == "hold") wait_for_release(state);
 
     if (input == "slow") {
+      std::ofstream(state / "slow");
       const auto deadline = Clock::now() + 5s;
       while (!fs::exists(state / "release") && Clock::now() < deadline)
         std::this_thread::sleep_for(10ms);
@@ -98,6 +112,10 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     } else if (input == "reject") {
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
+    } else if (input == "fail" || input == "memory") {
+      if (input == "memory") std::cerr << "cudaMalloc failed: out of memory\n";
+      res.result(http::status::internal_server_error);
+      res.body() = R"({"error":{"message":"decode failed","code":"media_generation_failed"}})";
     } else {
       std::ofstream(state / ("request-" + id), std::ios::app) << target << '\t' << input << '\n';
       res.body() = json({
@@ -141,7 +159,7 @@ int main(int argc, char** argv) {
       else if (arg == "--host" && i + 1 < argc) host = argv[++i];
       else if (arg == "--port" && i + 1 < argc) port = std::stoi(argv[++i]);
       else if ((arg == "--threads" || arg == "--drain-timeout-s" || arg == "--request-timeout-s" ||
-                arg == "--max-speech-body-mb" || arg == "--ffmpeg") && i + 1 < argc) ++i;
+                arg == "--max-body-mb" || arg == "--max-speech-body-mb" || arg == "--ffmpeg") && i + 1 < argc) ++i;
       else if (arg != "--allow-no-auth" && arg != "--exit-on-stdin-eof")
         throw std::runtime_error("unexpected argument " + arg);
     }

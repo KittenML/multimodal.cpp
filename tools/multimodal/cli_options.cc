@@ -53,6 +53,11 @@ std::filesystem::path utf8_path(std::string_view value) {
   return fs::path(std::u8string(value.begin(), value.end()));
 }
 
+std::string utf8(const fs::path& path) {
+  const auto text = path.u8string();
+  return {text.begin(), text.end()};
+}
+
 void check_cpu() {
 #ifdef MM_REQUIRE_AVX2
 #ifdef _MSC_VER
@@ -381,7 +386,7 @@ CliOptions parse_cli(int argc, char** argv) {
   const bool router = stop || options.command == "ps";  // talks to a running serve
   const bool model_command = run || options.command == "pull" || options.command == "rm" ||
                              options.command == "show";
-  if (!model_command && !serve && !list && !router) usage("unknown command '" + options.command + "'");
+  if (!model_command && !serve && !list && !router && options.command != "mcp") usage("unknown command '" + options.command + "'");
   bool has_positional = false;
   bool literal = false;
   for (int i = 2; i < argc; ++i) {
@@ -404,6 +409,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && run && (arg == "-o" || arg == "--output")) options.output = next();
     else if (!literal && run && arg == "--task") options.task = next();
     else if (!literal && run && arg == "--stream") options.stream = true;
+    else if (!literal && run && arg == "--play") options.play = true;
     else if (!literal && (run || serve) && arg == "--threads") {
       options.threads = number(next(), arg, 1, std::numeric_limits<int>::max());
     } else if (!literal && run && arg == "--in") options.inputs.push_back(assignment(next(), arg));
@@ -422,7 +428,8 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (run && !has_positional) {
       options.positional = std::move(arg);
       has_positional = true;
-    } else usage("unexpected argument '" + arg + "'");
+    } else if (run) options.more.push_back(std::move(arg));
+    else usage("unexpected argument '" + arg + "'");
   }
   if ((model_command || stop) && options.model.empty() && !options.help) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
