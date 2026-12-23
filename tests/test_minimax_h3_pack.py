@@ -43,16 +43,4 @@ with TemporaryDirectory() as folder:
     assert result.returncode == 0, result.stderr
     assert [row["tensors"] for row in json.loads(result.stdout)] == [1, 1, 1], result.stdout
     assert all((pack / name).read_bytes() == (source / name).read_bytes() for name in CONFIGS)
-
-# A q8_0 pack for NVIDIA GPUs also has the text encoder's layers in Q8_0, and nothing else of that file.
-sys.path.insert(0, str(CONVERTER.parent))
-try:
-    from gguf_retype import BF16, Q8_0, plan
-except ImportError:  # no NumPy
-    plan = None
-if plan:
-    types = {name: plan(BF16, name, (64, 64), Q8_0, False, only=r"^model\.language_model\.layers\.") for name in (
-        "model.language_model.layers.7.mlp.up_proj.weight", "model.language_model.layers.7.input_layernorm.weight",
-        "model.language_model.embed_tokens.weight", "model.visual.blocks.7.attn.qkv.weight")}
-    assert list(types.values()) == [Q8_0, BF16, BF16, BF16], types
 print("Incomplete MiniMax-H3-Image downloads are refused before conversion")

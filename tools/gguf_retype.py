@@ -7,8 +7,7 @@
 The key/value block and every non-weight tensor (norms, biases, convolutions, embeddings, tables, embedded files) are
 copied byte for byte. "Weights" are the 2-D matmul matrices (no norm/embedding/table/bias word in the name); only
 those move to bf16, f16, q8_0 or q4_k (--conv adds the 16-bit float convolutions). Target f32 also widens every other float or quantised tensor. A row length that
-is not a multiple of the block size stays as it is. --include REGEX adds tensors the name filter would skip, --only REGEX
-keeps all others as they are. Q8_0 and Q4_K use ggml's block layouts (Q4_K follows
+is not a multiple of the block size stays as it is. --include REGEX adds tensors the name filter would skip. Q8_0 and Q4_K use ggml's block layouts (Q4_K follows
 quantize_row_q4_K_ref: 20-step scale search per 32 values, 6-bit scales and minimums). Needs numpy; a quantised
 source also needs `pip install gguf`.
 """
@@ -175,9 +174,9 @@ def eligible(name, dims, include=None):
         (not SKIP.search(name.lower()) or include is not None and re.search(include, name))
 
 
-def plan(kind, name, dims, target, widen, include=None, conv=None, only=None):
+def plan(kind, name, dims, target, widen, include=None, conv=None):
     """The type a tensor is written as."""
-    if kind not in BLOCK or (only and not re.search(only, name)):
+    if kind not in BLOCK:
         return kind  # integers, embedded files
     if widen:
         return F32
@@ -198,12 +197,12 @@ def encode(x, kind):
     return {BF16: pack_bf16, Q8_0: pack_q8_0, Q4_K: pack_q4_k}[kind](np.ascontiguousarray(x, np.float32))
 
 
-def retype(source, output, precision, include=None, conv=None, like=None, only=None):
+def retype(source, output, precision, include=None, conv=None, like=None):
     g = Gguf(source)
     shape = {n: k for n, _, k, _ in Gguf(like).tensors} if like else None
     target = TARGETS[precision]
     widen = target == F32
-    types = [plan(kind, name, dims, target, widen, include, conv, only) for name, dims, kind, _ in g.tensors]
+    types = [plan(kind, name, dims, target, widen, include, conv) for name, dims, kind, _ in g.tensors]
     if shape and target in (Q8_0, Q4_K):  # only the tensors the template holds at a block type
         types = [t if shape.get(n, F32) in (Q8_0, Q4_K, Q4_0, Q5_0) or t == k else k for (n, _, k, _), t in zip(g.tensors, types)]
     if shape and target == BF16:  # keep tensors the model's F16 layout requires in F32
@@ -263,12 +262,11 @@ def main():
     parser.add_argument("--conv", choices=("bf16", "f16"), help="also store 3-D and 4-D float weights (convolutions) as this type")
     parser.add_argument("--like", help="same-model GGUF template for block quantization or F16-to-BF16 tensor placement")
     parser.add_argument("--include", help="regex of extra tensor names to retype (names with norm/embedding words are skipped)")
-    parser.add_argument("--only", help="regex of the only tensor names to retype")
     args = parser.parse_args()
     if args.info:
         print(histogram(args.files[0]))
     elif args.type and len(args.files) == 2:
-        print(retype(*args.files, args.type, args.include, args.conv, args.like, args.only))
+        print(retype(*args.files, args.type, args.include, args.conv, args.like))
     else:
         parser.error("give IN OUT --type, or --info FILE")
     return 0

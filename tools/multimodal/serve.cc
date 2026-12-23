@@ -276,8 +276,10 @@ class RunnerPool {
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
         // MiniMax-H3 fills the free memory of its device, and takes a budget.
-        if (auto& settings = entry["options"]; limited_ && entry.value("backend", "") == "minimax-h3-image" && settings.value("offload", json()) == "auto")
+        if (auto& settings = entry["options"]; limited_ && entry.value("backend", "") == "minimax-h3-image" && settings.value("offload", json()).is_string()) {
+          if (settings["offload"] == "none") settings["resident_denoising_layers"] = 50;
           settings["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+        }
         std::ofstream output(path);
         output << config.dump(2) << '\n';
         output.close();

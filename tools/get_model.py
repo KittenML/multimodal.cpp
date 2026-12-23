@@ -440,13 +440,13 @@ def dtype_quant(precision):
     return DTYPE_NAMES[precision], precision if precision in ("q8_0", "q4_k") else "none"
 
 
-def retype_gguf(state, source, name, precision, include=None, conv=None, like=None, only=None):
+def retype_gguf(state, source, name, precision, include=None, conv=None, like=None):
     """Writes `source` (a GGUF) at `precision` as `name` next to it, removes `source`, returns the new path."""
     python = env_python(state, "retype", "numpy==1.26.4", "gguf==0.19.0")
     target = source.with_name(name)
     partial = source.with_name(name + ".partial")
     run(python, RETYPE, source, partial, "--type", precision, *(("--include", include) if include else ()),
-        *(("--conv", conv) if conv else ()), *(("--like", like) if like else ()), *(("--only", only) if only else ()))
+        *(("--conv", conv) if conv else ()), *(("--like", like) if like else ()))
     sidecar = source.with_name(source.name + ".sha256")  # the Kokoro plugin checks this file against the pack
     source.unlink()
     partial.rename(target)
@@ -1666,11 +1666,9 @@ def minimax_h3(backend, destination, precision=None):
         fetch_snapshot(destination.parents[1] / ".setup", "minimax-h3", upstream)
         run(sys.executable, ROOT / "tools/minimax-h3-gguf.py", upstream, assets)
         shutil.rmtree(upstream / "text_encoder"), shutil.rmtree(upstream / "vae_diffusers")
-        if precision and precision != "bf16":  # the VAE and the vision tower keep the publisher's BF16
-            transformer, text = assets / "transformer_diffusers/model.gguf", assets / "text_encoder/model.gguf"
+        if precision and precision != "bf16":  # the DiT only; the text encoder and VAE keep the publisher's BF16
+            transformer = assets / "transformer_diffusers/model.gguf"
             retype_gguf(destination.parents[1] / ".setup", transformer, transformer.name, precision)
-            if precision == "q8_0" and backend == "cuda":  # half as much to upload for every new prompt
-                retype_gguf(destination.parents[1] / ".setup", text, text.name, precision, only=r"^model\.language_model\.layers\.")
         shutil.rmtree(upstream / "transformer_diffusers")
         (upstream / "sources.json").rename(pack / "sources.json")
         config = json.loads((ROOT / "config/media/minimax-h3-image.json").read_text(encoding="utf-8"))

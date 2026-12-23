@@ -219,7 +219,7 @@
         }
       },
       "source": "convert",
-      "convert_command": "python3 tools/get_model.py minimax-h3 --backend $backend --precision q8_0"
+      "convert_command": "python3 tools/get_model.py minimax-h3 --backend cpu --precision q8_0"
     },
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm"],

@@ -32,6 +32,7 @@ struct MiniMaxH3ImageReference {
 class MiniMaxH3ImageRuntime {
  public:
   MiniMaxH3ImageRuntime(const std::filesystem::path& model, std::string backend, bool resident_activations = false,
+                        // 50 = all of them, and layers of the text encoder in what is left of the device's memory
                         size_t resident_denoising_layers = 0, bool release_weight_pages = false,
                         bool pin_denoising_weights = false, int threads = 0, size_t prompt_cache_entries = 4,
                         // >= 0: keep as many denoising layers resident as fit (0 = free memory, else this many MiB)

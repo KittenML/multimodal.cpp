@@ -462,7 +462,7 @@ class DenoisingLayers {
       if (!allocate(place)) {
         if (fewer) break;
         resident_.clear();
-        throw std::runtime_error("could not allocate resident MiniMax-H3 denoising layers");
+        throw OutOfDeviceMemory("could not allocate resident MiniMax-H3 denoising layers");
       }
       resident_.push_back(std::move(place));
     }
@@ -1212,8 +1212,8 @@ class MiniMaxH3ImageRuntime::Impl {
       // Page-locked memory is for the layers that cross the bus at every step. Those that stay on the card, also beside the
       // graphs of the largest images, come from the file.
       std::set<std::string, std::less<>> stay;
-      const size_t count = ring_ && layers_ && offload_budget_mib >= 0 ? std::min(kLayerCount - 2,
-          layers_that_fit(backend_.get(), layers_->layer_bytes(), 0, offload_budget_mib, 2 * kOtherStages)) : 0;
+      const size_t count = !ring_ || !layers_ ? 0 : offload_budget_mib < 0 ? resident_denoising_layers : std::min(kLayerCount - 2,
+          layers_that_fit(backend_.get(), layers_->layer_bytes(), 0, offload_budget_mib, 2 * kOtherStages));
       for (size_t layer = 0; layer < kLayerCount; ++layer)
         for (const auto* key : kImageKeys)
           if (rank(layer) < count) stay.insert(kImagePrefix + std::to_string(layer) + "." + key);
@@ -1366,9 +1366,10 @@ class MiniMaxH3ImageRuntime::Impl {
   using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
   static constexpr size_t kOtherStages = size_t(3) << 30, kReferenceStages = size_t(8) << 30;
 
-  // Text layers stay on the device in the memory that all denoising layers and `other` bytes leave free.
+  // With all denoising layers on the device (--offload none), text layers stay there too, in the memory that those and `other`
+  // bytes leave free. Not otherwise: they would add to the peak.
   void keep_text(size_t other) {
-    if (!ring_ || !layers_ || offload_budget_mib_ < 0) return;
+    if (!ring_ || !layers_ || resident_denoising_layers_ < kLayerCount) return;
     const std::lock_guard lock(text_mutex_);
     const size_t text = layer_bytes(text_, kConditionerKeys, kTextPrefix + "0.");
     const size_t kept = kept_text_.size() * text + layers_->kept_bytes();
