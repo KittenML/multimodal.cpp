@@ -99,7 +99,8 @@ class WeightRing {
     // On a quiet PC the small ring is about 1.4 times as fast, because it stays in the CPU's cache; a larger one is written to
     // memory and read back. When other programs keep the CPU busy it runs dry, and the large one is twice as fast. So a long
     // run times both in turn first.
-    if (adapts_ && total >= 16 * kTrial) {
+    const bool adapts = adapts_ && read;  // shortcut: MiniMax-H3 passes no read() and keeps the ring it was measured with
+    if (adapts && total >= 16 * kTrial) {
       double lead = 0;
       part(1, kSmall);  // the first copies after a pause are slower
       for (int i = 0; i < 2; ++i) {
@@ -108,7 +109,7 @@ class WeightRing {
       }
       small_ = lead > 0;
     }
-    part(SIZE_MAX, !adapts_ ? kOther : small_ ? kSmall : kLarge);
+    part(SIZE_MAX, !adapts ? kOther : small_ ? kSmall : kLarge);
   }
 
  private:
@@ -188,7 +189,7 @@ class WeightRing {
         {
           // This thread copies too instead of waiting for the others: on a busy CPU they may not get to run for a while.
           std::unique_lock lock(mutex);
-          while (adapts_ && next < owners.size() && owners[next] <= index) fill(lock);
+          while (&shape != &kOther && next < owners.size() && owners[next] <= index) fill(lock);
           filled.wait(lock, [&] { return missing[slot] == 0; });
         }
         ggml_backend_tensor_set_async(queue_.get(), chunk.target, ring + slot * kChunk, chunk.offset, chunk.bytes);
