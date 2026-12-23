@@ -151,7 +151,7 @@
   "features": {
     "transcription": "now",
     "language": "now",
-    "translation": "now",
+    "translation": "partial",
     "prompt": "now",
     "subtitle_and_verbose_json_output": "now",
     "segment_timestamps": "now",

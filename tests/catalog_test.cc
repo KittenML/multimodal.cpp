@@ -119,6 +119,7 @@ int main(int argc, char** argv) {
             "Whisper accepted an unsupported timestamp granularity");
     require(mm::validate_request(whisper, {{"language", "fr"}}, {{"audio", "talk.wav"}}, "translate").empty(),
             "Whisper rejected the documented translation request");
+    require(whisper.features.value("translation", "") != "now", "the page would offer a translation that turbo does not make");
     require(mm::validate_request(whisper, {}, {{"mic", "default"}}, "transcribe").find("planned") !=
                 std::string::npos,
             "Whisper should report that live microphone input is planned");
