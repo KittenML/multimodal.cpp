@@ -75,6 +75,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Cohere Transcribe 2.0 | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **126 ms**<br>194 ms<br>546 ms |
 | Cohere Transcribe 2.0 Nano | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **80.5 ms**<br>113 ms<br>289 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 16.0 ms<br>18.6 ms<br>**15.2 ms** |
+| WeSpeaker ResNet34-LM | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **13.9 ms**<br>65.7 ms<br>27.0 ms<br>16.7 ms |
+| WeSpeaker ResNet34-LM | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>PyTorch | **15.7 ms**<br>22.4 ms |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **4.02 s**<br>6.42 s |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **4.89 s**<br>7.00 s |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 2048x2048, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 12.3 s<br>**10.9 s** |

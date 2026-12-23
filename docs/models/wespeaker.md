@@ -2,7 +2,7 @@
 
 WeSpeaker turns a recording of one speaker into a speaker embedding: 256 numbers that are close for the same voice and far apart for different voices.
 
-Feature support is partial: the publisher's optional voice activity detection (`--vad`) and speaker diarization are not provided. Trim long silences before you send a recording.
+Feature support is partial: the publisher's optional voice activity detection (`--vad`) and speaker diarization are not provided. Trim long silences before you send a recording. The server refuses `vad=true`, `stream` and live sessions for this model.
 
 ## Run it
 
@@ -57,7 +57,7 @@ Without `similarity`, several files return one embedding each, in the order give
 |---|---|---|---|
 | `f32` (default) | 27 MB | FP32 | FP32 |
 | `f16` | 13 MB | FP16 weights, FP32 arithmetic | FP16 weights and products, FP32 feature maps |
-| `bf16` | 13 MB | BF16 weights, FP32 arithmetic | BF16 weights and products, FP32 feature maps; needs an Ampere or newer GPU |
+| `bf16` | 13 MB | BF16 weights; BF16 products in most convolutions with AVX-512 BF16 (AMD Zen 4, Intel Cooper Lake or newer), else FP32 arithmetic | BF16 weights and products, FP32 feature maps; needs an Ampere or newer GPU |
 
 Choose one with `multimodal pull wespeaker-resnet34-lm:bf16`. It runs on Linux x86-64. On a CPU it uses one thread per physical core; set the load option `threads` in the model's server `options`, or `--threads` with the CLI, to change that.
 
