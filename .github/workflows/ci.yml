@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libboost-dev nlohmann-json3-dev libpng-dev
       - run: cmake --preset cpu
       - run: cmake --build --preset cpu --parallel 2
       - run: python3 -m unittest tests.test_sano_pack_to_gguf
@@ -179,7 +179,8 @@ jobs:
       - name: Configure and build the Cohere runner
         run: |
           if [[ $RUNNER_OS == Windows ]]; then preset=windows-cohere-cpu; config=(--config Release); else preset=cpu; config=(); fi
-          cmake --preset "$preset" -B build/cohere -DMM_MODELS='stub;cohere_asr' -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
+          models='stub;cohere_asr'; if [[ $RUNNER_OS == Linux ]]; then models+=';ast_audioset'; fi
+          cmake --preset "$preset" -B build/cohere -DMM_MODELS="$models" -DCMAKE_PREFIX_PATH="$PWD/build/ggml-sdk" \
             ${{ matrix.cohere_options }}
           cmake --build build/cohere "${config[@]}" --parallel ${{ matrix.jobs }}
       - name: Run the tests that need no model files
@@ -189,7 +190,7 @@ jobs:
             config=(-C Release)
             export PATH="$PWD/build/ggml-sdk/bin:$PATH"
           fi
-          ctest --test-dir build/cohere "${config[@]}" -R cohere --no-tests=error --output-on-failure
+          ctest --test-dir build/cohere "${config[@]}" -R 'cohere|mm_ast' --no-tests=error --output-on-failure
 
   gpu-compile:
     runs-on: ubuntu-24.04

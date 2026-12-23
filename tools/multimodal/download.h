@@ -40,6 +40,7 @@ PullResult pull_files(const std::filesystem::path& files_dir, const std::vector<
 void download_url(const std::string& address, const std::filesystem::path& dest, const std::string& sha256_hex,
                   const DownloadOptions& options = {});
 std::size_t remove_files(const std::filesystem::path& files_dir, const std::vector<std::string>& files,
-                         const std::vector<std::string>& retain = {}, const std::string& cache_key = {});
+                         const std::vector<std::string>& retain = {}, const std::string& cache_key = {},
+                         const DownloadOptions& options = {});
 
 }  // namespace mm

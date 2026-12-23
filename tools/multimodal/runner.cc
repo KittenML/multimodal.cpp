@@ -694,20 +694,6 @@ fs::path runner_binary(const std::string& runner, const std::string& backend) {
     return dev.empty() || fs::is_regular_file(legacy) ? legacy : dir / binary;
 }
 
-fs::path bundled_ffmpeg_path() {
-#if defined(_WIN32)
-    constexpr auto binary = "ffmpeg.exe";
-#else
-    constexpr auto binary = "ffmpeg";
-#endif
-    return executable_path().parent_path() / binary;
-}
-
-fs::path runner_ffmpeg_path() {
-    if (const auto path = env_path("MULTIMODAL_FFMPEG"); !path.empty()) return fs::absolute(path);
-    return bundled_ffmpeg_path();
-}
-
 bool ffmpeg_available(const fs::path& path) {
     std::error_code error;
     if (!fs::is_regular_file(path, error)) return false;
@@ -716,6 +702,26 @@ bool ffmpeg_available(const fs::path& path) {
 #else
     return ::access(path.c_str(), X_OK) == 0;
 #endif
+}
+
+fs::path runner_ffmpeg_path() {
+#if defined(_WIN32)
+    constexpr auto binary = "ffmpeg.exe";
+    constexpr fs::path::value_type separator = L';';
+#else
+    constexpr auto binary = "ffmpeg";
+    constexpr fs::path::value_type separator = ':';
+#endif
+    if (const auto path = env_path("MULTIMODAL_FFMPEG"); !path.empty()) return fs::absolute(path);
+    const auto bundled = executable_path().parent_path() / binary;
+    if (ffmpeg_available(bundled)) return bundled;
+    // A build from source has none beside it, so the installed one is used.
+    std::basic_istringstream<fs::path::value_type> folders(env_path("PATH").native());
+    for (fs::path::string_type folder; std::getline(folders, folder, separator);) {
+        const auto installed = fs::path(folder) / binary;
+        if (installed.is_absolute() && ffmpeg_available(installed)) return installed;
+    }
+    return bundled;
 }
 
 RunnerHandle start_runner(const std::string& runner, const fs::path& config, const RunOptions& options) {
