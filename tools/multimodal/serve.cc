@@ -449,7 +449,6 @@ class RunnerPool {
       remove_waiter(lease);
     } else {
       slot.last_used = Clock::now();
-      if (slot.runner && keep_alive_ == Seconds::zero() && slot.waiters.empty()) unload(slot, lock);
       slot.busy = false;
     }
     changed_.notify_all();
@@ -1492,6 +1491,7 @@ public:
 
     ProxyStream stream;
     httplib::Response response;
+    std::shared_ptr<void> lease;
 };
 
 std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
@@ -1587,6 +1587,8 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
                 int port, std::shared_ptr<void> lease) {
     auto runner = open_runner(request, forward, port, response, false);
     if (!runner) return;
+    // The client may ask for the next thing as soon as it has the last byte, so the lease ends before that byte is sent.
+    runner->lease = std::move(lease);
     const auto& upstream = runner->response;
     if (upstream.status >= 400) return runner_error(*runner, response);
     if (upstream.status == 101) {
@@ -1602,7 +1604,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         response.headers.erase("Content-Length");
         auto args = pcm_encoder_args(forward.encode, forward.sample_rate, "pipe:1");
         response.set_chunked_content_provider(audio_content_type(forward.encode),
-            [runner, lease = std::move(lease), args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
+            [runner, args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
                 ToolInput encoder(args, log, true);
                 std::atomic<bool> stop{false};
                 bool fed = false;
@@ -1628,6 +1630,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
                                              << "); see " << log.string() << '\n';
                     return false;
                 }
+                runner->lease.reset();
                 sink.done();
                 return true;
             });
@@ -1644,10 +1647,14 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     const auto type = upstream.get_header_value("Content-Type", "application/octet-stream");
     response.headers.erase("Content-Type");
-    auto deliver = [runner, lease = std::move(lease)](httplib::DataSink& sink) {
-        return read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+    auto deliver = [runner, size = chunked ? 0 : length](httplib::DataSink& sink) {
+        uint64_t passed = 0;
+        const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+            if ((passed += n) == size) runner->lease.reset();
             return sink.write(bytes, n);
         });
+        if (whole) runner->lease.reset();
+        return whole;
     };
     if (!chunked && length > 0 && length <= std::numeric_limits<size_t>::max()) {
         response.set_content_provider(static_cast<size_t>(length), type,
@@ -2243,7 +2250,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
-    const auto& lease = pending.lease;
+    auto& lease = pending.lease;
     runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload,
                     downstream_stream->socket(), request_log.start);
     request_log.runner_log = lease->log_path;
@@ -2253,7 +2260,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       pending.forward.encoder_log = dir /
           ("iphone-ffmpeg-" + std::to_string(encoders.fetch_add(1) % 16) + ".log");
     }
-    return {std::move(pending.forward), lease->port, lease, pending.model->server_model};
+    return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model};
   };
 
   const auto respond = [](httplib::Response& res, const auto& action) {
