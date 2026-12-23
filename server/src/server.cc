@@ -1861,8 +1861,8 @@ void WsSession::deliver_audio(std::string&& b) {
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
     srv_.host->cancel(id_, 0);
     finished_ = true;
-    outq_.clear();
-    outq_bytes_ = 0;
+    outq_.resize(1);  // the first one is being sent
+    outq_bytes_ = outq_.front().data.size();
     close(websocket::close_code::policy_error, "slow reader");
   }
 }
