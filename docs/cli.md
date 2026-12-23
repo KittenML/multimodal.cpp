@@ -26,6 +26,7 @@ Leave off `:precision` to use the selected device's default for the model. An ex
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
+| `--play` | Play the speech when it is ready. The `.wav` file stays. |
 | `-o FILE\|-`, `--output FILE\|-` | Choose a file and format by extension, or use `-` for standard output. |
 | `-v`, `--verbose` | Show startup, request and log details on standard error. |
 | `-q`, `--quiet` | Show only the result, warnings and errors. |
