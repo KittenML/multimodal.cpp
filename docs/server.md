@@ -211,12 +211,15 @@ For a voice assistant, add `"vad":true` to the session. The server then finds th
 
 ### OpenAI Realtime transcription
 
-`GET /v1/realtime` is an OpenAI Realtime API transcription session, so a client written for it, such as the OpenAI SDK, only needs another address and a model with live audio. With `multimodal serve` running and Whisper pulled (`multimodal pull whisper-turbo`), turn a recording into the audio the API takes, and run the script:
+`GET /v1/realtime` is an OpenAI Realtime API transcription session, so a client written for it, such as the OpenAI SDK, only needs another address and a model with live audio. To try it with a recording `speech.wav`, start `multimodal serve`, save the script below as `transcribe.py`, and run:
 
 ```sh
-python3 -m pip install "openai[realtime]"
+multimodal pull whisper-turbo
+python3 -m venv venv
+. venv/bin/activate
+pip install "openai[realtime]"
 ffmpeg -i speech.wav -f s16le -ac 1 -ar 24000 speech.pcm
-python3 transcribe.py
+python transcribe.py
 ```
 
 ```python
@@ -253,7 +256,7 @@ The server takes these events:
 | `input_audio_buffer.commit` | ends the turn |
 | `input_audio_buffer.clear` | drops the audio of the turn |
 
-It sends `session.created`, `session.updated`, `input_audio_buffer.speech_started`, `speech_stopped`, `committed` and `cleared`, `conversation.item.input_audio_transcription.delta`, `completed` and `failed`, and `error`. Text comes in `delta` events while a model writes it; Whisper writes a turn's text when the turn ends. A delta cannot take a word back, so if a model changes one, the transcript in `completed` is the right one.
+It sends `session.created`, `session.updated`, `input_audio_buffer.speech_started`, `speech_stopped`, `committed` and `cleared`, `conversation.item.input_audio_transcription.delta`, `completed` and `failed`, and `error`. A model that writes while it hears sends `delta` events during the turn; other models send the text when the turn ends. A delta cannot take a word back, so if a model changes one, the transcript in `completed` is the right one.
 
 Any other event, such as `response.create`, gets an `error` with the code `unsupported_event`, and the session goes on. There are no conversation sessions, `semantic_vad`, G.711 audio or log probabilities. `noise_reduction`, `threshold`, `prefix_padding_ms` and `include` are accepted and change nothing.
 
