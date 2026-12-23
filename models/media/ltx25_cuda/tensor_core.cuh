@@ -101,6 +101,10 @@ __device__ __forceinline__ void mb_wait(uint64_t* b, uint32_t parity) {
                      : "memory");
     while (!ok);
 }
+// Bulk copies access memory through the asynchronous proxy. Without this fence the hardware may let one overwrite shared
+// memory that ordinary loads issued before it have not read yet (PTX ISA, "Async Proxy"). The other direction, reading
+// what a finished copy has written, needs none.
+__device__ __forceinline__ void async_fence() { asm volatile("fence.proxy.async.shared::cta;" ::: "memory"); }
 // The destination is .shared::cta, this block's own shared memory. With .shared::cluster the compiler adds a driver call
 // for other blocks' memory, and its stack makes the driver set aside 3.55 GB on an RTX 5090 until the process ends.
 __device__ __forceinline__ void bulk(void* s, const void* g, uint32_t bytes, uint64_t* b) {

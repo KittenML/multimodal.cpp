@@ -96,6 +96,12 @@ QwenImage21Extent qwen_image_21_reference_extent(QwenImage21Extent source, int o
   return target;
 }
 
+QwenImage21Extent qwen_image_21_output_extent(QwenImage21Extent reference) {
+  const int longest = std::max({1024, reference.width, reference.height});
+  const auto side = [&](int length) { return std::max(32, length * 1024 / longest / 32 * 32); };
+  return {side(reference.width), side(reference.height)};
+}
+
 std::vector<uint8_t> qwen_image_21_resize_rgba(const QwenImage21Reference& reference, QwenImage21Extent target, bool bicubic) {
   const auto [width, height] = reference.extent;
   if (width < 1 || height < 1 || reference.rgba.size() != size_t(width) * height * kChannels)

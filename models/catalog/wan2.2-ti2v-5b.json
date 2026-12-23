@@ -15,13 +15,11 @@
     "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2v"], "required": true, "server": "image"}
   },
   "params": {
-    "width": {"type": "int", "server": "width", "default": 768, "min": 32, "max": 4096, "step": 32,
-               "$backend": {"cpu": {"default": 512}, "metal": {"default": 512}}},
-    "height": {"type": "int", "server": "height", "default": 448, "min": 32, "max": 4096, "step": 32,
-               "$backend": {"cpu": {"default": 320}, "metal": {"default": 320}}},
+    "width": {"type": "int", "server": "width", "default": 768, "min": 32, "max": 4096, "step": 32},
+    "height": {"type": "int", "server": "height", "default": 448, "min": 32, "max": 4096, "step": 32},
     "size": {"type": "size", "server": "size", "min": 32, "max": 4096, "step": 32, "flag": "--size"},
     "frames": {"type": "int", "server": "num_frames", "default": 49, "min": 1, "max": 625, "step": 4,
-               "$backend": {"cpu": {"default": 9}, "metal": {"default": 9}}},
+               "$backend": {"cpu": {"default": 25}, "metal": {"default": 25}}},
     "fps": {"type": "int", "server": "fps", "default": 24, "min": 1, "max": 120},
     "steps": {"type": "int", "server": "steps", "default": 20, "min": 1, "max": 250, "flag": "--steps"},
     "seed": {
@@ -76,7 +74,7 @@
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
-            "defaults": {"width": 512, "height": 320, "num_frames": 9},
+            "defaults": {"num_frames": 25},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -128,7 +126,7 @@
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
-            "defaults": {"width": 512, "height": 320, "num_frames": 9},
+            "defaults": {"num_frames": 25},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -139,7 +137,7 @@
             }
           },
           "rocm": {"options": {"text_encoder_offload": true}},
-          "metal": {"defaults": {"width": 512, "height": 320, "num_frames": 9}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+          "metal": {"defaults": {"num_frames": 25}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
         }
       },
       "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
@@ -175,7 +173,7 @@
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
-            "defaults": {"width": 512, "height": 320, "num_frames": 9},
+            "defaults": {"num_frames": 25},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -186,7 +184,7 @@
             }
           },
           "rocm": {"options": {"text_encoder_offload": true}},
-          "metal": {"defaults": {"width": 512, "height": 320, "num_frames": 9}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+          "metal": {"defaults": {"num_frames": 25}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
         }
       },
       "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
@@ -222,7 +220,7 @@
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
-            "defaults": {"width": 512, "height": 320, "num_frames": 9},
+            "defaults": {"num_frames": 25},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -233,7 +231,7 @@
             }
           },
           "rocm": {"options": {"text_encoder_offload": true}},
-          "metal": {"defaults": {"width": 512, "height": 320, "num_frames": 9}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+          "metal": {"defaults": {"num_frames": 25}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
         }
       },
       "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
@@ -269,7 +267,7 @@
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
-            "defaults": {"width": 512, "height": 320, "num_frames": 9},
+            "defaults": {"num_frames": 25},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -280,7 +278,7 @@
             }
           },
           "rocm": {"options": {"text_encoder_offload": true}},
-          "metal": {"defaults": {"width": 512, "height": 320, "num_frames": 9}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
+          "metal": {"defaults": {"num_frames": 25}, "options": {"threads": 6, "max_vram_gb": 0, "stage_weights": true}}
         }
       },
       "runner_env": {"ED_DISABLE_CUDNN_SDPA": "1"}
@@ -318,7 +316,7 @@
         "options": {"threads": 4, "max_vram_gb": 21, "vae_tile_size": 2.0},
         "$backend": {
           "cpu": {
-            "defaults": {"width": 512, "height": 320, "num_frames": 9},
+            "defaults": {"num_frames": 25},
             "options": {
               "threads": 16,
               "max_vram_gb": 0,
@@ -330,7 +328,7 @@
           },
           "rocm": {"options": {"text_encoder_offload": true}},
           "metal": {
-            "defaults": {"width": 512, "height": 320, "num_frames": 9},
+            "defaults": {"num_frames": 25},
             "assets": {"vae": "$file:Wan2.2-TI2V-5B-GGUF/wan2.2-vae-pig-fp32-f16.gguf"},
             "identity": {"dtype": "mixed", "quant": "q4_k_s"},
             "options": {"threads": 6, "max_vram_gb": 0}

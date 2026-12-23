@@ -1,5 +1,6 @@
 // Each fused kernel against a plain CPU version on random data, with token and row counts that leave partial tiles; the
-// shared buffers of a whole block; and what is left behind by a failed allocation. No model files needed. Build:
+// shared buffers of a whole block; the Q8_0 GEMM beside other kernels; and what is left behind by a failed allocation.
+// No model files needed. Build:
 // nvcc -O3 -std=c++17 -Xcompiler -fopenmp -arch=native -I <ggml>/include kernel_test.cu -lcublas -lcublasLt -o
 // kernel_test
 #include "../ltx25_dit.cuh"
@@ -300,6 +301,47 @@ static void failed_allocation() {
     });
     bad += left != 0;
     printf("%-34s %s\n", "failed allocation leaves no error", left ? "FAILED" : "ok");
+}
+
+// A Q8_0 product must not depend on what else the card runs. Small blocks with many memory accesses share the SMs with
+// its blocks here and delay their reads. On RTX 50 cards about 1 product in 80 was wrong before async_fence().
+static void beside_other_kernels() {
+    using namespace ltx25;
+    const int M = 4096, N = 512, K = 16384, rounds = 1000;  // 128 blocks: all run at once
+    // every 128 rows or tokens are the same, the stages along K are not
+    const auto wt = tiles<WStage>(quant(rnd((size_t)128 * K, .02f), 128, K, true));
+    const auto xt = tiles<XStage>(quant(rnd((size_t)128 * K), 128, K, false));
+    std::vector<WStage> w;
+    std::vector<XStage> x;
+    for (int i = 0; i < M / 128; ++i) w.insert(w.end(), wt.begin(), wt.end());
+    for (int i = 0; i < N / 128; ++i) x.insert(x.end(), xt.begin(), xt.end());
+    const size_t n = input_size<XStage>(N, M);
+    const WStage* gw = up(w);
+    const XStage* gx = up(x);
+    XStage* out = dev<XStage>(n);
+    const uint16_t* rows = dev<uint16_t>((size_t)M * (K / 32) * 17);
+    WStage* sink[2] = {dev<WStage>(w.size()), dev<WStage>(w.size())};
+    cudaStream_t st[3];  // not the default stream: it waits for the others
+    for (auto& s : st) ck(cudaStreamCreate(&s));
+    std::vector<XStage> want;
+    int wrong = 0;
+    for (int r = 0; r <= rounds; ++r) {
+        auto neighbours = [&] {
+            for (int i = 0; i < 2 && r; ++i) ltx_tile_rows<<<M, 32, 0, st[i]>>>(rows, sink[i], 0, K);
+        };
+        neighbours();
+        launch_gemm(gw, gx, M, N, K, EpiGelu<XStage>{out, row_stride(M), nullptr}, st[2]);
+        neighbours();
+        const auto got = down(out, n);
+        if (r)
+            wrong += memcmp(got.data(), want.data(), n * sizeof(XStage)) != 0;
+        else
+            want = got;
+    }
+    for (auto& s : st) ck(cudaStreamDestroy(s));
+    bad += wrong != 0;
+    printf("%-34s %s, %d of %d products differ\n", "Q8_0 GEMM beside other kernels", wrong ? "FAILED" : "ok", wrong,
+           rounds);
 }
 
 template <class X>
@@ -607,6 +649,7 @@ int main() {
     kernels<bf16>("BF16", GGML_TYPE_BF16);
     kernels<XStage>("Q4_K", GGML_TYPE_Q4_K);
     kernels<XStage>("Q5_K", GGML_TYPE_Q5_K);
+    beside_other_kernels();
     failed_allocation();
     printf(bad ? "%d checks FAILED\n" : "all checks passed\n", bad);
     return bad != 0;
