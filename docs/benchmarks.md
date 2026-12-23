@@ -127,6 +127,15 @@ Not charted: Qwen3-TTS CustomVoice on the RTX 4090. In the 32-bit run a few step
 | Cohere Transcribe 2.0 | iPhone 17 Pro, 8-bit weights | Multimodal.cpp **728 ms p95 (406 ms p50)**<br>audio.cpp 890 ms p95 (488 ms p50)<br>original — no phone version | Multimodal.cpp **1,433 MiB**<br>audio.cpp 2,433 MiB<br>original — no phone version | Multimodal.cpp **21**<br>audio.cpp fewer than 21<br>original — no phone version | Both engines use the same 8-bit weights. Warm start: 2.27 s for both. Real-time users: both engines in turns on one phone; Multimodal.cpp failed at 25 users, audio.cpp at 21, the lowest level tried. |
 | Cohere Transcribe 2.0 Nano | iPhone 17 Pro, 8-bit weights | Multimodal.cpp **319 ms p95 (170 ms p50)**<br>audio.cpp 378 ms p95 (210 ms p50)<br>original — no phone version | Multimodal.cpp **381 MiB**<br>audio.cpp 656 MiB<br>original — no phone version | Multimodal.cpp **57**<br>audio.cpp 45<br>original — no phone version | Both engines use the same 8-bit weights. Warm start: 1.86 s for both. |
 
+### Sound classification
+
+| Model | Device | Time to finish | Peak memory | Real-time users | Note |
+|---|---|---|---|---|---|
+| AST AudioSet | NVIDIA RTX 4090 | Multimodal.cpp 16.0 ms p95 (15.4 ms p50)<br>audio.cpp 18.6 ms p95 (17.8 ms p50)<br>PyTorch **15.2 ms p95 (14.0 ms p50)** | Multimodal.cpp **801 MiB**<br>audio.cpp 861 MiB<br>PyTorch 905 MiB | Multimodal.cpp 788 or more<br>audio.cpp 593 or more<br>PyTorch **1,031 or more** | Like-for-like 32-bit maths (TF32 off for all three), using our optional exact 32-bit attention. With TF32 allowed for all three: Multimodal.cpp 12.0 ms p95, 801 MiB, 1,169 users; audio.cpp 16.0 ms, 829 MiB, 751 users; PyTorch 12.3 ms, 905 MiB, 1,323 users. Our default, which keeps 16-bit keys and values inside attention, took 8.5 ms p95, used 821 MiB and passed 2,024 users. PyTorch latency uses its best thread count, 4. Cold/warm start Multimodal.cpp 0.48 s / 0.43 s, audio.cpp 0.59 s / 0.52 s, PyTorch 4.69 s / 3.94 s. |
+| AST AudioSet | AMD EPYC 9V74 CPU | Multimodal.cpp **381 ms p95 (380 ms p50)**<br>audio.cpp 1,477 ms p95 (1,474 ms p50)<br>PyTorch 402 ms p95 (400 ms p50) | Multimodal.cpp **388 MiB**<br>audio.cpp 431 MiB<br>PyTorch 836 MiB | Multimodal.cpp **27**<br>audio.cpp 7<br>PyTorch 25 | Like-for-like 32-bit, all three on 8 threads of the same 8 cores. Cold/warm start Multimodal.cpp 0.87 s / 0.41 s, audio.cpp 2.39 s / 1.65 s, PyTorch 4.90 s / 2.85 s. |
+
+All three engines returned the publisher's top label and top five labels on 80 ESC-50 clips at 16 kHz. Each request is one 10.24-second clip, so a user is real time when every clip is answered within 10.24 seconds. On the GPU each engine was tested at about 95% of its own measured throughput; on the CPU each engine's next higher level failed. Not in the charts. Not measured: Apple, AMD GPUs, Windows and phones.
+
 ### Image
 
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
