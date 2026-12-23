@@ -201,11 +201,11 @@ class Router:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
         self.log = self.state / "serve.log"
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        self.start = {"env": env, "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0}
         with self.log.open("wb") as log:
             self.process = subprocess.Popen(
                 [str(cli), "serve", "--host", "127.0.0.1", "--port", str(self.port), *args],
-                stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=creationflags,
+                stdout=log, stderr=subprocess.STDOUT, **self.start,
             )
 
     def __enter__(self):
@@ -696,6 +696,25 @@ def cors(router, body):
             response.read()
             assert response.status == expected, (headers, response.status)
             assert response.headers["Access-Control-Allow-Origin"] is None, response.headers
+
+
+def interrupt(router):
+    """Ctrl-C ends a command that waits for its runner, and a server that waits for the rest of a request."""
+    stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+    router.mirror.flow.set()
+    command = [str(router.cli), "run", VOICE, "slow", "-o", str(router.state / "a.wav")]
+    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, **router.start) as run:
+        deadline = time.monotonic() + 8
+        while not (router.state / "slow").exists():
+            assert run.poll() is None and time.monotonic() < deadline, run.stderr.read()
+            time.sleep(0.02)
+        run.send_signal(stop)
+        assert run.wait(timeout=3) == 130 and "interrupted" in run.stderr.read()
+    with socket.create_connection(("127.0.0.1", router.port)) as conn:
+        conn.sendall(b"POST /v1/audio/speech HTTP/1.1\r\nHost: a")
+        time.sleep(0.3)
+        router.process.send_signal(stop)
+        assert router.process.wait(timeout=3) == 130
 
 
 def crash(router):
@@ -1299,6 +1318,7 @@ def main():
         "ps_stop": (ps_stop, [], {}),
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),
+        "interrupt": (interrupt, [], {"mirror": True}),
         "ps_other_server": (ps_other_server, [], {}),
         "client_gone": (client_gone, [], {}),
         "memory": (memory, [], {}),
