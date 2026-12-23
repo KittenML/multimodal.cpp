@@ -124,6 +124,13 @@ KASR_API int32_t      kasr_transcribe_progress(kasr_ctx * ctx, const float * pcm
 KASR_API int32_t      kasr_transcribe_batch(kasr_ctx * ctx, int32_t n, const float * const * pcm,
                                             const int32_t * n_samples, const char * head, const char * tail,
                                             const int32_t * max_new_tokens, int32_t n_slots, kasr_result * out);
+/* kasr_transcribe_batch that can be stopped: progress is called without tokens before each window is encoded and
+ * before each decode step. When it returns zero the call stops and returns 0. */
+KASR_API int32_t      kasr_transcribe_batch_progress(kasr_ctx * ctx, int32_t n, const float * const * pcm,
+                                                     const int32_t * n_samples, const char * head, const char * tail,
+                                                     const int32_t * max_new_tokens, int32_t n_slots,
+                                                     kasr_progress_callback progress, void * user_data,
+                                                     kasr_result * out);
 /* Turns between callers of one context (the caller serialises its calls). A caller that wants the context while a
  * kasr_transcribe_batch call runs adds 1 here (from any thread) and subtracts 1 once it has its turn. While the count
  * is above 0, kasr_transcribe_batch starts no new window after its first: it finishes the windows in flight and returns 1, and every
