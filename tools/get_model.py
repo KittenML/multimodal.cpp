@@ -104,7 +104,6 @@ SANO_GGUF = {
 INDIC_REVISION = "2a77d305038dfc502fd9464e7d028b90381976cb"
 INDIC_NEMO_URL = "https://objectstore.e2enetworks.net/indicconformer/models/indicconformer_stt_multi_hybrid_rnnt_600m.nemo"
 INDIC_NEMO_SHA256 = "5d33cd4c21b5ec60c51e292b9d8af065b67ad1e80135266a0546ec5c60148426"
-INDIC_NEMO_CODE_REVISION = "8dce88cf8e94963e2033c3137f7b9993b51db88a"
 INDIC_READY_REVISION = "bb81828d8f80a7d4945319d9efcdb59bee4bc736"
 INDIC_READY = {
     "q8_0": ("c33fa81e16d16cd30da6ab93620285d028972a7dcc34328fa0504c61207cbb8a",
@@ -674,15 +673,11 @@ def sano(backend, destination):
         pack.rename(destination)
 
 
-def prepare_indic_apple_native(python, pack, revision, public_nemo=False):
+def prepare_indic_apple_native(python, pack, revision):
     indic = ROOT / "models/indic"
     run(python, indic / "cpu/tools/make_ptable.py", "--encoder", pack / "assets/encoder.onnx",
         "--out", pack / "assets/mm_encoder.onnx")
-    index = [python, indic / "phone/tools/make_native_index.py", "--assets", pack, "--lang", "hi",
-             "--revision", revision]
-    if public_nemo:
-        index.append("--public-nemo-ctc")
-    run(*index)
+    run(python, indic / "phone/tools/make_native_index.py", "--assets", pack, "--lang", "hi", "--revision", revision)
 
 
 def indic_pack(backend, destination):
@@ -729,55 +724,6 @@ def fetch_indic_nemo(checkpoint):
             shutil.copyfileobj(response, stream)
     if sha256(checkpoint) != INDIC_NEMO_SHA256:
         raise ValueError("upstream checksum mismatch for the public IndicConformer NeMo checkpoint")
-
-
-def indic_public_nemo_pack(destination):
-    exporter = ROOT / "models/indic/cpu/tools"
-    revision = "sha256-" + INDIC_NEMO_SHA256[:40]
-    apple_cpu = sys.platform == "darwin" and platform.machine() == "arm64"
-    with tempfile.TemporaryDirectory(prefix=".indic-nemo-", dir=destination.parent) as staging:
-        staging = Path(staging)
-        checkpoint = staging / "indicconformer_stt_multi_hybrid_rnnt_600m.nemo"
-        fetch_indic_nemo(checkpoint)
-        python = env_python(staging, "cpu-exporter", "torch==2.8.0", "torchaudio==2.8.0", "torchvision==0.23.0",
-                            "Cython==3.0.12", "setuptools==78.1.0", "wheel==0.48.0",
-                            torch_backend=None if apple_cpu else "cpu",
-                            python_version="3.12")
-        install = ("uv", "pip", "install", "--python", python)
-        run(*install, "--requirement", exporter / "nemo-requirements.txt")
-        run(*install, "--no-build-isolation", "youtokentome==1.0.6")
-        nemo = staging / "nemo"
-        fetch_source("https://github.com/AI4Bharat/NeMo.git", INDIC_NEMO_CODE_REVISION, nemo)
-        run(*install, "--no-deps", nemo)
-
-        pack = staging / "pack"
-        pack.mkdir()
-        provenance = pack / "source.json"
-        provenance.write_text(json.dumps({
-            "model": "AI4Bharat/IndicConformerASR", "revision": revision, "license": "MIT",
-            "checkpoint": {"url": INDIC_NEMO_URL, "sha256": INDIC_NEMO_SHA256},
-            "exporter": {"repository": "AI4Bharat/NeMo", "revision": INDIC_NEMO_CODE_REVISION},
-        }, indent=2) + "\n", encoding="utf-8")
-        run(python, exporter / "export_public_nemo.py", checkpoint, pack, provenance)
-        if apple_cpu:
-            run(*install, "onnxruntime==1.20.1")
-            prepare_indic_apple_native(python, pack, revision, public_nemo=True)
-            write_config(pack, destination, "cpu", name="indic-conformer-nemo-hi", plugin="indic-conformer",
-                         revision=revision, dtype="fp32", options={"language": "hi", "threads": 4})
-            pack.rename(destination)
-            return
-
-        options = {"encoder": "assets/encoder.onnx", "languages": "hi", "decoders": "ctc", "default_decoder": "ctc",
-                   "threads": 3, "workers": 1, "ctc_fast": False, "frontend_split": False, "pin": "off", "spin": False}
-        lanes = json.loads((ROOT / "config/lanes.json").read_text(encoding="utf-8"))
-        for entry in lanes["entries"]:
-            if entry["model"] == "indic-conformer" and entry["backend"] == "ort-cpu":
-                entry["tier"] = "P"
-                entry["options"] = options
-        (pack / "lanes.json").write_text(json.dumps(lanes, indent=2) + "\n", encoding="utf-8")
-        write_config(pack, destination, "cpu", name="indic-conformer-nemo-hi", plugin="indic-conformer",
-                     revision=revision, dtype="fp32", lanes_json="lanes.json", mode="ort-cpu", options=options)
-        pack.rename(destination)
 
 
 def indic_gguf_pack(backend, destination, precision=None, *, convert=False):
@@ -1855,7 +1801,6 @@ def main():
     parser.add_argument("--assets-only", action="store_true", help="verify and save publisher assets for manual conversion")
     parser.add_argument("--convert", action="store_true", help="use the local conversion recipe")
     parser.add_argument("--multilingual", action="store_true", help="Kokoro FP32 with the Japanese dictionary and eSpeak NG data")
-    parser.add_argument("--public-nemo", action="store_true", help="prepare the public IndicConformer Hindi CTC CPU pack")
     parser.add_argument("--gguf", action="store_true", help="prepare the IndicConformer GGUF pack (ggml backend)")
     parser.add_argument("--whisper-checkpoint", type=Path, help="use the publisher's existing large-v3-turbo.pt file")
     parser.add_argument("--bf16-talker", action="store_true", help="Qwen3-TTS native CPU: the publisher's BF16 talker with F32 arithmetic")
@@ -1871,7 +1816,7 @@ def main():
     if args.precision:
         if args.model in ASR_PRECISION_MODELS and not args.assets_only:
             os.execv(sys.executable, [sys.executable, str(Path(__file__).with_name("get_asr_model.py")), *sys.argv[1:]])
-        if args.model not in PRECISION_RECIPES or args.assets_only or args.public_nemo:
+        if args.model not in PRECISION_RECIPES or args.assets_only:
             parser.error(f"--precision applies to {', '.join(sorted(PRECISION_RECIPES | ASR_PRECISION_MODELS))} packs")
         if args.model == "indic":
             args.gguf = True  # only the GGUF pack has a weight type to choose
@@ -1879,8 +1824,6 @@ def main():
             print("get_model: warning: the audio.cpp Qwen3-TTS talker overflows in F16 on the CPU route; the pack builds, "
                   "its first request returns 503 'Qwen3 TTS sampler has no finite logits' (use bf16, or the -native pack for f16)",
                   file=sys.stderr)
-    if args.public_nemo and (args.model != "indic" or args.backend != "cpu" or args.assets_only):
-        parser.error("--public-nemo requires indic, --backend cpu, and pack conversion")
     if args.whisper_checkpoint and (args.model != "whisper" or args.assets_only):
         parser.error("--whisper-checkpoint requires Whisper pack conversion")
     if args.bf16_talker and (args.model not in QWEN_TTS_NATIVE_VARIANTS or args.backend != "cpu" or args.assets_only):
@@ -1888,10 +1831,8 @@ def main():
     target = "assets" if args.assets_only else args.backend
     if args.bf16_talker:
         target = "cpu-bf16"
-    if args.public_nemo:
-        target = "cpu-nemo"
     if args.gguf:
-        if args.model != "indic" or args.assets_only or args.public_nemo:
+        if args.model != "indic" or args.assets_only:
             parser.error("--gguf requires indic and pack conversion")
         target = f"gguf-{args.backend}"
     if args.precision:
@@ -1903,9 +1844,7 @@ def main():
         if destination.exists() or destination.is_symlink():
             raise ValueError(f"{destination} already exists; choose another --data-dir for a fresh pack")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if args.public_nemo:
-            indic_public_nemo_pack(destination)
-        elif args.gguf:
+        if args.gguf:
             indic_gguf_pack(args.backend, destination, args.precision, convert=args.convert)
         elif args.model in QWEN_TTS_NATIVE_VARIANTS and not args.assets_only:
             qwen_tts_native(args.model, args.backend, destination, args.bf16_talker, args.precision,
