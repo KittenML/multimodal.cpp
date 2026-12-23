@@ -82,7 +82,7 @@
             "max_inflight": 2,
             "options": {
               "accelerator_text": true,
-              "discard_text_pages": true,
+              "discard_text_pages": false,
               "accelerator_vision": true,
               "device": "CUDA0",
               "direct_vae_convolution": true,
@@ -135,7 +135,7 @@
             "max_inflight": 2,
             "options": {
               "accelerator_text": true,
-              "discard_text_pages": true,
+              "discard_text_pages": false,
               "accelerator_vision": true,
               "device": "CUDA0",
               "direct_vae_convolution": true,
@@ -186,7 +186,7 @@
             "max_inflight": 2,
             "options": {
               "accelerator_text": true,
-              "discard_text_pages": true,
+              "discard_text_pages": false,
               "accelerator_vision": true,
               "device": "CUDA0",
               "direct_vae_convolution": true,
