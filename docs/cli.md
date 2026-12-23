@@ -30,7 +30,7 @@ A single word that ends in an accepted file type, such as `notes.txt`, names a f
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
-| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it, also with `--quiet`. For images, `--size auto` leaves the size to the model. |
+| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it, also with `--quiet`. For images, `--size auto` leaves the size to the model. A PNG keeps its model, prompt, seed and settings inside; `--set embed_settings=false` leaves them out. |
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |

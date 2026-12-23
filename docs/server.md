@@ -157,6 +157,8 @@ All three routes take a JSON `prompt` and `model`. Optional fields include `size
 
 `seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. A field that the route does not use gets a 400 that names it and lists the accepted ones.
 
+A PNG from the image routes keeps the model, prompt and settings inside, as JSON in an `iTXt` text chunk named `multimodal`. Send `embed_settings:false` to leave them out. Videos do not keep them.
+
 Add `stream:true` to follow the steps. The answer is then a list of server-sent events, one after each step and one with the result in `b64_json`. Video steps shorter than 0.1 s can share one event:
 
 ```text
