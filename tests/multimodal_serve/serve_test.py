@@ -549,6 +549,15 @@ def memory(router):
     assert event["error"]["message"] == "decode failed: out of memory" and "smaller precision" in event["error"]["hint"], event
     listed(router, "decode failed: out of memory")
 
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "die"}), 503)
+    assert error["message"] == "The model runner stopped: out of memory." and "smaller precision" in error["hint"], error
+
+
+def memory_load(router):
+    """A load can fail with an error that leaves out why, after a line that says memory ran out."""
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "hello"}), 503)
+    assert error["message"].endswith("pipeline load failed: out of memory") and "smaller precision" in error["hint"], error
+
 
 def queue(router):
     first = speech(router)
@@ -1699,6 +1708,7 @@ def main():
         "client_gone": (client_gone, [], {}),
         "upload_pause": (upload_pause, [], {}),
         "memory": (memory, [], {}),
+        "memory_load": (memory_load, [], {"pressure": "full"}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, [], {}),
