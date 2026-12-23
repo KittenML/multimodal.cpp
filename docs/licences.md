@@ -10,6 +10,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | Chatterbox Turbo | [MIT](https://huggingface.co/ResembleAI/chatterbox-turbo/tree/749d1c1a46eb10492095d68fbcf55691ccf137cd) | Open download |
 | Kyutai TTS | [CC BY 4.0](https://huggingface.co/kyutai/tts-1.6b-en_fr/tree/f65439609986c392cb12df63938abcc550c3fb15) | Open download. The ready CPU pack's `0a67` voice is CC0 1.0. |
 | Mithi V1 Flash | [Apache-2.0](https://huggingface.co/Oomni/mithi-v1-flash/tree/01716823f690fe90d986d2deeb2d52e589fbf157) | Open download |
+| AST AudioSet | [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593/tree/f826b80d28226b62986cc218e5cec390b1096902) | Open download |
 | Cohere Transcribe 2.0 | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201) | Open download |
 | Cohere Transcribe 2.0 Nano | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0) | Open download |
 | Nemotron 3.5 ASR | [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e) | Open download |
@@ -23,9 +24,9 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | OmniVoice | [CC BY-NC](https://huggingface.co/k2-fsa/OmniVoice) | Non-commercial. Review the tokenizer's separate terms. |
 | BreezeTTS 2 | [BreezeBlue model terms](https://huggingface.co/BreezeBlue/Breeze-TTS-2) | Open download |
 | Drama3 | [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3) | Check the release terms for the selected pack |
-| MiniMax-H3-Image | [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE) | Publisher download subject to territorial restrictions |
-| Qwen Image 2.1 | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE) | Non-commercial research and evaluation under the published terms |
-| FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md) | Gated. Requires Hugging Face approval and login. |
+| MiniMax-H3-Image | [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/8ced60068623def5b74b4d10558117cb61d6482d/LICENSE) | Publisher download subject to territorial restrictions |
+| Qwen Image 2.1 | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE) | Non-commercial research and evaluation under the published terms |
+| FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md) | Gated. Requires Hugging Face approval and login. |
 | Wan2.2 TI2V-5B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) | Open download |
 | LTX-2.5 | [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5) | Gated. Requires Hugging Face approval and login. |
 

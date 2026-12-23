@@ -306,6 +306,7 @@ template <class X>
 static void kernels(const char* format, int type) {
     using ltx25::input_size;
     constexpr bool kBF16 = std::is_same<X, bf16>::value;
+    using State = std::conditional_t<kBF16, bf16, float>;
     const bool kquants = ltx25::is_kquant(type);
     const double exact = 2e-6;
     printf("-- %s weights\n", format);
@@ -331,17 +332,19 @@ static void kernels(const char* format, int type) {
         for (int d = 0; d < D; ++d) nx[(size_t)n * D + d] = x[(size_t)n * D + d] * inv;
     }
     {
-        X* o = dev<X>(input_size<X>(N, D));
-        V y(x.size());
-        for (int n = 0; n < N; ++n)
-            for (int d = 0; d < D; ++d)
-                y[(size_t)n * D + d] = nx[(size_t)n * D + d] * (1.f + scale.at(row[n], d)) + shift.at(row[n], d);
-        const NormOut out{scale.ada, shift.ada, o};
-        if (kBF16)
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState<bf16>{(bf16*)state<X>(x), D}, D, 1, out, NormOut{});
-        else
-            ltx_norm_mod<X, true><<<N, 128>>>(up(x), D, 1, out, NormOut{});
-        check("norm + modulation", dense(down(o, input_size<X>(N, D)), N, D), dense(input<X>(y, N, D), N, D), 1e-3);
+        const Mod *of[2][2] = {{&scale, &shift}, {&shift, &gate}};
+        NormOut out[2];
+        for (int o = 0; o < 2; ++o) out[o] = {of[o][0]->ada, of[o][1]->ada, dev<X>(input_size<X>(N, D))};
+        ltx_norm_mod<X, true><<<N, 128>>>(FromState<State>{state<X>(x), D}, D, 2, out[0], out[1]);
+        for (int o = 0; o < 2; ++o) {
+            V y(x.size());
+            for (int n = 0; n < N; ++n)
+                for (int d = 0; d < D; ++d)
+                    y[(size_t)n * D + d] =
+                        nx[(size_t)n * D + d] * (1.f + of[o][0]->at(row[n], d)) + of[o][1]->at(row[n], d);
+            check("norm + modulation", dense(down((X*)out[o].out, input_size<X>(N, D)), N, D),
+                  dense(input<X>(y, N, D), N, D), 1e-3);
+        }
     }
     const std::vector<X> hx = input<X>(x, N, D);
     const X* gx = up(hx);
@@ -382,7 +385,8 @@ static void kernels(const char* format, int type) {
         dense_w = q.dense();
         return ltx25::Mat{up(tiles<WStage>(q)), M, D};
     };
-    auto gemm = [&](const ltx25::Mat& a, auto e) {
+    // sms: 0 makes a Q8_0 GEMM take the block size for many tokens
+    auto gemm_n = [&](const ltx25::Mat& a, int N, auto e, int sms) {
         if constexpr (kBF16) {
             blas.run(a, gx, y0, N, false, nullptr);
             ltx_epilogue<<<N, 128>>>(y0, a.M, 0, e);
@@ -390,9 +394,9 @@ static void kernels(const char* format, int type) {
             ltx_gemm_k<<<(a.M + 127) / 128 * ((N + 127) / 128), 256, sizeof(KSh)>>>((const KStage*)a.w, (const XStage*)gx,
                                                                                     a.M, N, D, e);
         else
-            ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh)>>>(
-                (const WStage*)a.w, (const XStage*)gx, a.M, N, D, e);
+            launch_gemm((const WStage*)a.w, (const XStage*)gx, a.M, N, D, e, nullptr, sms);
     };
+    auto gemm = [&](const ltx25::Mat& a, auto e) { gemm_n(a, N, e, 0); };
     // What a BF16 GEMM returns is checked here against the sums y. Then it takes their place, so that the kernels which
     // read it are checked without the error of the rounding.
     auto rounded = [&](const ltx25::Mat& a, V& y) {
@@ -422,18 +426,36 @@ static void kernels(const char* format, int type) {
         gemm(a, EpiResid{r, M, up(bias), gate.ada});
         // BF16: a few sums lie so close to the middle of two values that they round to the other one
         check("GEMM + bias + gate + residual", values(r, r0.size()), y, kBF16 ? 1e-4 : exact);
-        if (kBF16) {  // the update and the norm after it in one launch: the same bits as in two
+        if constexpr (kBF16) {  // the update and the norm after it in one launch: the same bits as in two
             const size_t n = (size_t)N * M;
             bf16* o[4];
             for (bf16*& p : o) p = dev<bf16>(n);
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState<bf16>{(bf16*)r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
+            ltx_norm_mod<bf16, true><<<N, 128>>>(FromState<bf16>{r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
                                                 NormOut{shift.ada, scale.ada, o[1]});
             auto* s = state<X>(r0);
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromGemm{y0, EpiResid{s, M, up(bias), gate.ada}}, M, 2,
+            ltx_norm_mod<bf16, true><<<N, 128>>>(FromGemm{y0, EpiResid{s, M, up(bias), gate.ada}}, M, 2,
                                                 NormOut{scale.ada, shift.ada, o[2]}, NormOut{shift.ada, scale.ada, o[3]});
             check("residual + norm: residual", values(s, n), values(r, n), 0);
             for (int i = 0; i < 2; ++i)
                 check("residual + norm: norm", dense(down(o[i + 2], n), N, M), dense(down(o[i], n), N, M), 0);
+        }
+    }
+    // The last block has 160 or 96 rows, and few or odd numbers of tokens; nothing outside may change.
+    for (const int M : {D - 96, D - 160}) {
+        if (kBF16) break;  // cuBLAS has no blocks
+        V w;
+        const ltx25::Mat a = weights(M, w);
+        const V r0 = rnd((size_t)N * D, 3.f), y = matmul(w, dx, M, N, D);
+        for (const int T : {1, 33, 129, 149}) {
+            V want = r0;
+            for (int n = 0; n < T; ++n)
+                for (int m = 0; m < M; ++m) want[(size_t)n * D + m] += y[(size_t)n * M + m] * gate.at(row[n], m);
+            const std::string name = "GEMM of " + std::to_string(M) + " x " + std::to_string(T);
+            for (const int sms : {0, 1 << 30}) {
+                auto* r = state<X>(r0);
+                gemm_n(a, T, EpiResid{r, D, nullptr, gate.ada}, sms);
+                check(name.c_str(), values(r, r0.size()), want, exact);
+            }
         }
     }
     for (const bool with_bias : {false, true}) {  // as the video and the audio feed-forward
@@ -497,10 +519,7 @@ static void kernels(const char* format, int type) {
         NormRope b = a;
         b.out = hk;
         b.cs = b.sn = nullptr;
-        if (kBF16)
-            ltx_qk_norm_rope_bf16<DH><<<2 * N, 128>>>(a, b, D);
-        else
-            ltx_qk_norm_rope<DH><<<2 * N, 128>>>(a, b, D);
+        ltx_qk_norm_rope<DH, State><<<2 * N, 128>>>(a, b, D);
         V yq((size_t)N * D), yk(yq.size());
         for (int n = 0; n < N; ++n)
             for (int h = 0; h < H; ++h)
@@ -515,8 +534,7 @@ static void kernels(const char* format, int type) {
                 }
         check("query norm + rotary (F16)", half_down(hq, yq.size()), yq, 5e-4);
         check("key norm (F16)", half_down(hk, yk.size()), yk, 5e-4);
-        // The same rows without their bias, inside a wider matrix, as after a BF16 GEMM: the same bits. For BF16 this also
-        // compares the two kernels.
+        // The same rows without their bias, inside a wider matrix, as after a BF16 GEMM: the same bits.
         const int row = 2 * D;
         const V bias = rnd(D, .1f);
         V in((size_t)N * row), sum(x.size());
@@ -527,16 +545,13 @@ static void kernels(const char* format, int type) {
         NormRope whole = a, wide = a, none = a;
         whole.in = up(sum);
         none.N = 0;
-        ltx_qk_norm_rope<DH><<<N, 128>>>(whole, none, D);
+        ltx_qk_norm_rope<DH, float><<<N, 128>>>(whole, none, D);
         const V y0 = half_down(hq, yq.size());
         wide.in = kBF16 ? (const void*)(up(input<bf16>(in, N, row)) + D) : up(in) + D;
         wide.row = row;
         wide.bias = up(bias);
         wide.out = hk;
-        if (kBF16)
-            ltx_qk_norm_rope_bf16<DH><<<N, 128>>>(wide, none, D);
-        else
-            ltx_qk_norm_rope<DH><<<N, 128>>>(wide, none, D);
+        ltx_qk_norm_rope<DH, State><<<N, 128>>>(wide, none, D);
         check("the same from a GEMM's output", half_down(hk, yq.size()), y0, 0);
     }
     auto attention = [&](auto dh, const char* name) {

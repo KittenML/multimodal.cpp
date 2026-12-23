@@ -7,12 +7,12 @@
   "runner": "image",
   "server_model": "minimax-h3-image",
   "license": "MiniMax-H3-Image Community License",
-  "license_url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE",
+  "license_url": "https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/8ced60068623def5b74b4d10558117cb61d6482d/LICENSE",
   "gated": false,
   "tasks": ["t2i", "i2i"],
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
-    "image": {"types": ["png"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 2}
+    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 2}
   },
   "params": {
     "width": {"type": "int", "server": "width", "default": 2048, "min": 32, "max": 4096},

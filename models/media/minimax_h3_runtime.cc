@@ -382,7 +382,7 @@ class DenoisingLayers {
     if (const Event event(ggml_backend_event_new(device)); event) copy_.reset(ggml_backend_dev_init(device, nullptr));
   }
   ~DenoisingLayers() {
-    if (copy_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
+    if (uploading_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
   }
   DenoisingLayers(const DenoisingLayers&) = delete;
   DenoisingLayers& operator=(const DenoisingLayers&) = delete;
@@ -403,7 +403,7 @@ class DenoisingLayers {
 
   // Ends a request. The kept layers stay on the device for the next one.
   void finish() {
-    if (copy_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
+    if (uploading_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
     for (auto& place : streamed_) place = {};
   }
 
@@ -485,6 +485,11 @@ class DenoisingLayers {
 
   void load(Place& place, size_t layer) const {
     if (place.layer == layer) return;
+    // The first upload creates the queue, and GGML ends the process when a full card has no memory for it.
+    if (copy_ && !uploading_) {
+      if (!create_queue(copy_.get())) throw std::runtime_error("the GPU has no memory left to stream weights");
+      uploading_ = true;
+    }
     place.layer = kLayerCount;  // until every part is there or on its way
     for (size_t part = 0; part < place.tensors.size(); ++part) {
       const auto& source = model_.at(kImagePrefix + std::to_string(layer) + "." + kImageKeys[part]);
@@ -505,6 +510,7 @@ class DenoisingLayers {
   std::vector<Place> resident_;
   LayerTensors<kImageKeys.size()> graph_;
   std::unique_ptr<ggml_backend, BackendFree> copy_;  // a second queue of the device; destroyed before the places
+  mutable bool uploading_ = false;                   // copy_'s queue exists
 };
 
 std::span<const float> embedding_row(const MiniMaxH3Weight& embedding, int32_t token, std::span<float> result) {
@@ -732,7 +738,7 @@ size_t offload_resident_layers(ggml_backend_t backend, size_t layer_bytes, size_
 void diffusion(const Device& backend, const MiniMaxH3Weights& model, const ModulationTable& modulation,
                std::span<float> patches, std::span<const float> text, const MiniMaxH3ImageLayout& layout, bool resident_activations,
                bool fused_attention, DenoisingLayers* layers, size_t resident_denoising_layers, int64_t offload_budget_mib,
-               const std::atomic_bool& cancelled) {
+               const std::atomic_bool& cancelled, const std::function<void(int, int)>& step_done) {
   Graph embed(backend), block(backend), head(backend);
   const size_t tokens = layout.positions.size();
   const size_t image_tokens = tokens - layout.text_rows;
@@ -827,6 +833,7 @@ void diffusion(const Device& backend, const MiniMaxH3Weights& model, const Modul
     ggml_backend_tensor_copy(embedded.time_embedding, final_time);
     head.run();
     minimax_h3_image_update(patches, read_tensor(velocity), layout.reference_rows, sampling.velocity_scale);
+    if (step_done) step_done(int(step) + 1, int(kSteps));
   }
 }
 
@@ -1205,7 +1212,7 @@ class MiniMaxH3ImageRuntime::Impl {
     with_room([&] {
       prepare_modulation();
       diffusion(device_, transformer_, *modulation_, patches, text, layout, resident_activations_, fused_attention_, layers_.get(),
-                resident_denoising_layers_, offload_budget_mib_, cancelled_);
+                resident_denoising_layers_, offload_budget_mib_, cancelled_, step_done_);
     });
     if (!cached && prompt_cache_entries_) {
       computed.key = std::move(key);
@@ -1220,6 +1227,7 @@ class MiniMaxH3ImageRuntime::Impl {
     return with_room([&] { return decode(device_, vae_, grid.height, grid.width, latent, cancelled_); });
   }
 
+  void on_step(std::function<void(int, int)> report) { step_done_ = std::move(report); }
   void set_cancelled(bool value) noexcept { cancelled_.store(value, std::memory_order_relaxed); }
 
  private:
@@ -1285,6 +1293,7 @@ class MiniMaxH3ImageRuntime::Impl {
   size_t prompt_cache_entries_;
   std::list<Conditioning> conditioning_;
   std::atomic_bool cancelled_{false};
+  std::function<void(int, int)> step_done_;
   std::array<float, kChannels> mean_;
   std::array<float, kChannels> std_;
 };
@@ -1298,6 +1307,7 @@ MiniMaxH3ImageRuntime::MiniMaxH3ImageRuntime(const std::filesystem::path& model,
                                   prompt_cache_entries, offload_budget_mib, fused_attention)) {}
 MiniMaxH3ImageRuntime::~MiniMaxH3ImageRuntime() = default;
 
+void MiniMaxH3ImageRuntime::on_step(std::function<void(int, int)> report) { impl_->on_step(std::move(report)); }
 void MiniMaxH3ImageRuntime::request_cancel() noexcept { impl_->set_cancelled(true); }
 void MiniMaxH3ImageRuntime::clear_cancel() noexcept { impl_->set_cancelled(false); }
 

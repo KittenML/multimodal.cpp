@@ -30,7 +30,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Image to video
 
-Save a PNG as `day.png` to guide the first frame.
+Save a PNG or JPEG, here `day.png`, to guide the first frame.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --in image=day.png -o guided.mp4
@@ -44,11 +44,11 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > guided.mp4
 ```
 
-`strength` sets how closely the clip keeps its first and last frame, from 0 (it ignores them) to 1 (it holds them fixed). The default is 0.75. Use `--set strength=0.9` or the JSON field `"strength":0.9`.
+`strength` sets how closely the clip keeps its first and last frame, from 0 (almost no influence) to 1 (it holds them fixed). The default is 0.75. Use `--set strength=0.9` or the JSON field `"strength":0.9`.
 
 ### Last-frame guidance
 
-Save a PNG as `night.png` to guide the last frame. Pair it with `day.png` to guide both ends of the clip.
+Save a second one, here `night.png`, to guide the last frame. Pair it with `day.png` to guide both ends of the clip.
 
 ```sh
 multimodal run ltx-2.5:q4_k 'A red kite sways over a grassy field' --in image=day.png --in end_image=night.png -o two-frames.mp4
@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Fast version (distilled)
 
-`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, makes text-to-video and image-to-video clips with sound, and needs fewer steps than `ltx-2.5`. On 200 prompts we found no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker a little more.
+`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, makes text-to-video and image-to-video clips with sound, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o fast.mp4
@@ -125,7 +125,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Last-frame guidance and audio guidance need `ltx-2.5`.
 
-The model stays loaded for a whole clip when about 23 GB of graphics memory is free for `q8_0`, or about 39 GB for `bf16`. With less, it streams its weights and a clip takes several times longer. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
+`q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
 
 The files of the two versions look the same from outside. The server therefore checks the weights when it loads them and refuses a distilled file under `ltx-2.5-dev`, or the reverse. Weights that match neither, such as a fine-tune, load with a warning in the log.
 
@@ -171,19 +171,34 @@ Q8_0 is the default on CPU, CUDA, and ROCm, with an estimated 30 GB memory budge
 
 On CUDA, `ltx-2.5:bf16` needs about 38 GB of device memory. Use it on a card with 48 GB or more. On a smaller card the weights stream during every step, a clip takes minutes and Q8_0 is faster, so keep Q8_0 there.
 
-On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. This needs the whole denoiser and the clip to fit in free memory: about 21 GB for `q8_0` and 38 GB for `bf16` at 768x448 and 49 frames. All other requests run on edge-dit.cpp's denoiser, and the server log names the reason:
+On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. This needs the whole denoiser and the clip to fit in free memory: about 21 GB for `q8_0` and 38 GB for `bf16` at 768x448 and 49 frames. Other `q8_0` and `bf16` requests run on edge-dit.cpp's denoiser, and the server log names the reason:
 
 - Requests with a last-frame image or with input audio.
 - Servers started with `--offload`, when edge-dit.cpp's denoiser fits in that budget. It then stays loaded between clips, for example `q8_0` with `--offload auto` on 32 GB. For our denoiser, leave `--offload` out.
-- With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the 23.3 GiB that `q8_0` may use by default.
+- With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the 23.3 GiB that `q8_0` may use by default, unless the card can hold every part (see below).
+
+Under native Linux, `ltx-2.5:q4_k` runs on our own kernels too, on compute capability 8.6, 8.9 and 12.0 (for example RTX 3060, RTX 4090 and RTX 5090). It does not need room for the whole denoiser. If not every block fits, the server keeps the denoiser's weights and buffers within 4 GB and reads the other blocks from the model file in every step, while the card computes. Larger clips read every block in every step and need more than 4 GB for their buffers. On an RTX 3060 12 GB, a clip of 49 frames at 768x448 takes about 87 s instead of 163 s. The peak of the whole clip, about 5 GB, comes from the text encoder or the video decode, not from the denoiser. `--offload 3GB` gives the denoiser less than 4 GB.
+
+On cards with 12 or 16 GB, run `ltx-2.5:q4_k` without `--offload`. `--offload auto` works too, but can be slower: with 15 GB free on an RTX 5090, a clip took 17 s with it and 14 s without.
+
+The largest clips that worked on the RTX 3060 12 GB were 121 frames at 768x448 and 49 frames at 1280x704. With 73 frames at 1280x704 the request fails at the end, when the video is decoded, because the decoder needs more memory than the card has.
 
 The two denoisers round differently, so the same request and seed can give a slightly different clip on the other one. When another program holds memory, or when a clip is close to the limit, the choice can change from one request to the next. Set `ED_LTX_FUSED_DIT=0` in the server's environment to always use edge-dit.cpp's denoiser.
 
-Under WSL2 our denoiser is off by default, because it does not notice when Windows moves its weights out of GPU memory to make room for another program, and the clip then takes much longer. If no other program uses much of the card, turn it on with `ED_LTX_FUSED_DIT=1`. On an RTX 4090 with `q8_0` it was fine beside a busy program that held 3 GB and got stuck beside one that held 4 GB. The native Windows build does not contain it.
+On Radeon RX 7000 and RX 9000 cards, `ltx-2.5:q8_0` and `ltx-2.5:q4_k` run on our own kernels too, also under WSL2. They do not need room for the whole denoiser: the server keeps as many blocks as fit on the card and reads the others from the model file in every step. The first two kinds of request in the list above run on edge-dit.cpp's denoiser here as well, and so do `bf16` and all other AMD cards. If you set `--offload SIZE` and our denoiser runs, it stays within that size. To turn our denoiser off, set `ED_LTX_FUSED_DIT=0`. That is supported, but not the optimal path: on an RX 7900 XTX with `q8_0`, a clip of 49 frames at 768x448 then takes 74 s instead of 50 s.
 
-On a card with about 75 GiB of free memory when the model loads, for example an 80 GB card that nothing else uses, `ltx-2.5:bf16` keeps everything loaded between clips: our denoiser, the text encoder and the video and audio decoders. Clips are then faster, and the waiting server holds about 64 GiB that other programs cannot use. If another program takes memory later, the denoiser's weights are loaded for every clip again. The text encoder and the decoders (about 26 GiB) stay on the card, so if other programs take more than about 16 GiB of an 80 GB card, the denoiser no longer fits and clips take minutes. On a shared card start the server with `ED_LTX_FUSED_DIT=1`. With less free memory when it loads, the text encoder and the decoders are loaded only when needed. Our denoiser then still keeps its weights, about 36 GiB, when about 63 GiB are free. `q8_0` never keeps them, because its default limit of 23.3 GiB is too low for that.
+On NVIDIA cards under WSL2 our denoiser is off by default, because it does not notice when Windows moves its weights out of GPU memory to make room for another program, and the clip then takes much longer. If no other program uses much of the card, turn it on with `ED_LTX_FUSED_DIT=1`. On an RTX 4090 with `q8_0` it was fine beside a busy program that held 3 GB and got stuck beside one that held 4 GB. The native Windows build does not contain it.
 
-`multimodal serve` unloads the model five minutes after its last request (`--keep-alive`). It counts `ltx-2.5:bf16` as 38 GB against `--max-memory`, so if you raise that limit to keep other models loaded beside it, set `ED_LTX_FUSED_DIT=1`. The text encoder and the decoders are then loaded only when needed, and the waiting server holds about 36 GiB.
+On a card that can hold the whole model and a clip, `bf16` and `q8_0` keep everything loaded between clips: our denoiser, the text encoder and the video and audio decoders. `bf16` does so with about 75 GiB of free memory when the model loads, for example on an 80 GB card that nothing else uses, and `q8_0` with about 45 GiB, for example on a 48 GB RTX 6000 Ada (an L40S has slightly too little). Clips are then faster, but the waiting server holds memory that other programs cannot use: about 61 GiB with `bf16` and 34 GiB with `q8_0`. Without this a waiting `q8_0` server holds about 1 GiB. On an RTX 6000 Ada a `q8_0` clip of 49 frames at 768x448 takes 19 s with everything loaded and 22 s without.
+
+The memory comes back in these cases:
+
+- `multimodal serve` unloads the model five minutes after its last request (`--keep-alive`), and `multimodal stop ltx-2.5-dev:q8_0` does it at once.
+- With the default `--max-memory`, `bf16` and `q8_0` run alone. When you ask for another model, the server unloads LTX first.
+- With a higher `--max-memory`, where another model may stay loaded beside LTX, the server does not keep everything loaded. The text encoder and the decoders are then loaded for every clip.
+- When a clip does not fit beside another program, LTX gives up the text encoder and the decoders and loads them for every clip from then on. A waiting server gives nothing back by itself.
+
+To switch it off, start the server with `ED_LTX_KEEP_LOADED=0`. With `ED_LTX_KEEP_LOADED=1` it also applies under a higher `--max-memory`. Switched off, `bf16` still keeps the denoiser's weights, about 36 GiB, when about 63 GiB are free. On a card with 80 GB `bf16` is more than twice as fast as `q8_0`.
 
 To hold even less, set `ED_LTX_FUSED_DIT=0`; clips then take longer. If you run `multimodal-server` with your own config file, a lower `max_vram_gb` works too, at the cost of loading the weights for every clip.
 

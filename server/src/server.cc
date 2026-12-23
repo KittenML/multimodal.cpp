@@ -57,6 +57,9 @@
 #include "host.h"
 #include "media_fields.h"
 #include "metrics.h"
+#ifdef MM_GGML_MEDIA
+#include "photo_input.h"
+#endif
 #include "util.h"
 
 namespace beast = boost::beast;
@@ -180,6 +183,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool writing_ = false, watching_ = false, finish_after_write_ = false, closed_ = false, read_next_ = false;
   bool asr_ = false, asr_stream_ = false, asr_partial_ = false, counted_ = false;
   bool media_ = false;
+  std::string media_event_;  // the name of a streamed media request's events, as in OpenAI's image API
   int benchmark_rate_ = 0;
   std::string asr_format_;
   json asr_segments_ = json::array();
@@ -627,31 +631,39 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   };
   vc::MediaParams p;
   p.settings = json::object();
+  bool stream = false;
   try {
     const auto body = json::parse(req_.body());
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
     if (const auto refused = vc::refused_media_field(body, task)) return send_error(invalid(refused->first, refused->second));
+    if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
     p.model = body.value("model", srv_.host->sole_media_model(task));
     p.prompt = body.value("prompt", "");
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
     if (p.prompt.empty() || p.prompt.size() > srv_.opt.max_input_chars || p.prompt.find('\0') != std::string::npos)
       return send_error(invalid("prompt", "expected nonempty text within the prompt limit"));
+    // The engines decode PNG.
+    // shortcut: converts on the request thread (at worst about 1 s for each 4096x4096 image); move it to the worker
+    // if the runner ever faces untrusted clients.
+    const auto picture = [](const std::string& text, std::string& out) {
+      return decode_media_reference(text, out) && vc::jpeg_to_png(out);
+    };
     if (const auto ref = body.find("image"); ref != body.end()) {
       if (task == "image" && ref->is_array()) {
+        if (ref->size() > 10) return send_error(invalid("image", "at most 10 reference images"));
         for (const auto& item : *ref) {
           std::string image;
-          if (!item.is_string() || !decode_media_reference(item.get_ref<const std::string&>(), image))
-            return send_error(invalid("image", "expected base64-encoded reference images in request order"));
+          if (!item.is_string() || !picture(item.get_ref<const std::string&>(), image))
+            return send_error(invalid("image", "expected base64-encoded PNG or JPEG images in request order"));
           p.image_references.push_back(std::move(image));
         }
-      } else if (!ref->is_string() || !decode_media_reference(ref->get_ref<const std::string&>(), p.reference)) {
-        return send_error(invalid("image", "expected a base64-encoded reference image"));
+      } else if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.reference)) {
+        return send_error(invalid("image", "expected a base64-encoded PNG or JPEG image of at most 4096 pixels a side"));
       }
     }
     if (const auto ref = body.find("end_image"); task == "video" && ref != body.end()) {
-      if (!ref->is_string() ||
-          !decode_media_reference(ref->get_ref<const std::string&>(), p.end_reference)) {
-        return send_error(invalid("end_image", "expected a base64-encoded end image for a video request"));
+      if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.end_reference)) {
+        return send_error(invalid("end_image", "expected a base64-encoded PNG or JPEG end image for a video request"));
       }
     }
     if (const auto ref = body.find("audio_reference"); task == "video" && ref != body.end()) {
@@ -758,7 +770,9 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   const int64_t deadline = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
   p.deadline_ns = deadline;
   active_ = media_ = true;
-  asr_ = sse_ = done_ = headers_sent_ = finish_after_write_ = false;
+  sse_ = stream;
+  media_event_ = task == "video" ? "video_generation" : requires_reference ? "image_edit" : "image_generation";
+  asr_ = done_ = headers_sent_ = finish_after_write_ = false;
   bytes_ = t_first_ = 0;
   audio_s_ = 0;
   auto sink = std::make_shared<HttpSink>(weak_from_this(), stream_.get_executor());
@@ -806,7 +820,7 @@ void HttpSession::send_error(const vc::Error& e, bool log) {
   else if (e.http == 429 || e.http == 503)
     vc::log_json({{"event", "request"}, {"rid", rid_}, {"route", route_}, {"model", model_}, {"status", e.http},
                   {"code", e.code}, {"outcome", "rejected"}, {"dur_ms", (vc::now_ns() - t0_) / 1e6}});
-  send_simple(http::status(e.http ? e.http : 500), "application/json", e.to_json().dump(), e.http == 413, extra);
+  send_simple(http::status(e.http ? e.http : 500), "application/json", vc::dump_text(e.to_json()), e.http == 413, extra);
 }
 
 void HttpSession::speech() {
@@ -960,9 +974,10 @@ void HttpSession::transcriptions() {
   p.segment_timestamps = want_words_ || want_segments_ || asr_format_ == "verbose_json" || asr_format_ == "srt" ||
                          asr_format_ == "vtt";
   p.partial_text = asr_stream_;
-  const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
-  p.deadline_ns = deadline_ns;
   audio_s_ = double(p.pcm.size()) / p.sample_rate;
+  // A long recording gets at least its own length.
+  const int64_t deadline_ns = t0_ + int64_t(std::max<double>(srv_.opt.request_timeout_s, audio_s_) * 1e9);
+  p.deadline_ns = deadline_ns;
   asr_ = true;
   benchmark_rate_ = 0;
   sse_ = asr_stream_;
@@ -989,6 +1004,8 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, std::vector<float>* p
   const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err);
   if (is_wav && !err.empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", err, "file");
   if (is_wav) *source_s = double(pcm->size()) / rate;
+  if (is_wav && *source_s > vc::kMaxDecodeSeconds)
+    return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", vc::kTooLong, "file");
   if (!is_wav || rate != 16000) {
     // Non-WAV containers and resampling go through ffmpeg in a child process (time-limited).
     std::vector<float> dec;
@@ -1031,7 +1048,7 @@ void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::
     }
     seconds += double(requests[i].pcm.size()) / 16000;
   }
-  const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
+  const int64_t deadline_ns = t0_ + int64_t(std::max<double>(srv_.opt.request_timeout_s, seconds) * 1e9);
   audio_s_ = seconds;
   asr_ = true;
   benchmark_rate_ = 0;
@@ -1086,7 +1103,7 @@ void HttpSession::deliver_file_done(uint64_t batch, size_t index, int status, js
   active_ = false;
   log_done(200, "ok");
   if (asr_format_ == "text") return send_simple(http::status::ok, "text/plain; charset=utf-8", std::move(lines));
-  send_simple(http::status::ok, "application/json", json{{"transcripts", transcripts}}.dump());
+  send_simple(http::status::ok, "application/json", vc::dump_text(json{{"transcripts", transcripts}}));
 }
 
 // Cancels the backend work of the current request: one request, or one per file.
@@ -1183,7 +1200,7 @@ void HttpSession::deliver_headers(const json& h) {
     active_ = false;
     log_done(500, "error", json{{"code", "encoder_unavailable"}});
     return send_error(vc::Error::make(MM_ERR_INTERNAL, 500, "encoder_unavailable",
-                                      "response_format " + format_ + " needs the server's encoder (ffmpeg), which failed"),
+                                      "response_format " + format_ + " needs FFmpeg, which failed; install it on the server or use wav"),
                       false);
   }
   begin_stream(ctype_);
@@ -1308,12 +1325,19 @@ void HttpSession::emit_audio(std::string&& b) {
 }
 
 void HttpSession::deliver_event(const json& ev) {
-  if (done_ || closed_ || !active_ || !asr_) return;
+  if (done_ || closed_ || !active_) return;
+  if (media_ && sse_) {
+    if (!headers_sent_) begin_stream("text/event-stream");
+    json event = ev;
+    event["type"] = media_event_ + ".progress";
+    return enqueue(chunk("data: " + event.dump() + "\n\n"));
+  }
+  if (!asr_) return;
   const auto type = ev.value("type", "");
   const auto send_delta = [&](const std::string& text) {
     if (!headers_sent_) begin_stream("text/event-stream");
     if (!t_first_) t_first_ = vc::now_ns();
-    enqueue(chunk("data: " + json{{"type", "transcript.text.delta"}, {"delta", text}}.dump() + "\n\n"));
+    enqueue(chunk("data: " + vc::dump_text(json{{"type", "transcript.text.delta"}, {"delta", text}}) + "\n\n"));
   };
   if (type == "transcript.text.delta" && sse_) {
     // A model that streams a segment's text as it decodes sends all of it this way, so its segment adds nothing.
@@ -1323,7 +1347,7 @@ void HttpSession::deliver_event(const json& ev) {
     asr_partial_ = true;
     if (!headers_sent_) begin_stream("text/event-stream");
     if (!t_first_) t_first_ = vc::now_ns();
-    enqueue(chunk("data: " + ev.dump() + "\n\n"));
+    enqueue(chunk("data: " + vc::dump_text(ev) + "\n\n"));
   } else if (type == "segment") {
     asr_segments_.push_back(ev["segment"]);
     if (sse_ && ev["segment"].contains("speaker")) {
@@ -1333,10 +1357,8 @@ void HttpSession::deliver_event(const json& ev) {
       json segment = ev["segment"];
       segment["type"] = "transcript.text.segment";
       segment["id"] = std::to_string(asr_segments_.size() - 1);
-      enqueue(chunk("data: " + segment.dump() + "\n\n"));
-    } else if (sse_ && !std::exchange(asr_partial_, false)) {
-      send_delta(ev["segment"].value("text", ""));
-    }
+      enqueue(chunk("data: " + vc::dump_text(segment) + "\n\n"));
+    } else if (sse_ && !std::exchange(asr_partial_, false)) send_delta(ev.value("delta", ev["segment"].value("text", "")));
   }
   if (outq_bytes_ > srv_.opt.max_buffered) {
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
@@ -1352,6 +1374,22 @@ void HttpSession::deliver_done(int status, json info) {
   done_ = true;
   deadline_.cancel();
   if (status == MM_OK) {
+    if (media_ && sse_) {
+      if (!headers_sent_) begin_stream("text/event-stream");
+      const auto* output = info.contains("image_b64") ? "image_b64" : "video_b64";
+      info["b64_json"] = std::move(info[output]);
+      info.erase(output);
+      info["type"] = media_event_ + ".completed";
+      info["created_at"] = std::time(nullptr);
+      const auto event = "data: " + vc::dump_text(info) + "\n\n";
+      bytes_ = event.size();
+      // One write may take write_stall_s, so a slow reader gets a large result in pieces.
+      for (size_t at = 0; at < event.size(); at += 1 << 20) enqueue(chunk(event.substr(at, 1 << 20)));
+      enqueue("0\r\n\r\n");
+      finish_after_write_ = true;
+      log_done(200, "ok");
+      return write_next();
+    }
     if (media_) {
       active_ = false;
       // OpenAI image clients (the SDK, Open WebUI) read data[0].b64_json.
@@ -1359,7 +1397,7 @@ void HttpSession::deliver_done(int status, json info) {
         info["data"] = json::array({{{"b64_json", *image}}});
         info["created"] = std::time(nullptr);
       }
-      auto body = info.dump();
+      auto body = vc::dump_text(info);
       bytes_ = body.size();
       log_done(200, "ok");
       return send_simple(http::status::ok, "application/json", std::move(body));
@@ -1367,19 +1405,21 @@ void HttpSession::deliver_done(int status, json info) {
     if (asr_) {
       const std::string text = info.value("text", "");
       std::string body, ctype = "application/json";
+      json segs = info.contains("segments") ? info["segments"] : asr_segments_;
       if (sse_) {
         if (!headers_sent_) begin_stream("text/event-stream");
         json event = {{"type", "transcript.text.done"}, {"text", text}};
         if (info.contains("effective")) event["effective"] = info["effective"];
         if (info.contains("frame_probabilities")) event["frame_probabilities"] = info["frame_probabilities"];
-        enqueue(chunk("data: " + event.dump() + "\n\n"));
+        if (want_words_ || want_segments_) event["segments"] = std::move(segs);
+        if (want_words_ && info.contains("words")) event["words"] = std::move(info["words"]);
+        enqueue(chunk("data: " + vc::dump_text(event) + "\n\n"));
         enqueue("0\r\n\r\n");
         finish_after_write_ = true;
         log_done(200, "ok");
         write_next();
         return;
       }
-      json segs = info.contains("segments") ? info["segments"] : asr_segments_;
       if (asr_format_ == "text") {
         ctype = "text/plain; charset=utf-8";
         body = text + "\n";
@@ -1389,7 +1429,7 @@ void HttpSession::deliver_done(int status, json info) {
         if (want_words_ && info.contains("words")) out["words"] = info["words"];
         if (info.contains("frame_probabilities")) out["frame_probabilities"] = info["frame_probabilities"];
         if (info.contains("effective")) out["effective"] = info["effective"];
-        body = out.dump();
+        body = vc::dump_text(out);
       } else if (asr_format_ == "srt" || asr_format_ == "vtt") {
         ctype = "text/plain; charset=utf-8";
         const bool vtt = asr_format_ == "vtt";
@@ -1403,7 +1443,7 @@ void HttpSession::deliver_done(int status, json info) {
       } else {
         json out = {{"text", text}};
         if (info.contains("effective")) out["effective"] = info["effective"];
-        body = out.dump();
+        body = vc::dump_text(out);
       }
       active_ = false;
       log_done(200, "ok");
@@ -1484,7 +1524,7 @@ void HttpSession::fail_after_done(int status, const json& info) {
   // Mid-stream failure: SSE gets an error event and a clean end; raw audio is aborted (truncated transfer).
   log_done(e.http, "error_mid_stream", json{{"code", e.code}});
   if (sse_) {
-    enqueue(chunk("data: " + json{{"type", "error"}, {"error", e.to_json()["error"]}}.dump() + "\n\n"));
+    enqueue(chunk("data: " + vc::dump_text(json{{"type", "error"}, {"error", e.to_json()["error"]}}) + "\n\n"));
     enqueue("0\r\n\r\n");
     finish_after_write_ = true;
     keep_alive_ = false;
@@ -1868,7 +1908,7 @@ void WsSession::deliver_audio(std::string&& b) {
 void WsSession::deliver_event(const json& ev) {
   if (closed_ || finished_) return;
   if (!asr_) return send_text(ev);
-  std::string data = ev.dump();
+  std::string data = vc::dump_text(ev);
   if (outq_bytes_ + data.size() > srv_.opt.max_buffered) {
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
     srv_.host->cancel(id_, 0);
@@ -1934,7 +1974,7 @@ void WsSession::fail(const vc::Error& e, websocket::close_code code) {
   close(code, e.code);
 }
 
-void WsSession::send_text(const json& j) { push(j.dump(), true); }
+void WsSession::send_text(const json& j) { push(vc::dump_text(j), true); }
 
 void WsSession::push(std::string data, bool text) {
   if (closed_ || closing_) return;

@@ -1,5 +1,6 @@
 #include "flux_image_3.h"
 
+#include "cpu_gemm.h"
 #include "fast_f16_sums.h"
 
 #include <ggml-backend.h>
@@ -275,6 +276,73 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
   auto* finished = modulate(context, target(), modulation_slice(context, target_modulation, width, 0),
                             modulation_slice(context, target_modulation, width, 1), bfloat_compute);
   return round(ggml_mul_mat(context, weights.final_projection, finished));
+}
+
+ggml_tensor* flux_image_3_cpu_projection(ggml_context* context, ggml_tensor* weight, ggml_tensor* input, bool bfloat) {
+  const auto kernel = cpu_gemm_kernel();
+  return rounded(context, cpu_gemm(context, kernel, weight, cpu_gemm_pack_input(context, kernel, input, bfloat)), bfloat);
+}
+
+ggml_tensor* flux_image_3_cpu_denoiser(ggml_context* context, const std::array<FluxImage3Stream, 3>& streams,
+                                       const FluxImage3Positions& positions, ggml_tensor* rows, ggml_tensor* reference_time,
+                                       const FluxImage3DenoiserWeights& weights, bool bfloat) {
+  constexpr int64_t width = kHeads * kWidth;
+  static constexpr CpuRotaryAxes axes{{kAxis, kAxis, kAxis, kAxis}, {1.0f, 0.5f, 0.5f, 1.0f}};
+  const auto heads = bfloat ? CpuHeadRounding::ends : CpuHeadRounding::none;
+  const auto kernel = cpu_gemm_kernel();
+  const auto round = [&](ggml_tensor* value) { return rounded(context, value, bfloat); };
+  const auto linear = [&](ggml_tensor* weight, ggml_tensor* input) {
+    return flux_image_3_cpu_projection(context, weight, input, bfloat);
+  };
+  const auto embed = [&](ggml_tensor* time, ggml_tensor* first, ggml_tensor* second) {
+    return linear(second, round(ggml_silu(context, linear(first, time))));
+  };
+  const auto block = [&](ggml_tensor* hidden, ggml_tensor* modulation, ggml_tensor* token_rows, ggml_tensor* rotary,
+                         const FluxImage3BlockWeights& layer) {
+    auto* features = cpu_gemm_pack_modulated(context, kernel, hidden, modulation, token_rows, bfloat);
+    auto* query = cpu_rotary_heads(context, cpu_gemm(context, kernel, layer.query, features), layer.query_norm, rotary, heads);
+    auto* key = cpu_rotary_heads(context, cpu_gemm(context, kernel, layer.key, features), layer.key_norm, rotary, heads);
+    auto* value = ggml_reshape_3d(context, cpu_gemm(context, kernel, layer.value, features), kWidth, kHeads, hidden->ne[1]);
+    auto* attended = cpu_attention(context, kernel, query, key, value, nullptr, nullptr, nullptr, bfloat);
+    auto* attention = cpu_gemm(context, kernel, layer.attention_out, cpu_gemm_pack_input(context, kernel, attended, bfloat));
+    const auto half = [&](int64_t part) {
+      const int64_t outputs = layer.mlp_in->ne[1] / 2;
+      return ggml_view_2d(context, layer.mlp_in, width, outputs, layer.mlp_in->nb[1], part * outputs * layer.mlp_in->nb[1]);
+    };
+    auto* mlp = cpu_gemm(context, kernel, layer.mlp_out, cpu_gemm_gated(context, kernel, half(0), half(1), features, bfloat));
+    return cpu_gated_sum(context, hidden, attention, mlp, modulation, token_rows, bfloat);
+  };
+  auto* tables = cpu_rotary_table(context, positions.axes, axes);
+  auto* reference = reference_time ? embed(reference_time, weights.reference_time_in, weights.reference_time_out) : nullptr;
+  // Text comes first in the joint blocks, as in the published model: its BF16 attention rounds by slices of tokens.
+  std::array<ggml_tensor*, 3> table_of{};
+  for (int64_t mode = 0, first = 0; mode < 3; ++mode) {
+    if (!streams[mode].tokens) continue;
+    const int64_t tokens = streams[mode].tokens->ne[1];
+    table_of[mode] = ggml_view_2d(context, tables, tables->ne[0], tokens, tables->nb[1], first * tables->nb[1]);
+    first += tokens;
+  }
+  const auto append = [&](ggml_tensor*& joined, ggml_tensor* part) { joined = joined ? ggml_concat(context, joined, part, 1) : part; };
+  ggml_tensor *hidden = nullptr, *modulations = nullptr, *rotary = nullptr, *target_condition = nullptr;
+  int64_t target_start = 0;
+  for (const size_t mode : {2, 0, 1}) {
+    const auto& stream = streams[mode];
+    if (!stream.tokens) continue;
+    auto* time = embed(stream.timesteps, weights.time_in, weights.time_out);
+    if (reference) time = round(ggml_add(context, time, reference));
+    time = round(ggml_silu(context, time));
+    if (mode == 0) target_condition = time, target_start = hidden ? hidden->ne[1] : 0;
+    auto* projected = stream.projection ? linear(stream.projection, stream.tokens) : stream.tokens;
+    auto* early = linear(stream.early_modulation, time);
+    for (const auto& layer : stream.early_blocks) projected = block(projected, early, nullptr, table_of[mode], layer);
+    append(hidden, projected);
+    append(modulations, linear(stream.joint_modulation, time));
+    append(rotary, table_of[mode]);
+  }
+  for (const auto& layer : weights.joint_blocks) hidden = block(hidden, modulations, rows, rotary, layer);
+  auto* target = ggml_view_2d(context, hidden, width, streams[0].tokens->ne[1], hidden->nb[1], target_start * hidden->nb[1]);
+  auto* last = cpu_gemm_pack_modulated(context, kernel, target, linear(weights.final_modulation, target_condition), nullptr, bfloat);
+  return round(cpu_gemm(context, kernel, weights.final_projection, last));
 }
 
 bool flux_image_3_bfloat_conditioning_supported(ggml_backend* backend) {

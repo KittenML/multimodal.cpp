@@ -30,7 +30,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Image to video
 
-Use a PNG named `first.png` to guide the first frame on CUDA or ROCm.
+Use a PNG or JPEG, here `first.png`, to guide the first frame on CUDA or ROCm.
 
 ```sh
 multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --seed 42 --in image=first.png -o guided.mp4

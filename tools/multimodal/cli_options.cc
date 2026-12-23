@@ -22,6 +22,14 @@
 #include <string_view>
 #include <utility>
 
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#else
+#include <unistd.h>
+#endif
+
 #ifdef __linux__
 #include <dlfcn.h>
 #if defined(MM_HAVE_HIP_HEADERS)
@@ -148,10 +156,16 @@ std::string cuda_value(std::string_view field, int index) {
   return {};
 }
 
-std::optional<double> cuda_memory(int index) {
-  double mib = 0;
-  const auto value = cuda_value("memory.free", index);
-  if (std::sscanf(value.c_str(), "%lf", &mib) == 1 && std::isfinite(mib) && mib >= 0) return mib / 1024;
+struct GpuMemory {  // in GiB
+  double free, total;
+};
+
+std::optional<GpuMemory> cuda_memory(int index) {
+  double free = 0, total = 0;
+  const auto value = cuda_value("memory.free,memory.total", index);
+  if (std::sscanf(value.c_str(), "%lf, %lf", &free, &total) == 2 && std::isfinite(free) && free >= 0) {
+    return GpuMemory{free / 1024, total / 1024};
+  }
   return {};
 }
 
@@ -216,7 +230,8 @@ std::string rocm_gfx(int index) {
   return {};
 }
 
-std::optional<double> rocm_memory(int index) {
+std::optional<GpuMemory> rocm_memory(int index) {
+  const auto gib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (uint64_t{1} << 30); };
 #ifdef __linux__
   // WSL does not expose AMD VRAM via DRM sysfs. HIP uses the runner's device ordinals.
   if (const auto hip = open_hip()) {
@@ -224,7 +239,7 @@ std::optional<double> rocm_memory(int index) {
     const auto mem_info = reinterpret_cast<int (*)(size_t*, size_t*)>(dlsym(hip, "hipMemGetInfo"));
     size_t free = 0, total = 0;
     if (set_device && mem_info && set_device(index) == 0 && mem_info(&free, &total) == 0 && total && free <= total) {
-      return static_cast<double>(free) / (uint64_t{1} << 30);
+      return GpuMemory{gib(free), gib(total)};
     }
   }
   std::error_code error;
@@ -241,7 +256,7 @@ std::optional<double> rocm_memory(int index) {
     if (std::ifstream(device / "vendor") >> vendor && vendor == "0x1002" &&
         std::ifstream(device / "mem_info_vram_total") >> total &&
         std::ifstream(device / "mem_info_vram_used") >> used && total >= used && index-- == 0) {
-      return static_cast<double>(total - used) / (uint64_t{1} << 30);
+      return GpuMemory{gib(total - used), gib(total)};
     }
   }
 #else
@@ -292,6 +307,57 @@ std::string input_roles_hint(const Model& model) {
   for (const auto& [role, spec] : model.inputs.items()) roles.push_back(role);
   if (roles.empty()) return "see: multimodal show " + model.id;
   return "valid input roles: " + joined(roles);
+}
+
+std::optional<GpuMemory> gpu_memory(const Device& device) {
+  return device.backend == "cuda" ? cuda_memory(device.index)
+         : device.backend == "rocm" ? rocm_memory(device.index) : std::nullopt;
+}
+
+// Main memory in bytes, or 0. On Apple Silicon the GPU shares it.
+std::uint64_t total_ram() {
+#if defined(_WIN32)
+  MEMORYSTATUSEX memory{};
+  memory.dwLength = sizeof(memory);
+  return GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys : 0;
+#elif defined(__APPLE__)
+  std::uint64_t bytes = 0;
+  std::size_t size = sizeof(bytes);
+  return sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0 ? bytes : 0;
+#else
+  auto bytes = static_cast<std::uint64_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
+  // The limit of a container, when it has one (cgroup v2, then v1).
+  for (const auto* file : {"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"}) {
+    if (std::uint64_t limit = 0; std::ifstream(file) >> limit && limit) bytes = std::min(bytes, limit);
+  }
+  return bytes;
+#endif
+}
+
+// What runs the models: the graphics card, or the processor. Falls back to the backend's name.
+std::string hardware_name(const Device& device) {
+  std::string name;
+  if (device.backend == "cuda") {
+    name = cuda_value("name", device.index);
+#if defined(__APPLE__)
+  } else {
+    char brand[128] = {};
+    std::size_t size = sizeof(brand) - 1;
+    if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) == 0) name = brand;
+#elif defined(__linux__)
+  } else if (device.backend == "rocm") {
+    char card[256] = {};
+    const auto hip = open_hip();
+    const auto card_name = hip ? reinterpret_cast<int (*)(char*, int, int)>(dlsym(hip, "hipDeviceGetName")) : nullptr;
+    if (card_name && card_name(card, sizeof(card), device.index) == 0) name = card;
+  } else {
+    std::ifstream info("/proc/cpuinfo");
+    for (std::string row; name.empty() && std::getline(info, row);) {
+      if (row.starts_with("model name")) name = row.substr(std::min(row.size(), row.find(": ") + 2));
+    }
+#endif
+  }
+  return name.empty() ? device.label : name;
 }
 
 }  // namespace
@@ -350,6 +416,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && serve && arg == "--keep-alive") options.keep_alive = next();
     else if (!literal && serve && arg == "--max-memory") options.max_memory = next();
     else if (!literal && serve && arg == "--models") options.models = next();
+    else if (!literal && serve && arg == "--no-ui") options.no_ui = true;
     else if (!literal && arg.starts_with('-')) usage("unknown option '" + arg + "' for " + options.command);
     else if ((model_command || stop) && options.model.empty()) options.model = arg;
     else if (run && !has_positional) {
@@ -668,26 +735,56 @@ void set_offload(json& entry, const json& offload, const Device& device) {
   entry["options"].erase("offload");
 }
 
+json system_info(const Device& device, const fs::path& home) {
+  const auto gb = [](double bytes) { return std::round(bytes / 1e7) / 100; };
+  // The hardware does not change while the server runs, and asking the driver takes a moment.
+  static const json hardware = [&] {
+    json result = {{"device", {{"id", device.name}, {"name", device.label}}}};
+    if (!device.phone.empty()) return result;
+    result["device"]["name"] = hardware_name(device);
+    if (const auto memory = gpu_memory(device)) result["device"]["memory_gb"] = gb(memory->total * gib_in_gb * 1e9);
+    if (const auto ram = total_ram()) result["ram_gb"] = gb(static_cast<double>(ram));
+    return result;
+  }();
+  auto result = hardware;
+  std::error_code error;
+  auto existing = home / "models";  // may be a link to another disk
+  while (!fs::exists(existing, error) && existing.has_relative_path()) existing = existing.parent_path();
+  if (const auto disk = fs::space(existing, error); !error) result["disk_free_gb"] = gb(static_cast<double>(disk.available));
+  std::uintmax_t used = 0;
+  bool complete = true;
+  for (const auto* folder : {"models", "converted"}) {
+    fs::recursive_directory_iterator it(home / folder, error), end;
+    for (; !error && it != end; it.increment(error)) {
+      std::error_code gone;  // a download may rename a file meanwhile
+      const auto bytes = it->is_regular_file(gone) ? it->file_size(gone) : 0;
+      if (!gone) used += bytes;
+    }
+    complete &= !error || error == std::errc::no_such_file_or_directory;
+  }
+  if (complete) result["models_gb"] = gb(static_cast<double>(used));
+  return result;
+}
+
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id) {
-  const auto required = memory_gb(precision, device.backend);
+  const auto required = minimum_memory_gb(precision, device.backend);
   if ((!offload.empty() && offload != "none") || required <= 0) return;
-  const auto free = device.backend == "cuda" ? cuda_memory(device.index)
-                  : device.backend == "rocm" ? rocm_memory(device.index) : std::nullopt;
-  if (!free || *free >= required) return;
+  const auto memory = gpu_memory(device);
+  if (!memory || memory->free >= required) return;
   const std::string id(display_id);
   const auto preferred = default_precision(model, device.backend);
   std::vector<std::string> alternatives;
   for (const auto& [tag, candidate] : model.precisions) {
-    const auto estimate = memory_gb(candidate, device.backend);
-    if (estimate > 0 && estimate <= *free && contains(candidate.backends, device.backend)) {
+    const auto estimate = minimum_memory_gb(candidate, device.backend);
+    if (estimate > 0 && estimate <= memory->free && contains(candidate.backends, device.backend)) {
       if (tag == preferred) alternatives.insert(alternatives.begin(), id + ":" + tag + " (default)");
       else alternatives.push_back(id + ":" + tag);
     }
   }
   if (model.kind == "video" || alternatives.empty()) alternatives.push_back("--offload auto");
   std::cerr << "warning: " << id << ':' << precision.tag << " needs about " << format_memory_gb(required)
-            << " and this GPU has " << format_memory_gb(*free) << " free (try "
+            << " and this GPU has " << format_memory_gb(memory->free) << " free (try "
             << joined(alternatives, " or ") << ")\n";
 }
 

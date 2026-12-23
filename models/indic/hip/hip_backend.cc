@@ -143,6 +143,7 @@ class HipInstance final : public ModelInstance {
     out->caps = MM_CAP_ASR | MM_CAP_SEGMENT_TIMESTAMPS | MM_CAP_CROSS_REQUEST_BATCHING |
                 ((invariant_ || (pinned_ && vci_blas_pin_misses(eng_) == 0)) ? MM_CAP_BATCH_INVARIANT : 0u);
     out->sample_rate = kModelRate;
+    out->max_audio_s = tmax_ * 8 / 100;
     out->precision_tier = tier_ == "P" ? MM_TIER_P : MM_TIER_X;
     std::snprintf(out->backend, sizeof(out->backend), "%s", backend_.c_str());
     std::snprintf(out->lane, sizeof(out->lane), "%s", lane_.c_str());

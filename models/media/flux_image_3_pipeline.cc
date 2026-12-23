@@ -1,5 +1,7 @@
 #include "flux_image_3_pipeline.h"
 
+#include "cpu_core_binding.h"
+#include "cpu_gemm.h"
 #include "fast_f16_sums.h"
 #include "flux_image_3_text.h"
 #include "flux_image_3_vae.h"
@@ -130,6 +132,7 @@ class Graph {
 
   void compute() const {
     const ImageGemmRoute route;  // the image backend's GEMM handle is created inside its first compute()
+    const CoreBinding binding(backend_);
     const auto status = scheduler_ ? ggml_backend_sched_graph_compute(scheduler_.get(), graph_)
                                    : ggml_backend_graph_compute(backend_, graph_);
     if (status != GGML_STATUS_SUCCESS)
@@ -195,12 +198,17 @@ struct FluxImage3Pipeline::Model {
                               tuning.text_float32_compute, tuning.pin_text_weights, tuning.text_q8,
                               tuning.prompt_upsampler),
         float16_sums(tuning.float16_sums && !tuning.float32_compute && has_fast_f16_sums(device)),
+        cpu_kernels(tuning.fused_attention && !tuning.cpu_repack && !denoiser_blas && is_cpu_backend(device) &&
+                    cpu_gemm_kernel() != CpuGemm::none),
         denoiser(diffusion, device, storage, tuning.cpu_repack,
-                 tuning.fused_attention && !tuning.cpu_repack && !denoiser_blas && flux_image_3_fused_supported(device), float16_sums),
+                 tuning.fused_attention && !is_cpu_backend(device) && !tuning.cpu_repack && !denoiser_blas &&
+                     flux_image_3_fused_supported(device),
+                 float16_sums, cpu_kernels),
         fused_attention(denoiser.fused()), memory{GpuScratch(device), nullptr}, vae(vae_path, device, direct_vae_decode, tuning.direct_vae_encode), blas(denoiser_blas),
         float32_compute(tuning.float32_compute), activation_planes(tuning.activation_planes),
         float16_activations(tuning.float16_activations), bfloat16_matmuls(tuning.bfloat16_matmuls),
-        bfloat16_conditioning(tuning.bfloat16_conditioning && flux_image_3_bfloat_conditioning_supported(device)),
+        bfloat16_conditioning((tuning.bfloat16_conditioning || (cpu_kernels && tuning.bfloat16_matmuls)) &&
+                              flux_image_3_bfloat_conditioning_supported(device)),
         prompt_cache_bytes(tuning.prompt_cache_bytes) {
     // Under WSL the first allocation after a large one was freed can take a second.
     if (fused_attention && std::string_view(ggml_backend_name(device)).starts_with("CUDA")) memory.kept = std::make_unique<PhaseMemory>(device);
@@ -246,8 +254,8 @@ struct FluxImage3Pipeline::Model {
 
   std::vector<float> sample(std::span<const float> text_tokens, std::span<const float> noise,
                             std::span<const float> reference_tokens, int width, int height, int steps, float flow_shift,
-                            std::array<std::vector<int32_t>, 4>& position,
-                            const std::function<void()>& check_cancel) const {
+                            std::array<std::vector<int32_t>, 4>& position, const std::function<void()>& check_cancel,
+                            const std::function<void(int)>& step_done) const {
     auto data = context(1 << 20);
     auto operations = context(24 << 20);
     auto streams = denoiser.streams();
@@ -261,10 +269,11 @@ struct FluxImage3Pipeline::Model {
       auto text_data = context(1 << 20);
       auto text_operations = context(8 << 20);  // metadata only: room for the rewrite passes' 16384-node graphs
       auto* tokens = ggml_new_tensor_2d(text_data.get(), GGML_TYPE_F32, kTextChannels, counts[2]);
-      auto* hidden = ggml_mul_mat(text_operations.get(), streams[2].projection, tokens);
+      auto* hidden = cpu_kernels ? flux_image_3_cpu_projection(text_operations.get(), streams[2].projection, tokens, bfloat16_matmuls)
+                                 : ggml_mul_mat(text_operations.get(), streams[2].projection, tokens);
       // same matmul route as the denoiser graph this projection came from
       if (activation_planes > 1) flux_image_3_activation_planes(text_operations.get(), hidden, activation_planes, backend);
-      if (float32_compute) {
+      if (float32_compute && !cpu_kernels) {  // the CPU kernels have no ggml matmul here
         if (is_cpu_backend(backend)) flux_image_3_cpu_q8_matmuls(text_operations.get(), hidden);
         flux_image_3_float32_weights(text_operations.get(), hidden, blas);
       } else if (float16_activations) {
@@ -305,18 +314,33 @@ struct FluxImage3Pipeline::Model {
     }
     auto* next_time = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 256, 1);
     auto* delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
-    auto* velocity = flux_image_3_denoiser(operations.get(), streams, positions, next_time, denoiser.denoiser(), false, kSpatialRopeScale,
-                                           fused_attention, bfloat16_conditioning);
-    auto* next = ggml_add(operations.get(), streams[0].tokens, ggml_mul(operations.get(), velocity, delta));
+    auto* stream_rows = cpu_kernels ? ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, total) : nullptr;
+    auto* velocity = cpu_kernels ? flux_image_3_cpu_denoiser(operations.get(), streams, positions, stream_rows, next_time,
+                                                             denoiser.denoiser(), bfloat16_matmuls)
+                                 : flux_image_3_denoiser(operations.get(), streams, positions, next_time, denoiser.denoiser(), false,
+                                                         kSpatialRopeScale, fused_attention, bfloat16_conditioning);
+    // The published scheduler takes its step in BF16: it rounds the step size, the update and the new latents.
+    const bool bfloat16_steps = cpu_kernels && bfloat16_matmuls;
+    const auto step_rounded = [&](ggml_tensor* value) {
+      return bfloat16_steps ? ggml_cast(operations.get(), ggml_cast(operations.get(), value, GGML_TYPE_BF16), GGML_TYPE_F32) : value;
+    };
+    auto* next = step_rounded(ggml_add(operations.get(), streams[0].tokens, step_rounded(ggml_mul(operations.get(), velocity, delta))));
     if (activation_planes > 1) flux_image_3_activation_planes(operations.get(), next, activation_planes, backend);
-    if (float32_compute) {
+    if (float32_compute && !cpu_kernels) {
       if (is_cpu_backend(backend)) flux_image_3_cpu_q8_matmuls(operations.get(), next);
       flux_image_3_float32_weights(operations.get(), next, blas);
     }
     if (float16_activations) flux_image_3_float16_activations(operations.get(), next);
-    if (bfloat16_matmuls && !float32_compute) flux_image_3_bfloat16_matmuls(operations.get(), next);
+    if (bfloat16_matmuls && !float32_compute && !cpu_kernels) flux_image_3_bfloat16_matmuls(operations.get(), next);
     if (float16_sums) flux_image_3_float16_sums(operations.get(), next);
     Graph execution(operations.get(), data.get(), next, backend, memory, blas);
+    if (stream_rows) {
+      std::vector<int32_t> rows;
+      int32_t row = 0;
+      for (const size_t mode : {2, 0, 1})
+        if (counts[mode]) rows.insert(rows.end(), size_t(counts[mode]), row++);
+      set(stream_rows, rows.data());
+    }
     const auto zero = qwen_image_21_timestep(0.0f);
     for (size_t i = 0; i < streams.size(); ++i) {
       if (!streams[i].tokens) continue;
@@ -344,12 +368,13 @@ struct FluxImage3Pipeline::Model {
       const auto following = schedule(step + 1, steps, flow_shift);
       const auto current_embedding = time_embedding(current, bfloat16_conditioning);
       const auto next_embedding = time_embedding(following, bfloat16_conditioning);
-      const float size = following - current;
+      const float exact = following - current, size = bfloat16_steps ? ggml_bf16_to_fp32(ggml_fp32_to_bf16(exact)) : exact;
       set(streams[0].timesteps, current_embedding.data());
       set(next_time, next_embedding.data());
       set(delta, &size);
       execution.compute();
       if (step + 1 < steps) ggml_backend_tensor_copy(next, streams[0].tokens);
+      if (step_done) step_done(step + 1);
     }
     return read(next, noise.size());
   }
@@ -375,6 +400,7 @@ struct FluxImage3Pipeline::Model {
   ggml_backend* backend;
   FluxImage3Text text;
   bool float16_sums;
+  bool cpu_kernels;  // the denoiser runs on the CPU GEMM and its fused operations
   FluxImage3Checkpoint denoiser;
   bool fused_attention;
   mutable GraphMemory memory;  // of the image backend; one request runs at a time
@@ -437,7 +463,7 @@ std::string FluxImage3Pipeline::upsample(std::string_view system, std::string_vi
 FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                                               std::span<const FluxImage3Reference> references,
                                               const std::function<void()>& check_cancel, std::span<const float> fixed_noise,
-                                              float flow_shift) const {
+                                              float flow_shift, const std::function<void(int)>& step_done) const {
   const auto valid_size = [](int value) { return value >= 64 && value <= 1024 && value % 16 == 0; };
   if (!valid_size(width) || !valid_size(height) || steps < 1 || steps > 100 || !(flow_shift > 0) || references.size() > 10)
     throw std::invalid_argument("invalid distilled FLUX Image request dimensions, steps, flow shift or reference count");
@@ -491,7 +517,7 @@ FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width
   lap("text");
   for (size_t i = 0; i < prompt_tokens->token_ids.size(); ++i) push(0, 0, 0, int(i));
   auto tokens = model_->sample(prompt_tokens->hidden_states, fixed_noise, conditioning, width, height, steps, flow_shift, positions,
-                               check_cancel);
+                               check_cancel, step_done);
   lap("denoise");
   check_cancel();
   auto rgb = model_->decode(tokens, width, height);

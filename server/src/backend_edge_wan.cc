@@ -15,8 +15,10 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <cmath>
+#include <future>
 #include <stdexcept>
 
 namespace vc {
@@ -96,7 +98,9 @@ void mux_packets(AVFormatContext* format, AVStream* stream, AVCodecContext* code
   }
 }
 
-std::string encode_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio, bool fixed_quantiser) {
+// `complete`: the video with its sound, when `video` has only the frames because the engine still decodes the sound.
+std::string encode_mp4(ed_video_t video, int width, int height, int fps, bool include_audio, bool fixed_quantiser,
+                       const std::shared_future<ed_video_t>& complete) {
   Mp4Output output;
   check_av(avformat_alloc_output_context2(&output.format, nullptr, "mp4", nullptr), "create MP4 container");
   auto* format = output.format;
@@ -161,18 +165,15 @@ std::string encode_mp4(const ed_video_t& video, int width, int height, int fps, 
   auto audio_codec = AvCodec(nullptr, [](auto* p) { avcodec_free_context(&p); });
   AVStream* audio_stream = nullptr;
   if (include_audio) {
-    if (!video.audio || video.audio_sample_count <= 0 || video.audio_channels != 2 ||
-        video.audio_sample_rate != 48000)
-      throw std::runtime_error("Edge-dit LTX must return 48 kHz stereo audio");
     const auto* aac = avcodec_find_encoder(AV_CODEC_ID_AAC);
     if (!aac) throw std::runtime_error("FFmpeg AAC encoder is unavailable");
     audio_codec.reset(avcodec_alloc_context3(aac));
     if (!audio_codec) throw std::bad_alloc();
-    audio_codec->sample_rate = video.audio_sample_rate;
+    audio_codec->sample_rate = 48000;
     audio_codec->sample_fmt = AV_SAMPLE_FMT_FLTP;
-    audio_codec->time_base = {1, video.audio_sample_rate};
+    audio_codec->time_base = {1, 48000};
     audio_codec->bit_rate = 192000;
-    av_channel_layout_default(&audio_codec->ch_layout, video.audio_channels);
+    av_channel_layout_default(&audio_codec->ch_layout, 2);
     if (format->oformat->flags & AVFMT_GLOBALHEADER) audio_codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     check_av(avcodec_open2(audio_codec.get(), aac, nullptr), "open AAC encoder");
     audio_stream = avformat_new_stream(format, nullptr);
@@ -212,7 +213,11 @@ std::string encode_mp4(const ed_video_t& video, int width, int height, int fps, 
   }
   check_av(avcodec_send_frame(codec, nullptr), "flush MP4 video encoder");
   mux_packets(format, stream, codec, packet.get());
+  if (complete.valid()) video = complete.get();
   if (audio_stream) {
+    if (!video.audio || video.audio_sample_count <= 0 || video.audio_channels != 2 ||
+        video.audio_sample_rate != 48000)
+      throw std::runtime_error("Edge-dit LTX must return 48 kHz stereo audio");
     auto audio_frame = AvFrame(av_frame_alloc(), [](auto* p) { av_frame_free(&p); });
     if (!audio_frame) throw std::bad_alloc();
     const int frame_samples = audio_codec->frame_size;
@@ -250,13 +255,14 @@ std::string encode_mp4(const ed_video_t& video, int width, int height, int fps, 
 
 }  // namespace
 
-std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio) {
+std::string encode_edge_mp4(ed_video_t video, int width, int height, int fps, bool include_audio,
+                            std::shared_future<ed_video_t> complete = {}) {
   // At a fixed quantiser OpenH264 fails on a frame larger than the raw picture (white noise) and long noisy
   // clips can pass the output limit; its rate control avoids both.
   try {
-    return encode_mp4(video, width, height, fps, include_audio, true);
+    return encode_mp4(video, width, height, fps, include_audio, true, complete);
   } catch (const std::runtime_error&) {
-    return encode_mp4(video, width, height, fps, include_audio, false);
+    return encode_mp4(video, width, height, fps, include_audio, false, complete);
   }
 }
 
@@ -518,7 +524,31 @@ class EdgeVideoBackend final : public Backend {
     }
     ed_video_t video{};
     const auto cleanup = std::unique_ptr<ed_video_t, decltype(&ed_free_video)>(&video, &ed_free_video);
-    if (ed_generate_video(context_.get(), &params, &video) != ED_STATUS_OK) {
+    const bool with_audio = settings.at("audio").get<bool>();
+    const int width = settings.at("width").get<int>(), height = settings.at("height").get<int>();  // params: half in two passes
+    std::future<std::string> file;  // when this request fails, `complete` goes first and ends the encoder; this waits for it
+    std::promise<ed_video_t> complete;
+#ifdef ED_VIDEO_FRAMES_READY
+    auto encode = [&](const ed_video_t& frames) {
+      file = std::async(std::launch::async, encode_edge_mp4, frames, width, height, params.fps, with_audio,
+                        complete.get_future().share());
+    };
+    params.frames_ready = [](const ed_video_t* frames, void* start) { (*static_cast<decltype(encode)*>(start))(*frames); };
+    params.frames_ready_user_data = &encode;
+#endif
+    // The engine counts its steps and has no callback, so they are read while it works.
+    std::promise<void> finished;
+    auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
+      for (int last = 0; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
+        const int step = ed_context_progress_current_step(context_.get());
+        const int steps = ed_context_progress_total_steps(context_.get());
+        if (step > last && step <= steps) worker_.progress(last = step, steps);
+      }
+    });
+    // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.
+    const auto stop = std::shared_ptr<void>(nullptr, [&](void*) { finished.set_value(); });
+    const auto status = ed_generate_video(context_.get(), &params, &video);
+    if (status != ED_STATUS_OK) {
       const auto* message = ed_get_last_error(context_.get());
       throw std::runtime_error(message ? message : "Edge-dit video generation failed");
     }
@@ -530,8 +560,8 @@ class EdgeVideoBackend final : public Backend {
     effective["model"] = name_;
     effective["frames"] = video.frame_count;
     effective["steps_run"] = params.sample.steps + (two_stages_ ? params.hires_sigmas_count - 1 : 0);
-    return {{"video_b64", encode_edge_mp4(video, settings.at("width").get<int>(), settings.at("height").get<int>(), params.fps,
-                                          settings.at("audio").get<bool>())},
+    complete.set_value(video);
+    return {{"video_b64", file.valid() ? file.get() : encode_edge_mp4(video, width, height, params.fps, with_audio)},
             {"format", "mp4"},
             {"effective", std::move(effective)}, {"cache", json::array()}};
   }

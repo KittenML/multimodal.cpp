@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Multimodal.cpp</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/ui/kitten.svg">
+<meta name="theme-color" content="#141415">
+<link rel="preload" href="/ui/figtree.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/ui/style.css">
+<link rel="modulepreload" href="/ui/transcribe.js">
+<link rel="modulepreload" href="/ui/voices.js">
+<link rel="modulepreload" href="/ui/pictures.js">
+<script type="module" blocking="render" src="/ui/app.js"></script>
+</head>
+<body>
+<nav>
+<img class="cat" src="/ui/kitten.svg" alt="">
+<div id="tabs"></div>
+<button type="button" id="memory" data-menu="memory" aria-haspopup="dialog" aria-expanded="false" title="Memory the loaded models use"><b>0 MB</b>Memory</button>
+<button type="button" id="theme" data-act="theme"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 1 0 0 16z" fill="currentColor"/><circle cx="12" cy="12" r="8"/></svg></button>
+</nav>
+<main>
+<p id="offline" role="alert" hidden>The server is not answering. Start it again with <code>multimodal serve</code>.</p>
+<section id="create" aria-label="Create">
+<form id="left">
+<h1>Create</h1>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><textarea id="text" data-for="speech image video" rows="3"></textarea><div id="refs" data-for="image video" hidden></div><div id="bar"></div></div>
+<div id="alert" role="alert"></div>
+<div id="voices"></div>
+</form>
+<div id="results" tabindex="-1" aria-label="Results">
+<div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button></div>
+<div data-for="image video" hidden><figure id="stage"></figure><ul id="tiles"></ul></div>
+<article id="paper" data-for="transcription" hidden></article>
+<div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2>Type something and hear it</h2><p>Everything runs on this computer.</p></div>
+</div>
+</section>
+<section id="models" aria-label="Models" hidden></section>
+<noscript>This page needs JavaScript.</noscript>
+</main>
+<footer id="player" aria-label="Player" hidden></footer>
+<div popover="manual" id="menu" role="dialog"></div>
+<p id="note" role="status"></p>
+</body>
+</html>

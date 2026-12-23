@@ -736,6 +736,9 @@ def package(args):
             stage_iphone(stage, args.platform, cache_home / "packaging" / "iphone", app_url)
         shutil.copy2(ROOT / "LICENSE", stage)
         shutil.copy2(ROOT / "NOTICE", stage)
+        font = stage / "share" / "licenses" / "figtree"
+        font.mkdir(parents=True)
+        shutil.copy2(ROOT / "tools" / "multimodal" / "ui" / "OFL.txt", font)
         if any(name.removesuffix("-cpu") == "sano" for name, _, _ in runners):
             sano = stage / "share" / "licenses" / "sano"
             sano.mkdir(parents=True)

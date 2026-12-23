@@ -12,7 +12,7 @@
   "tasks": ["t2v", "i2v"],
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
-    "image": {"types": ["png"], "tasks": ["i2v"], "required": true, "server": "image"}
+    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2v"], "required": true, "server": "image"}
   },
   "params": {
     "width": {"type": "int", "min": 64, "max": 4096, "step": 64, "default": 768, "server": "width"},
@@ -93,7 +93,8 @@
             "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
-            "ED_LTX_FUSED_DIT": "auto"
+            "ED_LTX_FUSED_DIT": "auto",
+            "ED_LTX_KEEP_LOADED": "1"
           }
         }
       }
@@ -145,7 +146,8 @@
             "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
-            "ED_LTX_FUSED_DIT": "auto"
+            "ED_LTX_FUSED_DIT": "auto",
+            "ED_LTX_KEEP_LOADED": "1"
           }
         }
       }

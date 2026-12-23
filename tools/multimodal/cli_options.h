@@ -27,7 +27,7 @@ struct CliOptions {
   int port = 8000;
   std::string keep_alive = "5m", max_memory = "24GB", models;
   int threads = 0;
-  bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false;
+  bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false, no_ui = false;
   std::vector<Assignment> params, inputs;
 };
 
@@ -43,6 +43,8 @@ void check_cpu();
 std::filesystem::path utf8_path(std::string_view value);
 // tag (a requested precision) only matters for --device iphone, which uses the phone's CPU for CPU-only precisions.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {});
+// GET /v1/system: the hardware that runs the models, main memory and disk, in GB. What cannot be read is left out.
+json system_info(const Device& device, const std::filesystem::path& home);
 json offload_value(const std::string& value);
 const Precision& select_precision(const Model& model, std::string_view precision, const Device& device,
                                   std::string_view display_id = {});

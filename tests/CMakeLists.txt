@@ -16,10 +16,13 @@ mm_add_test(mm_layout_test SOURCES core/abi_layout_test.cc LIBS mm_core_static L
 mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
-mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LABELS cpu)
-mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LABELS cpu)
+mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
+mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
+mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
+mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
 if(WIN32)
@@ -67,6 +70,13 @@ endif()
 add_test(NAME mm_header_c_test COMMAND mm_header_c_test)
 set_tests_properties(mm_header_c_test PROPERTIES LABELS cpu)
 
+if(MM_BUILD_SERVER AND NOT WIN32)
+  find_package(nlohmann_json 3.10 REQUIRED)
+  mm_add_test(mm_recording_length_test SOURCES recording_length_test.cc
+    LIBS mm_core_iface nlohmann_json::nlohmann_json Threads::Threads LABELS cpu)
+  target_include_directories(mm_recording_length_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")
+endif()
+
 # Kernel registration lint (kernels/*/*/kernels.def), the X-macro rule of vc/kernel_registry.h.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
@@ -96,9 +106,21 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_ready_gguf_revision_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_ready_gguf_revision.py")
   set_tests_properties(mm_ready_gguf_revision_test PROPERTIES LABELS cpu)
+  add_test(NAME mm_minimax_h3_pack_test COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_minimax_h3_pack.py")
+  set_tests_properties(mm_minimax_h3_pack_test PROPERTIES LABELS cpu)
   add_test(NAME mm_model_docs_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_model_docs.py" --root "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_model_docs_test PROPERTIES LABELS cpu)
+  if(TARGET kokoro-g2p)
+    add_library(mm_fake_espeak MODULE core/fake_espeak.cc)
+    if(MSVC)
+      target_compile_options(mm_fake_espeak PRIVATE /utf-8)
+    endif()
+    add_test(NAME mm_kokoro_g2p_test COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/core/kokoro_g2p_test.py"
+      $<TARGET_FILE:kokoro-g2p> $<TARGET_FILE:mm_fake_espeak>)
+    set_tests_properties(mm_kokoro_g2p_test PROPERTIES LABELS cpu)
+  endif()
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)
@@ -108,6 +130,20 @@ if(Python3_Interpreter_FOUND)
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>"
       "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
     set_tests_properties(multimodal_runner_lifetime PROPERTIES LABELS cpu TIMEOUT 30)
+  endif()
+  if(TARGET multimodal-server AND TARGET mm_model_stub AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mm_asr_text COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/asr_text.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 30)
+    add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 30)
+  endif()
+  find_package(PNG QUIET)
+  if(TARGET multimodal-server AND PNG_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mm_media_progress COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/media_progress.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_media_progress PROPERTIES LABELS cpu TIMEOUT 30)
   endif()
 endif()
 

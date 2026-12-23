@@ -47,6 +47,7 @@ using json = nlohmann::json;
 #endif
 #ifdef MMB_VC
 #include "multimodal.h"
+#include "vc/transcript.h"
 #endif
 #ifdef MMB_AC
 #include "audiocpp.h"
@@ -170,7 +171,7 @@ struct EngVC {
         ++o.pcm_events;
         o.pcm += data;
       }
-      else if (ev.kind == MM_EVENT_TRANSCRIPT && ev.is_final) { if (!o.text.empty() && !text.empty() && text[0] != ' ') o.text += ' '; o.text += text; }
+      else if (ev.kind == MM_EVENT_TRANSCRIPT && ev.is_final) { o.text += vc::joint(o.text, text); o.text += text; }
       else if (ev.kind == MM_EVENT_DONE) {
         mm_release(e, id);
         if (ev.status != MM_OK)

@@ -139,7 +139,7 @@ Model load_model(const std::filesystem::path& path) {
       for (const auto& [backend, peak] : peaks->items())
         precision.memory_by_backend.emplace(backend, MemoryPeak{
             peak.at("memory_gb").get<double>(), peak.at("memory_gb_source").get<std::string>(),
-            peak.value("memory_gb_scope", "")});
+            peak.value("memory_gb_scope", ""), peak.value("minimum_gb", 0.0)});
     }
     precision.server_config = entry.value("server_config", json::object());
     if (!precision.server_config.is_object())
@@ -564,6 +564,12 @@ double memory_gb(const Precision& precision, std::string_view backend) {
   return peak == precision.memory_by_backend.end() ? precision.memory_gb : peak->second.gb;
 }
 
+double minimum_memory_gb(const Precision& precision, std::string_view backend) {
+  const auto peak = precision.memory_by_backend.find(backend);
+  return peak != precision.memory_by_backend.end() && peak->second.minimum_gb > 0 ? peak->second.minimum_gb
+                                                                                  : memory_gb(precision, backend);
+}
+
 std::string format_memory_gb(double gib) {
   const double gb = gib * gib_in_gb;
   std::ostringstream out;
@@ -811,7 +817,7 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
 
 std::string render_loaded(const json& models) {
   if (models.empty()) return "No models loaded.\n";
-  std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "STATE", "UNLOADS IN"}};
+  std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "RAM IN USE", "STATE", "UNLOADS IN"}};
   for (const auto& model : models) {
     std::string left = "-";
     if (model.contains("expires_in")) {
@@ -819,6 +825,7 @@ std::string render_loaded(const json& models) {
       left = (seconds >= 60 ? std::to_string(seconds / 60) + "m " : "") + std::to_string(seconds % 60) + "s";
     }
     rows.push_back({model.value("id", ""), format_memory_gb(model.value("memory_gb", 0.0) / gib_in_gb),
+                    model.contains("ram_gb") ? format_memory_gb(model.value("ram_gb", 0.0) / gib_in_gb) : "-",
                     model.value("state", ""), std::move(left)});
   }
   std::ostringstream out;

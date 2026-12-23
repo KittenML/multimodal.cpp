@@ -20,11 +20,15 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <span>
 #include <unordered_map>
+#include <utility>
 
 #include "host.h"
 #include "util.h"
+#include "vc/split_audio.h"
 #include "vc/voice_alias.h"
 
 namespace vc {
@@ -455,40 +459,21 @@ class VcBackend final : public Backend {
     req->tts = false;
     req->asr_stream = stream;
     req->input_samples = p.pcm.size();
+    // KittenASR cuts a recording itself when max_chunk_sec says how.
+    const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(info_.max_audio_s) * 16000;
+    if (limit && p.sample_rate == 16000 && p.pcm.size() > limit) {
+      req->pieces = split_audio(p.pcm, limit, std::min<size_t>(limit / 2, 10 * 16000));
+      req->asr = std::move(p);
+      req->want_words = req->asr.word_timestamps;
+      return submit_piece(req, handle);
+    }
     // Cohere, KittenASR and Nemotron copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
     const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-") || plugin_.starts_with("nemotron-");
     if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;
-    const AsrParams& a = req->asr;
-    mm_asr_params ap{};
-    ap.struct_size = sizeof(ap);
-    ap.model = model_;
-    ap.audio = copies_pcm ? submitted_pcm.data() : a.pcm.data();
-    ap.audio_len = req->input_samples * sizeof(float);
-    ap.input = MM_AUDIO_IN_PCM_F32;
-    ap.sample_rate = a.sample_rate;
-    ap.language = a.language.empty() ? nullptr : a.language.c_str();
-    ap.prompt = a.prompt.empty() ? nullptr : a.prompt.c_str();
-    ap.task = a.translate ? MM_ASR_TRANSLATE : MM_ASR_TRANSCRIBE;
-    ap.timestamps = a.word_timestamps      ? MM_TIMESTAMPS_WORD
-                    : a.segment_timestamps ? MM_TIMESTAMPS_SEGMENT
-                                           : MM_TIMESTAMPS_NONE;
-    ap.temperature = a.temperature;
-    ap.beam_size = a.beam_size;
-    if (a.partial_text) ap.flags |= MM_REQ_PARTIAL_TEXT;
-    ap.request_id = a.request_id.empty() ? nullptr : a.request_id.c_str();
-    ap.deadline_ns = a.deadline_ns;
-    const std::string control = a.control.is_object() && !a.control.empty() ? a.control.dump() : std::string();
-    ap.control_json = control.empty() ? nullptr : control.c_str();
-    ap.on_event = &VcBackend::on_event_cb;
-    ap.on_event_user = req.get();
-    mm_request_id id = 0;
-    auto start = stream ? mm_asr_stream_open : mm_asr_submit;
-    if (Error e = submit(req, [&](mm_error* ve) { return start(engine_->e, &ap, &id, ve); }, &id)) return e;
-    *handle = id;
-    return {};
+    return submit_audio(req, copies_pcm ? submitted_pcm : req->asr.pcm, handle);
   }
 
   bool supports_sessions() const override { return (info_.caps & MM_CAP_TEXT_SESSIONS) != 0; }
@@ -560,7 +545,17 @@ class VcBackend final : public Backend {
 
   void cancel(uint64_t h, int reason) override {
     if (!engine_ || !model_) return;
-    mm_cancel(engine_->e, h, reason == 1 ? MM_CANCEL_DEADLINE : reason == 2 ? MM_CANCEL_SHUTDOWN : MM_CANCEL_REQUEST);
+    const int32_t why = reason == 1 ? MM_CANCEL_DEADLINE : reason == 2 ? MM_CANCEL_SHUTDOWN : MM_CANCEL_REQUEST;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      for (auto& [raw, req] : live_) {
+        if (req->pieces.empty() || req->handle != h) continue;
+        req->cancelled = why;
+        h = req->id;
+        break;
+      }
+    }
+    mm_cancel(engine_->e, h, why);
   }
 
   void shutdown() override {
@@ -604,7 +599,89 @@ class VcBackend final : public Backend {
     json segments = json::array(), words = json::array();
     json frame_probabilities;  // null unless the model reports them
     std::string language;
+    // A recording longer than the model takes at once is cut at quiet moments, and its pieces run in turn as one
+    // request. shortcut: one at a time, run them together when a model that batches needs the speed.
+    std::vector<AudioPiece> pieces;
+    size_t next = 0;                   // the piece after the running one
+    uint64_t handle = 0;               // the first piece's id, which the host cancels by
+    std::optional<int32_t> cancelled;  // guarded by VcBackend::mu_
+    std::mutex submitting;             // held until a piece's id is known, so that the next one waits for it
+    double offset_s = 0;               // where the running piece starts
+    std::string before;                // the text of the pieces before it
+    bool piece_text = false;           // text of the running piece was sent
   };
+
+  // Asks the model for the text of `pcm`: all of the request's audio, or its next piece.
+  Error submit_audio(const std::shared_ptr<Req>& req, std::span<const float> pcm, uint64_t* handle) {
+    const AsrParams& a = req->asr;
+    mm_asr_params ap{};
+    ap.struct_size = sizeof(ap);
+    ap.model = model_;
+    ap.audio = pcm.data();
+    ap.audio_len = pcm.size_bytes();
+    ap.input = MM_AUDIO_IN_PCM_F32;
+    ap.sample_rate = a.sample_rate;
+    ap.language = a.language.empty() ? nullptr : a.language.c_str();
+    ap.prompt = a.prompt.empty() ? nullptr : a.prompt.c_str();
+    ap.task = a.translate ? MM_ASR_TRANSLATE : MM_ASR_TRANSCRIBE;
+    ap.timestamps = a.word_timestamps      ? MM_TIMESTAMPS_WORD
+                    : a.segment_timestamps ? MM_TIMESTAMPS_SEGMENT
+                                           : MM_TIMESTAMPS_NONE;
+    ap.temperature = a.temperature;
+    ap.beam_size = a.beam_size;
+    if (a.partial_text) ap.flags |= MM_REQ_PARTIAL_TEXT;
+    ap.request_id = a.request_id.empty() ? nullptr : a.request_id.c_str();
+    ap.deadline_ns = a.deadline_ns;
+    const std::string control = a.control.is_object() && !a.control.empty() ? a.control.dump() : std::string();
+    ap.control_json = control.empty() ? nullptr : control.c_str();
+    ap.on_event = &VcBackend::on_event_cb;
+    ap.on_event_user = req.get();
+    mm_request_id id = 0;
+    auto start = req->asr_stream ? mm_asr_stream_open : mm_asr_submit;
+    if (Error e = submit(req, [&](mm_error* ve) { return start(engine_->e, &ap, &id, ve); }, &id)) return e;
+    *handle = id;
+    return {};
+  }
+
+  Error submit_piece(const std::shared_ptr<Req>& req, uint64_t* handle) {
+    std::lock_guard<std::mutex> turn(req->submitting);
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      by_id_.erase(req->id);
+    }
+    const auto [begin, end] = req->pieces[req->next++];
+    req->offset_s = double(begin) / 16000;
+    req->before = req->text;
+    req->piece_text = false;
+    return submit_audio(req, std::span<const float>(req->asr.pcm).subspan(begin, end - begin), handle);
+  }
+
+  void continue_long(const std::shared_ptr<Req>& req) {
+    uint64_t id = 0;
+    const Error e = stopping_ ? Error::make(MM_ERR_CANCELLED, 503, "shutdown", "server shutting down")
+                              : submit_piece(req, &id);
+    std::optional<int32_t> cancelled;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (e) live_.erase(req.get());
+      cancelled = req->cancelled;
+    }
+    if (e) {
+      if (!req->done.exchange(true)) req->sink->on_done(e.status, error_json(e));
+    } else if (cancelled) {  // it came between two pieces
+      mm_cancel(engine_->e, id, *cancelled);
+    }
+  }
+
+  // Moves every start and end inside `value` to its place in the whole recording.
+  static void shift_times(json& value, double seconds) {
+    if (value.is_structured())
+      for (auto& [key, item] : value.items()) {
+        if (item.is_structured()) shift_times(item, seconds);
+        else if ((key == "start" || key == "end") && item.is_number())
+          item = std::round((item.get<double>() + seconds) * 1000) / 1000;
+      }
+  }
 
   // Registers the request before the engine can publish for it; the callback gets the Req* directly.
   template <class F>
@@ -622,6 +699,7 @@ class VcBackend final : public Backend {
       return from_vc(st, &e);
     }
     req->id = *id;
+    if (!req->handle) req->handle = *id;
     if (!req->finished) by_id_[*id] = req;
     return {};
   }
@@ -686,18 +764,21 @@ class VcBackend final : public Backend {
     Req* r = static_cast<Req*>(user);
     VcBackend* b = r->self;
     std::shared_ptr<Req> keep;
+    bool more = false;
     {
       std::lock_guard<std::mutex> lk(b->mu_);
       auto it = b->live_.find(r);
       if (it == b->live_.end()) return 0;  // already finished (shutdown raced the engine)
       keep = it->second;
-      if (ev->kind == MM_EVENT_DONE) {
+      more = ev->kind == MM_EVENT_DONE && ev->status == MM_OK && keep->next < keep->pieces.size();
+      if (ev->kind == MM_EVENT_DONE && !more) {
         keep->finished = true;  // under mu_: submit() must not register a finished id
         b->live_.erase(it);
         b->by_id_.erase(ev->id);
       }
     }
-    b->route(*keep, *ev);
+    if (more) b->continue_long(keep);
+    else b->route(*keep, *ev);
     if (ev->kind == MM_EVENT_DONE) mm_release(b->engine_->e, ev->id);
     return 0;
   }
@@ -735,37 +816,54 @@ class VcBackend final : public Backend {
         r.sink->on_event(json{{"type", "phrase.done"}, {"phrase_index", ev.phrase_index}});
         break;
       case MM_EVENT_TRANSCRIPT: {
-        json f = parse_or_null(ev.fields_json);
         if (!ev.is_final) {
-          if (r.asr_stream && f.is_object() && f.contains("speaker")) {
+          auto fields = parse_or_null(ev.fields_json);
+          if (r.asr_stream && fields.is_object() && fields.contains("speaker")) {
             // A speaker who is still talking: where the turn stands so far, not a segment to keep.
             r.sink->on_event(json{{"type", "transcript.text.segment.partial"},
                                   {"start", double(ev.t0_ms) / 1000.0},
                                   {"end", double(ev.t1_ms) / 1000.0},
-                                  {"speaker", f["speaker"]}});
-          } else if (r.asr_stream || r.asr.partial_text) {
-            if (f.is_object()) {
-              const auto snapshot = f.find("partial_snapshot");
-              if (snapshot != f.end() && snapshot->is_object() &&
+                                  {"speaker", fields["speaker"]}});
+            break;
+          }
+          if (r.asr_stream || r.asr.partial_text) {
+            if (fields.is_object()) {
+              const auto snapshot = fields.find("partial_snapshot");
+              if (snapshot != fields.end() && snapshot->is_object() &&
                   snapshot->contains("text") && (*snapshot)["text"].is_string()) {
+                if (r.offset_s > 0) {
+                  const auto text = (*snapshot)["text"].get<std::string>();
+                  (*snapshot)["text"] = r.before + joint(r.before, text) + text;
+                  shift_times(*snapshot, r.offset_s);
+                  r.piece_text = true;
+                }
                 r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", (*snapshot)["text"]},
-                                      {"audio_end_ms", ev.t1_ms}, {"snapshot", *snapshot}});
+                                      {"audio_end_ms", ev.t1_ms + int64_t(r.offset_s * 1000)}, {"snapshot", *snapshot}});
                 break;
               }
             }
-            if (ev.text && *ev.text) r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", ev.text}});
+          }
+          if ((r.asr_stream || r.asr.partial_text) && ev.text && *ev.text) {
+            const char* space = std::exchange(r.piece_text, true) ? "" : joint(r.before, ev.text);
+            r.sink->on_event(json{{"type", "transcript.text.delta"}, {"delta", std::string(space) + ev.text}});
           }
           break;
         }
+        json f = parse_or_null(ev.fields_json);
         if (f.is_object() && f.contains("frame_probabilities")) {
           r.frame_probabilities = std::move(f["frame_probabilities"]);
           break;
         }
         const std::string t = ev.text ? ev.text : "";
+        if (!r.pieces.empty() && t.find_first_not_of(' ') == std::string::npos) break;  // a silent piece is no subtitle
         json seg = {{"id", r.segments.size()},
                     {"start", ev.t0_ms >= 0 ? double(ev.t0_ms) / 1000.0 : 0.0},
                     {"end", ev.t1_ms >= 0 ? double(ev.t1_ms) / 1000.0 : 0.0},
                     {"text", t}};
+        if (r.offset_s > 0) {
+          shift_times(seg, r.offset_s);
+          shift_times(f, r.offset_s);
+        }
         if (f.is_object()) {
           for (auto& [k, v] : f.items())
             if (k == "words") {
@@ -777,15 +875,11 @@ class VcBackend final : public Backend {
               seg[k] = v;
             }
         }
-        // Chinese and Japanese write no space after a full-width stop.
-        if (!r.text.empty() && !t.empty() && !std::isspace(static_cast<unsigned char>(t.front())) &&
-            !std::isspace(static_cast<unsigned char>(r.text.back())) && !r.text.ends_with("。") &&
-            !r.text.ends_with("？") && !r.text.ends_with("！"))
-          r.text += ' ';
-        r.text += t;
+        const std::string text = joint(r.text, t) + t;
+        r.text += text;
         r.segments.push_back(seg);
         if (!r.asr_stream) {
-          r.sink->on_event(json{{"type", "segment"}, {"segment", seg}});
+          r.sink->on_event(json{{"type", "segment"}, {"segment", seg}, {"delta", text}});
         } else if (seg.contains("speaker")) {
           // A live stream has no deltas to carry who spoke when: send the segment as OpenAI names it.
           seg["type"] = "transcript.text.segment";

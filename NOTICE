@@ -15,7 +15,15 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   turbo runners and Sano's text frontend.
 - gguf-asr includes speech.cpp (MIT). The Linux x64 CPU runner also includes
   sherpa-onnx (Apache-2.0) and ONNX Runtime (MIT).
+- AST AudioSet's CPU GELU (models/ast_audioset/gelu.h) uses the erf polynomial
+  from Eigen (https://gitlab.com/libeigen/eigen), Mozilla Public License 2.0
+  (https://mozilla.org/MPL/2.0/). That file is under MPL-2.0; its source is at
+  https://github.com/KittenML/multimodal.cpp.
 - The optional Sano distribution is GPL-3.0.
+- The page of multimodal serve uses the Figtree typeface
+  (https://github.com/erikdkennedy/figtree), Copyright 2022 The Figtree Project
+  Authors, SIL Open Font License 1.1. See tools/multimodal/ui/OFL.txt, or
+  share/licenses/figtree in binary archives.
 - Wan2.2 and LTX-2.5 run through edge-dit.cpp (https://github.com/THU-MIG/edge-dit.cpp),
   Copyright 2026 edge-dit.cpp contributors, licensed under the Apache License,
   Version 2.0. Multimodal.cpp applies patches to revision
@@ -25,7 +33,7 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   stable-diffusion.cpp (https://github.com/leejet/stable-diffusion.cpp),
   Copyright (c) 2023 leejet, licensed under the MIT License.
 
-- The LTX-2.5 CUDA denoiser (models/media/ltx25_cuda) is KittenML code written from Lightricks' reference
+- The LTX-2.5 CUDA and HIP denoiser (models/media/ltx25_cuda) is KittenML code written from Lightricks' reference
   implementation (https://github.com/Lightricks/LTX-2), whose code is licensed under Apache-2.0.
 - Nemotron diarization's CPU GELU (models/nemotron_diar/gelu.h) uses the erf polynomial
   from Eigen (https://gitlab.com/libeigen/eigen), Mozilla Public License 2.0.

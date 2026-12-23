@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <fstream>
 #include <iomanip>
@@ -272,8 +273,9 @@ httplib::Request build_request(const Model& model, const json& params, const jso
         });
         fields["stream"] = stream;
         fields["stream_format"] = "audio";
-    } else if (model.kind == "video" && !task.empty()) {
-        fields["task"] = task == "text-to-video" ? "t2v" : task;
+    } else {
+        if (model.kind == "video" && !task.empty()) fields["task"] = task == "text-to-video" ? "t2v" : task;
+        if (stream) fields["stream"] = true;
     }
     for (const auto& [role, path] : inputs.items()) {
         if (role == main) continue;
@@ -401,15 +403,19 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         throw std::runtime_error("binary output to stdout cannot be combined with --json");
     const bool stream_wav = speech && stream && format == "wav";
     GenerationResult result;
-    auto request = build_request(model, params, inputs, prompt, task, stream_wav ? "pcm" : format, stream, result.input_chars);
+    // An image or a video is streamed for its steps, which the progress line shows.
+    auto request = build_request(model, params, inputs, prompt, task, stream_wav ? "pcm" : format,
+                                 speech || asr ? stream : progress, result.input_chars);
 
     httplib::Client client("127.0.0.1", port);
     client.set_connection_timeout(2, 0);
-    client.set_read_timeout(3600, 0);
+    client.set_read_timeout(asr ? 4 * 3600 + 20 : 3600, 0);  // the runner allows a recording as long as it lasts
     client.set_write_timeout(30, 0);
     client.set_keep_alive(false);
     const auto start = Clock::now();
     std::atomic<size_t> chunks{0};
+    std::atomic<int> first_step{0}, step{0}, steps{0};
+    std::atomic<double> first_step_s{0}, step_s{0};
     bool showed_progress = false;
     StopThread watcher([&](StopToken stop) {
         unsigned tick = 0;
@@ -417,19 +423,29 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             if (interrupted && interrupted()) client.stop();
             if (progress && ++tick >= 10 && tick % 4 == 2) {
                 std::string bar(16, '-');
-                bar.replace(((tick - 10) / 4) % 12, 4, "====");
+                const int done = step, all = steps;
+                if (done) bar.replace(0, 16 * done / all, 16 * done / all, '=');
+                else bar.replace(((tick - 10) / 4) % 12, 4, "====");
                 std::ostringstream line;
                 line << '\r' << (speech ? "speaking " : asr ? "listening" : "generating") << "  [" << bar << "]  "
                      << std::fixed << std::setprecision(1) << seconds_since(start) << " s";
                 const auto count = chunks.load();
-                if (count) line << "    " << count << (count == 1 ? " chunk" : " chunks");
+                if (done) {
+                    line << "    step " << done << " of " << all;
+                    // The first step also loads and warms up, so the time left is counted from the next.
+                    const double left = done > first_step ? (step_s - first_step_s) / (done - first_step) * (all - done) : 0;
+                    if (left >= 90) line << ", " << std::lround(left / 60) << " min left";
+                    else if (left >= 1) line << ", " << std::lround(left) << " s left";
+                    if (done == all) line << ", finishing";
+                    line << "      ";
+                } else if (count) line << "    " << count << (count == 1 ? " chunk" : " chunks");
                 else line << "          ";
                 write_stderr(line.str());
                 showed_progress = true;
             }
             stop.sleep_for(std::chrono::milliseconds(50));
         }
-        if (showed_progress) write_stderr('\r' + std::string(72, ' ') + '\r');
+        if (showed_progress) write_stderr('\r' + std::string(79, ' ') + '\r');
     });
 
     const bool raw_pcm = speech && format == "pcm";
@@ -447,7 +463,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     size_t bytes = 0;
     int status = 0;
     std::string buffered, audio_header, streamed_text;
-    bool stream_done = false;
+    json media;  // the last event of a streamed image or video
+    bool stream_done = false, media_events = false;
     if (verbose) std::cerr << "http     POST " << request.path << '\n';
     const auto post_start = Clock::now();
     const auto first_output = [&] {
@@ -457,6 +474,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         status = response.status;
         if (verbose) std::cerr << "http     " << status << ' ' << response.reason << '\n';
         const auto content_type = response.get_header_value("Content-Type");
+        media_events = !speech && !asr && content_type.starts_with("text/event-stream");
         if (status >= 200 && status < 300 && speech &&
             !content_type.starts_with("audio/") && content_type != "application/octet-stream") {
             throw std::runtime_error("runner returned an unexpected speech content type");
@@ -488,19 +506,30 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             bytes += size;
             return true;
         }
+        size_t from = buffered.size(), newline;  // a finished video is one line of many chunks: look at each only once
         buffered.append(data, size);
-        if (!asr || !stream) {
+        if (asr ? !stream : !media_events) {
             if (asr) first_output();
             return true;
         }
-        size_t newline;
-        while ((newline = buffered.find('\n')) != std::string::npos) {
+        while ((newline = buffered.find('\n', from)) != std::string::npos) {
             std::string line = buffered.substr(0, newline);
             buffered.erase(0, newline + 1);
+            from = 0;
             if (!line.starts_with("data:")) continue;
-            const auto event = json::parse(std::string_view(line).substr(5), nullptr, false);
+            auto event = json::parse(std::string_view(line).substr(5), nullptr, false);
             if (!event.is_object()) continue;
             const auto type = event.value("type", "");
+            if (media_events && type == "error")
+                throw RunnerResponseError(500, error_field(event, "message", "the runner failed"), error_field(event, "hint"));
+            if (type.ends_with(".progress") && event.value("steps", 0) > 0) {
+                steps = event.value("steps", 0);
+                step_s = seconds_since(start);
+                const int done = std::clamp(event.value("step", 0), 0, steps.load());
+                if (!step) first_step_s = step_s.load(), first_step = done;
+                step = done;
+            }
+            if (type.ends_with(".completed")) media = std::move(event);
             if (type == "error") throw std::runtime_error(error_field(event, "message", "runner reported a streaming error"));
             if (type == "transcript.text.delta") text_delta(event.value("delta", ""));
             if (type == "transcript.text.snapshot") {
@@ -576,9 +605,10 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             }
         }
     } else {
-        const auto body = json::parse(buffered, nullptr, false);
+        if (media_events && media.is_null()) throw RunnerConnectionError("runner closed the stream before the result");
+        const auto body = media_events ? std::move(media) : json::parse(buffered, nullptr, false);
         if (!body.is_object()) throw std::runtime_error("runner returned invalid media JSON");
-        destination.write(media_bytes(body, model.kind == "image" ? "image_b64" : "video_b64"));
+        destination.write(media_bytes(body, media_events ? "b64_json" : model.kind == "image" ? "image_b64" : "video_b64"));
         if (params.contains("seed") && params.at("seed") == -1) {
             if (const auto effective = body.find("effective"); effective != body.end() && effective->contains("seed"))
                 result.random_seed = effective->at("seed").get<int64_t>();

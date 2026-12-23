@@ -282,7 +282,8 @@ class QwenImageBackend final : public Backend {
     const auto guidance = negative_prompt ? settings.at("guidance_scale").get<float>() : 1.0f;
     const auto render = [&] {
       return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
-                                references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas);
+                                references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas,
+                                [&](int step) { queue_.progress(step, steps); });
     };
     const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
     constexpr int all = media::QwenImage21Pipeline::kDenoiseBlocks;

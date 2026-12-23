@@ -62,6 +62,7 @@ class Instance final : public vc::ModelInstance {
     out->task = MM_TASK_ASR;
     out->caps = kCaps;
     out->sample_rate = kSampleRate;
+    out->max_audio_s = kMaxDuration;
   }
 
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& req) override {

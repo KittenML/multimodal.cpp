@@ -28,6 +28,8 @@ int main() {
     accepted("image", {{"user", "u"}, {"quality", "high"}, {"style", "vivid"}, {"background", "auto"}, {"moderation", "low"},
                        {"input_fidelity", "high"}, {"output_format", "png"}, {"output_compression", 100}, {"stream", false},
                        {"mask", nullptr}, {"task", "t2i"}});
+    accepted("image", {{"stream", true}});
+    accepted("video", {{"stream", true}});
 
     refused("image", "num_inference_steps", 50, "Accepted fields: model, prompt, image, size,");
     refused("image", "true_cfg_scale", 4, "'true_cfg_scale' is not a field of an image request");
@@ -35,14 +37,14 @@ int main() {
     refused("image", "end_image", "AA==", "is not a field of an image request");
     refused("image", "output_format", "webp", "returned as png");
     refused("image", "output_compression", 50, "send 100");
-    refused("image", "stream", true, "not streamed");
+    refused("image", "stream", "yes", "expected true or false");
     refused("video", "sample_solver", "unipc", "Accepted fields: model, prompt, task, image, end_image,");
     refused("video", "seconds", "4", "is not a field of a video request");
     refused("video", "boxes", json::array(), "is not a field of a video request");
     refused("video", "output_resolution", 512, "is not a field of a video request");
     refused("image", "strength", 0.5, "is not a field of an image request");
     refused("video", "quality", "high", "is not a field of a video request");
-    refused("video", "stream", true, "not streamed");
+    refused("video", "stream", "yes", "expected true or false");
   } catch (const std::exception& error) {
     std::cerr << "error: " << error.what() << '\n';
     return 1;

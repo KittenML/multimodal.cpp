@@ -47,7 +47,7 @@ class Runner(BaseHTTPRequestHandler):
     def json_reply(self, body, status=200):
         self.reply(json.dumps(body).encode(), "application/json", status)
 
-    def stream(self, content_type, frames, pause=False, complete=True):
+    def stream(self, content_type, frames, pause=False, complete=True, pause_after=None):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Transfer-Encoding", "chunked")
@@ -59,6 +59,8 @@ class Runner(BaseHTTPRequestHandler):
                 deadline = time.monotonic() + 5
                 while not Path("release-stream").exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
+            if index == pause_after:
+                time.sleep(1.2)  # the progress line starts after half a second
         if complete:
             self.wfile.write(b"0\r\n\r\n")
         else:
@@ -85,6 +87,10 @@ class Runner(BaseHTTPRequestHandler):
             self.json_reply({"error": {"message": f"fixture rejected {self.path}: {error}"}}, 422)
 
     def speak(self, body):
+        if body["model"] == "fake-copy":
+            assert base64.b64decode(body["reference_audio_b64"]) == wav_bytes() and "voice" not in body, body
+            assert body.get("reference_text", "own recording") == body["input"], body
+            return self.reply(wav_bytes(), "audio/wav")
         assert body["model"] == "fake-voice", body
         assert body["stream_format"] == "audio", body
         if body["input"] == "broken":
@@ -127,8 +133,15 @@ class Runner(BaseHTTPRequestHandler):
     def media(self, body):
         assert body["prompt"] == "a kite" and body["response_format"] == "b64_json", body
         if self.path == "/v1/clips":
-            assert body["model"] == "fake-video" and body["num_frames"] == 9, body
+            assert body["model"] == "fake-video", body
+            if body.get("stream"):  # a terminal follows the steps
+                steps = [b'data: {"type":"video_generation.progress","step":%d,"steps":4}\n\n' % n for n in (1, 2)]
+                result = {"type": "video_generation.completed", "b64_json": base64.b64encode(MP4).decode()}
+                self.stream("text/event-stream", [*steps, b"data: " + json.dumps(result).encode() + b"\n\n"], pause_after=1)
+                return
+            assert body["num_frames"] == 9, body
             assert body["task"] == "i2v" and base64.b64decode(body["image"]) == PNG, body
+            assert "stream" not in body, body
             self.json_reply({"video_b64": base64.b64encode(MP4).decode()})
         else:
             assert body["model"] == "fake-image" and body["seed"] in (42, -1), body
@@ -176,6 +189,8 @@ def fixtures(root):
     manifest(catalog, "voice", "speech", "/v1/audio/speech", ["tts", "clone"],
              {"text": text, "ref_audio": dict(audio, tasks=["clone"]), "ref_text": dict(types=["txt"], tasks=["clone"])},
              {"voice": dict(type="string", flag="--voice"), "speed": dict(type="float")}, ["wav", "pcm"], True)
+    manifest(catalog, "copy", "speech", "/v1/audio/speech", ["clone"], {"text": text, "ref_audio": dict(audio, tasks=["clone"])},
+             {"ref_text": dict(type="string", server="reference_text")}, ["wav"])
     manifest(catalog, "whisper", "transcription", "/v1/audio/transcriptions", ["transcribe", "translate"],
              {"audio": dict(audio, main=True)}, {"language": dict(type="string", flag="--language")}, ["text", "srt"], True)
     manifest(catalog, "kitten-asr-tiny", "transcription", "/v1/audio/transcriptions", ["transcribe"],
@@ -219,6 +234,17 @@ def test(executable, root):
     assert b"speaking 19 chars" in result.stderr
     assert (root / "spoken.wav").read_bytes() == wav_bytes()
     print("PASS speech clone, text file input, WAV output")
+
+    missing = cli("copy", "her words", "--voice", "anna", code=1).stderr
+    assert b"no saved voice 'anna'" in missing and b"NAME.wav" in missing and b"voices" in missing, missing
+    (root / "cache" / "voices").mkdir(parents=True)
+    (root / "cache" / "voices" / "anna.wav").write_bytes(wav_bytes())
+    (root / "cache" / "voices" / "anna.txt").write_text("her words\n", encoding="utf-8")
+    cli("copy", "her words", "--voice", "anna", "-o", "anna.wav")
+    cli("copy", "his words", "--voice", "anna", "--set", "ref_text=his words", "-o", "anna.wav")
+    cli("copy", "own recording", "--voice", "anna", "--in", "ref_audio=ref.wav", "-o", "anna.wav")
+    assert b"saved voices: anna" in cli("copy", "her words", "--voice", "ana", code=1).stderr
+    print("PASS saved voice by name")
 
     result = cli("voice", "streamed", "--stream", "--json", "-o", "streamed.wav")
     assert json.loads(result.stdout)["sample_rate"] == VOICE_RATE
@@ -282,6 +308,22 @@ def test(executable, root):
     assert "seed" not in json.loads(result.stdout), result.stdout
     cli("image", "a kite", "--size", "auto", "-o", "auto.png")
     print("PASS random seed report, output area without a size and automatic size")
+    if os.name != "nt":
+        import pty
+        ours, theirs = pty.openpty()
+        result = subprocess.run([executable, "run", "video", "a kite", "-o", "steps.mp4", "--device", "cpu"],
+                                timeout=15, **dict(options, stderr=theirs))
+        os.close(theirs)
+        shown = b""
+        while select.select([ours], [], [], 0)[0]:
+            try:
+                shown += os.read(ours, 65536)
+            except OSError:
+                break
+        os.close(ours)
+        assert result.returncode == 0 and (root / "steps.mp4").read_bytes() == MP4, shown
+        assert b"[========--------]" in shown and b"step 2 of 4" in shown, shown
+        print("PASS a terminal shows the steps of a video")
 
 
 def test_installed(executable, root, backend="cpu"):
@@ -309,6 +351,22 @@ def test_installed(executable, root, backend="cpu"):
     assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
     print("PASS installed CPU companion, catalog, FFmpeg and eSpeak paths")
 
+    # Without one in the package, the first FFmpeg on PATH that can run is used.
+    other = root / "other"
+    other.mkdir()
+    (bin_dir / "ffmpeg").replace(other / "ffmpeg")
+    for folder, mode in (("not-executable", 0o644), ("first", 0o755), ("second", 0o755)):
+        (other / folder).mkdir()
+        shutil.copy2(other / "ffmpeg", other / folder / "ffmpeg")
+        (other / folder / "ffmpeg").chmod(mode)
+    searched = dict(env, TEST_FFMPEG=str(other / "first" / "ffmpeg"), PATH=os.pathsep.join(
+        ["", str(other / "missing"), *(str(other / name) for name in ("not-executable", "first", "second")), env["PATH"]]))
+    result = subprocess.run([installed, "run", "voice", "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
+                            cwd=root, env=searched, capture_output=True, timeout=15)
+    assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+    (other / "ffmpeg").replace(bin_dir / "ffmpeg")
+    print("PASS FFmpeg from PATH")
+
     voice_path = bundle / "share" / "multimodal" / "catalog" / "voice.json"
     voice = json.loads(voice_path.read_text(encoding="utf-8"))
     for key in ("backends", "default_on"):
@@ -334,7 +392,7 @@ if __name__ == "__main__":
         runner_dir = Path(sys.argv[0]).parent
         if runner_dir.name == "fake-cpu":
             runtime = runner_dir.with_name("runtime")
-            assert args.ffmpeg == runner_dir.parents[2] / "bin" / "ffmpeg"
+            assert args.ffmpeg == Path(os.environ.get("TEST_FFMPEG", runner_dir.parents[2] / "bin" / "ffmpeg"))
             assert os.environ["AUDIOCPP_ESPEAK_LIBRARY"] == str(runtime / ESPEAK)
             assert os.environ["AUDIOCPP_ESPEAK_DATA"] == str(runtime / "espeak-ng-data")
         if runner_dir.name == "fake":

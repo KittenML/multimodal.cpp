@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <iosfwd>
@@ -65,6 +66,7 @@ private:
 
     friend RunnerHandle start_runner(const std::string&, const std::filesystem::path&, const RunOptions&);
     friend bool runner_alive(const RunnerHandle&);
+    friend std::uint64_t runner_ram(const RunnerHandle&);
     friend std::optional<RunnerError> runner_request_failure(const RunnerHandle&, std::string_view, bool);
     friend void stop_runner(RunnerHandle&) noexcept;
     friend RunnerHandle remote_runner(int, std::filesystem::path, std::unique_ptr<RemoteRunner>);
@@ -126,12 +128,13 @@ int run_tool_interactive(const std::vector<std::string>& args, const std::string
 RunnerHandle start_runner(const std::string& runner, const std::filesystem::path& config,
                           const RunOptions& options);
 bool runner_alive(const RunnerHandle& runner);
+// Bytes of main memory the runner's process holds now; 0 when unknown (it exited, or runs on a phone).
+std::uint64_t runner_ram(const RunnerHandle& runner);
 std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, std::string_view model,
                                                  bool connection_lost);
 void stop_runner(RunnerHandle& runner) noexcept;
 std::filesystem::path frontend_prefix();
 std::filesystem::path runner_binary(const std::string& runner, const std::string& backend = {});
-std::filesystem::path bundled_ffmpeg_path();
 std::filesystem::path runner_ffmpeg_path();
 // ffmpeg arguments that encode s16le mono PCM at `rate` from stdin as `format` (mp3, opus, aac, flac) to `output`
 // ("pipe:1" for stdout); the same codec settings as the runner's own encoder.

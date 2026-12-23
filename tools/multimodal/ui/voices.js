@@ -1,0 +1,164 @@
+// Voices to copy: saved ones, and a new one from a file or the microphone.
+import {$, S, TONES, api, clock, decode, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, note, path, ready, records, refRequired, refRole, select, wavHeader} from "./app.js";
+import {micOpen, openMic} from "./transcribe.js";
+
+const RATE = 24000, LONGEST = 60; // what speech models take
+const sample = new Audio(); // plays a recording, not a result
+let mic = null, asking = false;
+
+export async function findVoices(m) {
+  if (m && refRole(m)) S.saved = (await (await api("/v1/audio/voices?model=" + encodeURIComponent(m.id))).json()).voices.filter(v => v.saved).map(v => v.id);
+}
+// The saved voice a model copies. One that only copies starts with the first.
+export function copied(m) {
+  const name = S.values[m.id]?.voice;
+  return !refRole(m) || S.ref ? "" : S.saved.includes(name) ? name : name !== "" && refRequired(m) ? S.saved[0] ?? "" : "";
+}
+const hearButton = () => `<button type="button" class="chip" id="hear" data-voices="hear">${icon(sample.paused ? "play" : "pause")}Hear it</button>`;
+sample.onplay = sample.onpause = () => { const el = $("#hear"); if (el) el.outerHTML = hearButton(); };
+export const quiet = () => sample.pause();
+export const stopMic = () => mic?.stop();
+// Whether the recording a result was made with is here. Every one from the microphone has the same name.
+const MIC = "Recording";
+export const sameSound = take => !!S.ref && (S.ref.takes.includes(take) || S.ref.name === take.ref && take.ref !== MIC);
+export const lostSound = take => take.ref === MIC ? "That recording was not saved. Edit the text to use another voice." : `Add ${take.ref} again first.`;
+// A result can name a saved voice that was deleted since.
+export const gone = (m, name) => !!name && !!refRole(m) && !S.saved.includes(name) && !m.params.voice?.values?.includes(name);
+
+export function drawCopy(m) {
+  if (!refRole(m)) return "";
+  const {ref} = S, name = copied(m), words = [...Object.values(m.params), ...Object.values(m.inputs)].some(isRefText);
+  const cards = S.saved.map(x => `<button type="button" id="v-${esc(x)}" data-copy="${esc(x)}" data-tone="${letters(x) % TONES}" aria-pressed="${x === name}"><span><b>${esc(x)}</b></span>${glyph(x)}</button>`).join("");
+  const chosen = name && (asking ? `<div class="ref"><span>Delete ${esc(name)} and its recording?</span><button type="button" class="chip danger" id="voice-delete" data-voices="delete">Delete</button><button type="button" class="chip" data-voices="keep">Keep</button></div>`
+    : `<div class="ref"><span>${esc(name)}</span>${hearButton()}<button type="button" class="chip" id="voice-ask" data-voices="ask" aria-label="Delete ${esc(name)}" title="Delete">${icon("bin")}</button></div>`);
+  const body = mic ? `<div class="ref"><svg id="level" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg><time id="mic-time">0:00</time><button type="button" class="chip" id="voice-stop" data-voices="stop">${icon("stop")}Stop</button></div><p class="words">Speak as you normally do. 5 to 30 seconds is enough.</p>`
+    : ref ? `<div class="ref"><span>${esc(ref.name)}, ${ref.seconds.toFixed(1)} s</span>${hearButton()}<button type="button" class="chip" data-voices="remove">Remove</button></div>
+      <label class="words">Words spoken in it<textarea id="ref-text" rows="2" placeholder="${ref.listening ? "Listening for the words…" : words ? "Makes the copy closer. Some models need them" : "Optional. This model does not use them"}">${esc(S.refText)}</textarea></label>
+      <div class="name"><input type="text" id="voice-name" maxlength="60" autocomplete="off" aria-label="Name of this voice" placeholder="Name it to keep it" value="${esc(ref.title)}"><button type="button" class="chip" id="voice-save" data-voices="save" ${ref.saving ? "disabled" : ""}>${ref.saving ? "Saving" : "Save voice"}</button></div>`
+    : `${cards ? `<div class="cards">${cards}</div>${chosen}` : ""}<div class="name"><label class="ref" id="drop">${icon("save")}<span>${cards ? "Add a voice from a file" : "Drop a recording here, or choose a file. 5 to 30 seconds of one person works best."}</span><input type="file" id="ref" accept="audio/*,video/*"></label><button type="button" class="chip" id="voice-record" data-voices="record">${icon("record")}Record</button></div>`;
+  return `<h2>Voice to copy${refRequired(m) ? "" : ", if you want one"}</h2>${body}`;
+}
+
+function failed(error) { S.speech.problem = error.message ? error : {message: String(error), hint: ""}; drawBox(); }
+export async function useRecording(file) {
+  if (micOpen()) return note("Stop the recording first.");
+  S.speech.problem = null;
+  try {
+    const {pcm, seconds} = await decode(file, RATE).catch(() => { throw {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; });
+    if (seconds > LONGEST) throw {message: "That recording is too long.", hint: "Use 5 to 30 seconds of one person speaking."};
+    const wav = new Blob([wavHeader(pcm.length * 2, RATE), pcm], {type: "audio/wav"});
+    S.ref = {name: file.name, seconds, wav, title: "", saving: false, takes: []};
+    S.refText = "";
+    quiet();
+    findWords(S.ref);
+  } catch (error) { return failed(error); }
+  drawBox();
+}
+// The words are written by a speech recognition model, if there is one on this computer. What the user types stays.
+function findWords(ref) {
+  const at = S.transcription.model, id = at && ready(at) ? at : list("transcription").find(m => ready(m.id))?.id;
+  if (!id) return;
+  const body = new FormData();
+  body.append("model", keyOf(id));
+  body.append("file", ref.wav, "voice.wav");
+  ref.listening = api("/v1/audio/transcriptions", {body}).then(response => response.json()).then(({text}) => { if (S.ref === ref) S.refText ||= text.trim(); }, () => {}).then(() => {
+    ref.listening = null;
+    const el = S.ref === ref && $("#ref-text");
+    if (el) { el.value = S.refText; el.placeholder = "Optional"; }
+  });
+}
+async function record() {
+  if (S.transcription.job?.doing === "Listening") return note("Stop the other recording first.");
+  const parts = [], meter = meterOf(RATE);
+  let close;
+  hush();
+  S.speech.problem = null;
+  try {
+    close = await openMic(RATE, data => {
+      if (!mic) return;
+      parts.push(data);
+      measure(meter, data);
+      $("#level path")?.setAttribute("d", path(meter.heights.slice(-100)));
+      const time = $("#mic-time");
+      if (time) time.textContent = clock(meter.count / RATE);
+      if (meter.count >= LONGEST * RATE - data.length) mic.stop();
+    }, () => mic?.stop());
+  } catch (error) { return failed(error); }
+  if (!close) return;
+  if (S.page !== "create" || !refRole(S.manifests[S.speech.model])) return close(); // the user went on before the microphone opened
+  const done = new Promise(stop => { mic = {stop}; });
+  drawBox();
+  $("#voice-stop")?.focus();
+  await done;
+  mic = null;
+  close();
+  if (meter.count < RATE) return failed({message: "That was too short.", hint: "Speak for 5 to 30 seconds."});
+  const pcm = parts.map(data => Int16Array.from(data, s => Math.max(-1, Math.min(1, s)) * 32767));
+  await useRecording(new File([wavHeader(meter.count * 2, RATE), ...pcm], MIC));
+  $("#voice-name")?.focus();
+}
+async function saveVoice() {
+  const {ref} = S, {model} = S.speech, name = ref.title.trim(), body = new FormData();
+  if (!name) return $("#voice-name").focus();
+  if (ref.saving) return;
+  ref.saving = true;
+  S.speech.problem = null;
+  drawBox();
+  await ref.listening;
+  body.append("name", name);
+  body.append("text", S.ref === ref ? S.refText.trim() : "");
+  body.append("audio_sample", ref.wav, "voice.wav");
+  try {
+    await api("/v1/audio/voices", {body});
+    await findVoices(S.manifests[model]);
+    (S.values[model] ??= {}).voice = name;
+    if (S.ref === ref) { S.ref = null; S.refText = ""; }
+    for (const take of ref.takes.filter(t => S.takes.includes(t))) { // what was made with the recording now names the saved voice
+      take.voice = take.values.voice = take.set.voice = name;
+      take.ref = "";
+      if (take.done) { drawTake(take); if (S.on === take.id) select(take); records("readwrite", takes => takes.put(take)).catch(() => {}); }
+    }
+    note(`${name} is saved.`);
+    drawBox();
+    document.getElementById("v-" + name)?.focus();
+  } catch (error) { ref.saving = false; failed(error); }
+}
+async function hear() {
+  if (!sample.paused) return sample.pause();
+  if (micOpen()) return note("Stop the recording first, then play it.");
+  hush();
+  try {
+    const sound = S.ref ? S.ref.wav : await (await api(`/v1/audio/voices/${encodeURIComponent(copied(S.manifests[S.speech.model]))}/audio`)).blob();
+    URL.revokeObjectURL(sample.src);
+    sample.src = URL.createObjectURL(sound);
+    await sample.play();
+  } catch (error) { if (error.name !== "AbortError") failed(error); }
+}
+async function remove(m) {
+  const name = copied(m);
+  asking = false;
+  quiet();
+  try {
+    await api("/v1/audio/voices/" + encodeURIComponent(name), {method: "DELETE"});
+    for (const set of Object.values(S.values)) if (set.voice === name) delete set.voice;
+    note(`${name} is deleted.`);
+  } catch (error) { failed(error); }
+  await findVoices(m).catch(() => {});
+  drawBox();
+  $("#ref")?.focus();
+}
+export function useVoices(act, m) {
+  if (act === "record") record();
+  else if (act === "stop") mic?.stop();
+  else if (act === "hear") hear();
+  else if (act === "save") saveVoice();
+  else if (act === "delete") remove(m);
+  else if (act === "remove") { S.ref = null; S.refText = ""; quiet(); drawBox(); $("#ref").focus(); }
+  else { asking = act === "ask"; drawBox(); $(asking ? "#voice-delete" : "#voice-ask").focus(); }
+}
+export function pickVoice(name, m) {
+  (S.values[m.id] ??= {}).voice = name === copied(m) && !refRequired(m) ? "" : name;
+  asking = false;
+  quiet();
+  drawBox();
+}

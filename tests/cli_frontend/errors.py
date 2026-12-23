@@ -190,8 +190,7 @@ def main(executable, published_catalog=None, backend="cpu"):
                     ["run", "kokoro", "hello", "--device", "cpu", "-o", "spoken.mp3"],
                     5,
                     f"ffmpeg was not found at {missing_ffmpeg}",
-                    f"restore the bundled executable at {executable.parent / ffmpeg}"
-                    " or set MULTIMODAL_FFMPEG to an executable path",
+                    "install FFmpeg or set MULTIMODAL_FFMPEG to an executable path",
                 ),
             ])
 
