@@ -166,7 +166,7 @@ class RunnerPool {
     bool loading = false;
     bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
     bool phone = false;
-    std::string device;   // empty for a phone, which holds one runner
+    std::string shared_on;  // the device whose memory it shares; empty for a phone, which holds one runner
     bool shared = false;  // whether the runner was told to keep to its estimate
   };
 
@@ -281,7 +281,7 @@ class RunnerPool {
       reserve(slot, !device.phone.empty() ? limit_
                                           : (estimate > 0 ? estimate : unestimated_runner_gib) + runner_context_gib,
               key, lock, !device.phone.empty());
-      slot.device = device.phone.empty() ? device.name : "";
+      slot.shared_on = device.phone.empty() ? device.name : "";
       slot.shared = false;
       tell_shared(lock);
       lock.unlock();
@@ -458,9 +458,9 @@ class RunnerPool {
   // the user's --max-memory has no room for more. A runner that holds more gives it back before it answers here.
   void tell_shared(std::unique_lock<std::mutex>& lock) {
     for (auto& [key, slot] : slots_) {
-      const bool shared = !slot.device.empty() && ((limited_ && slot.memory_gb + runner_extra_gib > limit_) ||
+      const bool shared = !slot.shared_on.empty() && ((limited_ && slot.memory_gb + runner_extra_gib > limit_) ||
           std::any_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
-            return &entry.second != &slot && entry.second.device == slot.device && entry.second.memory_gb > 0;
+            return &entry.second != &slot && entry.second.shared_on == slot.shared_on && entry.second.memory_gb > 0;
           }));
       if (closing_ || !slot.runner || slot.shared == shared) continue;
       // shortcut: the runner counts as told before it answers, and is not told again when it does not. A model that loads at
