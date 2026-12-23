@@ -1,0 +1,210 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 930e345..d08b193 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -220,6 +220,11 @@ if(ED_ENABLE_CUDA_NORM AND ED_GGML_CUDA)
+     )
+ endif()
+ 
++if(ED_GGML_CUDA)
++    target_sources(ggml-cuda PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.cu)
++    target_compile_definitions(ggml-cuda PRIVATE ED_ENABLE_CUDA_LTX_DECODE)
++endif()
++
+ if(ED_ENABLE_CUDA_ROPE AND ED_GGML_CUDA)
+     find_package(CUDAToolkit REQUIRED)
+     target_sources(ggml-cuda
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.cu b/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.cu
+new file mode 100644
+index 0000000..7d24589
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.cu
+@@ -0,0 +1,106 @@
++#include "ed_cuda_ltx_decode.h"
++
++#include "backend/ggml/ed_ggml_ltx_decode_ext.hpp"
++
++#include <cuda_fp16.h>
++#include <cuda_runtime.h>
++#include <cstdio>
++#include <cstring>
++
++namespace {
++
++constexpr int TAPS  = 12;
++constexpr int CHUNK = 256; // output samples per block, one thread each
++
++__device__ __forceinline__ float to_float(half v)  { return __half2float(v); }
++__device__ __forceinline__ float to_float(float v) { return v; }
++
++// One block: CHUNK output samples of one channel. The samples at the double rate are computed once into shared memory and
++// then filtered from there, so the activation reads x and writes dst and nothing else. All arithmetic is F32.
++template <typename F>
++__global__ void sound_activation(const float * __restrict__ x, const float * __restrict__ up, const float * __restrict__ log_alpha,
++                                 const float * __restrict__ log_beta, const F * __restrict__ down, float * __restrict__ dst,
++                                 const int64_t x_stride, const int T) {
++    __shared__ float fine[2*CHUNK + TAPS - 2];
++    const int c  = blockIdx.y;
++    const int t0 = blockIdx.x*CHUNK;
++    const int t  = t0 + threadIdx.x;
++    const float * in = x + c*x_stride;
++    const float alpha = expf(log_alpha[c]);
++    const float scale = 1.0f/(expf(log_beta[c]) + 1e-9f);
++
++    for (int i = threadIdx.x; i < 2*CHUNK + TAPS - 2; i += CHUNK) {
++        const int p = min(max(2*t0 + i - (TAPS/2 - 1), 0), 2*T - 1); // position at the double rate, edges repeated
++        // Transposed convolution with stride 2: every second tap meets an input sample.
++        float y = 0.0f;
++#pragma unroll
++        for (int k = 0; k < TAPS/2; ++k) {
++            const int j = p/2 + 2 + (p & 1) - k;
++            y += up[2*k + 1 - (p & 1)]*in[min(max(j, 0), T - 1)];
++        }
++        y *= 2.0f;
++        const float s = sinf(alpha*y);
++        fine[i] = y + s*s*scale;
++    }
++    __syncthreads();
++
++    if (t < T) {
++        float y = 0.0f;
++#pragma unroll
++        for (int k = 0; k < TAPS; ++k) {
++            y += to_float(down[k])*fine[2*threadIdx.x + k];
++        }
++        dst[(int64_t) c*T + t] = y;
++    }
++}
++
++bool launched(const char * kernel) {
++    const cudaError_t error = cudaGetLastError();
++    if (error != cudaSuccess) {
++        fprintf(stderr, "%s: %s\n", kernel, cudaGetErrorString(error));
++    }
++    return error == cudaSuccess;
++}
++
++} // namespace
++
++bool ed_cuda_ltx_decode_supported(const ggml_tensor * dst) {
++    struct { ggml_custom_op_t fun; int n_tasks; void * userdata; } op; // ggml_custom_op_params
++    static_assert(sizeof(op) <= GGML_MAX_OP_PARAMS, "custom op params do not fit");
++    if (dst == nullptr || dst->op != GGML_OP_CUSTOM) {
++        return false;
++    }
++    memcpy(&op, dst->op_params, sizeof(op));
++    if (op.userdata != reinterpret_cast<void *>(edgedit::ggml_ext::kSoundActivationTag)) {
++        return false;
++    }
++    const ggml_tensor * x = dst->src[0];
++    for (int i = 1; i < 5; ++i) {
++        const ggml_tensor * w = dst->src[i];
++        const bool half_ok    = i == 4 && w->type == GGML_TYPE_F16;
++        if ((w->type != GGML_TYPE_F32 && !half_ok) || !ggml_is_contiguous(w) || ggml_nelements(w) != (i == 1 || i == 4 ? TAPS : x->ne[1])) {
++            return false;
++        }
++    }
++    return x->type == GGML_TYPE_F32 && x->nb[0] == sizeof(float) && x->ne[2] == 1 && x->ne[3] == 1 && x->ne[0] < (1 << 29) &&
++           dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && ggml_are_same_shape(dst, x);
++}
++
++bool ed_cuda_ltx_decode_compute(ggml_tensor * dst, void * stream) {
++    if (!ed_cuda_ltx_decode_supported(dst)) {
++        return false;
++    }
++    const ggml_tensor * x = dst->src[0];
++    const int T = (int) x->ne[0];
++    const dim3 grid((T + CHUNK - 1)/CHUNK, (unsigned) x->ne[1]);
++    const auto run = [&](auto * down) {
++        sound_activation<<<grid, CHUNK, 0, (cudaStream_t) stream>>>((const float *) x->data, (const float *) dst->src[1]->data,
++            (const float *) dst->src[2]->data, (const float *) dst->src[3]->data, down, (float *) dst->data, x->nb[1]/sizeof(float), T);
++    };
++    if (dst->src[4]->type == GGML_TYPE_F16) {
++        run((const half *) dst->src[4]->data);
++    } else {
++        run((const float *) dst->src[4]->data);
++    }
++    return launched("sound_activation");
++}
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.h b/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.h
+new file mode 100644
+index 0000000..f299e9a
+--- /dev/null
++++ b/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.h
+@@ -0,0 +1,7 @@
++#pragma once
++
++#include "ggml.h"
++
++// The nodes of (ed_ggml_ltx_decode_ext.hpp). stream: cudaStream_t.
++bool ed_cuda_ltx_decode_supported(const ggml_tensor * dst);
++bool ed_cuda_ltx_decode_compute(ggml_tensor * dst, void * stream);
+diff --git a/src/core/backend/ggml/ed_ggml_ltx_decode_ext.hpp b/src/core/backend/ggml/ed_ggml_ltx_decode_ext.hpp
+new file mode 100644
+index 0000000..d97a273
+--- /dev/null
++++ b/src/core/backend/ggml/ed_ggml_ltx_decode_ext.hpp
+@@ -0,0 +1,30 @@
++#pragma once
++
++#include "ggml.h"
++#include "ggml-backend.h"
++
++#include <cstdint>
++#include <string>
++
++namespace edgedit::ggml_ext {
++
++constexpr uintptr_t kSoundActivationTag = 0x4c545841u; // marks the GGML_OP_CUSTOM node for the CUDA backend
++
++// The activation of LTX's vocoders (Activation1d with SnakeBeta) as one node: 2x upsampling filter, x + sin^2(a x)/b,
++// 2x downsampling filter (ed_cuda_ltx_decode.cu). Returns nullptr when the backend has no kernel for it.
++//   x [T, C] F32, up [12] F32, log_alpha [C] F32, log_beta [C] F32, down [12] F32 or F16 -> [T, C]
++inline ggml_tensor * sound_activation(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x, ggml_tensor * up,
++                                      ggml_tensor * log_alpha, ggml_tensor * log_beta, ggml_tensor * down) {
++    ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
++    const char * name      = dev != nullptr ? ggml_backend_dev_name(dev) : nullptr;
++    if (name == nullptr || std::string(name).find("CUDA") == std::string::npos) {
++        return nullptr;
++    }
++    ggml_tensor * args[] = {x, up, log_alpha, log_beta, down};
++    ggml_tensor * y      = ggml_custom_4d(ctx, GGML_TYPE_F32, x->ne[0], x->ne[1], 1, 1, args, 5,
++                                          [](ggml_tensor *, int, int, void *) { GGML_ABORT("sound_activation runs on CUDA only"); },
++                                          1, reinterpret_cast<void *>(kSoundActivationTag));
++    return ggml_backend_supports_op(backend, y) ? y : nullptr;
++}
++
++} // namespace edgedit::ggml_ext
+diff --git a/src/dit_models/components/autoencoders/ltx_audio_vae.hpp b/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
+index 4c1f3e1..d2c7967 100644
+--- a/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
++++ b/src/dit_models/components/autoencoders/ltx_audio_vae.hpp
+@@ -9,6 +9,7 @@
+ #include <vector>
+ 
+ #include "backend/ggml/ggml_extend.hpp"
++#include "backend/ggml/ed_ggml_ltx_decode_ext.hpp"
+ #include "dit_models/components/autoencoders/audio_vae.hpp"
+ #include "core/runtime/model_loader.h"
+ 
+@@ -633,6 +634,9 @@ namespace LTXV {
+             params["beta"]  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, channels);
+         }
+ 
++        ggml_tensor* log_alpha() { return params["alpha"]; }
++        ggml_tensor* log_beta() { return params["beta"]; }
++
+         ggml_tensor* forward(GGMLRunnerContext* ctx, ggml_tensor* x) override {
+             auto alpha       = ggml_exp(ctx->ggml_ctx, params["alpha"]);
+             auto beta        = ggml_exp(ctx->ggml_ctx, params["beta"]);
+@@ -671,6 +675,10 @@ namespace LTXV {
+             auto up_filter   = params["upsample.filter"];
+             auto down_filter = params["downsample.lowpass.filter"];
+ 
++            if (auto y = edgedit::ggml_ext::sound_activation(ctx->ggml_ctx, ctx->backend, x, up_filter, act->log_alpha(), act->log_beta(), down_filter)) {
++                return y;
++            }
++
+             int up_pad       = up_kernel_size / up_ratio - 1;
+             int up_pad_left  = up_pad * up_ratio + (up_kernel_size - up_ratio) / 2;
+             int up_pad_right = up_pad * up_ratio + (up_kernel_size - up_ratio + 1) / 2;

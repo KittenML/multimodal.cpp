@@ -1,0 +1,64 @@
+diff --git a/include/ggml-cuda.h b/include/ggml-cuda.h
+index f673f03..32d3d77 100644
+--- a/include/ggml-cuda.h
++++ b/include/ggml-cuda.h
+@@ -45,6 +45,10 @@ GGML_BACKEND_API bool ggml_backend_cuda_memory_budget_allows(int device, size_t
+ // Makes room for the scratch memory that the graph's operators take while they run. Returns false when the device has no
+ // room for it. Without this call the scratch pool grows inside an operator and has to abort the process in that case.
+ GGML_BACKEND_API bool ggml_backend_cuda_reserve_scratch(ggml_backend_t backend, const struct ggml_cgraph * graph);
++// What that call would ask for, in bytes. 0 for other backends.
++GGML_BACKEND_API size_t ggml_backend_cuda_scratch_bytes(ggml_backend_t backend, const struct ggml_cgraph * graph);
++// Gives the scratch memory that operations left in the pool back to the device. The next one that needs some allocates it again.
++GGML_BACKEND_API void ggml_backend_cuda_release_scratch(ggml_backend_t backend);
+ GGML_BACKEND_API bool ggml_backend_cuda_try_malloc(int device, void ** ptr, size_t size);
+ 
+ GGML_BACKEND_API bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size);
+diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+index a4abaf4..383a924 100644
+--- a/src/ggml-cuda/ggml-cuda.cu
++++ b/src/ggml-cuda/ggml-cuda.cu
+@@ -9612,17 +9612,41 @@ static size_t ggml_cuda_scratch_bytes(const ggml_tensor * node, const int cc, co
+     }
+ }
+ 
++size_t ggml_backend_cuda_scratch_bytes(ggml_backend_t backend, const ggml_cgraph * graph) {
++    size_t bytes = 0;
++    if (ggml_backend_is_cuda(backend)) {
++        const auto & device = ggml_cuda_info().devices[((ggml_backend_cuda_context *) backend->context)->device];
++        for (int i = 0; i < graph->n_nodes; ++i) {
++            bytes = std::max(bytes, ggml_cuda_scratch_bytes(graph->nodes[i], device.cc, device.nsm));
++        }
++    }
++    return bytes;
++}
++
++void ggml_backend_cuda_release_scratch(ggml_backend_t backend) {
++    if (!ggml_backend_is_cuda(backend)) {
++        return;
++    }
++    auto * ctx = (ggml_backend_cuda_context *) backend->context;
++    ggml_backend_synchronize(backend);
++    ggml_cuda_set_device(ctx->device);
++#ifdef USE_CUDA_GRAPH
++    ctx->cuda_graphs.clear();  // captured graphs point into the pool
++#endif
++    for (auto & pool : ctx->pools[ctx->device]) {
++        pool.reset();
++    }
++}
++
+ bool ggml_backend_cuda_reserve_scratch(ggml_backend_t backend, const ggml_cgraph * graph) {
+     if (!ggml_backend_is_cuda(backend)) {
+         return true;
+     }
+     auto * ctx = (ggml_backend_cuda_context *) backend->context;
+-    const auto & device = ggml_cuda_info().devices[ctx->device];
+-    size_t bytes = 0;
++    const size_t bytes = ggml_backend_cuda_scratch_bytes(backend, graph);
+     auto launched = ctx->launched;
+     for (int i = 0; i < graph->n_nodes; ++i) {
+         const ggml_tensor * node = graph->nodes[i];
+-        bytes = std::max(bytes, ggml_cuda_scratch_bytes(node, device.cc, device.nsm));
+         launched.set(node->op*GGML_TYPE_COUNT + (node->src[0] ? node->src[0]->type : node->type));
+     }
+     ggml_cuda_set_device(ctx->device);
