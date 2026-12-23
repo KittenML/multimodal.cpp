@@ -31,7 +31,7 @@ endif()
 option(MM_RUNNER_FRAMEWORK "Build the server as an iPhone runner framework that exports only mm_runner_main" OFF)
 set(MM_RUNNER_FRAMEWORK_LIBS "" CACHE STRING "Extra static libraries and linker flags for the runner framework")
 
-add_library(mm_server_host OBJECT src/host.cc src/backend_vc.cc src/backend_test.cc)
+add_library(mm_server_host OBJECT src/host.cc src/backend_vc.cc src/backend_test.cc src/voice_detector.cc)
 target_include_directories(mm_server_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # stb_image.h, for src/photo_input.h
 target_include_directories(mm_server_host SYSTEM PUBLIC "${PROJECT_SOURCE_DIR}/models/kitten_tts/lite/src/utils")
@@ -178,8 +178,8 @@ else()
   add_custom_target(multimodal-server-lanes
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:multimodal-server>/../share/multimodal"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/config/lanes.json"
-      "$<TARGET_FILE_DIR:multimodal-server>/../share/multimodal/lanes.json"
-    DEPENDS "${PROJECT_SOURCE_DIR}/config/lanes.json"
+      "${PROJECT_SOURCE_DIR}/config/silero_vad_16k.safetensors" "$<TARGET_FILE_DIR:multimodal-server>/../share/multimodal"
+    DEPENDS "${PROJECT_SOURCE_DIR}/config/lanes.json" "${PROJECT_SOURCE_DIR}/config/silero_vad_16k.safetensors"
     VERBATIM)
   add_dependencies(multimodal-server multimodal-server-lanes)
   # server.cc can pass the default MSVC object section limit (C1128) in the Cohere build.
