@@ -532,10 +532,13 @@ class Plugin final : public vc::ModelPlugin {
   uint32_t caps() const override { return kCaps; }
 
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
-    if (ctx.device_kind != MM_DEVICE_CPU && ctx.device_kind != MM_DEVICE_CUDA) {
-      return Status::Error(MM_ERR_NO_BACKEND, "Nemotron diarization runs on the CPU or CUDA", "backend");
+    const char* wanted = nullptr;  // the ggml registry of the GPU asked for
+    switch (ctx.device_kind) {
+      case MM_DEVICE_CPU: break;
+      case MM_DEVICE_CUDA: wanted = "CUDA"; break;
+      case MM_DEVICE_HIP: wanted = "ROCm"; break;
+      default: return Status::Error(MM_ERR_NO_BACKEND, "Nemotron diarization runs on the CPU, CUDA or ROCm", "backend");
     }
-    const char* wanted = ctx.device_kind == MM_DEVICE_CUDA ? "CUDA" : nullptr;
     if (!ctx.desc || !ctx.desc->pack || !*ctx.desc->pack) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "A Nemotron GGUF pack is required", "pack");
     }

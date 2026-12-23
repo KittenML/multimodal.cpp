@@ -26,10 +26,10 @@
   "route": "/v1/audio/transcriptions",
   "precisions": {
     "f32": {
-      "backends": ["cpu", "cuda"],
-      "default_on": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
+      "default_on": ["cpu", "cuda", "rocm"],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f32.gguf"],
       "memory_gb": 0,
       "server_config": {
@@ -42,10 +42,10 @@
       }
     },
     "bf16": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-bf16.gguf"],
       "memory_gb": 0,
       "server_config": {
@@ -58,10 +58,10 @@
       }
     },
     "f16": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f16.gguf"],
       "memory_gb": 0,
       "server_config": {
@@ -74,10 +74,10 @@
       }
     },
     "q8_0": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cpu", "cuda", "rocm"],
       "default_on": [],
       "cpu_platforms": ["linux-x86_64"],
-      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "backend_platforms": {"cuda": ["linux-x86_64"], "rocm": ["linux-x86_64"]},
       "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf"],
       "memory_gb": 0,
       "server_config": {
