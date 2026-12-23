@@ -60,7 +60,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Timestamps and subtitles
 
-On Linux CPU, the transcript has one segment spanning the recording. Write that segment as SRT, or use `.verbose_json` and `response_format=verbose_json` for JSON.
+The transcript has one segment for a recording of up to 60 seconds, and one for every chunk of a [longer one](#long-recordings). Write the segments as SRT, or use `.verbose_json` and `response_format=verbose_json` for JSON.
 
 ```sh
 multimodal run kitten-asr-small-enhanced speech.wav --set timestamps=segment -o speech.srt
@@ -85,7 +85,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=kitten-asr-small-enhanced -F file=@long.wav -F response_format=text
 ```
 
-Set the chunk length with `max_chunk_sec` (10–300) for a recording of up to 600 seconds. Long chunks can lose repeated phrases. Four chunks are decoded together (one with Metal), which takes about 0.5 GB more memory with Medium Enhanced until the transcript is done. Change that with `parallel_chunks` (1–16). When the GPU memory is short, or with `stream=true`, chunks are decoded one at a time.
+Set the chunk length with `max_chunk_sec` (10–300) for a recording of up to 600 seconds. Long chunks can lose repeated phrases. Four chunks are decoded together (one with Metal), which takes about 0.5 GB more memory with Medium Enhanced until the transcript is done. Change that with `parallel_chunks` (1–16); more than 4 only helps together with `max_chunk_sec`. When the GPU memory is short, or with `stream=true`, chunks are decoded one at a time.
 
 ```sh
 multimodal run kitten-asr-small-enhanced long.wav --set max_chunk_sec=16 --set parallel_chunks=8

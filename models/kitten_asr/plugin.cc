@@ -17,6 +17,7 @@
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/registry.h"
+#include "vc/transcript.h"
 
 namespace {
 using vc::Status;
@@ -64,7 +65,8 @@ class Instance final : public vc::ModelInstance {
     out->task = MM_TASK_ASR;
     out->caps = kCaps;
     out->sample_rate = kSampleRate;
-    out->max_audio_s = kMaxChunkedDuration;
+    // Longer recordings come in pieces of as many chunks as are decoded together, so that other requests run in between.
+    out->max_audio_s = std::max(kMaxDuration, runtime_->parallel_chunks() * kDefaultChunk);
   }
 
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& req) override {
@@ -267,16 +269,59 @@ class Instance final : public vc::ModelInstance {
 
   Status transcribe(Job& job, const std::vector<float>& pcm, bool final, vc::EventRecord* transcript,
                     bool* superseded, bool* yielded) {
-    std::string emitted;
+    std::string before;   // the text of the chunks that are done
+    std::string emitted;  // the part of the running chunk's text that was sent
+    int32_t chunk = 0;
+    int64_t start_ms = 0;
     const auto append = [&](const std::string& text) {
       if (!text.starts_with(emitted) || text.size() == emitted.size()) return;
       vc::EventRecord delta;
       delta.kind = MM_EVENT_TRANSCRIPT;
-      delta.text = text.substr(emitted.size());
-      delta.segment_index = 0;
+      delta.text = (emitted.empty() ? vc::joint(before, text) : "") + text.substr(emitted.size());
+      delta.segment_index = chunk;
       delta.is_final = 0;
       sink_->publish(job.id, std::move(delta));
       emitted = text;
+    };
+    const auto complete = [&](const vc::json::Value& result, int64_t end_ms) {
+      const auto* text = result.get("text");
+      if (!text || !text->is_string()) throw std::runtime_error("KittenASR runtime returned no transcript field");
+      if (job.partial && !emitted.empty()) {
+        if (text->str.starts_with(emitted)) {
+          append(text->str);
+        } else {
+          // Final normalization of a pathological repetition can revise an earlier hypothesis.
+          // A correction is replacement text, never an append-only delta.
+          vc::EventRecord correction;
+          correction.kind = MM_EVENT_TRANSCRIPT;
+          correction.is_final = 0;
+          correction.t1_ms = end_ms;
+          vc::json::Value fields;
+          fields.type = vc::json::Value::Type::Object;
+          fields.obj.push_back({"partial_snapshot", result});
+          for (auto& [name, value] : fields.obj.back().second.obj)
+            if (name == "text") value.str = before + vc::joint(before, text->str) + text->str;
+          correction.fields_json = vc::json::dump(fields);
+          sink_->publish(job.id, std::move(correction));
+        }
+      }
+      transcript->kind = MM_EVENT_TRANSCRIPT;
+      transcript->text = text->str;
+      transcript->is_final = final;
+      transcript->segment_index = chunk;
+      transcript->t0_ms = start_ms;
+      transcript->t1_ms = end_ms;
+      transcript->fields_json = vc::json::dump(result);
+      if (chunk && text->str.empty()) transcript->kind = 0;  // a silent chunk is no segment
+    };
+    const auto chunk_done = [&](const vc::json::Value& result, int64_t end_ms) {
+      complete(result, end_ms);
+      ++chunk;
+      start_ms = end_ms;
+      emitted.clear();
+      if (transcript->text.empty()) return;
+      before += vc::joint(before, transcript->text) + transcript->text;
+      sink_->publish(job.id, std::move(*transcript));
     };
     std::function<void(const std::string&)> partial;
     if (job.partial) partial = append;
@@ -298,38 +343,13 @@ class Instance final : public vc::ModelInstance {
         return true;
       }
       return false;
-    }, job.streaming ? static_cast<int64_t>(job.id) : 0, partial, job.reuse_draft ? &job.draft : nullptr);
+    }, job.streaming ? static_cast<int64_t>(job.id) : 0, partial, job.reuse_draft ? &job.draft : nullptr, chunk_done);
     if (const auto* error = result.get("error"); error && error->is_string()) {
       if (result.bool_or("invalid_language", false))
         return Status::Error(MM_ERR_INVALID_LANGUAGE, error->str, "language");
       return Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error->str);
     }
-    const auto* text = result.get("text");
-    if (!text || !text->is_string()) throw std::runtime_error("KittenASR runtime returned no transcript field");
-    if (job.partial && !emitted.empty()) {
-      if (text->str.starts_with(emitted)) {
-        append(text->str);
-      } else {
-        // Final normalization of a pathological repetition can revise an earlier hypothesis.
-        // A correction is replacement text, never an append-only delta.
-        vc::EventRecord correction;
-        correction.kind = MM_EVENT_TRANSCRIPT;
-        correction.is_final = 0;
-        correction.t1_ms = static_cast<int64_t>(pcm.size()) * 1000 / job.rate;
-        vc::json::Value fields;
-        fields.type = vc::json::Value::Type::Object;
-        fields.obj.push_back({"partial_snapshot", result});
-        correction.fields_json = vc::json::dump(fields);
-        sink_->publish(job.id, std::move(correction));
-      }
-    }
-    transcript->kind = MM_EVENT_TRANSCRIPT;
-    transcript->text = text->str;
-    transcript->is_final = final;
-    transcript->segment_index = 0;
-    transcript->t0_ms = 0;
-    transcript->t1_ms = static_cast<int64_t>(pcm.size()) * 1000 / job.rate;
-    transcript->fields_json = vc::json::dump(result);
+    complete(result, static_cast<int64_t>(pcm.size()) * 1000 / job.rate);
     return Status::Ok();
   }
 
@@ -443,7 +463,7 @@ class Instance final : public vc::ModelInstance {
         runtime_->release_stream(static_cast<int64_t>(job->id));
         streams_.erase(job->id);
       }
-      if (status.ok()) sink_->publish(job->id, std::move(transcript));
+      if (status.ok() && transcript.kind) sink_->publish(job->id, std::move(transcript));
       vc::EventRecord done;
       done.kind = MM_EVENT_DONE;
       done.status = status.code;

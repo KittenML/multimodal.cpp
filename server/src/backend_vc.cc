@@ -460,7 +460,9 @@ class VcBackend final : public Backend {
     req->asr_stream = stream;
     req->input_samples = p.pcm.size();
     // KittenASR cuts a recording itself when max_chunk_sec says how.
-    const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(info_.max_audio_s) * 16000;
+    size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(info_.max_audio_s) * 16000;
+    // For text as it is decoded, KittenASR takes one chunk at a time. Shorter pieces let other requests in between.
+    if (p.partial_text && plugin_.starts_with("kitten-asr-")) limit = std::min<size_t>(limit, 60 * 16000);
     if (limit && p.sample_rate == 16000 && p.pcm.size() > limit) {
       req->pieces = split_audio(p.pcm, limit, std::min<size_t>(limit / 2, 10 * 16000));
       req->asr = std::move(p);

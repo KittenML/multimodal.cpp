@@ -238,7 +238,8 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
                                 const std::string& prompt, double max_chunk_sec, int32_t parallel_chunks,
                                 const std::function<bool()>& cancelled, int64_t stream_id,
                                 const std::function<void(const std::string&)>& partial,
-                                std::vector<int32_t>* stream_draft) const {
+                                std::vector<int32_t>* stream_draft,
+                                const std::function<void(const json::Value&, int64_t)>& chunk_done) const {
   if (stream_id != 0 && max_chunk_sec > 0)
     throw std::invalid_argument("KittenASR streaming does not support chunking");
   const auto language = canonical_language(hint);
@@ -268,7 +269,6 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
   std::string tail = "<|im_end|>\n<|im_start|>assistant\n";
   if (!language->empty()) tail += "language " + *language + "<asr_text>";
   std::vector<float> padded;
-  std::string stitched, detected, previous_language;
   const auto infer = [&](size_t start, size_t end) {
     if (cancelled()) throw std::runtime_error("KittenASR request cancelled between chunks");
     const float* samples = input->data() + start;
@@ -306,10 +306,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
           const size_t open = raw.rfind('[');
           if (open != std::string::npos && raw.find(']', open) == std::string::npos) raw.resize(open);
         }
-        const auto part = decode_result(raw, *language, prompt, enriched_);
-        const auto text = stitched + part.string_or(enriched_ ? "enrich_text" : "text", "");
-        const auto current = transcription_result(text, detected, prompt, enriched_);
-        partial(current.string_or("text", ""));
+        partial(decode_result(raw, *language, prompt, enriched_).string_or("text", ""));
       };
     }
     const auto callback = [](const int32_t* tokens, int32_t count, void* user) -> int32_t {
@@ -381,18 +378,11 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
       std::fprintf(stderr, "KittenASR decodes this upload one chunk at a time: %s\n", kasr_last_error());
     }
   }
-  for (size_t i = 0; i < chunks.size(); ++i) {
+  for (size_t i = 0;; ++i) {
     auto part = parts.empty() ? infer(chunks[i].first, chunks[i].second) : std::move(parts[i]);
-    if (part.get("error")) return part;
-    stitched += part.string_or(enriched_ ? "enrich_text" : "text", "");
-    const auto current_language = part.string_or("language", "");
-    if (!current_language.empty() && current_language != previous_language) {
-      if (!detected.empty()) detected += ',';
-      detected += current_language;
-      previous_language = current_language;
-    }
+    if (part.get("error") || i + 1 == chunks.size()) return part;
+    chunk_done(part, static_cast<int64_t>(chunks[i].second) * 1000 / kSampleRate);
   }
-  return transcription_result(stitched, detected, prompt, enriched_);
 }
 
 void Runtime::release_stream(int64_t stream_id) const {
