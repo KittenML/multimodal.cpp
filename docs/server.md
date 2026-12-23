@@ -122,7 +122,7 @@ Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them
 
 ## Streaming
 
-With a model that supports live output, the server forwards chunks as the model produces them. For speech, set `stream:true` and `response_format:"pcm"` for chunked audio. Add `stream_format:"sse"` for server-sent events containing audio deltas and a done event. For uploaded transcription, set the multipart field `stream=true` for server-sent events.
+With a model that supports live output, the server forwards chunks as the model produces them. For speech, set `stream:true` and `response_format:"pcm"` for chunked audio. Add `stream_format:"sse"` for server-sent events containing audio deltas and a done event. For uploaded transcription, set the multipart field `stream=true` for server-sent events. With `timestamp_granularities[]`, the final `transcript.text.done` event also has `segments`, and `words` if you asked for words.
 
 ```sh
 curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
