@@ -150,7 +150,8 @@ class Mirror(ThreadingHTTPServer):
 
 
 class Router:
-    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, seats=None, mirror=False, gpus=False):
+    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
+                 mirror=False, gpus=False):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -163,10 +164,10 @@ class Router:
             manifest = json.loads(path.read_text())
             manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": []}
             path.write_text(json.dumps(manifest))
-        if seats is not None:
+        if server_config is not None:
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
-            manifest["precisions"]["q8_0"]["server_config"]["max_inflight"] = seats
+            manifest["precisions"]["q8_0"]["server_config"].update(server_config)
             path.write_text(json.dumps(manifest))
         if gpus:  # the speech model runs on both, transcription on the processor only, and flux's runner is not installed
             for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]}),
@@ -870,6 +871,45 @@ def router_cli(router, *args, code=0, port=None):
     return result.stderr if code else result.stdout
 
 
+def told_shared(router, model):
+    path = router.state / f"device-{RUNNERS[model]}"
+    return [json.loads(line)["shared"] for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def runner_options(router, model):
+    [path] = (router.home / "runners").glob(f"*{model}-q8_0-*.json")
+    return json.loads(path.read_text())["models"][0].get("options")
+
+
+def h3_budget(router, expected):
+    speech(router)
+    assert runner_options(router, VOICE) is None, "a model without options got some"
+    expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite"}))
+    assert runner_options(router, "flux") == expected, runner_options(router, "flux")
+    print("Only a --max-memory that the user gives is the budget of MiniMax-H3")
+
+
+def share_device_budget(router):
+    speech(router)
+    assert told_shared(router, VOICE) == [True], "a runner may hold more than --max-memory"
+    print("A runner alone on its device hears that --max-memory leaves nothing beyond its estimate")
+
+
+def share_device(router):
+    told = lambda model: told_shared(router, model)
+    speech(router)
+    assert told(VOICE) == [], "a runner that is alone was told something"
+    expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
+    assert told(VOICE) == [True], "a runner did not hear of the second model before it was loaded"
+    assert told("whisper") == [True], "the second model did not hear that it shares the device"
+    expect_ok(router.request("/v1/models/unload", {"model": "whisper"}))
+    deadline = time.monotonic() + 3
+    while told(VOICE) != [True, False] and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert told(VOICE) == [True, False], told(VOICE)
+    print("Runners hear when they share their device and when they are alone on it again")
+
+
 def ps_stop_zero(router):
     # With --keep-alive 0 the runner is being unloaded as the reply arrives, which must not read as busy.
     for _ in range(5):
@@ -1532,6 +1572,7 @@ def page_off(router):
 
 def main():
     case, cli, runner, release_file = sys.argv[1:]
+    h3 = {"server_config": {"backend": "minimax-h3-image", "options": {"offload": "auto"}}}
     checks = {
         "routing": (routing, [], {"missing": {"ltx"}}),
         "idle": (idle, ["--keep-alive", "1s"], {}),
@@ -1542,7 +1583,7 @@ def main():
         "keep_shared": (lambda router: keep_loaded(router, "0"), ["--max-memory", "100GB"], {}),
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {}),
-        "two_seats": (two_seats, [], {"seats": 2}),
+        "two_seats": (two_seats, [], {"server_config": {"max_inflight": 2}}),
         "overload": (overload, [], {"queue_limit": 24}),
         "trust": (trust, [], {}),
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
@@ -1553,6 +1594,12 @@ def main():
         "voices_unpulled": (voices_unpulled, [], {"missing": {VOICE}}),
         "websocket": (websocket, [], {}),
         "image_form": (image_form, [], {}),
+        "share_device": (share_device, [], {}),
+        "share_device_budget": (share_device_budget, ["--max-memory", "5GB"], {}),
+        "h3_budget": (lambda router: h3_budget(router, {"offload": "auto"}), [], h3),
+        "h3_budget_given": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}}), ["--max-memory", "14GiB"], h3),
+        "h3_budget_all": (lambda router: h3_budget(router, {"offload": {"device_budget_mib": 14336}, "resident_denoising_layers": 50}),
+                          ["--max-memory", "14GiB"], {"server_config": {**h3["server_config"], "options": {"offload": "none"}}}),
         "ps_stop": (ps_stop, [], {}),
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),

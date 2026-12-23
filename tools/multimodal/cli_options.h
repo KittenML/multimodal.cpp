@@ -26,7 +26,7 @@ struct CliOptions {
   bool has_positional = false;
   std::string host = "127.0.0.1", mic;
   int port = 8000;
-  std::string keep_alive = "5m", max_memory = "24GB", models;
+  std::string keep_alive = "5m", max_memory, models;  // max_memory: empty = the default, 24GB
   int threads = 0;
   bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false, play = false, no_ui = false,
        list_mics = false;
