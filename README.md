@@ -83,6 +83,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
+Only need Kitten TTS and Kitten ASR? You can [build a smaller package with just those](docs/build.md#kitten-models-only) from source.
+
 ## Run on your hardware
 
 Each guide lists what you need, the install command, an example run, the models that run there and benchmark results.

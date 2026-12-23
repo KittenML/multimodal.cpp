@@ -32,7 +32,9 @@
     "f32": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "cpu_platforms": ["linux-arm64", "windows", "android-arm64", "ios-arm64"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-f32.gguf"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 4.0,
       "memory_gb_source": "estimate",
       "memory_by_backend": {
@@ -41,7 +43,7 @@
           "memory_gb_source": "measured"
         },
         "cuda": {
-          "memory_gb": 3.080078125,
+          "memory_gb": 4.4,
           "memory_gb_source": "measured"
         },
         "rocm": {
@@ -95,7 +97,9 @@
     "bf16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "cpu_platforms": ["linux-arm64", "windows", "android-arm64", "ios-arm64"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-bf16.gguf"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
       "server_config": {
         "name": "chatterbox-turbo",
@@ -142,8 +146,11 @@
     "f16": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "cpu_platforms": ["linux-arm64", "windows", "android-arm64", "ios-arm64"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 4.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 4.4, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -191,8 +198,10 @@
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 2.2,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {"cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -239,7 +248,9 @@
     "q4_k": {
       "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
+      "cpu_platforms": ["linux-arm64", "windows", "android-arm64", "ios-arm64"],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-q4_k.gguf"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "memory_gb": 0,
       "server_config": {
         "name": "chatterbox-turbo",

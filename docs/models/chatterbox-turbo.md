@@ -108,6 +108,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-The preset defaults to `q8_0` with a memory estimate of 2.4 GB. It also offers `f32`, `bf16`, `f16` and `q4_k`. The CPU clone uses `f32`.
+The preset defaults to `q8_0`, which takes up to 3.8 GB of device memory with CUDA. It also offers `f32`, `bf16`, `f16` and `q4_k`. On a CPU under Linux x86-64 and on a Mac's CPU only `q8_0` runs. The CPU clone uses `f32`.
 
 [Build from source](../build.md#development-builds).
