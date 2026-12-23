@@ -120,6 +120,8 @@ async function useDevice(id, device) {
   if (device) S.runOn[id] = device; else delete S.runOn[id];
   await refreshing; // it may have asked before this choice
   await refresh();
+  // A result and saved settings bring their hardware back with them. Run on is out of sight, so the page says so.
+  note(`Run on is now ${S.runOn[id] ? deviceName(S.runOn[id]) : "Automatic"} for ${S.models.get(id).name}.`);
 }
 async function choose(id) {
   const {kind} = S.models.get(id), at = S[kind];
