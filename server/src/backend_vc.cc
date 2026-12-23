@@ -768,14 +768,10 @@ class VcBackend final : public Backend {
               seg[k] = v;
             }
         }
-        // Chinese and Japanese write no space after a full-width stop.
-        if (!r.text.empty() && !t.empty() && !std::isspace(static_cast<unsigned char>(t.front())) &&
-            !std::isspace(static_cast<unsigned char>(r.text.back())) && !r.text.ends_with("。") &&
-            !r.text.ends_with("？") && !r.text.ends_with("！"))
-          r.text += ' ';
-        r.text += t;
+        const std::string text = joint(r.text, t) + t;
+        r.text += text;
         r.segments.push_back(seg);
-        if (!r.asr_stream) r.sink->on_event(json{{"type", "segment"}, {"segment", seg}});
+        if (!r.asr_stream) r.sink->on_event(json{{"type", "segment"}, {"segment", seg}, {"delta", text}});
         break;
       }
       case MM_EVENT_METRICS: {

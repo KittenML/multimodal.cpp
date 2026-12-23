@@ -35,6 +35,7 @@
 #include "../../../core/src/registry/json_lite.h"
 #include "whisper.h"
 #include "context_memory.h"
+#include "segment_text.h"
 #include "word_timing.h"
 
 namespace vc::whisper {
@@ -390,7 +391,7 @@ Context open_model(const ModelSource& load, const Options& options, std::shared_
 }
 
 std::string aligned_words(whisper_context* context, int segment, const char* language, int64_t audio_end,
-                          int64_t* previous) {
+                          int64_t* previous, std::string& unfinished) {
   constexpr std::string_view unspaced_languages = " zh ja th lo my yue ";
   const bool split_subwords = language &&
       unspaced_languages.find(" " + std::string(language) + " ") != std::string_view::npos;
@@ -400,8 +401,9 @@ std::string aligned_words(whisper_context* context, int segment, const char* lan
     if (token.id < whisper_token_eot(context))
       tokens.push_back({whisper_token_to_str(context, token.id), token.t_dtw});
   }
-  const auto words = words_from_tokens(tokens, whisper_full_get_segment_t0(context, segment), audio_end,
-                                       split_subwords, previous);
+  auto words = words_from_tokens(tokens, whisper_full_get_segment_t0(context, segment), audio_end, split_subwords,
+                                 previous);
+  complete_words(words, unfinished);
   std::string json = "[";
   for (size_t index = 0; index < words.size(); ++index) {
     const auto& word = words[index];
@@ -589,8 +591,9 @@ class Instance final : public ModelInstance {
     return Status::Ok();
   }
 
-  // Publishes segments [from, n_segments) of the current result; returns n_segments.
-  int publish_segments(const Job& job, int from) {
+  // Publishes segments [from, n_segments) of the current result; returns n_segments. `unfinished` carries the bytes of a
+  // character that a segment left incomplete.
+  int publish_segments(const Job& job, int from, std::string& unfinished) {
     const int count = whisper_full_n_segments(context_.get());
     const int language_id = whisper_full_lang_id(context_.get());
     const char* language = language_id >= 0 ? whisper_lang_str(language_id) : nullptr;
@@ -599,7 +602,7 @@ class Instance final : public ModelInstance {
       segment.kind = MM_EVENT_TRANSCRIPT;
       segment.is_final = 1;
       segment.segment_index = i;
-      segment.text = whisper_full_get_segment_text(context_.get(), i);
+      segment.text = complete_characters(unfinished, whisper_full_get_segment_text(context_.get(), i));
       if (language) segment.fields_json = "{\"language\":" + vc::json::quote(language) + '}';
       if (job.timestamps != MM_TIMESTAMPS_NONE) {
         segment.t0_ms = 10 * whisper_full_get_segment_t0(context_.get(), i);
@@ -652,17 +655,18 @@ class Instance final : public ModelInstance {
     params.beam_search.beam_size = job.beam;
     params.greedy.best_of = 1;
     params.no_context = true;
-    params.no_timestamps = job.timestamps == MM_TIMESTAMPS_NONE;
+    const bool full_window = fills_a_window(job.pcm.size(), static_cast<size_t>(kSampleRate));
+    params.no_timestamps = job.timestamps == MM_TIMESTAMPS_NONE && !full_window;
     if (options_.short_audio_context && !options_.word_timestamps && params.no_timestamps &&
         job.pcm.size() <= kShortAudioSamples &&
         whisper_model_n_audio_ctx(context) > kShortAudioContext)
       params.audio_ctx = kShortAudioContext;
     params.print_progress = params.print_realtime = params.print_timestamps = false;
-    // temperature 0 = deterministic, no fallback (benchmark default); > 0 = sampling at that temperature. With the
-    // temperature_fallback load option, a window whose token entropy or average log-probability fails
+    // temperature 0 = deterministic; > 0 = sampling at that temperature. For audio that fills a window, and for all audio
+    // with the temperature_fallback load option, a window whose token entropy or average log-probability fails
     // whisper.cpp's thresholds (entropy 2.4, log-probability -1.0) is decoded again 0.2 hotter, up to 1.0.
     params.temperature = job.temperature;
-    params.temperature_inc = options_.temperature_fallback ? 0.2f : 0.0f;
+    params.temperature_inc = full_window || options_.temperature_fallback ? 0.2f : 0.0f;
     if (job.vad) {  // timestamps stay in the original audio's time base
       params.vad = true;
       params.vad_model_path = options_.vad_model.c_str();
@@ -671,11 +675,11 @@ class Instance final : public ModelInstance {
     params.abort_callback_user_data = &job;
     // Segments are published as whisper.cpp finishes each one, so long inputs stream text (HTTP stream=true) before
     // the whole clip is decoded. Word timestamps are aligned after decoding and published at the end.
-    struct Progress { Instance* self; Job* job; int published; } progress{this, &job, 0};
+    struct Progress { Instance* self; Job* job; int published; std::string unfinished; } progress{this, &job, 0, {}};
     if (!want_words) {
       params.new_segment_callback = [](whisper_context*, whisper_state*, int, void* value) {
         auto* p = static_cast<Progress*>(value);
-        p->published = p->self->publish_segments(*p->job, p->published);
+        p->published = p->self->publish_segments(*p->job, p->published, p->unfinished);
       };
       params.new_segment_callback_user_data = &progress;
     }
@@ -692,7 +696,8 @@ class Instance final : public ModelInstance {
       return Status::Error(status, "Whisper transcription cancelled or expired");
     if (rc != 0) return Status::Error(MM_ERR_TRANSCRIPTION_FAILED, "whisper_full returned " + std::to_string(rc));
     if (!want_words) {
-      if (publish_segments(job, progress.published) == 0) {  // silence: one empty transcript, as before
+      // Silence gives one empty transcript, as before.
+      if (publish_segments(job, progress.published, progress.unfinished) == 0) {
         EventRecord empty;
         empty.kind = MM_EVENT_TRANSCRIPT;
         empty.is_final = 1;
@@ -706,17 +711,18 @@ class Instance final : public ModelInstance {
     const int64_t audio_end = static_cast<int64_t>(job.pcm.size()) * 100 / kSampleRate;
     std::vector<EventRecord> aligned;
     int64_t previous = 0;
+    std::string unfinished, unfinished_word;
     const int count = whisper_full_n_segments(context);
     for (int i = 0; i < count; ++i) {
       EventRecord result;
       result.kind = MM_EVENT_TRANSCRIPT;
       result.is_final = 1;
       result.segment_index = i;
-      result.text = whisper_full_get_segment_text(context, i);
+      result.text = complete_characters(unfinished, whisper_full_get_segment_text(context, i));
       result.t0_ms = 10 * whisper_full_get_segment_t0(context, i);
       result.t1_ms = 10 * whisper_full_get_segment_t1(context, i);
       result.fields_json = '{' + metadata + (metadata.empty() ? "" : ",") + "\"words\":" +
-          aligned_words(context, i, language, audio_end, &previous) + '}';
+          aligned_words(context, i, language, audio_end, &previous, unfinished_word) + '}';
       aligned.push_back(std::move(result));
     }
     for (auto& segment : aligned) sink_->publish(job.id, std::move(segment));

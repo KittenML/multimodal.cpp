@@ -453,8 +453,31 @@ static void ltx_weights_test() {
         ltx_weights_detail::widen(0x0001, false) == std::ldexp(1.f, -24));
 }
 
+static void model_text_json_test() {
+  // Model text that is not UTF-8 must give an answer, not an exception.
+  const nlohmann::json cut = {{"text", "a\xe0\xa4"}}, fine = {{"text", " \xe0\xa4\x95 \"b\""}};
+  CHECK(nlohmann::json::parse(vc::dump_text(cut))["text"] == "a\xef\xbf\xbd");
+  CHECK(vc::dump_text(fine) == fine.dump());
+}
+
+static void joint_test() {
+  const auto join = [](const std::string& text, const std::string& next) { return text + vc::joint(text, next) + next; };
+  CHECK(join("One.", "Two") == "One. Two");
+  CHECK(join("One.", " Two") == "One. Two");
+  CHECK(join("", "a") == "a");
+  CHECK(join("\xe3\x81\xaf", "\xe4\xb8\x80") == "\xe3\x81\xaf\xe4\xb8\x80");  // kana, then a Chinese character
+  CHECK(join("ok", "\xe4\xb8\x80") == "ok\xe4\xb8\x80");
+  CHECK(join("\xe3\x80\x82", "2006") == "\xe3\x80\x82"
+                                        "2006");
+  CHECK(join("\xef\xbc\x8c", "a") == "\xef\xbc\x8c"
+                                     "a");                                          // full-width comma
+  CHECK(join("\xed\x95\x9c", "\xea\xb8\x80") == "\xed\x95\x9c \xea\xb8\x80");  // Korean keeps its spaces
+}
+
 int main() {
   ltx_weights_test();
+  model_text_json_test();
+  joint_test();
 #ifdef MM_TEST_EDGE_MP4
   edge_mp4_test();
   edge_mp4_colour_test();
