@@ -21,6 +21,7 @@ namespace {
 constexpr int kSampleRate = 16000;
 constexpr int kMinimumSamples = 8000;
 constexpr int kMaxNewTokens = 448;
+constexpr size_t kCutRadius = 5 * kSampleRate;  // a cut is at most this far from the chunk length, and no chunk is shorter
 
 std::runtime_error kasr_error(std::string_view operation) {
   const char* error = kasr_last_error();
@@ -135,10 +136,9 @@ kasr_load_tuning load_tuning(const json::Value& values) {
 }
 
 size_t quiet_boundary(const std::vector<float>& samples, size_t start, size_t target) {
-  constexpr size_t radius = 5 * kSampleRate;
   constexpr size_t window = kSampleRate / 10;
-  const size_t left = std::max(start, target - radius);
-  const size_t right = std::min(samples.size(), target + radius);
+  const size_t left = std::max(start, target - kCutRadius);
+  const size_t right = std::min(samples.size() - kCutRadius, target + kCutRadius);
   if (right - left <= window) return target;
 
   double sum = 0.0;
@@ -343,7 +343,7 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
   std::vector<std::pair<size_t, size_t>> chunks;
   for (size_t start = 0; start < input->size(); start = chunks.back().second) {
     const size_t remaining = input->size() - start;
-    chunks.emplace_back(start, remaining <= chunk_size ? input->size() : quiet_boundary(*input, start, start + chunk_size));
+    chunks.emplace_back(start, remaining <= chunk_size + kCutRadius ? input->size() : quiet_boundary(*input, start, start + chunk_size));
   }
 
   // Advance several chunks in every decode step, unless the caller wants each chunk's text while it grows.
