@@ -628,8 +628,13 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       diagnostic("the request took longer than 1 hour", "use a smaller size, fewer steps or frames, or a GPU");
       return 5;
     }
+    std::string message = ex.what();
+    if (!invalid_input && runner_out_of_memory(runner.log_path)) {
+      if (message.find("memory") == std::string::npos) message += ": out of memory";
+      hint = "free memory, or choose a smaller precision, size or length";
+    }
     // A rejected request is not a runner failure: keep its error and hint last on stderr, without the log tail.
-    diagnostic(ex.what(), hint, invalid_input ? fs::path{} : runner.log_path);
+    diagnostic(message, hint, invalid_input ? fs::path{} : runner.log_path);
     return invalid_input ? 1 : 5;
   }
   timings["first_output"] = result.first_output_s;

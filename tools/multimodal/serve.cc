@@ -656,6 +656,7 @@ struct RequestLog {
   std::string model;
   std::string_view start = "-";
   fs::path runner_log;
+  std::uintmax_t runner_log_start = 0;  // where the lines of this request begin
   std::string cut;  // why an answer that began with status 200 is not whole
 };
 thread_local RequestLog request_log;
@@ -1845,6 +1846,18 @@ bool read_runner_body(RunnerConnection& runner, const httplib::ContentReceiverWi
                               status, nullptr, receive, false);
 }
 
+// Says in a runner's error that memory ran out, which often stands only in the runner's log.
+bool explain_memory(json& answer) {
+    if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object()) return false;
+    auto& error = answer["error"];
+    if (!error.value("message", json()).is_string() ||
+        !runner_out_of_memory(request_log.runner_log, request_log.runner_log_start)) return false;
+    auto message = error["message"].get<std::string>();
+    if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
+    error["hint"] = "Free memory, or choose a smaller precision, size or length.";
+    return true;
+}
+
 void runner_error(RunnerConnection& runner, httplib::Response& response) {
     std::string body;
     read_runner_body(runner, [&](const char* data, size_t n, uint64_t, uint64_t) {
@@ -1852,7 +1865,8 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
         body.append(data, n);
         return true;
     });
-    const auto parsed = json::parse(body, nullptr, false);
+    auto parsed = json::parse(body, nullptr, false);
+    if (runner.response.status >= 500) explain_memory(parsed);
     const auto lookup = [&](const char* field, std::string fallback) {
         if (!parsed.is_object()) return fallback;
         const auto error = parsed.find("error");
@@ -1871,6 +1885,8 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
                                                   : "Check the value of '" + param + "'."),
                    lookup("code", "runner_error"), param);
 }
+
+constexpr std::string_view kErrorEvent = "data: {\"error\":{";  // how a runner ends an event stream that failed
 
 void proxy_http(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,
                 int port, std::shared_ptr<void> lease) {
@@ -1940,7 +1956,18 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         std::string last;
         uint64_t passed = 0;
         bool taken = true;
+        std::string explained;
         const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+            const std::string_view part(bytes, n);
+            if (const auto event = events ? part.rfind(kErrorEvent) : part.npos; event != part.npos) {
+                const auto end = std::min(part.find('\n', event), n);
+                auto failed = json::parse(part.substr(event + 6, end - event - 6), nullptr, false);
+                if (explain_memory(failed)) {
+                    explained.assign(part.substr(0, event + 6)).append(json_text(failed)).append(part.substr(end));
+                    last.append(explained);
+                    return taken = sink.write(explained.data(), explained.size());
+                }
+            }
             if (events) last.append(bytes, n);
             if (last.size() > 4096) last.erase(0, last.size() - 4096);
             if ((passed += n) == size) runner->lease.reset();
@@ -1950,7 +1977,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         if (!whole) {
             request_log.cut = !wire::is_socket_alive(downstream_stream->socket()) ? "the client left during the answer"
                               : taken ? "the model runner stopped during the answer" : "the client stopped reading the answer";
-        } else if (const auto event = last.rfind("data: {\"error\":{"); event != last.npos) {
+        } else if (const auto event = last.rfind(kErrorEvent); event != last.npos) {
             // An event stream names a failure in its last event.
             const auto failed = json::parse(last.substr(event + 6), nullptr, false);
             if (failed.is_object()) request_log.cut = failed["error"].value("message", "the request failed");
@@ -2628,6 +2655,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload,
                     downstream_stream->socket(), request_log.start);
     request_log.runner_log = lease->log_path;
+    std::error_code no_log;
+    const auto written = fs::file_size(lease->log_path, no_log);
+    request_log.runner_log_start = no_log ? 0 : written;
     if (!pending.forward.encode.empty()) {
       static std::atomic<unsigned> encoders{0};
       const auto dir = lease->log_path.empty() ? fs::temp_directory_path() : lease->log_path.parent_path();

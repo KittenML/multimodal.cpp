@@ -133,6 +133,8 @@ bool runner_alive(const RunnerHandle& runner);
 std::uint64_t runner_ram(const RunnerHandle& runner);
 std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, std::string_view model,
                                                  bool connection_lost);
+// Whether a runner that still runs wrote to its log, from byte `from` on, that it got no more memory.
+bool runner_out_of_memory(const std::filesystem::path& log, std::uintmax_t from = 0);
 void stop_runner(RunnerHandle& runner) noexcept;
 std::filesystem::path frontend_binary();  // this program
 std::filesystem::path frontend_prefix();
