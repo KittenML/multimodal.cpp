@@ -26,7 +26,9 @@
     },
     "image": {
       "types": [
-        "png"
+        "png",
+        "jpg",
+        "jpeg"
       ],
       "tasks": [
         "i2i"
@@ -117,7 +119,7 @@
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 17.8,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -143,9 +145,17 @@
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
             }
+          },
+          "cuda": {
+            "options": {
+              "stream_text": true,
+              "pin_text_weights": true
+            }
           }
         }
-      }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
     },
     "bf16": {
       "backends": [
@@ -160,7 +170,7 @@
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 16.4,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -188,7 +198,9 @@
             }
           }
         }
-      }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
     },
     "f16": {
       "backends": [
@@ -201,7 +213,7 @@
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 16.4,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -229,7 +241,9 @@
             }
           }
         }
-      }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
     },
     "q8_0": {
       "backends": [
@@ -244,7 +258,7 @@
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 12.5,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -272,7 +286,9 @@
             }
           }
         }
-      }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
     },
     "q4_k": {
       "backends": [
@@ -285,7 +301,7 @@
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 0,
+      "memory_gb": 10.8,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -313,7 +329,9 @@
             }
           }
         }
-      }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
     }
   },
   "features": {

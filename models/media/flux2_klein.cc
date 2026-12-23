@@ -281,9 +281,12 @@ class Graph {
     for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
       auto* node = ggml_graph_node(graph_, i);
       if (node->op == GGML_OP_MUL_MAT) {
-        // BF16 weights run on BF16 tensor cores like the publisher's BF16 pipeline; everything else computes in FP32.
-        const bool bfloat = gpu && node->src[0]->type == GGML_TYPE_BF16 && node->src[0]->op == GGML_OP_NONE;
-        ggml_prec_set_acc(node, bfloat ? GGML_PREC_BF16 : GGML_PREC_F32);
+        // BF16 and F16 weights run on 16-bit tensor cores like the publisher's 16-bit pipelines (ggml's default for
+        // F16); everything else computes in FP32.
+        const auto* weight = node->src[0];
+        const bool stored = gpu && weight->op == GGML_OP_NONE;
+        if (!(stored && weight->type == GGML_TYPE_F16))
+          ggml_prec_set_acc(node, stored && weight->type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
       }
       // Attention only: the F16-sum matmul kernel was slower than the stock one on an L4.
       if (float16_sums && node->op == GGML_OP_FLASH_ATTN_EXT) allow_float16_sums(node);

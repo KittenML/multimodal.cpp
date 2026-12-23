@@ -30,7 +30,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ### Image editing
 
-Give up to ten PNG references in order. They may be any size from 64 pixels a side with an aspect ratio up to 8: images above 1 megapixel are scaled down to it and each side is cropped to a multiple of 16, as the publisher does. Without a size, the result takes the size of the first reference.
+Give up to ten PNG or JPEG references in order. They may be any size from 64 pixels a side with an aspect ratio up to 8: images above 1 megapixel are scaled down to it and each side is cropped to a multiple of 16, as the publisher does. Without a size, the result takes the size of the first reference.
 
 ```sh
 multimodal run flux2 'Make it night with a full moon' --in image=sign.png -o night.png
@@ -63,7 +63,7 @@ The same seed gives a different picture than diffusers or stable-diffusion.cpp: 
 
 ## Precision
 
-`f32`, `bf16`, `f16`, `q8_0` and `q4_k` change the image transformer; the text encoder and VAE stay BF16. CUDA defaults to BF16, the publisher's precision.
+`f32`, `bf16`, `f16`, `q8_0` and `q4_k` change the image transformer; the text encoder and VAE stay BF16. CUDA defaults to BF16, the publisher's precision. On a GPU, `q8_0` stays as close to the publisher's pictures as BF16 at about the same speed with 4 GiB less device memory; `q4_k` changes pictures visibly.
 
 ## Conversion
 
