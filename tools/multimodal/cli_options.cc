@@ -350,6 +350,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && serve && arg == "--keep-alive") options.keep_alive = next();
     else if (!literal && serve && arg == "--max-memory") options.max_memory = next();
     else if (!literal && serve && arg == "--models") options.models = next();
+    else if (!literal && serve && arg == "--no-ui") options.no_ui = true;
     else if (!literal && arg.starts_with('-')) usage("unknown option '" + arg + "' for " + options.command);
     else if ((model_command || stop) && options.model.empty()) options.model = arg;
     else if (run && !has_positional) {

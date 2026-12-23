@@ -1,5 +1,6 @@
 #include "flux_image_3_checkpoint.h"
 
+#include "cpu_gemm.h"
 #include "fast_f16_sums.h"
 #include "parallel_load.h"
 #include "registered_memory.h"
@@ -71,7 +72,7 @@ ggml_backend_buffer_type_t cpu_repack_type(ggml_backend* backend) {
 }  // namespace
 
 FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, ggml_backend* backend, FluxImage3WeightStorage storage,
-                                           bool cpu_repack, bool fused, bool float16_blocks)
+                                           bool cpu_repack, bool fused, bool float16_blocks, bool cpu_gemm)
     : storage_(std::make_unique<Storage>()) {
   if (!storage_->tensors) throw std::runtime_error("could not allocate FLUX.3 checkpoint metadata");
   ggml_context* gguf_tensors = nullptr;
@@ -216,8 +217,8 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->tensors.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("FLUX.3 weights do not fit on the selected backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight.
-  const size_t readers = is_cuda(ggml_backend_get_device(backend)) ? 8 : 1;
+  // One reader leaves an NVMe disk mostly idle. Copies to CUDA and to plain memory are safe from several threads.
+  const size_t readers = is_cuda(ggml_backend_get_device(backend)) || is_cpu_backend(backend) ? 8 : 1;
   constexpr size_t kScratch = 4 * 1024 * 1024;
   parallel_load(locations.size(), readers, [&] {
     return [&, input = std::ifstream(path, std::ios::binary), bytes = std::vector<char>(kScratch), whole = std::vector<char>(),
@@ -279,6 +280,7 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
         store(bytes.data(), rows);
         row += rows;
       }
+      if (cpu_gemm) cpu_gemm_pack_weight(cpu_gemm_kernel(), location.tensor);
     };
   });
   bfloat16_to_float16_in_place(backend, bfloat16_bytes);

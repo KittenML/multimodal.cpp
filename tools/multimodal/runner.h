@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <iosfwd>
@@ -65,6 +66,7 @@ private:
 
     friend RunnerHandle start_runner(const std::string&, const std::filesystem::path&, const RunOptions&);
     friend bool runner_alive(const RunnerHandle&);
+    friend std::uint64_t runner_ram(const RunnerHandle&);
     friend std::optional<RunnerError> runner_request_failure(const RunnerHandle&, std::string_view, bool);
     friend void stop_runner(RunnerHandle&) noexcept;
     friend RunnerHandle remote_runner(int, std::filesystem::path, std::unique_ptr<RemoteRunner>);
@@ -126,6 +128,8 @@ int run_tool_interactive(const std::vector<std::string>& args, const std::string
 RunnerHandle start_runner(const std::string& runner, const std::filesystem::path& config,
                           const RunOptions& options);
 bool runner_alive(const RunnerHandle& runner);
+// Bytes of main memory the runner's process holds now; 0 when unknown (it exited, or runs on a phone).
+std::uint64_t runner_ram(const RunnerHandle& runner);
 std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, std::string_view model,
                                                  bool connection_lost);
 void stop_runner(RunnerHandle& runner) noexcept;

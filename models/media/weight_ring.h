@@ -2,6 +2,8 @@
 // the mapped file into a small page-locked ring while earlier chunks cross the bus on a copy queue of their own.
 #pragma once
 
+#include "gpu_queue.h"
+
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -48,6 +50,13 @@ class WeightRing {
     if (!queue_ || !buffer_ || !events_.back()) throw std::runtime_error("streamed weight ring allocation failed");
   }
 
+  // Creates the copy queue. run() does it at its first call; call it earlier to have the queue before the card fills up.
+  void open() {
+    if (opened_) return;
+    if (!create_queue(queue_.get())) throw std::runtime_error("the GPU has no memory left to stream weights");
+    opened_ = true;
+  }
+
   // The copy queue: before() and after() order it against graph work with events.
   ggml_backend_t queue() const { return queue_.get(); }
 
@@ -57,6 +66,7 @@ class WeightRing {
   template <class Before, class After>
   void run(std::span<const std::vector<Copy>> groups, const Before& before, const After& after,
            const std::function<void(const uint8_t*, size_t)>& copied = {}) {
+    open();
     struct Chunk {
       ggml_tensor* target;
       const uint8_t* source;
@@ -161,6 +171,7 @@ class WeightRing {
   std::unique_ptr<ggml_backend, BackendFree> queue_;
   std::unique_ptr<ggml_backend_buffer, BufferFree> buffer_;
   std::array<std::unique_ptr<ggml_backend_event, EventFree>, kSlots> events_;
+  bool opened_ = false;
 };
 
 }  // namespace vc::media

@@ -471,6 +471,7 @@ class Instance final : public vc::ModelInstance {
     if (native_qwen_) out->caps |= MM_CAP_AUDIO_STREAM_IN;
 #endif
     out->sample_rate = kSampleRate;
+    out->max_audio_s = kMaxSamples / kSampleRate;
   }
   Status asr_submit(const vc::RequestHandle& handle, const mm_asr_params& request) override {
     return submit(handle, request, false);
