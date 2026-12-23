@@ -295,6 +295,35 @@ def test(executable, root):
     assert payload["text"] == "hello world" and payload["timings"]["first_output"] > 0
     print("PASS multipart translation and streamed transcription JSON")
 
+    (root / "talks").mkdir()
+    for name in ("one.wav", "two.wav", "three.wav"):
+        (root / "talks" / name).write_bytes(wav_bytes())
+    talks = ["talks/one.wav", "talks/two.wav"]
+    result = cli("whisper", *talks)
+    assert result.stdout == b"==> talks/one.wav <==\nhello world\n\n==> talks/two.wav <==\nhello world\n", result.stdout
+    assert [line.split()[0] for line in result.stderr.splitlines()] == [b"cached", b"loaded", b"listening", b"listening"], result.stderr
+    texts = [json.loads(line) for line in cli("whisper", *talks, "--json").stdout.splitlines()]
+    assert [(text["input"], text["text"]) for text in texts] == [(talk, "hello world") for talk in talks], texts
+    cli("whisper", *talks, "--task", "translate", "--language", "es", "-o", ".srt")
+    assert (root / "talks" / "one.srt").read_text() == (root / "talks" / "two.srt").read_text() == (root / "translated.srt").read_text()
+    (root / "texts").mkdir()
+    assert cli("whisper", "ref.wav", "-o", "texts/.text", "-q").stdout == b"texts/ref.text\n"
+    (root / "talks" / "two.wav").write_bytes(b"not a recording")
+    result = cli("whisper", *talks, "talks/three.wav", "-o", "texts/.text", code=1)
+    assert result.stderr.endswith(b"error: not transcribed: talks/two.wav\n"), result.stderr
+    assert result.stderr.count(b"loaded ") == 1, result.stderr
+    assert sorted(path.name for path in (root / "texts").iterdir()) == ["one.text", "ref.text", "three.text"]
+    with (root / "huge.wav").open("wb") as huge:
+        huge.truncate(257 << 20)
+    for args, said in ((["whisper", *talks, "-o", "all.srt"], b"cannot share the output 'all.srt'"),
+                       (["whisper", "ref.wav", "missing.wav"], b"cannot read input file 'missing.wav'"),
+                       (["whisper", "ref.wav", "./ref.wav", "-o", "texts/.text"], b"two recordings would be written to 'texts/ref.text'"),
+                       (["whisper", "ref.wav", root / "talks" / ".." / "ref.wav", "-o", ".text"], b"two recordings would be written to"),
+                       (["whisper", "ref.wav", "huge.wav"], b"'huge.wav' is larger than"),
+                       (["voice", "Hello", "there"], b"unexpected argument 'there'")):
+        assert said in cli(*args, code=1).stderr, args
+    print("PASS several recordings with one start of the model")
+
     result = cli("kitten-asr-tiny", "ref.wav", "--stream", "-o", "-")
     assert result.stdout == b"hello world again\n", result.stdout
     result = cli("kitten-asr-tiny", "ref.wav", "--stream", "--json", "-o", "-")

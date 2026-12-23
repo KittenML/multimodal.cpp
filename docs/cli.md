@@ -2,7 +2,7 @@
 
 ```text
 multimodal pull <model[:precision]>
-multimodal run <model[:precision]> ["prompt" | input-file] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
+multimodal run <model[:precision]> ["prompt" | input-file ...] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
 multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui]
 multimodal list [--all]
 multimodal show <model>
@@ -81,6 +81,19 @@ multimodal run kokoro "Hello" -o hello.wav --json
 ```json
 {"backend":"cpu","cache_hit":true,"device":"cpu","model":"kokoro","output_path":"hello.wav","precision":"f32","timings":{"first_output":0.184560558,"load":2.108292245,"pull":4.1743e-05,"total":2.420575768},"warnings":[]}
 ```
+
+## Several recordings
+
+Give a transcription model several files, and it writes them down one after the other without loading again. With `-o` and only an ending, each text gets the name of its recording and is saved next to it, or in the folder before the ending.
+
+```sh
+multimodal run whisper-turbo talks/*.mp3 -o .srt
+multimodal run whisper-turbo talks/*.mp3 -o subtitles/.srt
+```
+
+In PowerShell, write `(dir talks\*.mp3).FullName` in place of `talks/*.mp3`.
+
+Without `-o`, the texts go to standard output, each under a line with the name of its file. With `--json`, each recording is one line with its name in `input`. A recording that fails does not stop the others. The last line on standard error names it, and the exit code is that of the first failure.
 
 ## Errors and exit codes
 
