@@ -77,9 +77,6 @@ if [[ -n "$SPEECH_NEEDED" ]]; then
 fi
 if grep -Fxq 'libonnxruntime.so' <<< "$CORE_NEEDED"; then
   ORT_ROOT=$(sed -n 's/^MM_VIENEU_ORT_DIR:PATH=//p' "$BUILD/CMakeCache.txt")
-  if [[ -z "$ORT_ROOT" ]]; then
-    ORT_ROOT=$(sed -n 's/^MM_KITTEN_ORT_ROOT:PATH=//p' "$BUILD/CMakeCache.txt")
-  fi
   ORT_LIB_DIR=
   for dir in "$ORT_ROOT/lib" "$ORT_ROOT/jni/arm64-v8a"; do
     if [[ -f "$dir/libonnxruntime.so" ]]; then

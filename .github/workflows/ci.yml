@@ -39,8 +39,6 @@ jobs:
       - name: Build the KittenTTS runner
         run: |
           mkdir -p build
-          curl -fL https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz -o build/ort.tgz
-          tar -xzf build/ort.tgz -C build
           sdk="$PWD/build/lite-sdk"
           cmake -S models/kitten_tts/lite -B build/lite-sdk-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DKITTEN_BUILD_C_LIBRARY=ON \
@@ -48,9 +46,9 @@ jobs:
           cmake --build build/lite-sdk-build --target kitten_tts08 --parallel 2
           cmake --install build/lite-sdk-build --component c_library --prefix "$sdk"
           cmake --preset cpu -B build/compact -DMM_MODELS='stub;kitten_tts' -DMM_BUILD_TESTS=OFF \
-            -DMM_KITTEN_NATIVE_ROOT="$sdk" -DMM_KITTEN_ORT_ROOT="$PWD/build/onnxruntime-linux-x64-1.23.2"
+            -DMM_KITTEN_NATIVE_ROOT="$sdk"
           cmake --build build/compact --target multimodal-server --parallel 2
-      - run: python3 -m unittest tests.test_kitten08_to_gguf
+      - run: python3 -m unittest tests.test_kitten08_to_gguf tests.test_kitten_tiny_to_gguf
       - name: Build the KittenASR runner
         run: |
           tools/build_kitten_asr_sdk.sh "$PWD/build/kitten-asr-sdk" cpu
