@@ -86,6 +86,8 @@ def main():
                 kind = gguf.GGMLQuantizationType.F32  # nor a BF16 one
             if kind == gguf.GGMLQuantizationType.Q8_0 and value.shape[-1] % 32:
                 kind = gguf.GGMLQuantizationType.F16  # rows that do not fill whole quantization blocks
+            if ".conv" in name and value.ndim == 3:
+                value = value.transpose(2, 0, 1)  # [out, in, taps] -> [taps, out, in]: ggml reads [in, out, taps]
             data = np.ascontiguousarray(value if value.ndim else value.reshape(1), dtype=np.float32)
             if kind == gguf.GGMLQuantizationType.F32:
                 out.add_tensor(short, data)

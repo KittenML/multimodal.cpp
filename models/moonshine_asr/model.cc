@@ -294,9 +294,9 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
   };
   const int E = enc.width, D = dec.width;
   embedder = tensor("encoder.embedder.linear.weight", kMels, E);
-  conv1 = tensor("encoder.embedder.conv1.weight", 5, E, 2 * E);
+  conv1 = tensor("encoder.embedder.conv1.weight", E, 2 * E, 5);  // [in, out, taps]
   conv1_bias = vector("encoder.embedder.conv1.bias", 2 * E);
-  conv2 = tensor("encoder.embedder.conv2.weight", 5, 2 * E, E);
+  conv2 = tensor("encoder.embedder.conv2.weight", 2 * E, E, 5);
   conv2_bias = vector("encoder.embedder.conv2.bias", E);
   const auto past = array("moonshine.encoder.window_past", GGUF_TYPE_INT32);
   const auto future = array("moonshine.encoder.window_future", GGUF_TYPE_INT32);
@@ -487,14 +487,18 @@ void Model::Impl::build_encoder(int batch, int states) {
 
   const auto times = [&](ggml_tensor* w, ggml_tensor* x) { return ggml_mul_mat(c, w, x); };
   const auto flat = [&](ggml_tensor* t) { return ggml_reshape_2d(c, t, t->ne[0], ggml_nelements(t) / t->ne[0]); };
-  // [channels, time, batch] -> the causal stride-two convolution -> [out channels, time / 2, batch]
+  // [channels, time, batch] -> the causal stride-two convolution of 5 taps -> [out channels, time / 2, batch].
+  // A matrix product a tap over views of the padded input: im2col would first copy every window (2.5 times the input).
   const auto convolve = [&](ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* x) {
-    auto* series = ggml_cont(c, ggml_permute(c, x, 1, 0, 2, 3));
-    series = ggml_pad_ext(c, series, 4, 0, 0, 0, 0, 0, 0, 0);
-    auto* columns = ggml_im2col(c, weight, series, 2, 0, 0, 0, 1, 0, false, GGML_TYPE_F32);
-    const int64_t width = columns->ne[0], length = columns->ne[1];
-    auto* out = times(ggml_reshape_2d(c, weight, width, weight->ne[2]), ggml_reshape_2d(c, columns, width, length * batch));
-    return ggml_add(c, ggml_reshape_3d(c, out, weight->ne[2], length, batch), bias);
+    const int64_t in = weight->ne[0], out = weight->ne[1], length = x->ne[1] / 2;
+    auto* padded = ggml_pad_ext(c, x, 0, 0, 4, 0, 0, 0, 0, 0);
+    ggml_tensor* sum = nullptr;
+    for (int k = 0; k < 5; ++k) {
+      auto* tap = ggml_view_2d(c, weight, in, out, weight->nb[1], k * weight->nb[2]);
+      auto* at = ggml_view_3d(c, padded, in, length, batch, 2 * padded->nb[1], padded->nb[2], k * padded->nb[1]);
+      sum = sum ? ggml_add(c, sum, times(tap, at)) : times(tap, at);
+    }
+    return ggml_add(c, sum, bias);
   };
 
   // Every frame is normalised on its own, then compressed with asinh(exp(log_k) * x). ggml has no asinh, so it is
