@@ -4,6 +4,8 @@
 #include "runner.h"
 
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -82,7 +84,23 @@ std::string model_hint(const Catalog& catalog, std::string_view query);
 std::string params_hint(const Model& model);
 std::string inputs_hint(const Model& model);
 json parse_params(const Model& model, const std::vector<Assignment>& options);
-std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs);
+// The length of the first sentence of `text` with the space after it, or 0 while its end has not arrived.
+std::size_t sentence_end(std::string_view text);
+// Standard input, a sentence at a time. A thread reads it, so the writer is never held up and Ctrl-C ends a wait.
+class SentenceInput {
+ public:
+  explicit SentenceInput(std::function<bool()> stop) : stop_(std::move(stop)) {}
+  std::string next();  // empty at the end of the input, or once stop() is true
+  bool used() const { return shared_ != nullptr; }
+  struct Shared;
+
+ private:
+  std::function<bool()> stop_;
+  std::shared_ptr<Shared> shared_;
+  bool said_ = false;
+};
+// With `live`, text from standard input is returned a sentence at a time, the first one here.
+std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs, SentenceInput* live = nullptr);
 std::string resolve_task(const Model& model, const CliOptions& options, const json& inputs);
 // `multimodal mcp`: answers an assistant on stdin and stdout until stdin ends.
 int mcp_main(const Catalog& catalog, const std::filesystem::path& home, const std::filesystem::path& files_dir);

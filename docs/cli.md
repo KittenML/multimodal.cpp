@@ -21,6 +21,16 @@ For speech, image and video models, `-` or `/dev/stdin` reads the text from stan
 echo "Hello" | multimodal run kokoro -o hello.wav
 ```
 
+### Speak text as it arrives
+
+With `--play`, piped text is spoken one sentence at a time, while the program that writes it is still writing:
+
+```sh
+some-program | multimodal run kokoro --play -o answer.wav
+```
+
+A sentence ends at `.`, `!`, `?` or `…` followed by a space or a new line, at `。` and the full stops of other scripts, or at an empty line. All sentences are saved in the one `.wav` file. A model that picks its own voice may change it from one sentence to the next, so name a voice where the model takes one.
+
 A single word that ends in an accepted file type, such as `notes.txt`, names a file. A missing one is an error. Text without spaces, as in Chinese or Japanese, counts as one word: pipe it if it ends this way.
 
 | Flag | Use |
@@ -34,7 +44,7 @@ A single word that ends in an accepted file type, such as `notes.txt`, names a f
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
-| `--play` | Play the speech when it is ready. The `.wav` file stays. |
+| `--play` | Play the speech when it is ready; [piped text](#speak-text-as-it-arrives) as it arrives. The `.wav` file stays. |
 | `-o FILE\|-`, `--output FILE\|-` | Choose a file and format by extension, or use `-` for standard output. |
 | `-v`, `--verbose` | Show startup, request and log details on standard error. |
 | `-q`, `--quiet` | Show only the result, warnings, errors and a seed picked by `--seed -1`. |

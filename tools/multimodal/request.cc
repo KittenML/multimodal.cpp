@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -621,6 +622,95 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         first_output();
     }
     destination.finish();
+    return result;
+}
+
+GenerationResult speak_pieces(std::string first, const std::function<std::string()>& next,
+                              const std::function<GenerationResult(const std::string& text, const std::string& pcm)>& speak,
+                              const std::function<void(const fs::path&)>& play, const std::string& output,
+                              const fs::path& scratch, const std::function<bool()>& interrupted) {
+    struct Folder {
+        fs::path path;
+        ~Folder() {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    } folder{scratch / ("play-" + vc::new_request_id())};
+    fs::create_directories(folder.path);
+
+    // Plays the pieces in order while the next ones are made. A run that fails drops what has not started.
+    struct Player {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<fs::path> files;
+        bool closed = false;
+        std::thread thread;
+        void close(bool drop) {
+            {
+                const std::lock_guard lock(mutex);
+                if (drop) files.clear();
+                closed = true;
+            }
+            changed.notify_all();
+            if (thread.joinable()) thread.join();
+        }
+        ~Player() { close(true); }
+    } player;
+    player.thread = std::thread([&] {
+        for (;;) {
+            fs::path file;
+            {
+                std::unique_lock lock(player.mutex);
+                player.changed.wait(lock, [&] { return player.closed || !player.files.empty(); });
+                if (player.files.empty()) return;
+                file = std::move(player.files.front());
+                player.files.pop_front();
+            }
+            play(file);
+            std::error_code ignored;
+            fs::remove(file, ignored);
+        }
+    });
+
+    Output all(output);
+    GenerationResult result;
+    std::uint32_t bytes = 0;
+    std::size_t chars = 0;
+    for (std::size_t piece = 0; !first.empty(); ++piece, first = next()) {
+        const auto raw = folder.path / (std::to_string(piece) + ".pcm");
+        const auto name = raw.u8string();
+        const auto made = speak(first, std::string(name.begin(), name.end()));
+        const auto pcm = read_input_file(std::string(name.begin(), name.end()), 4095);
+        fs::remove(raw);
+        if (piece == 0) {
+            result = made;
+            all.write(vc::wav_header(made.sample_rate, 0));
+        }
+        if (pcm.size() > std::numeric_limits<uint32_t>::max() - 36 - bytes || pcm.size() % 2 != 0)
+            throw std::runtime_error("PCM response cannot be saved as a WAV file");
+        all.write(pcm);
+        bytes += static_cast<std::uint32_t>(pcm.size());
+        chars += made.input_chars;
+
+        const auto wav = folder.path / (std::to_string(piece) + ".wav");
+        std::ofstream file(wav, std::ios::binary);
+        file << vc::wav_header(made.sample_rate, static_cast<std::uint32_t>(pcm.size())) << pcm;
+        file.close();
+        if (!file) throw std::runtime_error("could not write " + wav.string());
+        {
+            const std::lock_guard lock(player.mutex);
+            player.files.push_back(wav);
+        }
+        player.changed.notify_all();
+    }
+    if (interrupted()) throw std::runtime_error("generation interrupted");
+    all.wav_header(result.sample_rate, bytes);
+    all.finish();
+    player.close(false);
+    result.output_path = output;
+    result.input_chars = chars;
+    result.audio_s = double(bytes) / (2 * result.sample_rate);
+    result.summary = audio_summary(result.audio_s, result.sample_rate, 1);
     return result;
 }
 

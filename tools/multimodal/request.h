@@ -3,6 +3,7 @@
 #include "catalog.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string_view>
@@ -46,5 +47,14 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           const std::function<bool()>& interrupted,
                           // Speech only: each audio chunk as it arrives, with the sample rate (for raw PCM output).
                           const std::function<bool(std::string_view, int)>& audio_tap = {});
+
+
+// Speech for text that arrives in pieces: `first`, then what `next` returns until it is empty. `speak` writes one
+// piece as raw PCM to the file it is given, `play` plays each piece while the next is made, and `output` becomes one
+// WAV file of all of it. `scratch` holds the pieces for the time of the run.
+GenerationResult speak_pieces(std::string first, const std::function<std::string()>& next,
+                              const std::function<GenerationResult(const std::string& text, const std::string& pcm)>& speak,
+                              const std::function<void(const std::filesystem::path&)>& play, const std::string& output,
+                              const std::filesystem::path& scratch, const std::function<bool()>& interrupted);
 
 }  // namespace mm

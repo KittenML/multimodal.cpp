@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <charconv>
+#include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
@@ -21,14 +24,18 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #if defined(_WIN32)
+#include <io.h>
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <sys/sysctl.h>
+#include <unistd.h>
 #else
 #include <unistd.h>
 #endif
@@ -140,6 +147,45 @@ std::string read_stdin() {
   std::signal(SIGBREAK, on_break);
 #endif
   return text;
+}
+
+// The code point at text[i] and its length. A byte that does not start a whole character counts as itself.
+std::pair<char32_t, std::size_t> code_point(std::string_view text, std::size_t i) {
+  const auto lead = static_cast<unsigned char>(text[i]);
+  const std::size_t length = lead < 0xC0 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+  if (length == 1 || i + length > text.size()) return {lead, 1};
+  char32_t value = lead & (0x7F >> length);
+  for (std::size_t k = 1; k < length; ++k) value = (value << 6) | (static_cast<unsigned char>(text[i + k]) & 0x3F);
+  return {value, length};
+}
+
+// Whether there is anything to say: a letter or a digit, not only punctuation, symbols or emoji.
+bool speakable(std::string_view text) {
+  for (std::size_t i = 0; i < text.size();) {
+    const auto [c, length] = code_point(text, i);
+    i += length;
+    const bool sign = (c >= 0x2000 && c < 0x2C00) || (c >= 0x3000 && c < 0x3040) || (c >= 0xFE00 && c < 0xFF10) ||
+                      (c >= 0x1F000 && c < 0x1FB00);
+    if (c < 0x80 ? std::isalnum(static_cast<int>(c)) != 0 : c > 0xBF && !sign) return true;
+  }
+  return false;
+}
+
+// The word before a period: "Dr.", "J.", "e.g." and the number of a list item do not end a sentence.
+bool abbreviation(std::string_view before) {
+  const auto space = before.find_last_of(" \t\r\n(\"'");
+  const auto start = space == std::string_view::npos ? 0 : space + 1;
+  const auto word = before.substr(start);
+  static const std::set<std::string_view> titles{"Mr", "Mrs", "Ms", "Dr", "Prof", "Sr", "Jr", "St", "Mt", "Gen",
+                                                 "Col", "Lt", "Sgt", "Capt", "Rev", "Hon", "Gov", "Fig", "vs", "approx"};
+  if (word.empty()) return false;
+  if (titles.contains(word)) return true;
+  if (word.size() == 1 && word[0] >= 'A' && word[0] <= 'Z') return word[0] != 'I';
+  bool dotted = word.size() >= 3 && word.size() % 2 == 1;  // single letters between periods
+  for (std::size_t i = 0; dotted && i < word.size(); ++i)
+    dotted = i % 2 ? word[i] == '.' : std::isalpha(static_cast<unsigned char>(word[i])) != 0;
+  if (dotted) return true;
+  return word.find_first_not_of("0123456789") == std::string_view::npos && (start == 0 || before[start - 1] == '\n');
 }
 
 // One word ending in one of the role's file types, such as notes.txt: a file name, not text to speak.
@@ -1041,7 +1087,99 @@ json parse_params(const Model& model, const std::vector<Assignment>& options) {
   return result;
 }
 
-std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs) {
+std::size_t sentence_end(std::string_view text) {
+  const auto space = [&](std::size_t i) {
+    return i < text.size() && std::string_view(" \t\r\n\f\v").find(text[i]) != std::string_view::npos;
+  };
+  for (std::size_t i = 0; i < text.size();) {
+    const auto [c, length] = code_point(text, i);
+    std::size_t end = i + length;
+    bool ends = false;
+    if (c == '\n') {  // an empty line ends a paragraph
+      auto next = end;
+      while (next < text.size() && (text[next] == ' ' || text[next] == '\t' || text[next] == '\r')) ++next;
+      ends = next < text.size() && text[next] == '\n';
+    } else {
+      // Full stops of Chinese and Japanese (which put no space after them), Arabic, Urdu, Hindi, Armenian, Amharic,
+      // Burmese and Khmer have no other use. ".", "!", "?" and "..." also sit inside numbers and names.
+      const bool stop = c == 0x3002 || c == 0xFF01 || c == 0xFF1F || c == 0xFF0E || c == 0xFF61 || c == 0x061F ||
+                        c == 0x06D4 || c == 0x0964 || c == 0x0965 || c == 0x0589 || c == 0x1362 || c == 0x104B || c == 0x17D4;
+      const bool mark = c == '.' || c == '!' || c == '?' || c == 0x2026;
+      if (stop || mark) {
+        while (end < text.size()) {  // closing quotes and brackets belong to the sentence
+          const auto [next, size] = code_point(text, end);
+          if (next != '"' && next != '\'' && next != ')' && next != ']' && next != '*' && next != '_' && next != 0xBB &&
+              next != 0x2019 && next != 0x201D && next != 0x300D && next != 0x300F && next != 0xFF09) break;
+          end += size;
+        }
+        auto after = end;
+        while (space(after)) ++after;
+        const bool lowercase = after < text.size() && text[after] >= 'a' && text[after] <= 'z';
+        ends = stop || (space(end) && !lowercase && !(c == '.' && abbreviation(text.substr(0, i))));
+      }
+    }
+    if (ends) {
+      while (space(end)) ++end;
+      // "..." or "* * *" alone has nothing to say: it goes with what follows.
+      if (speakable(text.substr(0, end))) return end;
+    }
+    i += length;
+  }
+  return 0;
+}
+
+struct SentenceInput::Shared {
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::string text;
+  bool ended = false, too_long = false;
+};
+
+std::string SentenceInput::next() {
+  if (!shared_) {
+    shared_ = std::make_shared<Shared>();
+    // Detached: a read that waits cannot be cancelled, and it ends with the process.
+    std::thread([shared = shared_] {
+      char buffer[4096];
+      std::size_t total = 0;
+      for (bool ended = false; !ended;) {
+        // Not std::cin, which waits until the whole buffer is full.
+#ifdef _WIN32
+        const auto got = _read(0, buffer, static_cast<unsigned>(sizeof buffer));
+#else
+        const auto got = ::read(0, buffer, sizeof buffer);
+        if (got < 0 && errno == EINTR) continue;
+#endif
+        const std::lock_guard lock(shared->mutex);
+        if (got > 0) {
+          shared->text.append(buffer, static_cast<std::size_t>(got));
+          total += static_cast<std::size_t>(got);
+        }
+        shared->too_long = total > 25 * 1024 * 1024;
+        ended = shared->ended = got <= 0 || shared->too_long;
+        shared->changed.notify_all();
+      }
+    }).detach();
+  }
+  std::unique_lock lock(shared_->mutex);
+  while (!stop_()) {
+    if (shared_->too_long) usage("standard input exceeds 25 MiB");
+    auto end = sentence_end(shared_->text);
+    // What is left at the end is spoken too, unless it is only punctuation after earlier sentences.
+    if (!end && shared_->ended && (!said_ || speakable(shared_->text))) end = shared_->text.size();
+    if (end) {
+      auto sentence = shared_->text.substr(0, end);
+      shared_->text.erase(0, end);
+      said_ = true;
+      return sentence;
+    }
+    if (shared_->ended) break;
+    shared_->changed.wait_for(lock, std::chrono::milliseconds(50));
+  }
+  return {};
+}
+
+std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs, SentenceInput* live) {
   auto add = [&](const std::string& role, const std::string& value) {
     if (!model.inputs.contains(role)) usage("input role '" + role + "' is not supported by " + model.id, input_roles_hint(model));
     std::error_code error;
@@ -1071,7 +1209,7 @@ std::string prepare_inputs(const Model& model, const CliOptions& options, json& 
        (!options.has_positional && model.kind == "speech" && !inputs.contains(role) && stdin_piped()));
   if (from_stdin) {
     if (inputs.contains(role)) usage("input role '" + role + "' already has a file", input_roles_hint(model));
-    auto text = read_stdin();
+    auto text = live ? live->next() : read_stdin();
     if (model.kind != "speech") {  // the caller checks speech text, which may also come from a file
       if (text.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
         usage(model.id + " needs a prompt", "pipe nonblank text");

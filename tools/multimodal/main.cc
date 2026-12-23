@@ -117,6 +117,10 @@ double elapsed(Clock::time_point start) {
   return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
+CliError cannot_play(const fs::path& file) {
+  return CliError(1, "cannot play " + utf8(file), "check the sound output, or open the file yourself; Linux needs pw-play, paplay or aplay");
+}
+
 // Plays a WAV file with what the system has for it, and returns when it is over.
 void play(const fs::path& file) {
 #ifdef _WIN32
@@ -130,8 +134,7 @@ void play(const fs::path& file) {
 #endif
   const auto played = run_tool(player, std::chrono::hours(24), {{"MULTIMODAL_PLAY", utf8(fs::absolute(file))}},
                                [] { return !interrupted(); });
-  if (played.code != 0 && !interrupted())
-    throw CliError(1, "cannot play " + utf8(file), "check the sound output, or open the file yourself; Linux needs pw-play, paplay or aplay");
+  if (played.code != 0 && !interrupted()) throw cannot_play(file);
 }
 
 void stage(const std::string& name, const std::string& detail, double seconds) {
@@ -355,10 +358,23 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   json inputs = json::object();
   json offload;
   std::string prompt, task, output = options.output;
+  SentenceInput sentences(interrupted);  // --play speaks piped text a sentence at a time
+  const auto require_utf8 = [&](const std::string& text) {
+    // Otherwise the model is downloaded and loaded first, and the request then fails as invalid JSON.
+    try {
+      static_cast<void>(json(text).dump());
+    } catch (const json::exception&) {
+      throw CliError(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
+    }
+  };
   if (options.command == "run") {
     const auto voiced = with_saved_voice(*model, options);
     params = parse_params(*model, voiced.params);
-    prompt = prepare_inputs(*model, voiced, inputs);
+    prompt = prepare_inputs(*model, voiced, inputs, options.play && model->kind == "speech" ? &sentences : nullptr);
+    if (sentences.used() && interrupted()) {
+      diagnostic("interrupted", "run the command again to retry");
+      return 130;
+    }
     task = resolve_task(*model, options, inputs);
     offload = offload_value(options.offload);
     if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {
@@ -387,12 +403,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       }
       if (prompt.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
         throw CliError(1, model->id + " needs text to speak", "pass nonblank text or a text file after the model name");
-      // Otherwise the model is downloaded and loaded first, and the request then fails as invalid JSON.
-      try {
-        static_cast<void>(json(prompt).dump());
-      } catch (const json::exception&) {
-        throw CliError(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
-      }
+      require_utf8(prompt);
     }
     if (options.json && options.output == "-" && model->kind != "transcription") {
       throw CliError(1, "binary stdout cannot be combined with --json", "pass -o FILE to save the output");
@@ -612,9 +623,29 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       };
     }
   }
+  bool silent = false;  // the player failed on a piece: the file is still made, and then this is said
+  const auto speak = [&](const std::string& text, const std::string& file) {
+    return generate(*model, precision, runner.port, params, inputs, text, task, file, options.stream,
+                    options.json, options.verbose, progress, interrupted, audio_tap);
+  };
   const auto request = [&] {
-    result = generate(*model, precision, runner.port, params, inputs, prompt, task, output, options.stream,
-                      options.json, options.verbose, progress, interrupted, audio_tap);
+    if (!sentences.used()) {
+      result = speak(prompt, output);
+      return;
+    }
+    const auto next = [&] {
+      auto text = sentences.next();
+      require_utf8(text);
+      return text;
+    };
+    const auto play_piece = [&](const fs::path& piece) {
+      try {
+        if (!silent && !interrupted()) play(piece);
+      } catch (const std::exception&) {
+        silent = true;
+      }
+    };
+    result = speak_pieces(prompt, next, speak, play_piece, output, home, interrupted);
   };
   try {
     try {
@@ -639,6 +670,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       result.output_path = phone_encoded;
     }
   } catch (const std::exception& ex) {
+    // A later sentence of piped text was refused before it reached the model: its own error and hint.
+    if (const auto* refused = dynamic_cast<const CliError*>(&ex); refused && sentences.used()) {
+      stop_runner(runner);
+      throw *refused;
+    }
     const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;
     const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
     const bool invalid_input = response_error && (response_error->status == 400 || response_error->status == 422);
@@ -692,7 +728,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (model->kind == "speech") {
       std::ostringstream description;
       description << result.input_chars << (result.input_chars == 1 ? " char" : " chars");
-      if (result.audio_s > 0) description << " (RTF " << std::fixed << std::setprecision(2) << generation_time / result.audio_s << ")";
+      // The time of text that arrives in pieces also holds the waits for it, so it gives no real-time factor.
+      if (result.audio_s > 0 && !sentences.used()) description << " (RTF " << std::fixed << std::setprecision(2) << generation_time / result.audio_s << ")";
       stage(mode, description.str(), generation_time);
     } else stage(mode, label, generation_time);
   }
@@ -720,7 +757,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     std::cout << result.text;
     if (result.text.back() != '\n') std::cout << '\n';
   }
-  if (options.play) play(utf8_path(result.output_path));
+  if (silent) throw cannot_play(utf8_path(result.output_path));
+  if (options.play && !sentences.used()) play(utf8_path(result.output_path));
   return options.play && interrupted() ? 130 : 0;
 }
 

@@ -105,6 +105,8 @@ class Runner(BaseHTTPRequestHandler):
             assert body["response_format"] == "pcm", body
             self.stream("audio/pcm", [PCM[:2], PCM[2:]], pause=body["input"] == "live")
         elif body["response_format"] == "pcm":
+            with open("pieces.jsonl", "a", encoding="utf-8") as log:
+                log.write(json.dumps(body["input"]) + "\n")
             self.reply(PCM, "audio/pcm")
         else:
             assert body["input"] == "read this from café", body
@@ -259,8 +261,42 @@ def test(executable, root):
         (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
         failed = cli(*speak, "quiet.wav", code=1)
         assert b"cannot play quiet.wav" in failed.stderr and (root / "quiet.wav").is_file(), failed.stderr
+
+        # Piped text is spoken a sentence at a time, the first one while the rest is still to be written.
+        first = "Dr. J. Doe of the U.S. Army paid 3.50 today. "
+        rest = ["Is it 1999? ", "Yes.\n", "1. Open it, e.g. now.\n\n", "\u4f60\u597d\u3002", "\u518d\u89c1\u3002 ",
+                '"Done!" ', "... the end\n\n"]
+        heard = players / "pieces.wav"
+        (players / "paplay").write_text('#!/bin/sh\ncat "$1" >> "$(dirname "$0")/pieces.wav"\n')
+        live = [executable, "run", "voice", "-", "--play", "-o", "live.wav", "--device", "cpu"]
+        (root / "pieces.jsonl").unlink(missing_ok=True)
+        with subprocess.Popen(live, stdin=subprocess.PIPE, **options) as process:
+            try:
+                process.stdin.write(first.encode())
+                process.stdin.flush()
+                deadline = time.monotonic() + 10
+                while not heard.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert heard.exists() and process.poll() is None, "the first sentence waited for the end of the input"
+                out, error = process.communicate("".join(rest + ["---"]).encode(), timeout=10)
+            finally:
+                process.kill()
+        assert (process.returncode, out) == (0, b"live.wav\n"), (out, error)
+        said = [json.loads(line) for line in (root / "pieces.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert said == [first, *rest], said
+        assert heard.read_bytes() == wav_bytes() * len(said)
+        with wave.open(str(root / "live.wav")) as audio:
+            assert audio.getframerate() == VOICE_RATE and audio.readframes(1000) == PCM * len(said)
+        assert not list((root / "cache").glob("play-*")) and not list(root.glob("live.wav.part-*"))
+        (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
+        failed = subprocess.run(live, input=b"One. Two.", timeout=15, **options)
+        assert failed.returncode == 1 and b"cannot play live.wav" in failed.stderr, failed.stderr
+        with wave.open(str(root / "live.wav")) as audio:
+            assert audio.readframes(1000) == PCM * 2
+        refused = subprocess.run(live, input=b"One. caf\xe9.", timeout=15, **options)
+        assert refused.returncode == 1 and b"error: voice needs UTF-8 text\nhint: save" in refused.stderr, refused.stderr
         env["PATH"] = path
-        print("PASS --play")
+        print("PASS --play, also with piped text")
     assert b"--play needs speech" in cli("whisper", "ref.wav", "--play", code=1).stderr
 
     missing = cli("copy", "her words", "--voice", "anna", code=1).stderr
