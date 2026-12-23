@@ -537,8 +537,9 @@ class Plugin final : public vc::ModelPlugin {
 }  // namespace
 
 MM_DECLARE_PLUGINS(moonshine_asr) {
-  static Plugin tiny{"moonshine-streaming-tiny"}, small{"moonshine-streaming-small"}, medium{"moonshine-streaming-medium"};
+  // Not "small": the Windows headers define it as a macro.
+  static Plugin tiny{"moonshine-streaming-tiny"}, mid{"moonshine-streaming-small"}, medium{"moonshine-streaming-medium"};
   registry.add(&tiny);
-  registry.add(&small);
+  registry.add(&mid);
   registry.add(&medium);
 }
