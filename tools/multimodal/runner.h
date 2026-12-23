@@ -67,6 +67,7 @@ private:
     friend RunnerHandle start_runner(const std::string&, const std::filesystem::path&, const RunOptions&);
     friend bool runner_alive(const RunnerHandle&);
     friend std::uint64_t runner_ram(const RunnerHandle&);
+    friend bool runner_stuck(const RunnerHandle&);
     friend std::optional<RunnerError> runner_request_failure(const RunnerHandle&, std::string_view, bool);
     friend void stop_runner(RunnerHandle&) noexcept;
     friend RunnerHandle remote_runner(int, std::filesystem::path, std::unique_ptr<RemoteRunner>);
@@ -131,6 +132,15 @@ RunnerHandle start_runner(const std::string& runner, const std::filesystem::path
 bool runner_alive(const RunnerHandle& runner);
 // Bytes of main memory the runner's process holds now; 0 when unknown (it exited, or runs on a phone).
 std::uint64_t runner_ram(const RunnerHandle& runner);
+
+// Under WSL2 another program can keep the GPU so busy that a video step never finishes, and only the end of the runner's
+// process ends it. start_runner asks for this exit code in that case (ED_LTX_STUCK_EXIT). The request can then be sent
+// once more, to a runner that starts with ED_LTX_FUSED_DIT=next: it makes its first clip on the slower denoiser.
+constexpr int runner_stuck_exit = 75;
+constexpr const char* runner_stuck_warning =
+    "warning: another program keeps the GPU busy, so the fast video denoiser got stuck; making the clip again on the slower "
+    "one. For full speed close the other program. ED_LTX_FUSED_DIT=0 always uses the slower one.\n";
+bool runner_stuck(const RunnerHandle& runner);  // after a lost connection
 std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, std::string_view model,
                                                  bool connection_lost);
 // Whether a runner that still runs wrote to its log, from byte `from` on, that it got no more memory.
