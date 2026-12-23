@@ -23,7 +23,8 @@ inline std::optional<std::pair<std::string, std::string>> refused_media_field(co
       "n", "response_format", "model_revision", "dtype", "quant"};
   static const Names video{
       "model", "prompt", "task", "image", "end_image", "audio_reference", "audio_start_time", "size", "width", "height",
-      "num_frames", "fps", "steps", "seed", "noise_seed", "guidance_scale", "flow_shift", "strength", "negative_prompt", "audio",
+      "num_frames", "fps", "steps", "seed", "noise_seed", "guidance_scale", "flow_shift", "sampler", "strength", "negative_prompt",
+      "audio",
       "n", "response_format", "model_revision", "dtype", "quant"};
   // OpenAI image fields without a counterpart in these models: accepted, without effect.
   static const Names openai{"quality", "style", "background", "moderation", "input_fidelity"};
@@ -35,8 +36,8 @@ inline std::optional<std::pair<std::string, std::string>> refused_media_field(co
   for (const auto& [key, value] : body.items()) {
     if (value.is_null() || key == "user" || among(accepted, key) || (!video_task && among(openai, key))) continue;
     if (key == "stream") {
-      if (value == false) continue;
-      return {{key, "image and video results are not streamed; send false or leave stream out"}};
+      if (value.is_boolean()) continue;
+      return {{key, "expected true or false"}};
     }
     if (key == "output_format" && !video_task) {
       if (value == "png") continue;

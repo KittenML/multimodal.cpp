@@ -1,0 +1,81 @@
+"""An image request with "stream": true reports every step and then the same image as a request without it."""
+
+import base64
+import http.client
+import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+IMAGES, EDITS = "/v1/images/generations", "/v1/images/edits"
+
+
+def post(port, path, **body):
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    client.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
+    response = client.getresponse()
+    return response.status, response.getheader("Content-Type"), response
+
+
+def events(port, path, **body):
+    status, kind, response = post(port, path, stream=True, **body)
+    assert (status, kind) == (200, "text/event-stream"), (status, kind, response.read())
+    return [json.loads(line[5:]) for line in response.read().decode().splitlines() if line]
+
+
+def main(server):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with tempfile.TemporaryDirectory() as folder:
+        config = Path(folder) / "server.json"
+        config.write_text(json.dumps({"models": [{"name": "test-image", "backend": "test-image", "step_ms": 20}]}))
+        process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)])
+        try:
+            for _ in range(100):
+                assert process.poll() is None, "the server did not start"
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            status, kind, response = post(port, IMAGES, prompt="a kite", steps=3)
+            whole = json.loads(response.read())
+            assert (status, kind) == (200, "application/json"), whole
+            assert base64.b64decode(whole["image_b64"]) == b"a kite" and whole["data"][0]["b64_json"] == whole["image_b64"], whole
+
+            for path, name, more in ((IMAGES, "image_generation", {}), (EDITS, "image_edit", {"image": "aGk="})):
+                *steps, last = events(port, path, prompt="a kite", steps=3, **more)
+                assert steps == [{"type": name + ".progress", "step": n, "steps": 3} for n in (1, 2, 3)], steps
+                assert last["type"] == name + ".completed" and last["b64_json"] == whole["image_b64"], last
+                assert last["effective"] == whole["effective"] and "image_b64" not in last, last
+
+            # Before the first step a failure is an HTTP error, later it is an event.
+            for body, code in (({"prompt": ""}, 400), ({"prompt": "x", "stream": "yes"}, 400), ({"prompt": "fail 0"}, 500)):
+                status, kind, response = post(port, IMAGES, **{"stream": True, **body})
+                assert (status, kind) == (code, "application/json"), (body, status, response.read())
+            first, error = events(port, IMAGES, prompt="fail 1")
+            assert first["step"] == 1 and error["type"] == "error", error
+            assert error["error"]["message"] == "the test image failed", error
+
+            # A large result comes in pieces, so that a slow reader is never one long write behind.
+            _, _, response = post(port, IMAGES, prompt="big", steps=1, stream=True)
+            pieces = [size for size in iter(lambda: int(response.fp.readline(), 16), 0) if len(response.fp.read(size + 2)) == size + 2]
+            assert len(pieces) == 6 and max(pieces) == 1 << 20, pieces
+
+            # A client that leaves stops the work: 200 more steps would take 4 seconds.
+            _, _, response = post(port, IMAGES, prompt="a kite", steps=200, stream=True)
+            assert response.readline().startswith(b"data:")
+            response.close()
+            start = time.monotonic()
+            assert len(events(port, IMAGES, prompt="next", steps=1)) == 2 and time.monotonic() - start < 2
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

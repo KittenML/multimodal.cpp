@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="/ui/style.css">
 <link rel="modulepreload" href="/ui/transcribe.js">
 <link rel="modulepreload" href="/ui/voices.js">
+<link rel="modulepreload" href="/ui/pictures.js">
 <script type="module" blocking="render" src="/ui/app.js"></script>
 </head>
 <body>
@@ -25,12 +26,13 @@
 <section id="create" aria-label="Create">
 <form id="left">
 <h1>Create</h1>
-<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><textarea id="text" data-for="speech" rows="3" aria-label="What should it say?" placeholder="What should it say?"></textarea><div id="bar"></div></div>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><textarea id="text" data-for="speech image video" rows="3"></textarea><div id="refs" data-for="image video" hidden></div><div id="bar"></div></div>
 <div id="alert" role="alert"></div>
 <div id="voices"></div>
 </form>
 <div id="results" tabindex="-1" aria-label="Results">
 <div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button></div>
+<div data-for="image video" hidden><figure id="stage"></figure><ul id="tiles"></ul></div>
 <article id="paper" data-for="transcription" hidden></article>
 <div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2>Type something and hear it</h2><p>Everything runs on this computer.</p></div>
 </div>

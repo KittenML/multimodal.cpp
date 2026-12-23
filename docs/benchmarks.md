@@ -190,6 +190,8 @@ Not measured: MiniMax-H3-Image on the AMD Radeon (no PyTorch run yet), the Galax
 
 ### Video
 
+The Wan2.2 rows were measured with Euler steps in every engine. Our default sampler, UniPC, takes the same time.
+
 | Model | Device | Time to finish | Peak memory | Real-time users | Note |
 |---|---|---|---|---|---|
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | Multimodal.cpp 50,029 ms (quality check failed) vs stable-diffusion.cpp 74,768 ms (quality check failed)<br>Multimodal.cpp 52,150.8 ms (quality check failed) vs PyTorch 256,846.6 ms (quality check failed) | Multimodal.cpp 15,484 MiB (quality check failed) vs stable-diffusion.cpp 23,789 MiB (quality check failed)<br>Multimodal.cpp 15,381.6 MiB (quality check failed) vs PyTorch 29,450.5 MiB (quality check failed) | Multimodal.cpp 0 (quality check failed)<br>stable-diffusion.cpp — not run<br>PyTorch 0 (quality check failed) | vs stable-diffusion.cpp: not like-for-like (grey). vs PyTorch: like-for-like 16-bit. At this tiny test size, every engine's clips failed the visual check. |

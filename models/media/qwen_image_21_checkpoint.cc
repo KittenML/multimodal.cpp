@@ -363,7 +363,8 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     }
     std::erase_if(locations, direct);
     const auto own = ring ? nullptr : std::make_unique<WeightRing>(accelerator);
-    (ring ? ring : own.get())->run(groups, [](size_t) {}, [&](size_t group) { mapped.discard(*sources[group]); });
+    (ring ? ring : own.get())->run(groups, [](size_t) {}, [&](size_t group) { mapped.discard(*sources[group]); }, {},
+                                   mapped.reader(sources));
   }
   constexpr size_t kChunk = 8 * 1024 * 1024;
   std::vector<char> encoded(kChunk);

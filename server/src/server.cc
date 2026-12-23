@@ -183,6 +183,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool writing_ = false, watching_ = false, finish_after_write_ = false, closed_ = false, read_next_ = false;
   bool asr_ = false, asr_stream_ = false, asr_partial_ = false, counted_ = false;
   bool media_ = false;
+  std::string media_event_;  // the name of a streamed media request's events, as in OpenAI's image API
   int benchmark_rate_ = 0;
   std::string asr_format_;
   json asr_segments_ = json::array();
@@ -631,10 +632,12 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   };
   vc::MediaParams p;
   p.settings = json::object();
+  bool stream = false;
   try {
     const auto body = json::parse(req_.body());
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
     if (const auto refused = vc::refused_media_field(body, task)) return send_error(invalid(refused->first, refused->second));
+    if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
     p.model = body.value("model", srv_.host->sole_media_model(task));
     p.prompt = body.value("prompt", "");
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
@@ -753,7 +756,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       if (!body.at("prompt_upsampling").is_boolean()) return send_error(invalid("prompt_upsampling", "expected true or false"));
       p.settings["prompt_upsampling"] = body.at("prompt_upsampling");
     }
-    for (const char* field : {"negative_prompt", "model_revision", "dtype", "quant"}) {
+    for (const char* field : {"negative_prompt", "sampler", "model_revision", "dtype", "quant"}) {
       if (!body.contains(field)) continue;
       auto value = body.at(field).get<std::string>();
       if (value.find('\0') != std::string::npos || value.size() > srv_.opt.max_input_chars)
@@ -768,7 +771,9 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   const int64_t deadline = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
   p.deadline_ns = deadline;
   active_ = media_ = true;
-  asr_ = sse_ = done_ = headers_sent_ = finish_after_write_ = false;
+  sse_ = stream;
+  media_event_ = task == "video" ? "video_generation" : requires_reference ? "image_edit" : "image_generation";
+  asr_ = done_ = headers_sent_ = finish_after_write_ = false;
   bytes_ = t_first_ = 0;
   audio_s_ = 0;
   auto sink = std::make_shared<HttpSink>(weak_from_this(), stream_.get_executor());
@@ -1359,7 +1364,14 @@ void HttpSession::emit_audio(std::string&& b) {
 }
 
 void HttpSession::deliver_event(const json& ev) {
-  if (done_ || closed_ || !active_ || !asr_) return;
+  if (done_ || closed_ || !active_) return;
+  if (media_ && sse_) {
+    if (!headers_sent_) begin_stream("text/event-stream");
+    json event = ev;
+    event["type"] = media_event_ + ".progress";
+    return enqueue(chunk("data: " + event.dump() + "\n\n"));
+  }
+  if (!asr_) return;
   const auto type = ev.value("type", "");
   const auto send_delta = [&](const std::string& text) {
     if (!headers_sent_) begin_stream("text/event-stream");
@@ -1393,6 +1405,22 @@ void HttpSession::deliver_done(int status, json info) {
   done_ = true;
   deadline_.cancel();
   if (status == MM_OK) {
+    if (media_ && sse_) {
+      if (!headers_sent_) begin_stream("text/event-stream");
+      const auto* output = info.contains("image_b64") ? "image_b64" : "video_b64";
+      info["b64_json"] = std::move(info[output]);
+      info.erase(output);
+      info["type"] = media_event_ + ".completed";
+      info["created_at"] = std::time(nullptr);
+      const auto event = "data: " + vc::dump_text(info) + "\n\n";
+      bytes_ = event.size();
+      // One write may take write_stall_s, so a slow reader gets a large result in pieces.
+      for (size_t at = 0; at < event.size(); at += 1 << 20) enqueue(chunk(event.substr(at, 1 << 20)));
+      enqueue("0\r\n\r\n");
+      finish_after_write_ = true;
+      log_done(200, "ok");
+      return write_next();
+    }
     if (media_) {
       active_ = false;
       // OpenAI image clients (the SDK, Open WebUI) read data[0].b64_json.
@@ -1900,8 +1928,8 @@ void WsSession::deliver_audio(std::string&& b) {
     srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
     srv_.host->cancel(id_, 0);
     finished_ = true;
-    outq_.clear();
-    outq_bytes_ = 0;
+    outq_.resize(1);  // the first one is being sent
+    outq_bytes_ = outq_.front().data.size();
     close(websocket::close_code::policy_error, "slow reader");
   }
 }
