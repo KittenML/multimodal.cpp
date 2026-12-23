@@ -499,6 +499,8 @@ class EdgeVideoBackend final : public Backend {
     params.seed = settings.at("seed").get<int64_t>();
     params.sample.steps = settings.at("steps").get<int>();
     params.sample.cfg_scale = settings.at("guidance_scale").get<float>();
+    // At guidance 1 the negative prompt cancels out, but Wan would still run its pass and take 1.7 times as long.
+    if (params.sample.cfg_scale == 1) params.negative_prompt = "";
     // The publisher's distilled recipe: 8 fixed ancestral steps (edge_ltx_distilled.patch), at half size when the x2
     // latent upscaler is there, and then these 3 at full size.
     static constexpr std::array<float, 4> kFullSizeSigmas = {0.909375f, 0.725f, 0.421875f, 0.f};
