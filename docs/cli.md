@@ -178,7 +178,7 @@ Remove a cached precision with `rm`. Files shared with other pulled models or pr
 multimodal rm kokoro:f32
 ```
 
-A running [`serve`](server.md) keeps a model loaded after a request. `ps` lists what it holds, with the memory counted for each, the main memory its process really uses and the time left before it unloads. `stop` unloads a model without restarting the server. A model that is answering a request stays loaded.
+A running [`serve`](server.md) keeps a model loaded after a request. `ps` lists what it holds, with the memory counted for each, the main memory its process really uses and the time left before it unloads. When a model has a copy on two devices, it also names each one's device. `stop` unloads a model without restarting the server. A model that is answering a request stays loaded.
 
 ```sh
 multimodal ps

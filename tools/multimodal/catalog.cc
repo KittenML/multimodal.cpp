@@ -819,7 +819,12 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
 
 std::string render_loaded(const json& models) {
   if (models.empty()) return "No models loaded.\n";
+  // Which device each row is on matters only when a model has a copy on two.
+  std::set<std::string> ids;
+  for (const auto& model : models) ids.insert(model.value("id", ""));
+  const bool copies = ids.size() < models.size();
   std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "RAM IN USE", "STATE", "UNLOADS IN"}};
+  if (copies) rows.front().push_back("DEVICE");
   for (const auto& model : models) {
     std::string left = "-";
     if (model.contains("expires_in")) {
@@ -829,6 +834,7 @@ std::string render_loaded(const json& models) {
     rows.push_back({model.value("id", ""), format_memory_gb(model.value("memory_gb", 0.0) / gib_in_gb),
                     model.contains("ram_gb") ? format_memory_gb(model.value("ram_gb", 0.0) / gib_in_gb) : "-",
                     model.value("state", ""), std::move(left)});
+    if (copies) rows.back().push_back(model.value("device", ""));
   }
   std::ostringstream out;
   table(out, rows);
