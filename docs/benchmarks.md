@@ -39,12 +39,6 @@ Open a model for its chart and exact numbers on every device.
 |---|---|---|---|---|---|
 | [AST AudioSet](benchmarks/ast-audioset.md) | RTX 4090 | – | EPYC 9V74 | – | – |
 
-### Speaker embeddings
-
-| Model | NVIDIA | AMD | CPU | Mac | Phones |
-|---|---|---|---|---|---|
-| [WeSpeaker ResNet34-LM](benchmarks/wespeaker-resnet34-lm.md) | RTX 4090 | – | EPYC 9V74 | – | – |
-
 ### Images
 
 | Model | NVIDIA | AMD | CPU | Mac | Phones |
