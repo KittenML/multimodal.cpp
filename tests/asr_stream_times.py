@@ -49,7 +49,7 @@ def frame(stream):
     return head[0] & 15, stream.read(size)
 
 
-def live(port, audio, step, last="input_audio.done", **session):
+def live(port, audio, step, last="input_audio.done", until_closed=False, **session):
     """Sends float samples over the WebSocket and returns the events up to the one that ends the session."""
     with socket.create_connection(("127.0.0.1", port), timeout=10) as conn, conn.makefile("rb") as stream:
         def send(opcode, data):
@@ -76,10 +76,14 @@ def live(port, audio, step, last="input_audio.done", **session):
         while not events or events[-1]["type"] not in ("transcript.text.done", "transcript.cancelled", "error"):
             events.append(json.loads(frame(stream)[1]))
         assert frame(stream)[0] == 8
+        if until_closed:
+            assert stream.read() == b""
         return events
 
 
 def check_live(port):
+    # A client that does not answer the close does not hold the model for long. The socket's own limit is 10 seconds.
+    live(port, array("f", bytes(4 * 1600)), 1600, until_closed=True)
     def parts(*sizes):
         return [f"stub transcript: {n} samples at 16000 Hz" for n in sizes]
 
