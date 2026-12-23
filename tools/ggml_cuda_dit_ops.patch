@@ -1,9 +1,9 @@
 diff --git a/src/ggml-cuda/dit-ops.cu b/src/ggml-cuda/dit-ops.cu
 new file mode 100644
-index 0000000..9e4456c
+index 0000000..6f6291e
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cu
-@@ -0,0 +1,1089 @@
+@@ -0,0 +1,1091 @@
 +#include "dit-ops.cuh"
 +#include "convert.cuh"
 +
@@ -581,7 +581,7 @@ index 0000000..9e4456c
 +
 +// q [128, n_q] and k [128, n_kv] per head; v0 and v1 hold [128, kv heads] per token; out[(row * heads + head) * 128].
 +// `group` query heads share a key head. causal > 0: query row r sees the keys up to r, and of those only the first `causal`.
-+template <class T>
++template <class T, bool CAUSAL>
 +static __global__ void __launch_bounds__(128) dit_attn_kernel(const half * __restrict__ q, const half * __restrict__ k,
 +        const dit_stream v0, const dit_stream v1, T * __restrict__ out, const int n_q, const int n_kv, const int heads,
 +        const int group, const int causal, const float scale) {
@@ -670,7 +670,7 @@ index 0000000..9e4456c
 +        }
 +
 +        // softmax: rows r4 and r4 + 8 of each tile, spread over the four lanes that share them
-+        const bool tail = causal > 0 || (step + 1) * DIT_ATTN_KV > n_kv;
++        const bool tail = CAUSAL || (step + 1) * DIT_ATTN_KV > n_kv;
 +        uint32_t p[2][DIT_ATTN_KV / 16][4];
 +#pragma unroll
 +        for (int t = 0; t < 2; ++t) {
@@ -679,8 +679,8 @@ index 0000000..9e4456c
 +#pragma unroll
 +                for (int l = 0; l < 4; ++l) {
 +                    s[t][j][l] *= scale2;
-+                    const int limit = causal > 0 ? min(causal, q0 + warp * 32 + t * 16 + r4 + 8 * (l / 2) + 1) : n_kv;
-+                    if (tail && step * DIT_ATTN_KV + j * 8 + 2 * c4 + (l & 1) >= limit) {
++                    if (tail && step * DIT_ATTN_KV + j * 8 + 2 * c4 + (l & 1) >=
++                            (CAUSAL ? min(causal, q0 + warp * 32 + t * 16 + r4 + 8 * (l / 2) + 1) : n_kv)) {
 +                        s[t][j][l] = -INFINITY;
 +                    }
 +                }
@@ -1081,12 +1081,14 @@ index 0000000..9e4456c
 +    const int causal = dst->op_params[GGML_INTERNAL_OP_PARAMS + 1];
 +    const int n_q = q->ne[1], n_kv = k->ne[1], heads = q->ne[2], group = heads / k->ne[2];
 +    const dim3 grid((n_q + 127) / 128, heads);
-+    if (dst->type == GGML_TYPE_BF16) {
-+        dit_attn_kernel<nv_bfloat16><<<grid, 128, 0, ctx.stream()>>>((const half *) q->data, (const half *) k->data, v[0], v[1],
-+            (nv_bfloat16 *) dst->data, n_q, n_kv, heads, group, causal, scale);
++    const auto launch = [&](auto kernel, auto * out) {
++        kernel<<<grid, 128, 0, ctx.stream()>>>((const half *) q->data, (const half *) k->data, v[0], v[1], out, n_q, n_kv, heads,
++            group, causal, scale);
++    };
++    if (dst->type == GGML_TYPE_F32) {
++        launch(causal > 0 ? dit_attn_kernel<float, true> : dit_attn_kernel<float, false>, (float *) dst->data);
 +    } else {
-+        dit_attn_kernel<float><<<grid, 128, 0, ctx.stream()>>>((const half *) q->data, (const half *) k->data, v[0], v[1],
-+            (float *) dst->data, n_q, n_kv, heads, group, causal, scale);
++        launch(causal > 0 ? dit_attn_kernel<nv_bfloat16, true> : dit_attn_kernel<nv_bfloat16, false>, (nv_bfloat16 *) dst->data);
 +    }
 +#else
 +    GGML_UNUSED(ctx); GGML_UNUSED(dst);
