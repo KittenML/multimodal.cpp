@@ -138,17 +138,6 @@ multimodal run ltx-2.5:q8_0 "A red kite sways over a grassy field" --device cuda
 warning: ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)
 ```
 
-If Hugging Face refuses access during this download, the hint points to the page where you can accept the licence.
-
-```sh
-multimodal pull ltx-2.5:q8_0
-```
-
-```text
-error: this model is gated on Hugging Face
-hint: accept the licence at https://huggingface.co/Lightricks/LTX-2.5, then set HF_TOKEN
-```
-
 ## Manage models
 
 ```sh
