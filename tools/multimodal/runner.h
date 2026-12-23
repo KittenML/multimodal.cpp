@@ -145,10 +145,18 @@ std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, st
                                                  bool connection_lost);
 // Whether a runner that still runs wrote to its log, from byte `from` on, that it got no more memory.
 bool runner_out_of_memory(const std::filesystem::path& log, std::uintmax_t from = 0);
+// OmniVoice takes only set attributes as instructions, and its refusal does not say which. "" for other errors.
+inline std::string instructions_hint(std::string_view message) {
+    if (message.find("nsupported OmniVoice instruct items") == std::string_view::npos) return {};
+    return "use comma-separated voice attributes such as female, young adult, moderate pitch, british accent";
+}
 void stop_runner(RunnerHandle& runner) noexcept;
 std::filesystem::path frontend_binary();  // this program
 std::filesystem::path frontend_prefix();
 std::filesystem::path runner_binary(const std::string& runner, const std::string& backend = {});
+// Whether that runner is here: some packages lack some (packaging/runners.json). True for a phone (the app on it has its
+// own) and with no runners folder at all (a build of the CLI alone), where nothing is known.
+bool runner_installed(const std::string& runner, const std::string& backend, const std::string& phone = {});
 std::filesystem::path runner_ffmpeg_path();
 // ffmpeg arguments that encode s16le mono PCM at `rate` from stdin as `format` (mp3, opus, aac, flac) to `output`
 // ("pipe:1" for stdout); the same codec settings as the runner's own encoder.

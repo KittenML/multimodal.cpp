@@ -2,6 +2,8 @@
 at once, whole or live, comes back as one transcript, and with vad the model hears only the parts with speech."""
 
 from array import array
+import base64
+from contextlib import contextmanager
 import http.client
 import json
 import math
@@ -241,6 +243,121 @@ def check_memory(port, process):
     assert resident() - before < 150_000, f"{before} KiB, then {resident()} KiB"
 
 
+@contextmanager
+def realtime(port):
+    """An OpenAI Realtime API connection, as two functions: send one event, and read up to an event of a kind."""
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn, conn.makefile("rb") as stream:
+        conn.sendall(b"GET /v1/realtime?intent=transcription HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\n"
+                     b"Upgrade: websocket\r\nSec-WebSocket-Protocol: realtime, openai-insecure-api-key.x\r\n"
+                     b"Sec-WebSocket-Key: c2VydmUtdGVzdC1rZXkhIQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        head = list(iter(stream.readline, b"\r\n"))
+        assert any(line.lower() == b"sec-websocket-protocol: realtime\r\n" for line in head), head
+
+        def send(kind, **fields):
+            data = json.dumps({"type": kind, **fields}).encode()
+            size = len(data)
+            length = bytes([0x80 | size]) if size < 126 else b"\xfe" + size.to_bytes(2, "big") if size < 65536 else \
+                b"\xff" + size.to_bytes(8, "big")
+            conn.sendall(b"\x81" + length + bytes(4) + data)
+
+        def until(kind):
+            events = []
+            while not events or events[-1]["type"] != kind:
+                opcode, payload = frame(stream)
+                assert opcode == 1, (opcode, payload, events)
+                events.append(json.loads(payload))
+            return events
+
+        yield send, until
+
+
+def check_realtime(port):
+    def update(**input):
+        return {"type": "transcription", "audio": {"input": input}}
+
+    def append(send, pcm, step=4800):
+        for at in range(0, len(pcm), step):
+            send("input_audio_buffer.append", audio=base64.b64encode(pcm[at:at + step]).decode())
+
+    model = {"model": "stub-asr", "prompt": "early"}  # the stub then shows a word before the end of a turn
+    delta, completed = (f"conversation.item.input_audio_transcription.{kind}" for kind in ("delta", "completed"))
+    with realtime(port) as (send, until):
+        created = until("session.created")[-1]["session"]
+        assert created["type"] == "transcription" and created["audio"]["input"]["turn_detection"]["type"] == "server_vad"
+        send("input_audio_buffer.append", audio="AAAA")
+        assert until("error")[-1]["error"]["code"] == "invalid_value"  # three bytes are no 16-bit samples
+        send("input_audio_buffer.append", audio="AAAAAA==")
+        assert until("error")[-1]["error"]["code"] == "missing_model"
+        for event in ("response.create", "conversation.item.create", "transcription_session.update"):
+            send(event, event_id="mine")
+            refused = until("error")[-1]["error"]
+            assert (refused["code"], refused["event_id"], refused["type"]) == (
+                "unsupported_event", "mine", "invalid_request_error"), refused
+        for wrong in ({"type": "realtime"}, update(turn_detection={"type": "semantic_vad"}),
+                      update(format={"type": "audio/pcmu"}), update(turn_detection={"silence_duration_ms": 5})):
+            send("session.update", session=wrong)
+            assert until("error")[-1]["error"]["code"] == "invalid_value", wrong
+        send("session.update", session=update(format={"type": "audio/pcm", "rate": 24000}, transcription=model,
+                                              turn_detection=None))
+        session = until("session.updated")[-1]["session"]["audio"]["input"]
+        assert (session["transcription"], session["turn_detection"]) == (model, None), session
+        send("input_audio_buffer.commit")
+        assert until("error")[-1]["error"]["code"] == "input_audio_buffer_commit_empty"
+
+        # Two turns sent at once. 24 kHz audio reaches the model at 16 kHz, however it is cut into events.
+        append(send, bytes(48000), 1002)
+        send("input_audio_buffer.commit")
+        append(send, bytes(24000))
+        send("input_audio_buffer.commit")
+        items, previous = [], None
+        for samples in (16000, 8000):
+            events = until(completed)
+            told = [e for e in events if e["type"] == delta]
+            committed = [e for e in events if e["type"] == "input_audio_buffer.committed"][0]
+            done = events[-1]
+            assert done["transcript"] == f"stub transcript: {samples} samples at 16000 Hz", events
+            assert {e["item_id"] for e in (*told, committed, done)} == {done["item_id"]}, events
+            assert told[0]["delta"] == "early " and committed["previous_item_id"] == previous, events
+            assert (done["content_index"], done["usage"]) == (0, {"type": "duration", "seconds": samples / 16000})
+            previous = done["item_id"]
+            items.append(previous)
+        assert items[0] != items[1]
+
+        append(send, bytes(4800))
+        send("session.update", session=update(transcription={"prompt": ""}))
+        assert until("error")[-1]["error"]["code"] == "session_busy"
+        send("input_audio_buffer.clear")
+        until("input_audio_buffer.cleared")
+        send("input_audio_buffer.commit")
+        assert until("error")[-1]["error"]["code"] == "input_audio_buffer_commit_empty"
+        send("session.update", session=update(transcription={"model": "stub-long"}))
+        assert until("error")[-1]["error"]["param"] == "session.audio.input.transcription.model"
+
+    # With turn detection, which is the default, the server commits each turn itself.
+    spoken = voice(2)
+    spoken = array("h", (spoken[i * 2 // 3] for i in range(len(spoken) * 3 // 2))).tobytes()  # at 24 kHz
+    recording = bytes(144000) + spoken + bytes(240000) + spoken + bytes(96000)
+    with realtime(port) as (send, until):
+        until("session.created")
+        send("session.update", session=update(transcription={"model": "stub-asr"}))
+        assert until("session.updated")[-1]["session"]["audio"]["input"]["turn_detection"]["silence_duration_ms"] == 500
+        append(send, recording)
+        previous = None
+        for start, end in ((2600, 5400), (9600, 12400)):
+            events = until(completed)
+            kinds = [e["type"].split(".")[-1] for e in events if e["type"] != delta]
+            assert kinds == ["speech_started", "speech_stopped", "committed", "completed"], events
+            assert len({e["item_id"] for e in events}) == 1 and events[-1]["transcript"].startswith("stub transcript: ")
+            assert abs(events[0]["audio_start_ms"] - start) < 200 and events[2]["previous_item_id"] == previous, events
+            assert abs([e for e in events if "audio_end_ms" in e][0]["audio_end_ms"] - end) < 200, events
+            previous = events[-1]["item_id"]
+        send("input_audio_buffer.commit")  # nothing was said since the last turn
+        assert until("error")[-1]["error"]["code"] == "input_audio_buffer_commit_empty"
+        # The next turn counts its times from the start of the session.
+        append(send, recording)
+        assert until("input_audio_buffer.speech_started")[-1]["audio_start_ms"] > 16000
+
+
 def main(server):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -278,6 +395,7 @@ def main(server):
             check_subtitles(port)
             check_speech_only(port)
             check_turns(port)
+            check_realtime(port)
             check_memory(port, process)
             # 100 samples a second make a small file of a very long recording.
             assert "longer than 4 hours" in post(port, [1440100], rate=100, status=400)

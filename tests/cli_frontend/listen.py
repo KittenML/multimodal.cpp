@@ -1,0 +1,97 @@
+"""`multimodal listen` writes down what a microphone hears, turn by turn, and stops cleanly on Ctrl-C. A script
+stands in for FFmpeg, and the stub model for a speech recognition model."""
+from array import array
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from asr_stream_times import voice
+
+# Gives the recording as a microphone would, then goes on with silence until it is told to stop, if it is to.
+FFMPEG = """#!{python}
+import os, select, sys, time
+args = sys.argv[1:]
+source = args[args.index("-i") + 1]
+if source.endswith("missing") or ("pulse" in args and source == "default"):  # no sound server: ALSA is next
+    sys.exit("No such device")
+assert args[-1] == "pipe:1" and args[args.index("-ar", args.index("-i")) + 1] == "16000", args
+with open({sound!r}, "rb") as file:
+    sound = file.read()
+for at in range(0, len(sound), 6401):  # pieces that cut a sample in two
+    sys.stdout.buffer.write(sound[at:at + 6401])
+    sys.stdout.flush()
+while os.environ.get("ENDLESS"):
+    if select.select([0], [], [], 0.1)[0] and os.read(0, 1) == b"q":
+        break
+    sys.stdout.buffer.write(bytes(6400))
+    sys.stdout.flush()
+"""
+
+MODEL = {"schema": "multimodal.model.v1", "aliases": [], "kind": "transcription", "runner": "stub",
+         "server_model": "stub-asr", "license": "MIT", "tasks": ["transcribe"],
+         "inputs": {"audio": {"types": ["wav"], "main": True, "required": True, "server": "file"}},
+         "params": {"vad": {"type": "bool", "default": False, "server": "vad"}},
+         "outputs": {"formats": ["json"], "default": "json"}, "route": "/v1/audio/transcriptions",
+         "precisions": {"f32": {"backends": ["cpu"], "default_on": ["cpu"], "files": [], "memory_gb": 1,
+                                "server_config": {"plugin": "stub-asr"}}}}
+
+
+def main(cli, server):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        speech = [sample / 32768 for sample in voice(2)]
+        (root / "sound").write_bytes(array("f", [0] * 48000 + speech + [0] * 80000 + speech + [0] * 32000).tobytes())
+        (root / "ffmpeg").write_text(FFMPEG.format(python=sys.executable, sound=str(root / "sound")))
+        (root / "ffmpeg").chmod(0o755)
+        (root / "catalog").mkdir()
+        for name, live in (("live", "now"), ("whole", "planned")):
+            (root / "catalog" / f"{name}.json").write_text(
+                json.dumps({**MODEL, "id": name, "name": name, "features": {"live_microphone": live}}))
+        env = dict(os.environ, MULTIMODAL_HOME=str(root / "home"), MULTIMODAL_CATALOG_DIR=str(root / "catalog"),
+                   MULTIMODAL_RUNNER_DIR=str(Path(server).parent), MULTIMODAL_FFMPEG=str(root / "ffmpeg"))
+        env.pop("MULTIMODAL_MIC_FILE", None)
+        turns = [f"stub transcript: {n} samples at 16000 Hz" for n in (45568, 45056)]
+
+        def listen(*args, code=0, model="live"):
+            done = subprocess.run([cli, "listen", model, "--device", "cpu", *args], env=env, capture_output=True,
+                                  text=True, timeout=20)
+            assert done.returncode == code, (done.returncode, done.stdout, done.stderr)
+            return done
+
+        heard = listen()
+        assert heard.stdout.splitlines() == turns and "listening" in heard.stderr, heard
+        assert listen("--quiet").stderr == ""
+        # Without turns the model hears all of it, silence and all, and a line ends where one of its parts does.
+        parts = [f"stub transcript: {n} samples at 16000 Hz" for n in (160000, 67200)]
+        assert listen("--set", "vad=false").stdout.splitlines() == parts
+        events = [json.loads(line) for line in listen("--json").stdout.splitlines()]
+        assert [e["text"] for e in events if e["type"] == "transcript.text.turn"] == turns, events
+        assert events[-1]["type"] == "transcript.text.done", events
+        assert "No such device" in listen("--mic", "missing", code=5).stderr
+        assert "cannot write down a microphone" in listen(code=1, model="whole").stderr
+
+        # Ctrl-C in a terminal signals the whole group. A signal to the CLI alone tells FFmpeg to stop with "q".
+        env["ENDLESS"] = "1"
+        for interrupt in (os.killpg, os.kill):
+            process = subprocess.Popen([cli, "listen", "live", "--device", "cpu"], env=env, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True, start_new_session=True)
+            try:
+                first = [process.stdout.readline(), process.stdout.readline()]  # each comes while it still listens
+                assert first == [turn + "\n" for turn in turns] and process.poll() is None, first
+                interrupt(process.pid, signal.SIGINT)
+                rest, errors = process.communicate(timeout=10)
+                assert (process.returncode, rest) == (0, ""), (process.returncode, rest, errors)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+    print("PASS listen: turns, vad off, events, a missing microphone, Ctrl-C")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

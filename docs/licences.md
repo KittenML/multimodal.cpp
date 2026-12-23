@@ -26,9 +26,9 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | MiniMax-H3-Image | [MiniMax-H3-Image Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/8ced60068623def5b74b4d10558117cb61d6482d/LICENSE) | Publisher download subject to territorial restrictions |
 | Qwen Image 2.1 | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE) | Non-commercial research and evaluation under the published terms |
 | Qwen Image 2.1 Turbo | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/fc13ba1986fcb905854dc8de2f52eee395f49b5b/LICENSE) | Non-commercial research and evaluation under the published terms |
-| FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md) | Gated. Requires Hugging Face approval and login. |
+| FLUX.3 Image Klein | [FLUX Kommunity License](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md) | Open download. The publisher's licence applies. |
 | Wan2.2 TI2V-5B | [Apache-2.0](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B) | Open download |
-| LTX-2.5 | [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5) | Gated. Requires Hugging Face approval and login. |
+| LTX-2.5 | [LTX-2.x Community License](https://huggingface.co/Lightricks/LTX-2.5) | Open download. The publisher's licence applies. |
 
 ## Bundled runtimes
 
@@ -42,6 +42,7 @@ Desktop archives bundle LGPL FFmpeg and the [BSD-2-Clause OpenH264 codec](https:
 | FFmpeg | LGPL build. [FFmpeg licence](https://ffmpeg.org/legal.html) |
 | LAME | LGPL-2.0-or-later. [Licence and source](https://lame.sourceforge.io) |
 | Opus | BSD-3-Clause. [Licence and source](https://opus-codec.org/license/) |
+| PulseAudio client and ALSA libraries, with the libraries they load (Linux archives) | LGPL-2.1-or-later for these two; the others have their notices in `share/licenses`. [PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/) · [ALSA](https://www.alsa-project.org) |
 | go-ios 1.3.2 (`libexec/multimodal/tools`, for `--device iphone`) | MIT. [Licence and source](https://github.com/danielpaulus/go-ios/tree/v1.3.2) |
 | plumesign 2.7.3, downloaded on the first `--device iphone` install, not bundled | MIT, with MPL-2.0 and Apache-2.0 parts. [Licence and source](https://github.com/claration/impactor/tree/v2.7.3) |
 | iPhone runner app (`share/multimodal/ios`) | Apache-2.0. Its Kokoro framework links eSpeak NG, so that framework is GPL-3.0-or-later. |

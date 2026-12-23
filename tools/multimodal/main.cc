@@ -2,6 +2,7 @@
 #include "cli_options.h"
 #include "download.h"
 #include "iphone.h"
+#include "listen.h"
 #include "request.h"
 #include "runner.h"
 #include "voices.h"
@@ -84,6 +85,7 @@ constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
     "  run   <model[:precision]> [text|file|-] Run inference\n"
+    "  listen <model[:precision]>             Write down what the microphone hears\n"
     "  serve                                  Start the model router\n"
     "  ps                                     Models a running serve holds\n"
     "  stop  <model[:precision]>               Unload a model from serve\n"
@@ -98,7 +100,9 @@ constexpr std::string_view help =
     "  --offload auto|none|SIZE\n"
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
-    "  --stream            --play             -o FILE|-\n\n"
+    "  --stream            --play             -o FILE|-          -n IMAGES\n\n"
+    "Listen options (also --set, --language, --device):\n"
+    "  --mic NAME          --list-mics\n\n"
     "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
     "  --max-memory 24GB   --models a,b       --no-ui\n\n"
@@ -213,8 +217,12 @@ void render_catalog(const Catalog& catalog, const fs::path& home, const fs::path
                         {"pulled", std::move(installed)}, {"source", model->source}});
     }
   }
+  const auto runnable = [&](const Precision& precision) {
+    return phone || std::any_of(precision.backends.begin(), precision.backends.end(),
+                                [&](const auto& backend) { return runner_installed(precision.runner, backend); });
+  };
   if (options.json) std::cout << json{{"models", std::move(models)}}.dump() << '\n';
-  else std::cout << render_list(catalog, pulled, options.all);
+  else std::cout << render_list(catalog, pulled, options.all, runnable);
 }
 
 // The iPhone runner has no ffmpeg: compressed audio is decoded and encoded by this computer's ffmpeg.
@@ -294,6 +302,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (tag.empty()) tag = catalog.alias_precision(id);
   const Model* model = catalog.find(id);
   if (!model) throw CliError(2, "no model named '" + id + "'", model_hint(catalog, id));
+  const bool listening = options.command == "listen";
+  if (const auto live = model->features.value("live_microphone", ""); listening && live != "now" && live != "partial")
+    throw CliError(1, model->id + " cannot write down a microphone", "use a model such as whisper-turbo");
   if (options.command == "show") {
     if (options.json) std::cout << model->manifest.dump() << '\n';
     else std::cout << render_show(*model);
@@ -346,6 +357,19 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
 
   check_architecture(*model, precision, device, id);
+  // A `multimodal serve` on this computer keeps models loaded between commands, so `run` sends its work there.
+  // --verbose shows this command's own model log, and a phone takes its model from the command that started it.
+  const bool started_before = kept && kept->port != 0;
+  std::optional<int> server;
+#ifdef MM_HAVE_SERVE
+  if (options.command == "run" && !started_before && !options.verbose && device.phone.empty()) {
+    std::string why;
+    server = local_server(options, home, *model, precision.tag, device, why);
+    if (!server && !why.empty() && show_stages)
+      std::cerr << "note     " << why << ", so this run loads the model itself\n";
+  }
+#endif
+  const auto address = server ? "127.0.0.1:" + std::to_string(*server) : std::string();
   PhoneScratch scratch;
   json params = json::object();
   json inputs = json::object();
@@ -403,10 +427,14 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       throw CliError(1, ex.what(), "see: multimodal show " + model->id);
     }
     if (output.empty() && model->kind != "transcription") output = model->id + "." + format;
+    if (options.count > 1 && model->kind != "image")
+      throw CliError(1, "-n makes several images, and " + model->id + " is not an image model", "leave out -n");
+    if (options.count > 1 && output == "-")
+      throw CliError(1, "several images cannot go to standard output", "pass -o FILE, and each image gets a number");
     if (options.play && (model->kind != "speech" || format != "wav" || output == "-"))
       throw CliError(1, "--play needs speech in a .wav file", "leave out --stream, and use -o with a name that ends in .wav");
     try {
-      probe_output(output);
+      for (int index = 0; index < options.count; ++index) probe_output(numbered_output(output, index));
     } catch (const std::exception& ex) {
       throw CliError(1, ex.what(), "choose a writable path with -o");
     }
@@ -468,6 +496,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (params.contains(name)) continue;
       if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
+    if (!server) warn_low_memory(*model, precision, device, options.offload, id);  // the server's model takes it
+  } else if (listening) {
+    params = parse_params(*model, options.params);
+    if (const auto error = validate_request(*model, params, nullptr, {}); !error.empty())
+      throw CliError(1, error, params_hint(*model));
+    offload = offload_value(options.offload);
     warn_low_memory(*model, precision, device, options.offload, id);
   }
 
@@ -478,7 +512,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
     model_files = converted_dir(home, *model, precision);
     if (!converted(precision, device.backend, model_files)) {
-      if (options.command == "run") {
+      if (options.command == "run" || listening) {
         throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }
       if (options.json) {
@@ -497,7 +531,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   const auto pulling = Clock::now();
   auto download = download_options(*model, precision);
   download.progress = progress;
-  download.reuse_verification = options.command == "run";
+  download.reuse_verification = options.command == "run" || listening;
   download.interrupted = interrupted;
   download.offline = std::getenv("MULTIMODAL_MCP_CALL");
   // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
@@ -540,53 +574,67 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   RunnerHandle own;
   RunnerHandle& runner = kept ? *kept : own;
-  const bool started_before = runner.port != 0;
   if (show_stages && !started_before) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
-
-  json config = runner_config(*model, precision, device.backend, model_files);
-  select_gpu(config, device.backend, device.index);
-  auto& model_config = config["models"].at(0);
-  if (options.threads != 0) set_threads(model_config, options.threads);
-  set_offload(model_config, offload, device);
-  const auto path = started_before ? fs::path() : write_config(home, key, config);
-  RunOptions run;
-  run.home = home;
-  run.threads = options.threads;
-  run.verbose = options.verbose;
-  run.cancelled = interrupted;
-  run.backend = device.backend;
-  run.model = id;
-  run.environment = runner_environment(precision, device.backend, model_files);
-  run.phone = device.phone;
-  run.files_dir = files_dir;
-  run.files = precision.files;
-  const auto backend = model_config.value("backend", "");
-  if (backend == "edge-wan" || backend == "edge-ltx") {
-    run.environment["ED_BACKEND"] = device.backend == "rocm" ? "ROCm" + std::to_string(device.index) : device.backend;
-  }
-
-  const auto loading = Clock::now();
+  if (server && show_stages) std::cerr << "using    multimodal serve at " << address << '\n';
   const auto device_detail = label + " on " + device.label;
-  const std::string loading_line = progress && !options.verbose && !started_before ? "loading  " + device_detail + "…" : "";
-  if (!loading_line.empty()) std::cerr << loading_line << '\r' << std::flush;
-  const auto clear_loading = [&] {
-    if (!loading_line.empty()) std::cerr << '\r' << std::string(loading_line.size(), ' ') << '\r';
+  // Starts this command's own model runner, unless one is kept from the recording before.
+  RunOptions run;
+  fs::path path;
+  const auto load = [&] {
+    json config = runner_config(*model, precision, device.backend, model_files);
+    select_gpu(config, device.backend, device.index);
+    auto& model_config = config["models"].at(0);
+    if (options.threads != 0) set_threads(model_config, options.threads);
+    set_offload(model_config, offload, device);
+    if (!started_before) path = write_config(home, key, config);
+    run.home = home;
+    run.threads = options.threads;
+    run.verbose = options.verbose;
+    run.cancelled = interrupted;
+    run.backend = device.backend;
+    run.model = id;
+    run.environment = runner_environment(precision, device.backend, model_files);
+    run.phone = device.phone;
+    run.files_dir = files_dir;
+    run.files = precision.files;
+    const auto backend = model_config.value("backend", "");
+    if (backend == "edge-wan" || backend == "edge-ltx") {
+      run.environment["ED_BACKEND"] = device.backend == "rocm" ? "ROCm" + std::to_string(device.index) : device.backend;
+    }
+
+    const auto loading = Clock::now();
+    const std::string loading_line = progress && !options.verbose && !started_before ? "loading  " + device_detail + "…" : "";
+    if (!loading_line.empty()) std::cerr << loading_line << '\r' << std::flush;
+    const auto clear_loading = [&] {
+      if (!loading_line.empty()) std::cerr << '\r' << std::string(loading_line.size(), ' ') << '\r';
+    };
+    try {
+      if (!started_before) runner = start_runner(precision.runner, path, run);
+    } catch (const RunnerError& error) {
+      clear_loading();
+      if (!device.phone.empty())
+        if (auto memory = phone_memory_error(error, *model, precision, files_dir, model->id)) throw *memory;
+      throw;
+    } catch (...) {
+      clear_loading();
+      throw;
+    }
+    clear_loading();
+    if (!started_before) timings["load"] = elapsed(loading);
+    if (show_stages && !started_before) stage("loaded", device_detail, timings["load"].get<double>());
   };
-  try {
-    if (!started_before) runner = start_runner(precision.runner, path, run);
-  } catch (const RunnerError& error) {
-    clear_loading();
-    if (!device.phone.empty())
-      if (auto memory = phone_memory_error(error, *model, precision, files_dir, model->id)) throw *memory;
-    throw;
-  } catch (...) {
-    clear_loading();
-    throw;
+  if (listening) {
+    load();
+#if !defined(_WIN32) && !defined(__ANDROID__)  // parse_cli refuses `listen` there, and listen.cc is not built
+    listen_to_microphone(runner.port, live_session(*model, params), options.mic,
+                         fs::path(runner.log_path).replace_extension(".mic.log"), options.json, show_stages, progress,
+                         interrupted);
+#endif
+    stop_runner(runner);
+    return 0;
   }
-  clear_loading();
-  if (!started_before) timings["load"] = elapsed(loading);
-  if (show_stages && !started_before) stage("loaded", device_detail, timings["load"].get<double>());
-  const auto generating = Clock::now();
+  const ServeTarget target{label, device.name};
+  Clock::time_point generating;
   GenerationResult result;
   // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes
   // the audio as it arrives (streaming stays streaming).
@@ -609,82 +657,100 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
   }
   const auto request = [&] {
-    result = generate(*model, precision, runner.port, params, inputs, prompt, task, output, options.stream,
-                      options.json, options.verbose, progress, interrupted, audio_tap);
+    result = generate(*model, precision, server ? *server : runner.port, params, inputs, prompt, task, output,
+                      options.stream, options.json, options.verbose, progress, interrupted, audio_tap,
+                      options.count, server ? &target : nullptr);
   };
-  try {
+  for (;;) {
+    if (!server) load();
+    generating = Clock::now();
     try {
-      request();
-    } catch (const RunnerConnectionError&) {
-      if (interrupted() || model->kind != "video" || !runner_stuck(runner)) throw;
-      std::cerr << runner_stuck_warning;
-      run.environment["ED_LTX_FUSED_DIT"] = "next";
-      runner = start_runner(precision.runner, path, run);
-      request();
-    }
-    if (!phone_encoded.empty()) {
-      const int code = encoder ? encoder->finish() : -1;
-      std::error_code ignored;
-      fs::remove(utf8_path(output), ignored);
-      if (code != 0) {
-        std::ifstream log_file(encoder_log);
-        const std::string detail((std::istreambuf_iterator<char>(log_file)), std::istreambuf_iterator<char>());
-        throw CliError(5, "ffmpeg could not encode " + phone_encoded + (detail.empty() ? "" : ": " + detail),
-                       "check the output name and that ffmpeg supports the format");
+      try {
+        request();
+      } catch (const RunnerConnectionError&) {
+        if (interrupted() || model->kind != "video" || !runner_stuck(runner)) throw;
+        std::cerr << runner_stuck_warning;
+        run.environment["ED_LTX_FUSED_DIT"] = "next";
+        runner = start_runner(precision.runner, path, run);
+        request();
       }
-      result.output_path = phone_encoded;
-    }
-  } catch (const std::exception& ex) {
-    const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;
-    const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
-    const bool invalid_input = response_error && (response_error->status == 400 || response_error->status == 422);
-    const auto* load_error = dynamic_cast<const RunnerError*>(&ex);  // the runner that should repeat the clip did not start
-    const auto failure = interrupted() || invalid_input ? std::nullopt
-                         : load_error                   ? std::optional(*load_error)
-                                                        : runner_request_failure(runner, id, connection_lost);
-    if (!kept || !invalid_input || interrupted()) stop_runner(runner);
-    if (interrupted()) {
-      diagnostic("interrupted", "run the command again to retry");
-      return 130;
-    }
-    if (failure) {
-      if (!device.phone.empty()) {
-        if (auto memory = phone_memory_error(*failure, *model, precision, files_dir, model->id)) {
-          diagnostic(memory->what(), memory->hint, memory->log_path);
-          return 4;  // out of memory: the same exit code as a model that cannot load
+      if (!phone_encoded.empty()) {
+        const int code = encoder ? encoder->finish() : -1;
+        std::error_code ignored;
+        fs::remove(utf8_path(output), ignored);
+        if (code != 0) {
+          std::ifstream log_file(encoder_log);
+          const std::string detail((std::istreambuf_iterator<char>(log_file)), std::istreambuf_iterator<char>());
+          throw CliError(5, "ffmpeg could not encode " + phone_encoded + (detail.empty() ? "" : ": " + detail),
+                         "check the output name and that ffmpeg supports the format");
         }
+        result.output_path = phone_encoded;
       }
-      diagnostic(failure->what(), failure->hint, failure->log_path);
-      return 5;
+      break;
+    } catch (const ServerRefused& refused) {
+      if (show_stages)
+        std::cerr << "note     multimodal serve did not take it (" << refused.what() << "), so this run loads the model itself\n";
+      server.reset();
+      warn_low_memory(*model, precision, device, options.offload, id);
+    } catch (const std::exception& ex) {
+      const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;
+      const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
+      const bool invalid_input = response_error && (response_error->status == 400 || response_error->status == 422);
+      const auto* load_error = dynamic_cast<const RunnerError*>(&ex);  // the runner that should repeat the clip did not start
+      const auto failure = interrupted() || invalid_input ? std::nullopt
+                           : load_error                   ? std::optional(*load_error)
+                                                          : runner_request_failure(runner, id, connection_lost);
+      if (!kept || !invalid_input || interrupted()) stop_runner(runner);
+      if (interrupted()) {
+        diagnostic("interrupted", "run the command again to retry");
+        return 130;
+      }
+      if (failure) {
+        if (!device.phone.empty()) {
+          if (auto memory = phone_memory_error(*failure, *model, precision, files_dir, model->id)) {
+            diagnostic(memory->what(), memory->hint, memory->log_path);
+            return 4;  // out of memory: the same exit code as a model that cannot load
+          }
+        }
+        diagnostic(failure->what(), failure->hint, failure->log_path);
+        return 5;
+      }
+      const std::string_view error = ex.what();
+      std::string hint = "see: multimodal show " + model->id + " for accepted inputs and parameters";
+      if (response_error && !response_error->hint.empty()) {
+        hint = response_error->hint;
+      } else if (const auto attributes = instructions_hint(error); !attributes.empty()) {
+        hint = attributes;
+      } else if (connection_lost) {
+        hint = server ? "multimodal serve stopped answering; see its output"
+                      : "the runner disconnected before completing inference; see the runner log";
+      } else if (error.find("FFmpeg") != std::string_view::npos) {
+        hint = "check that this runner was built with the required FFmpeg codec";
+      }
+      if (!invalid_input && error == "request deadline exceeded") {
+        diagnostic("the request took longer than 1 hour", "use a smaller size, fewer steps or frames, or a GPU");
+        return 5;
+      }
+      std::string message = ex.what();
+      if (!invalid_input && runner_out_of_memory(runner.log_path)) {
+        if (message.find("memory") == std::string::npos) message += ": out of memory";
+        hint = model->params.contains("output_resolution") && inputs.contains("image")
+                 ? "use fewer pictures, or add --set output_resolution=768"
+                 : "free memory, or choose a smaller precision, size or length";
+      }
+      // A rejected request is not a runner failure: keep its error and hint last on stderr, without the log tail.
+      diagnostic(message, hint, invalid_input ? fs::path{} : runner.log_path);
+      return invalid_input ? 1 : 5;
     }
-    const std::string_view error = ex.what();
-    std::string hint = "see: multimodal show " + model->id + " for accepted inputs and parameters";
-    if (response_error && !response_error->hint.empty()) {
-      hint = response_error->hint;
-    } else if (error.starts_with("unsupported OmniVoice instruct items")) {
-      hint = "use comma-separated voice attributes such as female, young adult, moderate pitch, british accent";
-    } else if (connection_lost) {
-      hint = "the runner disconnected before completing inference; see the runner log";
-    } else if (error.find("FFmpeg") != std::string_view::npos) {
-      hint = "check that this runner was built with the required FFmpeg codec";
-    }
-    if (!invalid_input && error == "request deadline exceeded") {
-      diagnostic("the request took longer than 1 hour", "use a smaller size, fewer steps or frames, or a GPU");
-      return 5;
-    }
-    std::string message = ex.what();
-    if (!invalid_input && runner_out_of_memory(runner.log_path)) {
-      if (message.find("memory") == std::string::npos) message += ": out of memory";
-      hint = "free memory, or choose a smaller precision, size or length";
-    }
-    // A rejected request is not a runner failure: keep its error and hint last on stderr, without the log tail.
-    diagnostic(message, hint, invalid_input ? fs::path{} : runner.log_path);
-    return invalid_input ? 1 : 5;
+  }
+  if (result.load_s > 0) {
+    timings["load"] = result.load_s;
+    if (show_stages) stage("loaded", device_detail, result.load_s);
   }
   timings["first_output"] = result.first_output_s;
   if (show_stages) {
     const std::string mode = model->kind == "speech" ? "speaking" : model->kind == "transcription" ? "listening" : "generating";
-    const double generation_time = elapsed(generating);
+    const double generation_time = elapsed(generating) - result.load_s;
     if (model->kind == "speech") {
       std::ostringstream description;
       description << result.input_chars << (result.input_chars == 1 ? " char" : " chars");
@@ -694,7 +760,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   // Also with --quiet: without its seed, a result made with --seed -1 cannot be made again.
   if (result.random_seed && !options.json) std::cerr << "seed     " << *result.random_seed << '\n';
-  if (show_stages && !result.output_path.empty() && result.output_path != "-") {
+  for (const auto& [file, seed] : result.images)
+    if (show_stages) std::cerr << "wrote    " << file << "   seed " << seed << '\n';
+  if (show_stages && result.images.empty() && !result.output_path.empty() && result.output_path != "-") {
     std::cerr << "wrote    " << result.output_path;
     if (!result.summary.empty()) std::cerr << "   " << result.summary;
     std::cerr << '\n';
@@ -705,11 +773,16 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     auto json_result = run_report(*model, precision, device, timings,
                                   result.output_path.empty() ? json(nullptr) : json(result.output_path));
     json_result["cache_hit"] = !pull.downloaded;
+    if (server) json_result["server"] = address;
     if (result.sample_rate > 0) json_result["sample_rate"] = result.sample_rate;
     if (result.random_seed) json_result["seed"] = *result.random_seed;
+    for (const auto& [file, seed] : result.images) json_result["images"].push_back({{"output_path", file}, {"seed", seed}});
     if (!result.text.empty()) json_result["text"] = result.text;
     if (kept) json_result["input"] = options.positional;
     std::cout << json_result.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
+  } else if (!result.images.empty()) {
+    for (const auto& image : result.images) std::cout << image.first << '\n';
+    std::cout << std::flush;
   } else if (!result.output_path.empty() && result.output_path != "-") {
     std::cout << result.output_path << '\n' << std::flush;
   } else if (!result.text.empty()) {
@@ -826,6 +899,12 @@ int main(int argc, char** argv) {
     prepare_android_environment();
 #endif
     check_cpu();
+#if !defined(_WIN32) && !defined(__ANDROID__)
+    if (options.list_mics) {
+      list_microphones();
+      return 0;
+    }
+#endif
     if (options.command == "ps" || options.command == "stop") return ask_router(options);
     // --device iphone reads the catalog as the phone's package would, so a runner that ships only for other
     // platforms (cpu_platforms) is refused before anything is downloaded or copied.
@@ -841,6 +920,8 @@ int main(int argc, char** argv) {
       return mcp_main(catalog, home, release_files_dir(home));
     }
     std::signal(SIGINT, on_interrupt);
+    if (options.command == "listen")  // Ctrl-C ends the listening; a second one does not wait for the last words
+      std::signal(SIGINT, [](int) { if (stop_requested) std::_Exit(130); stop_requested = 1; });
     std::signal(SIGTERM, on_interrupt);
 #ifdef SIGBREAK
     std::signal(SIGBREAK, on_interrupt);
@@ -866,7 +947,7 @@ int main(int argc, char** argv) {
       else render_catalog(catalog, home, files, options);
       return 0;
     }
-    if (options.command == "run" && (!options.more.empty() || only_ending(utf8_path(options.output))))
+    if (options.command == "run" && !options.positional.empty() && (!options.more.empty() || only_ending(utf8_path(options.output))))
       return run_recordings(catalog, options, home, files);
     return run_model(catalog, options, home, files);
   } catch (const CliError& ex) {

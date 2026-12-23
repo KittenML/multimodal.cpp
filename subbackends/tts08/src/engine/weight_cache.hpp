@@ -26,21 +26,25 @@ inline void clear_packed_weight_cache()
     packed_weight_cache().clear();
 }
 
-inline SharedPackedWeightView share_host_packed_weight(const std::string& key, Buffer&& buffer)
+// The view (0 bytes: the first layer counts them) of a weight that a layer with the same key has already packed.
+inline bool find_shared_packed_weight(const std::string& key, SharedPackedWeightView& out)
 {
     auto& cache = packed_weight_cache();
     auto it = cache.find(key);
-    if (it != cache.end()) {
-        if (auto owner = it->second.lock()) {
-            return {
-                owner,
-                Buffer(owner->buffer.ptr(), 0, owner->buffer.where(), [](void*){})
-            };
-        }
-    }
+    if (it == cache.end()) return false;
+    auto owner = it->second.lock();
+    if (!owner) return false;
+    out = { owner, Buffer(owner->buffer.ptr(), 0, owner->buffer.where(), [](void*){}) };
+    return true;
+}
+
+inline SharedPackedWeightView share_host_packed_weight(const std::string& key, Buffer&& buffer)
+{
+    SharedPackedWeightView found;
+    if (find_shared_packed_weight(key, found)) return found;
 
     auto owner = std::make_shared<SharedPackedWeight>(std::move(buffer));
-    cache[key] = owner;
+    packed_weight_cache()[key] = owner;
     return {
         owner,
         Buffer(owner->buffer.ptr(), owner->buffer.bytes(), owner->buffer.where(), [](void*){})

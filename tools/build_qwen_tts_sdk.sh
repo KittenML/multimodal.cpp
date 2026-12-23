@@ -105,6 +105,13 @@ if [[ $backend == cuda || $backend == rocm || $backend == metal ]]; then
   # Talker KV cache grows from 256 positions instead of reserving 4,096 (448 MiB); opt-in encoder release.
   git -C "$source" apply "$tool_dir/qwen_tts_kv_grow.patch"
   git -C "$source" apply "$tool_dir/qwen_tts_release_encoders.patch"
+  if [[ $backend != metal ]]; then
+    # One request takes the memory of one, however large max_batch is: caches and codec lanes grow when another joins, a
+    # request without room on the card waits, and 5 s after the last one the extra memory goes back.
+    git -C "$source" apply "$tool_dir/qwen_tts_kv_sets.patch"
+    # CUDA graphs are recorded only while one request runs (the driver never gives their memory back); HIP records none.
+    git -C "$source/ggml" apply "$tool_dir/qwen_tts_ggml_cuda_trim.patch"
+  fi
 fi
 if [[ $backend == cuda ]]; then
   # Opt-in, off by default: MM_QWEN_TTS_CODEC_F32=1 keeps the F32 pack's codec conv kernels F32 (F32 direct conv_2d,

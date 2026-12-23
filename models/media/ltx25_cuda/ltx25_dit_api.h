@@ -21,6 +21,8 @@ typedef struct {
 // that program goes on. If the environment variable ED_LTX_STUCK_EXIT is set, the process then ends with that exit code.
 // memory_limit: most device memory the weights and buffers may use, 0 for no limit.
 ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, char* error, size_t error_size);
+// CUDA without WSL2: when all blocks fit, begin only reserves their memory, and the first ltx25_dit_velocity reads them
+// from the file. That call returns 1 if the file cannot be read.
 int ltx25_dit_begin(ltx25_dit*, const ltx25_request*);
 int ltx25_dit_for_small_cards(const ltx25_dit*);  // 1: it can leave part of the weights in host memory
 int ltx25_dit_weights(const ltx25_dit*);  // ggml_type of the blocks' matrices
@@ -32,7 +34,7 @@ int ltx25_dit_velocity(ltx25_dit*, int step, const float* x, float guidance, flo
 // them.
 void ltx25_dit_make_room(ltx25_dit*, size_t others);
 void ltx25_dit_release(ltx25_dit*);
-const char* ltx25_dit_message(const ltx25_dit*);  // why the last call failed, or what begin loaded
+const char* ltx25_dit_message(const ltx25_dit*);  // why the last call failed, or what begin loaded or reserved
 void ltx25_dit_close(ltx25_dit*);
 #ifdef __cplusplus
 }

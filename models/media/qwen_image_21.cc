@@ -9,6 +9,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <stdexcept>
+#include <string>
 
 namespace vc::media {
 namespace {
@@ -417,6 +418,17 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
     hidden = qwen_image_21_feed_forward(context, hidden, mod[2], mod[3], blocks[i].feed_forward, round_inputs);
   }
   return qwen_image_21_project_output(context, hidden, conditioning.embedding, timestep_indices, target_tokens, projection);
+}
+
+void qwen_image_21_matmul_precision(ggml_tensor* matmul, bool float_inputs, bool half_inputs,
+                                    const std::function<bool(const ggml_tensor*)>& runs) {
+  ggml_prec_set_acc(matmul, GGML_PREC_F32);
+  if (float_inputs) ggml_prec_set_src(matmul, GGML_PREC_F32, 1);
+  const auto type = matmul->src[0]->type;
+  if (!ggml_is_quantized(type) || runs(matmul)) return;
+  ggml_prec_set_src(matmul, half_inputs ? GGML_PREC_F16 : GGML_PREC_UNDEFINED, 1);
+  if (!half_inputs) ggml_prec_set_acc(matmul, GGML_PREC_UNDEFINED);
+  if (!runs(matmul)) throw std::runtime_error("this device cannot run Qwen Image with " + std::string(ggml_type_name(type)) + " weights");
 }
 
 ggml_tensor* qwen_image_21_bf16(ggml_context* context, ggml_tensor* value) {

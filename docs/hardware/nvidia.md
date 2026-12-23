@@ -70,6 +70,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Whisper large-v3-turbo | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 222 ms<br>**74.4 ms**<br>90.2 ms |
 | Parakeet TDT 0.6B v3 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **46.9 ms**<br>59.3 ms<br>93.6 ms |
 | Nemotron 3.5 ASR | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **46.0 ms**<br>89.0 ms<br>57.0 ms |
+| Nemotron 3.5 ASR | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **40.6 ms**<br>73.4 ms<br>55.0 ms |
+| Nemotron 3.5 ASR | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **36.5 ms**<br>81.0 ms<br>56.7 ms |
 | IndicConformer 600M | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **38.0 ms**<br>87.9 ms<br>48.4 ms |
 | Cohere Transcribe 2.0 | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **126 ms**<br>194 ms<br>546 ms |
 | Cohere Transcribe 2.0 Nano | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **80.5 ms**<br>113 ms<br>289 ms |

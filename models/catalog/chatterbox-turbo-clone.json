@@ -52,6 +52,7 @@
         "dtype": "fp32",
         "quant": "none",
         "default_voice": "default",
+        "max_chunk_chars": 300,
         "options": {"onnx_clone": true, "sentence_streaming": true}
       }
     }

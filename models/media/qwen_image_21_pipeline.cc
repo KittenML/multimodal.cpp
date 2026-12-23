@@ -89,8 +89,8 @@ Buffer allocate(ggml_context* context, ggml_backend_t backend) {
 // BF16 and runs the tensor-core GEMM with FP32 accumulation (cuBLAS/hipBLAS COMPUTE_32F) instead of widening the
 // weights and running an FP32 GEMM. Activation-by-activation products (attention) keep the FP32 flags.
 // float16_sums: products with an F16 weight and flash attention may add up products in F16 (fast_f16_sums.h).
-ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_inputs, bool cast_weights = false,
-                         std::span<ggml_tensor* const> extra_outputs = {}, bool bf16_weight_gemm = false,
+ggml_cgraph* build_graph(ggml_backend_t backend, ggml_context* context, ggml_tensor* output, bool float_inputs,
+                         bool cast_weights = false, std::span<ggml_tensor* const> extra_outputs = {}, bool bf16_weight_gemm = false,
                          size_t nodes = 8192, bool float16_sums = false) {
   const auto expand = [&] {
     auto* graph = ggml_new_graph_custom(context, nodes, false);
@@ -102,6 +102,7 @@ ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_
     }
     return graph;
   };
+  const bool rocm = std::string_view(ggml_backend_name(backend)).starts_with("ROCm");
   auto* graph = expand();
   for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
     auto* node = ggml_graph_node(graph, i);
@@ -109,8 +110,8 @@ ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_
       if (bf16_weight_gemm && node->src[0]->type == GGML_TYPE_BF16) continue;
       if (cast_weights && node->src[0]->type == GGML_TYPE_BF16)
         node->src[0] = ggml_cast(context, node->src[0], GGML_TYPE_F32);
-      ggml_prec_set_acc(node, GGML_PREC_F32);
-      if (float_inputs) ggml_prec_set_src(node, GGML_PREC_F32, 1);
+      qwen_image_21_matmul_precision(node, float_inputs, rocm,
+                                     [&](const auto* matmul) { return ggml_backend_supports_op(backend, matmul); });
     }
     if (float16_sums) allow_float16_sums(node), keep_group_input(node);
   }
@@ -370,7 +371,7 @@ class TextEncoder {
         weights_.upload(tensor, weights_.at(key), discard_converted_pages_);
       vision_ = std::move(loading);
     }
-    auto* graph = build_graph(operations.get(), features.embedded, false, false, features.deepstack);
+    auto* graph = build_graph(device, operations.get(), features.embedded, false, false, features.deepstack);
     Buffer storage(nullptr, &ggml_backend_buffer_free);
     Workspace workspace(nullptr, &ggml_gallocr_free);
     if (memory_ && vision_device_) {
@@ -484,7 +485,7 @@ class TextEncoder {
       const auto features = references.empty() ? std::span<ggml_tensor* const>{} : std::span<ggml_tensor* const>(deepstack);
       output = qwen3_vl_text_prefill(operations.get(), input, cosine, sine, mask, layers_, features);
     }
-    auto* graph = build_graph(operations.get(), output, false);
+    auto* graph = build_graph(device, operations.get(), output, false);
     auto storage = allocate(data.get(), device);
     auto workspace = allocate_graph(device, graph);
     std::vector<float> values;
@@ -657,7 +658,7 @@ class TextEncoder {
     auto* residual = ggml_dup_tensor(data.get(), inputs.hidden);
     std::vector<ggml_tensor*> deepstack;
     std::vector<ggml_cgraph*> additions;
-    const auto graph = [&](ggml_tensor* output) { return build_graph(ctx, output, true, false, {}, true, 1024); };
+    const auto graph = [&](ggml_tensor* output) { return build_graph(text_device_, ctx, output, true, false, {}, true, 1024); };
     if (!references.empty()) {
       for (size_t i = 0; i < references.front().deepstack.size(); ++i) {
         deepstack.push_back(ggml_dup_tensor(data.get(), inputs.hidden));
@@ -923,10 +924,10 @@ struct QwenImage21Pipeline::Model {
         block_outputs.push_back(branch.output);
         branches.push_back(branch);
       }
-      prefix_graph = build_graph(operations.get(), prefix_outputs.front(), float_denoise_inputs, cast_denoise_weights,
-                                 std::span(prefix_outputs).subspan(1), bf16_denoise_gemm);
-      block_graph = build_graph(operations.get(), block_outputs.front(), float_denoise_inputs, cast_denoise_weights,
-                                std::span(block_outputs).subspan(1), bf16_denoise_gemm);
+      prefix_graph = build_graph(backend, operations.get(), prefix_outputs.front(), float_denoise_inputs,
+                                 cast_denoise_weights, std::span(prefix_outputs).subspan(1), bf16_denoise_gemm);
+      block_graph = build_graph(backend, operations.get(), block_outputs.front(), float_denoise_inputs,
+                                cast_denoise_weights, std::span(block_outputs).subspan(1), bf16_denoise_gemm);
     }
     const auto predict_staged = [&](const Branch& branch) {
       return qwen_image_21_project_output(operations.get(), branch.hidden, branch.staged.embedding,
@@ -947,7 +948,7 @@ struct QwenImage21Pipeline::Model {
       return step_rounded(ctx, ggml_add(ctx, latents, step_rounded(ctx, ggml_mul(ctx, velocity, delta))));
     };
     auto* next = advance(operations.get(), target, prediction);
-    auto* graph = build_graph(operations.get(), next, float_denoise_inputs, cast_denoise_weights, captures,
+    auto* graph = build_graph(backend, operations.get(), next, float_denoise_inputs, cast_denoise_weights, captures,
                               bf16_denoise_gemm);
     Context cached_operations(nullptr, &ggml_free);
     ggml_cgraph* cached = nullptr;  // the cached-prefix step
@@ -971,7 +972,7 @@ struct QwenImage21Pipeline::Model {
           : qwen_image_21_transformer(ctx, nullptr, target_latents, nullptr, timesteps, target_timesteps, target_coordinates,
                 nullptr, target_tokens, transformer.projection(), transformer.blocks(), prefixes, {}, transpose_attention_values);
       cached_next = advance(ctx, target_latents, target_prediction);
-      cached = build_graph(ctx, cached_next, float_denoise_inputs, cast_denoise_weights);
+      cached = build_graph(backend, ctx, cached_next, float_denoise_inputs, cast_denoise_weights);
     }
     auto storage = allocate(data.get(), backend);
     Workspace workspace(nullptr, &ggml_gallocr_free);
@@ -1099,8 +1100,8 @@ struct QwenImage21Pipeline::Model {
       std::vector<ggml_cgraph*> blocks;
     };
     const auto graph = [&](std::span<ggml_tensor* const> outputs, size_t nodes) {
-      return build_graph(ctx, outputs.front(), float_denoise_inputs, cast_denoise_weights, outputs.subspan(1), bf16_denoise_gemm, nodes,
-                         float16_sums);
+      return build_graph(backend, ctx, outputs.front(), float_denoise_inputs, cast_denoise_weights, outputs.subspan(1),
+                         bf16_denoise_gemm, nodes, float16_sums);
     };
     std::vector<PrefixInput> prompts{prefix_input(data.get(), positive, blocks)};
     if (negative) prompts.push_back(prefix_input(data.get(), *negative, blocks));
@@ -1219,7 +1220,7 @@ struct QwenImage21Pipeline::Model {
     const auto staged_vae = acquire_vae();
     auto* input = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, extent.width, extent.height, 4);
     auto* output = vae.encode(operations.get(), input);
-    auto* graph = build_graph(operations.get(), output, true);
+    auto* graph = build_graph(backend, operations.get(), output, true);
     const auto placement = place_vae(data.get(), {&graph, 1});
     const size_t pixels = size_t(extent.width) * extent.height;
     std::vector<float> planar(pixels * 4);
@@ -1252,7 +1253,7 @@ struct QwenImage21Pipeline::Model {
       auto* base = vae.decode_base(ctx, input);
       auto* hidden = ggml_dup_tensor(data.get(), base);
       output = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, width * 16, height * 16, 4);
-      graphs.push_back(build_graph(ctx, ggml_cpy(ctx, base, hidden), true));
+      graphs.push_back(build_graph(backend, ctx, ggml_cpy(ctx, base, hidden), true));
       const int window = std::min(rows, strip + 2 * QwenImage21Vae::kDetailHalo);
       for (int first = 0; first < rows; first += strip) {
         const int start = std::clamp(first - QwenImage21Vae::kDetailHalo, 0, rows - window);
@@ -1262,12 +1263,12 @@ struct QwenImage21Pipeline::Model {
         const auto part = [&](ggml_tensor* image, int64_t row) {
           return ggml_view_3d(ctx, image, image->ne[0], count, 4, image->nb[1], image->nb[2], row * image->nb[1]);
         };
-        graphs.push_back(build_graph(ctx, ggml_cpy(ctx, part(detail, (first - start) * QwenImage21Vae::kDetailScale),
+        graphs.push_back(build_graph(backend, ctx, ggml_cpy(ctx, part(detail, (first - start) * QwenImage21Vae::kDetailScale),
                                                    part(output, first * QwenImage21Vae::kDetailScale)), true, false, {}, false, 1024));
       }
     } else {
       output = vae.decode(operations.get(), input);
-      graphs.push_back(build_graph(operations.get(), output, true));
+      graphs.push_back(build_graph(backend, operations.get(), output, true));
     }
     const auto placement = place_vae(data.get(), graphs);
     const size_t plane = size_t(width) * height;

@@ -218,9 +218,11 @@ class QwenImageBackend final : public Backend {
         *prepared = encode_ahead(prompt, settings, cancelled);
       };
     return queue_.submit(deadline, std::move(sink),
-                         [this, prepared, prompt = std::move(request.prompt), settings = std::move(settings),
-                          references = std::move(references), reference_tokens] {
-                           return generate(prompt, settings, references, reference_tokens, *prepared);
+                         [this, prepared, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
+                          references = std::move(references), reference_tokens]() mutable {
+                           return queue_.images(count, settings, [&] {
+                             return generate(prompt, settings, references, reference_tokens, *prepared);
+                           });
                          }, handle, std::move(prepare));
   }
 

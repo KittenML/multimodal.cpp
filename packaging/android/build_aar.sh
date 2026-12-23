@@ -9,7 +9,7 @@ SRC=$(cd "$(dirname "$0")/../.." && pwd)
 NDK=${ANDROID_NDK:?set ANDROID_NDK}
 BUILD=${BUILD:-$SRC/build/android}
 OUT=${OUT:-$SRC/dist}
-VER=${VER:-0.1.3}
+VER=${VER:-0.1.4}
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
