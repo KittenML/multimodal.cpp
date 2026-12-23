@@ -354,12 +354,19 @@ class TextEncoder {
     auto* sine = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, frequencies, 1, count);
     auto loading = vision_ ? nullptr : std::make_unique<VisionWeights>();
     auto& weights = vision_ ? *vision_ : *loading;
+    // CUDA and ROCm keep the published BF16 matrices: with FP32 sums their products widen one matrix at a time, which is
+    // exact, for half the memory of FP32 weights. Vectors stay FP32, as the norms read them.
+    const std::string_view registry = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(device)));
+    const bool stored_matrices = registry == "CUDA" || registry == "ROCm";
     const auto features = minimax_h3_vision(operations.get(), patches, positional, cosine, sine, [&](const std::string& key) {
       const auto found = weights.tensors.find(key);
-      if (found != weights.tensors.end()) return found->second;
-      if (!loading) throw std::runtime_error("missing prepared Qwen Image vision weight " + key);
-      auto* tensor = weights_.tensor(weights.context.get(), key, GGML_TYPE_F32);
-      weights.tensors.emplace(key, tensor);
+      ggml_tensor* tensor = found != weights.tensors.end() ? found->second : nullptr;
+      if (!tensor) {
+        if (!loading) throw std::runtime_error("missing prepared Qwen Image vision weight " + key);
+        const auto& stored = weights_.at(key);
+        tensor = weights_.tensor(weights.context.get(), key, stored_matrices && stored.dimensions > 1 ? stored.type : GGML_TYPE_F32);
+        weights.tensors.emplace(key, tensor);
+      }
       return tensor;
     }, false, is_cpu_backend(device));
     if (loading) {
