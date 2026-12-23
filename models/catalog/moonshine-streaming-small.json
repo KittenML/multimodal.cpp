@@ -32,6 +32,18 @@
       "type": "string",
       "flag": "--language",
       "server": "language"
+    },
+    "timestamps": {
+      "type": "enum",
+      "values": [
+        "segment"
+      ],
+      "server": "timestamp_granularities[]"
+    },
+    "vad": {
+      "type": "bool",
+      "default": false,
+      "server": "vad"
     }
   },
   "outputs": {
@@ -74,6 +86,33 @@
         "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-f32.gguf",
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "f32",
+        "quant": "none"
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "Moonshine-Streaming-GGUF/moonshine-streaming-small-bf16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "moonshine-streaming-small",
+        "backend": "multimodal",
+        "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-bf16.gguf",
+        "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
+        "dtype": "bf16",
         "quant": "none"
       }
     },
@@ -135,7 +174,9 @@
   "features": {
     "transcription": "now",
     "long_audio": "now",
+    "timestamps": "now",
     "stream": "now",
+    "vad": "now",
     "batch": "now"
   }
 }

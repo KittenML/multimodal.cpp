@@ -19,7 +19,7 @@ multimodal serve
 
 ### Transcription
 
-`multimodal run` and the HTTP API take files up to 25 MB, about 13 minutes of 16 kHz WAV. Recordings over 60 seconds are split into parts.
+A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address. Recordings over 60 seconds are split into parts.
 
 ```sh
 multimodal run moonshine-streaming-tiny speech.wav
@@ -37,6 +37,20 @@ Give Moonshine up to 16 recordings at once. It returns one transcript per record
 
 ```sh
 multimodal run moonshine-streaming-tiny --in audio=speech.wav --in audio=speech.wav
+```
+
+### Subtitles and silence
+
+Write subtitles with one time span for each part of the recording. `vad` gives the model only the speech, which helps with long silences and noise.
+
+```sh
+multimodal run moonshine-streaming-tiny speech.wav -o speech.srt
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=moonshine-streaming-tiny -F file=@speech.wav \
+  -F vad=true -F response_format=srt
 ```
 
 ### Streaming
@@ -63,6 +77,6 @@ Text arrives each time the speaker pauses, or after 20 seconds without a pause.
 
 ## Precisions and memory
 
-Each size comes as `f32` (the default), `f16` and `q8_0`. It runs on Linux x86-64, on a CPU or with CUDA. The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
+Each size comes as `f32` (the default), `bf16`, `f16` and `q8_0`. It runs on Linux x86-64, on a CPU or with CUDA. The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
 
 [Build from source](../build.md)

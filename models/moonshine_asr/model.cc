@@ -183,7 +183,11 @@ struct Model::Impl {
   std::vector<bool> special;
   std::vector<std::pair<int, int>> windows;  // distinct (past, future) attention windows
   ggml_tensor *embedder, *conv1, *conv1_bias, *conv2, *conv2_bias, *final_norm;
-  ggml_tensor *embed, *position, *project = nullptr, *decoder_norm, *head;
+  // The token embeddings stay in host memory: a step needs one row a slot, so the table is not copied to the device.
+  const uint8_t* embed = nullptr;
+  ggml_type embed_type = GGML_TYPE_F32;
+  size_t embed_row = 0;
+  ggml_tensor *position, *project = nullptr, *decoder_norm, *head;
   std::vector<EncoderLayer> encoder;
   std::vector<DecoderLayer> decoder;
 
@@ -320,7 +324,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
     encoder.push_back(l);
   }
   final_norm = vector("encoder.final_norm.gamma", E);
-  embed = tensor("decoder.embed_tokens.weight", D, vocab);
+  ggml_tensor* table = tensor("decoder.embed_tokens.weight", D, vocab);
   position = tensor("decoder.pos_emb.weight", E, max_positions);
   if (E != D) project = tensor("decoder.proj.weight", E, D);
   for (int i = 0; i < dec.layers; ++i) {
@@ -366,6 +370,13 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
     fail("tensor data is missing");
   };
   log_k = values(compression)[0];
+  embed_type = table->type;
+  if (embed_type != GGML_TYPE_F32 && !ggml_get_type_traits(embed_type)->to_float) fail("unsupported embedding type");
+  embed_row = ggml_row_size(embed_type, D);
+  for (const auto& [t, at] : placed) {
+    if (t == table) embed = mapping->data + at;
+  }
+  table->data = const_cast<uint8_t*>(embed);  // ggml leaves a tensor that has data out of the device buffer
   // The encoder's LayerNorms scale by gamma + 1.
   std::vector<std::vector<float>> gains;
   std::vector<ggml_tensor**> gain_of;
@@ -384,7 +395,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
     weights = ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping->size - data, largest);
     if (!weights) fail("cannot wrap the mapped weights");
     for (const auto& [t, at] : placed) {
-      if (ggml_backend_tensor_alloc(weights, t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
+      if (t != table && ggml_backend_tensor_alloc(weights, t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
     }
     const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
         ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
@@ -395,7 +406,9 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
     weights = ggml_backend_alloc_ctx_tensors(meta, backend);
     prefault.join();
     if (!weights) throw std::bad_alloc();
-    for (const auto& [t, at] : placed) ggml_backend_tensor_set(t, mapping->data + at, 0, ggml_nbytes(t));
+    for (const auto& [t, at] : placed) {
+      if (t != table) ggml_backend_tensor_set(t, mapping->data + at, 0, ggml_nbytes(t));
+    }
   }
   ggml_backend_buffer_set_usage(weights, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
@@ -408,8 +421,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
     *gain_of[i] = made[i];
   }
   if (gpu) {
-    ggml_backend_synchronize(backend);
-    mapping.reset();
+    ggml_backend_synchronize(backend);  // the mapping stays, for the embedding rows
   } else {
     // Read the rest of the file in order while the first request is on its way.
     mapping->reader = std::jthread([m = mapping.get()](std::stop_token stop) { m->touch(stop); });
@@ -537,7 +549,7 @@ void Model::Impl::build_step(int batch, int length, int states) {
     ggml_set_input(t);
     return t;
   };
-  g.in[0] = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, B));                // tokens
+  g.in[0] = input(ggml_new_tensor_2d(c, GGML_TYPE_F32, D, B));             // the last token's embedding
   g.in[1] = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, B));                // positions
   g.in[2] = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, N * B));            // self cache rows
   g.in[3] = input(ggml_new_tensor_4d(c, GGML_TYPE_F16, length, 1, 1, B));  // self mask
@@ -560,7 +572,7 @@ void Model::Impl::build_step(int batch, int length, int states) {
     return ggml_reshape_2d(c, a, H * N, B);
   };
 
-  ggml_tensor* x = ggml_get_rows(c, embed, g.in[0]);
+  ggml_tensor* x = g.in[0];
   for (int i = 0; i < dec.layers; ++i) {
     const DecoderLayer& l = decoder[i];
     auto* y = norm(l.norm1, x);
@@ -692,11 +704,15 @@ void Model::step(std::span<const int> active, int32_t* tokens) {
   Graph& g = p.step_graph;
   if (g.shape[0] != B || g.shape[1] != length || g.shape[2] != T) p.build_step(B, length, T);
 
-  std::vector<int32_t> token(B, 0), pos(B, 0), rows(static_cast<size_t>(p.dec.heads) * B), out(B);
+  std::vector<int32_t> pos(B, 0), rows(static_cast<size_t>(p.dec.heads) * B), out(B);
+  std::vector<float> embedded(static_cast<size_t>(p.dec.width) * B, 0.f);
   std::vector<uint16_t> self(static_cast<size_t>(length) * B, 0xfc00), cross(static_cast<size_t>(T) * B, 0xfc00);
   for (int b = 0; b < B; ++b) self[static_cast<size_t>(b) * length] = cross[static_cast<size_t>(b) * T] = 0;
   for (int s : active) {
-    token[s] = p.slots[s].token;
+    const uint8_t* row = p.embed + p.embed_row * p.slots[s].token;
+    float* into = embedded.data() + static_cast<size_t>(p.dec.width) * s;
+    if (p.embed_type == GGML_TYPE_F32) std::memcpy(into, row, p.embed_row);
+    else ggml_get_type_traits(p.embed_type)->to_float(row, into, p.dec.width);
     pos[s] = p.slots[s].pos;
     std::fill_n(self.begin() + static_cast<size_t>(s) * length, pos[s] + 1, uint16_t{0});
     std::fill_n(cross.begin() + static_cast<size_t>(s) * T, p.slots[s].states, uint16_t{0});
@@ -707,7 +723,7 @@ void Model::step(std::span<const int> active, int32_t* tokens) {
   const auto set = [](ggml_tensor* t, const auto& data) {
     ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(data[0]));
   };
-  set(g.in[0], token);
+  set(g.in[0], embedded);
   set(g.in[1], pos);
   set(g.in[2], rows);
   set(g.in[3], self);

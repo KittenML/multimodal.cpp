@@ -78,7 +78,7 @@ def main():
             value = f.get_tensor(name).float().numpy()
             short = name.removeprefix("model.")
             kind = matrix
-            if value.ndim < 2 or "embed_tokens" in name or "pos_emb" in name:
+            if value.ndim < 2 or "pos_emb" in name:
                 kind = gguf.GGMLQuantizationType.F32
             elif ".conv" in name and kind == gguf.GGMLQuantizationType.Q8_0:
                 kind = gguf.GGMLQuantizationType.F16  # ggml has no quantized convolution
