@@ -342,7 +342,10 @@ void PackFile::prefetch(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
       auto* chunk = const_cast<uint8_t*>(mapped_) + at;
 #ifdef MADV_POPULATE_READ
       // Mapping the pages as well as reading them spares the first transcription a page fault per page.
-      if (::madvise(chunk, bytes, MADV_POPULATE_READ) == 0) continue;
+      ++populating_;
+      const bool mapped = !released_ && ::madvise(chunk, bytes, MADV_POPULATE_READ) == 0;
+      --populating_;
+      if (mapped) continue;
 #endif
       const size_t count = (bytes + page - 1) / page;
       if (::mincore(reinterpret_cast<char*>(chunk), bytes, resident.data()) == 0 &&
@@ -368,8 +371,8 @@ void PackFile::release(const void* data, size_t bytes) {
   const auto* begin = static_cast<const uint8_t*>(data);
   // Outside a file mapping MADV_DONTNEED would zero the memory.
   if (!mapped_ || begin < mapped_ || begin + bytes > mapped_ + size_) return;
-  for (auto& thread : prefetchers_) thread.join();
-  prefetchers_.clear();
+  released_ = true;
+  while (populating_) std::this_thread::yield();
   const auto page = static_cast<uintptr_t>(::sysconf(_SC_PAGESIZE));
   const uintptr_t from = (reinterpret_cast<uintptr_t>(begin) + page - 1) / page * page;
   const uintptr_t to = reinterpret_cast<uintptr_t>(begin + bytes) / page * page;
