@@ -132,6 +132,13 @@ std::string device_name(std::string_view backend) {
   return "CPU";
 }
 
+std::string build_backend() {
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for a GPU package
+  if (const char* value = std::getenv("MULTIMODAL_TEST_BACKEND")) return value;
+#endif
+  return MM_BUILD_BACKEND;
+}
+
 std::string command_output(std::string command) {
 #ifdef _WIN32
   command += " 2>NUL";
@@ -438,7 +445,7 @@ CliOptions parse_cli(int argc, char** argv) {
 }
 
 Device select_device(const std::string& requested, const Model* model, std::string_view tag) {
-  const std::string build = MM_BUILD_BACKEND;
+  const std::string build = build_backend();
   Device result;
   if (iphone::requested(requested)) {
     // The phone's GPU (Metal) when the model has a Metal precision, otherwise its CPU. Catalog CPU options resolve
@@ -557,6 +564,62 @@ std::optional<bool> architecture_fits(const Precision& precision, const Device& 
 }
 
 }  // namespace
+
+const std::vector<Choice>& device_choices() {
+  static const std::vector<Choice> choices = [] {
+    const auto build = build_backend();
+    const auto set = [](const char* name) { return std::getenv(name) != nullptr; };
+    std::vector<Choice> found;
+    // With a list of visible GPUs set, what cuda:N stands for is unknown here, so no GPU is offered by name.
+    if (build == "cuda" && !set("CUDA_VISIBLE_DEVICES")) {
+      std::istringstream rows(command_output("nvidia-smi --query-gpu=uuid,memory.total,name --format=csv,noheader,nounits"));
+      for (std::string row; std::getline(rows, row);) {
+        const auto memory = row.find(", "), name = row.find(", ", memory + 2);
+        if (name == std::string::npos) continue;
+        found.push_back({"cuda:" + std::to_string(found.size()), row.substr(name + 2), row.substr(0, memory),
+                         std::atof(row.c_str() + memory + 2) / 1024});
+      }
+    }
+#ifdef __linux__
+    if (const auto hip = build == "rocm" && !set("HIP_VISIBLE_DEVICES") && !set("ROCR_VISIBLE_DEVICES") ? open_hip() : nullptr) {
+      const auto count = reinterpret_cast<int (*)(int*)>(dlsym(hip, "hipGetDeviceCount"));
+      for (int i = 0, total = 0; count && count(&total) == 0 && i < total; ++i) {
+        const Device device{"rocm", "ROCm", "rocm:" + std::to_string(i), i};
+        found.push_back({device.name, hardware_name(device), std::to_string(i), rocm_total_memory(i).value_or(0)});
+      }
+    }
+#endif
+    if (build == "metal") found.push_back({"metal", hardware_name({"metal", "Metal", "metal"}), ""});
+    found.push_back({"cpu", hardware_name({"cpu", "CPU", "cpu"}), ""});
+    return found;
+  }();
+  return choices;
+}
+
+Device chosen_device(const std::string& requested) {
+  if (iphone::requested(requested)) throw CliError(2, "a request cannot choose an iPhone", "leave out device");
+  auto device = select_device(requested);
+  const auto& choices = device_choices();
+  const auto found = std::find_if(choices.begin(), choices.end(),
+                                  [&](const Choice& choice) { return choice.id == device.name; });
+  if (found == choices.end()) {
+    std::vector<std::string> ids;
+    for (const auto& choice : choices) ids.push_back(choice.id);
+    throw CliError(2, "this computer has no device '" + requested + "'", "use " + joined(ids, " or "));
+  }
+  // Not every runner takes a GPU's number, and CUDA counts the fastest GPU first while nvidia-smi, which names them,
+  // counts by slot. So the runner sees the chosen GPU only; GPU 0 of equal cards is where it goes by itself.
+  const bool equal = std::all_of(choices.begin(), choices.end() - 1,  // the last one is the processor
+                                 [&](const Choice& choice) { return choice.name == choices.front().name; });
+  if (device.backend != "cpu" && (device.index > 0 || !equal)) device.visible = found->uuid;
+  return device;
+}
+
+bool runs_on(const Precision& precision, const Device& device) {
+  std::error_code error;
+  return contains(precision.backends, device.backend) && architecture_fits(precision, device) != false &&
+         fs::is_regular_file(runner_binary(precision.runner, device.backend), error);
+}
 
 const Precision& select_precision(const Model& model, std::string_view tag, const Device& device,
                                   std::string_view display_id) {
@@ -757,6 +820,11 @@ json system_info(const Device& device, const fs::path& home) {
     result["device"]["name"] = hardware_name(device);
     if (const auto memory = gpu_memory(device)) result["device"]["memory_gb"] = gb(memory->total * gib_in_gb * 1e9);
     if (const auto ram = total_ram()) result["ram_gb"] = gb(static_cast<double>(ram));
+    for (const auto& choice : device_choices()) {
+      json one = {{"id", choice.id}, {"name", choice.name}};
+      if (choice.memory_gb > 0) one["memory_gb"] = gb(choice.memory_gb * gib_in_gb * 1e9);
+      result["devices"].push_back(std::move(one));
+    }
     return result;
   }();
   auto result = hardware;

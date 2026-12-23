@@ -152,6 +152,7 @@ std::string pull_hint(const Model& model, const Precision& precision, const Devi
 
 class RunnerPool {
   struct Slot {
+    std::string id, device;  // model:precision, and the device that this copy of it is on
     std::optional<RunnerHandle> runner;
     Clock::time_point last_used;
     double memory_gb = 0;
@@ -195,17 +196,21 @@ class RunnerPool {
     return lease;
   }
 
-  std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, socket_t client,
+  std::shared_ptr<Lease> admit(const Model& model, const Precision& precision, const Device& device, socket_t client,
                                std::shared_ptr<Lease> lease = {}) {
     if (!lease) lease = std::make_shared<Lease>(*this);
-    const std::string key = model.id + ":" + precision.tag;
+    const std::string id = model.id + ":" + precision.tag;
     std::lock_guard lock(mutex_);
     check_open();
     if (lease->selecting) {
       --waiting_;
       lease->selecting = false;
     }
-    Slot& slot = slots_[key];
+    // shortcut: --max-memory stays one total, so a processor copy takes room from a card's; split it per device
+    // when that unloads models that would have fitted.
+    Slot& slot = slots_[id + ' ' + device.name + ' ' + device.visible];
+    slot.id = id;
+    slot.device = device.name;
     if (!open(slot) || !slot.waiters.empty()) {
       if (waiting_ >= queue_limit_) overloaded();
       lease->waiter = slot.waiters.insert(slot.waiters.end(), client);
@@ -236,7 +241,8 @@ class RunnerPool {
       changed_.notify_all();  // the next waiter may fit too
     }
 
-    changed_.wait(lock, [&] { return !slot.loading; });  // two requests can find that the runner has died
+    // Two requests can find that the runner has died. Files that are being deleted load on no device.
+    changed_.wait(lock, [&] { return !slot.loading && !removing_.contains(slot.id); });
     check_open();
     if (slot.runner && runner_alive(*slot.runner)) {
       start = "warm";
@@ -273,9 +279,11 @@ class RunnerPool {
       try {
         const auto dir = options_.home / "runners";
         fs::create_directories(dir);
-        const auto path = dir / (config_prefix_ + model.id + "-" + precision.tag + ".json");
+        const auto path = dir / (config_prefix_ + model.id + "-" + precision.tag + "-" + device.backend +
+                                 std::to_string(device.index) + (device.visible.empty() ? "" : "-only") + ".json");
         auto config = runner_config(model, precision, device.backend, files);
-        select_gpu(config, device.backend, device.index);
+        const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
+        select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
@@ -300,8 +308,10 @@ class RunnerPool {
         slot.seats = model.kind == "image" ? entry.value("max_inflight", 1) : 1;
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
-              ? "ROCm" + std::to_string(device.index) : device.backend;
+              ? "ROCm" + std::to_string(index) : device.backend;
         }
+        if (!device.visible.empty())
+          options.environment[device.backend == "cuda" ? "CUDA_VISIBLE_DEVICES" : "HIP_VISIBLE_DEVICES"] = device.visible;
         for (bool retried = false;; retried = true) {
           try {
             auto runner = start_runner(precision.runner, path, options);
@@ -352,12 +362,12 @@ class RunnerPool {
   json loaded() {
     std::lock_guard lock(mutex_);
     json listing = json::array();
-    for (const auto& [key, slot] : slots_) {
+    for (const auto& [_, slot] : slots_) {
       // Memory is reserved from the start of a load to the end of an unload.
       if (!slot.runner && !(slot.memory_gb > 0)) continue;
       const char* state = slot.unloading ? "unloading" : !slot.runner ? "loading"
                           : !slot.phone && !runner_alive(*slot.runner) ? "exited" : idle(slot) ? "idle" : "busy";
-      json entry = {{"id", key}, {"object", "model"},
+      json entry = {{"id", slot.id}, {"object", "model"}, {"device", slot.device},
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
                     {"state", state}};
       if (const auto ram = slot.runner ? runner_ram(*slot.runner) : 0) entry["ram_gb"] = std::round(ram / 1e6) / 1e3;
@@ -373,33 +383,35 @@ class RunnerPool {
   // Unloads the idle runners of `model` or `model:precision`. A busy runner is left alone and reported.
   json stop(const std::string& selector) {
     std::unique_lock lock(mutex_);
-    const auto wanted = [&](const std::string& key) { return key == selector || key.starts_with(selector + ':'); };
+    const auto wanted = [&](const Slot& slot) { return slot.id == selector || slot.id.starts_with(selector + ':'); };
     // A runner on its way out (expiry, eviction, --keep-alive 0) is not answering anything: let it finish first.
     changed_.wait(lock, [&] {
       return std::none_of(slots_.begin(), slots_.end(),
-                          [&](const auto& entry) { return entry.second.unloading && wanted(entry.first); });
+                          [&](const auto& entry) { return entry.second.unloading && wanted(entry.second); });
     });
     check_open();
-    json busy = json::array();
-    for (const auto& [key, slot] : slots_) {
-      if (wanted(key) && !idle(slot) && (slot.busy || !slot.waiters.empty())) busy.push_back(key);
+    std::set<std::string> busy;
+    for (const auto& [_, slot] : slots_) {
+      if (wanted(slot) && !idle(slot) && (slot.busy || !slot.waiters.empty())) busy.insert(slot.id);
     }
     return {{"unloaded", unload_idle(lock, wanted)}, {"busy", std::move(busy)}};
   }
 
-  // Runs `action` while this model has no runner. Requests for it wait until the action is done.
+  // Runs `action` while this model has no runner on any device. Requests for it wait until the action is done.
   template <typename Action>
   void while_unloaded(const std::string& key, const Action& action) {
     std::unique_lock lock(mutex_);
     check_open();
-    Slot& slot = slots_[key];
-    if (slot.runner || slot.busy || !slot.waiters.empty() || slot.memory_gb > 0)
+    const bool loaded = std::any_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
+      const Slot& slot = entry.second;
+      return slot.id == key && (slot.runner || slot.busy || !slot.waiters.empty() || slot.memory_gb > 0);
+    });
+    if (loaded || !removing_.insert(key).second)
       throw ServeError{409, key + " is loaded", "unload it first: multimodal stop " + key, "model_loaded"};
-    slot.busy = true;
     lock.unlock();
     const auto release = wire::scope_exit([&] {
       lock.lock();
-      slot.busy = false;
+      removing_.erase(key);
       changed_.notify_all();
     });
     action();
@@ -437,14 +449,14 @@ class RunnerPool {
     changed_.notify_all();
   }
 
-  // Unloads every idle runner whose key passes `wanted` and returns those keys.
+  // Unloads every idle runner whose slot passes `wanted` and returns their models.
   template <typename Wanted>
-  std::vector<std::string> unload_idle(std::unique_lock<std::mutex>& lock, const Wanted& wanted) {
-    std::vector<std::string> keys;
+  std::set<std::string> unload_idle(std::unique_lock<std::mutex>& lock, const Wanted& wanted) {
+    std::set<std::string> ids;
     std::vector<Slot*> victims;
-    for (auto& [key, slot] : slots_) {
-      if (!idle(slot) || !wanted(key)) continue;
-      keys.push_back(key);
+    for (auto& [_, slot] : slots_) {
+      if (!idle(slot) || !wanted(slot)) continue;
+      ids.insert(slot.id);
       victims.push_back(&slot);
     }
     // Claim the idle runners before unload releases the mutex to stop each process.
@@ -454,11 +466,11 @@ class RunnerPool {
       slot->busy = false;
       changed_.notify_all();
     }
-    return keys;
+    return ids;
   }
 
   bool evict_idle(std::unique_lock<std::mutex>& lock) {
-    return !unload_idle(lock, [](const std::string&) { return true; }).empty();
+    return !unload_idle(lock, [](const Slot&) { return true; }).empty();
   }
 
   void reserve(Slot& slot, double memory, const std::string& key,
@@ -532,6 +544,7 @@ class RunnerPool {
   std::mutex mutex_;
   std::condition_variable changed_;
   std::map<std::string, Slot> slots_;
+  std::set<std::string> removing_;  // models whose files are being deleted
   std::atomic<bool> closing_{false};
   const size_t queue_limit_ = queue_limit();
   size_t waiting_ = 0;
@@ -822,10 +835,20 @@ json proxy_json(const httplib::Request& request) {
     return body;
 }
 
-std::string request_model(const httplib::Request& request) {
+// The "device" that a request names, in its JSON body, its form or the first message of a WebSocket.
+std::string named_device(const json& fields) {
+    const auto found = fields.find("device");
+    if (found == fields.end() || found->is_null()) return {};
+    if (!found->is_string()) invalid_proxy_input("device must be a string", "see the devices at GET /v1/models");
+    return found->get<std::string>();
+}
+
+// The model that a request names, and in `device` the hardware, or "".
+std::string request_model(const httplib::Request& request, std::string* device = nullptr) {
     if (request.method == "GET") {
         if (request.get_param_value_count("model") > 1)
             invalid_proxy_input("multiple model query parameters", "send exactly one model parameter");
+        if (device) *device = request.get_param_value("device");
         return request.get_param_value("model");
     }
     std::string model;
@@ -833,10 +856,12 @@ std::string request_model(const httplib::Request& request) {
         const auto [begin, end] = request.files.equal_range("model");
         if (begin != end && std::next(begin) == end && begin->second.filename.empty())
             model = begin->second.content;
+        if (device && request.has_file("device")) *device = request.get_file_value("device").content;
     } else {
         const auto body = proxy_json(request);
         if (const auto value = body.find("model"); value != body.end() && value->is_string())
             model = value->get<std::string>();
+        if (device) *device = named_device(body);
     }
     if (model.empty())
         invalid_proxy_input("a single model ID is required", "choose a model from GET /v1/models");
@@ -903,6 +928,8 @@ json image_form(const httplib::Request& request) {
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
             images.push_back(httplib::detail::base64_encode(field.content));
+        } else if (name == "device") {
+            continue;  // the router's own field
         } else if (name == "mask") {
             invalid_proxy_input("masks are not supported", "describe the change in the prompt");
         } else if (!field.filename.empty()) {
@@ -1182,7 +1209,7 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
     if (!inputs.is_object() || !given.is_object())
         invalid_proxy_input("inputs and params must be JSON objects", "send inputs by role and params by name");
     if (model.kind == "image" || model.kind == "video") {
-        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params"};
+        static constexpr std::array accepted{"model", "task", "prompt", "inputs", "params", "device"};
         for (const auto& [key, value] : body.items()) {
             const bool no_effect = value.is_null() || key == "user" || (key == "stream" && value == false) ||
                                    (key == "n" && value == 1) || (key == "response_format" && value == "b64_json");
@@ -1375,7 +1402,8 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                 const auto amp = query.find('&');
                 const auto part = query.substr(0, amp);
                 const auto key = part.substr(0, part.find('='));
-                if (!part.empty() && httplib::detail::decode_url(std::string(key), true) != "model") {
+                const auto decoded = httplib::detail::decode_url(std::string(key), true);
+                if (!part.empty() && decoded != "model" && decoded != "device") {
                     upstream += '&';
                     upstream += part;
                 }
@@ -1394,6 +1422,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         httplib::MultipartFormDataItems form;
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
+            if (key == "device") continue;
             if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
@@ -1407,6 +1436,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     }
     auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
     body["model"] = model.server_model;
+    body.erase("device");
     if (const auto voice = speech ? saved_for(model, body) : std::nullopt) {
         const auto copied = voice_fields(model);
         body.erase("voice");
@@ -2090,7 +2120,8 @@ struct SelectedRequest {
     std::string server_model;
 };
 
-using WebsocketSelector = std::function<std::optional<SelectedRequest>(std::string_view, httplib::Response&)>;
+using WebsocketSelector =
+    std::function<std::optional<SelectedRequest>(std::string_view, const std::string&, httplib::Response&)>;
 using FrameMask = std::array<unsigned char, 4>;
 
 std::string websocket_accept(std::string_view key) {
@@ -2275,7 +2306,15 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
         return websocket_error(client, error);
     }
 
-    auto selection = select((*options)["model"].get_ref<const std::string&>(), error);
+    std::string device;
+    try {
+        device = named_device(*options);
+    } catch (const ServeError& ex) {
+        error_response(error, ex.status, ex.message, ex.hint, ex.code);
+        return websocket_error(client, error);
+    }
+    options->erase("device");
+    auto selection = select((*options)["model"].get_ref<const std::string&>(), device, error);
     if (!selection) return websocket_error(client, error);
     (*options)["model"] = selection->server_model;
     request.headers.erase("Sec-WebSocket-Extensions");
@@ -2555,15 +2594,49 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
     return pulled;
   };
-  server.Get("/v1/models", [&](const auto&, auto& res) {
+  // Where a request runs: the device it names, or the one that serve was started with.
+  const auto device_for = [&](const std::string& asked, const Model* model, std::string_view tag = {}) {
+    if (asked.empty()) return select_device(args.device, model, tag);
+    if (iphone::requested(args.device))
+      throw ServeError{400, "this server's models run on the iPhone", "leave out device", "invalid_request"};
+    return chosen_device(asked);
+  };
+  const auto respond = [](httplib::Response& res, const auto& action) {
+    try {
+      action();
+    } catch (const ServeError& ex) {
+      if (ex.code == "server_overloaded") res.set_header("Retry-After", "1");
+      error_response(res, ex.status, ex.message, ex.hint, ex.code);
+    } catch (const CliError& ex) {
+      error_response(res, 400, ex.what(), ex.hint, ex.code == 2 ? "precision_unavailable" : "invalid_request");
+    } catch (const RunnerError& ex) {
+      request_log.runner_log = ex.log_path;
+      error_response(res, 503, ex.what(), ex.hint.empty() ? "check the runner installation and its log on the router host" : ex.hint,
+                     "runner_load_failed");
+    } catch (const std::exception& ex) {
+      error_response(res, 500, ex.what(), "check the router configuration and logs", "router_error");
+    }
+  };
+  // With ?device= the models are listed as that device sees them.
+  server.Get("/v1/models", [&](const auto& req, auto& res) { respond(res, [&] {
+    const auto asked = req.get_param_value("device");
+    std::vector<Device> choices;
+    if (!iphone::requested(args.device))
+      for (const auto& choice : device_choices()) choices.push_back(select_device(choice.id));
     json listing = json::array();
     for (const auto* model : catalog.all()) {
       auto pulled = pulled_precisions(*model);
-      const auto device = select_device(args.device, model);
-      json precisions = json::array();
+      const auto device = device_for(asked, model);
+      json precisions = json::array(), devices = json::array();
+      for (const auto& choice : choices) {
+        if (std::any_of(model->precisions.begin(), model->precisions.end(),
+                        [&](const auto& entry) { return runs_on(entry.second, choice); }))
+          devices.push_back(choice.name);
+      }
       for (const auto& [tag, precision] : model->precisions) {
-        json entry = {{"id", tag}, {"available", std::find(precision.backends.begin(), precision.backends.end(),
-                                                           device.backend) != precision.backends.end()}};
+        json entry = {{"id", tag}, {"available", asked.empty()
+            ? std::find(precision.backends.begin(), precision.backends.end(), device.backend) != precision.backends.end()
+            : runs_on(precision, device)}};
         if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
         else if (const auto bytes = download_size(precision.files)) {
           auto missing = precision.files;  // precisions share files
@@ -2581,7 +2654,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
                     {"name", model->name}, {"pulled", !pulled.empty()},
                     {"pulled_precisions", std::move(pulled)}, {"precisions", std::move(precisions)},
-                    {"device", device.name},
+                    {"device", device.name}, {"devices", std::move(devices)},
                     {"license", model->license}, {"gated", model->gated}};
       try {
         entry["default_precision"] = select_precision(*model, "", device).tag;
@@ -2591,7 +2664,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       listing.push_back(std::move(entry));
     }
     json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
-  });
+  }); });
   // Open WebUI and other OpenAI-style clients fill their voice picker from this route.
   server.Get("/v1/audio/voices", [&](const auto& req, auto& res) {
     const auto wanted = req.get_param_value("model");
@@ -2665,16 +2738,17 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
     return {model, tag};
   };
-  const auto select = [&](const httplib::Request& req, std::string_view selector,
+  const auto select = [&](const httplib::Request& req, std::string_view selector, const std::string& asked,
                           std::shared_ptr<RunnerPool::Lease> session = {}) -> PendingRequest {
     const auto [model, tag] = named(selector);
-    auto device = select_device(args.device, model, tag);
+    auto device = device_for(asked, model, tag);
     const auto& precision = select_precision(*model, tag, device);
     check_phone_precision(*model, precision, device, model->id);
+    if (!asked.empty()) check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
     auto forward = map_request(req, *model, precision, !device.phone.empty());
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
-    auto lease = runners.admit(*model, precision, downstream_stream->socket(), std::move(session));
+    auto lease = runners.admit(*model, precision, device, downstream_stream->socket(), std::move(session));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
@@ -2694,23 +2768,6 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model};
   };
 
-  const auto respond = [](httplib::Response& res, const auto& action) {
-    try {
-      action();
-    } catch (const ServeError& ex) {
-      if (ex.code == "server_overloaded") res.set_header("Retry-After", "1");
-      error_response(res, ex.status, ex.message, ex.hint, ex.code);
-    } catch (const CliError& ex) {
-      error_response(res, 400, ex.what(), ex.hint, ex.code == 2 ? "precision_unavailable" : "invalid_request");
-    } catch (const RunnerError& ex) {
-      request_log.runner_log = ex.log_path;
-      error_response(res, 503, ex.what(), ex.hint.empty() ? "check the runner installation and its log on the router host" : ex.hint,
-                     "runner_load_failed");
-    } catch (const std::exception& ex) {
-      error_response(res, 500, ex.what(), "check the router configuration and logs", "router_error");
-    }
-  };
-
   const auto route = [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       if (downstream_stream->exceeded_budget()) {
@@ -2723,15 +2780,17 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
                          "connect with a WebSocket client", "upgrade_required"};
       }
       downstream_stream->close_after_response = true;
-      const auto model = request_model(req);
+      std::string device;
+      const auto model = request_model(req, &device);
       if (websocket && model.empty()) {
         auto session = runners.admit_session();
         downstream_stream->deferred = [&, session = std::move(session)](const auto& request, auto& response) {
           respond(response, [&] {
-            proxy_deferred_websocket(request, response, [&, request, session](std::string_view id, httplib::Response& error) {
+            proxy_deferred_websocket(request, response, [&, request, session](std::string_view id, const std::string& asked,
+                                                                              httplib::Response& error) {
               std::optional<SelectedRequest> upstream;
               respond(error, [&] {
-                auto pending = select(request, id, session);
+                auto pending = select(request, id, asked.empty() ? request.get_param_value("device") : asked, session);
                 upstream = acquire(pending);
               });
               return upstream;
@@ -2740,7 +2799,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         };
         return;
       }
-      downstream_stream->deferred = [&, pending = select(req, model), websocket](const auto& request, auto& response) mutable {
+      downstream_stream->deferred = [&, pending = select(req, model, device), websocket](const auto& request, auto& response) mutable {
         respond(response, [&] {
           auto upstream = acquire(pending);
           if (websocket) proxy_websocket(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
@@ -2775,9 +2834,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
   };
   // Like the CLI: `rm` takes any precision that is named, `pull` only one that runs on this device.
-  const auto managed = [&](const std::string& selector, bool pull) -> std::pair<const Model*, const Precision*> {
+  const auto managed = [&](const std::string& selector, bool pull,
+                           const std::string& asked = {}) -> std::pair<const Model*, const Precision*> {
     const auto [model, tag] = named(selector);
-    const auto device = select_device(args.device, model, tag);
+    const auto device = device_for(asked, model, tag);
     if (!device.phone.empty()) {
       throw ServeError{400, "models on the iPhone cannot be managed over HTTP",
                        "run multimodal pull or multimodal rm with --device iphone", "management_disabled"};
@@ -2813,14 +2873,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.Post("/v1/models/pull", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       allow_management(req);
-      const auto [model, precision] = managed(request_model(req), true);
+      std::string device;
+      const auto selector = request_model(req, &device);
+      const auto [model, precision] = managed(selector, true, device);
       json_response(res, 202, pulls.start(*model, *precision));
     });
   });
   server.Post("/v1/models/pull/cancel", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       allow_management(req);
-      const auto [model, precision] = managed(request_model(req), false);
+      std::string device;
+      const auto selector = request_model(req, &device);
+      const auto [model, precision] = managed(selector, false, device);
       json_response(res, 202, pulls.cancel(model->id + ":" + precision->tag));
     });
   });
