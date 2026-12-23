@@ -201,8 +201,8 @@ index ea586eb..fac7967 100644
                               padded_w * padded_h <= limit && IC * B <= limit / (padded_w * padded_h);
 -    const bool kernel_ok = kernel->type == GGML_TYPE_F16 || kernel->type == GGML_TYPE_F32;
 -    if (kernel_ok && (use_mma || use_blas || use_simt) && (use_blas || !small_conv) &&
-+    // A caller that sets op parameter 7 wants F32: without it, F32 inputs and kernels are multiplied in F16 below.
-+    if (p[7] != 0 && kernel->type == GGML_TYPE_F32 && device.warp_size == 32) {
++    // A caller that sets op parameter 7 to GGML_PREC_F32 wants F32: without it, F32 inputs and kernels are multiplied in F16 below.
++    if (p[7] == GGML_PREC_F32 && kernel->type == GGML_TYPE_F32 && device.warp_size == 32) {
 +        GGML_ASSERT(PD_X >= 0 && PD_Y >= 0 && ST_X > 0 && ST_Y > 0 && DL_X > 0 && DL_Y > 0);
 +        const int     BM     = OC % 64 == 0 ? 64 : 32;
 +        const int     BN     = 128 * 64 / BM;

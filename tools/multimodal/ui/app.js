@@ -83,14 +83,14 @@ function advice(m) {
 }
 const load = p => p.download_bytes ? `Download ${size(p.missing_bytes || p.download_bytes)}` : "Download";
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
+const WORDLESS = ["ast-audioset", "wespeaker-resnet34-lm"];  // sounds and voices, not words
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
     const {data} = await (await api("/v1/models")).json();
     S.models = new Map(data.map(m => [m.id, m]));
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
-      const wordless = ["ast-audioset", "wespeaker-resnet34-lm"];  // sounds and voices, not words
-      const best = [S.models.get(first), ...list(kind).filter(m => !wordless.includes(m.id))].filter(Boolean);
+      const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
       if (S.models.get(S[kind].model)?.kind !== kind) S[kind].model = (best.find(m => m.pulled) ?? best[0])?.id;
       if (S[kind].model) await manifest(S[kind].model);
     }
@@ -981,4 +981,4 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, amend, api, base64, choose, clock, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tick, tool, value, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tick, tool, value, wavHeader, who};

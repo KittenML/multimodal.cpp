@@ -478,7 +478,7 @@ struct Model::Net {
       // F32 packs multiply in F32, as the publisher computes: CUDA otherwise multiplies in FP16. Read by
       // tools/ggml_cuda_conv2d_f32.patch, which the CUDA packages apply; it also adds the convolution for BF16 packs.
       // shortcut: a ggml built without the patch ignores this and runs FP16 (same EER, cosine 0.999998).
-      y->op_params[7] = 1;
+      y->op_params[7] = GGML_PREC_F32;
       return ggml_add(c, y, l.b);
     };
     ggml_tensor* x = ggml_relu(c, apply(stem, input));
