@@ -89,7 +89,8 @@
               "device": "CUDA0",
               "direct_vae_convolution": true,
               "flash_attention": true,
-              "float16_sums": true
+              "float16_sums": true,
+              "spare_denoise_blocks": 3
             }
           }
         },
@@ -145,7 +146,8 @@
               "direct_vae_convolution": true,
               "flash_attention": true,
               "float16_sums": true,
-              "bf16_denoise_gemm": true
+              "bf16_denoise_gemm": true,
+              "spare_denoise_blocks": 3
             }
           }
         },
@@ -197,7 +199,8 @@
               "device": "CUDA0",
               "direct_vae_convolution": true,
               "flash_attention": true,
-              "float16_sums": true
+              "float16_sums": true,
+              "spare_denoise_blocks": 3
             }
           }
         },

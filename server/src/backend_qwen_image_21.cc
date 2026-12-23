@@ -241,7 +241,7 @@ class QwenImageBackend final : public Backend {
         root, assets.value("shared_root", root), set.value("threads", 4), device_, true, device_ != "CPU", on("discard_text_pages"),
         on("stream_edit_text"), on("accelerator_vision"), on("stream_text_weights"), on("cpu_blas"), streams_,
         on("cache_edit_prefix"), on("transpose_attention_values"), on("direct_vae_convolution"), on("bf16_denoise_gemm"),
-        on("flash_attention"), on("accelerator_text"), on("float16_sums"));
+        on("flash_attention"), on("accelerator_text"), on("float16_sums"), set.value("spare_denoise_blocks", 0));
     pipeline->shift_sigmas = set.value("shift_sigmas", true);
     return pipeline;
   }
