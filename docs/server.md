@@ -42,6 +42,28 @@ curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 
 `GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
 
+### Download and delete models
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/models/pull -H 'Content-Type: application/json' -d '{"model":"kokoro:f32"}'
+curl -fsSN http://127.0.0.1:8000/v1/events
+curl -fsS -X DELETE http://127.0.0.1:8000/v1/models/kokoro:f32
+```
+
+`POST /v1/models/pull` starts a download, or joins one that is already running, and answers at once. Downloads keep going when the client disconnects and run one after another. `POST /v1/models/pull/cancel` with the same body stops one and keeps the part already downloaded, so the next pull resumes.
+
+`GET /v1/events` streams progress as server-sent events, starting with the current state of every download:
+
+```text
+data: {"attempt":1,"done":116391936,"model":"kokoro:f32","state":"downloading","total":365758240,"type":"pull"}
+```
+
+`state` is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`, and a failed download has an `error` with a `message` and a `hint`. `done` and `total` are bytes, and `total` is 0 when unknown. `attempt` goes up each time the download is queued again.
+
+`DELETE /v1/models/{model:precision}` deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409.
+
+These four routes work only while the server listens on a loopback address, and refuse web pages from any other address, including another local port.
+
 ## POST /v1/generate
 
 This endpoint takes a `model` and accepts `task`, `prompt`, `inputs` by role, and `params` by name. Supply inputs such as images or audio as base64 strings or public URLs. Check `/v1/models/{id}` for accepted tasks, input roles, and parameters. A parameter also goes by the name of its field on the model-specific route, such as `num_frames` for `frames`. The response matches the model-specific route below.
