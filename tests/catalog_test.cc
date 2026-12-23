@@ -481,6 +481,11 @@ int main(int argc, char** argv) {
             "OpenAI model names should resolve");
     require(mm::render_list(catalog, {"kokoro"}).find("kokoro") != std::string::npos,
             "pulled Kokoro missing from list");
+    const auto only_bf16 = [](const mm::Precision& precision) { return precision.tag == "bf16"; };
+    require(mm::render_list(catalog, {"kokoro:bf16"}, false, only_bf16).find("cannot run here") == std::string::npos &&
+                mm::render_list(catalog, {"kokoro:f32"}, false, only_bf16).find("pulled, cannot run here") !=
+                    std::string::npos,
+            "a pulled precision without a runner should say that it cannot run");
     const auto list = mm::render_list(catalog, {}, true);
     const auto show = mm::render_show(ltx);
     require(list.find(ltx.id) != std::string::npos, "LTX missing from list --all");
