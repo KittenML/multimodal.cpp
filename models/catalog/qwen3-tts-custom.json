@@ -104,7 +104,7 @@
       }
     },
     "f16": {
-      "backends": ["cpu", "rocm", "metal"],
+      "backends": ["cpu", "metal"],
       "default_on": [],
       "files": [
         "Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF/qwen3-tts-12hz-0.6b-customvoice-talker-f16.gguf",

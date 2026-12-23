@@ -152,12 +152,12 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait (`f16` and `q4_k`: one at a time). Send them in parallel; there is nothing to set. Each request beside the first takes about 0.3 GB more GPU memory, and more for a text of several minutes. That memory is free again a few seconds after the last answer. When the card has no room for another request, that request waits for a running one to finish. NVIDIA cards need about 13 GB free for all 8, AMD cards about 8 GB.
+On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait (`q4_k`: one at a time). Send them in parallel; there is nothing to set. Each request beside the first takes about 0.3 GB more GPU memory, and more for a text of several minutes. That memory is free again a few seconds after the last answer. When the card has no room for another request, that request waits for a running one to finish. NVIDIA cards need about 13 GB free for all 8, AMD cards about 8 GB.
 
 The same seed gives the same audio only while no other request is spoken. Requests spoken together are computed in one batch, which changes the rounding and with it the sampled voice frames. To repeat an audio file exactly, send one request at a time.
 
 ## Precisions and memory
 
-Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. `f16` is not offered on NVIDIA GPUs: there some requests did not stop speaking until the length limit. Use `bf16`.
+Both models default to `q8_0` with an estimated memory use of 3.3 GB. Choose `f32`, `bf16`, `f16` or `q4_k` with a suffix such as `qwen3-tts-custom:q4_k`. The suffix selects the talker weights. The codec has its own precision. `f16` is not offered on NVIDIA and AMD GPUs: some requests did not stop speaking until the length limit, or gave no answer. Use `bf16`.
 
 [Build from source](../build.md#development-builds).
