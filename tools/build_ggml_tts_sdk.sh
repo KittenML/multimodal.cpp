@@ -9,9 +9,10 @@ arch=${3:-}
 variant=${4:-patched}
 models=${5:-chatterbox_turbo}
 tool_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# Order matters: sdk-turbo-metal.patch edits code that sdk-apple-cpu-chatterbox.patch adds.
+# Order matters: sdk-turbo-metal.patch edits code that sdk-apple-cpu-chatterbox.patch adds, and sdk-turbo-clone.patch
+# (Chatterbox Turbo voice cloning) edits both.
 patches=("$tool_dir/../models/ggml_tts/sdk-apple-cpu-sgemm.patch" "$tool_dir/../models/ggml_tts/sdk-apple-cpu-chatterbox.patch"
-         "$tool_dir/../models/ggml_tts/sdk-turbo-metal.patch")
+         "$tool_dir/../models/ggml_tts/sdk-turbo-metal.patch" "$tool_dir/../models/ggml_tts/sdk-turbo-clone.patch")
 flags=(-DAUDIOCPP_BUILD_C_API=ON -DAUDIOCPP_MODEL_SET=custom "-DAUDIOCPP_MODELS=$models"
        -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=OFF -DAUDIOCPP_BUILD_SERVER_FRONTENDS=OFF
        -DENGINE_BUILD_TESTS=OFF -DENGINE_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
