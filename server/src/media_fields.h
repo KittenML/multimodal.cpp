@@ -35,8 +35,8 @@ inline std::optional<std::pair<std::string, std::string>> refused_media_field(co
   for (const auto& [key, value] : body.items()) {
     if (value.is_null() || key == "user" || among(accepted, key) || (!video_task && among(openai, key))) continue;
     if (key == "stream") {
-      if (value == false) continue;
-      return {{key, "image and video results are not streamed; send false or leave stream out"}};
+      if (value.is_boolean()) continue;
+      return {{key, "expected true or false"}};
     }
     if (key == "output_format" && !video_task) {
       if (value == "png") continue;

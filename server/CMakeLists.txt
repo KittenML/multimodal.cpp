@@ -46,6 +46,13 @@ if(WIN32)
   target_link_libraries(mm_server_host PUBLIC ws2_32 mswsock)
 endif()
 target_compile_definitions(mm_server_host PRIVATE MM_GIT_SHA="${MM_SERVER_GIT_SHA}")
+if(MM_BUILD_TESTS)
+  find_package(PNG QUIET)
+  if(PNG_FOUND)  # the image routes, for the "test-image" backend
+    target_link_libraries(mm_server_host PUBLIC PNG::PNG)
+    target_compile_definitions(mm_server_host PUBLIC MM_GGML_MEDIA=1)
+  endif()
+endif()
 if(MM_EDGE_WAN_SDK)
   find_path(_vc_edge_wan_include edge-dit.h PATHS "${MM_EDGE_WAN_SDK}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
   find_library(_vc_edge_wan_library edgedit

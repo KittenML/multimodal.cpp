@@ -254,8 +254,8 @@ struct FluxImage3Pipeline::Model {
 
   std::vector<float> sample(std::span<const float> text_tokens, std::span<const float> noise,
                             std::span<const float> reference_tokens, int width, int height, int steps, float flow_shift,
-                            std::array<std::vector<int32_t>, 4>& position,
-                            const std::function<void()>& check_cancel) const {
+                            std::array<std::vector<int32_t>, 4>& position, const std::function<void()>& check_cancel,
+                            const std::function<void(int)>& step_done) const {
     auto data = context(1 << 20);
     auto operations = context(24 << 20);
     auto streams = denoiser.streams();
@@ -374,6 +374,7 @@ struct FluxImage3Pipeline::Model {
       set(delta, &size);
       execution.compute();
       if (step + 1 < steps) ggml_backend_tensor_copy(next, streams[0].tokens);
+      if (step_done) step_done(step + 1);
     }
     return read(next, noise.size());
   }
@@ -462,7 +463,7 @@ std::string FluxImage3Pipeline::upsample(std::string_view system, std::string_vi
 FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                                               std::span<const FluxImage3Reference> references,
                                               const std::function<void()>& check_cancel, std::span<const float> fixed_noise,
-                                              float flow_shift) const {
+                                              float flow_shift, const std::function<void(int)>& step_done) const {
   const auto valid_size = [](int value) { return value >= 64 && value <= 1024 && value % 16 == 0; };
   if (!valid_size(width) || !valid_size(height) || steps < 1 || steps > 100 || !(flow_shift > 0) || references.size() > 10)
     throw std::invalid_argument("invalid distilled FLUX Image request dimensions, steps, flow shift or reference count");
@@ -516,7 +517,7 @@ FluxImage3Output FluxImage3Pipeline::generate(std::string_view prompt, int width
   lap("text");
   for (size_t i = 0; i < prompt_tokens->token_ids.size(); ++i) push(0, 0, 0, int(i));
   auto tokens = model_->sample(prompt_tokens->hidden_states, fixed_noise, conditioning, width, height, steps, flow_shift, positions,
-                               check_cancel);
+                               check_cancel, step_done);
   lap("denoise");
   check_cancel();
   auto rgb = model_->decode(tokens, width, height);

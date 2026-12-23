@@ -99,6 +99,7 @@ def write_manifests(catalog):
         if model == "whisper":
             for field in ("memory_gb", "memory_by_backend"):
                 del manifest["precisions"]["q8_0"][field]
+            manifest["precisions"]["whole"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": [], "stream": False}
         if model == "ltx":
             manifest["precisions"]["q8_0"]["runner_env"] = {"ED_LTX_KEEP_LOADED": "1"}
         (catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -401,8 +402,10 @@ def routing(router):
         "model": "ltx", "task": "flf2v", "prompt": "flowers", "inputs": first_frame,
     }), 400)
     assert "missing required input 'end_image'" in err["message"], err
+    steps = expect_ok(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "params": {"stream": True}}))
+    assert steps["request"]["stream"] is True, steps
     err = expect_error(router.request("/v1/generate", {
-        "model": "ltx", "prompt": "flowers", "params": {"stream": True},
+        "model": "whisper:whole", "inputs": {"audio": "UklGRg=="}, "params": {"stream": True},
     }), 400)
     assert "does not support streamed output" in err["message"], err
     named = {"model": "ltx", "prompt": "flowers", "params": {"num_frames": 49}}
@@ -773,6 +776,8 @@ def image_form(router):
     encoded = lambda data: base64.b64encode(data).decode()
     fields = [("model", b"flux", None), ("prompt", b"42", None), ("n", b"1", None), ("size", b"auto", None)]
     first, second = ("image[]", b"\x89PNG one", "one.png"), ("image[]", b"\x89PNG two", "two.png")
+    steps = expect_ok(form(*fields, first, ("stream", b"true", None)))
+    assert steps["request"]["stream"] is True, steps
     one = expect_ok(form(*fields, ("image", first[1], "one.png")))
     assert one["route"] == EDITS and not one["multipart"], one
     assert one["request"] == {"model": "fake-image", "prompt": "42", "n": 1, "image": encoded(first[1])}, one

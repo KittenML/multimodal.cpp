@@ -1157,7 +1157,8 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         (fields.contains("stream_format") && !fields["stream_format"].is_string()))
         invalid_proxy_input("invalid response or streaming options", "use a boolean stream and string format names");
     const bool streaming = fields.value("stream", false);
-    if (streaming && !precision.stream)
+    // Every image and video model can stream its progress.
+    if (streaming && !precision.stream && (speech || asr))
         invalid_proxy_input("this model does not support streamed output", "omit stream for a buffered response");
     if (fields.contains("stream_format") && (!speech || (fields["stream_format"] != "audio" && fields["stream_format"] != "sse")))
         invalid_proxy_input("unsupported stream_format", "speech accepts audio or sse");
