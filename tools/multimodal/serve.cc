@@ -319,8 +319,9 @@ class RunnerPool {
         options.files_dir = files_dir_;
         options.files = precision.files;
         const auto backend = entry.value("backend", "");
-        // An image runner that takes two requests encodes the next prompt while it computes an image.
-        slot.seats = model.kind == "image" ? entry.value("max_inflight", 1) : 1;
+        // A GPU runner that takes several requests computes them together, or encodes the next prompt while it computes an
+        // image. On a CPU a speech model works on one request at a time.
+        slot.seats = model.kind == "image" || device.backend != "cpu" ? entry.value("max_inflight", 1) : 1;
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
               ? "ROCm" + std::to_string(index) : device.backend;

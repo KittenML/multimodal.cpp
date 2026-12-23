@@ -1,5 +1,5 @@
 import base64
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from concurrent.futures import ThreadPoolExecutor, TimeoutError, wait
 from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import http.client
@@ -170,7 +170,8 @@ class Router:
             manifest["precisions"]["q8_0"]["server_config"].update(server_config)
             path.write_text(json.dumps(manifest))
         if gpus:  # the speech model runs on both, transcription on the processor only, and flux's runner is not installed
-            for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]}),
+            for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"],
+                                           "server_config": {"kind": "speech", "max_inflight": 2}}),
                                   ("flux", {"backends": ["cpu", "cuda"], "runner": "not-installed"})):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text())
@@ -294,10 +295,10 @@ class Router:
             response = conn.getresponse()
             return response.status, json.loads(response.read())
 
-    def stream(self, content, model=VOICE):
+    def stream(self, content, model=VOICE, **more):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
         body = {"model": model, "input": content, "stream": True,
-                "stream_format": "sse" if content.startswith("sse") else "audio", "response_format": "pcm"}
+                "stream_format": "sse" if content.startswith("sse") else "audio", "response_format": "pcm", **more}
         conn.request("POST", SPEECH, json.dumps(body),
                      {"Content-Type": "application/json"})
         return conn
@@ -592,6 +593,23 @@ def two_seats(router):
             request.result(timeout=4)
     assert len(router.starts("flux")) == 1
     print("The runner had two requests at once and the third one waited")
+
+
+def devices_seats(router):
+    """A speech model that takes two requests gets both at once on a graphics card and one after the other on the processor."""
+    release = router.state / "release"
+    for device, together in (("cuda:0", True), ("cpu", False)):
+        release.unlink(missing_ok=True)
+        with closing(router.stream("pcm", device=device)) as conn, ThreadPoolExecutor(max_workers=1) as executor:
+            response = conn.getresponse()
+            assert response.status == 200 and response.read(5) == b"first", (device, response.status)
+            second = executor.submit(router.request, SPEECH, {"model": VOICE, "input": "second", "device": device})
+            done, _ = wait([second], timeout=3 if together else 0.5)
+            release.touch()
+            assert bool(done) == together, f"{device}: the second request {'waited' if together else 'did not wait'}"
+            assert response.read() == b"last"
+            expect_ok(second.result(timeout=4))
+    print("A speech model with two seats took two requests at once on a GPU and one at a time on the processor")
 
 
 def overload(router):
@@ -1613,6 +1631,7 @@ def main():
         "saved_voices": (saved_voices, [], {}),
         "page": (page, [], {"missing": {"ltx"}}),
         "devices": (devices, [], {"gpus": True}),
+        "devices_seats": (devices_seats, [], {"gpus": True}),
         "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),
                          ["--device", "cuda:1"], {"gpus": True}),
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
