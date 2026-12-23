@@ -291,10 +291,10 @@
       "default_on": [],
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf",
-        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 11.9,
+      "memory_gb": 15.4,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -307,8 +307,8 @@
         },
         "assets": {
           "diffusion": "$file:Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf",
-          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf",
-          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf",
+          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
           "vae": "$file:Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
         },
         "options": {
@@ -346,10 +346,10 @@
       "default_on": [],
       "files": [
         "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
-        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
         "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
       ],
-      "memory_gb": 7.2,
+      "memory_gb": 12.5,
       "memory_gb_source": "measured",
       "server_config": {
         "name": "z-image-turbo",
@@ -362,8 +362,8 @@
         },
         "assets": {
           "diffusion": "$file:Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
-          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf",
-          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf",
+          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
           "vae": "$file:Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
         },
         "options": {
