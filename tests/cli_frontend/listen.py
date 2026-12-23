@@ -67,8 +67,9 @@ def main(cli, server):
         heard = listen()
         assert heard.stdout.splitlines() == turns and "listening" in heard.stderr, heard
         assert listen("--quiet").stderr == ""
-        # Without turns the model hears the whole recording, silence and all.
-        assert listen("--set", "vad=false").stdout == "stub transcript: 224000 samples at 16000 Hz\n"
+        # Without turns the model hears all of it, silence and all, and a line ends where one of its parts does.
+        parts = [f"stub transcript: {n} samples at 16000 Hz" for n in (160000, 67200)]
+        assert listen("--set", "vad=false").stdout.splitlines() == parts
         events = [json.loads(line) for line in listen("--json").stdout.splitlines()]
         assert [e["text"] for e in events if e["type"] == "transcript.text.turn"] == turns, events
         assert events[-1]["type"] == "transcript.text.done", events
