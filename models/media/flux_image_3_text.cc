@@ -1,5 +1,7 @@
 #include "flux_image_3_text.h"
 
+#include "dit_ops.h"
+
 #include "flux_image_3.h"
 #include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
@@ -52,6 +54,43 @@ Buffer allocate(ggml_context* data, ggml_backend* backend) {
   Buffer value(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free);
   if (!value) throw std::runtime_error("FLUX text buffer allocation failed");
   return value;
+}
+
+// The layer of qwen3_vl_text_layer on the fused kernels: hidden [D, tokens] stays BF16, as in the publisher's pipeline.
+// rope [128, tokens] holds cos then sin; rows see earlier rows among the first `real`.
+ggml_tensor* fused_text_layer(ggml_context* c, ggml_tensor* hidden, ggml_tensor* rope, int64_t real,
+                              const Qwen3VLTextWeights& w) {
+  constexpr float kEpsilon = 1e-6f;
+  constexpr int64_t kHead = 128;
+  const int64_t width = hidden->ne[0], tokens = hidden->ne[1];
+  const auto as_float = [&](ggml_tensor* vector) { return ggml_cast(c, vector, GGML_TYPE_F32); };
+  const auto norm = [&](ggml_tensor* x, ggml_tensor* weight) {
+    return dit_op(c, "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {width, tokens, 1}, {x, as_float(weight)},
+                  {dit_bits(kEpsilon)});
+  };
+  auto* input = norm(hidden, w.input_norm);
+  const auto heads = [&](ggml_tensor* weight) {
+    auto* packed = bfloat16_mul_mat(c, weight, input);
+    return ggml_view_3d(c, packed, kHead, packed->ne[0] / kHead, tokens, kHead * packed->nb[0], packed->nb[1], 0);
+  };
+  const auto rotated = [&](ggml_tensor* weight, ggml_tensor* scale) {
+    auto* view = heads(weight);
+    return dit_op(c, "ggml_internal_dit_qk", GGML_TYPE_F16, {kHead, tokens, view->ne[1]}, {view, as_float(scale), rope},
+                  {dit_bits(kEpsilon), 0, 1, 1});
+  };
+  auto* query = rotated(w.query, w.query_norm);
+  auto* attended = dit_op(c, "ggml_internal_dit_attn", GGML_TYPE_BF16, {kHead * query->ne[2], tokens, 1},
+                          {query, rotated(w.key, w.key_norm), heads(w.value)},
+                          {dit_bits(1.0f / std::sqrt(float(kHead))), int32_t(real)});
+  const auto add = [&](ggml_tensor* x, ggml_tensor* y) {
+    return dit_op(c, "ggml_internal_dit_residual", GGML_TYPE_BF16, {width, tokens, 1}, {x, y});
+  };
+  auto* residual = add(hidden, bfloat16_mul_mat(c, w.projection, attended));
+  auto* normalized = norm(residual, w.output_norm);
+  auto* gate = bfloat16_mul_mat(c, w.gate, normalized);
+  auto* gated = dit_op(c, "ggml_internal_dit_swiglu", GGML_TYPE_BF16, {gate->ne[0], tokens, 1},
+                       {gate, bfloat16_mul_mat(c, w.up, normalized)});
+  return add(residual, bfloat16_mul_mat(c, w.down, gated));
 }
 
 // A GGUF pack file holds the weights and tokenizer; otherwise the publisher's safetensors directory.
@@ -205,8 +244,12 @@ struct FluxImage3Text::Model {
     auto* input = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kWidth, count);
     auto* cosines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
     auto* sines = ggml_new_tensor_3d(data.get(), GGML_TYPE_F32, kRopeHalf, 1, count);
-    auto* mask = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, count, count);
     auto* device = stream_device ? stream_device : backend;
+    const bool fused = shape.fused && !stream_device && !mapped_layers && !float32_compute &&
+        layers.front().query->type == GGML_TYPE_BF16;
+    // The fused kernels mask by position and take the rotation as one table.
+    auto* mask = fused ? nullptr : ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, count, count);
+    auto* rope = fused ? ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, 2 * kRopeHalf, count) : nullptr;
     if (uploader) {
       auto storage = allocate(data.get(), device);
       fill_inputs(ids, real, input, cosines, sines, mask);
@@ -223,11 +266,13 @@ struct FluxImage3Text::Model {
       }
       features = qwen3_vl_text_layer(operations.get(), input, cosines, sines, mask, working_weights, float32_compute);
     } else {
-      ggml_tensor* hidden = input;
+      ggml_tensor* hidden = fused ? ggml_cast(operations.get(), input, GGML_TYPE_BF16) : input;
       for (size_t i = 0; i < layers.size(); ++i) {
-        hidden = qwen3_vl_text_layer(operations.get(), hidden, cosines, sines, mask, layers[i], float32_compute);
+        hidden = fused ? fused_text_layer(operations.get(), hidden, rope, int64_t(real), layers[i])
+                       : qwen3_vl_text_layer(operations.get(), hidden, cosines, sines, mask, layers[i], float32_compute);
         if (tapped(i)) features = features ? ggml_concat(operations.get(), features, hidden, 0) : hidden;
       }
+      if (fused) features = ggml_cast(operations.get(), features, GGML_TYPE_F32);
     }
     ggml_set_output(features);
     auto* graph = ggml_new_graph_custom(operations.get(), 8192, false);
@@ -240,7 +285,7 @@ struct FluxImage3Text::Model {
       throw std::runtime_error("FLUX text graph allocation failed");
     if (!scratch.fits(graph)) throw std::runtime_error("FLUX text graph scratch allocation failed");
 
-    fill_inputs(ids, real, input, cosines, sines, mask);
+    fill_inputs(ids, real, input, cosines, sines, mask, rope);
     const auto compute = [&] {
       if (ggml_backend_graph_compute(device, graph) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("FLUX text graph execution failed");
@@ -276,7 +321,7 @@ struct FluxImage3Text::Model {
   }
 
   void fill_inputs(std::span<const int32_t> ids, size_t real, ggml_tensor* input, ggml_tensor* cosines, ggml_tensor* sines,
-                   ggml_tensor* mask) const {
+                   ggml_tensor* mask, ggml_tensor* rope = nullptr) const {
     const auto count = ids.size();
     std::vector<float> input_rows(count * kWidth), cos_rows(count * kRopeHalf), sin_rows(count * kRopeHalf), triangle(count * count);
     const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding.data);
@@ -290,9 +335,19 @@ struct FluxImage3Text::Model {
         sin_rows[row * kRopeHalf + col] = std::sin(angle);
       }
       const auto begin = row * count + std::min(row + 1, real);
-      std::fill(triangle.begin() + begin, triangle.begin() + (row + 1) * count, -std::numeric_limits<float>::infinity());
+      if (mask)
+        std::fill(triangle.begin() + begin, triangle.begin() + (row + 1) * count, -std::numeric_limits<float>::infinity());
     }
     ggml_backend_tensor_set(input, input_rows.data(), 0, ggml_nbytes(input));
+    if (rope) {
+      std::vector<float> table(count * 2 * kRopeHalf);
+      for (size_t row = 0; row < count; ++row) {
+        std::copy_n(cos_rows.data() + row * kRopeHalf, kRopeHalf, table.data() + row * 2 * kRopeHalf);
+        std::copy_n(sin_rows.data() + row * kRopeHalf, kRopeHalf, table.data() + (row * 2 + 1) * kRopeHalf);
+      }
+      ggml_backend_tensor_set(rope, table.data(), 0, ggml_nbytes(rope));
+      return;
+    }
     ggml_backend_tensor_set(cosines, cos_rows.data(), 0, ggml_nbytes(cosines));
     ggml_backend_tensor_set(sines, sin_rows.data(), 0, ggml_nbytes(sines));
     ggml_backend_tensor_set(mask, triangle.data(), 0, ggml_nbytes(mask));

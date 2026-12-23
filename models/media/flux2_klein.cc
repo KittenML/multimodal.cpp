@@ -66,15 +66,6 @@ bool has_dit_ops(ggml_backend* backend) {
       backend, dit_op(c.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {128, 1, 1}, {row, vector, vector}));
 }
 
-// A matmul that writes BF16, the publisher's activation type, instead of FP32 (the same patch: CUDA, BF16 weights).
-ggml_tensor* bfloat16_mul_mat(ggml_context* c, ggml_tensor* weight, ggml_tensor* input) {
-  auto* node = ggml_mul_mat(c, weight, input);
-  node->type = GGML_TYPE_BF16;
-  node->nb[0] = ggml_type_size(node->type);
-  for (int d = 1; d < GGML_MAX_DIMS; ++d) node->nb[d] = node->nb[d - 1] * node->ne[d - 1];
-  return node;
-}
-
 // cos, then sin, of the publisher's rotary angles per token: what ggml_rope_multi computes from the factors below.
 // Positions are small integers, so each (axis, position) is computed once.
 std::vector<float> rope_table(const std::array<std::vector<int32_t>, 4>& positions) {
@@ -429,9 +420,9 @@ class Graph {
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> workspace_;
 };
 
-FluxImage3TextShape text_shape(const std::vector<int>& layers) {
+FluxImage3TextShape text_shape(const std::vector<int>& layers, bool fused) {
   if (layers.size() != 3) throw std::invalid_argument("FLUX.2 Klein conditions on exactly three text layers");
-  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true};
+  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true, fused};
 }
 
 // VAE statistics of the 128 patched channels (publisher: the VAE's bn layer).
@@ -513,7 +504,8 @@ struct Flux2Klein::Model {
       : backend(device),
         loading(std::async(std::launch::async, [&] { return Checkpoint(diffusion, device); })),
         text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
-             options.pin_text_weights, false, false, text_shape(options.text_layers)),
+             options.pin_text_weights, false, false,
+             text_shape(options.text_layers, options.fused_kernels && has_dit_ops(text_device))),
         denoiser(loading.get()), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode, options.fused_kernels && has_dit_ops(device)),
         scratch(device),
         float16_sums(options.float16_sums && has_fast_f16_sums(device)),

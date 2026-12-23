@@ -1,9 +1,9 @@
 diff --git a/src/ggml-cuda/dit-ops.cu b/src/ggml-cuda/dit-ops.cu
 new file mode 100644
-index 0000000..e0dbab3
+index 0000000..9e4456c
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cu
-@@ -0,0 +1,1072 @@
+@@ -0,0 +1,1089 @@
 +#include "dit-ops.cuh"
 +#include "convert.cuh"
 +
@@ -41,7 +41,7 @@ index 0000000..e0dbab3
 +#define DIT_NORM_THREADS 128
 +
 +// dst[:, row] = bf16((x - mean(x)) * rsqrt(var(x) + eps) * gain + shift): LayerNorm without its own weights, then the
-+// modulation. One block per row; the threads keep their values of the row in two passes, both served by L1 and L2.
++// modulation. Without a shift: RMSNorm with the weight `gain`, so no mean is taken. One block per row; the threads keep their values of the row in two passes, both served by L1 and L2.
 +static __global__ void dit_modnorm_kernel(const nv_bfloat16 * __restrict__ x, const float * __restrict__ shift,
 +        const float * __restrict__ gain, nv_bfloat16 * __restrict__ dst, const int ncols, const int64_t row_stride,
 +        const float eps) {
@@ -64,11 +64,12 @@ index 0000000..e0dbab3
 +        sum += part[w].x;
 +        sq  += part[w].y;
 +    }
-+    const float mean  = sum / ncols;
++    const float mean  = shift != nullptr ? sum / ncols : 0.0f;
 +    const float scale = rsqrtf(sq / ncols - mean * mean + eps);
 +    nv_bfloat16 * out = dst + (int64_t) blockIdx.x * ncols;
 +    for (int i = threadIdx.x; i < ncols / 4; i += DIT_NORM_THREADS) {
-+        const float4 v = dit_load4(row + 4 * i), g = ((const float4 *) gain)[i], s = ((const float4 *) shift)[i];
++        const float4 v = dit_load4(row + 4 * i), g = ((const float4 *) gain)[i];
++        const float4 s = shift != nullptr ? ((const float4 *) shift)[i] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 +        dit_store4(out + 4 * i, make_float4((v.x - mean) * scale * g.x + s.x, (v.y - mean) * scale * g.y + s.y,
 +                                            (v.z - mean) * scale * g.z + s.z, (v.w - mean) * scale * g.w + s.w));
 +    }
@@ -122,21 +123,20 @@ index 0000000..e0dbab3
 +
 +#define DIT_EW_THREADS 256
 +
-+// dst = bf16(silu(a) * b), a and b the two halves of a row
-+static __global__ void dit_swiglu_kernel(const nv_bfloat16 * __restrict__ x, nv_bfloat16 * __restrict__ dst, const int half,
-+        const int64_t row_stride) {
++// dst = bf16(silu(a) * b), a and b of `half` values in rows row_stride apart
++static __global__ void dit_swiglu_kernel(const nv_bfloat16 * __restrict__ x, const nv_bfloat16 * __restrict__ y,
++        nv_bfloat16 * __restrict__ dst, const int half, const int64_t row_stride) {
 +    const int col = 4 * (blockIdx.x * DIT_EW_THREADS + threadIdx.x);
 +    if (col >= half) {
 +        return;
 +    }
-+    const nv_bfloat16 * row = x + blockIdx.y * row_stride + col;
-+    const float4 a = dit_load4(row), b = dit_load4(row + half);
++    const float4 a = dit_load4(x + blockIdx.y * row_stride + col), b = dit_load4(y + blockIdx.y * row_stride + col);
 +    dit_store4(dst + (int64_t) blockIdx.y * half + col,
 +               make_float4(a.x / (1.0f + expf(-a.x)) * b.x, a.y / (1.0f + expf(-a.y)) * b.y,
 +                           a.z / (1.0f + expf(-a.z)) * b.z, a.w / (1.0f + expf(-a.w)) * b.w));
 +}
 +
-+// dst = bf16(x + gate * (a + b)), b optional
++// dst = bf16(x + gate * (a + b)), gate and b optional
 +static __global__ void dit_residual_kernel(const nv_bfloat16 * __restrict__ x, const nv_bfloat16 * __restrict__ a,
 +        const nv_bfloat16 * __restrict__ b, const float * __restrict__ gate, nv_bfloat16 * __restrict__ dst, const int ncols) {
 +    const int col = 4 * (blockIdx.x * DIT_EW_THREADS + threadIdx.x);
@@ -149,7 +149,8 @@ index 0000000..e0dbab3
 +        const float4 v = dit_load4(b + i);
 +        u = make_float4(u.x + v.x, u.y + v.y, u.z + v.z, u.w + v.w);
 +    }
-+    const float4 h = dit_load4(x + i), g = *(const float4 *) (gate + col);
++    const float4 h = dit_load4(x + i);
++    const float4 g = gate != nullptr ? *(const float4 *) (gate + col) : make_float4(1.0f, 1.0f, 1.0f, 1.0f);
 +    dit_store4(dst + i, make_float4(h.x + u.x * g.x, h.y + u.y * g.y, h.z + u.z * g.z, h.w + u.w * g.w));
 +}
 +
@@ -578,18 +579,20 @@ index 0000000..e0dbab3
 +    ggml_cuda_memcpy_1<sizeof(out)>(p, out);
 +}
 +
-+// q [128, n_q] and k [128, n_kv] per head; v0 and v1 hold [128, heads] per token; out[(row * heads + head) * 128]
++// q [128, n_q] and k [128, n_kv] per head; v0 and v1 hold [128, kv heads] per token; out[(row * heads + head) * 128].
++// `group` query heads share a key head. causal > 0: query row r sees the keys up to r, and of those only the first `causal`.
 +template <class T>
 +static __global__ void __launch_bounds__(128) dit_attn_kernel(const half * __restrict__ q, const half * __restrict__ k,
 +        const dit_stream v0, const dit_stream v1, T * __restrict__ out, const int n_q, const int n_kv, const int heads,
-+        const float scale) {
++        const int group, const int causal, const float scale) {
 +    constexpr int NK = DIT_ATTN_KV / 8;  // n8 tiles of keys in a step
 +    __shared__ __align__(16) half stages[2][2][DIT_ATTN_KV][128];
 +    const int tid = threadIdx.x, lane = tid % 32, warp = tid / 32, head = blockIdx.y, q0 = blockIdx.x * 128;
 +    const int l8 = lane % 8, m4 = lane / 8, r4 = lane / 4, c4 = lane % 4;
++    const int kv_head = head / group;
 +    q += (int64_t) head * n_q * 128;
-+    k += (int64_t) head * n_kv * 128;
-+    const nv_bfloat16 * values0 = v0.x + head * v0.s1, * values1 = v1.x + head * v1.s1;
++    k += (int64_t) kv_head * n_kv * 128;
++    const nv_bfloat16 * values0 = v0.x + kv_head * v0.s1, * values1 = v1.x + kv_head * v1.s1;
 +
 +    // the query fragments of two tiles x 8 steps along d, straight from global memory: each register is two columns of
 +    // one row
@@ -667,7 +670,7 @@ index 0000000..e0dbab3
 +        }
 +
 +        // softmax: rows r4 and r4 + 8 of each tile, spread over the four lanes that share them
-+        const bool tail = (step + 1) * DIT_ATTN_KV > n_kv;
++        const bool tail = causal > 0 || (step + 1) * DIT_ATTN_KV > n_kv;
 +        uint32_t p[2][DIT_ATTN_KV / 16][4];
 +#pragma unroll
 +        for (int t = 0; t < 2; ++t) {
@@ -676,7 +679,8 @@ index 0000000..e0dbab3
 +#pragma unroll
 +                for (int l = 0; l < 4; ++l) {
 +                    s[t][j][l] *= scale2;
-+                    if (tail && step * DIT_ATTN_KV + j * 8 + 2 * c4 + (l & 1) >= n_kv) {
++                    const int limit = causal > 0 ? min(causal, q0 + warp * 32 + t * 16 + r4 + 8 * (l / 2) + 1) : n_kv;
++                    if (tail && step * DIT_ATTN_KV + j * 8 + 2 * c4 + (l & 1) >= limit) {
 +                        s[t][j][l] = -INFINITY;
 +                    }
 +                }
@@ -771,9 +775,10 @@ index 0000000..e0dbab3
 +    if (id == nullptr || x == nullptr || !ggml_is_contiguous(op)) {
 +        return false;
 +    }
-+    if (strcmp(id, "ggml_internal_dit_modnorm") == 0) {  // x [D, N] BF16, shift [D], gain [D] -> [D, N] BF16
-+        return dit_rows(x, GGML_TYPE_BF16) && x->ne[0] % 4 == 0 && op->src[1] && op->src[2] &&
-+            dit_vector(op->src[1], x->ne[0]) && dit_vector(op->src[2], x->ne[0]) &&
++    // x [D, N] BF16, shift [D], gain [D] -> [D, N] BF16; or x, weight [D] for RMSNorm
++    if (strcmp(id, "ggml_internal_dit_modnorm") == 0) {
++        return dit_rows(x, GGML_TYPE_BF16) && x->ne[0] % 4 == 0 && op->src[1] && dit_vector(op->src[1], x->ne[0]) &&
++            (!op->src[2] || dit_vector(op->src[2], x->ne[0])) &&
 +            op->type == GGML_TYPE_BF16 && ggml_are_same_shape(x, op) && x->ne[1] < INT32_MAX;
 +    }
 +    // one or two streams x [128, H, N] BF16, their norm weights [128]?, table [128, rows]? -> [128, N0 + N1, H]
@@ -798,15 +803,22 @@ index 0000000..e0dbab3
 +            (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_BF16) &&
 +            op->ne[0] == 128 && op->ne[1] == tokens && op->ne[2] == x->ne[1] && op->ne[3] == 1;
 +    }
-+    if (strcmp(id, "ggml_internal_dit_swiglu") == 0) {  // x [2M, N] BF16 -> [M, N] BF16
-+        return dit_rows(x, GGML_TYPE_BF16) && x->ne[0] % 8 == 0 && op->type == GGML_TYPE_BF16 &&
-+            op->ne[0] == x->ne[0] / 2 && op->ne[1] == x->ne[1] && x->ne[1] <= 65535;
++    if (strcmp(id, "ggml_internal_dit_swiglu") == 0) {  // x [2M, N] BF16, or gate and up [M, N] -> [M, N] BF16
++        const ggml_tensor * y = op->src[1];
++        return dit_rows(x, GGML_TYPE_BF16) && op->type == GGML_TYPE_BF16 && op->ne[0] % 4 == 0 && x->ne[1] <= 65535 &&
++            op->ne[1] == x->ne[1] &&
++            (y ? dit_rows(y, GGML_TYPE_BF16) && ggml_are_same_shape(x, y) && x->nb[1] == y->nb[1] && op->ne[0] == x->ne[0]
++               : op->ne[0] * 2 == x->ne[0]);
 +    }
-+    if (strcmp(id, "ggml_internal_dit_residual") == 0) {  // x [D, N], gate [D] F32, a [D, N], b? -> [D, N], all BF16
-+        const ggml_tensor * g = op->src[1], * a = op->src[2], * b = op->src[3];
-+        return dit_rows(x, GGML_TYPE_BF16) && ggml_is_contiguous(x) && x->ne[0] % 4 == 0 && x->ne[1] <= 65535 &&
-+            g && dit_vector(g, x->ne[0]) && a && a->type == GGML_TYPE_BF16 && ggml_is_contiguous(a) &&
-+            ggml_are_same_shape(a, x) && (!b || (b->type == GGML_TYPE_BF16 && ggml_is_contiguous(b) && ggml_are_same_shape(b, x))) &&
++    // x [D, N], gate [D] F32, a [D, N], b? -> [D, N], or x, a for a plain sum; BF16 except the gate
++    if (strcmp(id, "ggml_internal_dit_residual") == 0) {
++        const auto same = [&](const ggml_tensor * t) {
++            return t && t->type == GGML_TYPE_BF16 && ggml_is_contiguous(t) && ggml_are_same_shape(t, x);
++        };
++        const ggml_tensor * g = op->src[1];
++        const bool terms = g && g->type == GGML_TYPE_F32 ? dit_vector(g, x->ne[0]) && same(op->src[2]) && (!op->src[3] || same(op->src[3]))
++                                                         : same(g) && !op->src[2];
++        return dit_rows(x, GGML_TYPE_BF16) && ggml_is_contiguous(x) && x->ne[0] % 4 == 0 && x->ne[1] <= 65535 && terms &&
 +            op->type == GGML_TYPE_BF16 && ggml_are_same_shape(x, op);
 +    }
 +    // a feature map [C, W, H] in BF16 or FP32
@@ -844,8 +856,8 @@ index 0000000..e0dbab3
 +        const auto planar = [](const ggml_tensor * t) {
 +            return t && t->type == GGML_TYPE_F16 && ggml_is_contiguous(t) && t->ne[0] == 128 && t->ne[3] == 1;
 +        };
-+        return planar(x) && planar(key) && key->ne[2] == x->ne[2] && heads_of_rows(value) && value->ne[1] == x->ne[2] &&
-+            (!more || (heads_of_rows(more) && more->ne[1] == x->ne[2])) &&
++        return planar(x) && planar(key) && x->ne[2] % key->ne[2] == 0 && heads_of_rows(value) && value->ne[1] == key->ne[2] &&
++            (!more || (heads_of_rows(more) && more->ne[1] == key->ne[2])) &&
 +            value->ne[2] + (more ? more->ne[2] : 0) == key->ne[1] &&
 +            (op->type == GGML_TYPE_BF16 || op->type == GGML_TYPE_F32) && ggml_is_contiguous(op) &&
 +            op->ne[0] == 128 * x->ne[2] && op->ne[1] == x->ne[1] && op->ne[2] == 1 && x->ne[2] <= 65535;
@@ -877,9 +889,10 @@ index 0000000..e0dbab3
 +    const ggml_tensor * x = dst->src[0];
 +    float eps;
 +    memcpy(&eps, &dst->op_params[GGML_INTERNAL_OP_PARAMS], sizeof(eps));
++    const bool rms = dst->src[2] == nullptr;  // [x, weight] instead of [x, shift, gain]
 +    dit_modnorm_kernel<<<x->ne[1], DIT_NORM_THREADS, 0, ctx.stream()>>>((const nv_bfloat16 *) x->data,
-+        (const float *) dst->src[1]->data, (const float *) dst->src[2]->data, (nv_bfloat16 *) dst->data, x->ne[0],
-+        x->nb[1] / sizeof(nv_bfloat16), eps);
++        rms ? nullptr : (const float *) dst->src[1]->data, (const float *) dst->src[rms ? 1 : 2]->data,
++        (nv_bfloat16 *) dst->data, x->ne[0], x->nb[1] / sizeof(nv_bfloat16), eps);
 +#else
 +    GGML_UNUSED(ctx); GGML_UNUSED(dst);
 +    GGML_ABORT("not supported");
@@ -920,11 +933,12 @@ index 0000000..e0dbab3
 +
 +void ggml_cuda_dit_swiglu(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 +#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-+    const ggml_tensor * x = dst->src[0];
++    const ggml_tensor * x = dst->src[0], * y = dst->src[1];
 +    const int half = dst->ne[0];
 +    const dim3 grid((half / 4 + DIT_EW_THREADS - 1) / DIT_EW_THREADS, dst->ne[1]);
-+    dit_swiglu_kernel<<<grid, DIT_EW_THREADS, 0, ctx.stream()>>>((const nv_bfloat16 *) x->data, (nv_bfloat16 *) dst->data,
-+        half, x->nb[1] / sizeof(nv_bfloat16));
++    const nv_bfloat16 * a = (const nv_bfloat16 *) x->data, * b = y ? (const nv_bfloat16 *) y->data : a + half;
++    dit_swiglu_kernel<<<grid, DIT_EW_THREADS, 0, ctx.stream()>>>(a, b, (nv_bfloat16 *) dst->data, half,
++        x->nb[1] / sizeof(nv_bfloat16));
 +#else
 +    GGML_UNUSED(ctx); GGML_UNUSED(dst);
 +    GGML_ABORT("not supported");
@@ -933,12 +947,14 @@ index 0000000..e0dbab3
 +
 +void ggml_cuda_dit_residual(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 +#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-+    const ggml_tensor * x = dst->src[0], * b = dst->src[3];
++    const ggml_tensor * x = dst->src[0];
++    const bool gated = dst->src[1]->type == GGML_TYPE_F32;  // [x, gate, a, b?] or [x, a]
++    const ggml_tensor * a = dst->src[gated ? 2 : 1], * b = gated ? dst->src[3] : nullptr;
 +    const int ncols = x->ne[0];
 +    const dim3 grid((ncols / 4 + DIT_EW_THREADS - 1) / DIT_EW_THREADS, x->ne[1]);
 +    dit_residual_kernel<<<grid, DIT_EW_THREADS, 0, ctx.stream()>>>((const nv_bfloat16 *) x->data,
-+        (const nv_bfloat16 *) dst->src[2]->data, b ? (const nv_bfloat16 *) b->data : nullptr,
-+        (const float *) dst->src[1]->data, (nv_bfloat16 *) dst->data, ncols);
++        (const nv_bfloat16 *) a->data, b ? (const nv_bfloat16 *) b->data : nullptr,
++        gated ? (const float *) dst->src[1]->data : nullptr, (nv_bfloat16 *) dst->data, ncols);
 +#else
 +    GGML_UNUSED(ctx); GGML_UNUSED(dst);
 +    GGML_ABORT("not supported");
@@ -1062,14 +1078,15 @@ index 0000000..e0dbab3
 +    }
 +    float scale;
 +    memcpy(&scale, &dst->op_params[GGML_INTERNAL_OP_PARAMS], sizeof(scale));
-+    const int n_q = q->ne[1], n_kv = k->ne[1], heads = q->ne[2];
++    const int causal = dst->op_params[GGML_INTERNAL_OP_PARAMS + 1];
++    const int n_q = q->ne[1], n_kv = k->ne[1], heads = q->ne[2], group = heads / k->ne[2];
 +    const dim3 grid((n_q + 127) / 128, heads);
 +    if (dst->type == GGML_TYPE_BF16) {
 +        dit_attn_kernel<nv_bfloat16><<<grid, 128, 0, ctx.stream()>>>((const half *) q->data, (const half *) k->data, v[0], v[1],
-+            (nv_bfloat16 *) dst->data, n_q, n_kv, heads, scale);
++            (nv_bfloat16 *) dst->data, n_q, n_kv, heads, group, causal, scale);
 +    } else {
 +        dit_attn_kernel<float><<<grid, 128, 0, ctx.stream()>>>((const half *) q->data, (const half *) k->data, v[0], v[1],
-+            (float *) dst->data, n_q, n_kv, heads, scale);
++            (float *) dst->data, n_q, n_kv, heads, group, causal, scale);
 +    }
 +#else
 +    GGML_UNUSED(ctx); GGML_UNUSED(dst);
