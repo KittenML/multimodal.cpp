@@ -240,6 +240,8 @@ function tell() {
   if (!now) return;
   const {take, step, steps = 1} = now;
   for (const el of document.querySelectorAll(`[data-of="${take.id}"]`)) if (el.tagName === "PROGRESS") el.value = step / steps; else el.textContent = state(take);
+  // What the others wait for changes when a job ends, so their words are told again too.
+  for (const other of queue) for (const el of document.querySelectorAll(`[data-of="${other.id}"]:not(progress)`)) el.textContent = state(other);
 }
 const waiting = take => `<progress data-of="${take.id}" value="${now?.take === take ? now.step / (now.steps ?? 1) : 0}" aria-label="Progress"></progress>`;
 const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : waiting(take);
