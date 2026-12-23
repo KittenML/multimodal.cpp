@@ -1,7 +1,9 @@
 diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
 --- a/src/dit_models/pipelines/ltx2_pipeline.cpp
 +++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
-@@ -982,7 +982,8 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+@@ -981,15 +981,18 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+-// ED_LTX_FUSED_DIT=1 runs supported requests on the fused denoiser, auto does so except under WSL2. It gets what the
++// ED_LTX_FUSED_DIT=1 runs supported requests on the fused denoiser, auto does so too, with exceptions under WSL2. It gets what the
  // components that stay on the card (resident_bytes) leave of the memory limit.
  void LTX2Pipeline::open_fused_dit(const ed_context_params_t& params, const ModelRuntime& runtime, size_t resident_bytes) {
      const char* setting = std::getenv("ED_LTX_FUSED_DIT");
@@ -11,7 +13,30 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
      if (setting == nullptr || (!automatic && std::atoi(setting) <= 0)) {
          return;
      }
-@@ -1058,7 +1059,10 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+-    // Under WSL2 (/dev/dxg) the driver moves weights out of GPU memory for other programs and CUDA does not report it. The
+-    // staged route notices the lost time and streams (compute_with_staged_params); the fused denoiser does not.
+-    if (automatic && access("/dev/dxg", F_OK) == 0) {
+-        LOG_INFO("LTX fused denoiser is off under WSL2; ED_LTX_FUSED_DIT=1 turns it on");
++    // Under WSL2 (/dev/dxg) a step of it can get stuck beside another program that uses the card (see ltx25_dit_api.h).
++    // Only the end of this process helps then, so a parent must be there that repeats the clip.
++    const bool wsl = access("/dev/dxg", F_OK) == 0;
++    if (automatic && wsl && std::getenv("ED_LTX_STUCK_EXIT") == nullptr) {
++        LOG_INFO("LTX fused denoiser is off under WSL2 in a server that was not started by multimodal; "
++                 "ED_LTX_FUSED_DIT=1 turns it on");
+         return;
+     }
+     int device = 0;
+@@ -1007,6 +1010,9 @@ void LTX2Pipeline::open_fused_dit(const ed_context_params_t& params, const Model
+     }
+     if (fused_dit_ == nullptr) {
+         LOG_WARN("LTX fused denoiser is off: %s", message);
++    } else if (automatic && wsl && ltx25_dit_for_small_cards(fused_dit_.get())) {
++        LOG_INFO("LTX fused denoiser is off under WSL2 with Q4_K weights; ED_LTX_FUSED_DIT=1 turns it on");
++        fused_dit_.reset();
+     }
+ }
+ 
+@@ -1058,7 +1064,10 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
          return context.shape().size() >= 2 && context.shape()[0] == 6144 && context.shape()[1] >= 1024;
      };
      const char* reason = nullptr;
@@ -23,7 +48,7 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
          reason = "no audio";
      } else if (frozen_audio_) {
          reason = "audio conditioning";
-@@ -1089,7 +1093,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+@@ -1089,7 +1098,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
          request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
          // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
          int status = ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
@@ -32,7 +57,7 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
              // It may not fit because of what earlier clips left allocated (see the residency check in sample()).
              diffusion_->ltx.free_cache_ctx_and_buffer();
              diffusion_->free_compute_buffer();
-@@ -1102,6 +1106,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+@@ -1102,6 +1111,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
          if (status == 2 && release_kept_parts()) {
              status = ltx25_dit_begin(fused_dit_.get(), &request);
          }
@@ -40,7 +65,7 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
          reason = ltx25_dit_message(fused_dit_.get());
          if (status == 0) {
              LOG_INFO("LTX fused denoiser: %s", reason);
-@@ -1200,6 +1205,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1200,6 +1210,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
      const bool fused = begin_fused_dit(init_latent, denoise_mask, video_positions, audio_length, frame_rate, sigmas,
                                         *cond_context, *uncond_context);
      const bool another_pass = params.hires_enabled && std::string_view(phase) == "base";
@@ -48,7 +73,7 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
      if (fused) {
          diffusion_->release_params_after_phase();
      }
-@@ -1244,7 +1250,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1244,7 +1255,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
          const bool kept       = diffusion_->phase_params_staged();
          size_t budget         = runtime_->phase_staging_budget_bytes() + (kept ? params_bytes : 0);
          const size_t headroom = runtime_->phase_staging_headroom_bytes(measured_compute);
@@ -59,7 +84,7 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
          if (!fits(budget)) {
              diffusion_->release_params_after_phase();
              // Earlier clips can leave graph-cut tensors (streamed), a compute buffer (cancelled) and the audio VAE's
-@@ -1299,7 +1307,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1299,7 +1312,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
                           phase != nullptr ? phase : "base");
                  ring = stream_through_ring(*diffusion_, phase_guard);
              }
