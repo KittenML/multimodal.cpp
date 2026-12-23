@@ -221,7 +221,7 @@ TEST(unwritable_directory_falls_back_to_temp) {
     std::printf("  (directory is writable here, e.g. root: fallback not exercised)\n");
   } else {
     const auto out = fs::path(vc::resolve_data_dir((dir / "a.tar").string()));
-    CHECK(out.parent_path() == fs::temp_directory_path());
+    CHECK(fs::equivalent(out.parent_path(), fs::temp_directory_path()));  // macOS ends TMPDIR with a slash
     CHECK(out.filename().string().rfind("vc-archive-", 0) == 0);
     CHECK_STR(slurp(out / "f"), std::string("ro"));
     CHECK_STR(vc::resolve_data_dir((dir / "a.tar").string()), out.string());
