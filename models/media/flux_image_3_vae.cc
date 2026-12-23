@@ -61,8 +61,12 @@ class VaeGraph {
   }
 
  private:
+  // [width, height, channels] -> [channels, width, height], written as a 2D transpose: ggml's CUDA copy does that in
+  // tiles, and any other permutation a value at a time (17 ms for the first feature map of a 1024 reference).
   ggml_tensor* channels_first(ggml_tensor* tensor) const {
-    return ggml_cont(context_, ggml_permute(context_, tensor, 1, 2, 0, 3));
+    const int64_t width = tensor->ne[0], height = tensor->ne[1], channels = tensor->ne[2];
+    auto* flat = ggml_reshape_2d(context_, tensor, width * height, channels);
+    return ggml_reshape_3d(context_, ggml_cont(context_, ggml_transpose(context_, flat)), channels, width, height);
   }
 
   ggml_tensor* spatial_first(ggml_tensor* tensor) const {
