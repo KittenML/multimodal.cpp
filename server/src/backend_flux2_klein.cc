@@ -52,6 +52,7 @@ media::Flux2KleinOptions klein_options(const json& options) {
   result.direct_vae_decode = options.value("direct_vae_decode", result.direct_vae_decode);
   result.direct_vae_encode = options.value("direct_vae_encode", result.direct_vae_encode);
   result.float16_sums = options.value("float16_sums", result.float16_sums);
+  result.fused_kernels = options.value("fused_kernels", result.fused_kernels);
   result.text_layers = options.value("text_layers", result.text_layers);
   return result;
 }

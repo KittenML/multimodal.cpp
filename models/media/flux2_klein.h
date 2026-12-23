@@ -24,6 +24,7 @@ struct Flux2KleinOptions {
   bool direct_vae_decode = true;  // convolutions without the im2col copy
   bool direct_vae_encode = true;
   bool float16_sums = true;  // denoiser attention with short F16 tensor-core sums where faster (fast_f16_sums.h)
+  bool fused_kernels = true;  // BF16 weights, CUDA: the kernels of tools/ggml_cuda_dit_ops.patch, if ggml has them
   std::vector<int> text_layers{9, 18, 27};  // the publisher's text_encoder_out_layers
 };
 

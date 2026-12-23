@@ -1,13 +1,16 @@
 #include "flux_image_3_vae.h"
 
+#include "dit_ops.h"
 #include "minimax_h3_weights.h"
 
 #include <ggml-backend.h>
 
+#include <array>
 #include <cmath>
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace vc::media {
 namespace {
@@ -16,33 +19,42 @@ using Tensors = std::map<std::string, ggml_tensor*>;
 
 class VaeGraph {
  public:
-  VaeGraph(ggml_context* context, const Tensors& weights, bool direct_convolution, ggml_cgraph* graph)
-      : context_(context), weights_(weights), direct_convolution_(direct_convolution), graph_(graph) {}
+  VaeGraph(ggml_context* context, const Tensors& weights, bool direct_convolution, bool fused, ggml_cgraph* graph)
+      : context_(context), weights_(weights), direct_convolution_(direct_convolution), fused_(fused && direct_convolution),
+        graph_(graph) {}
 
+  // With the fused kernels the feature maps between the ops are [channels, width, height] in BF16, the publisher's
+  // activation type, instead of FP32 [width, height, channels]: the RGB input and the latent are read in planes and the
+  // last convolutions write FP32 planes.
   ggml_tensor* encode(ggml_tensor* pixels) const {
-    auto* hidden = convolution(pixels, "encoder.conv_in");
+    auto* hidden = plain_convolution(pixels, "encoder.conv_in", 1);  // 3 channels: the fused kernels take 8 at a time
+    if (fused_) hidden = channels_first(hidden);
     for (int level = 0; level < 4; ++level) {
       const auto block = "encoder.down_blocks." + std::to_string(level);
       for (int layer = 0; layer < 2; ++layer)
         hidden = residual(hidden, block + ".resnets." + std::to_string(layer));
+      const auto down = block + ".downsamplers.0.conv";  // the publisher pads it on the right and bottom only
       if (level < 3)
-        hidden = convolution(ggml_pad(context_, hidden, 1, 1, 0, 0), block + ".downsamplers.0.conv", 2);
+        hidden = fused_ ? fused_convolution(stage(hidden, "", false, GGML_TYPE_F16, 0, 1), down, 2)
+                        : plain_convolution(ggml_pad(context_, hidden, 1, 1, 0, 0), down, 2);
     }
     hidden = middle(hidden, "encoder");
-    return convolution(output(hidden, "encoder"), "quant_conv");
+    return convolution(output(hidden, "encoder", false), "quant_conv", true);
   }
 
   ggml_tensor* decode(ggml_tensor* latent) const {
-    auto* hidden = convolution(convolution(latent, "post_quant_conv"), "decoder.conv_in");
+    auto* hidden = convolution(convolution(fused_ ? channels_first(latent) : latent, "post_quant_conv"), "decoder.conv_in");
     hidden = middle(hidden, "decoder");
     for (int level = 0; level < 4; ++level) {
       const auto block = "decoder.up_blocks." + std::to_string(level);
       for (int layer = 0; layer < 3; ++layer)
         hidden = residual(hidden, block + ".resnets." + std::to_string(layer));
+      const auto up = block + ".upsamplers.0.conv";
       if (level < 3)
-        hidden = convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), block + ".upsamplers.0.conv");
+        hidden = fused_ ? fused_convolution(stage(hidden, "", false, GGML_TYPE_F16, 1, 1, 2), up)
+                        : convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), up);
     }
-    return output(hidden, "decoder");
+    return output(hidden, "decoder", true);
   }
 
  private:
@@ -52,6 +64,38 @@ class VaeGraph {
 
   ggml_tensor* spatial_first(ggml_tensor* tensor) const {
     return ggml_cont(context_, ggml_permute(context_, tensor, 2, 0, 1, 3));
+  }
+
+  // One pass over a [channels, width, height] map (dit_ops.h): group norm unless the name is empty, SiLU, 2x nearest
+  // upsampling and a zero border. F16 output is what the fused convolution reads; FP32 has no border or upsampling.
+  ggml_tensor* stage(ggml_tensor* input, const std::string& norm, bool silu, ggml_type type, int before = 0, int after = 0,
+                     int up = 1) const {
+    std::vector<ggml_tensor*> inputs{input};
+    if (!norm.empty()) {
+      const int64_t parts = (input->ne[1] * input->ne[2] + 511) / 512;  // the kernel's chunks of 512 pixels
+      auto* stats = dit_op(context_, "ggml_internal_dit_gn_stats", GGML_TYPE_F32, {2, parts + 1, 32}, {input}, {dit_bits(1e-6f)});
+      inputs.insert(inputs.end(), {weights_.at(norm + ".weight"), weights_.at(norm + ".bias"), stats});
+    }
+    return dit_op(context_, "ggml_internal_dit_stage", type,
+                  {input->ne[0], input->ne[1] * up + before + after, input->ne[2] * up + before + after}, inputs,
+                  {before, after, up, silu});
+  }
+
+  // Implicit GEMM convolution of a staged input on tensor cores; the bias and a shortcut are added as it writes BF16
+  // [outputs, width, height] or, when planar, FP32 [width, height, outputs].
+  ggml_tensor* fused_convolution(ggml_tensor* staged, const std::string& name, int stride = 1, ggml_tensor* add = nullptr,
+                                 bool planar = false) const {
+    auto* weight = weights_.at(name + ".weight");
+    const int64_t size = weight->ne[0], depth = size * size * weight->ne[2], outputs = weight->ne[3];
+    std::vector<ggml_tensor*> inputs{
+        dit_op(context_, "ggml_internal_dit_conv_weights", GGML_TYPE_F16, {depth, outputs, 1}, {weight}), staged,
+        weights_.at(name + ".bias")};
+    if (add) inputs.push_back(add);
+    const int64_t width = (staged->ne[1] - size) / stride + 1, height = (staged->ne[2] - size) / stride + 1;
+    const std::array<int64_t, 3> shape = planar ? std::array<int64_t, 3>{width, height, outputs}
+                                                : std::array<int64_t, 3>{outputs, width, height};
+    return dit_op(context_, "ggml_internal_dit_conv", planar ? GGML_TYPE_F32 : GGML_TYPE_BF16, shape, inputs,
+                  {int(size), stride, planar});
   }
 
   ggml_tensor* normalize(ggml_tensor* input, const std::string& name) const {
@@ -73,7 +117,14 @@ class VaeGraph {
     return ggml_cast(context_, weight, GGML_TYPE_F32);
   }
 
-  ggml_tensor* convolution(ggml_tensor* input, const std::string& name, int stride = 1) const {
+  // Stride 1 with the publisher's padding.
+  ggml_tensor* convolution(ggml_tensor* input, const std::string& name, bool planar = false) const {
+    if (!fused_) return plain_convolution(input, name, 1);
+    const int border = int(weights_.at(name + ".weight")->ne[0] / 2);
+    return fused_convolution(stage(input, "", false, GGML_TYPE_F16, border, border), name, 1, nullptr, planar);
+  }
+
+  ggml_tensor* plain_convolution(ggml_tensor* input, const std::string& name, int stride) const {
     auto* kernel = widen(weights_.at(name + ".weight"), input);
     const int padding = stride == 1 ? kernel->ne[0] / 2 : 0;
     if (direct_convolution_) {
@@ -89,6 +140,11 @@ class VaeGraph {
   }
 
   ggml_tensor* residual(ggml_tensor* input, const std::string& name) const {
+    if (fused_) {
+      auto* first = fused_convolution(stage(input, name + ".norm1", true, GGML_TYPE_F16, 1, 1), name + ".conv1");
+      auto* shortcut = first->ne[0] == input->ne[0] ? input : convolution(input, name + ".conv_shortcut");
+      return fused_convolution(stage(first, name + ".norm2", true, GGML_TYPE_F16, 1, 1), name + ".conv2", 1, shortcut);
+    }
     auto* hidden = convolution(ggml_silu(context_, normalize(input, name + ".norm1")), name + ".conv1");
     hidden = convolution(ggml_silu(context_, normalize(hidden, name + ".norm2")), name + ".conv2");
     auto* shortcut = hidden->ne[2] == input->ne[2] ? input : convolution(input, name + ".conv_shortcut");
@@ -101,10 +157,11 @@ class VaeGraph {
   }
 
   ggml_tensor* attention(ggml_tensor* input, const std::string& name) const {
-    const auto width = input->ne[0];
-    const auto height = input->ne[1];
-    const auto channels = input->ne[2];
-    auto* rows = channels_first(normalize(input, name + ".group_norm"));
+    const auto width = input->ne[fused_ ? 1 : 0];
+    const auto height = input->ne[fused_ ? 2 : 1];
+    const auto channels = input->ne[fused_ ? 0 : 2];
+    auto* rows = fused_ ? stage(input, name + ".group_norm", false, GGML_TYPE_F32)
+                        : channels_first(normalize(input, name + ".group_norm"));
     rows = ggml_reshape_2d(context_, rows, channels, width * height);
     auto* query = projection(rows, name + ".to_q");
     auto* key = projection(rows, name + ".to_k");
@@ -113,7 +170,9 @@ class VaeGraph {
     auto* probabilities = ggml_soft_max_ext(context_, scores, nullptr, 1.0f / std::sqrt(float(channels)), 0.0f);
     auto* attended = ggml_mul_mat(context_, ggml_cont(context_, ggml_transpose(context_, value)), probabilities);
     auto* projected = projection(attended, name + ".to_out.0");
-    return ggml_add(context_, input, spatial_first(ggml_reshape_3d(context_, projected, channels, width, height)));
+    auto* maps = ggml_reshape_3d(context_, projected, channels, width, height);
+    if (!fused_) return ggml_add(context_, input, spatial_first(maps));
+    return ggml_add(context_, maps, input->type == GGML_TYPE_F32 ? input : ggml_cast(context_, input, GGML_TYPE_F32));
   }
 
   ggml_tensor* middle(ggml_tensor* input, const std::string& module) const {
@@ -123,13 +182,17 @@ class VaeGraph {
     return residual(hidden, name + ".resnets.1");
   }
 
-  ggml_tensor* output(ggml_tensor* hidden, const std::string& module) const {
+  ggml_tensor* output(ggml_tensor* hidden, const std::string& module, bool planar) const {
+    if (fused_)
+      return fused_convolution(stage(hidden, module + ".conv_norm_out", true, GGML_TYPE_F16, 1, 1), module + ".conv_out", 1,
+                               nullptr, planar);
     return convolution(ggml_silu(context_, normalize(hidden, module + ".conv_norm_out")), module + ".conv_out");
   }
 
   ggml_context* context_;
   const Tensors& weights_;
   bool direct_convolution_;
+  bool fused_;
   ggml_cgraph* graph_;
 };
 
@@ -142,8 +205,9 @@ struct FluxImage3Vae::Storage {
   Tensors weights;
 };
 
-FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode)
-    : storage_(std::make_unique<Storage>()), direct_decode_(direct_decode), direct_encode_(direct_encode) {
+FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode,
+                             bool fused)
+    : storage_(std::make_unique<Storage>()), direct_decode_(direct_decode), direct_encode_(direct_encode), fused_(fused) {
   MiniMaxH3Weights checkpoint_weights(checkpoint);
   if (!storage_->context) throw std::runtime_error("FLUX VAE tensor context allocation failed");
   const auto add = [&](const std::string& name) {
@@ -191,13 +255,13 @@ ggml_tensor* FluxImage3Vae::encode(ggml_context* context, ggml_tensor* pixels, g
   if (pixels->type != GGML_TYPE_F32 || pixels->ne[2] != 3 || pixels->ne[3] != 1 ||
       pixels->ne[0] % 8 != 0 || pixels->ne[1] % 8 != 0)
     throw std::invalid_argument("FLUX VAE needs one RGB FP32 image with dimensions divisible by eight");
-  return VaeGraph(context, storage_->weights, direct_encode_, graph).encode(pixels);
+  return VaeGraph(context, storage_->weights, direct_encode_, fused_, graph).encode(pixels);
 }
 
 ggml_tensor* FluxImage3Vae::decode(ggml_context* context, ggml_tensor* latent, ggml_cgraph* graph) const {
   if (latent->type != GGML_TYPE_F32 || latent->ne[2] != 32 || latent->ne[3] != 1)
     throw std::invalid_argument("FLUX VAE needs one FP32 latent with 32 channels");
-  return VaeGraph(context, storage_->weights, direct_decode_, graph).decode(latent);
+  return VaeGraph(context, storage_->weights, direct_decode_, fused_, graph).decode(latent);
 }
 
 }  // namespace vc::media

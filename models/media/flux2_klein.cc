@@ -1,5 +1,6 @@
 #include "flux2_klein.h"
 
+#include "dit_ops.h"
 #include "fast_f16_sums.h"
 #include "flux_image_3.h"
 #include "flux_image_3_text.h"
@@ -54,6 +55,50 @@ std::vector<float> read(ggml_tensor* tensor, size_t count) {
 }
 
 float to_bfloat16(float value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16(value)); }
+
+// ----- the fused kernels (dit_ops.h) -----
+
+bool has_dit_ops(ggml_backend* backend) {
+  auto c = context(1 << 16);
+  auto* vector = ggml_new_tensor_1d(c.get(), GGML_TYPE_F32, 128);
+  return ggml_backend_supports_op(
+      backend, dit_op(c.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {128, 1, 1}, {vector, vector, vector}));
+}
+
+// A matmul that writes BF16, the publisher's activation type, instead of FP32 (the same patch: CUDA, BF16 weights).
+ggml_tensor* bfloat16_mul_mat(ggml_context* c, ggml_tensor* weight, ggml_tensor* input) {
+  auto* node = ggml_mul_mat(c, weight, input);
+  node->type = GGML_TYPE_BF16;
+  node->nb[0] = ggml_type_size(node->type);
+  for (int d = 1; d < GGML_MAX_DIMS; ++d) node->nb[d] = node->nb[d - 1] * node->ne[d - 1];
+  return node;
+}
+
+// cos, then sin, of the publisher's rotary angles per token: what ggml_rope_multi computes from the factors below.
+// Positions are small integers, so each (axis, position) is computed once.
+std::vector<float> rope_table(const std::array<std::vector<int32_t>, 4>& positions) {
+  constexpr int kAxis = kHeadWidth / 8, kHalf = kHeadWidth / 2;  // 16 pairs per axis, 64 per head
+  const size_t tokens = positions[0].size();
+  std::vector<float> table(tokens * kHeadWidth);
+  for (int axis = 0; axis < 4; ++axis) {
+    std::vector<std::array<float, 2 * kAxis>> known(size_t(*std::max_element(positions[axis].begin(), positions[axis].end())) + 1);
+    std::vector<bool> filled(known.size());
+    for (size_t n = 0; n < tokens; ++n) {
+      const size_t at = size_t(positions[axis][n]);
+      if (!filled[at]) {
+        for (int k = 0; k < kAxis; ++k) {
+          const float angle = float(at) * std::pow(float(kRopeTheta), -float(k) / kAxis);
+          known[at][k] = std::cos(angle), known[at][kAxis + k] = std::sin(angle);
+        }
+        filled[at] = true;
+      }
+      float* row = table.data() + n * kHeadWidth + axis * kAxis;
+      std::memcpy(row, known[at].data(), kAxis * sizeof(float));
+      std::memcpy(row + kHalf, known[at].data() + kAxis, kAxis * sizeof(float));
+    }
+  }
+  return table;
+}
 
 // ----- weights: the publisher's single-file checkpoint as GGUF, names unchanged -----
 
@@ -184,6 +229,7 @@ struct Checkpoint {
 struct Inputs {
   ggml_tensor *noise, *references, *text, *time, *delta;  // references may be null; text is already projected
   FluxImage3Positions positions;                         // text, noise, reference tokens
+  ggml_tensor* rope;                                     // their rope_table for the fused kernels, else null
 };
 
 ggml_tensor* modulate(ggml_context* c, ggml_tensor* hidden, ggml_tensor* shift, ggml_tensor* gain) {
@@ -241,25 +287,91 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     auto* mlp = ggml_swiglu(c, ggml_mul_mat(c, s.mlp_in, modulate(c, hidden, m.mlp_shift, m.mlp_gain)));
     return ggml_add(c, hidden, ggml_mul(c, ggml_mul_mat(c, s.mlp_out, mlp), m.mlp_gate));
   };
-  for (const auto& block : w.doubles) {
-    const auto t = project(block.text, text, text_six), i = project(block.image, image, image_six);
-    auto* query = rotate(ggml_concat(c, t.query, i.query, 2));
-    auto* key = ggml_cast(c, rotate(ggml_concat(c, t.key, i.key, 2)), GGML_TYPE_F16);
-    auto* value = ggml_concat(c, t.value, i.value, 2);
-    // Flash attention as in the FLUX.3 fused block: K and V in F16, scores and sums in FP32.
-    auto* attended = ggml_flash_attn_ext(c, by_head(query), by_head(key), by_head(value), nullptr,
-                                         1.0f / std::sqrt(float(kHeadWidth)), 0.0f, 0.0f);
+  // The same blocks with fused kernels: activations between the matmuls are BF16, as in the publisher's pipeline, and
+  // each element-wise step between two matmuls reads and writes its tensor once.
+  const auto modnorm = [&](ggml_tensor* x, ggml_tensor* shift, ggml_tensor* scale) {
+    return dit_op(c, "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {x->ne[0], x->ne[1], 1}, {x, shift, scale}, {dit_bits(kEpsilon)});
+  };
+  // Part i (query, key, value) of each token's row as [128, tokens, heads]: RMS norm, its weight and the rotation for
+  // query and key, only the layout and F16 for the value.
+  const auto part_heads = [&](ggml_tensor* packed, int i, ggml_type type, ggml_tensor* norm, int64_t offset) {
+    auto* view = ggml_view_3d(c, packed, kHeadWidth, kHeads, packed->ne[1], kHeadWidth * packed->nb[0], packed->nb[1],
+                              i * kWidth * packed->nb[0]);
+    std::vector<ggml_tensor*> inputs{view};
+    if (norm) inputs.insert(inputs.end(), {norm, in.rope});
+    return dit_op(c, "ggml_internal_dit_qk", type, {kHeadWidth, packed->ne[1], kHeads}, inputs, {dit_bits(kEpsilon), int(offset)});
+  };
+  const auto swiglu = [&](ggml_tensor* x) {
+    return dit_op(c, "ggml_internal_dit_swiglu", GGML_TYPE_BF16, {x->ne[0] / 2, x->ne[1], 1}, {x});
+  };
+  const auto residual = [&](ggml_tensor* x, ggml_tensor* gate, ggml_tensor* a, ggml_tensor* b = nullptr) {
+    std::vector<ggml_tensor*> inputs{x, gate, a};
+    if (b) inputs.push_back(b);
+    return dit_op(c, "ggml_internal_dit_residual", GGML_TYPE_F32, {x->ne[0], x->ne[1], 1}, inputs);
+  };
+  const auto attend = [&](ggml_tensor* query, ggml_tensor* key, ggml_tensor* value) {
+    auto* attended = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f, 0.0f);
     ggml_prec_set_acc(attended, GGML_PREC_F32);
-    attended = ggml_reshape_2d(c, attended, kWidth, tokens);
-    text = update(block.text, text, ggml_view_2d(c, attended, kWidth, text_tokens, attended->nb[1], 0), text_six);
-    image = update(block.image, image,
-                   ggml_view_2d(c, attended, kWidth, image_tokens, attended->nb[1], text_tokens * attended->nb[1]), image_six);
-  }
+    return ggml_reshape_2d(c, attended, kWidth, attended->ne[2]);
+  };
+  const auto fused_blocks = [&] {
+    for (const auto& block : w.doubles) {
+      const auto qkv = [&](const Stream& s, ggml_tensor* hidden, const Modulation& m, int64_t offset) {
+        auto* packed = bfloat16_mul_mat(c, s.qkv, modnorm(hidden, m.shift, m.gain));
+        return Heads{part_heads(packed, 0, GGML_TYPE_F32, s.query_norm, offset),
+                     part_heads(packed, 1, GGML_TYPE_F16, s.key_norm, offset),
+                     part_heads(packed, 2, GGML_TYPE_F16, nullptr, 0)};
+      };
+      const auto t = qkv(block.text, text, text_six, 0), i = qkv(block.image, image, image_six, text_tokens);
+      auto* attended = attend(ggml_concat(c, t.query, i.query, 1), ggml_concat(c, t.key, i.key, 1),
+                              ggml_concat(c, t.value, i.value, 1));
+      const auto finish = [&](const Stream& s, ggml_tensor* hidden, int64_t count, int64_t first, const Modulation& m) {
+        auto* part = ggml_view_2d(c, attended, kWidth, count, attended->nb[1], first * attended->nb[1]);
+        hidden = residual(hidden, m.gate, bfloat16_mul_mat(c, s.out, part));
+        auto* mlp = swiglu(bfloat16_mul_mat(c, s.mlp_in, modnorm(hidden, m.mlp_shift, m.mlp_gain)));
+        return residual(hidden, m.mlp_gate, bfloat16_mul_mat(c, s.mlp_out, mlp));
+      };
+      text = finish(block.text, text, text_tokens, 0, text_six);
+      image = finish(block.image, image, image_tokens, text_tokens, image_six);
+    }
+    auto* hidden = ggml_concat(c, text, image, 1);
+    auto *shift = part(single_mod, 0), *scale = gain(part(single_mod, 1)), *gate = part(single_mod, 2);
+    for (const auto& block : w.singles) {
+      auto* packed = bfloat16_mul_mat(c, block.fused_in, modnorm(hidden, shift, scale));
+      auto* attended = attend(part_heads(packed, 0, GGML_TYPE_F32, block.query_norm, 0),
+                              part_heads(packed, 1, GGML_TYPE_F16, block.key_norm, 0),
+                              part_heads(packed, 2, GGML_TYPE_F16, nullptr, 0));
+      auto* mlp = swiglu(ggml_view_2d(c, packed, 2 * kMlp, tokens, packed->nb[1], 3 * kWidth * packed->nb[0]));
+      hidden = residual(hidden, gate, bfloat16_mul_mat(c, block.attention_out, attended),
+                        bfloat16_mul_mat(c, block.mlp_out, mlp));
+    }
+    return hidden;
+  };
 
-  auto* hidden = ggml_concat(c, text, image, 1);
-  const FluxImage3Segment segment{tokens, part(single_mod, 0), gain(part(single_mod, 1))};
-  for (const auto& block : w.singles)
-    hidden = flux_image_3_fused_block(c, hidden, {&segment, 1}, part(single_mod, 2), in.positions, block);
+  const auto plain_blocks = [&] {
+    for (const auto& block : w.doubles) {
+      const auto t = project(block.text, text, text_six), i = project(block.image, image, image_six);
+      auto* query = rotate(ggml_concat(c, t.query, i.query, 2));
+      auto* key = ggml_cast(c, rotate(ggml_concat(c, t.key, i.key, 2)), GGML_TYPE_F16);
+      auto* value = ggml_concat(c, t.value, i.value, 2);
+      // Flash attention as in the FLUX.3 fused block: K and V in F16, scores and sums in FP32.
+      auto* attended = ggml_flash_attn_ext(c, by_head(query), by_head(key), by_head(value), nullptr,
+                                           1.0f / std::sqrt(float(kHeadWidth)), 0.0f, 0.0f);
+      ggml_prec_set_acc(attended, GGML_PREC_F32);
+      attended = ggml_reshape_2d(c, attended, kWidth, tokens);
+      text = update(block.text, text, ggml_view_2d(c, attended, kWidth, text_tokens, attended->nb[1], 0), text_six);
+      image = update(block.image, image,
+                     ggml_view_2d(c, attended, kWidth, image_tokens, attended->nb[1], text_tokens * attended->nb[1]), image_six);
+    }
+
+    auto* hidden = ggml_concat(c, text, image, 1);
+    const FluxImage3Segment segment{tokens, part(single_mod, 0), gain(part(single_mod, 1))};
+    for (const auto& block : w.singles)
+      hidden = flux_image_3_fused_block(c, hidden, {&segment, 1}, part(single_mod, 2), in.positions, block);
+
+    return hidden;
+  };
+  auto* hidden = in.rope ? fused_blocks() : plain_blocks();
 
   const int64_t noise_tokens = in.noise->ne[1];
   auto* output = ggml_view_2d(c, hidden, kWidth, noise_tokens, hidden->nb[1], text_tokens * hidden->nb[1]);
@@ -395,10 +507,11 @@ struct Flux2Klein::Model {
         loading(std::async(std::launch::async, [&] { return Checkpoint(diffusion, device); })),
         text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
              options.pin_text_weights, false, false, text_shape(options.text_layers)),
-        denoiser(loading.get()), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode),
+        denoiser(loading.get()), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode, options.fused_kernels && has_dit_ops(device)),
         scratch(device),
         float16_sums(options.float16_sums && has_fast_f16_sums(device)),
-        bfloat16_conditioning(denoiser.time_in->type == GGML_TYPE_BF16 && flux_image_3_bfloat_conditioning_supported(device)) {
+        bfloat16_conditioning(denoiser.time_in->type == GGML_TYPE_BF16 && flux_image_3_bfloat_conditioning_supported(device)),
+        fused_kernels(options.fused_kernels && denoiser.image_in->type == GGML_TYPE_BF16 && has_dit_ops(device)) {
     const MiniMaxH3Weights stats(vae_path);
     mean = channel_stats(stats, "bn.running_mean");
     deviation = channel_stats(stats, "bn.running_var");
@@ -465,6 +578,7 @@ struct Flux2Klein::Model {
     in.delta = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, 1);
     in.positions.axes[0] = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, 4 * tokens);
     in.positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, kHeadWidth / 2);
+    if (fused_kernels) in.rope = ggml_new_tensor_2d(data.get(), GGML_TYPE_F32, kHeadWidth, tokens);
     auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning);
     Graph execution(operations.get(), data.get(), next, backend, scratch, nullptr, float16_sums);
     set(in.noise, noise.data());
@@ -478,6 +592,7 @@ struct Flux2Klein::Model {
     for (int p = 0; p < int(factors.size()); ++p)
       factors[p] = float(std::pow(kGgmlRopeBase, -p / 64.0) / std::pow(kRopeTheta, -(p % 16) / 16.0));
     set(in.positions.factors, factors.data());
+    if (in.rope) set(in.rope, rope_table(positions).data());
     for (size_t step = 0; step + 1 < sigmas.size(); ++step) {
       if (check_cancel) check_cancel();
       const auto embedding = time_embedding(sigmas[step]);
@@ -526,6 +641,7 @@ struct Flux2Klein::Model {
   mutable GpuScratch scratch;  // one request runs at a time
   bool float16_sums;
   bool bfloat16_conditioning;
+  bool fused_kernels;
   std::array<float, kChannels> mean, deviation;
 };
 
