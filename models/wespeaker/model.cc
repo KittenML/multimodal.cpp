@@ -25,11 +25,13 @@
 
 namespace mm_wespeaker {
 
-const Kernels* cpu_kernels() {
+const Kernels* cpu_kernels(bool bf16) {
 #if defined(__x86_64__) || defined(_M_X64)
   // best_isa() reports at most AVX2 (the shared kernels have no AVX-512 form), so ask for AVX-512 here.
   if (vc::platform::best_isa() == vc::platform::Isa::kAvx2Fma) {
-    return vc::platform::cpu_features().avx512f ? &avx512_kernels() : &avx2_kernels();
+    const auto& cpu = vc::platform::cpu_features();
+    if (!cpu.avx512f) return &avx2_kernels();
+    return bf16 && cpu.avx512bw && cpu.avx512_bf16 ? &avx512bf16_kernels() : &avx512_kernels();
   }
 #endif
   return nullptr;
@@ -165,7 +167,8 @@ struct Model::Net {
   std::vector<Block> blocks;
   std::vector<float> head, head_bias;  // [256][5120]
   // What the pack stores the convolution and head weights as. Loading widens them to F32; a ggml backend takes them back
-  // to this type and multiplies in it, the CPU kernels compute in F32.
+  // to this type and multiplies in it. The CPU kernels compute in F32, except BF16 packs' Winograd products where the
+  // CPU has VDPBF16PS.
   ggml_type type = GGML_TYPE_F32;
 
   // CPU kernels
@@ -301,25 +304,38 @@ struct Model::Net {
     to[3 * step] = c;
   }
 
-  // Each 3x3 kernel w as F(2x2, 3x3) wants it, G w G^T (4x4): [out / 16][16][in][16]. Columns first, then rows: a
-  // quarter of the work of the two matrix products, which was most of the model's load time.
-  static void pack_winograd(Layer& l) {
-    l.packed = vc::cpu::alloc_floats(static_cast<size_t>(l.out) * l.in * 16);
+  // Each 3x3 kernel w as F(2x2, 3x3) wants it, G w G^T (4x4), laid out as Conv::weights describes. Columns first,
+  // then rows: a quarter of the work of the two matrix products, which was most of the model's load time.
+  static void pack_winograd(Layer& l, int step) {
+    const size_t groups = static_cast<size_t>((l.in + step - 1) / step);
+    l.packed = vc::cpu::alloc_floats(static_cast<size_t>(l.out) * groups * 16);
+    std::fill_n(l.packed.get(), static_cast<size_t>(l.out) * groups * 16, 0.f);  // an odd channel's partner is zero
     const float* w = l.weights.data();
     for (int out = 0; out < l.out; ++out) {
-      float* to = l.packed.get() + static_cast<size_t>(out / kBlock) * 16 * l.in * kBlock + out % kBlock;
+      const size_t block = static_cast<size_t>(out / kBlock) * 16 * groups * kBlock;
+      float* to = l.packed.get() + block + out % kBlock;
+      auto* half = reinterpret_cast<uint8_t*>(l.packed.get() + block);
       for (int ic = 0; ic < l.in; ++ic, w += 9) {
         float columns[12], both[16];  // G w (4x3), then (G w) G^T
         for (int j = 0; j < 3; ++j) transform(w[j], w[3 + j], w[6 + j], &columns[j], 3);
         for (int i = 0; i < 4; ++i) transform(columns[3 * i], columns[3 * i + 1], columns[3 * i + 2], &both[4 * i], 1);
-        for (int v = 0; v < 16; ++v) to[(static_cast<size_t>(v) * l.in + ic) * kBlock] = both[v];
+        if (step == 1) {
+          for (int v = 0; v < 16; ++v) to[(static_cast<size_t>(v) * l.in + ic) * kBlock] = both[v];
+          continue;
+        }
+        ggml_bf16_t rounded[16];
+        ggml_fp32_to_bf16_row(both, rounded, 16);
+        for (int v = 0; v < 16; ++v) {
+          const size_t at = (static_cast<size_t>(v) * groups + ic / 2) * kBlock * 2 + (out % kBlock) * 2 + ic % 2;
+          std::memcpy(half + at * sizeof(ggml_bf16_t), &rounded[v], sizeof(ggml_bf16_t));
+        }
       }
     }
   }
 
   void prepare_cpu(int threads) {
-    each_layer([](Layer& l) {
-      if (l.winograd()) pack_winograd(l);
+    each_layer([&](Layer& l) {
+      if (l.winograd()) pack_winograd(l, kernels->step);
       else pack_direct(l);
       l.weights = {};
     });
@@ -510,7 +526,7 @@ Model::Model(const std::filesystem::path& pack, ggml_backend_t backend, int thre
   if (backend) {
     net_->prepare_ggml();
   } else {
-    net_->kernels = cpu_kernels();
+    net_->kernels = cpu_kernels(net_->type == GGML_TYPE_BF16);
     if (!net_->kernels) throw std::runtime_error("WeSpeaker has no CPU kernel for this processor");
     net_->prepare_cpu(threads);
   }

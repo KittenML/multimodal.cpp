@@ -29,7 +29,7 @@ inline V root(V a) { return _mm512_sqrt_ps(a); }
 }  // namespace
 
 const Kernels& avx512_kernels() {
-  static const Kernels kernels{conv, winograd, kTile, statistics};
+  static const Kernels kernels{conv, winograd, kTile, statistics, kStep};
   return kernels;
 }
 

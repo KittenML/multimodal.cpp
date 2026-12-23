@@ -1,5 +1,14 @@
 // Included by one translation unit per instruction set, after it defines V (16 floats) and kTile (positions per
-// tile, so the accumulators stay in registers).
+// tile, so the accumulators stay in registers). A unit that defines MM_WESPEAKER_BF16 supplies Stored, kStep, keep()
+// and dot() itself.
+
+#ifndef MM_WESPEAKER_BF16
+// How winograd() keeps a transformed input value, and multiplies one broadcast to all lanes with weights.
+using Stored = float;
+constexpr int kStep = 1;  // input channels per multiply-accumulate
+inline void keep(Stored* p, V v) { store(p, v); }
+inline V dot(V acc, const Stored* x, V weights) { return fma(broadcast(x), weights, acc); }
+#endif
 
 // Calls f(0), ..., f(U - 1) as U separate statements. A loop would do, but GCC only unrolls 16 iterations by
 // itself, leaving a larger tile's accumulators in memory.
@@ -81,7 +90,7 @@ inline void forward(V d0, V d1, V d2, V d3, V* to) {
 // transformed position at a time, then transformed back.
 template <int U>
 void patches(const Conv& c, const Map& x, const Map& y, const Map* residual, bool relu, int first_block,
-             int last_block, int row, int first, float* t) {
+             int last_block, int row, int first, Stored* t) {
   const ptrdiff_t block_step = static_cast<ptrdiff_t>(U) * kBlock, value_step = x.blocks * block_step;
   const ptrdiff_t x_row = x.row_step();
   for (int b = 0; b < x.blocks; ++b) {
@@ -95,20 +104,20 @@ void patches(const Conv& c, const Map& x, const Map& y, const Map* residual, boo
       for (int k = 0; k < 4; ++k) {
         V to[4];
         forward(columns[0][k], columns[1][k], columns[2][k], columns[3][k], to);
-        for (int l = 0; l < 4; ++l) store(t + (k * 4 + l) * value_step + b * block_step + u * kBlock, to[l]);
+        for (int l = 0; l < 4; ++l) keep(t + (k * 4 + l) * value_step + b * block_step + u * kBlock, to[l]);
       }
     }
   }
   for (int block = first_block; block < last_block; ++block) {
-    const float* w = c.weights + static_cast<size_t>(block) * 16 * c.in * kBlock;
+    const float* w = c.weights + static_cast<size_t>(block) * 16 * ((c.in + kStep - 1) / kStep) * kBlock;
     V products[16][U];
     for (int v = 0; v < 16; ++v) {
       V acc[U];
       each<U>([&](int u) { acc[u] = zero(); });
-      for (int ic = 0; ic < c.in; ++ic, w += kBlock) {
+      for (int ic = 0; ic < c.in; ic += kStep, w += kBlock) {
         const V weights = load(w);
-        const float* at = t + v * value_step + (ic / kBlock) * block_step + (ic % kBlock);
-        each<U>([&](int u) { acc[u] = fma(broadcast(at + u * kBlock), weights, acc[u]); });
+        const Stored* at = t + v * value_step + (ic / kBlock) * block_step + (ic % kBlock);
+        each<U>([&](int u) { acc[u] = dot(acc[u], at + u * kBlock, weights); });
       }
       each<U>([&](int u) { products[v][u] = acc[u]; });
     }
@@ -139,7 +148,8 @@ void winograd(const Conv& c, const Map& x, const Map& y, const Map* residual, bo
               int last_block, int row, int chunk, float* scratch) {
   const int tiles = (y.w + 1) / 2;
   const auto run = [&](auto width, int first) {
-    patches<decltype(width)::value>(c, x, y, residual, relu, first_block, last_block, row, first, scratch);
+    patches<decltype(width)::value>(c, x, y, residual, relu, first_block, last_block, row, first,
+                                    reinterpret_cast<Stored*>(scratch));
   };
   if (tiles >= kTile) {
     run(std::integral_constant<int, kTile>{}, std::min(chunk * kTile, tiles - kTile));

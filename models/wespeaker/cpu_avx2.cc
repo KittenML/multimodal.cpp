@@ -39,7 +39,7 @@ inline V root(V a) { return {_mm256_sqrt_ps(a.lo), _mm256_sqrt_ps(a.hi)}; }
 }  // namespace
 
 const Kernels& avx2_kernels() {
-  static const Kernels kernels{conv, winograd, kTile, statistics};
+  static const Kernels kernels{conv, winograd, kTile, statistics, kStep};
   return kernels;
 }
 

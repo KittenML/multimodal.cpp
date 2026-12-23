@@ -163,11 +163,8 @@ TEST(cpu_kernels_match_ggml) {
   for (const ggml_type weights : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
     write_pack(path, weights);
     mm_wespeaker::Model native(path, nullptr, 3);
-    // A GPU has its own convolution kernels, so check them too where there is one. ggml's CPU has no BF16 convolution.
+    // A GPU has its own convolution kernels, so check them too where there is one.
     std::vector<std::unique_ptr<mm_wespeaker::Model>> references;
-    if (weights != GGML_TYPE_BF16) {
-      references.push_back(std::make_unique<mm_wespeaker::Model>(path, mm_cohere_asr::init_cpu_backend(), 1));
-    }
     if (ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
       try {
         references.push_back(std::make_unique<mm_wespeaker::Model>(path, ggml_backend_dev_init(gpu, nullptr), 1));
@@ -176,6 +173,9 @@ TEST(cpu_kernels_match_ggml) {
         std::printf("skipped: %s\n", error.what());
       }
     }
+    // ggml's CPU has no BF16 convolution: BF16 is checked against the same random weights in F32.
+    if (weights == GGML_TYPE_BF16) write_pack(path);
+    references.push_back(std::make_unique<mm_wespeaker::Model>(path, mm_cohere_asr::init_cpu_backend(), 1));
     Random random;
     for (const int frames : {9, 10, 17, 31, 98, 200}) {  // odd widths and both ends of the row tiles
       std::vector<float> features(static_cast<size_t>(frames) * mm_wespeaker::kMels);

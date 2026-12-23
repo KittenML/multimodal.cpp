@@ -26,7 +26,9 @@ struct Map {
 
 struct Conv {
   int in = 0, out = 0, k = 0, stride = 1;
-  const float* weights = nullptr;  // [out / 16][in][k * k][16]; for winograd() [out / 16][16][in][16], transformed
+  // [out / 16][in][k * k][16]; for winograd() [out / 16][16][in][16], transformed, where BF16 kernels keep each two
+  // input channels' values side by side in each output channel's 32 bits: [out / 16][16][(in + 1) / 2][16][2].
+  const float* weights = nullptr;
   const float* bias = nullptr;     // [out]
 };
 
@@ -45,12 +47,15 @@ struct Kernels {
   // For each channel and row: the mean over columns, and the square root of the N - 1 variance plus 1e-7.
   // Both outputs hold blocks * 16 * h values, channel major.
   void (*statistics)(const Map& y, float* mean, float* deviation);
+  int step;  // input channels per multiply-accumulate in winograd(): 1, or 2 in BF16
 };
 
-// nullptr unless this CPU has AVX-512 or AVX2 with FMA.
-const Kernels* cpu_kernels();
+// nullptr unless this CPU has AVX-512 or AVX2 with FMA. `bf16` asks for BF16 products, which this CPU may not have:
+// the F32 kernels then compute, and Kernels::step says which were returned.
+const Kernels* cpu_kernels(bool bf16 = false);
 
 const Kernels& avx512_kernels();
+const Kernels& avx512bf16_kernels();
 const Kernels& avx2_kernels();
 
 }  // namespace mm_wespeaker
