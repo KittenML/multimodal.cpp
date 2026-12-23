@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "marked_words.h"
 #include "vc/model.h"
 
 namespace mm_kokoro {
@@ -81,7 +82,14 @@ inline std::string sentence_lines(std::string_view line) {
   const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c & 0x80); };
   std::string out;
   size_t word = 0;
+  auto marked = next_marked_word(line, 0);
   for (size_t i = 0; i < line.size();) {
+    if (marked && i == marked->open) {  // [Yahoo! Inc](/jəˈhuː/) stays whole
+      out += line.substr(i, marked->end - i);
+      word = i = marked->end;
+      marked = next_marked_word(line, i);
+      continue;
+    }
     const size_t mark = match(marks, line.substr(i));
     if (!mark) {
       if (line[i] == ' ') word = i + 1;
