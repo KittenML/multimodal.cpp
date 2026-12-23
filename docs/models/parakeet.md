@@ -71,6 +71,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-Available tags are `q8_0` (default), `f32`, `f16` and `q4_k`. BF16 requires a compatible Linux x86-64 build. F32 uses an estimated 2.8 GB of system memory on CPU or 3.2–3.3 GB of device memory on CUDA and ROCm.
+Available tags are `q8_0` (default), `f32`, `f16`, `q4_k` and, on CPU only, `bf16`. BF16 takes about 1.4 to 1.8 times as long as `q8_0` on a CPU, with no fewer word errors, so use `q8_0`. F32 uses an estimated 2.8 GB of system memory on CPU or 3.2–3.3 GB of device memory on CUDA and ROCm.
 
 [Build from source](../build.md)
