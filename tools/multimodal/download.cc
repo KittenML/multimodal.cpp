@@ -231,7 +231,7 @@ void write_cache_file(const fs::path& path, const std::string& data) {
 }
 
 std::string verification_stamp(const fs::path& path, const std::string& hash) {
-  // shortcut: an edit that preserves size and mtime needs a full recheck, which explicit pull performs.
+  // shortcut: an edit that preserves size and mtime needs a full recheck, which `multimodal pull` performs.
   return hash + ' ' + std::to_string(fs::file_size(path)) + ' ' +
          std::to_string(static_cast<long long>(
              std::chrono::duration_cast<std::chrono::nanoseconds>(fs::last_write_time(path).time_since_epoch()).count())) + '\n';

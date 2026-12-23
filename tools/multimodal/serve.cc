@@ -639,6 +639,8 @@ class PullQueue {
       job.error = nullptr;
       const auto files = job.precision->files;
       auto options = download_options(*job.model, *job.precision);
+      // Files that were verified count at once, so the progress shows what is here and not a second check of all of it.
+      options.reuse_verification = true;
       lock.unlock();
       options.interrupted = [&] { return job.cancel || stop.stop_requested(); };
       options.on_bytes = [&](std::uint64_t bytes) { job.done = bytes; };
@@ -660,6 +662,7 @@ class PullQueue {
       if (!error.is_null()) line << "  " << error.at("message").get<std::string>();
       std::cerr << line.str() + '\n';
       lock.lock();
+      if (state == "done" && job.total) job.done = job.total;  // a model that was ready reports no bytes
       job.state = waiting(key) ? "queued" : state;  // asked for again while it was being cancelled
       job.error = std::move(error);
       running_.clear();
