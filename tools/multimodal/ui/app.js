@@ -902,6 +902,7 @@ function discard(gone) {
   S.takes = S.takes.filter(t => !gone.includes(t));
   if (open) select(S.takes.findLast(t => t.kind === S.kind), S.kind);
   drawEmpty();
+  if (S.kind === "transcription") drawVoices(); // the count of transcripts
   erase(gone).catch(() => {});
 }
 
