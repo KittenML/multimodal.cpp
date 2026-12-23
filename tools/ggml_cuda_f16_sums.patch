@@ -59,16 +59,18 @@ index 0000000..6119c5e
 +}
 diff --git a/src/ggml-cuda/fattn-h.cu b/src/ggml-cuda/fattn-h.cu
 new file mode 100644
-index 0000000..c75db6d
+index 0000000..344c9a5
 --- /dev/null
 +++ b/src/ggml-cuda/fattn-h.cu
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,300 @@
 +#include "fattn-h.cuh"
 +#include "f16-sums.cuh"
 +#include "mmh.cuh"
 +
-+// Attention for the GPUs of ggml_cuda_device_has_fast_f16_sums. A block takes FAH_Q queries of one head over all keys, in
-+// steps of FAH_KV keys. The tensor cores add up at most 64 products in F16; scores, softmax and results are F32.
++// Attention for the GPUs of ggml_cuda_device_has_fast_f16_sums and for the data center ones (A100, A30, H100). A block
++// takes FAH_Q queries of one head over all keys, in steps of FAH_KV keys. With F16 sums the tensor cores add up at most 64
++// products in F16; the data center GPUs add up F32 sums at full speed, so there they do all of the adding. Scores, softmax
++// and results are F32.
 +
 +#define FAH_D          128 // values per head
 +#define FAH_Q          128 // queries per block, 16 per warp
@@ -80,6 +82,11 @@ index 0000000..c75db6d
 +#define FAH_ROW_BYTES  (FAH_D*2)
 +#define FAH_TILE_BYTES (FAH_KV*FAH_ROW_BYTES)
 +
++// compute capability 8.0 (A100, A30) and 9.0 (H100, H200)
++static bool fah_f32_sums(const int cc) {
++    return (cc == GGML_CUDA_CC_AMPERE || cc == GGML_CUDA_CC_HOPPER) && cp_async_available(cc);
++}
++
 +bool ggml_cuda_should_use_fattn_h(const ggml_tensor * dst, const int cc) {
 +    const ggml_tensor * q = dst->src[0];
 +    const ggml_tensor * k = dst->src[1];
@@ -90,7 +97,10 @@ index 0000000..c75db6d
 +    const auto aligned = [](const ggml_tensor * t) {
 +        return t->nb[0] == ggml_type_size(t->type) && t->nb[1] % 16 == 0 && t->nb[2] % 16 == 0 && uintptr_t(t->data) % 16 == 0;
 +    };
-+    return ggml_cuda_device_has_fast_f16_sums(cc) && ggml_prec_get_acc(dst) == GGML_PREC_F16 &&
++    // F32 sums for long sequences only: a block is made for FAH_Q queries, so shorter ones keep GGML's kernels.
++    const bool f16_sums = ggml_cuda_device_has_fast_f16_sums(cc) && ggml_prec_get_acc(dst) == GGML_PREC_F16;
++    const bool f32_sums = fah_f32_sums(cc) && q->ne[1] >= FAH_Q;
++    return (f16_sums || f32_sums) &&
 +        q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
 +        q->ne[0] == FAH_D && k->ne[0] == FAH_D && v->ne[0] == FAH_D && k->ne[2] == q->ne[2] && v->ne[2] == q->ne[2] &&
 +        q->ne[3] == 1 && k->ne[3] == 1 && v->ne[3] == 1 && !dst->src[3] && !dst->src[4] && !dst->src[5] &&
@@ -117,6 +127,15 @@ index 0000000..c75db6d
 +    f16s_commit();
 +}
 +
++// 16 x 8 sums of 16 products each in F32, added to c: the thread's two rows, two neighbouring columns each.
++static __device__ __forceinline__ void f16s_mma(float (& c)[4], const uint32_t (& a)[4], const uint32_t b0, const uint32_t b1) {
++#if __CUDA_ARCH__ >= 800
++    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
++        : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++#endif // __CUDA_ARCH__ >= 800
++}
++
++template <bool f32_sums>
 +static __global__ __launch_bounds__(FAH_THREADS, 1) void fah(const char * __restrict__ q, const char * __restrict__ k, const char * __restrict__ v,
 +        float * __restrict__ dst, const size_t nbq1, const size_t nbq2, const size_t nbk1, const size_t nbk2, const size_t nbv1, const size_t nbv2,
 +        const int n_q, const int n_kv, const int n_head, const float scale) {
@@ -190,12 +209,19 @@ index 0000000..c75db6d
 +        const char * values = keys + FAH_TILE_BYTES;
 +
 +        // scores of 16 queries and FAH_KV keys
-+        uint32_t part[FAH_PARTS][FAH_KV/8][2];
++        using sum_t = std::conditional_t<f32_sums, float, uint32_t>; // F32, or two F16 in 32 bits
++        constexpr int parts = f32_sums ? 1 : FAH_PARTS;
++        constexpr int regs  = f32_sums ? 4 : 2;
++        sum_t part[parts][FAH_KV/8][regs];
 +#pragma unroll
-+        for (int i = 0; i < FAH_PARTS; ++i) {
++        for (int i = 0; i < parts; ++i) {
 +#pragma unroll
 +            for (int j = 0; j < FAH_KV/8; ++j) {
-+                part[i][j][0] = part[i][j][1] = 0;
++                if constexpr (f32_sums) {
++                    part[i][j][0] = part[i][j][1] = part[i][j][2] = part[i][j][3] = 0;
++                } else {
++                    part[i][j][0] = part[i][j][1] = 0;
++                }
 +            }
 +        }
 +#pragma unroll
@@ -205,8 +231,8 @@ index 0000000..c75db6d
 +                uint32_t b[4];
 +                const int row = 16*j + 8*(matrix >> 1) + lane % 8;
 +                f16s_load(b, keys + row*FAH_ROW_BYTES + (((2*l + (matrix & 1)) ^ (row & 7)) << 4));
-+                f16s_mma(part[l*FAH_PARTS/(FAH_D/16)][2*j + 0], a[l], b[0], b[1]);
-+                f16s_mma(part[l*FAH_PARTS/(FAH_D/16)][2*j + 1], a[l], b[2], b[3]);
++                f16s_mma(part[l*parts/(FAH_D/16)][2*j + 0], a[l], b[0], b[1]);
++                f16s_mma(part[l*parts/(FAH_D/16)][2*j + 1], a[l], b[2], b[3]);
 +            }
 +        }
 +        float score[2][FAH_KV/8][2];
@@ -217,10 +243,15 @@ index 0000000..c75db6d
 +#pragma unroll
 +            for (int r = 0; r < 2; ++r) {
 +                float low = 0.0f, high = 0.0f;
++                if constexpr (f32_sums) {
++                    low  = part[0][j][2*r + 0];
++                    high = part[0][j][2*r + 1];
++                } else {
 +#pragma unroll
-+                for (int i = 0; i < FAH_PARTS; ++i) {
-+                    low  += fah_low (part[i][j][r]);
-+                    high += fah_high(part[i][j][r]);
++                    for (int i = 0; i < parts; ++i) {
++                        low  += fah_low (part[i][j][r]);
++                        high += fah_high(part[i][j][r]);
++                    }
 +                }
 +                score[r][j][0] = kv + 0 < n_kv ? up[r]*low  : -INFINITY;
 +                score[r][j][1] = kv + 1 < n_kv ? up[r]*high : -INFINITY;
@@ -236,6 +267,7 @@ index 0000000..c75db6d
 +            largest[r] = now[r];
 +            total[r]  *= keep[r];
 +        }
++        constexpr float down = f32_sums ? 1.0f : 0.0625f; // 64 F16 products of them and a value stay in range
 +        uint32_t p[FAH_KV/8][2];
 +#pragma unroll
 +        for (int j = 0; j < FAH_KV/8; ++j) {
@@ -244,16 +276,21 @@ index 0000000..c75db6d
 +                const float p0 = exp2f(score[r][j][0] - now[r]);
 +                const float p1 = exp2f(score[r][j][1] - now[r]);
 +                total[r] += p0 + p1;
-+                const __half2 h = __floats2half2_rn(p0*0.0625f, p1*0.0625f); // 64 of them times a value stay in range
++                const __half2 h = __floats2half2_rn(p0*down, p1*down);
 +                p[j][r] = *(const uint32_t *) &h;
 +            }
 +        }
 +
-+        // their weighted values
++        // their weighted values: F32 sums go straight into the running sums, F16 sums are added to them afterwards
 +        uint32_t out[FAH_D/8][2];
 +#pragma unroll
 +        for (int n = 0; n < FAH_D/8; ++n) {
-+            out[n][0] = out[n][1] = 0;
++            if constexpr (f32_sums) {
++                sum[n][0] *= keep[0]; sum[n][1] *= keep[0];
++                sum[n][2] *= keep[1]; sum[n][3] *= keep[1];
++            } else {
++                out[n][0] = out[n][1] = 0;
++            }
 +        }
 +#pragma unroll
 +        for (int l = 0; l < FAH_KV/16; ++l) {
@@ -263,16 +300,23 @@ index 0000000..c75db6d
 +                uint32_t b[4];
 +                const int row = 16*l + 8*(matrix & 1) + lane % 8;
 +                f16s_load_transposed(b, values + row*FAH_ROW_BYTES + (((2*n + (matrix >> 1)) ^ (row & 7)) << 4));
-+                f16s_mma(out[2*n + 0], w, b[0], b[1]);
-+                f16s_mma(out[2*n + 1], w, b[2], b[3]);
++                if constexpr (f32_sums) {
++                    f16s_mma(sum[2*n + 0], w, b[0], b[1]);
++                    f16s_mma(sum[2*n + 1], w, b[2], b[3]);
++                } else {
++                    f16s_mma(out[2*n + 0], w, b[0], b[1]);
++                    f16s_mma(out[2*n + 1], w, b[2], b[3]);
++                }
 +            }
 +        }
++        if constexpr (!f32_sums) {
 +#pragma unroll
-+        for (int n = 0; n < FAH_D/8; ++n) {
++            for (int n = 0; n < FAH_D/8; ++n) {
 +#pragma unroll
-+            for (int r = 0; r < 2; ++r) {
-+                sum[n][2*r + 0] = sum[n][2*r + 0]*keep[r] + fah_low (out[n][r]);
-+                sum[n][2*r + 1] = sum[n][2*r + 1]*keep[r] + fah_high(out[n][r]);
++                for (int r = 0; r < 2; ++r) {
++                    sum[n][2*r + 0] = sum[n][2*r + 0]*keep[r] + fah_low (out[n][r]);
++                    sum[n][2*r + 1] = sum[n][2*r + 1]*keep[r] + fah_high(out[n][r]);
++                }
 +            }
 +        }
 +        __syncthreads();
@@ -287,7 +331,7 @@ index 0000000..c75db6d
 +        total[r] += __shfl_xor_sync(0xFFFFFFFF, total[r], 2);
 +        const int row = first + 16*warp + lane / 4 + 8*r;
 +        if (row < n_q) {
-+            const float factor = 16.0f/total[r];
++            const float factor = (f32_sums ? 1.0f : 16.0f)/total[r];
 +            float * line = dst + (size_t(row)*n_head + head)*FAH_D + 2*(lane % 4);
 +#pragma unroll
 +            for (int n = 0; n < FAH_D/8; ++n) {
@@ -311,16 +355,17 @@ index 0000000..c75db6d
 +    memcpy(&scale, (const float *) dst->op_params + 0, sizeof(float));
 +
 +    constexpr int shared_bytes = 4*FAH_TILE_BYTES + FAH_Q*FAH_ROW_BYTES + FAH_THREADS*sizeof(float);
-+    CUDA_CHECK(cudaFuncSetAttribute(fah, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes));
++    const auto kernel = fah_f32_sums(ggml_cuda_info().devices[ctx.device].cc) ? fah<true> : fah<false>;
++    CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes));
 +    const dim3 grid((q->ne[1] + FAH_Q - 1)/FAH_Q, q->ne[2]);
-+    fah<<<grid, FAH_THREADS, shared_bytes, ctx.stream()>>>((const char *) q->data, (const char *) k->data, (const char *) v->data,
++    kernel<<<grid, FAH_THREADS, shared_bytes, ctx.stream()>>>((const char *) q->data, (const char *) k->data, (const char *) v->data,
 +        (float *) dst->data, q->nb[1], q->nb[2], k->nb[1], k->nb[2], v->nb[1], v->nb[2], q->ne[1], k->ne[1], q->ne[2], scale);
 +    CUDA_CHECK(cudaGetLastError());
 +#endif // GGML_USE_HIP
 +}
 diff --git a/src/ggml-cuda/fattn-h.cuh b/src/ggml-cuda/fattn-h.cuh
 new file mode 100644
-index 0000000..7468935
+index 0000000..23a14bb
 --- /dev/null
 +++ b/src/ggml-cuda/fattn-h.cuh
 @@ -0,0 +1,7 @@
@@ -328,7 +373,7 @@ index 0000000..7468935
 +
 +#include "common.cuh"
 +
-+// Flash attention whose tensor core sums may be F16 (GGML_PREC_F16): 128 values per head, no mask.
++// Flash attention for 128 values per head, no mask: F16 tensor core sums where GGML_PREC_F16 allows them, F32 sums on A100 and H100.
 +bool ggml_cuda_should_use_fattn_h(const ggml_tensor * dst, int cc);
 +void ggml_cuda_flash_attn_ext_h(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu

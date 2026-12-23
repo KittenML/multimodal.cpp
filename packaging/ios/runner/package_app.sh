@@ -32,7 +32,8 @@ sed -e "s|@RUNNERS@|$runners|" -e "s|@SOURCE@|$source_sha|" -e "s|@VERSION@|$ver
   printf ']}\n'
 } > "$out/MultimodalRunner.json"
 printf 'APPL????' > "$A/PkgInfo"
-cp "$repo/config/lanes.json" "$A/lanes.json"
+cp "$repo/config/lanes.json" "$repo/config/silero_vad_16k.safetensors" "$A/"
+cp "$repo/packaging/licenses/silero-vad.txt" "$A/silero-vad-LICENSE"
 if [ -d "$out/espeak-ng-data" ]; then
   cp -R "$out/espeak-ng-data" "$A/espeak-ng-data"
 fi

@@ -38,7 +38,7 @@ On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, Kyutai TTS, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
-| Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
+| Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 | Sound classification | AST AudioSet |
 | Speaker embedding | WeSpeaker ResNet34-LM |
@@ -47,15 +47,21 @@ On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except
 
 ## Benchmarks
 
-Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row.
+Time to finish one request. Peak memory, real-time users and how we measured are on the [benchmark page](../benchmarks.md).
 
-| Model | Hardware | Multimodal.cpp | Baselines |
-|---|---|---|---|
-| Kokoro | Ryzen 5 3600 · Linux CPU (6 cores) | **2,423.2 ms** | audio.cpp 6,580.7 ms · Official PyTorch (torch.compile) 5,521.8 ms |
-| Chatterbox Turbo | Ryzen 5 3600 · Linux CPU (6 cores) | **4,263.0 ms** | audio.cpp 8,236.5 ms · Official PyTorch (torch.compile) 8,157.1 ms |
-| Whisper large-v3-turbo | Ryzen 5 3600 · Linux CPU | **4,258 ms** | faster-whisper 7,809 ms · OpenAI PyTorch 7,097 ms |
-| Parakeet TDT 0.6B v3 | Ryzen 5 3600 · Linux CPU | **1,170.8 ms** | audio.cpp 1,636.4 ms · NVIDIA NeMo 1,637.4 ms |
-| IndicConformer 600M | Ryzen 5 3600 · Linux CPU | **670.0 ms** | IndicConformer.cpp 1,732.6 ms · Official NeMo 1,019.3 ms |
-| Qwen Image 2.1 | Xeon 8573C · Linux CPU (4 cores) | **13,469.0 ms** | stable-diffusion.cpp 112,906.4 ms · Official PyTorch (torch.compile) 16,077.4 ms |
-
-Rows labelled `Linux CPU` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.
+| Model | Device | Setup | Engine | Time to finish |
+|---|---|---|---|---|
+| Kokoro | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **2.42 s**<br>6.58 s<br>5.52 s |
+| Chatterbox Turbo | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **4.26 s**<br>8.24 s<br>8.16 s |
+| BreezeTTS 2 | EPYC 7713 CPU | 32-bit | Multimodal.cpp<br>Breeze.cpp<br>PyTorch | 29.3 s<br>28.9 s<br>48.3 s |
+| Qwen3-ASR 0.6B | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **6.59 s**<br>6.99 s<br>9.33 s |
+| Parakeet TDT 0.6B v3 | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.17 s**<br>1.64 s<br>1.64 s |
+| Nemotron 3.5 ASR | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **693 ms**<br>1.47 s<br>1.59 s |
+| IndicConformer 600M | Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **670 ms**<br>1.73 s<br>1.02 s |
+| Cohere Transcribe 2.0 | Ryzen 9 7950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.87 s**<br>2.80 s<br>2.33 s |
+| Cohere Transcribe 2.0 Nano | Ryzen 9 7950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **614 ms**<br>951 ms<br>861 ms |
+| AST AudioSet | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms |
+| MiniMax-H3-Image | EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>PyTorch | **186 s**<br>830 s |
+| Qwen Image 2.1 | Xeon 8573C CPU, 4 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **12.3 s**<br>113 s<br>16.2 s |
+| Qwen Image 2.1 | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **17.0 s**<br>41.1 s<br>17.4 s |
+| FLUX.3 Klein | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **16.8 s**<br>28.4 s<br>18.2 s |

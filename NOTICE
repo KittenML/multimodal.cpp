@@ -24,6 +24,10 @@ See LICENSE. Third-party code carries its own copyright and license notices.
   (https://github.com/erikdkennedy/figtree), Copyright 2022 The Figtree Project
   Authors, SIL Open Font License 1.1. See tools/multimodal/ui/OFL.txt, or
   share/licenses/figtree in binary archives.
+- The voice detector for transcription uses the weights of Silero VAD 6.3
+  (https://github.com/snakers4/silero-vad), Copyright (c) 2020-present Silero
+  Team, MIT. See packaging/licenses/silero-vad.txt, or share/licenses/silero-vad
+  in binary archives.
 - Wan2.2 and LTX-2.5 run through edge-dit.cpp (https://github.com/THU-MIG/edge-dit.cpp),
   Copyright 2026 edge-dit.cpp contributors, licensed under the Apache License,
   Version 2.0. Multimodal.cpp applies patches to revision

@@ -146,18 +146,14 @@ The runner app includes these frameworks. Use the benchmark route to build a sta
 
 ## Benchmarks
 
-Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row, except for failed or incomplete quality checks.
+Time to finish one request. Peak memory, real-time users and how we measured are on the [benchmark page](../benchmarks.md).
 
-| Model | Hardware | Multimodal.cpp | Baselines |
-|---|---|---|---|
-| Kokoro | iPhone 17 Pro · Metal | **1,636.0 ms** | audio.cpp 1,750.1 ms |
-| Chatterbox Turbo | iPhone 17 Pro · Metal | **872.0 ms** (Q8_0) | audio.cpp (Q8_0) 1,663.4 ms |
-| Qwen3-TTS Base | iPhone 17 Pro · Metal | **1,533.2 ms** | audio.cpp 2,183.4 ms |
-| Whisper large-v3-turbo | iPhone 17 Pro · Metal | **1,074.4 ms** | audio.cpp 1,131.0 ms |
-| IndicConformer 600M | iPhone 17 Pro · Metal | **116.1 ms** | IndicConformer.cpp 194.5 ms |
-| Parakeet TDT 0.6B v3 | iPhone 17 Pro · Metal | **165.2 ms** | audio.cpp 168.5 ms |
-| Wan2.2 TI2V-5B | iPhone 17 Pro · Metal | 104,343 ms T2V (Q4, deployment, broken quality ×) | stable-diffusion.cpp (Q4, deployment, broken quality ×) 548,745 ms T2V |
-
-× Every Wan2.2 clip from both engines failed the visual fixture. Text placement, VAE tiling and arithmetic were not matched.
-
-Rows labelled `iPhone 17 Pro` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.
+| Model | Device | Setup | Engine | Time to finish |
+|---|---|---|---|---|
+| Chatterbox Turbo | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **973 ms**<br>1.71 s |
+| Qwen3-ASR 0.6B | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | **1.20 s**<br>1.66 s |
+| Parakeet TDT 0.6B v3 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | 166 ms<br>169 ms |
+| Parakeet TDT 0.6B v3 | iPhone 17 Pro Max | 32-bit | Multimodal.cpp<br>audio.cpp | **164 ms**<br>182 ms |
+| IndicConformer 600M | iPhone 17 Pro | 16-bit | Multimodal.cpp<br>IndicConformer.cpp | **116 ms**<br>195 ms |
+| Cohere Transcribe 2.0 | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **728 ms**<br>890 ms |
+| Cohere Transcribe 2.0 Nano | iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **319 ms**<br>378 ms |

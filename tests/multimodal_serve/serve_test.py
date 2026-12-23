@@ -201,11 +201,11 @@ class Router:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
         self.log = self.state / "serve.log"
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        self.start = {"env": env, "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0}
         with self.log.open("wb") as log:
             self.process = subprocess.Popen(
                 [str(cli), "serve", "--host", "127.0.0.1", "--port", str(self.port), *args],
-                stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=creationflags,
+                stdout=log, stderr=subprocess.STDOUT, **self.start,
             )
 
     def __enter__(self):
@@ -281,7 +281,7 @@ class Router:
     def stream(self, content, model=VOICE):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
         body = {"model": model, "input": content, "stream": True,
-                "stream_format": "sse" if content == "sse" else "audio", "response_format": "pcm"}
+                "stream_format": "sse" if content.startswith("sse") else "audio", "response_format": "pcm"}
         conn.request("POST", SPEECH, json.dumps(body),
                      {"Content-Type": "application/json"})
         return conn
@@ -381,6 +381,10 @@ def routing(router):
     transcribed = expect_ok(router.request(ASR, multipart, "multipart/form-data; boundary=serve-test"))
     assert transcribed["route"] == ASR and transcribed["multipart"], transcribed
     assert RUNNERS["whisper"] in transcribed["contents"] and "RIFF\x00sample" in transcribed["contents"], transcribed
+    # A recording may be larger than any other request.
+    large = expect_ok(router.request(ASR, multipart.replace(b"sample\r\n", b"sample" * 5_000_000 + b"\r\n"), "multipart/form-data; boundary=serve-test"))
+    assert len(large["contents"]) > 30_000_000, len(large["contents"])
+    assert "256 MiB" in refused_size(router, ASR, 300_000_000) and "25 MiB" in refused_size(router, SPEECH, 30_000_000)
     router.pull_fixture("ltx")
     video = expect_ok(router.request("/v1/videos", {"model": "ltx", "prompt": "flowers"}))
     assert video["route"] == CLIPS and video["request"]["model"] == RUNNERS["ltx"], video
@@ -492,6 +496,36 @@ def streaming(router):
             print(f"{mime} first byte in {elapsed:.3f} s before the second chunk was released")
             release.touch()
             assert byte + response.read() == first + last, f"{mime} payload changed"
+
+    # Status 200 is sent before the rest is known, so the request list says what went wrong after it.
+    assert "error" not in expect_ok(router.request("/v1/requests"))["data"][0]
+    for content, error in (("sse-error", "no memory left"), ("sse-stop", "the model runner stopped during the answer")):
+        with closing(router.stream(content)) as conn:
+            try:
+                conn.getresponse().read()
+            except http.client.IncompleteRead:
+                assert content == "sse-stop"
+        listed(router, error)
+    (router.state / "release").unlink()
+    with closing(router.stream("pcm")) as conn:
+        assert conn.getresponse().read(1) == b"f"
+    listed(router, "the client left during the answer")
+
+
+def memory(router):
+    """A runner that got no more memory says so only in its log. The answer has to say it, and only for that request."""
+    for content in ("memory", "fail"):
+        error = expect_error(router.request(SPEECH, {"model": VOICE, "input": content}), 500)
+        assert error["message"] == "decode failed" + (": out of memory" if content == "memory" else ""), error
+        assert ("smaller precision" in error["hint"]) == (content == "memory"), error
+    (router.state / "release").touch()
+    with closing(router.stream("sse-memory")) as conn:
+        first, last, rest = conn.getresponse().read().decode().split("\n\n")
+    assert not rest, rest
+    event = json.loads(last.removeprefix("data: "))
+    assert first == "data: first" and event["type"] == "error", (first, event)
+    assert event["error"]["message"] == "decode failed: out of memory" and "smaller precision" in event["error"]["hint"], event
+    listed(router, "decode failed: out of memory")
 
 
 def queue(router):
@@ -664,11 +698,39 @@ def cors(router, body):
             assert response.headers["Access-Control-Allow-Origin"] is None, response.headers
 
 
+def interrupt(router):
+    """Ctrl-C ends a command that waits for its runner, and a server that waits for the rest of a request."""
+    stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+    router.mirror.flow.set()
+    command = [str(router.cli), "run", VOICE, "slow", "-o", str(router.state / "a.wav")]
+    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, **router.start) as run:
+        deadline = time.monotonic() + 8
+        while not (router.state / "slow").exists():
+            assert run.poll() is None and time.monotonic() < deadline, run.stderr.read()
+            time.sleep(0.02)
+        run.send_signal(stop)
+        assert run.wait(timeout=3) == 130 and "interrupted" in run.stderr.read()
+    with socket.create_connection(("127.0.0.1", router.port)) as conn:
+        conn.sendall(b"POST /v1/audio/speech HTTP/1.1\r\nHost: a")
+        time.sleep(0.3)
+        router.process.send_signal(stop)
+        assert router.process.wait(timeout=3) == 130
+
+
 def crash(router):
     err = expect_error(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}), 503)
     assert "exit 42" in err["message"], err
     assert len(router.starts("ltx")) == 1 and router.healthy(router.port), err
     assert speech(router)["runner"] == RUNNERS[VOICE]
+    # What a developer sees of both: newest first, with the reason of a failure and none of the content.
+    deadline = time.monotonic() + 6
+    while len(both := expect_ok(router.request("/v1/requests"))["data"]) < 2:  # listed once the reply is sent
+        assert time.monotonic() < deadline, both
+        time.sleep(0.02)
+    spoken, failed = both
+    assert (spoken["path"], spoken["model"], spoken["status"], spoken["loaded"]) == (SPEECH, f"{VOICE}:q8_0", 200, True), spoken
+    assert failed["status"] == 503 and "exit 42" in failed["error"] and 0 <= spoken["time"] - failed["time"] < 60000, failed
+    assert "flowers" not in str(failed) and "error" not in spoken and spoken["ms"] > 0, (spoken, failed)
     print("Runner exited 42 during load. Router returned 503 with hint and stayed healthy")
 
 
@@ -684,6 +746,14 @@ def recover_load(router):
     assert not router.healthy(first["port"]) and not router.healthy(second["port"])
     assert router.healthy(third["port"]), third
     print(f"Cold load retried once and returned HTTP 200 in {elapsed:.3f} s after both idle runners stopped")
+
+
+def listed(router, error, status=200):
+    deadline = time.monotonic() + 6
+    while (entry := expect_ok(router.request("/v1/requests"))["data"][0]).get("error") != error:
+        assert time.monotonic() < deadline, entry
+        time.sleep(0.02)
+    assert entry["status"] == status, entry
 
 
 def router_cli(router, *args, code=0, port=None):
@@ -820,7 +890,8 @@ def image_form(router):
     assert "mask" in expect_error(form(*fields, first, ("mask", b"x", "mask.png")), 400)["message"]
     assert "UTF-8" in expect_error(form(("model", b"flux", None), ("prompt", b"\xff", None), first), 400)["message"]
     big = ("image", b"\x89PNG" + bytes(14 << 20), "big.png")
-    assert expect_error(form(*fields, big), 413)["code"] == "request_too_large"
+    assert len(expect_ok(form(*fields, big))["request"]["image"]) > 18 << 20
+    assert expect_error(form(*fields, big, big), 413)["code"] == "request_too_large"
     expect_error(form(*fields, path=IMAGES), 415)
     # The body of a rejected upload is never read. The connection must still end cleanly, or the client loses the answer.
     with socket.create_connection(("127.0.0.1", router.port), timeout=4) as conn:
@@ -833,6 +904,34 @@ def image_form(router):
     generated = expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite", "size": "auto"}))
     assert generated["request"] == {"model": "fake-image", "prompt": "kite"}, generated
     print("Image edit uploads reach the runner as JSON")
+
+
+def upload_pause(router):
+    # The limit is 8 s here. Both pauses pass cpp-httplib's own 5 s, which used to end an upload with a bare 400.
+    body = (b'--serve-test\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper\r\n'
+            b'--serve-test\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n'
+            + bytes(65536) + b"\r\n--serve-test--\r\n")
+    head = (f"POST {ASR} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=serve-test\r\n"
+            f"Content-Length: {len(body)}\r\n").encode()
+
+    def answer(conn):
+        response = http.client.HTTPResponse(conn)
+        response.begin()
+        return response.status, json.loads(response.read())
+
+    connect = lambda: socket.create_connection(("127.0.0.1", router.port), timeout=10)
+    with connect() as slow, connect() as gone, connect() as silent:
+        for conn in (slow, gone):
+            conn.sendall(head + b"\r\n" + body[:1000])
+        silent.sendall(head)  # headers that never end keep the short limit
+        time.sleep(6)
+        slow.sendall(body[1000:])
+        assert expect_ok(answer(slow))["multipart"]
+        silent.settimeout(1)
+        assert answer(silent)[0] == 400
+        error = expect_error(answer(gone), 408)
+        assert error["code"] == "upload_timeout" and "8 seconds" in error["message"], error
+    print("An upload that paused was answered, and one that stopped was told why")
 
 
 def client_gone(router):
@@ -921,6 +1020,12 @@ def websocket_deferred(router):
             message.get("session", message)["model"] = RUNNERS[model]
             opcode, payload = ws_frame(stream)
             assert opcode == 1 and json.loads(payload) == message, (opcode, payload)
+    with ws_connect(router, f"{ASR}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "session.config", "session": {"model": "nope"}}).encode())
+        refused = json.loads(ws_frame(stream)[1])["error"]
+        assert refused["code"] == "model_not_found", refused
+    listed(router, refused["message"], 101)
     print("WebSocket requests selected models from a speech request and a nested ASR session")
 
 
@@ -1041,8 +1146,20 @@ def downloads(router):
         assert router.process.wait(timeout=4) == 130
 
 
+def refused_size(router, path, size):
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.putrequest("POST", path)
+        conn.putheader("Content-Length", str(size))
+        conn.endheaders()
+        response = conn.getresponse()
+        assert response.status == 413, response.status
+        return json.loads(response.read())["error"]["message"]
+
+
 def downloads_network(router):
-    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None), ("GET", "/v1/system", None),
+    assert "25 MiB" in refused_size(router, ASR, 30_000_000)
+    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
+                               ("GET", "/v1/system", None), ("GET", "/v1/requests", None),
                                ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),
                                ("DELETE", "/v1/audio/voices/anna", None),
                                ("GET", "/v1/audio/voices/anna/audio", None)):
@@ -1139,7 +1256,7 @@ def get(router, path):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     for path, kind in parts.items():
         status, headers, body = get(router, path)
@@ -1157,7 +1274,7 @@ def page(router):
     models = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}
     # The page compares these with what a model needs.
     system = expect_ok(router.request("/v1/system"))
-    assert system["device"]["id"] == "cpu" and system["device"]["name"] and "memory_gb" not in system["device"], system
+    assert system["device"]["id"] == ("metal" if sys.platform == "darwin" and os.uname().machine == "arm64" else "cpu") and system["device"]["name"] and "memory_gb" not in system["device"], system
     assert system["ram_gb"] > .1 and system["disk_free_gb"] >= 0 and system["models_gb"] >= 0, system
     assert {model["device"] for model in models.values()} == {"cpu"}, models
     voice = models[VOICE]
@@ -1229,8 +1346,11 @@ def main():
         "ps_stop": (ps_stop, [], {}),
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),
+        "interrupt": (interrupt, [], {"mirror": True}),
         "ps_other_server": (ps_other_server, [], {}),
         "client_gone": (client_gone, [], {}),
+        "upload_pause": (upload_pause, [], {}),
+        "memory": (memory, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, [], {}),
@@ -1242,6 +1362,8 @@ def main():
     if case == "ps_stop" and hasattr(os, "sched_setaffinity"):
         # On one core the client often goes on before the router does, which shows what is still busy after an answer.
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
+    if case == "upload_pause":
+        os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.
     with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:

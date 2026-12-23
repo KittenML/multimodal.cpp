@@ -355,6 +355,7 @@ __global__ __launch_bounds__(kGemmMaxThreads, 1) void ltx_gemm(const WStage* __r
             }
         }
 #if __CUDA_ARCH__ >= 1200
+        async_fence();  // each thread for its own reads: the next copy overwrites this stage
         __syncwarp();
         if (lane == 0) mb_arrive(&s.empty[st]);
 #endif

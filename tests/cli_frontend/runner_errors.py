@@ -55,6 +55,9 @@ def fake_runner():
                 os.kill(os.getpid(), signal.SIGABRT)
             elif mode == "signal":
                 os.kill(os.getpid(), signal.SIGTERM)
+            elif mode == "memory":  # the reason stands only in the log, and the runner goes on
+                print("cudaMalloc failed: out of memory", file=sys.stderr, flush=True)
+                self.reply(500, {"error": {"message": "decode failed"}})
             elif mode == "voice":
                 self.reply(400, {"error": {"message": VOICE_ERROR}})
             elif mode == "reference":
@@ -108,6 +111,7 @@ def test(executable, backend="cpu"):
             ("crash", 5, "kokoro generation failed: /ggml/cpy.cu:653: " + COPY_ERROR, "crashed while converting weight tensors"),
             ("signal", 5, "kokoro generation failed: runner exited before completing inference (signal 15)",
              "the runner crashed (signal 15)"),
+            ("memory", 5, "decode failed: out of memory", "choose a smaller precision, size or length"),
         ]:
             result = cli(mode, "kokoro", "hello", "--device", "cpu")
             lines = result.stderr.splitlines()

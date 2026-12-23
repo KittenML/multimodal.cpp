@@ -31,7 +31,7 @@ endif()
 option(MM_RUNNER_FRAMEWORK "Build the server as an iPhone runner framework that exports only mm_runner_main" OFF)
 set(MM_RUNNER_FRAMEWORK_LIBS "" CACHE STRING "Extra static libraries and linker flags for the runner framework")
 
-add_library(mm_server_host OBJECT src/host.cc src/backend_vc.cc src/backend_test.cc)
+add_library(mm_server_host OBJECT src/host.cc src/backend_vc.cc src/backend_test.cc src/voice_detector.cc src/subtitles.cc)
 target_include_directories(mm_server_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # stb_image.h, for src/photo_input.h
 target_include_directories(mm_server_host SYSTEM PUBLIC "${PROJECT_SOURCE_DIR}/models/kitten_tts/lite/src/utils")
@@ -178,8 +178,8 @@ else()
   add_custom_target(multimodal-server-lanes
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:multimodal-server>/../share/multimodal"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/config/lanes.json"
-      "$<TARGET_FILE_DIR:multimodal-server>/../share/multimodal/lanes.json"
-    DEPENDS "${PROJECT_SOURCE_DIR}/config/lanes.json"
+      "${PROJECT_SOURCE_DIR}/config/silero_vad_16k.safetensors" "$<TARGET_FILE_DIR:multimodal-server>/../share/multimodal"
+    DEPENDS "${PROJECT_SOURCE_DIR}/config/lanes.json" "${PROJECT_SOURCE_DIR}/config/silero_vad_16k.safetensors"
     VERBATIM)
   add_dependencies(multimodal-server multimodal-server-lanes)
   # server.cc can pass the default MSVC object section limit (C1128) in the Cohere build.
@@ -218,6 +218,14 @@ if(MM_BUILD_TESTS)
   if(MM_SERVER_WITH_QWEN_IMAGE_21 OR MM_SERVER_WITH_FLUX_IMAGE_3)
     target_include_directories(mm_util_test PRIVATE "${media_root}")
     target_compile_definitions(mm_util_test PRIVATE MM_TEST_CPU_GEMM=1)
+  endif()
+  if(MM_SERVER_WITH_MINIMAX_H3_IMAGE AND MM_SERVER_WITH_QWEN_IMAGE_21)
+    add_executable(mm_image_settings_test tests/image_settings_test.cc)
+    target_include_directories(mm_image_settings_test PRIVATE "${media_root}")
+    target_link_libraries(mm_image_settings_test PRIVATE mm_server_host)
+    mm_target(mm_image_settings_test)
+    add_test(NAME image_settings COMMAND mm_image_settings_test)
+    set_tests_properties(image_settings PROPERTIES LABELS "cpu;server")
   endif()
   if(MM_SERVER_WITH_QWEN_IMAGE_21)
     add_executable(mm_qwen_image_cpu_weights_test tests/qwen_image_cpu_weights_test.cc)
@@ -258,6 +266,11 @@ if(MM_BUILD_TESTS)
     mm_target(mm_flux_fused_gpu_test)
     add_test(NAME flux_fused_gpu COMMAND mm_flux_fused_gpu_test)
     set_tests_properties(flux_fused_gpu PROPERTIES LABELS "gpu;server" SKIP_RETURN_CODE 77)
+    add_executable(mm_cuda_attention_gpu_test tests/cuda_attention_gpu_test.cc)
+    target_link_libraries(mm_cuda_attention_gpu_test PRIVATE mm_server_host)
+    mm_target(mm_cuda_attention_gpu_test)
+    add_test(NAME cuda_attention_gpu COMMAND mm_cuda_attention_gpu_test)
+    set_tests_properties(cuda_attention_gpu PROPERTIES LABELS "gpu;server" SKIP_RETURN_CODE 77)
     add_executable(mm_flux_conditioning_test tests/flux_conditioning_test.cc)
     target_include_directories(mm_flux_conditioning_test PRIVATE "${media_root}")
     target_link_libraries(mm_flux_conditioning_test PRIVATE mm_server_host)

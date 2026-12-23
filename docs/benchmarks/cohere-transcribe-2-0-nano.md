@@ -1,0 +1,18 @@
+# Cohere Transcribe 2.0 Nano benchmarks
+
+[All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/cohere-transcribe.md)
+
+![Results of Cohere Transcribe 2.0 Nano on each device, for every engine](cohere-transcribe-2-0-nano.png)
+
+## All results
+
+| Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
+|---|---|---|---|---|---|
+| Ryzen 9 7950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **614 ms**<br>951 ms<br>861 ms | **1.05 GiB**<br>1.22 GiB<br>1.48 GiB | **36**<br><23<br><28 |
+| NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **80.5 ms**<br>113 ms<br>289 ms | **1.37 GiB**<br>1.67 GiB<br>1.70 GiB | **365**<br>234<br>– |
+| AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **125 ms**<br>213 ms<br>413 ms | **1.30 GiB**<br>1.55 GiB<br>1.33 GiB | **190**<br>95<br>– |
+| AMD Radeon RX 7900 XTX | 16-bit, audio.cpp 8-bit | Multimodal.cpp<br>audio.cpp | – | 1.28 GiB<br>**1.19 GiB** | – |
+| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **876 ms**<br>1.54 s | **711 MiB**<br>803 MiB | **14**<br><12 |
+| iPhone 17 Pro | 8-bit | Multimodal.cpp<br>audio.cpp | **319 ms**<br>378 ms | – | **57**<br>45 |
+| Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **620 ms**<br>9.39 s<br>4.43 s | **1.00 GiB**<br>1.97 GiB<br>1.40 GiB | **36**<br>1<br>3 |
+| Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **178 ms**<br>225 ms<br>288 ms | – | **118**<br>92<br>– |
