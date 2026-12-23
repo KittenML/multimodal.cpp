@@ -38,6 +38,8 @@ Describe what you want and press the arrow. The page shows each step while it wo
 - A finished picture can start a video with **Make a video from it**.
 - A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** makes the next clip.
 
+![The Video screen with a finished clip and the one before it](ui/video.png)
+
 ## Models
 
 ![The Models screen with downloaded models, their sizes and licences](ui/models.png)
