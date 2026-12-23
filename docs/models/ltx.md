@@ -179,7 +179,7 @@ On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RT
 
 Under native Linux, `ltx-2.5:q4_k` runs on our own kernels too, on compute capability 8.6, 8.9 and 12.0 (for example RTX 3060, RTX 4090 and RTX 5090). It does not need room for the whole denoiser. If not every block fits, the server keeps the denoiser's weights and buffers within 4 GB and reads the other blocks from the model file in every step, while the card computes. Larger clips read every block in every step and need more than 4 GB for their buffers. On an RTX 3060 12 GB, a clip of 49 frames at 768x448 takes about 87 s instead of 163 s. The peak of the whole clip, about 5 GB, comes from the text encoder or the video decode, not from the denoiser. `--offload 3GB` gives the denoiser less than 4 GB.
 
-On cards with 12 or 16 GB, run `ltx-2.5:q4_k` without `--offload`. `multimodal run` warns there that the model needs about 18 GB, but that figure counts the whole model, and the clip is made anyway. `--offload auto` works too, but can be slower: with 15 GB free on an RTX 5090, a clip took 17 s with it and 14 s without.
+On cards with 12 or 16 GB, run `ltx-2.5:q4_k` without `--offload`. `--offload auto` works too, but can be slower: with 15 GB free on an RTX 5090, a clip took 17 s with it and 14 s without.
 
 The largest clips that worked on the RTX 3060 12 GB were 121 frames at 768x448 and 49 frames at 1280x704. With 73 frames at 1280x704 the request fails at the end, when the video is decoded, because the decoder needs more memory than the card has.
 

@@ -184,6 +184,9 @@ int main(int argc, char** argv) {
     require(mm::runner_config(ltx, ltx_bf16, "cuda", path).at("models").at(0).at("options") == cuda_bf16_options,
             "LTX CUDA BF16 should budget all free VRAM, not a fixed 23.3 GB");
     require(mm::memory_gb(ltx_bf16, "cuda") == 37.8193359375, "LTX CUDA BF16 memory should be the measured peak");
+    require(mm::memory_gb(ltx_q4, "cuda") == 13.63 && mm::minimum_memory_gb(ltx_q4, "cuda") == 6.75,
+            "LTX Q4_K streams on CUDA, so it runs with less free memory than its peak");
+    require(mm::minimum_memory_gb(ltx_bf16, "cuda") == mm::memory_gb(ltx_bf16, "cuda"), "without a minimum the peak counts");
     const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
                              {"vae_offload", true}, {"text_encoder_offload", true},
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};
