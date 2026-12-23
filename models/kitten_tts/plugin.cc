@@ -632,7 +632,8 @@ class Instance final : public vc::ModelInstance {
       auto chunk = synth_chunk(job, job.chunks[i], i == 0);
       const int pause = pack_.tiny && i > 0 ? 3600 : 0;
       if (result.samples + chunk.samples + pause > kRate * 250)
-        throw std::runtime_error("KittenTTS waveform exceeds the request limit");
+        throw std::length_error("the text is too long: one request makes at most about 4 minutes of speech; "
+                                "split it into shorter texts");
       const int chunk_samples = chunk.samples + pause;
       if (job.stream) {
         chunk.sample_begin = result.samples;
@@ -724,6 +725,7 @@ class Instance final : public vc::ModelInstance {
 #endif
         if (status.ok() && !expired()) {
           try { event = synth(job); }
+          catch (const std::length_error& error) { status = Status::Error(MM_ERR_REQUEST_TOO_LARGE, error.what(), "input"); }
           catch (const std::exception& error) { status = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
         }
       }
