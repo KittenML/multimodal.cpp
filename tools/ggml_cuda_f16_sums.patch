@@ -1878,7 +1878,7 @@ index 0000000..b2c5ff4
 +    ggml_backend_cuda_context & ctx = *(ggml_backend_cuda_context *) backend->context;
 +    ggml_cuda_set_device(ctx.device);
 +    const ggml_tensor * query = block->query;
-+    GGML_ASSERT(query->type == GGML_TYPE_Q8_0 || query->type == GGML_TYPE_BF16);
++    GGML_ASSERT(query->type == GGML_TYPE_Q8_0 || query->type == GGML_TYPE_BF16 || query->type == GGML_TYPE_F16);
 +    GGML_ASSERT(query->ne[1] % 128 == 0 && ggml_are_same_shape(query, block->key) && ggml_are_same_shape(query, block->value));
 +    for (const ggml_tensor * matrix : {query, block->key, block->value, block->output, block->up, block->down}) {
 +        GGML_ASSERT(matrix->type == query->type && matrix->ne[0] % 256 == 0 && matrix->ne[0] <= MMH_ROW_PASSES*2048);

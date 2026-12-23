@@ -1,5 +1,5 @@
-// A MiniMax-H3 block on the GPU against the CPU: as a graph with Q4_K weights, and in the block kernels with Q8_0 and BF16
-// weights. The gated activations are so large that the sum of 32 of them passes the largest FP16 value, 65504, as it does in
+// A MiniMax-H3 block on the GPU against the CPU: as a graph with Q4_K weights, and in the block kernels with Q8_0, BF16
+// and F16 weights. The gated activations are so large that the sum of 32 of them passes the largest FP16 value, 65504, as it does in
 // some text rows of real requests.
 #include "gpu_block.h"
 #include "minimax_h3_image.h"
@@ -155,7 +155,8 @@ int main() {
     for (const auto norm : {GGML_TYPE_F32, GGML_TYPE_BF16})
       check(norm == GGML_TYPE_F32 ? "BF16, block kernels" : "BF16 with BF16 norms, block kernels",
             run(cpu, GGML_TYPE_BF16, false, nullptr, norm), run(gpu, GGML_TYPE_BF16, true, kernels, norm), 0.01);
-    for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_BF16}) {  // one NaN must not turn into a finite, wrong picture
+    check("F16, block kernels", run(cpu, GGML_TYPE_F16, false), run(gpu, GGML_TYPE_F16, true, kernels), 0.01);
+    for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_BF16, GGML_TYPE_F16}) {  // one NaN must not turn into a finite, wrong picture
       const auto got = run(gpu, type, true, kernels, GGML_TYPE_F32, true);
       const auto finite = std::count_if(got.begin(), got.end(), [](float value) { return std::isfinite(value); });
       const bool pass = !got.empty() && finite == 0;
