@@ -699,7 +699,7 @@ let places = [];
 function drawPlaces(text) {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean), models = [...S.models.values()].filter(m => m.kind in FIRST_MODEL), speech = S.manifests[S.speech.model];
   places = [
-    ...Object.entries(PAGES).map(([page, [name]]) => [name, "Screen", () => location.hash = page]),
+    ...pages().map(([page, [name]]) => [name, "Screen", () => location.hash = page]),
     ...presets().map(p => [p.name, "Saved settings", async () => { if (await restore(p, true)) { S.preset = p.name; location.hash = pageOf(p.kind); } }]),
     ...models.filter(m => m.pulled).map(m => [m.name, KIND[m.kind], () => use(m.id)]),
     ["Light or dark look", "Page", () => theme(true)],
@@ -779,7 +779,7 @@ function drawComputer() {
 }
 function drawModels() {
   if ($("#rows")) return drawRows();
-  $("#models").innerHTML = `<h1>Models</h1><dl id="computer"></dl><div class="find"><input type="search" id="find" value="${esc(S.find)}" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div><details id="requests"><summary>Recent requests</summary><ul></ul></details>`;
+  $("#models").innerHTML = `<h1>Models</h1><dl id="computer"></dl><div class="find"><input type="search" id="find" value="${esc(S.find)}" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND).filter(([kind]) => list(kind).length)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div><details id="requests"><summary>Recent requests</summary><ul></ul></details>`;
   drawComputer();
 }
 let lastRequests = "";
@@ -792,10 +792,13 @@ async function drawRequests() { // from this page and from every app that uses t
 
 // The frame around it
 const PAGES = {create: ["Speech", "speech"], transcribe: ["Transcribe", "transcription"], images: ["Images", "image"], video: ["Video", "video"], models: ["Models", "models"]};
+// An install can have no model of a kind (the Kitten package has no pictures): its screen is left out unless it has results.
+const offered = kind => kind === "models" || !S.models.size || list(kind).length > 0 || S.takes.some(t => t.kind === kind);
+const pages = () => Object.entries(PAGES).filter(([, [, kind]]) => offered(kind));
 const ASK = {speech: "What should it say?", image: "Describe the picture", video: "Describe the scene and how it moves"};
 function drawTabs() {
   const n = Object.values(S.pulls).filter(active).length;
-  swap($("#tabs"), Object.entries(PAGES).map(([page, [name, symbol]]) => `<a href="#${page}" id="to-${page}" ${page === S.page ? 'aria-current="page"' : ""}>${icon(symbol)}${name}${page === "models" && n ? `<small aria-label="${n} downloading">${n}</small>` : ""}</a>`).join(""));
+  swap($("#tabs"), pages().map(([page, [name, symbol]]) => `<a href="#${page}" id="to-${page}" ${page === S.page ? 'aria-current="page"' : ""}>${icon(symbol)}${name}${page === "models" && n ? `<small aria-label="${n} downloading">${n}</small>` : ""}</a>`).join(""));
 }
 function drawMemory() {
   const {models} = S.loaded, used = ram(models);
@@ -828,7 +831,7 @@ function show(kind) { // every kind shares one layout
 }
 function route() {
   const page = location.hash.slice(1);
-  S.page = page in PAGES ? page : "create";
+  S.page = page in PAGES && offered(PAGES[page][1]) ? page : "create";
   S.asking = null;
   closeMenu();
   if (S.page !== "create") { quiet(); stopMic(); }

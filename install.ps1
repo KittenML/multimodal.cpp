@@ -1,5 +1,6 @@
 param(
-    [string]$Version
+    [string]$Version,
+    [switch]$Kitten
 )
 
 $ErrorActionPreference = 'Stop'
@@ -181,6 +182,8 @@ try {
         if ($LASTEXITCODE -eq 0 -and $devices -match '^GPU [0-9]') { $backend = 'cuda' }
     }
 } catch { $backend = 'cpu' }
+$package = "$platform-$backend"
+if ($Kitten) { $package += '-kitten' }
 
 if (-not $Version) { $Version = $env:MULTIMODAL_VERSION }
 $tagPattern = '^[a-zA-Z0-9][a-zA-Z0-9._+-]*\z'
@@ -208,7 +211,7 @@ try {
             foreach ($asset in $release.assets) {
                 if ($asset.state -eq 'uploaded') { $assets[$asset.name] = $asset.id }
             }
-            $name = "multimodal-$tag-$platform-$backend.zip"
+            $name = "multimodal-$tag-$package.zip"
             if (($assets[$name] -or $assets["$name.part001"]) -and $assets['SHA256SUMS']) {
                 $selected = $release
                 $selectedAssets = $assets
@@ -222,7 +225,7 @@ try {
 }
 if (-not $selected) {
     $pin = if ($Version) { " for $Version" }
-    [Console]::Error.WriteLine("No release with a $platform-$backend package was found${pin}; build from source: docs/build.md")
+    [Console]::Error.WriteLine("No release with a $package package was found${pin}; build from source: docs/build.md")
     exit 3
 }
 $Version = $selected.tag_name
@@ -233,7 +236,7 @@ if (-not $env:LOCALAPPDATA) {
 $parent = Join-Path $env:LOCALAPPDATA 'Programs'
 $prefix = Join-Path $parent 'Multimodal.cpp'
 $bin = Join-Path $prefix 'bin'
-$archive = "multimodal-$Version-$platform-$backend.zip"
+$archive = "multimodal-$Version-$package.zip"
 # Keep the fresh staging directory short for the Windows PowerShell ZIP API.
 # It stays beside the installation for the existing same-volume move and rollback.
 $work = Join-Path $parent ('.mm-' + [guid]::NewGuid().ToString('N'))
@@ -271,7 +274,7 @@ try {
                 $probe = Start-Process -FilePath (Join-Path $staged 'bin\multimodal.exe') `
                     -ArgumentList '--check-cuda-runtime' -WorkingDirectory $staged -NoNewWindow -Wait -PassThru
                 $bundled = $probe.ExitCode -ne 0 -or -not (Test-CudaRunners $staged)
-                if ($bundled) { Expand-VerifiedArchive "multimodal-$Version-$platform-$backend-runtime.zip" $staged }
+                if ($bundled) { Expand-VerifiedArchive "multimodal-$Version-$package-runtime.zip" $staged }
             }
             if ($bundled) { Install-CudaLibraries $staged }
             if ($bundled -and (Test-Path -LiteralPath $manifest -PathType Leaf) -and -not (Test-CudaRunners $staged)) {

@@ -133,7 +133,7 @@ def unix_runtimes(cache, run, env, log):
     return ffmpeg, espeak
 
 
-def prepare_runtimes(cache, stage, run, env, log):
+def prepare_runtimes(cache, stage, run, env, log, with_espeak=True):
     windows = platform.system() == "Windows"
     if windows:
         ffmpeg = Path(env.get("MULTIMODAL_FFMPEG_ROOT", ""))
@@ -154,12 +154,13 @@ def prepare_runtimes(cache, stage, run, env, log):
     for library in sorted((ffmpeg / ("bin" if windows else "lib")).glob("*")):
         if shared_library(library):
             copy_library(library, stage / "bin" if windows else common)
-    if not speech_libs or not (speech_data / "phontab").is_file():
-        raise ValueError("eSpeak NG library or phoneme data was not installed")
-    for library in speech_libs:
-        copy_library(library, common)
-    shutil.copytree(speech_data, common / "espeak-ng-data")
-    for component in (ffmpeg, espeak):
+    if with_espeak:
+        if not speech_libs or not (speech_data / "phontab").is_file():
+            raise ValueError("eSpeak NG library or phoneme data was not installed")
+        for library in speech_libs:
+            copy_library(library, common)
+        shutil.copytree(speech_data, common / "espeak-ng-data")
+    for component in (ffmpeg, espeak) if with_espeak else (ffmpeg,):
         shutil.copytree(component / "share" / "licenses", stage / "share" / "licenses", dirs_exist_ok=True)
     return ffmpeg
 

@@ -20,6 +20,20 @@ bash tools/package_release.sh local linux-x64 cpu dist
 
 On Linux ARM64, use `linux-arm64` in the package command. For an x86-64 CPU without AVX2, use the [development preset](#development-builds) with `-DMM_CPU_ISA=GENERIC`.
 
+## Kitten models only
+
+Add `--kitten` to a package command to build a smaller package with Kitten TTS and Kitten ASR and no other model. It leaves out the other runners and eSpeak NG, and its archive name ends in `-kitten`. On Linux x86-64:
+
+```sh
+bash tools/package_release.sh local linux-x64 cpu dist --kitten
+mkdir kitten
+tar -xJf dist/multimodal-local-linux-x64-cpu-kitten.tar.xz -C kitten
+kitten/bin/multimodal run kitten-tts 'Hello from Kitten TTS.' -o hello.wav
+kitten/bin/multimodal run kitten-asr-tiny hello.wav
+```
+
+The package has Kitten TTS 0.8 (nano, micro, mini), Kitten TTS 2 (mini, nano, pico) and Kitten ASR (tiny, small, medium). CUDA and ROCm packages also have `kitten-tts-2-gguf:ternary`.
+
 ## CUDA
 
 On Linux x86-64 with Docker, use the CUDA 12.8 build image from the release workflow. Install a compatible [NVIDIA driver](hardware/nvidia.md#what-you-need) on the machine that runs the package.
