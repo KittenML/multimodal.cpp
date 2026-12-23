@@ -160,7 +160,7 @@ class Flux2KleinBackend final : public Backend {
     effective["steps"] = output.steps;
     effective["steps_run"] = output.steps;
     effective["model"] = name_;
-    return {{"image_b64", base64(encode_png(output.rgb.data(), output.width, output.height, 3))}, {"format", "png"},
+    return {{"image_b64", base64(encode_png_strips(output.rgb.data(), output.width, output.height, 3))}, {"format", "png"},
             {"effective", std::move(effective)}, {"cache", json::array()}};
   }
 

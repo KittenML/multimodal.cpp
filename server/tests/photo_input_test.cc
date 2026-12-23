@@ -1,5 +1,7 @@
 #include "photo_input.h"
+#include "png_encode.h"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -122,7 +124,26 @@ std::string corners(std::string jpeg) {
 
 }  // namespace
 
+// encode_png_strips must give a PNG that libpng reads back to the same pixels, also with fewer rows than strips.
+void check_png_strips() {
+  using Shape = std::array<unsigned, 3>;
+  for (const auto& [width, height, channels] : {Shape{1, 1, 3}, Shape{7, 3, 3}, Shape{640, 481, 3}, Shape{333, 100, 4}}) {
+    std::vector<uint8_t> pixels(size_t(width) * height * channels);
+    for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = uint8_t((i / 7 + i % 251) ^ (i >> 11));
+    const auto file = vc::encode_png_strips(pixels.data(), width, height, int(channels));
+    png_image image{};
+    image.version = PNG_IMAGE_VERSION;
+    CHECK(png_image_begin_read_from_memory(&image, file.data(), file.size()));
+    CHECK(image.width == width && image.height == height);
+    image.format = channels == 4 ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB;
+    std::vector<uint8_t> read(PNG_IMAGE_SIZE(image));
+    CHECK(read.size() == pixels.size() && png_image_finish_read(&image, nullptr, read.data(), 0, nullptr));
+    CHECK(read == pixels);
+  }
+}
+
 int main() {
+  check_png_strips();
   CHECK(corners(kBase) == "32x16 rbgw");
   CHECK(corners(bytes_of(kProgressive, sizeof(kProgressive))) == "32x16 rbgw");
   const char* upright[] = {"32x16 rbgw", "32x16 brwg", "32x16 wgbr", "32x16 gwrb",
