@@ -12,13 +12,15 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace {
 
 constexpr int64_t kHidden = 5376, kHeads = 56, kHeadWidth = 128, kGated = 14336, kTokens = 165, kRows = 1021;
 
-std::vector<float> run(ggml_backend_t backend, ggml_type type, bool fused, const vc::media::GpuBlockFunctions* kernels = nullptr) {
+std::vector<float> run(ggml_backend_t backend, ggml_type type, bool fused, const vc::media::GpuBlockFunctions* kernels = nullptr,
+                       ggml_type norm = GGML_TYPE_F32) {
   ggml_context* ctx = ggml_init({size_t(8) << 20, nullptr, true});
   std::mt19937 rng(7);
   std::normal_distribution<float> normal(0.f, 1.f);
@@ -42,7 +44,15 @@ std::vector<float> run(ggml_backend_t backend, ggml_type type, bool fused, const
     data.emplace_back(tensor, std::move(bytes));
     return tensor;
   };
-  const auto vector = [&](int64_t count) { return floats(ggml_new_tensor_1d(ctx, GGML_TYPE_F32, count), 1, 0.1f); };
+  const auto vector = [&](int64_t count) {
+    std::vector<float> values(count);
+    for (auto& value : values) value = 1 + 0.1f * normal(rng);
+    auto* tensor = ggml_new_tensor_1d(ctx, norm, count);
+    std::vector<char> bytes(ggml_nbytes(tensor));
+    ggml_quantize_chunk(norm, values.data(), bytes.data(), 0, 1, count, nullptr);
+    data.emplace_back(tensor, std::move(bytes));
+    return tensor;
+  };
   vc::media::MiniMaxH3ImageBlockWeights weights{};
   weights.attention_norm = vector(kHidden);
   weights.feed_forward_norm = vector(kHidden);
@@ -138,7 +148,13 @@ int main() {
   if (vc::media::minimax_h3_image_fused_supported(gpu)) check("Q4_K, fused attention", want, run(gpu, GGML_TYPE_Q4_K, true), 0.02);
   if (const auto* kernels = vc::media::gpu_block_functions(gpu)) {
     check("Q8_0, block kernels", run(cpu, GGML_TYPE_Q8_0, false), run(gpu, GGML_TYPE_Q8_0, true, kernels), 0.02);
-    check("BF16, block kernels", run(cpu, GGML_TYPE_BF16, false), run(gpu, GGML_TYPE_BF16, true, kernels), 0.01);
+    for (const auto norm : {GGML_TYPE_F32, GGML_TYPE_BF16})
+      check(norm == GGML_TYPE_F32 ? "BF16, block kernels" : "BF16 with BF16 norms, block kernels",
+            run(cpu, GGML_TYPE_BF16, false, nullptr, norm), run(gpu, GGML_TYPE_BF16, true, kernels, norm), 0.01);
+  } else {
+    const std::string card = ggml_backend_dev_description(ggml_backend_get_device(gpu));
+    for (const char* series : {"GeForce RTX 30", "GeForce RTX 40", "GeForce RTX 50"})
+      if (card.find(series) != card.npos) ok = false, std::printf("FAIL no block kernels on %s\n", card.c_str());
   }
   ggml_backend_free(cpu);
   ggml_backend_free(gpu);

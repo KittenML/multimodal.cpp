@@ -275,10 +275,12 @@ class RunnerPool {
         auto& entry = config["models"].at(0);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
-        // MiniMax-H3 fills the free memory of its device, and takes a budget.
-        if (auto& settings = entry["options"]; limited_ && entry.value("backend", "") == "minimax-h3-image" && settings.value("offload", json()).is_string()) {
-          if (settings["offload"] == "none") settings["resident_denoising_layers"] = 50;
-          settings["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+        // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
+        // would add "options": null, which runners refuse.
+        if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
+            settings != entry.end() && settings->value("offload", json()).is_string()) {
+          if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
+          (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
         }
         std::ofstream output(path);
         output << config.dump(2) << '\n';
@@ -435,6 +437,8 @@ class RunnerPool {
             return &entry.second != &slot && entry.second.device == slot.device && entry.second.memory_gb > 0;
           }));
       if (closing_ || !slot.runner || slot.shared == shared) continue;
+      // shortcut: the runner counts as told before it answers, and is not told again when it does not. A model that loads at
+      // that moment may find the memory still taken, and then its load is tried once more. Wait here if that is not enough.
       slot.shared = shared;
       httplib::Client runner("127.0.0.1", slot.runner->port);
       runner.set_connection_timeout(1s);

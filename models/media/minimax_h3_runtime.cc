@@ -53,11 +53,6 @@ using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
 using Workspace = std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)>;
 
-// Thrown before a stage changes anything, so that it can be tried again with more room on the device.
-struct OutOfDeviceMemory : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
 void check_cancelled(const std::atomic_bool& cancelled) {
   if (cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("MiniMax-H3 generation was cancelled");
 }
@@ -431,7 +426,7 @@ class DenoisingLayers {
   const ImageLayer& start() {
     for (auto& place : streamed_) {
       while (!allocate(place)) {
-        if (resident_.empty()) throw std::runtime_error("could not allocate MiniMax-H3 denoising layers on the requested device");
+        if (resident_.empty()) throw OutOfDeviceMemory("could not allocate MiniMax-H3 denoising layers on the requested device");
         resident_.pop_back();
       }
     }
@@ -1357,6 +1352,7 @@ class MiniMaxH3ImageRuntime::Impl {
 
   // Another process loads a model on the device, or the last one has gone.
   void share_device(bool shared) {
+    if (!ring_) return;  // no text layer is ever kept, and the lock would wait for the text encoder
     const std::lock_guard lock(text_mutex_);
     shared_ = shared;
     if (shared) kept_text_.clear();

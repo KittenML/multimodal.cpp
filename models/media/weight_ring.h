@@ -30,6 +30,11 @@
 
 namespace vc::media {
 
+// Thrown before a stage changes anything, so that it can be tried again with more room on the device.
+struct OutOfDeviceMemory : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class WeightRing {
  public:
   struct Copy {
@@ -56,7 +61,7 @@ class WeightRing {
   // Creates the copy queue. run() does it at its first call; call it earlier to have the queue before the card fills up.
   void open() {
     if (opened_) return;
-    if (!create_queue(queue_.get())) throw std::runtime_error("the GPU has no memory left to stream weights");
+    if (!create_queue(queue_.get())) throw OutOfDeviceMemory("the GPU has no memory left to stream weights");
     opened_ = true;
   }
 

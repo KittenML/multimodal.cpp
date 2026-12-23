@@ -146,7 +146,9 @@ int main(int argc, char** argv) {
         throw std::runtime_error("unexpected argument " + arg);
     }
     std::ifstream file(config);
-    const std::string id = json::parse(file).at("models").at(0).at("name").get<std::string>();
+    const auto model = json::parse(file).at("models").at(0);
+    if (model.contains("options") && !model["options"].is_object()) throw std::runtime_error("options is not a JSON object");  // as in runners
+    const std::string id = model.at("name").get<std::string>();
     const char* dir = std::getenv("MM_SERVE_TEST_STATE");
     if (!dir) throw std::runtime_error("missing MM_SERVE_TEST_STATE");
     const fs::path state(dir);
