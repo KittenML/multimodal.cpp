@@ -56,7 +56,7 @@
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "sdk": [
-          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "cpu", "", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2"]
+          ["bash", "-euo", "pipefail", "-c", "source_dir=$(mktemp -d)\ntrap 'rm -rf -- \"$source_dir\"' EXIT\nGGML_TTS_SDK_SOURCE=\"$source_dir\" \"$@\"\nmkdir -p \"${sdk}/share/licenses/audio.cpp\" \"${sdk}/share/licenses/ggml\"\ncp \"$source_dir/LICENSE\" \"${sdk}/share/licenses/audio.cpp/\"\ncp \"$source_dir/external/ggml/LICENSE\" \"${sdk}/share/licenses/ggml/\"", "sdk", "bash", "tools/build_ggml_tts_sdk.sh", "${sdk}", "cpu", "", "patched", "omnivoice;breeze_tts;fish_drama3;kitten_tts2;chatterbox_turbo"]
         ]
       },
       "whisper": {
@@ -111,16 +111,9 @@
       },
       "turbo": {
         "models": ["chatterbox-turbo", "chatterbox-turbo-clone"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;turbo", "-DMM_TURBO_CLONE_SDK=${sdk}/clone"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;turbo;ggml_tts", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["mkdir", "-p", "${sdk}/ort"],
-          ["bash", "-euo", "pipefail", "-c", "curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz |\n  tar -xz --strip-components=1 -C \"${sdk}/ort\""],
-          ["bash", "tools/build_turbo_clone_sdk.sh", "${sdk}/clone", "${sdk}/ort"],
-          ["cmake", "-E", "make_directory", "${sdk}/clone/share/licenses/chatterboxcpp"],
-          ["curl", "-fsSL", "https://raw.githubusercontent.com/birdup000/chatterboxcpp/1a9a4fc00a6caa8c8bb9bee533225f40661e4220/LICENSE", "-o", "${sdk}/clone/share/licenses/chatterboxcpp/LICENSE"]
-        ],
-        "sdk_dirs": ["${sdk}/clone", "${sdk}/ort"]
+        "sdk_owner": "ggml-tts"
       },
       "kitten-tts": {
         "models": ["kitten-tts-mini-0.8", "kitten-tts-micro-0.8", "kitten-tts-nano-0.8", "kitten-tts-2-mini", "kitten-tts-2-nano", "kitten-tts-2-pico"],
