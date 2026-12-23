@@ -128,6 +128,11 @@ if(Python3_Interpreter_FOUND)
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>"
       "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
     set_tests_properties(multimodal_runner_lifetime PROPERTIES LABELS cpu TIMEOUT 30)
+    if(TARGET mm_model_stub)
+      add_test(NAME multimodal_listen COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/listen.py"
+        "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>")
+      set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 60)
+    endif()
   endif()
   if(TARGET multimodal-server AND TARGET mm_model_stub AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME mm_asr_text COMMAND Python3::Interpreter

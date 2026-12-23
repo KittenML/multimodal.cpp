@@ -3,6 +3,8 @@
 ```text
 multimodal pull <model[:precision]>
 multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
+multimodal listen <model[:precision]> [--mic NAME] [--set key=value ...] [flags]
+multimodal listen --list-mics
 multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui]
 multimodal list [--all]
 multimodal show <model>
@@ -35,6 +37,7 @@ A single word that ends in an accepted file type, such as `notes.txt`, names a f
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
 | `--play` | Play the speech when it is ready. The `.wav` file stays. |
+| `--mic NAME`, `--list-mics` | For `listen`: choose a microphone, or list them. |
 | `-o FILE\|-`, `--output FILE\|-` | Choose a file and format by extension, or use `-` for standard output. |
 | `-v`, `--verbose` | Show startup, request and log details on standard error. |
 | `-q`, `--quiet` | Show only the result, warnings, errors and a seed picked by `--seed -1`. |
@@ -98,6 +101,21 @@ A speech recognition model can write words where nobody speaks, such as "Thank y
 ```sh
 multimodal run whisper-turbo meeting.m4a --set vad=true
 ```
+
+## Your microphone
+
+`multimodal listen` writes down what you say as you speak. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
+
+```sh
+multimodal listen whisper-turbo
+multimodal listen whisper-turbo --language de > notes.txt
+```
+
+Each pause ends a line. In a terminal, models that write as you speak also show the words while you say them. With a redirect, the file gets the finished lines.
+
+The default microphone is used. `multimodal listen --list-mics` lists the others, and `--mic NAME` chooses one. Linux uses PulseAudio or PipeWire, and ALSA where neither runs (`--mic alsa:NAME`). If macOS asks, allow your terminal to use the microphone.
+
+`--set`, `--language` and `--device` work as with `run`. `--set vad=false` does not split at pauses and writes the text in long parts. `--json` prints every event of the [live transcription](server.md#websocket-speech-and-live-transcription) as a line of JSON, with the start and end of each turn.
 
 ## Several recordings
 

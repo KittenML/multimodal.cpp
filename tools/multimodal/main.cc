@@ -2,6 +2,7 @@
 #include "cli_options.h"
 #include "download.h"
 #include "iphone.h"
+#include "listen.h"
 #include "request.h"
 #include "runner.h"
 #include "voices.h"
@@ -84,6 +85,7 @@ constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
     "  run   <model[:precision]> [text|file|-] Run inference\n"
+    "  listen <model[:precision]>             Write down what the microphone hears\n"
     "  serve                                  Start the model router\n"
     "  ps                                     Models a running serve holds\n"
     "  stop  <model[:precision]>               Unload a model from serve\n"
@@ -99,6 +101,8 @@ constexpr std::string_view help =
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
     "  --stream            --play             -o FILE|-\n\n"
+    "Listen options (also --set, --language, --device):\n"
+    "  --mic NAME          --list-mics\n\n"
     "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
     "  --max-memory 24GB   --models a,b       --no-ui\n\n"
@@ -298,6 +302,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   if (tag.empty()) tag = catalog.alias_precision(id);
   const Model* model = catalog.find(id);
   if (!model) throw CliError(2, "no model named '" + id + "'", model_hint(catalog, id));
+  const bool listening = options.command == "listen";
+  if (const auto live = model->features.value("live_microphone", ""); listening && live != "now" && live != "partial")
+    throw CliError(1, model->id + " cannot write down a microphone", "use a model such as whisper-turbo");
   if (options.command == "show") {
     if (options.json) std::cout << model->manifest.dump() << '\n';
     else std::cout << render_show(*model);
@@ -473,6 +480,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (auto value = param_default(param, device.backend); !value.is_null()) params[name] = std::move(value);
     }
     warn_low_memory(*model, precision, device, options.offload, id);
+  } else if (listening) {
+    params = parse_params(*model, options.params);
+    if (const auto error = validate_request(*model, params, nullptr, {}); !error.empty())
+      throw CliError(1, error, params_hint(*model));
+    offload = offload_value(options.offload);
+    warn_low_memory(*model, precision, device, options.offload, id);
   }
 
   // A converted model runs from the folder its converted files were copied to; the rest pull from the release.
@@ -482,7 +495,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (command.empty()) throw CliError(3, label + " needs conversion", "see: multimodal show " + model->id);
     model_files = converted_dir(home, *model, precision);
     if (!converted(precision, device.backend, model_files)) {
-      if (options.command == "run") {
+      if (options.command == "run" || listening) {
         throw CliError(3, label + " needs conversion", conversion_hint(precision, device.backend, model_files));
       }
       if (options.json) {
@@ -501,7 +514,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   const auto pulling = Clock::now();
   auto download = download_options(*model, precision);
   download.progress = progress;
-  download.reuse_verification = options.command == "run";
+  download.reuse_verification = options.command == "run" || listening;
   download.interrupted = interrupted;
   download.offline = std::getenv("MULTIMODAL_MCP_CALL");
   // Converted models run from the copied pack; their release entries (e.g. an archive the converter unpacks) are not
@@ -590,6 +603,13 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   clear_loading();
   if (!started_before) timings["load"] = elapsed(loading);
   if (show_stages && !started_before) stage("loaded", device_detail, timings["load"].get<double>());
+  if (listening) {
+    listen_to_microphone(runner.port, live_session(*model, params), options.mic,
+                         fs::path(runner.log_path).replace_extension(".mic.log"), options.json, show_stages, progress,
+                         interrupted);
+    stop_runner(runner);
+    return 0;
+  }
   const auto generating = Clock::now();
   GenerationResult result;
   // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes
@@ -830,6 +850,10 @@ int main(int argc, char** argv) {
     prepare_android_environment();
 #endif
     check_cpu();
+    if (options.list_mics) {
+      list_microphones();
+      return 0;
+    }
     if (options.command == "ps" || options.command == "stop") return ask_router(options);
     // --device iphone reads the catalog as the phone's package would, so a runner that ships only for other
     // platforms (cpu_platforms) is refused before anything is downloaded or copied.
@@ -845,6 +869,8 @@ int main(int argc, char** argv) {
       return mcp_main(catalog, home, release_files_dir(home));
     }
     std::signal(SIGINT, on_interrupt);
+    if (options.command == "listen")  // Ctrl-C ends the listening; a second one does not wait for the last words
+      std::signal(SIGINT, [](int) { if (stop_requested) std::_Exit(130); stop_requested = 1; });
     std::signal(SIGTERM, on_interrupt);
 #ifdef SIGBREAK
     std::signal(SIGBREAK, on_interrupt);
