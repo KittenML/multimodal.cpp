@@ -61,6 +61,7 @@
 #include "photo_input.h"
 #endif
 #include "util.h"
+#include "subtitles.h"
 #include "voice_detector.h"
 
 namespace beast = boost::beast;
@@ -189,6 +190,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   int benchmark_rate_ = 0;
   std::string asr_format_;
   json asr_segments_ = json::array();
+  std::vector<vc::AudioPiece> asr_pauses_;  // for srt and vtt
   bool want_words_ = false, want_segments_ = false;
   // A transcription request with several files runs one backend request per file.
   struct FileRequest {
@@ -912,6 +914,7 @@ void HttpSession::transcriptions() {
   std::vector<const vc::Part*> files;
   files_.clear();
   asr_format_ = "json";
+  asr_pauses_.clear();
   asr_stream_ = false;
   want_words_ = false;
   want_segments_ = false;
@@ -999,16 +1002,20 @@ void HttpSession::transcriptions() {
   start_deadline(deadline_ns);
 }
 
-vc::Error need_detector(const Options& opt, vc::AsrParams* p) {
+const std::shared_ptr<const vc::VoiceDetector>& voice_detector(const Options& opt) {
   static const auto detector = vc::VoiceDetector::load(opt.voice_detector);
-  if (!detector)
+  return detector;
+}
+
+vc::Error need_detector(const Options& opt, vc::AsrParams* p) {
+  if (!voice_detector(opt))
     return vc::Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                            "vad needs share/multimodal/silero_vad_16k.safetensors, which is missing or damaged", "vad");
-  p->detector = detector;
+  p->detector = voice_detector(opt);
   return {};
 }
 
-// Decodes an uploaded file to 16 kHz mono samples and, with vad, finds the speech in it.
+// Decodes an uploaded file to 16 kHz mono samples. Finds the speech in it for vad, and the pauses for subtitles.
 vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   auto* pcm = &p->pcm;
   auto* source_s = &p->source_duration_s;  // the upload's own duration
@@ -1035,7 +1042,9 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   if (!is_wav) *source_s = double(pcm->size()) / 16000;
   if (p->vad.value_or(false)) {
     if (vc::Error e = need_detector(srv_.opt, p)) return e;
-    p->speech = p->detector->speech(*pcm);  // 2 ms for each second of audio
+    p->speech = p->detector->speech(*pcm, &asr_pauses_);  // 2 ms for each second of audio
+  } else if (const auto& detector = voice_detector(srv_.opt); detector && !asr_stream_ && (asr_format_ == "srt" || asr_format_ == "vtt")) {
+    detector->speech(*pcm, &asr_pauses_);
   }
   return {};
 }
@@ -1433,10 +1442,9 @@ void HttpSession::deliver_done(int status, json info) {
         const bool vtt = asr_format_ == "vtt";
         if (vtt) body = "WEBVTT\n\n";
         int i = 1;
-        for (auto& s : segs) {
+        for (const auto& line : vc::subtitle_lines(segs, asr_pauses_)) {
           if (!vtt) body += std::to_string(i++) + "\n";
-          body += vc::fmt_ts(s.value("start", 0.0), vtt ? '.' : ',') + " --> " +
-                  vc::fmt_ts(s.value("end", 0.0), vtt ? '.' : ',') + "\n" + s.value("text", "") + "\n\n";
+          body += vc::fmt_ts(line.start, vtt ? '.' : ',') + " --> " + vc::fmt_ts(line.end, vtt ? '.' : ',') + "\n" + line.text + "\n\n";
         }
       } else {
         json out = {{"text", text}};

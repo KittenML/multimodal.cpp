@@ -142,6 +142,18 @@ def voice(seconds, wander=0):
     return sound
 
 
+def check_subtitles(port):
+    """One long segment becomes lines that fit on a screen, and the pause in the recording tells when the next begins."""
+    first, second = ("The first sentence takes as long\nas the one that comes after it.",
+                     "The second sentence takes as long\nas the one that came before it.")
+    recording = [0] * 8000 + voice(4) + [0] * 16000 + voice(4) + [0] * 8000
+    raw = post(port, [recording], response_format="vtt", prompt="read " + f"{first} {second}".replace("\n", " "))
+    head, *lines = raw.strip().split("\n\n")
+    times = [[float(at[6:]) for at in line.split("\n")[0].split(" --> ")] for line in lines]
+    assert head == "WEBVTT" and [line.split("\n", 1)[1] for line in lines] == [first, second], raw
+    assert all(abs(a - b) < 0.3 for a, b in zip(sum(times, []), (0.5, 4.5, 5.5, 9.5))), raw
+
+
 def check_speech_only(port):
     def ask(samples, form="verbose_json", **fields):
         raw = post(port, [samples], response_format=form, vad="true", **fields)
@@ -162,6 +174,9 @@ def check_speech_only(port):
     assert (nothing["text"], nothing["segments"], nothing["duration"]) == ("", [], 10), nothing
     assert (ask(160000, "text").strip(), ask(160000, "srt").strip()) == ("", "")
     assert transcribe(port, 160000, vad="true")["text"] == ""
+    row = "stub transcript: {} samples at 16000 Hz\n\n"
+    assert ask(recording, "srt") == ("1\n00:00:02,608 --> 00:00:05,456\n" + row.format(45568) +
+                                     "2\n00:00:09,616 --> 00:00:12,432\n" + row.format(45056))
     both = json.loads(post(port, [160000, recording], vad="true"))["transcripts"]
     assert [file["text"] for file in both] == ["", " ".join(texts)], both
     assert json.loads(post(port, [8000], vad="maybe", status=400))["error"]["param"] == "vad"
@@ -257,6 +272,7 @@ def main(server):
             both = json.loads(post(port, [520000, 8000]))["transcripts"]
             assert [file["text"] for file in both] == [whole["text"], timed["text"]], both
             check_live(port)
+            check_subtitles(port)
             check_speech_only(port)
             check_turns(port)
             check_memory(port, process)

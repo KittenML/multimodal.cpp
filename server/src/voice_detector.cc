@@ -140,7 +140,8 @@ SpeechFinder::Change SpeechFinder::next(std::span<const float, VoiceDetector::kW
   constexpr size_t kShortest = 4000;
   const float likely = detector_->probability(state_, window);
   const size_t at = std::exchange(at_, at_ + window.size());
-  if (likely >= kStart) {
+  voice_ = likely >= kStart;
+  if (voice_) {
     if (!std::exchange(heard_, true)) begin_ = at;
     quiet_.reset();
   } else if (heard_ && likely < kEnd) {
@@ -155,7 +156,7 @@ SpeechFinder::Change SpeechFinder::next(std::span<const float, VoiceDetector::kW
   return Change::kBegan;
 }
 
-std::vector<AudioPiece> VoiceDetector::speech(std::span<const float> pcm) const {
+std::vector<AudioPiece> VoiceDetector::speech(std::span<const float> pcm, std::vector<AudioPiece>* pauses) const {
   std::vector<AudioPiece> found;
   SpeechFinder finder(*this, 32000);
   std::array<float, kWindow> window;
@@ -164,6 +165,9 @@ std::vector<AudioPiece> VoiceDetector::speech(std::span<const float> pcm) const 
     window.fill(0);
     std::copy_n(pcm.begin() + ptrdiff_t(at), std::min(kWindow, pcm.size() - at), window.begin());
     if (finder.next(window) == SpeechFinder::Change::kEnded) add();
+    if (!pauses || finder.voice()) continue;
+    if (pauses->empty() || pauses->back().end != at) pauses->push_back({at, at});
+    pauses->back().end = std::min(at + kWindow, pcm.size());
   }
   if (finder.speaking()) add();
   return found;
