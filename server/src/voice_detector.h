@@ -30,7 +30,8 @@ class VoiceDetector {
   float probability(State& state, std::span<const float, kWindow> window) const;
 
   // The stretches of a recording with speech, each with a margin. A pause has to last two seconds to end one.
-  std::vector<AudioPiece> speech(std::span<const float> pcm) const;
+  // `pauses` gets all the stretches without a voice, however short.
+  std::vector<AudioPiece> speech(std::span<const float> pcm, std::vector<AudioPiece>* pauses = nullptr) const;
 
  private:
   struct Layer {
@@ -50,6 +51,7 @@ class SpeechFinder {
   enum class Change { kNone, kBegan, kEnded };
   Change next(std::span<const float, VoiceDetector::kWindow> window);
   bool speaking() const { return speaking_; }
+  bool voice() const { return voice_; }  // in the last window
   size_t begin() const { return begin_ - std::min(begin_, kMargin); }
   // Up to where the sound belongs to the stretch, as far as is known now.
   size_t end() const { return quiet_ ? std::min(at_, *quiet_ + std::min(pause_, kMargin)) : at_; }
@@ -59,7 +61,7 @@ class SpeechFinder {
   VoiceDetector::State state_;
   size_t pause_, at_ = 0, begin_ = 0;
   std::optional<size_t> quiet_;  // where the speech may have ended
-  bool heard_ = false, speaking_ = false;
+  bool heard_ = false, speaking_ = false, voice_ = false;
 };
 
 }  // namespace vc

@@ -333,6 +333,7 @@ struct AsrJob {
   bool silent = false;  // the prompt "silence" stands for a recording without speech
   bool early = false;   // with the prompt "early", live audio gets some text before its end
   bool slow = false;    // the prompt "slow" takes half a second
+  std::string read;     // the prompt "read ..." gives the rest of the prompt as the text
   uint64_t id = 0;
   int32_t input = 0;
   int32_t rate = 16000;
@@ -434,6 +435,7 @@ class StubAsr final : public vc::ModelInstance {
     job->silent = p.prompt && std::string_view(p.prompt) == "silence";
     job->early = p.prompt && std::string_view(p.prompt) == "early";
     job->slow = p.prompt && std::string_view(p.prompt) == "slow";
+    if (p.prompt && std::string_view(p.prompt).starts_with("read ")) job->read = p.prompt + 5;
     std::lock_guard<std::mutex> lk(mu_);
     jobs_[h.id] = job;
     return job;
@@ -456,6 +458,7 @@ class StubAsr final : public vc::ModelInstance {
     t.is_final = 1;
     t.segment_index = 0;
     if (!job->silent) t.text = "stub transcript: " + std::to_string(samples) + " samples at " + std::to_string(job->rate) + " Hz";
+    if (!job->read.empty()) t.text = job->read;
     t.t0_ms = 0;
     t.t1_ms = job->rate > 0 ? int64_t(samples * 1000 / uint64_t(job->rate)) : -1;
     if (job->chinese) {
