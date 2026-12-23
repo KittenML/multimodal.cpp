@@ -338,7 +338,7 @@ static void kernels(const char* format, int type) {
                 y[(size_t)n * D + d] = nx[(size_t)n * D + d] * (1.f + scale.at(row[n], d)) + shift.at(row[n], d);
         const NormOut out{scale.ada, shift.ada, o};
         if (kBF16)
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState<bf16>{(bf16*)state<X>(x), D}, D, 1, out, NormOut{});
+            ltx_norm_mod_rows<bf16, true><<<N, 128>>>(FromState<bf16>{(bf16*)state<X>(x), D}, D, 1, out, NormOut{});
         else
             ltx_norm_mod<X, true><<<N, 128>>>(up(x), D, 1, out, NormOut{});
         check("norm + modulation", dense(down(o, input_size<X>(N, D)), N, D), dense(input<X>(y, N, D), N, D), 1e-3);
@@ -426,10 +426,10 @@ static void kernels(const char* format, int type) {
             const size_t n = (size_t)N * M;
             bf16* o[4];
             for (bf16*& p : o) p = dev<bf16>(n);
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromState<bf16>{(bf16*)r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
+            ltx_norm_mod_rows<bf16, true><<<N, 128>>>(FromState<bf16>{(bf16*)r, M}, M, 2, NormOut{scale.ada, shift.ada, o[0]},
                                                 NormOut{shift.ada, scale.ada, o[1]});
             auto* s = state<X>(r0);
-            ltx_norm_mod_bf16<true><<<N, 128>>>(FromGemm{y0, EpiResid{s, M, up(bias), gate.ada}}, M, 2,
+            ltx_norm_mod_rows<bf16, true><<<N, 128>>>(FromGemm{y0, EpiResid{s, M, up(bias), gate.ada}}, M, 2,
                                                 NormOut{scale.ada, shift.ada, o[2]}, NormOut{shift.ada, scale.ada, o[3]});
             check("residual + norm: residual", values(s, n), values(r, n), 0);
             for (int i = 0; i < 2; ++i)
@@ -498,7 +498,7 @@ static void kernels(const char* format, int type) {
         b.out = hk;
         b.cs = b.sn = nullptr;
         if (kBF16)
-            ltx_qk_norm_rope_bf16<DH><<<2 * N, 128>>>(a, b, D);
+            ltx_qk_norm_rope_rows<DH><<<2 * N, 128>>>(a, b, D);
         else
             ltx_qk_norm_rope<DH><<<2 * N, 128>>>(a, b, D);
         V yq((size_t)N * D), yk(yq.size());
@@ -534,7 +534,7 @@ static void kernels(const char* format, int type) {
         wide.bias = up(bias);
         wide.out = hk;
         if (kBF16)
-            ltx_qk_norm_rope_bf16<DH><<<N, 128>>>(wide, none, D);
+            ltx_qk_norm_rope_rows<DH><<<N, 128>>>(wide, none, D);
         else
             ltx_qk_norm_rope<DH><<<N, 128>>>(wide, none, D);
         check("the same from a GEMM's output", half_down(hk, yq.size()), y0, 0);
