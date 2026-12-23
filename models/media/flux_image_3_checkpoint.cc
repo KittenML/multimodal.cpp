@@ -1,5 +1,6 @@
 #include "flux_image_3_checkpoint.h"
 
+#include "fast_f16_sums.h"
 #include "parallel_load.h"
 #include "registered_memory.h"
 
@@ -70,7 +71,7 @@ ggml_backend_buffer_type_t cpu_repack_type(ggml_backend* backend) {
 }  // namespace
 
 FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, ggml_backend* backend, FluxImage3WeightStorage storage,
-                                           bool cpu_repack, bool fused)
+                                           bool cpu_repack, bool fused, bool float16_blocks)
     : storage_(std::make_unique<Storage>()) {
   if (!storage_->tensors) throw std::runtime_error("could not allocate FLUX.3 checkpoint metadata");
   ggml_context* gguf_tensors = nullptr;
@@ -86,6 +87,7 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
     if (stored->ne[1] == 1 || storage == FluxImage3WeightStorage::float32) return GGML_TYPE_F32;
     return storage == FluxImage3WeightStorage::bfloat16 ? GGML_TYPE_BF16 : stored->type;
   };
+  std::vector<ggml_tensor*> bfloat16_bytes;  // F16 tensors that the file fills with BF16 values
   const auto find = [&](const std::string& name, int64_t input, int64_t output) {
     auto* stored = ggml_get_tensor(source.get(), name.c_str());
     if (!stored || stored->ne[0] != input || stored->ne[1] != output || stored->ne[2] != 1 || stored->ne[3] != 1)
@@ -118,24 +120,36 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
     }
   }
   fused_ = fused;
-  const auto block = [&](const std::string& prefix) {
+  const auto block = [&](const std::string& prefix, bool float16) {
+    const auto block_type = [&](const ggml_tensor* stored) {
+      const auto type = stored_type(stored);
+      return float16 && storage == FluxImage3WeightStorage::packed && type == GGML_TYPE_BF16 ? GGML_TYPE_F16 : type;
+    };
     FluxImage3BlockWeights result{};
     result.query_norm = weight(prefix + "norm.query_norm.scale", 128, 1, fused);
     result.key_norm = weight(prefix + "norm.key_norm.scale", 128, 1, fused);
-    result.attention_out = weight(prefix + "attn_out.weight", kHidden, kHidden);
-    result.mlp_out = weight(prefix + "mlp_out.weight", kMlp, kHidden);
+    const auto matrix = [&](const std::string& name, int64_t input, int64_t output) {
+      const auto* stored = find(name, input, output);
+      auto* tensor = ggml_new_tensor_2d(storage_->tensors.get(), block_type(stored), input, output);
+      place(name, stored, tensor, false);
+      if (tensor->type != stored_type(stored)) bfloat16_bytes.push_back(tensor);
+      return tensor;
+    };
+    result.attention_out = matrix(prefix + "attn_out.weight", kHidden, kHidden);
+    result.mlp_out = matrix(prefix + "mlp_out.weight", kMlp, kHidden);
     if (!fused) {
-      result.query = weight(prefix + "q_proj.weight", kHidden, kHidden);
-      result.key = weight(prefix + "k_proj.weight", kHidden, kHidden);
-      result.value = weight(prefix + "v_proj.weight", kHidden, kHidden);
-      result.mlp_in = weight(prefix + "mlp_in.weight", kHidden, 2 * kMlp);
+      result.query = matrix(prefix + "q_proj.weight", kHidden, kHidden);
+      result.key = matrix(prefix + "k_proj.weight", kHidden, kHidden);
+      result.value = matrix(prefix + "v_proj.weight", kHidden, kHidden);
+      result.mlp_in = matrix(prefix + "mlp_in.weight", kHidden, 2 * kMlp);
       return result;
     }
     const auto* query = find(prefix + "q_proj.weight", kHidden, kHidden);
     const auto* key = find(prefix + "k_proj.weight", kHidden, kHidden);
     const auto* value = find(prefix + "v_proj.weight", kHidden, kHidden);
     const auto* mlp_in = find(prefix + "mlp_in.weight", kHidden, 2 * kMlp);
-    result.fused_in = ggml_new_tensor_2d(storage_->tensors.get(), stored_type(query), kHidden, 3 * kHidden + 2 * kMlp);
+    result.fused_in = ggml_new_tensor_2d(storage_->tensors.get(), block_type(query), kHidden, 3 * kHidden + 2 * kMlp);
+    if (result.fused_in->type != stored_type(query)) bfloat16_bytes.push_back(result.fused_in);
     int64_t row = 0;
     const auto rows = [&](const char* name, const ggml_tensor* stored, bool rotary) {
       auto* part = ggml_view_2d(storage_->tensors.get(), result.fused_in, kHidden, stored->ne[1], result.fused_in->nb[1],
@@ -155,13 +169,13 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
     auto& blocks = storage_->early[mode];
     const bool text = mode == 2;
     const auto prefix = text ? "txt_mode_blocks." : "content_mode_blocks." + label + '.';
-    for (int i = 0; i < kEarlyBlocks; ++i) blocks.push_back(block(prefix + std::to_string(i) + '.'));
+    for (int i = 0; i < kEarlyBlocks; ++i) blocks.push_back(block(prefix + std::to_string(i) + '.', float16_blocks && !text));
     auto* projection = text ? weight("txt_in.weight", 20480, kHidden) : weight("emb_in." + label + ".weight", 128, kHidden);
     streams_[mode] = {nullptr, nullptr, {}, projection,
                       weight("early_stream_modulations." + label + ".lin.weight", kHidden, 3 * kHidden),
                       weight("single_stream_modulations." + label + ".lin.weight", kHidden, 3 * kHidden), blocks};
   }
-  for (int i = 0; i < kSharedBlocks; ++i) storage_->shared.push_back(block("single_blocks." + std::to_string(i) + '.'));
+  for (int i = 0; i < kSharedBlocks; ++i) storage_->shared.push_back(block("single_blocks." + std::to_string(i) + '.', float16_blocks));
   denoiser_.time_in = weight("time_in.in_layer.weight", 256, kHidden);
   denoiser_.time_out = weight("time_in.out_layer.weight", kHidden, kHidden);
   if (ggml_get_tensor(source.get(), "ref_time_in.in_layer.weight")) {
@@ -228,7 +242,9 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
       const auto store = [&](const char* source, int64_t rows) {
         const auto elements = rows * width;
         const void* converted = source;
-        if (target_type != source_type) {
+        // BF16 values that become F16 on the GPU (bfloat16_bytes) go there as they are
+        const bool as_stored = target_type == GGML_TYPE_F16 && source_type == GGML_TYPE_BF16;
+        if (target_type != source_type && !as_stored) {
           decoded.resize(elements);
           if (source_type == GGML_TYPE_F32) {
             std::memcpy(decoded.data(), source, elements * sizeof(float));
@@ -265,6 +281,7 @@ FluxImage3Checkpoint::FluxImage3Checkpoint(const std::filesystem::path& path, gg
       }
     };
   });
+  bfloat16_to_float16_in_place(backend, bfloat16_bytes);
 }
 
 FluxImage3Checkpoint::~FluxImage3Checkpoint() = default;

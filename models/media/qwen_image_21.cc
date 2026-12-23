@@ -37,14 +37,23 @@ ggml_tensor* linear(ggml_context* context, ggml_tensor* weight, ggml_tensor* inp
 }
 
 // The input of one or more projections, packed once for all of them where the CPU GEMM packs its activations.
-// round_inputs lets BF16 weights use the kernel's BF16 activation mode.
+// round_inputs lets BF16 weights use the kernel's BF16 activation mode. On a GPU it rounds the input once for all of them.
 ggml_tensor* projection_input(ggml_context* context, std::initializer_list<const ggml_tensor*> weights, ggml_tensor* input,
                               bool round_inputs) {
+  bool host = true;
   for (const auto* weight : weights) {
-    if (!host_gemm(weight, input)) return input;
+    host &= host_gemm(weight, input);
     round_inputs &= weight->type == GGML_TYPE_BF16;
   }
+  if (!host) return round_inputs && !cpu_gemm_reads(*weights.begin()) ? ggml_cast(context, input, GGML_TYPE_BF16) : input;
   return cpu_gemm_pack_input(context, cpu_gemm_kernel(), input, round_inputs);
+}
+
+// GGML runs `result` and the operations before it in one pass over `inputs` if nothing else is placed on them until then.
+ggml_tensor* keep_inputs(ggml_tensor* result, std::initializer_list<ggml_tensor*> inputs) {
+  size_t source = 2;
+  for (auto* input : inputs) result->src[source++] = input;
+  return result;
 }
 
 ggml_tensor* adaptive_norm(ggml_context* context, ggml_tensor* hidden, ggml_tensor* scale) {
@@ -311,16 +320,19 @@ ggml_tensor* qwen_image_21_attention(ggml_context* context,
       key = capture[0] = ggml_cpy(context, key, prefix->keys);
       value = capture[1] = ggml_cpy(context, value, prefix->values);
     } else {
+      auto* values = value;
       key = ggml_cast(context, key, GGML_TYPE_F16);
       value = ggml_cast(context, value, GGML_TYPE_F16);
       if (prefix) {
         key = ggml_concat(context, prefix->keys, key, 2);
         value = ggml_concat(context, prefix->values, value, 2);
+        if (round_inputs) keep_inputs(value, {values});
       }
     }
     auto* attended = ggml_flash_attn_ext(context, by_head(query), by_head(key), by_head(value), mask, attention_scale, 0.0f, 0.0f);
     ggml_prec_set_acc(attended, GGML_PREC_F32);
-    auto* projected = linear(context, weights.output, ggml_reshape_2d(context, attended, kHeadWidth * kHeads, tokens));
+    attended = ggml_reshape_2d(context, attended, kHeadWidth * kHeads, tokens);
+    auto* projected = linear(context, weights.output, projection_input(context, {weights.output}, attended, round_inputs));
     return gated_residual(context, hidden, projected, gate);
   }
   const auto rotated = [&](ggml_tensor* transform, ggml_tensor* normalization) {
@@ -370,8 +382,9 @@ ggml_tensor* qwen_image_21_feed_forward(ggml_context* context,
                                     round_inputs);
   auto* up = linear(context, weights.projection, features);
   auto* gated = linear(context, weights.gate_projection, features);
-  auto* projected = linear(context, weights.output, projection_input(context, {weights.output}, ggml_swiglu_split(context, gated, up),
-                                                                      round_inputs));
+  auto* activated = projection_input(context, {weights.output}, ggml_swiglu_split(context, gated, up), round_inputs);
+  if (activated->op == GGML_OP_CPY) keep_inputs(activated, {gated, up});
+  auto* projected = linear(context, weights.output, activated);
   return gated_residual(context, hidden, projected, gate);
 }
 
