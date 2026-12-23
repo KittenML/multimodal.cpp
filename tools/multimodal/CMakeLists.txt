@@ -1,6 +1,6 @@
 add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc mcp.cc request.cc runner.cc voices.cc)
-if(NOT WIN32)
-  target_sources(multimodal PRIVATE listen.cc)  # the microphone is not supported on Windows yet
+if(NOT WIN32 AND NOT ANDROID)
+  target_sources(multimodal PRIVATE listen.cc)  # their packaged FFmpeg cannot read a microphone yet
 endif()
 if(WIN32)
   # main() gets the ANSI code page without this, so non-ASCII text such as 'Buenos días.' is rejected.
