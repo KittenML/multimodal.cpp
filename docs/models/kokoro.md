@@ -85,7 +85,7 @@ Kokoro returns only sound. It does not say when each word is spoken.
 
 ### Several requests at once
 
-On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 16 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. It takes no more GPU memory than one request after another, and each answer is the same as when it is spoken alone. This holds for every precision except `q4_k`, which speaks one request at a time.
+On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 16 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. It takes no more GPU memory than one request after another, and each answer is the same as when it is spoken alone.
 
 ### Languages
 

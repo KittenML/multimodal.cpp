@@ -143,6 +143,7 @@
         "dtype": "q4_k",
         "quant": "q4_k",
         "default_voice": "af_heart",
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 16}},
         "$cpu_platform": {
           "linux": {
             "options": {"threads": "$cpu_limit:8", "instances": "$cpu_limit:4"}
