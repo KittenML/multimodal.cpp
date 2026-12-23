@@ -201,11 +201,11 @@ class Router:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
         self.log = self.state / "serve.log"
-        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        self.start = {"env": env, "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0}
         with self.log.open("wb") as log:
             self.process = subprocess.Popen(
                 [str(cli), "serve", "--host", "127.0.0.1", "--port", str(self.port), *args],
-                stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=creationflags,
+                stdout=log, stderr=subprocess.STDOUT, **self.start,
             )
 
     def __enter__(self):
@@ -686,6 +686,17 @@ def stuck(router):
             assert time.monotonic() < deadline, (sent(), router.starts("ltx"))
             time.sleep(0.02)
 
+    @contextmanager
+    def steps():
+        router.request("/v1/models/unload", {"model": "ltx"})  # a runner that repeats a clip does not get stuck again
+        runs = sent().count("stuck stream")
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+            conn.request("POST", "/v1/generate", json.dumps({"model": "ltx", "prompt": "stuck stream", "params": {"stream": True}}),
+                         {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.read(13) == b"data: first\n\n" and sent().count("stuck stream") == runs + 1
+            yield response
+
     # The runner ends with the code for stuck GPU work: a new one answers the same request, and the queue goes on.
     first = clip("say hello")
     with ThreadPoolExecutor(2) as pool:
@@ -714,15 +725,40 @@ def stuck(router):
                      {"Content-Type": "application/json"})
         wait_until(lambda: "stuck later" in sent())
     (router.state / "release").touch()
+    wait_until(lambda: not router.healthy(router.starts("ltx")[-1]))
     clip("next")
     assert sent().count("stuck later") == 1 and len(router.starts("ltx")) == before + 1, (sent(), router.starts("ltx"))
     # A client that gets the steps as events, like the local page, gets the new runner's events after the first ones.
-    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
-        conn.request("POST", "/v1/generate", json.dumps({"model": "ltx", "prompt": "stuck stream", "params": {"stream": True}}),
-                     {"Content-Type": "application/json"})
-        assert conn.getresponse().read() == b"data: first\n\ndata: first\n\ndata: last\n\n"
+    with steps() as response:
+        assert response.read() == b"data: first\n\ndata: last\n\n"
     clip("next")
-    assert len(router.starts("ltx")) == before + 2, router.starts("ltx")
+    assert len(router.starts("ltx")) == before + 3, router.starts("ltx")
+    # One that leaves while the old runner ends gets no new runner.
+    warnings = router.log.read_text().count("got stuck")
+    with steps():
+        time.sleep(0.3)
+    clip("next")
+    assert router.log.read_text().count("got stuck") == warnings, router.log.read_text()
+    # If there can be no new runner, the last event says why.
+    with steps() as response:
+        (router.files / WEIGHTS["ltx"]).unlink()
+        event = json.loads(response.read().removeprefix(b"data: "))
+    assert event["type"] == "error" and event["error"]["message"] and event["error"]["hint"], event
+    router.pull_fixture("ltx")
+    clip("next")
+    # `multimodal run` sends its request again, too.
+    path, runs = router.catalog / "ltx.json", sent().count("stuck once")
+    manifest = json.loads(path.read_text())
+    manifest["precisions"]["q8_0"]["files"] = []
+    path.write_text(json.dumps(manifest))
+    run = subprocess.run([str(router.cli), "run", "ltx", "stuck once", "-o", str(router.state / "a.mp4")],
+                         stderr=subprocess.PIPE, text=True, timeout=20, **router.start)
+    assert "got stuck" in run.stderr and sent().count("stuck once") == runs + 2, run.stderr
+    # Ctrl-C during a repeat ends the server as usual.
+    with steps():
+        time.sleep(0.3)
+        router.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        assert router.process.wait(timeout=5) == 130
     print("A stuck runner was replaced once, also in a stream, and the queue went on; no repeat for other exits or a closed client")
 
 

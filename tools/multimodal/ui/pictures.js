@@ -136,7 +136,7 @@ async function work() {
       if (event.error) throw event.error;
       if (!event.steps) { last = event; continue; }
       job.at = performance.now();
-      if (!job.step) { job.first = event.step; job.since = job.at; }
+      if (!job.step || event.step < job.step) { job.first = event.step; job.since = job.at; }
       Object.assign(job, {step: event.step, steps: event.steps});
       tell();
     }

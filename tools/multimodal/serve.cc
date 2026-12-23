@@ -1913,7 +1913,17 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         if (!whole && again && type.starts_with("text/event-stream")) {  // so far the client only has the steps of a video
             httplib::Response failed;
             const auto next = again(failed);
-            whole = next && next->response.status == 200 && pass(*next);
+            if (next && next->response.status == 200) {
+                whole = pass(*next);
+            } else {
+                if (next) runner_error(*next, failed);
+                // The answer has begun, so its last event says why there is no clip.
+                if (auto error = json::parse(failed.body, nullptr, false); error.is_object()) {
+                    error["type"] = "error";
+                    const auto event = "data: " + json_text(error) + "\n\n";
+                    whole = sink.write(event.data(), event.size());
+                }
+            }
         }
         if (whole) runner->lease.reset();
         return whole;
@@ -2648,13 +2658,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           if (pending.model->kind == "video") {
             again = [&, lease, upstream](httplib::Response& failed) -> std::shared_ptr<RunnerConnection> {
               const auto client = downstream_stream->socket();
-              if (!wire::is_socket_alive(client) || !lease->slot->runner || !runner_stuck(*lease->slot->runner)) return {};
+              if (!wire::is_socket_alive(client) || !lease->slot->runner || !runner_stuck(*lease->slot->runner) ||
+                  !wire::is_socket_alive(client)) return {};
               std::cerr << runner_stuck_warning;
               failed = httplib::Response{};
-              runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, client,
-                              request_log.start, true);
-              request_log.runner_log = lease->log_path;
-              return open_runner(request, upstream->forward, lease->port, failed, false);
+              std::shared_ptr<RunnerConnection> next;
+              respond(failed, [&] {  // nothing may be thrown out of an answer that has begun
+                runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, client,
+                                request_log.start, true);
+                request_log.runner_log = lease->log_path;
+                next = open_runner(request, upstream->forward, lease->port, failed, false);
+              });
+              return next;
             };
           }
           proxy_http(request, response, upstream->forward, upstream->port, std::move(upstream->lease), again);

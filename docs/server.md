@@ -135,7 +135,7 @@ data: {"step":3,"steps":16,"type":"image_generation.progress"}
 data: {"b64_json":"...","created_at":1797940000,"format":"png","type":"image_generation.completed"}
 ```
 
-The names start with `image_edit` for edits and `video_generation` for clips. A request that fails before its first step gets an HTTP error, and one that fails later ends with an `error` event. Closing the connection stops the work.
+The names start with `image_edit` for edits and `video_generation` for clips. A request that fails before its first step gets an HTTP error, and one that fails later ends with an `error` event. On NVIDIA cards under WSL2 `step` can start again at 1: then the first run got stuck beside another program, and [the clip is made again](models/ltx.md). Closing the connection stops the work.
 
 ### POST /v1/images/generations
 
