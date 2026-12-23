@@ -128,8 +128,8 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     } else if (input == "reject") {
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
-    } else if (input == "fail" || input == "memory") {
-      if (input == "memory") std::cerr << "cudaMalloc failed: out of memory\n";
+    } else if (input == "fail" || input == "memory" || (body.is_object() && body.value("prompt", json()) == "memory")) {
+      if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);
       res.body() = R"({"error":{"message":"decode failed","code":"media_generation_failed"}})";
     } else {

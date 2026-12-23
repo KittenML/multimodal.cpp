@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""install.sh links a release only if its program starts. Runs offline: curl, uname and gh are stand-ins."""
+"""install.sh links a release only if its program starts, and --kitten takes the Kitten package.
+
+Runs offline: curl, uname and gh are stand-ins.
+"""
 
 import hashlib
 import io
@@ -29,10 +32,15 @@ esac""",
 
 @unittest.skipIf(os.name == "nt", "install.sh is for Unix shells")
 class InstallTest(unittest.TestCase):
-    def install(self, root, tag, program):
+    def install(self, root, tag, program, package="linux-arm64-cpu", *options):
+        (root / "stubs").mkdir(exist_ok=True)
+        for name, body in STUBS.items():
+            stub = root / "stubs" / name
+            stub.write_text(f"#!/bin/sh\n{body}\n")
+            stub.chmod(0o755)
         releases = root / tag
         releases.mkdir()
-        archive = releases / f"multimodal-{tag}-linux-arm64-cpu.tar.gz"
+        archive = releases / f"multimodal-{tag}-{package}.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             directory = tarfile.TarInfo("libexec/multimodal")
             directory.type, directory.mode = tarfile.DIRTYPE, 0o755
@@ -48,16 +56,11 @@ class InstallTest(unittest.TestCase):
             [{"tag_name": tag, "draft": False, "published_at": "2026-01-01T00:00:00Z", "assets": assets}]))
         env = {"HOME": str(root), "MULTIMODAL_PREFIX": str(root / "prefix"), "RELEASES": str(releases),
                "PATH": f"{root / 'stubs'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root)}
-        return subprocess.run(["sh", str(INSTALLER)], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["sh", str(INSTALLER), *options], env=env, capture_output=True, text=True, timeout=60)
 
     def test_program_must_start_before_it_replaces_the_installed_one(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "stubs").mkdir()
-            for name, body in STUBS.items():
-                stub = root / "stubs" / name
-                stub.write_text(f"#!/bin/sh\n{body}\n")
-                stub.chmod(0o755)
             link = root / "prefix/bin/multimodal"
             releases = root / "prefix/lib/multimodal/releases"
 
@@ -73,6 +76,17 @@ class InstallTest(unittest.TestCase):
             self.assertNotIn("installed", result.stdout)
             self.assertEqual(os.readlink(link), working)
             self.assertEqual([path.name.split("-")[0] for path in releases.iterdir()], ["v1"])
+
+    def test_kitten_option_takes_only_the_kitten_package(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = self.install(root, "v1", "echo v1", "linux-arm64-cpu-kitten", "--kitten")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("v1-linux-arm64-cpu-kitten.", os.readlink(root / "prefix/bin/multimodal"))
+
+            result = self.install(root, "v2", "echo v2", "linux-arm64-cpu-kitten")
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn("No release with a linux-arm64-cpu package", result.stderr)
 
 
 if __name__ == "__main__":

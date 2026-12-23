@@ -21,7 +21,7 @@ if(WIN32)
 endif()
 mm_target(mm_serve_fake_runner)
 
-foreach(case routing idle lru budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server image_form client_gone upload_pause downloads downloads_network page page_off saved_voices memory interrupt)
+foreach(case routing idle lru budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server image_form client_gone upload_pause downloads downloads_network page page_off saved_voices memory interrupt run run_refused)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
@@ -51,4 +51,6 @@ if(MM_NODE)
   set_tests_properties(mm_serve_page_cast PROPERTIES LABELS "cpu;serve")
   add_test(NAME mm_serve_page_stream COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/stream_test.mjs")
   set_tests_properties(mm_serve_page_stream PROPERTIES LABELS "cpu;serve")
+  add_test(NAME mm_serve_page_pictures COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/pictures_test.mjs")
+  set_tests_properties(mm_serve_page_pictures PROPERTIES LABELS "cpu;serve")
 endif()

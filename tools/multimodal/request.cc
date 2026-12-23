@@ -235,7 +235,7 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
                 form.push_back({"timestamp_granularities[]", transcript_field(value), {}, {}});
             }
         } else if (key == "model" || key == "language" || key == "prompt" || key == "temperature" ||
-                   key == "response_format" || key == "stream" || key == "beam_size" || key == "vad") {
+                   key == "response_format" || key == "stream" || key == "beam_size" || key == "vad" || key == "device") {
             form.push_back({key, transcript_field(value), {}, {}});
         } else {
             control[key] = value;
@@ -249,12 +249,14 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
 
 httplib::Request build_request(const Model& model, const json& params, const json& inputs,
                                const std::string& prompt, const std::string& task,
-                               const std::string& format, bool stream, std::size_t& input_chars) {
+                               const std::string& format, bool stream, std::size_t& input_chars, int count,
+                               const ServeTarget* server) {
     httplib::Request request;
     request.method = "POST";
     request.path = model.route;
     auto fields = server_params(model, params);
-    fields["model"] = model.server_model;
+    fields["model"] = server ? server->model : model.server_model;
+    if (server) fields["device"] = server->device;
     const auto main = main_input(model, inputs);
     if (model.kind == "transcription") {
         if (task == "translate" || task == "translation") request.path = "/v1/audio/translations";
@@ -281,6 +283,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     } else {
         if (model.kind == "video" && !task.empty()) fields["task"] = task == "text-to-video" ? "t2v" : task;
         if (stream) fields["stream"] = true;
+        if (count > 1) fields["n"] = count;
     }
     for (const auto& [role, path] : inputs.items()) {
         if (role == main) continue;
@@ -343,6 +346,29 @@ void summarize_wav(std::string_view head, size_t bytes, GenerationResult& result
 
 }  // namespace
 
+std::string numbered_output(const std::string& output, int index) {
+    if (index == 0) return output;
+    const auto path = file_path(output);
+    auto name = path.stem();
+    name += "-" + std::to_string(index + 1);
+    name += path.extension();
+    const auto numbered = (path.parent_path() / name).u8string();
+    return {numbered.begin(), numbered.end()};
+}
+
+json live_session(const Model& model, const json& params) {
+    // Turn by turn: the text comes after each pause, and silence gets none. --set vad=false changes that.
+    json session = {{"model", model.server_model}, {"vad", true}};
+    const auto fields = server_params(model, params);
+    for (const auto& [key, value] : fields.items()) {
+        if (key == "control") session["control"].update(value);
+        else if (key == "language" || key == "prompt" || key == "vad") session[key] = value;
+        else if (!key.starts_with("timestamp_granularities")) session["control"][key] = value;
+        else if (value != "none") session["timestamp_granularities"] = json::array({value});
+    }
+    return session;
+}
+
 void probe_output(const std::string& output) {
     if (output.empty() || output == "-") return;
     const auto path = file_path(output);
@@ -399,7 +425,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           const std::string& prompt, const std::string& task, std::string output,
                           bool stream, bool json_output, bool verbose, bool progress,
                           const std::function<bool()>& interrupted,
-                          const std::function<bool(std::string_view, int)>& audio_tap) {
+                          const std::function<bool(std::string_view, int)>& audio_tap, int count,
+                          const ServeTarget* server) {
     const auto format = output_format(model, precision, output, stream);
     const bool speech = model.kind == "speech";
     const bool asr = model.kind == "transcription";
@@ -410,11 +437,14 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     GenerationResult result;
     // An image or a video is streamed for its steps, which the progress line shows.
     auto request = build_request(model, params, inputs, prompt, task, stream_wav ? "pcm" : format,
-                                 speech || asr ? stream : progress, result.input_chars);
+                                 speech || asr ? stream : progress, result.input_chars, count, server);
+    if (server && request.body.size() > (asr ? max_recording_mb : max_request_mb) << 20)
+        throw ServerRefused("the request is larger than a server takes");
 
     httplib::Client client("127.0.0.1", port);
     client.set_connection_timeout(2, 0);
-    client.set_read_timeout(asr ? 4 * 3600 + 20 : 3600, 0);  // the runner allows a recording as long as it lasts
+    // The runner allows a recording as long as it lasts, and each image of several the time of one request.
+    client.set_read_timeout(asr ? 4 * 3600 + 20 : 3600 * count, 0);
     client.set_write_timeout(30, 0);
     client.set_keep_alive(false);
     const auto start = Clock::now();
@@ -454,7 +484,10 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     });
 
     const bool raw_pcm = speech && format == "pcm";
-    if (stream_wav || raw_pcm) result.sample_rate = speech_rate(client, model.server_model, verbose);
+    // A server has no route for its runner's rate: the catalog's is the one that it uses itself.
+    if ((stream_wav || raw_pcm) && !(result.sample_rate = server ? model.outputs.value("sample_rate", 0)
+                                                                 : speech_rate(client, model.server_model, verbose)))
+        throw ServerRefused("the server cannot say the sample rate");
     const bool text_stdout = asr && (output.empty() || output == "-");
     // KittenASR may replace a hypothesis. Emit its authoritative final text on plain stdout;
     // the temporary output file can instead receive and replace live hypotheses safely.
@@ -468,7 +501,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     size_t bytes = 0;
     int status = 0;
     std::string buffered, audio_header, streamed_text;
-    json media;  // the last event of a streamed image or video
+    auto media = json::array();  // the video, or each image: the completed events of a stream
     bool stream_done = false, media_events = false;
     if (verbose) std::cerr << "http     POST " << request.path << '\n';
     const auto post_start = Clock::now();
@@ -479,6 +512,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         status = response.status;
         if (verbose) std::cerr << "http     " << status << ' ' << response.reason << '\n';
         const auto content_type = response.get_header_value("Content-Type");
+        if (const auto timing = response.get_header_value("Server-Timing"); server && timing.starts_with("load;dur="))
+            result.load_s = std::strtod(timing.c_str() + 9, nullptr) / 1000;
         media_events = !speech && !asr && content_type.starts_with("text/event-stream");
         if (status >= 200 && status < 300 && speech &&
             !content_type.starts_with("audio/") && content_type != "application/octet-stream") {
@@ -534,7 +569,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 if (!step) first_step_s = step_s.load(), first_step = done;
                 step = done;
             }
-            if (type.ends_with(".completed")) media = std::move(event);
+            if (type.ends_with(".completed")) media.push_back(std::move(event));
             if (type == "error") throw std::runtime_error(error_field(event, "message", "runner reported a streaming error"));
             if (type == "transcript.text.delta") text_delta(event.value("delta", ""));
             if (type == "transcript.text.snapshot") {
@@ -558,11 +593,16 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     watcher.request_stop();
     watcher.join();
     if (interrupted && interrupted()) throw std::runtime_error("generation interrupted");
+    if (!response && server && (response.error() == httplib::Error::Connection ||
+                                response.error() == httplib::Error::ConnectionTimeout))
+        throw ServerRefused("it does not answer");
     if (!response) throw RunnerConnectionError("could not read the runner response (" + httplib::to_string(response.error()) + ")");
     status = response->status;
     if (status < 200 || status >= 300) {
         const auto body = json::parse(buffered, nullptr, false);
         const auto fallback = "runner rejected the " + model.kind + " request (HTTP " + std::to_string(status) + ")";
+        // Refused before any work: this command's own runner takes it, or gives the same error.
+        if (server && (status < 500 || status == 503)) throw ServerRefused(error_field(body, "message", fallback));
         throw RunnerResponseError(status, error_field(body, "message", fallback), error_field(body, "hint"));
     }
 
@@ -610,16 +650,35 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             }
         }
     } else {
-        if (media_events && media.is_null()) throw RunnerConnectionError("runner closed the stream before the result");
-        const auto body = media_events ? std::move(media) : json::parse(buffered, nullptr, false);
-        if (!body.is_object()) throw std::runtime_error("runner returned invalid media JSON");
-        destination.write(media_bytes(body, media_events ? "b64_json" : model.kind == "image" ? "image_b64" : "video_b64"));
+        if (media_events && media.empty()) throw RunnerConnectionError("runner closed the stream before the result");
+        if (!media_events) {
+            auto body = json::parse(buffered, nullptr, false);
+            if (!body.is_object()) throw std::runtime_error("runner returned invalid media JSON");
+            media = count > 1 ? body.value("data", json::array()) : json::array({std::move(body)});
+        }
+        if (media.size() != static_cast<size_t>(count))
+            throw std::runtime_error("runner returned " + std::to_string(media.size()) + " of " + std::to_string(count) + " images");
+        const char* key = media_events || count > 1 ? "b64_json" : model.kind == "image" ? "image_b64" : "video_b64";
+        for (int index = 0; index < count; ++index) {
+            const auto& item = media[static_cast<size_t>(index)];
+            if (index == 0) {
+                destination.write(media_bytes(item, key));
+            } else {
+                Output next(numbered_output(output, index));
+                next.write(media_bytes(item, key));
+                next.finish();
+            }
+            if (count > 1) result.images.emplace_back(numbered_output(output, index), item.at("seed").get<int64_t>());
+        }
         if (params.contains("seed") && params.at("seed") == -1) {
-            if (const auto effective = body.find("effective"); effective != body.end() && effective->contains("seed"))
+            const auto effective = media[0].find("effective");
+            if (count > 1) result.random_seed = result.images.front().second;
+            else if (effective != media[0].end() && effective->contains("seed"))
                 result.random_seed = effective->at("seed").get<int64_t>();
         }
         first_output();
     }
+    if (result.load_s > 0) result.first_output_s = std::max(0.0, result.first_output_s - result.load_s);
     destination.finish();
     return result;
 }
