@@ -1377,6 +1377,8 @@ def devices(router):
     assert models("?device=auto") == listing
     assert listing["whisper"]["devices"] == ["cpu"], "a device that has no precision of the model was offered"
     assert listing["flux"]["devices"] == [], "a device without an installed runner was offered"
+    for query in ("", "?device=cpu", "?device=cuda:0"):
+        assert not any(p["available"] for p in models(query)["flux"]["precisions"]), query
     assert models("?device=cpu")[VOICE]["device"] == "cpu"
     assert not any(p["available"] for p in models("?device=cuda:1")["whisper"]["precisions"])
     system = expect_ok(router.request("/v1/system"))
