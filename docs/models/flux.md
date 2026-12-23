@@ -72,7 +72,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `size`, or `width` and `height` | 64 to 1024, multiples of 16; `auto` leaves the size to the model | 512x512 |
 | `steps` | 1 to 100 | 16 |
 | `seed` | 0 or more; -1 picks one and reports it | 417 |
-| `flow_shift` | above 0, up to 20. Higher values spend more of the steps on the layout, lower values on detail | 16 |
+| `flow_shift` | 0.01 to 20. Higher values spend more of the steps on the layout, lower values on detail | 16 |
 | `boxes` | a list of [layout boxes](#layout-boxes) | none |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 

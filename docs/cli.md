@@ -21,13 +21,13 @@ Leave off `:precision` to use the selected device's default for the model. An ex
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
-| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it. For images, `--size auto` leaves the size to the model. |
+| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it, also with `--quiet`. For images, `--size auto` leaves the size to the model. |
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
 | `-o FILE\|-`, `--output FILE\|-` | Choose a file and format by extension, or use `-` for standard output. |
 | `-v`, `--verbose` | Show startup, request and log details on standard error. |
-| `-q`, `--quiet` | Show only the result, warnings and errors. |
+| `-q`, `--quiet` | Show only the result, warnings, errors and a seed picked by `--seed -1`. |
 | `--json` | Print machine-readable JSON on standard output. Use a file for binary output. |
 | `-h`, `--help` | Show command help. |
 | `--version` | Print the release version, or the project version for source builds. |
