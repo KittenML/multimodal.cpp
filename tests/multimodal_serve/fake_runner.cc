@@ -93,6 +93,8 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     res.keep_alive(false);
     if (target == "/health") {
       res.body() = R"({"status":"ok"})";
+    } else if (target == "/v1/device") {
+      std::ofstream(state / ("device-" + id), std::ios::app) << req.body() << '\n';
     } else if (input == "reject") {
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";

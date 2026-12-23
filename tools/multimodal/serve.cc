@@ -64,6 +64,7 @@ using namespace std::chrono_literals;
 constexpr size_t max_request_body = 25u << 20;  // multimodal-server's default payload limit
 constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
+constexpr double runner_extra_gib = 5;  // what a runner that is alone may hold beyond its estimate (FLUX: 26 text layers)
 constexpr size_t max_waiters = 512;
 constexpr auto disconnect_poll_interval = 50ms;
 constexpr auto event_interval = 250ms;
@@ -151,6 +152,8 @@ class RunnerPool {
     bool loading = false;
     bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
     bool phone = false;
+    std::string device;   // empty for a phone, which holds one runner
+    bool shared = false;  // whether the runner was told to keep to its estimate
   };
 
  public:
@@ -258,6 +261,9 @@ class RunnerPool {
       reserve(slot, !device.phone.empty() ? limit_
                                           : (estimate > 0 ? estimate : unestimated_runner_gib) + runner_context_gib,
               key, lock, !device.phone.empty());
+      slot.device = device.phone.empty() ? device.name : "";
+      slot.shared = false;
+      tell_shared(lock);
       lock.unlock();
       try {
         const auto dir = options_.home / "runners";
@@ -297,6 +303,7 @@ class RunnerPool {
             lock.lock();
             slot.runner.emplace(std::move(runner));
             slot.phone = !device.phone.empty();
+            tell_shared(lock);
             break;
           } catch (const RunnerError& ex) {
             using LoadFailure = RunnerError::LoadFailure;
@@ -335,6 +342,7 @@ class RunnerPool {
         changed_.notify_all();
       }
     }
+    tell_shared(lock);
   }
 
   // The runners the router holds now, for `multimodal ps`.
@@ -410,6 +418,25 @@ class RunnerPool {
 
   static bool idle(const Slot& slot) {
     return slot.runner && !slot.busy && slot.waiters.empty();
+  }
+
+  // Tells the runners whether they must keep to their estimate: another model is, or is being loaded, on their device, or
+  // --max-memory has no room for more. A runner that holds more gives it back before it answers here.
+  void tell_shared(std::unique_lock<std::mutex>& lock) {
+    for (auto& [key, slot] : slots_) {
+      const bool shared = !slot.device.empty() && (slot.memory_gb + runner_extra_gib > limit_ ||
+          std::any_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
+            return &entry.second != &slot && entry.second.device == slot.device && entry.second.memory_gb > 0;
+          }));
+      if (closing_ || !slot.runner || slot.shared == shared) continue;
+      slot.shared = shared;
+      httplib::Client runner("127.0.0.1", slot.runner->port);
+      runner.set_connection_timeout(1s);
+      runner.set_read_timeout(10s);
+      lock.unlock();
+      runner.Post("/v1/device", json({{"shared", shared}}).dump(), "application/json");
+      lock.lock();
+    }
   }
 
   void unload(Slot& slot, std::unique_lock<std::mutex>& lock) {
