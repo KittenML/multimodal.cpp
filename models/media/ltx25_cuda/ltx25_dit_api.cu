@@ -43,7 +43,7 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
         LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
         LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
         cudaFuncAttributes built;
-        LTX_CK(cudaFuncGetAttributes(&built, ltx_gemm<EpiProj>));
+        LTX_CK(cudaFuncGetAttributes(&built, ltx_gemm<1, EpiProj>));
         if (built.ptxVersion < 80) throw std::runtime_error("built without code for compute capability 8.0 or higher");
 #endif
         d->m.reset(new Dit(gguf, memory_limit));

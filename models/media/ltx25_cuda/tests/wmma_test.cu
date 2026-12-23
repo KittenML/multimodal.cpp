@@ -175,7 +175,7 @@ static void test_norm(int D) {
     ck(hipMemcpy(da, at.data(), N * sizeof(int), hipMemcpyHostToDevice));
     half *o0 = dev<half>(x.size()), *o1 = dev<half>(x.size());
     const Ada a{dt, dm, D, da}, none{dev<float>(D), dev<float>(D), 0, da};
-    ltx_norm_mod_rows<half, true><<<N, 128>>>(FromState<float>{dx, D}, D, 2, NormOut{a, none, o0}, NormOut{none, a, o1});
+    ltx_norm_mod<half, true><<<N, 128>>>(FromState<float>{dx, D}, D, 2, NormOut{a, none, o0}, NormOut{none, a, o1});
     V scaled(x.size()), shifted(x.size());
     for (int n = 0; n < N; ++n) {
         double q = 0;
@@ -203,7 +203,7 @@ static void test_rope(int H, int Tq, int Tk) {  // q turns, k with a bias and wi
     for (float& a : sn) a = std::sin(a);
     float *dq = up<float>(q), *dk = up<float>(k), *dw = up<float>(w), *db = up<float>(bias), *dc = up<float>(cs), *ds = up<float>(sn);
     half *oq = dev<half>(q.size()), *ok = dev<half>(k.size());
-    ltx_qk_norm_rope_rows<DH><<<2 * (Tq + Tk), 128>>>(NormRope{dq, dw, dc, ds, oq, 2 * Tq, Tq, D}, NormRope{dk, dw, nullptr, nullptr, ok, 2 * Tk, Tk, D, db}, D);
+    ltx_qk_norm_rope<DH, float><<<2 * (Tq + Tk), 128>>>(NormRope{dq, dw, dc, ds, oq, 2 * Tq, Tq, D}, NormRope{dk, dw, nullptr, nullptr, ok, 2 * Tk, Tk, D, db}, D);
     const auto want = [&](const V& x, int T, bool turn) {
         V o(x.size());
         for (int n = 0; n < 2 * T; ++n) {
@@ -308,10 +308,10 @@ static void speed() {
     rate("video to text", 4. * 64 * 128 * 2352 * 1024, [&] { attn(ltx_attn<128>, 2352, 1024); });
     rate("video to audio", 4. * 64 * 64 * 2352 * 49, [&] { attn(ltx_attn<64>, 2352, 49); });
     const NormOut n{gate, gate, o};
-    rate("norm, 1 output", 0, [&] { ltx_norm_mod_rows<half, true><<<N, 128>>>(FromState<float>{s, D}, D, 1, n, NormOut{}); });
-    rate("norm, 2 outputs", 0, [&] { ltx_norm_mod_rows<half, true><<<N, 128>>>(FromState<float>{s, D}, D, 2, n, NormOut{gate, gate, x}); });
+    rate("norm, 1 output", 0, [&] { ltx_norm_mod<half, true><<<N, 128>>>(FromState<float>{s, D}, D, 1, n, NormOut{}); });
+    rate("norm, 2 outputs", 0, [&] { ltx_norm_mod<half, true><<<N, 128>>>(FromState<float>{s, D}, D, 2, n, NormOut{gate, gate, x}); });
     const NormRope a{q, b, s, s, o, N, N / 2, D}, c{k, b, s, s, x, N, N / 2, D};
-    rate("q and k norm, rotation", 0, [&] { ltx_qk_norm_rope_rows<128><<<2 * N, 128>>>(a, c, D); });
+    rate("q and k norm, rotation", 0, [&] { ltx_qk_norm_rope<128, float><<<2 * N, 128>>>(a, c, D); });
 }
 static void test_chips() {
     for (const char* chip : {"gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx1201:xnack-"})
