@@ -2561,8 +2561,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       const auto device = select_device(args.device, model);
       json precisions = json::array();
       for (const auto& [tag, precision] : model->precisions) {
-        json entry = {{"id", tag}, {"available", std::find(precision.backends.begin(), precision.backends.end(),
-                                                           device.backend) != precision.backends.end()}};
+        const bool available = std::find(precision.backends.begin(), precision.backends.end(), device.backend) !=
+                                   precision.backends.end() &&
+                               runner_installed(precision.runner, device.backend, device.phone);
+        json entry = {{"id", tag}, {"available", available}};
         if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
         else if (const auto bytes = download_size(precision.files)) {
           auto missing = precision.files;  // precisions share files

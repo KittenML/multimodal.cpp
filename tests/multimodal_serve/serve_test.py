@@ -1284,6 +1284,23 @@ def page(router):
     assert (streamed["memory_gb"], streamed["minimum_memory_gb"]) == (1, .5) and "minimum_memory_gb" not in precision, models
     assert precision["id"] == "q8_0" and precision["available"] and precision["download_bytes"] > precision["missing_bytes"] == 0, precision
 
+    # Some packages lack a runner: its model is not offered, and nothing is downloaded for it. One added later counts.
+    runner, aside = router.state / "runners" / RUNNERS["ltx"], router.state / "aside"
+    runner.rename(aside)
+    offered = {model["id"]: model["precisions"][0]["available"] for model in expect_ok(router.request("/v1/models"))["data"]}
+    assert offered == {VOICE: True, "whisper": True, "ltx": False, "flux": True}, offered
+    refusal = f"ltx:q8_0 cannot run here: this installation has no {RUNNERS['ltx']} runner"
+    assert expect_error(router.send("POST", "/v1/models/pull", {"model": "ltx"}), 400)["message"] == refusal
+    env = dict(os.environ, MULTIMODAL_HOME=str(router.home), MULTIMODAL_CATALOG_DIR=str(router.catalog),
+               MULTIMODAL_RUNNER_DIR=str(router.state / "runners"),
+               HF_ENDPOINT="http://127.0.0.1:1")  # a download would fail with another error
+    for args, code, said in ((["pull", "ltx"], 2, refusal), (["run", "ltx", "a kite"], 2, refusal),
+                             (["list", "--all"], 0, "other platforms")):
+        result = subprocess.run([str(router.cli), *args], env=env, capture_output=True, text=True, timeout=8)
+        assert result.returncode == code and said in result.stdout + result.stderr, (args, result)
+    aside.rename(runner)
+    assert all(model["precisions"][0]["available"] for model in expect_ok(router.request("/v1/models"))["data"])
+
     # The event stream says which models are loaded, first at once and then on every change.
     with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
         conn.request("GET", "/v1/events")
@@ -1354,7 +1371,7 @@ def main():
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, [], {}),
-        "page": (page, [], {}),
+        "page": (page, [], {"missing": {"ltx"}}),
         "page_off": (page_off, ["--no-ui"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
     }

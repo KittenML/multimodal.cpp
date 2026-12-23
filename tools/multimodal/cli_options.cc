@@ -637,6 +637,11 @@ void check_phone_precision(const Model& model, const Precision& precision, const
 void check_architecture(const Model& model, const Precision& precision, const Device& device,
                         std::string_view display_id) {
   check_phone_precision(model, precision, device, display_id);
+  if (!runner_installed(precision.runner, device.backend, device.phone)) {
+    throw CliError(2, std::string(display_id) + ":" + precision.tag + " cannot run here: this installation has no " +
+                          precision.runner + " runner",
+                   "see what runs here with: multimodal list --all");
+  }
   const bool cuda = device.backend == "cuda" && precision.cuda_min_compute_capability.has_value();
   const bool rocm = device.backend == "rocm" && !precision.rocm_gfx.empty();
   if (!cuda && !rocm) return;
