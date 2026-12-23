@@ -1,7 +1,5 @@
 #include "photo_input.h"
-#include "png_encode.h"
 
-#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
