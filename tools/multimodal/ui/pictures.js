@@ -135,6 +135,7 @@ async function work() {
   const take = queue.shift(), job = now = {take, stop: new AbortController(), began: performance.now(), step: 0}, watch = setInterval(tell, 500);
   isCold(job);
   redraw(take);
+  if (S.kind in PICTURES && current()?.done === false) drawStage(); // one on show that waits its turn names the job before it
   try {
     const m = await manifest(take.model), inputs = {};
     for (const [role, list] of Object.entries(take.refs)) {

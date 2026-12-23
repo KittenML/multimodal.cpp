@@ -8,12 +8,13 @@ const wan = manifest("wan2.2-ti2v-5b");
 const S = {values: {}, manifests: {[distilled.id]: distilled, [wan.id]: wan}, models: new Map([[distilled.id, distilled], [wan.id, wan]])};
 const choose = async id => { S.video.model = id; };
 Object.assign(globalThis, {S, choose, drawBox() {}, value: (m, name) => S.values[m.id]?.[name] ?? m.params[name].default});
-// Enough of a page to queue a result: the elements take anything, and a model that is asked for never arrives.
+// Enough of a page to queue a result: the elements take anything, and a model that is asked for arrives only as the failure the test sends the first job.
+let endJob;
 const listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false};
 Object.assign(globalThis, {
   $: query => query === "img" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
   addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0,
-  grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), letters: () => 0, keyOf: id => id,
+  grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise((_, fail) => endJob ??= fail), params: () => ({}), letters: () => 0, keyOf: id => id,
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
 const {create, drawStage, pickModel, pickSize} = await import("data:text/javascript," + encodeURIComponent(source));
@@ -51,3 +52,14 @@ element.value = "a kite";
 await create();
 await drawStage();
 assert.match(stage.innerHTML, /Waiting for the video to finish/);
+
+// The video ends and the first picture starts: the second one on show waits for a picture now, not for the video.
+element.value = "a second kite";
+await create();
+await drawStage();
+assert.match(stage.innerHTML, /Waiting for the video to finish/);
+Object.assign(globalThis, {drop() {}, giveBack() {}});
+endJob({message: "stopped"});
+await new Promise(setImmediate);
+assert.doesNotMatch(stage.innerHTML, /for the video/);
+assert.match(stage.innerHTML, />Waiting</);
