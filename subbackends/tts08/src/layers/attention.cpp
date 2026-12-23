@@ -36,6 +36,16 @@ static Buffer share_host_buffer(std::shared_ptr<SharedPackedWeight>& owner,
     return std::move(shared.view);
 }
 
+static bool find_host_buffer(std::shared_ptr<SharedPackedWeight>& owner, const std::string& key, Buffer& out)
+{
+    if (active_backend()->mem_space != MemSpace::Host) return false;
+    SharedPackedWeightView v;
+    if (!find_shared_packed_weight(key, v)) return false;
+    owner = std::move(v.owner);
+    out = std::move(v.view);
+    return true;
+}
+
 // Use shared read_f32_tensor() from layer.hpp; thin alias kept for call-site compatibility.
 static inline bool read_f32_attn(const ReadTensorFn& r, const std::string& k,
                                   std::vector<float>& out)
@@ -101,6 +111,21 @@ Shape PatchPrepFp32::forward(const TensorView* inputs, int n_inputs,
 
 void AttentionFp32::load_weights(const ReadTensorFn& read)
 {
+    {   // a repeated block (same tensors) takes the packed weights the first one built: no re-read, no re-pack
+        const std::string key = "AttentionFp32:" + name;
+        std::shared_ptr<SharedPackedWeight> oq, op;
+        Buffer vq, vp;
+        if (find_host_buffer(oq, key + ".w_qkv:" + std::to_string(3 * D) + "x" + std::to_string(D), vq) &&
+            find_host_buffer(op, key + ".w_proj:" + std::to_string(D) + "x" + std::to_string(D), vp)) {
+            read_f32_attn(read, name + ".b_qkv",  b_qkv);
+            read_f32_attn(read, name + ".b_proj", b_proj);
+            allow_values(b_qkv, (size_t)3 * D, name + ".b_qkv");
+            allow_values(b_proj, (size_t)D, name + ".b_proj");
+            w_qkv_packed_owner = std::move(oq);  w_qkv_packed = std::move(vq);
+            w_proj_packed_owner = std::move(op); w_proj_packed = std::move(vp);
+            return;
+        }
+    }
     read_f32_attn(read, name + ".w_qkv",  w_qkv);
     read_f32_attn(read, name + ".b_qkv",  b_qkv);
     read_f32_attn(read, name + ".w_proj", w_proj);
@@ -186,6 +211,15 @@ Shape AttentionFp32::forward(const TensorView* inputs, int n_inputs,
 
 void SeqGemmFp32::load_weights(const ReadTensorFn& read)
 {
+    if (!keep_matvec_weight) {   // same for a repeated block's linear layer
+        Buffer shared_pk;
+        if (find_host_buffer(w_packed_f32_owner, "SeqGemmFp32:" + name + ".weight:" + std::to_string(C_out) + "x" + std::to_string(C_in), shared_pk)) {
+            read_f32_attn(read, name + ".bias", bias_fp32);
+            allow_values(bias_fp32, (size_t)C_out, name + ".bias");
+            w_packed_f32 = std::move(shared_pk);
+            return;
+        }
+    }
     read_f32_or_i8_tensor(read, name + ".weight", weight_fp32);
     read_f32_attn(read, name + ".bias",   bias_fp32);
     need_values(weight_fp32, layer_elems(name, {C_out, C_in}), name + ".weight");
@@ -200,6 +234,9 @@ void SeqGemmFp32::load_weights(const ReadTensorFn& read)
             "SeqGemmFp32:" + name + ".weight:" + std::to_string(C_out) + "x" + std::to_string(C_in),
             Buffer(pk, nb, MemSpace::Host,
                 [_be](void* p){ _be->free_packed_fp32(static_cast<float*>(p)); }));
+
+        // The int8 copy below serves only single-token decode. Skip it when the host backend would free it again.
+        if (_be->mem_space == MemSpace::Host && !keep_matvec_weight) { release_vector(weight_fp32); return; }
 
         // Per-channel INT8 quantization for single-token decode GEMV.
         // Reduces bandwidth 4× vs FP32 (critical for LM head: 32000×2048).
@@ -221,13 +258,8 @@ void SeqGemmFp32::load_weights(const ReadTensorFn& read)
                 out_row[k] = (int8_t)(q > 127 ? 127 : (q < -128 ? -128 : q));
             }
         }
-        if (_be->mem_space == MemSpace::Host && !keep_matvec_weight) {
-            release_vector(w_i8_matvec_);
-            release_vector(w_scales_matvec_);
-        } else {
-            // Hint kernel to back weight buffer with 2MB huge pages → fewer TLB misses.
-            hint_hugepages(w_i8_matvec_.data(), w_i8_matvec_.size());
-        }
+        // Hint kernel to back weight buffer with 2MB huge pages → fewer TLB misses.
+        hint_hugepages(w_i8_matvec_.data(), w_i8_matvec_.size());
         if (_be->mem_space == MemSpace::Host) {
             release_vector(weight_fp32);
         }
