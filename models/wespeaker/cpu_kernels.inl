@@ -152,6 +152,7 @@ void winograd(const Conv& c, const Map& x, const Map& y, const Map* residual, bo
                                     reinterpret_cast<Stored*>(scratch));
   };
   if (tiles >= kTile) {
+    // The last chunk overlaps the one before on purpose: both tasks write the same values there.
     run(std::integral_constant<int, kTile>{}, std::min(chunk * kTile, tiles - kTile));
   } else if (tiles >= 4) {
     for (int n = 0; n < tiles; n += 4) run(std::integral_constant<int, 4>{}, std::min(n, tiles - 4));

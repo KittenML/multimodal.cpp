@@ -13,6 +13,7 @@
 namespace mm_wespeaker {
 
 constexpr int kEmbedding = 256;
+constexpr int kMaxSeconds = 600;  // the activations of one recording this long take about 2.2 GB on the CPU
 constexpr int kMinFrames = 9;  // below this one frame is left after striding, and its deviation is undefined
 
 class Model {

@@ -5,6 +5,7 @@
 #include "../models/wespeaker/model.h"
 
 #include "vc/platform/cpu_features.h"
+#include "vc/registry.h"
 
 #include "mm_test.h"
 
@@ -197,6 +198,33 @@ TEST(cpu_kernels_match_ggml) {
       }
     }
   }
+  std::filesystem::remove(path);
+}
+
+TEST(a_recording_over_ten_minutes_is_refused) {
+  if (!mm_wespeaker::cpu_kernels()) return;
+  const auto path = std::filesystem::temp_directory_path() / "mm_wespeaker_limit_test.gguf";
+  write_pack(path);
+  struct Sink final : vc::EventSink {
+    void publish(uint64_t, vc::EventRecord&&) override {}
+  } sink;
+  const auto utf8 = path.u8string();
+  mm_model_desc desc{};
+  desc.pack = reinterpret_cast<const char*>(utf8.c_str());
+  vc::LoadContext context;
+  context.desc = &desc;
+  context.options_json = "{\"threads\": 1}";
+  context.sink = &sink;
+  std::unique_ptr<vc::ModelInstance> model;
+  CHECK(vc::ModelRegistry::instance().find("wespeaker-resnet34-lm")->load(context, &model).ok());
+  const std::vector<int16_t> pcm(size_t{mm_wespeaker::kMaxSeconds} * 8000 + 1);
+  mm_asr_params params{};
+  params.audio = pcm.data();
+  params.audio_len = pcm.size() * sizeof(int16_t);
+  params.input = MM_AUDIO_IN_PCM_S16;
+  params.sample_rate = 8000;
+  CHECK(model->asr_submit({1, 0}, params).code == MM_ERR_INVALID_AUDIO);
+  model.reset();
   std::filesystem::remove(path);
 }
 

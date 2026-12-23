@@ -89,7 +89,8 @@ const refresh = () => refreshing ??= (async () => {
     const {data} = await (await api("/v1/models")).json();
     S.models = new Map(data.map(m => [m.id, m]));
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
-      const best = [S.models.get(first), ...list(kind).filter(m => m.id !== "ast-audioset")].filter(Boolean);  // AST names sounds, it does not write down words
+      const wordless = ["ast-audioset", "wespeaker-resnet34-lm"];  // sounds and voices, not words
+      const best = [S.models.get(first), ...list(kind).filter(m => !wordless.includes(m.id))].filter(Boolean);
       if (S.models.get(S[kind].model)?.kind !== kind) S[kind].model = (best.find(m => m.pulled) ?? best[0])?.id;
       if (S[kind].model) await manifest(S[kind].model);
     }

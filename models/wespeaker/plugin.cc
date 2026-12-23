@@ -106,6 +106,10 @@ class Instance final : public vc::ModelInstance {
     if (rate < 8000 || rate > 48000) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker expects audio at 8 to 48 kHz", "audio");
     }
+    // Memory grows with the length. Not info().max_audio_s: the server would split the recording instead.
+    if (pcm.size() > static_cast<size_t>(rate) * mm_wespeaker::kMaxSeconds) {
+      return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker takes at most 10 minutes of audio", "audio");
+    }
     if (!std::all_of(pcm.begin(), pcm.end(), [](float x) { return std::isfinite(x); })) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "WeSpeaker audio contains nonfinite samples", "audio");
     }

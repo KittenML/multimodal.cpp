@@ -33,7 +33,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=verbose_json
 ```
 
-A recording needs at least 105 milliseconds of audio. Mixed-down mono is used for multi-channel files.
+A recording needs at least 105 milliseconds of audio and takes at most 10 minutes. Mixed-down mono is used for multi-channel files.
 
 ### Compare and recognise speakers
 
