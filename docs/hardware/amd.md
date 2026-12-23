@@ -56,26 +56,36 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 2 GGUF, Kokoro, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
-| Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
+| Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
 † Requires [local model setup](../build.md#model-builds). On the GPU, VieNeu V3 Turbo needs gfx1100, gfx1101, gfx1102, gfx1150, gfx1151, gfx1200 or gfx1201. KittenTTS 2 GGUF defaults to the `ternary` precision on gfx1100, gfx1101, gfx1102, gfx1200 and gfx1201. Run `multimodal show <model>` for the precisions available on ROCm.
 
 ## Benchmarks
 
-Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row.
+Time to finish one request. Peak memory, real-time users and how we measured are on the [benchmark page](../benchmarks.md).
 
-| Model | Hardware | Multimodal.cpp | Baselines |
-|---|---|---|---|
-| Kokoro | RX 7900 XTX · ROCm | **102.2 ms** | audio.cpp 941.5 ms · Official PyTorch (torch.compile) 333.4 ms |
-| Qwen3-TTS Base | RX 7900 XTX · ROCm | **743.6 ms** | audio.cpp 980.9 ms · Official PyTorch 2,897.7 ms |
-| Whisper large-v3-turbo | RX 7900 XTX · ROCm | **298.9 ms** | CTranslate2 618.3 ms · OpenAI PyTorch 535.0 ms |
-| Qwen3-ASR 0.6B | RX 7900 XTX · ROCm | **408.5 ms** | audio.cpp 776.9 ms · Official PyTorch 1,217.5 ms |
-| IndicConformer 600M | RX 7900 XTX · ROCm | **57.68 ms** | IndicConformer.cpp 124.68 ms · Official NeMo 443.20 ms |
-| FLUX.3 Klein | RX 7900 XTX · ROCm | **10,270 ms** | stable-diffusion.cpp 14,360 ms · Official PyTorch (torch.compile) 14,244 ms |
-| Qwen Image 2.1 | RX 7900 XTX · ROCm | **13,379 ms** | stable-diffusion.cpp 33,387 ms · Official PyTorch (torch.compile) 17,616 ms |
-| Wan2.2 TI2V-5B | RX 7900 XTX · ROCm | **29,131 ms** (default weights) · **41,960 ms** (BF16) | stable-diffusion.cpp 69,718 ms (default weights) · Official PyTorch (torch.compile) 57,630 ms (BF16) |
-| LTX-2.5 | Instinct MI350X · ROCm (EPYC 9755) | **14,686.3 ms** | stable-diffusion.cpp 32,178.2 ms |
-| LTX-2.5 | Instinct MI350X · ROCm (EPYC 9755) | 20,062.7 ms (BF16 activations and attention) | Official PyTorch (baseline default precision) **11,684.1 ms** |
-
-Rows labelled `ROCm` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.
+| Model | Device | Setup | Engine | Time to finish |
+|---|---|---|---|---|
+| Kokoro | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **102 ms**<br>942 ms<br>333 ms |
+| Chatterbox Turbo | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **344 ms**<br>1.56 s<br>1.36 s |
+| BreezeTTS 2 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>PyTorch | **5.33 s**<br>26.0 s |
+| BreezeTTS 2 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp | 5.70 s<br>5.79 s |
+| Whisper large-v3-turbo | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **299 ms**<br>912 ms<br>618 ms<br>535 ms |
+| Parakeet TDT 0.6B v3 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **229 ms**<br>361 ms<br>272 ms |
+| IndicConformer 600M | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **57.7 ms**<br>125 ms<br>443 ms |
+| Cohere Transcribe 2.0 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **216 ms**<br>355 ms<br>669 ms |
+| Cohere Transcribe 2.0 Nano | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **125 ms**<br>213 ms<br>413 ms |
+| Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.23 s**<br>9.29 s<br>5.44 s |
+| Qwen Image 2.1 | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **13.2 s**<br>33.3 s<br>17.5 s |
+| Qwen Image 2.1 | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.21 s**<br>9.22 s |
+| Qwen Image 2.1 | AMD Radeon RX 9070 XT | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.5 s**<br>19.8 s |
+| FLUX.3 Klein | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **2.84 s**<br>3.41 s |
+| FLUX.3 Klein | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.3 s**<br>14.4 s |
+| FLUX.3 Klein | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 2.15 s<br>3.62 s<br>2.13 s |
+| FLUX.3 Klein | AMD Radeon RX 9070 XT | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **8.03 s**<br>10.3 s |
+| Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **41.9 s**<br>57.6 s |
+| Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **29.1 s**<br>69.2 s |
+| Wan2.2 TI2V-5B | AMD Instinct MI350X | 512x320, 9 frames, 16-bit | Multimodal.cpp<br>PyTorch | 1.62 s<br>**1.48 s** |
+| LTX-2.5 | AMD Instinct MI350X | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | 16.0 s<br>**11.4 s** |
+| LTX-2.5 | AMD Radeon RX 9070 XT | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **43.9 s**<br>60.9 s |

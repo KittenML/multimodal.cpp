@@ -11,6 +11,7 @@
 #include <cublas_v2.h>
 #endif
 #include <gguf.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -18,6 +19,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -69,12 +71,64 @@ struct Piece {  // of a tensor, from mem or from a file to the device
 
 // ---- device memory, freed together ----
 // Free memory is checked first: Windows and WSL do not fail an allocation that is too big, they move some process's
-// memory to system RAM and everything slows down.
+// memory to system RAM and everything slows down. Under WSL2 CUDA does not count what other programs hold; NVML does.
 constexpr size_t kMargin = 256u << 20;
-inline void* device_alloc(size_t n) {
+#ifdef __HIP__
+constexpr bool kWsl = false;  // the rule is made for and measured on NVIDIA cards
+#else
+inline const bool kWsl = access("/dev/dxg", F_OK) == 0;
+#endif
+inline void* nvml(const char* name) {
+    static void* const lib = dlopen("libnvidia-ml.so.1", RTLD_NOW);
+    return lib ? dlsym(lib, name) : nullptr;
+}
+inline void* nvml_card() {  // one denoiser per process, so one card
+    static void* const card = []() -> void* {
+        const auto init = (int (*)())nvml("nvmlInit_v2");
+        const auto find = (int (*)(const char*, void**))nvml("nvmlDeviceGetHandleByPciBusId_v2");
+        int gpu;
+        char bus[32];
+        void* c = nullptr;
+        LTX_CK(cudaGetDevice(&gpu));
+        LTX_CK(cudaDeviceGetPCIBusId(bus, sizeof bus, gpu));
+        return init && find && !init() && !find(bus, &c) ? c : nullptr;
+    }();
+    return card;
+}
+inline size_t nvml_free() {
+    struct {
+        unsigned long long total, free, used;
+    } m{};
+    static const auto get = (int (*)(void*, void*))nvml("nvmlDeviceGetMemoryInfo");
+    if (!get || !nvml_card() || get(nvml_card(), &m)) throw std::runtime_error("NVML does not tell how much GPU memory is free");
+    return m.free;
+}
+// Whether another program computes on the card: NVML's utilization, averaged because a program can pause for a moment. Our
+// own work has to leave the reading first. A free card shows 1 to 2 %. The answer is kept for ten seconds.
+inline bool nvml_busy() {
+    using Clock = std::chrono::steady_clock;
+    static const auto get = (int (*)(void*, void*))nvml("nvmlDeviceGetUtilizationRates");
+    static Clock::time_point until;
+    static bool busy = false;
+    if (Clock::now() < until) return busy;
+    constexpr int kReadings = 15;
+    unsigned percent[2]{}, sum = 0;  // GPU, memory
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    for (int i = 0; i < kReadings; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (get && nvml_card() && !get(nvml_card(), percent)) sum += percent[0];
+    }
+    until = Clock::now() + std::chrono::seconds(10);
+    return busy = sum > 5 * kReadings;
+}
+// Under WSL2 memory of other programs counts only while they compute: Windows moves an idle program's memory out.
+inline bool has_room(size_t n) {
     size_t f, t;
     LTX_CK(cudaMemGetInfo(&f, &t));
-    if (f < n + kMargin) throw OutOfMemory();
+    return f >= n && !(kWsl && nvml_free() < n && nvml_busy());
+}
+inline void* device_alloc(size_t n) {
+    if (!has_room(n + kMargin)) throw OutOfMemory();
     void* d;
     LTX_CK(cudaMalloc(&d, n));
     return d;
@@ -1022,14 +1076,14 @@ class Dit {
     void check_room() {
         if (loaded()) {
             if (limit_ && weights.bytes + clip.bytes > limit_) throw OutOfMemory();
-            if (vram_free() < kMargin) throw OutOfMemory();
+            if (!has_room(kMargin)) throw OutOfMemory();
             return;
         }
         for (streamed_ = kBlocks;;) {
             const size_t need = weight_bytes() + total_ / kBlocks + kRounding;
             const bool allowed = !limit_ || need + clip.bytes <= limit_;
             const bool lean = streamed_ == kBlocks || !streamed_ || need + clip.bytes <= kStreamRoom;
-            if (lean && allowed && vram_free() >= need + kMargin) return;
+            if (lean && allowed && has_room(need + kMargin)) return;
             if (!streams() || !streamed_) {
                 if (!allowed) throw OutOfMemory("this clip needs more than the memory limit");
                 throw OutOfMemory();
@@ -1040,8 +1094,11 @@ class Dit {
         }
     }
     size_t weight_bytes() const {
-        size_t n = total_ + (streamed_ < kBlocks ? 2 * block_ : 0);
-        for (int k = 0; k < kBlocks - streamed_; ++k) n -= bytes_[again(k)];
+        return total_ + (streamed_ < kBlocks ? 2 * block_ : 0) - read_bytes();
+    }
+    size_t read_bytes() const {  // of the blocks that are read again in every pass
+        size_t n = 0;
+        for (int k = 0; k < kBlocks - streamed_; ++k) n += bytes_[again(k)];
         return n;
     }
     bool loaded() const { return weights.bytes > 0; }
@@ -1056,7 +1113,7 @@ class Dit {
     }
     void make_room(size_t others) {
         drop_request();
-        if (vram_free() < others + kMargin || (limit_ && weights.bytes + others > limit_)) weights.clear();
+        if (!has_room(others + kMargin) || (limit_ && weights.bytes + others > limit_)) weights.clear();
     }
     // One allocation for all weights, filled block by block: each block's tensors are read together. On HIP one per
     // block (at most 465 MiB): under WSL, on one of five RX 9070 XT PCs, the driver hung on more than 512 MiB at once.
@@ -1084,6 +1141,7 @@ class Dit {
                 B.arena = (char*)weights.raw(B.cap = block_);
             }
         for (int i = 0, n = 0; i < kBlocks; ++i) {
+            if (kWsl && !has_room(kMargin)) throw OutOfMemory();  // another program took memory meanwhile
             const bool read = n < kBlocks - streamed_ && i == again(n);
             load([&](Pool& P) {
                 if (!read) {
@@ -1118,11 +1176,6 @@ class Dit {
         aout_ = f("audio_proj_out.weight");
         aoutb_ = f("audio_proj_out.bias");
         atab_ = f("audio_scale_shift_table");
-    }
-    static size_t vram_free() {
-        size_t f, t;
-        LTX_CK(cudaMemGetInfo(&f, &t));
-        return f;
     }
     void drop_request() {  // also called by the destructor, so it must not throw
         if (coming_.valid()) coming_.wait();

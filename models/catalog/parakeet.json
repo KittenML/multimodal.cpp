@@ -11,7 +11,7 @@
   "gated": false,
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
-  "params": {"timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"}},
+  "params": {"timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"}, "vad": {"type": "bool", "default": false, "server": "vad"}},
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",
   "precisions": {

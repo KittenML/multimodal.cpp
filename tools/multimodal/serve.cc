@@ -3,7 +3,9 @@
 #include "catalog.h"
 #include "cli_options.h"
 #include "download.h"
+#include "end_wait.h"
 #include "iphone.h"
+#include "request.h"
 #include "runner.h"
 #include "ui.h"
 #include "voices.h"
@@ -61,7 +63,7 @@ using Clock = std::chrono::steady_clock;
 using Seconds = std::chrono::duration<double>;
 using namespace std::chrono_literals;
 
-constexpr size_t max_request_body = 25u << 20;  // multimodal-server's default payload limit
+constexpr size_t max_request_body = max_request_mb << 20;
 constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
 constexpr size_t max_waiters = 512;
@@ -81,6 +83,15 @@ size_t queue_limit() {
   }
 #endif
   return max_waiters;
+}
+
+// How long an upload may stand still. cpp-httplib's 5 s, which still covers the headers, loses a large file on a
+// connection that only pauses.
+time_t upload_pause_limit() {
+#ifdef MM_TEST_QUEUE_LIMIT
+  if (const char* value = std::getenv("MULTIMODAL_TEST_UPLOAD_PAUSE")) return std::atoi(value);
+#endif
+  return 60;
 }
 
 struct ServeError {
@@ -208,7 +219,7 @@ class RunnerPool {
   }
 
   void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
-               const json& offload, socket_t client, std::string_view& start) {
+               const json& offload, socket_t client, std::string_view& start, bool stuck = false) {
     const std::string key = model.id + ":" + precision.tag;
     std::unique_lock lock(mutex_);
     Slot& slot = *lease.slot;
@@ -280,6 +291,7 @@ class RunnerPool {
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
           options.environment["ED_LTX_KEEP_LOADED"] = "0";
+        if (stuck) options.environment["ED_LTX_FUSED_DIT"] = "next";
         // --device iphone: the runner runs in the phone's runner app (one model at a time); this router forwards to it.
         options.phone = device.phone;
         options.files_dir = files_dir_;
@@ -655,6 +667,8 @@ struct RequestLog {
   std::string model;
   std::string_view start = "-";
   fs::path runner_log;
+  std::uintmax_t runner_log_start = 0;  // where the lines of this request begin
+  std::string cut;  // why an answer that began with status 200 is not whole
 };
 thread_local RequestLog request_log;
 
@@ -666,8 +680,33 @@ std::string log_field(std::string_view value) {
   return out.empty() ? "-" : out;
 }
 
+// The last requests that used a model or were refused, for GET /v1/requests. Never their text, sound or pictures.
+struct RecentRequests {
+  std::mutex mutex;
+  std::list<json> list;
+} recent;
+
 void log_request(const httplib::Request& req, const httplib::Response& res) {
   const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - request_log.started);
+  if (request_log.start != "-" || !request_log.cut.empty() || (res.status >= 400 && req.path.starts_with("/v1/"))) {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    json entry = {{"time", std::chrono::duration_cast<std::chrono::milliseconds>(now - elapsed).count()},
+                  {"method", log_field(req.method)}, {"path", log_field(req.path)}, {"status", res.status},
+                  {"ms", std::round(elapsed.count() * 10) / 10}};
+    if (!request_log.model.empty()) entry["model"] = log_field(request_log.model);
+    if (request_log.start != "-" && res.status < 400) entry["loaded"] = request_log.start == "cold";
+    if (!request_log.cut.empty()) {
+      entry["error"] = log_field(request_log.cut);
+    } else if (res.status >= 400) {
+      const auto body = json::parse(res.body, nullptr, false);
+      if (body.is_object() && body.contains("error") && body["error"].is_object() && body["error"].value("message", json()).is_string())
+        entry["error"] = log_field(body["error"]["message"].get<std::string>());
+    }
+    const std::lock_guard lock(recent.mutex);
+    recent.list.push_front(std::move(entry));
+    if (recent.list.size() > 100) recent.list.pop_back();
+  }
+  if (req.path == "/v1/requests" && res.status == 200) return;  // an open list on the page asks every two seconds
   std::ostringstream out;
   out << log_field(req.method) << ' ' << log_field(req.path)
       << "  model=" << log_field(request_log.model) << "  runner=" << request_log.start
@@ -823,11 +862,16 @@ void apply_param_defaults(const Model& model, const Has& has, const Set& set) {
   }
 }
 
-ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormDataItems& form) {
-    for (const auto& field : form) {
-        if (field.name.empty() || field.name.find_first_of("\r\n\"\\") != std::string::npos ||
-            field.filename.find_first_of("\r\n\"\\") != std::string::npos ||
-            field.content_type.find_first_of("\r\n") != std::string::npos)
+// `recording` is a field of the request itself. It can be large, so it is copied once, into the finished body.
+ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormDataItems& form,
+                               const httplib::MultipartFormData* recording = nullptr) {
+    std::vector<const httplib::MultipartFormData*> fields;
+    if (recording) fields.push_back(recording);
+    for (const auto& field : form) fields.push_back(&field);
+    for (const auto* field : fields) {
+        if (field->name.empty() || field->name.find_first_of("\r\n\"\\") != std::string::npos ||
+            field->filename.find_first_of("\r\n\"\\") != std::string::npos ||
+            field->content_type.find_first_of("\r\n") != std::string::npos)
             invalid_proxy_input("invalid multipart metadata", "use valid form field names and filenames");
     }
     // cpp-httplib's boundary generator uses a shared random engine.
@@ -835,11 +879,18 @@ ForwardRequest multipart_proxy(std::string target, const httplib::MultipartFormD
     std::string boundary;
     do {
         boundary = "multimodal-" + std::to_string(rng());
-    } while (std::any_of(form.begin(), form.end(), [&](const auto& field) {
-        return field.content.find(boundary) != std::string::npos;
+    } while (std::any_of(fields.begin(), fields.end(), [&](const auto* field) {
+        return field->content.find(boundary) != std::string::npos;
     }));
-    return {std::move(target), httplib::detail::serialize_multipart_formdata(form, boundary),
-            httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
+    std::string body;
+    if (recording) body.reserve(recording->content.size() + 4096);
+    for (const auto* field : fields) {
+        body += httplib::detail::serialize_multipart_formdata_item_begin(*field, boundary);
+        body += field->content;
+        body += httplib::detail::serialize_multipart_formdata_item_end();
+    }
+    body += httplib::detail::serialize_multipart_formdata_finish(boundary);
+    return {std::move(target), std::move(body), httplib::detail::serialize_multipart_formdata_get_content_type(boundary)};
 }
 
 constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
@@ -852,8 +903,6 @@ json image_form(const httplib::Request& request) {
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
-            if (field.content.size() > max_reference_bytes)  // the runner's limit, with a clearer message
-                throw ServeError{413, "each image must be at most 13.5 MiB", "send a smaller image", "request_too_large"};
             images.push_back(httplib::detail::base64_encode(field.content));
         } else if (name == "mask") {
             invalid_proxy_input("masks are not supported", "describe the change in the prompt");
@@ -1041,11 +1090,11 @@ std::string fetch_input_reference(std::string_view url, size_t limit) {
     return result;
 }
 
-std::string reference_bytes(const json& input, size_t& budget) {
+std::string reference_bytes(const json& input, size_t& budget, size_t most = max_reference_bytes) {
     if (!input.is_string() || input.get_ref<const std::string&>().empty())
         invalid_proxy_input("input must be a nonempty base64 string or URL", "send base64 data or a public HTTP or HTTPS URL");
     std::string_view value = input.get_ref<const std::string&>();
-    const auto limit = std::min(budget, max_reference_bytes);
+    const auto limit = std::min(budget, most);
     std::string result;
     if (value.starts_with("http://") || value.starts_with("https://")) {
         result = fetch_input_reference(value, limit);
@@ -1268,9 +1317,10 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         } else if (model.kind == "image" && field == "image" && value.is_array()) {
             if (value.empty()) invalid_proxy_input("at least one reference image is required", "send base64 reference images");
             fields[field] = json::array();
-            for (const auto& item : value) fields[field].push_back(httplib::detail::base64_encode(reference_bytes(item, budget)));
+            for (const auto& item : value) fields[field].push_back(httplib::detail::base64_encode(reference_bytes(item, budget, budget)));
         } else {
-            fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget));
+            const bool picture = field == "image" || field == "end_image";
+            fields[field] = httplib::detail::base64_encode(reference_bytes(value, budget, picture ? budget : max_reference_bytes));
         }
     }
     if (asr) {
@@ -1343,7 +1393,9 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
         if (const auto file = request.files.find("file"); file == request.files.end() || file->second.content.empty())
             invalid_proxy_input("an audio file is required", "send the audio upload in the file form field");
         httplib::MultipartFormDataItems form;
+        const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {
+            if (key == "file" && !phone && !recording) { recording = &field; continue; }
             form.push_back(field);
             if (key == "model") form.back().content = model.server_model;
         }
@@ -1352,7 +1404,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
                 form.push_back({field, value.is_string() ? value.get<std::string>() : value.dump(), "", ""});
             });
         if (phone) wav_upload_for_phone(form);
-        return multipart_proxy(std::move(target), form);
+        return multipart_proxy(std::move(target), form, recording);
     }
     auto body = image && request.is_multipart_form_data() ? image_form(request) : proxy_json(request);
     body["model"] = model.server_model;
@@ -1435,12 +1487,16 @@ public:
     void begin_http_request() {
         read_budget_ = 256u << 10;
         close_after_response = false;
+        upload_pause = 0;
+        upload_stalled = false;
     }
-    void allow_http_body() { read_budget_ += max_request_body; }
+    void allow_http_body(size_t limit) { read_budget_ += limit; }
     void allow_stream() { read_budget_ = std::numeric_limits<size_t>::max(); }
     bool exceeded_budget() const { return read_budget_ == 0; }
     bool close_after_response = false;
     bool unread_body = false;  // the request was rejected before its body was read
+    time_t upload_pause = 0;  // set while an upload is read; 0 keeps cpp-httplib's read timeout
+    bool upload_stalled = false;
     httplib::Server::Handler deferred;
     bool listening() const { return listener_ != INVALID_SOCKET; }
     const std::atomic<socket_t>& listener() const { return listener_; }
@@ -1476,7 +1532,13 @@ public:
 private:
     ssize_t read_buffered(char* data, size_t size) {
         if (!pending()) {
-            if (!is_readable()) return -1;
+            if (upload_pause) {
+                const auto ready = wire::select_read(socket(), upload_pause, 0);
+                upload_stalled = ready == 0;
+                if (ready <= 0) return -1;
+            } else if (!is_readable()) {
+                return -1;
+            }
             if (size >= buffer_.size()) return socket_.read(data, size);
             const auto n = socket_.read(buffer_.data(), buffer_.size());
             if (n <= 0) return n;
@@ -1595,7 +1657,7 @@ public:
     void stop() {
         std::lock_guard lock(mutex_);
         if (svr_sock_ != INVALID_SOCKET) httplib::Server::stop();
-        for (auto socket : active_) wire::shutdown_socket(socket);
+        for (auto socket : active_) end_wait(socket);
     }
 
 private:
@@ -1805,6 +1867,18 @@ bool read_runner_body(RunnerConnection& runner, const httplib::ContentReceiverWi
                               status, nullptr, receive, false);
 }
 
+// Says in a runner's error that memory ran out, which often stands only in the runner's log.
+bool explain_memory(json& answer) {
+    if (!answer.is_object() || !answer.contains("error") || !answer["error"].is_object()) return false;
+    auto& error = answer["error"];
+    if (!error.value("message", json()).is_string() ||
+        !runner_out_of_memory(request_log.runner_log, request_log.runner_log_start)) return false;
+    auto message = error["message"].get<std::string>();
+    if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
+    error["hint"] = "Free memory, or choose a smaller precision, size or length.";
+    return true;
+}
+
 void runner_error(RunnerConnection& runner, httplib::Response& response) {
     std::string body;
     read_runner_body(runner, [&](const char* data, size_t n, uint64_t, uint64_t) {
@@ -1812,7 +1886,8 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
         body.append(data, n);
         return true;
     });
-    const auto parsed = json::parse(body, nullptr, false);
+    auto parsed = json::parse(body, nullptr, false);
+    if (runner.response.status >= 500) explain_memory(parsed);
     const auto lookup = [&](const char* field, std::string fallback) {
         if (!parsed.is_object()) return fallback;
         const auto error = parsed.find("error");
@@ -1832,9 +1907,15 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
                    lookup("code", "runner_error"), param);
 }
 
+// Sends the request once more, to a new runner, if the last one ended because the GPU got stuck. Otherwise returns null.
+using OpenAgain = std::function<std::shared_ptr<RunnerConnection>(httplib::Response&)>;
+
+constexpr std::string_view kErrorEvent = "data: {\"error\":{";  // how a runner ends an event stream that failed
+
 void proxy_http(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,
-                int port, std::shared_ptr<void> lease) {
+                int port, std::shared_ptr<void> lease, const OpenAgain& again = {}) {
     auto runner = open_runner(request, forward, port, response, false);
+    if (!runner && again) runner = again(response);
     if (!runner) return;
     // The client may ask for the next thing as soon as it has the last byte, so the lease ends before that byte is sent.
     runner->lease = std::move(lease);
@@ -1896,13 +1977,54 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     const auto type = upstream.get_header_value("Content-Type", "application/octet-stream");
     response.headers.erase("Content-Type");
-    auto deliver = [runner, size = chunked ? 0 : length](httplib::DataSink& sink) {
+    auto deliver = [runner, again, size = chunked ? 0 : length, events = type.starts_with("text/event-stream")](httplib::DataSink& sink) {
+        std::string last;
         uint64_t passed = 0;
-        const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
-            if ((passed += n) == size) runner->lease.reset();
-            return sink.write(bytes, n);
-        });
+        bool taken = true;
+        std::string explained;
+        const auto pass = [&](RunnerConnection& from) {
+            return read_runner_body(from, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+                const std::string_view part(bytes, n);
+                if (const auto event = events ? part.rfind(kErrorEvent) : part.npos; event != part.npos) {
+                    const auto end = std::min(part.find('\n', event), n);
+                    auto failed = json::parse(part.substr(event + 6, end - event - 6), nullptr, false);
+                    if (explain_memory(failed)) {
+                        explained.assign(part.substr(0, event + 6)).append(json_text(failed)).append(part.substr(end));
+                        last.append(explained);
+                        return taken = sink.write(explained.data(), explained.size());
+                    }
+                }
+                if (events) last.append(bytes, n);
+                if (last.size() > 4096) last.erase(0, last.size() - 4096);
+                if ((passed += n) == size) runner->lease.reset();
+                return taken = sink.write(bytes, n);
+            });
+        };
+        bool whole = pass(*runner);
+        if (!whole && taken && again && events) {  // so far the client only has the steps of a video
+            httplib::Response failed;
+            const auto next = again(failed);
+            if (next && next->response.status == 200) {
+                whole = pass(*next);
+            } else {
+                if (next) runner_error(*next, failed);
+                // The answer has begun, so its last event says why there is no clip.
+                if (auto error = json::parse(failed.body, nullptr, false); error.is_object()) {
+                    error["type"] = "error";
+                    last = "data: " + json_text(error) + "\n\n";
+                    whole = taken = sink.write(last.data(), last.size());
+                }
+            }
+        }
         if (whole) runner->lease.reset();
+        if (!whole) {
+            request_log.cut = !wire::is_socket_alive(downstream_stream->socket()) ? "the client left during the answer"
+                              : taken ? "the model runner stopped during the answer" : "the client stopped reading the answer";
+        } else if (const auto event = last.rfind(kErrorEvent); event != last.npos) {
+            // An event stream names a failure in its last event.
+            const auto failed = json::parse(last.substr(event + 6), nullptr, false);
+            if (failed.is_object()) request_log.cut = failed["error"].value("message", "the request failed");
+        }
         return whole;
     };
     if (!chunked && length > 0 && length <= std::numeric_limits<size_t>::max()) {
@@ -2142,6 +2264,7 @@ void websocket_error(ProxyStream& client, const httplib::Response& error) {
                             {"hint", "Check that the model is available and retry."},
                             {"code", "websocket_routing_failed"}}}};
     }
+    request_log.cut = event["error"].value("message", "");
     event["type"] = "error";
     const std::string close = error.status >= 500 ? "\x03\xf3" : "\x03\xf0";
     if (write_websocket_frame(client, 1, event.dump())) write_websocket_frame(client, 8, close);
@@ -2316,7 +2439,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   RunnerPool runners(std::move(options), files_dir, max_memory, idle_time, config_prefix);
   PullQueue pulls(files_dir);
   ProxyServer server;
-  server.set_payload_max_length(max_request_body);
+  server.set_payload_max_length(max_recording_mb << 20);
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
   const auto bound_authority = bound_host + ':' + std::to_string(args.port);
   bool local_only = true;
@@ -2348,8 +2471,12 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       return reject(400, "invalid HTTP request framing", "check Content-Length and Transfer-Encoding",
                     "invalid_request");
     }
-    if (lengths && req.get_header_value_u64("Content-Length", max_request_body + 1) > max_request_body) {
-      return reject(413, "request body exceeds 25 MiB", "send a smaller body", "request_too_large");
+    // A server that anyone on the network can use keeps the smaller limit, because an upload is held in memory.
+    const bool recording = local_only && (req.path == "/v1/audio/transcriptions" || req.path == "/v1/audio/translations");
+    const auto limit = (recording ? max_recording_mb : max_request_mb) << 20;
+    if (lengths && req.get_header_value_u64("Content-Length", limit + 1) > limit) {
+      return reject(413, "request body exceeds " + std::to_string(limit >> 20) + " MiB",
+                    recording ? "send an MP3, which is about ten times smaller than a WAV file" : "send a smaller body", "request_too_large");
     }
     if (req.method == "POST" && !lengths && !encodings) {
       return reject(411, "missing request length", "send Content-Length or Transfer-Encoding: chunked",
@@ -2381,7 +2508,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         res.set_header("Access-Control-Allow-Headers", req.get_header_value("Access-Control-Request-Headers"));
       return httplib::Server::HandlerResponse::Handled;
     }
-    downstream_stream->allow_http_body();
+    downstream_stream->allow_http_body(limit);
+    if (req.method == "POST") downstream_stream->upload_pause = upload_pause_limit();
     return httplib::Server::HandlerResponse::Unhandled;
   });
   server.set_logger(log_request);
@@ -2395,6 +2523,11 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     if (downstream_stream->exceeded_budget()) {
       error_response(response, 413, "request exceeds the router's size limit",
                      "send a smaller request", "request_too_large");
+    } else if (downstream_stream->upload_stalled) {
+      error_response(response, 408,
+                     "the upload stopped: no data arrived for " +
+                         std::to_string(downstream_stream->upload_pause) + " seconds",
+                     "send the request again without long pauses in the upload", "upload_timeout");
     } else if (response.status == 404) {
       error_response(response, 404, "unknown route " + req.path,
                      "see GET /v1/models or POST /v1/generate", "route_not_found");
@@ -2427,6 +2560,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/ui/transcribe.js", page(embedded(mm_ui_transcribe), "text/javascript; charset=utf-8"));
     server.Get("/ui/voices.js", page(embedded(mm_ui_voices), "text/javascript; charset=utf-8"));
     server.Get("/ui/pictures.js", page(embedded(mm_ui_pictures), "text/javascript; charset=utf-8"));
+    server.Get("/ui/library.js", page(embedded(mm_ui_library), "text/javascript; charset=utf-8"));
+    server.Get("/ui/cast.js", page(embedded(mm_ui_cast), "text/javascript; charset=utf-8"));
     server.Get("/ui/mic.js", page(embedded(mm_ui_mic), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
     server.Get("/ui/kitten.svg", page(embedded(mm_ui_kitten), "image/svg+xml"));
@@ -2564,11 +2699,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     auto lease = runners.admit(*model, precision, downstream_stream->socket(), std::move(session));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
+  const auto log_from_here = [](const fs::path& log) {
+    std::error_code no_log;
+    const auto written = fs::file_size(log, no_log);
+    request_log.runner_log = log;
+    request_log.runner_log_start = no_log ? 0 : written;
+  };
+
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
     auto& lease = pending.lease;
     runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload,
                     downstream_stream->socket(), request_log.start);
-    request_log.runner_log = lease->log_path;
+    log_from_here(lease->log_path);
     if (!pending.forward.encode.empty()) {
       static std::atomic<unsigned> encoders{0};
       const auto dir = lease->log_path.empty() ? fs::temp_directory_path() : lease->log_path.parent_path();
@@ -2626,9 +2768,30 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       }
       downstream_stream->deferred = [&, pending = select(req, model), websocket](const auto& request, auto& response) mutable {
         respond(response, [&] {
-          auto upstream = acquire(pending);
-          if (websocket) proxy_websocket(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
-          else proxy_http(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
+          auto* lease = pending.lease.get();  // acquire moves the pointer; the lease lasts until the last byte
+          const auto upstream = std::make_shared<SelectedRequest>(acquire(pending));
+          if (websocket) {
+            return proxy_websocket(request, response, upstream->forward, upstream->port, std::move(upstream->lease));
+          }
+          OpenAgain again;
+          if (pending.model->kind == "video") {
+            again = [&, lease, upstream](httplib::Response& failed) -> std::shared_ptr<RunnerConnection> {
+              const auto client = downstream_stream->socket();
+              if (!wire::is_socket_alive(client) || !lease->slot->runner || !runner_stuck(*lease->slot->runner) ||
+                  !wire::is_socket_alive(client)) return {};
+              std::cerr << runner_stuck_warning;
+              failed = httplib::Response{};
+              std::shared_ptr<RunnerConnection> next;
+              respond(failed, [&] {  // nothing may be thrown out of an answer that has begun
+                runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, client,
+                                request_log.start, true);
+                log_from_here(lease->log_path);
+                next = open_runner(request, upstream->forward, lease->port, failed, false);
+              });
+              return next;
+            };
+          }
+          proxy_http(request, response, upstream->forward, upstream->port, std::move(upstream->lease), again);
         });
       };
     });
@@ -2685,6 +2848,13 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       auto info = system_info(select_device(args.device), home);
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
       json_response(res, 200, info);
+    });
+  });
+  server.Get("/v1/requests", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req, "requests cannot be listed", "read the server's log");
+      const std::lock_guard lock(recent.mutex);
+      json_response(res, 200, {{"object", "list"}, {"data", recent.list}});
     });
   });
   server.Post("/v1/models/pull", [&](const httplib::Request& req, httplib::Response& res) {

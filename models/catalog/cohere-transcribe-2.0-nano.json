@@ -25,7 +25,8 @@
     },
     "beam_size": {"type": "int", "min": 1, "max": 8, "default": 1, "server": "beam_size"},
     "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"},
-    "align_text": {"type": "string", "server": "control.align_text"}
+    "align_text": {"type": "string", "server": "control.align_text"},
+    "vad": {"type": "bool", "default": false, "server": "vad"}
   },
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": true},
   "route": "/v1/audio/transcriptions",
