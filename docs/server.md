@@ -34,11 +34,13 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/js
   -d '{"model":"kokoro","input":"Hello","device":"cpu","response_format":"wav"}' -o hello.wav
 ```
 
-`device` is a field of a JSON body or a form. For a WebSocket, put it in the URL or in the first message. Without it, the server uses the hardware that it started with (`--device`), and one request's choice does not change the next one's.
+`device` is a field of a JSON body or a form. For a WebSocket, put it in the first message with the model, or in the URL: when the URL has `?model=`, `device` has to be in the URL too. Without it, or with `auto`, the server chooses as it did before, and one request's choice does not change the next one's.
+
+A server that was started with `--device` keeps to it: that device is the only one offered, and a request that names another is refused.
 
 The server keeps one copy of a model per device, and each counts against `--max-memory`, which is one total for all devices. So the first request on other hardware loads the model again. The copy that was there stays loaded until `--keep-alive` ends, the memory is needed, or you unload it. Another device can have another default precision, which needs its own download.
 
-Graphics cards are not offered by name while `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` is set.
+Graphics cards are not offered by name while `CUDA_VISIBLE_DEVICES` is set, or for Radeon cards `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `GPU_DEVICE_ORDINAL`.
 
 ## Health and models
 
