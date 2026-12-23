@@ -8,11 +8,13 @@ names start with one of the prefixes. --tokenizer stores the file's text as toke
 """
 import argparse
 import json
+import math
 import struct
 from pathlib import Path
 
 ALIGN = 32
 TYPES = {"F32": 0, "BF16": 30, "I64": 27}  # I64: bookkeeping tensors such as bn.num_batches_tracked
+SIZES = {"F32": 4, "BF16": 2, "I64": 8}  # bytes per element
 
 
 def string(value):
@@ -51,6 +53,9 @@ def validate_dtypes(chosen):
     for name, spec, *_ in chosen:
         if spec["dtype"] not in TYPES:
             raise SystemExit(f"{name}: unsupported dtype {spec['dtype']}")
+        begin, end = spec["data_offsets"]
+        if end - begin != math.prod(spec["shape"]) * SIZES[spec["dtype"]]:
+            raise SystemExit(f"{name}: {end - begin} bytes do not match {spec['dtype']} shape {spec['shape']}")
 
 
 def write_gguf(output, chosen, kv):

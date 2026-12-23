@@ -670,12 +670,13 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (result.audio_s > 0) description << " (RTF " << std::fixed << std::setprecision(2) << generation_time / result.audio_s << ")";
       stage(mode, description.str(), generation_time);
     } else stage(mode, label, generation_time);
-    if (result.random_seed) std::cerr << "seed     " << *result.random_seed << '\n';
-    if (!result.output_path.empty() && result.output_path != "-") {
-      std::cerr << "wrote    " << result.output_path;
-      if (!result.summary.empty()) std::cerr << "   " << result.summary;
-      std::cerr << '\n';
-    }
+  }
+  // Also with --quiet: without its seed, a result made with --seed -1 cannot be made again.
+  if (result.random_seed && !options.json) std::cerr << "seed     " << *result.random_seed << '\n';
+  if (show_stages && !result.output_path.empty() && result.output_path != "-") {
+    std::cerr << "wrote    " << result.output_path;
+    if (!result.summary.empty()) std::cerr << "   " << result.summary;
+    std::cerr << '\n';
   }
   if (!kept) stop_runner(runner);
   timings["total"] = elapsed(started);
