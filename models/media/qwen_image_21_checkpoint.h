@@ -12,6 +12,8 @@ struct ggml_backend;
 
 namespace vc::media {
 
+class WeightRing;
+
 ggml_type qwen_image_21_cpu_weight_type(ggml_type stored);
 
 class QwenImage21Checkpoint {
@@ -23,8 +25,9 @@ class QwenImage21Checkpoint {
 
   // stream_blocks stages one block at a time from pinned host memory or from the mapped files on Metal.
   // float16_blocks: keep the BF16 matrices of resident blocks as F16 (same size), for matmuls with F16 sums (fast_f16_sums.h).
+  // ring: uploads the weights while the model loads. Null makes one for that.
   QwenImage21Checkpoint(const std::filesystem::path& transformer, ggml_backend* backend, bool widen_cpu_weights,
-                        bool stream_blocks = false, bool float16_blocks = false);
+                        bool stream_blocks = false, bool float16_blocks = false, WeightRing* ring = nullptr);
   ~QwenImage21Checkpoint();
   QwenImage21Checkpoint(const QwenImage21Checkpoint&) = delete;
   QwenImage21Checkpoint& operator=(const QwenImage21Checkpoint&) = delete;

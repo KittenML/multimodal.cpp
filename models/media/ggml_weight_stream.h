@@ -5,6 +5,8 @@
 // Backends without events or a second instance fall back to synchronous uploads in take() (same bytes, no overlap).
 #pragma once
 
+#include "gpu_queue.h"
+
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -18,13 +20,15 @@ namespace vc {
 class GgmlWeightStream {
  public:
   // copy: a second backend instance to reuse. HIP maps streams onto four hardware queues, and an idle extra one can push the
-  // uploads onto the compute's queue, where they no longer overlap. Null makes one for the lifetime of this object.
+  // uploads onto the compute's queue, where they no longer overlap. Null makes one for the lifetime of this object, or
+  // uploads synchronously when the card has no memory for it.
   GgmlWeightStream(ggml_backend_t compute, std::vector<ggml_tensor*> slot, ggml_backend_t copy = nullptr)
       : compute_(compute), slot_(std::move(slot)), copy_(copy) {
     auto* device = ggml_backend_get_device(compute);
     if (!device || ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) return;
     if (!copy_) {
       own_copy_.reset(ggml_backend_dev_init(device, nullptr));
+      if (own_copy_ && !media::create_queue(own_copy_.get())) own_copy_.reset();
       copy_ = own_copy_.get();
     }
     uploaded_.reset(ggml_backend_event_new(device));

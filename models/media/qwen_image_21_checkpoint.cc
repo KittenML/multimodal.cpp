@@ -183,7 +183,7 @@ struct QwenImage21Checkpoint::Storage {
 
 QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transformer,
                                              ggml_backend* backend, bool widen_cpu_weights, bool stream_blocks,
-                                             bool float16_blocks)
+                                             bool float16_blocks, WeightRing* ring)
     : storage_(std::make_unique<Storage>()) {
   if (!storage_->context) throw std::runtime_error("could not allocate Qwen Image 2.1 checkpoint metadata");
   // transformer is either a converted GGUF file or the publisher's Safetensors directory.
@@ -360,7 +360,8 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
       groups.push_back({{location.tensor, sources.back()->data}});
     }
     std::erase_if(locations, direct);
-    WeightRing(accelerator).run(groups, [](size_t) {}, [&](size_t group) { mapped.discard(*sources[group]); });
+    const auto own = ring ? nullptr : std::make_unique<WeightRing>(accelerator);
+    (ring ? ring : own.get())->run(groups, [](size_t) {}, [&](size_t group) { mapped.discard(*sources[group]); });
   }
   constexpr size_t kChunk = 8 * 1024 * 1024;
   std::vector<char> encoded(kChunk);
