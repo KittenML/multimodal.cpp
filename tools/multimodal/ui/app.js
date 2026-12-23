@@ -1,6 +1,6 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
 import {again, correct, drawDrop, drawPaper, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFile} from "./transcribe.js";
-import {PICTURES, create, drawRefs, drawShapes, drawStage, drawTiles, pickSize, pictureCommand, pictureFacts, pictureTools, takeFiles, unref, usePicture} from "./pictures.js";
+import {PICTURES, create, drawRefs, drawShapes, drawStage, drawTiles, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, takeFiles, unref, usePicture} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {cast, joined, plain} from "./cast.js";
 import {speechOptions, switchShown, watching} from "./stream.js";
@@ -696,7 +696,7 @@ const MENU = {
 };
 // Ctrl+K: every screen, model, voice and saved set of settings by its name.
 const pageOf = kind => Object.keys(PAGES).find(page => PAGES[page][1] === kind);
-const use = async id => { await choose(id); location.hash = pageOf(S.models.get(id).kind); };
+const use = async id => { await pickModel(id); location.hash = pageOf(S.models.get(id).kind); };
 let places = [];
 function drawPlaces(text) {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean), models = [...S.models.values()].filter(m => m.kind in FIRST_MODEL), speech = S.manifests[S.speech.model];
@@ -918,7 +918,7 @@ document.addEventListener("click", async event => {
   else if (d.view) { S.view = d.view; openMenu("code"); }
   else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
   else if (d.voice) { (S.values[S.model] ??= {}).voice = d.voice; only("[data-voice]", button); }
-  else if (d.pick) { await choose(d.pick); closeMenu(); drawBox(); $("#c-model").focus(); }
+  else if (d.pick) { await pickModel(d.pick); closeMenu(); drawBox(); $("#c-model").focus(); }
   else if (d.open) use(d.open);
   else if (d.filter) { S.filter = d.filter; only("[data-filter]", button); drawRows(); }
   else if (d.pull) pull(d.pull);

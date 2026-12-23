@@ -40,6 +40,14 @@ export function pickSize(m, {shape, size, frames, count}) {
   drawBox();
 }
 
+// A model picked by hand takes the shape on screen while pictures are attached: its own would crop them.
+export async function pickModel(id) {
+  const at = S[S.models.get(id).kind], before = S.manifests[at.model];
+  const ratio = Object.values(at.refs).some(list => list.some(ref => ref.url)) && value(before, "width") / value(before, "height");
+  await choose(id);
+  if (ratio && at.model === id) pickSize(S.manifests[id], {shape: ratio});
+}
+
 // What a picture starts from
 const slot = (kind, role, input) => isSound(input) ? "Sound" : role === "end_image" ? "Last frame" : kind === "video" ? "First frame" : "Add a picture";
 export function drawRefs(m) {
