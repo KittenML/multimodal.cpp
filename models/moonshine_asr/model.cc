@@ -1,0 +1,726 @@
+#include "model.h"
+
+#include "../ast_audioset/gelu.h"  // vectorised CPU GELU (MPL-2.0 Eigen polynomial)
+
+#include <ggml-alloc.h>
+#include <gguf.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <thread>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace mm_moonshine {
+namespace {
+
+constexpr int kMels = kFrame;  // the input of the embedder's linear layer is one raw frame
+constexpr float kEps = 1e-5f;
+
+[[noreturn]] void fail(const std::string& what) { throw std::runtime_error("Moonshine pack: " + what); }
+
+using Context = std::unique_ptr<ggml_context, void (*)(ggml_context*)>;
+
+// The pack mapped read-only.
+struct Mapping {
+  const uint8_t* data = nullptr;
+  size_t size = 0;
+  std::jthread reader;
+
+  void touch(std::stop_token stop = {}) const {  // faults every page in, in file order
+    volatile uint8_t sink = 0;
+    for (size_t at = 0; at < size && !stop.stop_requested(); at += 4096) sink = data[at];
+    (void)sink;
+  }
+  explicit Mapping(const std::filesystem::path& path) {
+#ifdef _WIN32
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) fail("cannot open " + path.string());
+    LARGE_INTEGER bytes{};
+    GetFileSizeEx(file, &bytes);
+    size = static_cast<size_t>(bytes.QuadPart);
+    HANDLE map = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (map) data = static_cast<const uint8_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0));
+    if (map) CloseHandle(map);
+    CloseHandle(file);
+    if (!data) fail("cannot map " + path.string());
+#else
+    const int file = ::open(path.c_str(), O_RDONLY);
+    if (file < 0) fail("cannot open " + path.string());
+    struct stat st{};
+    void* at = MAP_FAILED;
+    if (::fstat(file, &st) == 0 && st.st_size > 0) {
+      size = static_cast<size_t>(st.st_size);
+      at = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, file, 0);
+    }
+    ::close(file);
+    if (at == MAP_FAILED) fail("cannot map " + path.string());
+    ::madvise(at, size, MADV_WILLNEED);
+    data = static_cast<const uint8_t*>(at);
+#endif
+  }
+  Mapping(const Mapping&) = delete;
+  ~Mapping() {
+    reader = {};  // stops and joins before the pages go away
+    if (!data) return;
+#ifdef _WIN32
+    UnmapViewOfFile(data);
+#else
+    ::munmap(const_cast<uint8_t*>(data), size);
+#endif
+  }
+};
+
+// Tensors of one context in one backend buffer.
+struct Buffer {
+  ggml_context* context = nullptr;
+  ggml_backend_buffer_t buffer = nullptr;
+  explicit Buffer(size_t tensors) {
+    context = ggml_init({ggml_tensor_overhead() * tensors, nullptr, true});
+    if (!context) throw std::bad_alloc();
+  }
+  Buffer(const Buffer&) = delete;
+  void allocate(ggml_backend_t backend) {
+    buffer = ggml_backend_alloc_ctx_tensors(context, backend);
+    if (!buffer) throw std::bad_alloc();
+  }
+  ~Buffer() {
+    if (buffer) ggml_backend_buffer_free(buffer);
+    ggml_free(context);
+  }
+};
+
+// A built graph and its inputs, reused while the shape stays the same.
+struct Graph {
+  static constexpr size_t kNodes = 4096;
+  std::vector<uint8_t> memory;  // same address each build, so that ggml-cuda keeps one captured graph
+  Context context{nullptr, ggml_free};
+  ggml_cgraph* graph = nullptr;
+  ggml_gallocr_t allocator = nullptr;
+  int shape[3] = {0, 0, 0};
+  ggml_tensor* in[5] = {};
+  ggml_tensor* out = nullptr;
+
+  ggml_context* reset(ggml_backend_t backend) {
+    shape[0] = 0;
+    context.reset();
+    memory.resize(ggml_tensor_overhead() * kNodes + ggml_graph_overhead_custom(kNodes, false));
+    context.reset(ggml_init({memory.size(), memory.data(), true}));
+    if (!context) throw std::bad_alloc();
+    graph = ggml_new_graph_custom(context.get(), kNodes, false);
+    if (!allocator) allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+    return context.get();
+  }
+  void allocate(ggml_backend_t backend) {
+    if (ggml_gallocr_alloc_graph(allocator, graph)) return;
+    // A failed reserve leaves the allocator sized for the graph without a buffer: start a new one.
+    ggml_gallocr_free(allocator);
+    allocator = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+    throw std::bad_alloc();
+  }
+  void drop() {
+    shape[0] = 0;
+    context.reset();
+    if (allocator) ggml_gallocr_free(allocator);
+    allocator = nullptr;
+  }
+  ~Graph() { drop(); }
+};
+
+void gelu_task(ggml_tensor* dst, const ggml_tensor* src, int ith, int nth, void*) {
+  const int64_t n = ggml_nelements(src), begin = n * ith / nth, end = n * (ith + 1) / nth;
+  mm_ast::gelu_erf(static_cast<const float*>(src->data) + begin, static_cast<float*>(dst->data) + begin, end - begin);
+}
+
+struct Stack {  // the sizes of the encoder or the decoder
+  int width, layers, heads, head, hidden;
+};
+struct EncoderLayer {
+  ggml_tensor *norm1, *norm2, *q, *k, *v, *o, *up, *up_bias, *down, *down_bias;
+  int window;  // which of the attention masks it uses
+};
+struct DecoderLayer {
+  ggml_tensor *norm1, *norm2, *norm3, *q, *k, *v, *o, *cq, *ck, *cv, *co, *up, *up_bias, *down, *down_bias;
+};
+struct Slot {
+  int pos = 0, token = 0, states = 0;  // states: encoder states of its recording; 0 = free
+};
+
+int round_up(int value, int step) { return (value + step - 1) / step * step; }
+int power_of_two(int value) {
+  int p = 1;
+  while (p < value) p *= 2;
+  return p;
+}
+
+}  // namespace
+
+struct Model::Impl {
+  ggml_backend_t backend;
+  bool gpu = false;
+  std::unique_ptr<Mapping> mapping;
+  Context weights_context{nullptr, ggml_free};
+  ggml_backend_buffer_t weights = nullptr;
+  std::unique_ptr<Buffer> derived;
+
+  Stack enc{}, dec{};
+  int rope_dims = 0, max_positions = 0, bos = 0, eos = 0;
+  float rope_base = 10000.f, log_k = 0.f;
+  std::vector<std::string> pieces;
+  std::vector<bool> special;
+  std::vector<std::pair<int, int>> windows;  // distinct (past, future) attention windows
+  ggml_tensor *embedder, *conv1, *conv1_bias, *conv2, *conv2_bias, *final_norm;
+  ggml_tensor *embed, *position, *project = nullptr, *decoder_norm, *head;
+  std::vector<EncoderLayer> encoder;
+  std::vector<DecoderLayer> decoder;
+
+  // Decoding state: self- and cross-attention keys and values of every slot, [head, length, heads * slots].
+  int slot_limit = 1;
+  std::vector<Slot> slots;
+  std::unique_ptr<Buffer> caches;
+  std::vector<ggml_tensor*> self_k, self_v, cross_k, cross_v;
+  int length_cap = 0, states_cap = 0, slot_cap = 0;
+  Graph encode_graph, step_graph;
+
+  ~Impl() {
+    encode_graph.drop();
+    step_graph.drop();
+    caches.reset();
+    derived.reset();
+    if (weights) ggml_backend_buffer_free(weights);
+    weights_context.reset();
+    ggml_backend_free(backend);
+  }
+
+  void load(const std::filesystem::path& path, int threads);
+  void grow(int length, int states, int count);
+  void build_encoder(int batch, int states);
+  void build_step(int batch, int length, int states);
+  void compute(Graph& g) {
+    if (ggml_backend_graph_compute(backend, g.graph) != GGML_STATUS_SUCCESS) {
+      throw std::runtime_error("Moonshine graph failed");
+    }
+  }
+};
+
+void Model::Impl::load(const std::filesystem::path& path, int threads) {
+  mapping = std::make_unique<Mapping>(path);
+  struct Gguf {
+    gguf_context* p = nullptr;
+    ~Gguf() { if (p) gguf_free(p); }
+  } gguf;
+  ggml_context* meta = nullptr;
+  const auto utf8 = path.u8string();
+  gguf.p = gguf_init_from_file(reinterpret_cast<const char*>(utf8.c_str()), {true, &meta});
+  weights_context.reset(meta);
+  if (!gguf.p) fail("not a GGUF file");
+  if (gguf_get_alignment(gguf.p) != 32) fail("bad alignment");
+
+  const auto key = [&](const std::string& name, gguf_type type) {
+    const auto id = gguf_find_key(gguf.p, name.c_str());
+    if (id < 0 || gguf_get_kv_type(gguf.p, id) != type) fail("missing " + name);
+    return id;
+  };
+  if (std::strcmp(gguf_get_val_str(gguf.p, key("general.architecture", GGUF_TYPE_STRING)), "moonshine_streaming")) {
+    fail("not a Moonshine Streaming pack");
+  }
+  const auto number = [&](const std::string& name, uint32_t low, uint32_t high) {
+    const uint32_t v = gguf_get_val_u32(gguf.p, key(name, GGUF_TYPE_UINT32));
+    if (v < low || v > high) fail("bad " + name);
+    return static_cast<int>(v);
+  };
+  const auto stack = [&](const std::string& prefix) {
+    return Stack{number(prefix + "embedding_length", 16, 8192), number(prefix + "block_count", 1, 128),
+                 number(prefix + "attention.head_count", 1, 128), number(prefix + "attention.head_dim", 8, 512),
+                 number(prefix + "feed_forward_length", 16, 65536)};
+  };
+  enc = stack("moonshine.encoder.");
+  dec = stack("moonshine.decoder.");
+  rope_dims = number("moonshine.decoder.rope.dimension_count", 2, static_cast<uint32_t>(dec.head));
+  rope_base = gguf_get_val_f32(gguf.p, key("moonshine.decoder.rope.freq_base", GGUF_TYPE_FLOAT32));
+  max_positions = number("moonshine.max_positions", 16, 65536);
+
+  const auto array = [&](const std::string& name, gguf_type type) {
+    const auto id = key(name, GGUF_TYPE_ARRAY);
+    if (gguf_get_arr_type(gguf.p, id) != type) fail("wrong type for " + name);
+    return id;
+  };
+  const auto tokens = array("tokenizer.ggml.tokens", GGUF_TYPE_STRING);
+  const int vocab = static_cast<int>(gguf_get_arr_n(gguf.p, tokens));
+  for (int i = 0; i < vocab; ++i) pieces.emplace_back(gguf_get_arr_str(gguf.p, tokens, i));
+  bos = number("moonshine.bos_token_id", 0, static_cast<uint32_t>(vocab - 1));
+  eos = number("moonshine.eos_token_id", 0, static_cast<uint32_t>(vocab - 1));
+  special.assign(vocab, false);
+  {
+    const auto id = array("moonshine.special_tokens", GGUF_TYPE_INT32);
+    const auto* data = static_cast<const int32_t*>(gguf_get_arr_data(gguf.p, id));
+    for (size_t i = 0; i < gguf_get_arr_n(gguf.p, id); ++i) {
+      if (data[i] < 0 || data[i] >= vocab) fail("bad special token");
+      special[data[i]] = true;
+    }
+  }
+
+  const auto tensor = [&](const std::string& name, int64_t n0, int64_t n1 = 1, int64_t n2 = 1) {
+    ggml_tensor* t = ggml_get_tensor(meta, name.c_str());
+    if (!t || t->ne[0] != n0 || t->ne[1] != n1 || t->ne[2] != n2 || t->ne[3] != 1) {
+      fail("tensor " + name + " is missing or has the wrong shape");
+    }
+    return t;
+  };
+  const auto vector = [&](const std::string& name, int64_t n) {
+    ggml_tensor* t = tensor(name, n);
+    if (t->type != GGML_TYPE_F32) fail("tensor " + name + " must be F32");
+    return t;
+  };
+  const int E = enc.width, D = dec.width;
+  embedder = tensor("encoder.embedder.linear.weight", kMels, E);
+  conv1 = tensor("encoder.embedder.conv1.weight", 5, E, 2 * E);
+  conv1_bias = vector("encoder.embedder.conv1.bias", 2 * E);
+  conv2 = tensor("encoder.embedder.conv2.weight", 5, 2 * E, E);
+  conv2_bias = vector("encoder.embedder.conv2.bias", E);
+  const auto past = array("moonshine.encoder.window_past", GGUF_TYPE_INT32);
+  const auto future = array("moonshine.encoder.window_future", GGUF_TYPE_INT32);
+  if (gguf_get_arr_n(gguf.p, past) != static_cast<size_t>(enc.layers) ||
+      gguf_get_arr_n(gguf.p, future) != static_cast<size_t>(enc.layers)) {
+    fail("bad attention windows");
+  }
+  for (int i = 0; i < enc.layers; ++i) {
+    const std::string p = "encoder.layers." + std::to_string(i) + ".";
+    EncoderLayer l{};
+    l.norm1 = vector(p + "input_layernorm.gamma", E);
+    l.norm2 = vector(p + "post_attention_layernorm.gamma", E);
+    l.q = tensor(p + "self_attn.q_proj.weight", E, enc.heads * enc.head);
+    l.k = tensor(p + "self_attn.k_proj.weight", E, enc.heads * enc.head);
+    l.v = tensor(p + "self_attn.v_proj.weight", E, enc.heads * enc.head);
+    l.o = tensor(p + "self_attn.o_proj.weight", enc.heads * enc.head, E);
+    l.up = tensor(p + "mlp.fc1.weight", E, enc.hidden);
+    l.up_bias = vector(p + "mlp.fc1.bias", enc.hidden);
+    l.down = tensor(p + "mlp.fc2.weight", enc.hidden, E);
+    l.down_bias = vector(p + "mlp.fc2.bias", E);
+    const std::pair<int, int> window(static_cast<const int32_t*>(gguf_get_arr_data(gguf.p, past))[i],
+                                     static_cast<const int32_t*>(gguf_get_arr_data(gguf.p, future))[i]);
+    if (window.first < 1 || window.second < 0) fail("bad attention windows");
+    const auto at = std::find(windows.begin(), windows.end(), window);
+    l.window = static_cast<int>(at - windows.begin());
+    if (at == windows.end()) windows.push_back(window);
+    if (windows.size() > 3) fail("too many distinct attention windows");
+    encoder.push_back(l);
+  }
+  final_norm = vector("encoder.final_norm.gamma", E);
+  embed = tensor("decoder.embed_tokens.weight", D, vocab);
+  position = tensor("decoder.pos_emb.weight", E, max_positions);
+  if (E != D) project = tensor("decoder.proj.weight", E, D);
+  for (int i = 0; i < dec.layers; ++i) {
+    const std::string p = "decoder.layers." + std::to_string(i) + ".";
+    const int inner = dec.heads * dec.head;
+    DecoderLayer l{};
+    l.norm1 = vector(p + "input_layernorm.weight", D);
+    l.norm2 = vector(p + "post_attention_layernorm.weight", D);
+    l.norm3 = vector(p + "final_layernorm.weight", D);
+    l.q = tensor(p + "self_attn.q_proj.weight", D, inner);
+    l.k = tensor(p + "self_attn.k_proj.weight", D, inner);
+    l.v = tensor(p + "self_attn.v_proj.weight", D, inner);
+    l.o = tensor(p + "self_attn.o_proj.weight", inner, D);
+    l.cq = tensor(p + "encoder_attn.q_proj.weight", D, inner);
+    l.ck = tensor(p + "encoder_attn.k_proj.weight", D, inner);
+    l.cv = tensor(p + "encoder_attn.v_proj.weight", D, inner);
+    l.co = tensor(p + "encoder_attn.o_proj.weight", inner, D);
+    l.up = tensor(p + "mlp.fc1.weight", D, 2 * dec.hidden);
+    l.up_bias = vector(p + "mlp.fc1.bias", 2 * dec.hidden);
+    l.down = tensor(p + "mlp.fc2.weight", dec.hidden, D);
+    l.down_bias = vector(p + "mlp.fc2.bias", D);
+    decoder.push_back(l);
+  }
+  decoder_norm = vector("decoder.norm.weight", D);
+  head = tensor("proj_out.weight", D, vocab);
+  ggml_tensor* compression = vector("encoder.embedder.comp.log_k", 1);
+
+  // Where each tensor's bytes lie in the file.
+  const size_t data = gguf_get_data_offset(gguf.p);
+  std::vector<std::pair<ggml_tensor*, size_t>> placed;
+  size_t largest = 0;
+  for (int64_t i = 0; i < gguf_get_n_tensors(gguf.p); ++i) {
+    ggml_tensor* t = ggml_get_tensor(meta, gguf_get_tensor_name(gguf.p, i));
+    const size_t at = data + gguf_get_tensor_offset(gguf.p, i);
+    if (at > mapping->size || ggml_nbytes(t) > mapping->size - at) fail("tensor data lies outside the file");
+    largest = std::max(largest, ggml_nbytes(t));
+    placed.emplace_back(t, at);
+  }
+  const auto values = [&](const ggml_tensor* t) {
+    for (const auto& [other, at] : placed) {
+      if (other == t) return reinterpret_cast<const float*>(mapping->data + at);
+    }
+    fail("tensor data is missing");
+  };
+  log_k = values(compression)[0];
+  // The encoder's LayerNorms scale by gamma + 1.
+  std::vector<std::vector<float>> gains;
+  std::vector<ggml_tensor**> gain_of;
+  for (auto& l : encoder) gain_of.insert(gain_of.end(), {&l.norm1, &l.norm2});
+  gain_of.push_back(&final_norm);
+  for (ggml_tensor** t : gain_of) {
+    std::vector<float> gain(values(*t), values(*t) + E);
+    for (float& g : gain) g += 1.f;
+    gains.push_back(std::move(gain));
+  }
+
+  auto* device = ggml_backend_get_device(backend);
+  gpu = ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU;
+  if (!gpu) {
+    auto* base = const_cast<uint8_t*>(mapping->data);
+    weights = ggml_backend_dev_buffer_from_host_ptr(device, base + data, mapping->size - data, largest);
+    if (!weights) fail("cannot wrap the mapped weights");
+    for (const auto& [t, at] : placed) {
+      if (ggml_backend_tensor_alloc(weights, t, base + at) != GGML_STATUS_SUCCESS) fail("misaligned tensor");
+    }
+    const auto set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
+        ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_set_n_threads"));
+    if (!set_threads) throw std::runtime_error("incompatible ggml CPU backend");
+    set_threads(backend, threads);
+  } else {
+    std::thread prefault([this] { mapping->touch(); });  // read the file while the driver allocates
+    weights = ggml_backend_alloc_ctx_tensors(meta, backend);
+    prefault.join();
+    if (!weights) throw std::bad_alloc();
+    for (const auto& [t, at] : placed) ggml_backend_tensor_set(t, mapping->data + at, 0, ggml_nbytes(t));
+  }
+  ggml_backend_buffer_set_usage(weights, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+
+  derived = std::make_unique<Buffer>(gain_of.size());
+  std::vector<ggml_tensor*> made;
+  for (size_t i = 0; i < gain_of.size(); ++i) made.push_back(ggml_new_tensor_1d(derived->context, GGML_TYPE_F32, E));
+  derived->allocate(backend);
+  for (size_t i = 0; i < gain_of.size(); ++i) {
+    ggml_backend_tensor_set(made[i], gains[i].data(), 0, ggml_nbytes(made[i]));
+    *gain_of[i] = made[i];
+  }
+  if (gpu) {
+    ggml_backend_synchronize(backend);
+    mapping.reset();
+  } else {
+    // Read the rest of the file in order while the first request is on its way.
+    mapping->reader = std::jthread([m = mapping.get()](std::stop_token stop) { m->touch(stop); });
+  }
+}
+
+// Grows the caches to hold `count` slots of `length` tokens and `states` encoder states, keeping what is there.
+void Model::Impl::grow(int length, int states, int count) {
+  if (length <= length_cap && states <= states_cap && count <= slot_cap) return;
+  const int new_length = std::max(length_cap, std::min(round_up(length, 64), max_positions));
+  const int new_states = std::max(states_cap, std::min(round_up(states, 256), max_positions));
+  const int new_slots = std::max(slot_cap, std::min(power_of_two(count), slot_limit));
+  const int layers = dec.layers;
+  auto next = std::make_unique<Buffer>(4 * layers);
+  std::vector<ggml_tensor*> tables[4];
+  for (int j = 0; j < 4; ++j) {
+    for (int i = 0; i < layers; ++i) {
+      tables[j].push_back(ggml_new_tensor_3d(next->context, GGML_TYPE_F32, dec.head, j < 2 ? new_length : new_states,
+                                             static_cast<int64_t>(dec.heads) * new_slots));
+    }
+  }
+  next->allocate(backend);
+  ggml_backend_buffer_clear(next->buffer, 0);
+  std::vector<ggml_tensor*>* old[4] = {&self_k, &self_v, &cross_k, &cross_v};
+  std::vector<uint8_t> copy;
+  for (int j = 0; j < 4 && caches; ++j) {
+    for (int i = 0; i < layers; ++i) {
+      const ggml_tensor* from = (*old[j])[i];
+      const ggml_tensor* to = tables[j][i];
+      for (int64_t row = 0; row < from->ne[2]; ++row) {
+        copy.resize(from->nb[2]);
+        ggml_backend_tensor_get(from, copy.data(), row * from->nb[2], copy.size());
+        ggml_backend_tensor_set(const_cast<ggml_tensor*>(to), copy.data(), row * to->nb[2], copy.size());
+      }
+    }
+  }
+  encode_graph.shape[0] = step_graph.shape[0] = 0;  // they point at the old tables
+  caches = std::move(next);
+  for (int j = 0; j < 4; ++j) *old[j] = std::move(tables[j]);
+  length_cap = new_length;
+  states_cap = new_states;
+  slot_cap = new_slots;
+}
+
+void Model::Impl::build_encoder(int batch, int states) {
+  Graph& g = encode_graph;
+  ggml_context* c = g.reset(backend);
+  const int64_t T = states, total = T * batch, E = enc.width, D = dec.width;
+  const auto input = [](ggml_tensor* t) {
+    ggml_set_input(t);
+    return t;
+  };
+  g.in[0] = input(ggml_new_tensor_3d(c, GGML_TYPE_F32, kFrame, 4 * T, batch));  // audio, one frame a row
+  g.in[1] = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, T * dec.heads * batch));  // cross cache rows
+  std::vector<ggml_tensor*> masks;
+  for (size_t i = 0; i < windows.size(); ++i) {
+    masks.push_back(input(ggml_new_tensor_4d(c, GGML_TYPE_F16, T, T, 1, batch)));
+  }
+  for (size_t i = 0; i < windows.size(); ++i) g.in[2 + i] = masks[i];  // load() allows at most three
+
+  const auto times = [&](ggml_tensor* w, ggml_tensor* x) { return ggml_mul_mat(c, w, x); };
+  const auto flat = [&](ggml_tensor* t) { return ggml_reshape_2d(c, t, t->ne[0], ggml_nelements(t) / t->ne[0]); };
+  // [channels, time, batch] -> the causal stride-two convolution -> [out channels, time / 2, batch]
+  const auto convolve = [&](ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* x) {
+    auto* series = ggml_cont(c, ggml_permute(c, x, 1, 0, 2, 3));
+    series = ggml_pad_ext(c, series, 4, 0, 0, 0, 0, 0, 0, 0);
+    auto* columns = ggml_im2col(c, weight, series, 2, 0, 0, 0, 1, 0, false, GGML_TYPE_F32);
+    const int64_t width = columns->ne[0], length = columns->ne[1];
+    auto* out = times(ggml_reshape_2d(c, weight, width, weight->ne[2]), ggml_reshape_2d(c, columns, width, length * batch));
+    return ggml_add(c, ggml_reshape_3d(c, out, weight->ne[2], length, batch), bias);
+  };
+
+  // Every frame is normalised on its own, then compressed with asinh(exp(log_k) * x). ggml has no asinh, so it is
+  // sign(y) * log(|y| + sqrt(y * y + 1)). A frame of zeros (padding) stays zero.
+  auto* y = ggml_scale(c, ggml_norm(c, flat(g.in[0]), 1e-6f), std::exp(log_k));
+  auto* root = ggml_sqrt(c, ggml_scale_bias(c, ggml_sqr(c, y), 1.f, 1.f));
+  y = ggml_mul(c, ggml_sgn(c, y), ggml_log(c, ggml_add(c, ggml_abs(c, y), root)));
+  ggml_tensor* x = ggml_silu(c, times(embedder, y));
+  x = ggml_reshape_3d(c, x, E, 4 * T, batch);
+  x = ggml_silu(c, convolve(conv1, conv1_bias, x));
+  x = flat(convolve(conv2, conv2_bias, x));  // [width, states * batch]
+
+  const float scale = 1.f / std::sqrt(static_cast<float>(enc.head));
+  const auto norm = [&](ggml_tensor* gain, ggml_tensor* t) { return ggml_mul(c, ggml_norm(c, t, kEps), gain); };
+  // [heads * head, states * batch] -> [head, states, heads, batch]
+  const auto split = [&](ggml_tensor* t, int head, int heads) {
+    return ggml_cont(c, ggml_permute(c, ggml_reshape_4d(c, t, head, heads, T, batch), 0, 2, 1, 3));
+  };
+  for (const EncoderLayer& l : encoder) {
+    auto* y = norm(l.norm1, x);
+    auto* a = ggml_flash_attn_ext(c, split(times(l.q, y), enc.head, enc.heads), split(times(l.k, y), enc.head, enc.heads),
+                                  split(times(l.v, y), enc.head, enc.heads), masks[l.window], scale, 0.f, 0.f);
+    x = ggml_add(c, x, times(l.o, ggml_reshape_2d(c, a, static_cast<int64_t>(enc.head) * enc.heads, total)));
+    auto* f = ggml_add(c, times(l.up, norm(l.norm2, x)), l.up_bias);
+    f = gpu ? ggml_gelu_erf(c, f) : ggml_map_custom1(c, f, gelu_task, GGML_N_TASKS_MAX, nullptr);
+    x = ggml_add(c, x, ggml_add(c, times(l.down, f), l.down_bias));
+  }
+  x = norm(final_norm, x);
+  auto* at = ggml_view_2d(c, position, E, T, position->nb[1], 0);
+  x = flat(ggml_add(c, ggml_reshape_3d(c, x, E, T, batch), at));
+  if (project) x = times(project, x);
+  GGML_ASSERT(x->ne[0] == D);
+
+  // The cross-attention keys and values, written into the slots' rows of the caches.
+  for (int i = 0; i < dec.layers; ++i) {
+    const auto store = [&](ggml_tensor* weight, ggml_tensor* table) {
+      auto* value = split(times(weight, x), dec.head, dec.heads);
+      auto* rows = ggml_reshape_2d(c, table, table->ne[0], table->ne[1] * table->ne[2]);
+      g.out = ggml_set_rows(c, rows, ggml_reshape_2d(c, value, dec.head, total * dec.heads), g.in[1]);
+      ggml_build_forward_expand(g.graph, g.out);
+    };
+    store(decoder[i].ck, cross_k[i]);
+    store(decoder[i].cv, cross_v[i]);
+  }
+  g.allocate(backend);
+  g.shape[0] = batch;
+  g.shape[1] = states;
+}
+
+void Model::Impl::build_step(int batch, int length, int states) {
+  Graph& g = step_graph;
+  ggml_context* c = g.reset(backend);
+  const int64_t D = dec.width, H = dec.head, N = dec.heads, B = batch;
+  const auto input = [](ggml_tensor* t) {
+    ggml_set_input(t);
+    return t;
+  };
+  g.in[0] = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, B));                // tokens
+  g.in[1] = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, B));                // positions
+  g.in[2] = input(ggml_new_tensor_1d(c, GGML_TYPE_I32, N * B));            // self cache rows
+  g.in[3] = input(ggml_new_tensor_4d(c, GGML_TYPE_F16, length, 1, 1, B));  // self mask
+  g.in[4] = input(ggml_new_tensor_4d(c, GGML_TYPE_F16, states, 1, 1, B));  // cross mask
+
+  const auto times = [&](ggml_tensor* w, ggml_tensor* x) { return ggml_mul_mat(c, w, x); };
+  const auto norm = [&](ggml_tensor* gain, ggml_tensor* t) { return ggml_mul(c, ggml_norm(c, t, kEps), gain); };
+  const float scale = 1.f / std::sqrt(static_cast<float>(H));
+  // [heads * head, batch]: one query of every slot, rotated to its position -> [head, heads, batch]
+  const auto rotate = [&](ggml_tensor* t) {
+    return ggml_rope_ext(c, ggml_reshape_3d(c, t, H, N, B), g.in[1], nullptr, rope_dims, GGML_ROPE_TYPE_NORMAL, 0,
+                         rope_base, 1.f, 0.f, 1.f, 0.f, 0.f);
+  };
+  // The part of a cache the step reads, [head, length, heads, batch].
+  const auto part = [&](ggml_tensor* rows, ggml_tensor* table, int64_t count) {
+    return ggml_view_4d(c, rows, H, count, N, B, table->nb[1], table->nb[2], table->nb[2] * N, 0);
+  };
+  const auto attend = [&](ggml_tensor* q, ggml_tensor* k, ggml_tensor* v, ggml_tensor* mask) {
+    auto* a = ggml_flash_attn_ext(c, ggml_reshape_4d(c, q, H, 1, N, B), k, v, mask, scale, 0.f, 0.f);
+    return ggml_reshape_2d(c, a, H * N, B);
+  };
+
+  ggml_tensor* x = ggml_get_rows(c, embed, g.in[0]);
+  for (int i = 0; i < dec.layers; ++i) {
+    const DecoderLayer& l = decoder[i];
+    auto* y = norm(l.norm1, x);
+    const auto keep = [&](ggml_tensor* value, ggml_tensor* table) {
+      auto* rows = ggml_reshape_2d(c, table, H, table->ne[1] * table->ne[2]);
+      return part(ggml_set_rows(c, rows, value, g.in[2]), table, length);
+    };
+    auto* k = keep(ggml_reshape_2d(c, rotate(times(l.k, y)), H, N * B), self_k[i]);
+    auto* v = keep(ggml_reshape_2d(c, times(l.v, y), H, N * B), self_v[i]);
+    x = ggml_add(c, x, times(l.o, attend(rotate(times(l.q, y)), k, v, g.in[3])));
+    y = norm(l.norm2, x);
+    auto* a = attend(times(l.cq, y), part(cross_k[i], cross_k[i], states), part(cross_v[i], cross_v[i], states), g.in[4]);
+    x = ggml_add(c, x, times(l.co, a));
+    auto* f = ggml_add(c, times(l.up, norm(l.norm3, x)), l.up_bias);  // [2 * hidden, batch]
+    // silu of the second half times the first
+    x = ggml_add(c, x, ggml_add(c, times(l.down, ggml_swiglu_swapped(c, f)), l.down_bias));
+  }
+  g.out = ggml_argmax(c, times(head, norm(decoder_norm, x)));
+  ggml_set_output(g.out);
+  ggml_build_forward_expand(g.graph, g.out);
+  g.allocate(backend);
+  g.shape[0] = batch;
+  g.shape[1] = length;
+  g.shape[2] = states;
+}
+
+Model::Model(const std::filesystem::path& pack, int threads, int slots, ggml_backend_t backend)
+    : p_(std::make_unique<Impl>()) {
+  p_->backend = backend;  // freed by ~Impl, also when loading fails
+  p_->slot_limit = std::max(1, slots);
+  p_->slots.resize(p_->slot_limit);
+  p_->load(pack, threads);
+}
+
+Model::~Model() = default;
+
+int Model::max_positions() const { return p_->max_positions; }
+int Model::eos() const { return p_->eos; }
+
+std::string Model::piece(int token) const {
+  if (token < 0 || static_cast<size_t>(token) >= p_->pieces.size() || p_->special[token]) return {};
+  const std::string& raw = p_->pieces[token];
+  // <0xNN> is one byte of a character the vocabulary does not have.
+  if (raw.size() == 6 && raw.compare(0, 3, "<0x") == 0 && raw.back() == '>') {
+    return std::string(1, static_cast<char>(std::stoi(raw.substr(3, 2), nullptr, 16)));
+  }
+  static const std::string mark = "\xe2\x96\x81";  // U+2581, the space
+  std::string out;
+  for (size_t i = 0; i < raw.size();) {
+    if (raw.compare(i, mark.size(), mark) == 0) {
+      out += ' ';
+      i += mark.size();
+    } else {
+      out += raw[i++];
+    }
+  }
+  return out;
+}
+
+void Model::encode(std::span<const Audio> audio) {
+  Impl& p = *p_;
+  const int batch = static_cast<int>(audio.size());
+  std::vector<int> states(batch);
+  int longest = 1, highest = 0;
+  for (int b = 0; b < batch; ++b) {
+    const int64_t frames = audio[b].count / kFrame;
+    states[b] = static_cast<int>((frames + 3) / 4);
+    if (frames < 1 || states[b] > p.max_positions) throw std::runtime_error("Moonshine audio length out of range");
+    longest = std::max(longest, states[b]);
+    highest = std::max(highest, audio[b].slot);
+  }
+  // A longer pad costs little and keeps the graph the same for similar lengths.
+  const int T = std::min(round_up(longest, 16), p.max_positions);
+  int tokens = 1;
+  for (int b = 0; b < batch; ++b) {
+    tokens = std::max(tokens, static_cast<int>(audio[b].count * kTokensPerSecondX10 / (10 * kSampleRate)) + 1);
+  }
+  p.grow(std::min(tokens, p.max_positions), T, highest + 1);
+  Graph& g = p.encode_graph;
+  if (g.shape[0] != batch || g.shape[1] != T) p.build_encoder(batch, T);
+
+  std::vector<float> frames(static_cast<size_t>(kFrame) * 4 * T * batch, 0.f);
+  for (int b = 0; b < batch; ++b) {
+    std::copy_n(audio[b].samples, audio[b].count / kFrame * kFrame, frames.data() + static_cast<size_t>(kFrame) * 4 * T * b);
+  }
+  ggml_backend_tensor_set(g.in[0], frames.data(), 0, frames.size() * sizeof(float));
+  std::vector<int32_t> rows(static_cast<size_t>(T) * p.dec.heads * batch);
+  for (int b = 0; b < batch; ++b) {
+    for (int h = 0; h < p.dec.heads; ++h) {
+      for (int t = 0; t < T; ++t) {
+        rows[(static_cast<size_t>(b) * p.dec.heads + h) * T + t] =
+            t + p.states_cap * (h + p.dec.heads * audio[b].slot);
+      }
+    }
+  }
+  ggml_backend_tensor_set(g.in[1], rows.data(), 0, rows.size() * sizeof(int32_t));
+  // -inf as an IEEE half; 0 is 0.
+  std::vector<uint16_t> mask(static_cast<size_t>(T) * T * batch);
+  for (size_t w = 0; w < p.windows.size(); ++w) {
+    const auto [past, future] = p.windows[w];
+    std::fill(mask.begin(), mask.end(), uint16_t{0xfc00});
+    for (int b = 0; b < batch; ++b) {
+      for (int q = 0; q < T; ++q) {
+        uint16_t* row = mask.data() + (static_cast<size_t>(b) * T + q) * T;
+        const int from = std::max(0, q - past + 1), to = std::min(states[b], q + std::max(future, 1));
+        if (q < states[b]) std::fill(row + from, row + std::max(to, q + 1), uint16_t{0});
+        else row[0] = 0;  // padding: anything, so that it stays finite
+      }
+    }
+    ggml_backend_tensor_set(g.in[2 + w], mask.data(), 0, mask.size() * sizeof(uint16_t));
+  }
+  p.compute(g);
+  for (int b = 0; b < batch; ++b) p.slots[audio[b].slot] = {0, p.bos, states[b]};
+}
+
+void Model::step(std::span<const int> active, int32_t* tokens) {
+  Impl& p = *p_;
+  int highest = 0, position = 0, states = 1;
+  for (int s : active) {
+    highest = std::max(highest, s);
+    position = std::max(position, p.slots[s].pos);
+    states = std::max(states, p.slots[s].states);
+  }
+  if (position >= p.max_positions) throw std::runtime_error("Moonshine transcript is too long");
+  p.grow(position + 1, states, highest + 1);
+  const int B = std::min(power_of_two(highest + 1), p.slot_cap);
+  const int length = std::min(round_up(position + 1, 32), p.length_cap);
+  const int T = std::min(round_up(states, 64), p.states_cap);
+  Graph& g = p.step_graph;
+  if (g.shape[0] != B || g.shape[1] != length || g.shape[2] != T) p.build_step(B, length, T);
+
+  std::vector<int32_t> token(B, 0), pos(B, 0), rows(static_cast<size_t>(p.dec.heads) * B), out(B);
+  std::vector<uint16_t> self(static_cast<size_t>(length) * B, 0xfc00), cross(static_cast<size_t>(T) * B, 0xfc00);
+  for (int b = 0; b < B; ++b) self[static_cast<size_t>(b) * length] = cross[static_cast<size_t>(b) * T] = 0;
+  for (int s : active) {
+    token[s] = p.slots[s].token;
+    pos[s] = p.slots[s].pos;
+    std::fill_n(self.begin() + static_cast<size_t>(s) * length, pos[s] + 1, uint16_t{0});
+    std::fill_n(cross.begin() + static_cast<size_t>(s) * T, p.slots[s].states, uint16_t{0});
+  }
+  for (int b = 0; b < B; ++b) {
+    for (int h = 0; h < p.dec.heads; ++h) rows[b * p.dec.heads + h] = pos[b] + p.length_cap * (h + p.dec.heads * b);
+  }
+  const auto set = [](ggml_tensor* t, const auto& data) {
+    ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(data[0]));
+  };
+  set(g.in[0], token);
+  set(g.in[1], pos);
+  set(g.in[2], rows);
+  set(g.in[3], self);
+  set(g.in[4], cross);
+  p.compute(g);
+  ggml_backend_tensor_get(g.out, out.data(), 0, out.size() * sizeof(int32_t));
+  for (size_t i = 0; i < active.size(); ++i) {
+    Slot& slot = p.slots[active[i]];
+    tokens[i] = slot.token = out[active[i]];
+    ++slot.pos;
+  }
+}
+
+void Model::release(int slot) { p_->slots[slot] = {}; }
+
+}  // namespace mm_moonshine

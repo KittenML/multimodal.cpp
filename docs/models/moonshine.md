@@ -1,0 +1,68 @@
+# Moonshine Streaming
+
+Moonshine Streaming transcribes English speech, from recordings or from live audio. It comes in three sizes: `moonshine-streaming-tiny`, `moonshine-streaming-small` and `moonshine-streaming-medium`. Bigger is more accurate and slower.
+
+## Run it
+
+Save a recording as `speech.wav` or download this sample.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ggml-org/whisper.cpp/d2c6f05a46dacf663e357bcf0ed40f542a72825d/samples/jfk.wav -o speech.wav
+```
+
+Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
+
+```sh
+multimodal pull moonshine-streaming-tiny
+multimodal serve
+```
+
+### Transcription
+
+`multimodal run` and the HTTP API take files up to 25 MB, about 13 minutes of 16 kHz WAV. Recordings over 60 seconds are split into parts.
+
+```sh
+multimodal run moonshine-streaming-tiny speech.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=moonshine-streaming-tiny -F file=@speech.wav \
+  -F response_format=text
+```
+
+### Batch transcription
+
+Give Moonshine up to 16 recordings at once. It returns one transcript per recording, in the order given.
+
+```sh
+multimodal run moonshine-streaming-tiny --in audio=speech.wav --in audio=speech.wav
+```
+
+### Streaming
+
+Print the transcript while it is decoded. Over HTTP, text arrives as `transcript.text.delta` events, then the whole transcript in `transcript.text.done`.
+
+```sh
+multimodal run moonshine-streaming-tiny speech.wav --stream
+```
+
+```sh
+curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=moonshine-streaming-tiny -F file=@speech.wav \
+  -F stream=true
+```
+
+For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live-transcription) `/v1/audio/transcriptions/stream`. Send this message first, then 16 kHz mono float32 audio as it is recorded.
+
+```json
+{"type":"session.config","session":{"model":"moonshine-streaming-tiny"}}
+```
+
+Text arrives each time the speaker pauses, or after 20 seconds without a pause.
+
+## Precisions and memory
+
+Each size comes as `f32` (the default), `f16` and `q8_0`. It runs on Linux x86-64, on a CPU or with CUDA. The weights are [MIT](https://huggingface.co/moonshine-ai/moonshine-streaming-tiny). [Licences](../licences.md)
+
+[Build from source](../build.md)
