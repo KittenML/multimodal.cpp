@@ -119,6 +119,8 @@ def check_live(port):
     assert live(port, silence[:16000], 1600)[-1]["text"] == parts(16000)[0], "the cancelled session is over"
     # A model that takes 40 seconds gets shorter parts too, unless it shows text while the audio comes.
     assert live(port, silence, 1600, model="stub-long")[-1]["text"].startswith(texts[0] + " ")
+    behind = live(port, silence, 250000, model="stub-long", prompt="slow")  # longer ones when more than 20 seconds wait
+    assert behind[-1]["text"] == " ".join(parts(160000, 240000, 240000, 89600)), behind
     shown = live(port, silence, 1600, model="stub-long", prompt="early")
     assert shown[-1]["text"] == " ".join(parts(400000, 323200)), shown
 
