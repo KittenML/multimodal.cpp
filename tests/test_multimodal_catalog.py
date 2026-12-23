@@ -185,6 +185,12 @@ def check_runner_configs(root, binary, manifests, checksums):
                 check=True, stdout=subprocess.PIPE, text=True,
             )
             actual = json.loads(result.stdout)
+            if model_id == "whisper-turbo" and backend == "cpu" and sys.platform == "linux":
+                # Only the CLI knows the number of cores; a server started by hand keeps the runner's default threads.
+                options = actual["models"][0].get("options", {})
+                options.pop("encoder_threads", None)
+                if not options:
+                    actual["models"][0].pop("options", None)
             if actual != expected:
                 raise ValueError(f"{model_id}:{tag} on {backend}: generated server.json differs\n"
                                  f"legacy: {json.dumps(expected, sort_keys=True)}\n"
