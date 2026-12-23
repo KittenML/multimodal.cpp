@@ -1,6 +1,6 @@
 # Local page
 
-`multimodal serve` has a web page for speech, transcription, images and video. It runs on your computer and works offline.
+`multimodal serve` has a web page for speech, transcription, images and video. It runs on your computer, and works offline once a model is downloaded.
 
 ![The Speech screen with one finished recording and the player](ui/speech.png)
 
@@ -17,16 +17,18 @@ Open http://127.0.0.1:8000. A new install has no models: each screen offers one 
 Pick a model and a voice, type the text and press the arrow. With models that can stream, speech starts to play while it is made.
 
 - Start lines with a voice name, such as `Bella: Hello.`, to read a text with several voices. `[pause:2s]` makes a pause.
-- Models that clone voices take 5 to 30 seconds of one person speaking, from a file or the microphone.
+- Models that clone voices copy a recording of one person, from a file or the microphone. 5 to 30 seconds works best. Save the voice to use it again.
 - Play, download, edit, repeat or keep each result as a favourite. **Command and API request** shows how to make the same result without the page.
 
 ## Transcribe
 
-![The Transcribe screen with the file area, the model and the Record button](ui/transcribe.png)
+![The Transcribe screen with a finished transcript, a time beside each line](ui/transcribe.png)
 
 Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON.
 
 ## Images and video
+
+![The Images screen with a picture changed from another one](ui/images.png)
 
 Describe what you want and press the arrow. The page shows each step while it works.
 
@@ -38,11 +40,11 @@ Describe what you want and press the arrow. The page shows each step while it wo
 
 ![The Models screen with downloaded models, their sizes and licences](ui/models.png)
 
-Download and delete models, choose a precision, and see the memory and disk they use and the device they run on.
+Download and delete models, choose a precision, and see the memory and disk space they need and the device they run on.
 
 ## Good to know
 
 - Press the search button to jump to a screen, a model, a voice or saved settings.
 - Your results stay in the browser: the last 500, and favourites until you delete them.
 - The page is served only to this computer. Turn it off with `multimodal serve --no-ui`.
-- A GPU install runs models on the GPU when the model supports it. Use `--device cpu` to run them on the processor.
+- A GPU install runs models on the GPU when the model supports it. Start it with `multimodal serve --device cpu` to run them on the processor.
