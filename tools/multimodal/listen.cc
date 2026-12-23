@@ -32,11 +32,11 @@ class LiveSocket {
 public:
   explicit LiveSocket(int port) {
     auto error = httplib::Error::Success;
-    // An hour for one answer: a model on the CPU can take long over the last words.
     socket_ = wire::create_client_socket("127.0.0.1", "", port, AF_INET, true, false, nullptr, 10, 0, 3600, 0, 3600, 0, "",
                                          error);
     if (socket_ == INVALID_SOCKET) fail();
-    stream_ = std::make_unique<wire::SocketStream>(socket_, 3600, 0, 3600, 0);
+    // A week to read: a quiet room gives the runner nothing to send back, and that is no reason to stop.
+    stream_ = std::make_unique<wire::SocketStream>(socket_, 7 * 24 * 3600, 0, 3600, 0);
     const std::string request =
         "GET /v1/audio/transcriptions/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
         "Sec-WebSocket-Key: bXVsdGltb2RhbC1taWNybw==\r\nSec-WebSocket-Version: 13\r\n\r\n";
