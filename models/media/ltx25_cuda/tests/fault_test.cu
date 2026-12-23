@@ -1,11 +1,15 @@
-// CUDA and cuBLAS calls that fail once, at chosen places of a clip. After each failure the caller must find no error
-// left behind, be able to allocate, and have all memory back; the next clip must have the same bytes as before. Build
-// and run: nvcc -O3 -std=c++17 -arch=native -I <ggml>/include fault_test.cu <ggml>/libggml-base.a -lcublas -lcublasLt
-// -lgomp -o fault_test
+// CUDA, cuBLAS and file calls that fail once, at chosen places of a clip, uploads that take long, and another model
+// beside the recording of a step. After each failure the caller must find no error left behind, be able to allocate, and
+// have all memory back; the next clip must have the same bytes as before.
+// Build and run: nvcc -O3 -std=c++17 -arch=native -I <ggml>/include fault_test.cu <ggml>/libggml-base.a -lcublas
+// -lcublasLt -lgomp -o fault_test
 // ./fault_test ltx-2.5-22b-dev-q8_0.gguf (or the bf16 file, on a card that can hold it)
 #include <cublasLt.h>
 #include <cublas_v2.h>
+#include <unistd.h>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -27,12 +31,43 @@ static bool capturing(cudaStream_t s) {
     return c != cudaStreamCaptureStatusNone;
 }
 __global__ void nothing() {}
+// Slow uploads: the card waits 20 ms before some of the copies of the upload threads and of the loader's kernels.
+static bool slow = false;
+static std::atomic<int> turn{0};
+static void hold(cudaStream_t s, int every) {
+    if (slow && turn++ % every == 0)
+        cudaLaunchHostFunc(s, [](void*) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }, nullptr);
+}
+// Another model in this process: it uses the default stream and gives memory back while our step is recorded.
+static bool neighbour = false;
+static std::atomic<int> uses{0}, refused{0}, device_waits{0};
+static void other_model() {
+    void* p = nullptr;
+    const size_t n = 64 << 20;
+    ++uses;
+    for (cudaError_t e : {cudaMalloc(&p, n), cudaMemset(p, 0, n), cudaFree(p), cudaDeviceGraphMemTrim(0)})
+        if (e) ++refused;
+}
+static cudaError_t test_wait() {
+    ++device_waits;
+    return cudaDeviceSynchronize();
+}
+static cudaError_t test_memset(void* d, int v, size_t n, cudaStream_t s = nullptr) {
+    if (s) hold(s, 16);
+    return cudaMemsetAsync(d, v, n, s);
+}
+static ssize_t test_pread(int fd, void* d, size_t n, off_t o) {
+    if (!now_fails("read")) return pread(fd, d, n, o);
+    errno = EIO;
+    return -1;
+}
 template <class T>
 static cudaError_t test_malloc(T** p, size_t n) {
     return cudaMalloc(p, now_fails("malloc") ? size_t(1) << 50 : n);
 }
 static cudaError_t test_copy(void* d, const void* s, size_t n, cudaMemcpyKind k, cudaStream_t st = nullptr) {
     const bool bad = std::this_thread::get_id() != home && now_fails("copy on an upload thread");
+    if (k == cudaMemcpyHostToDevice && st) hold(st, 64);
     return cudaMemcpyAsync(bad ? nullptr : d, s, n, k, st);
 }
 static cudaError_t test_launch(cudaGraphExec_t g, cudaStream_t s) {
@@ -47,8 +82,9 @@ static cublasStatus_t test_gemm(cublasHandle_t h, cublasOperation_t a, cublasOpe
     cudaStream_t st;
     cublasGetStream(h, &st);
     const bool cap = capturing(st);
-    if (now_fails(cap ? "cublasSgemm in capture" : "cublasSgemm in prepare")) return CUBLAS_STATUS_INTERNAL_ERROR;
-    if (now_fails(cap ? "launch in capture" : "launch in prepare")) {  // no result, and only the last error tells
+    if (cap && neighbour) std::thread(other_model).join();
+    if (now_fails(cap ? "cublasSgemm in capture" : "cublasSgemm")) return CUBLAS_STATUS_INTERNAL_ERROR;
+    if (now_fails(cap ? "launch in capture" : "launch")) {  // no result, and only the last error tells
         nothing<<<1, 1 << 20, 0, st>>>();
         return CUBLAS_STATUS_SUCCESS;
     }
@@ -60,6 +96,9 @@ static cublasStatus_t test_matmul(Args... args) {
 }
 #define cudaMalloc test_malloc
 #define cudaMemcpyAsync test_copy
+#define cudaMemsetAsync test_memset
+#define cudaDeviceSynchronize test_wait
+#define pread test_pread
 #define cudaGraphLaunch test_launch
 #undef cublasCreate
 #define cublasCreate test_create
@@ -77,6 +116,12 @@ static size_t free_bytes() {
     size_t f, t;
     cudaMemGetInfo(&f, &t);
     return f;
+}
+static void spoil() {  // leaves no weights of an earlier clip in free memory
+    void* p = nullptr;
+    const size_t n = free_bytes() - (size_t(512) << 20);
+    expect(cudaMalloc(&p, n) == cudaSuccess && cudaMemset(p, 0xff, n) == cudaSuccess, "cannot fill the memory");
+    cudaFree(p);
 }
 static void clean(size_t before) {
     expect(cudaGetLastError() == cudaSuccess, "an error is left behind");
@@ -140,6 +185,7 @@ int main(int argc, char** argv) {
         printf("%s, call %d\n", name, nth + 1);
         fresh();
         ltx25_dit_release(e);
+        spoil();
         fail = name;
         left = nth;
         calls = 0;
@@ -160,15 +206,65 @@ int main(int argc, char** argv) {
     printf("%d allocations in a clip\n", mallocs);
     for (int i : {0, 5, mallocs / 2, mallocs * 3 / 4, mallocs - 3, mallocs - 2, mallocs - 1})
         run("malloc", i);  // the last: weights
-    for (const char* s : {"cublasSgemm in prepare", "launch in prepare", "cublasSgemm in capture", "launch in capture",
+    for (const char* s : {"cublasSgemm", "launch", "cublasSgemm in capture", "launch in capture",
                           "copy on an upload thread", "graph launch"})
         run(s, 0);
-    run("launch in prepare", 4);
-    run("graph launch", 1);
-    fail = "cublasLtMatmul", left = -1, calls = 0;
-    clip(.1f, got);
+    run("launch", 4);
+    // The first step reads the weights: failures before, between and after the blocks.
+    auto count = [&](const char* name) {
+        fresh();
+        ltx25_dit_release(e);
+        fail = name, left = -1, calls = 0;
+        clip(0, got);
+        ltx25_dit_release(e);
+        return (int)calls;
+    };
+    const int sgemms = count("launch");  // the first step makes the last four
+    for (int i : {sgemms - 4, sgemms - 1}) run("launch", i);
+    const int reads = count("read"), copies = count("copy on an upload thread");
+    for (int i : {0, reads / 2, reads - 1}) run("read", i);
+    run("copy on an upload thread", copies / 2);
+    if (const int n = count("cublasLtMatmul"))  // BF16 weights: while the step is recorded, then in the first step
+        for (int i : {100, n * 3 / 4}) run("cublasLtMatmul", i);
+    printf("no allocation after begin\n");
+    ltx25_request first{W, H, F, A, T, S, 25.f, sigmas.data(), c.data(), u.data(), nullptr};
+    std::vector<float> out(n);
+    fail = "malloc", left = -1, calls = 0;
+    expect(ltx25_dit_begin(e, &first) == 0, "begin failed");
+    const int in_begin = calls;
+    expect(ltx25_dit_velocity(e, 0, x.data(), 3.f, out.data()) == 0 && calls == in_begin, "the first step allocates");
+    fail = "";
+    for (int how = 0; how < 3; ++how) {
+        printf("cancelled before the first step, then %s\n", how == 0 ? "release" : how == 1 ? "make_room" : "nothing");
+        ltx25_dit_release(e);
+        spoil();
+        expect(ltx25_dit_begin(e, &first) == 0, "begin failed");
+        if (how == 0) ltx25_dit_release(e);
+        if (how == 1) ltx25_dit_make_room(e, 0);
+        if (how < 2) clean(before);
+        expect(clip(0, got) == 0 && got == want, "the next clip is different");
+    }
+    printf("a failed first step, then the next clip at once\n");
     ltx25_dit_release(e);
-    if (calls) run("cublasLtMatmul", 100);  // BF16 weights
+    fail = "read", left = reads / 2, calls = 0;
+    expect(clip(0, got) != 0, "the clip did not report the failure");
+    fail = "";
+    expect(ltx25_dit_velocity(e, 1, x.data(), 3.f, out.data()) != 0, "a step without weights");
+    expect(clip(0, got) == 0 && got == want, "the next clip is different");
+    printf("slow uploads\n");
+    ltx25_dit_release(e);
+    spoil();
+    slow = true;
+    expect(clip(0, got) == 0 && got == want, "a clip with slow uploads is different");
+    slow = false;
+    printf("%d copies and fills, one in 64 and one in 16 held back\n", (int)turn);
+    printf("another model uses the default stream while the step is recorded\n");
+    ltx25_dit_release(e);
+    neighbour = true;
+    expect(clip(0, got) == 0 && got == want, "the clip is different");
+    neighbour = false;
+    expect(uses > 0 && refused == 0, "the other model's calls failed");
+    expect(device_waits == 0, "cudaDeviceSynchronize() would spoil the other model's recording");
     printf("weights kept between clips\n");
     fresh();
     ltx25_dit_make_room(e, 0);
@@ -192,7 +288,7 @@ int main(int argc, char** argv) {
     }
     fresh();
     ltx25_dit_make_room(e, 0);
-    fail = "launch in prepare", left = 0;
+    fail = "launch", left = 0;
     expect(clip(0, got) != 0, "the clip did not report the failure");
     fail = "";
     clean(before);
@@ -213,6 +309,14 @@ int main(int argc, char** argv) {
     expect(free_bytes() < before - weights / 2, "the weights are not kept under the limit");
     ltx25_dit_make_room(e, size_t(9) << 30);
     clean(before);
+    if (ltx25_dit_for_small_cards(e)) {
+        ltx25_dit_close(e);
+        e = ltx25_dit_open(argv[1], 0, weights * 3 / 4, error, sizeof error);
+        printf("blocks that are read again in every pass\n");
+        expect(e && clip(0, got) == 0 && got == want, "a clip with streamed blocks is different");
+        ltx25_dit_release(e);
+        clean(before);
+    }
     ltx25_dit_close(e);
     const double held = ((double)at_start - free_bytes()) / (1 << 20);
     printf("device memory kept at the end: %.0f MB\n", held);  // code and cuBLAS

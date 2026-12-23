@@ -105,7 +105,7 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
 +                    set_error(error, "LTX-2.3 paired guidance diffusion compute failed");
 +                    return {};
 +                }
-+                // Another program can have taken memory since pair_fits was set, and one pass needs half as much.
++                // Another program can have taken memory since pair_fits was set, and one pass needs less.
 +                LOG_WARN("LTX guidance passes do not fit in memory together; from step %d on each uploads the weights itself", step + 1);
 +                pair_fits = false;
 +                --step;  // this step again
