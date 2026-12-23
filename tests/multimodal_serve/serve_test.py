@@ -1344,6 +1344,14 @@ def downloads(router):
         assert mirror.ranges == [None, "bytes=19-"] and weights.read_bytes() == Mirror.payload
         assert VOICE in pulled()
 
+        # Files that were verified count at once: they are not read again, so a change that keeps size and time goes unseen.
+        stamp = weights.stat()
+        weights.write_bytes(Mirror.payload[::-1])
+        os.utime(weights, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        router.send("POST", pull, {"model": voice})
+        wait(voice, "done", attempt=3, done=size, total=size)
+        assert len(mirror.ranges) == 2, mirror.ranges
+
         # A loaded model is not deleted. Unloaded, it is, and the next request says it is not pulled.
         speech(router)
         assert expect_error(router.send("DELETE", f"/v1/models/{voice}"), 409)["code"] == "model_loaded"
