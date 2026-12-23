@@ -82,7 +82,7 @@ class Weights {
     ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
     const bool gpu = ggml_backend_dev_type(ggml_backend_get_device(backend_)) != GGML_BACKEND_DEVICE_TYPE_CPU;
     auto* pinned = gpu ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend_)) : nullptr;
-    parallel_load(pending_.size(), gpu ? 8 : 1, [&] {
+    parallel_load(pending_.size(), 8, [&] {  // cold page faults, not the copy, take the time: on the CPU too
       Buffer staging(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
       auto* data = staging ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(staging.get())) : nullptr;
       return [this, data, staging = std::move(staging)](size_t i) {
