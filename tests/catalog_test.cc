@@ -47,6 +47,8 @@ int main(int argc, char** argv) {
     require(!catalog.find("no-such-model"), "unknown model lookup succeeded");
     require(!find(catalog, "kokoro").precisions.contains("q8_0"),
             "Kokoro should omit Q8_0 until a revision-stamped pack is ready");
+    require(!find(catalog, "omnivoice").params.contains("duration_sec"),
+            "OmniVoice does not keep to a length, so it should not offer one");
     require(find(catalog, "whisper-large-v3-turbo").id == "whisper-turbo",
             "Whisper artifact alias should resolve to the existing server ID");
     const auto& ltx = find(catalog, "ltx-2.5");
