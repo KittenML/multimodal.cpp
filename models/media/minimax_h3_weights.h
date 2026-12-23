@@ -54,6 +54,9 @@ class MiniMaxH3Weights {
   const MiniMaxH3Weight& at(std::string_view name) const;
   ggml_tensor* tensor(ggml_context* context, const std::string& name, ggml_type type) const;
   void upload(ggml_tensor* target, const MiniMaxH3Weight& source, bool discard_converted_pages = false) const;
+  // Maps the tensor's pages, so that a later copy from the mapping does not fault on each of them. Where a host turns
+  // fault-around off that is a fault every 4 KiB. Any thread may call it.
+  void populate(const MiniMaxH3Weight& source) const noexcept;
   // Releases the tensor's mapped pages (MADV_DONTNEED); a later read faults them back from the page cache.
   void discard(const MiniMaxH3Weight& source) const;
   // The same for one piece of a tensor whose pieces are released one after the other, from any thread.

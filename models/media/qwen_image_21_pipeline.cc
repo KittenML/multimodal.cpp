@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -31,6 +32,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace vc::media {
 namespace {
@@ -336,6 +338,29 @@ class TextEncoder {
       ggml_backend_buffer_set_usage(buffer_.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
       for (const auto& [tensor, source] : uploads) weights_.upload(tensor, *source, discard_converted_pages);
     }
+  }
+
+  // The ring copies from the file's mapping when that is faster than reading the file. Pages that are not mapped yet then
+  // fault one by one, which took the second request 0.9 s longer. Call this once the model is loaded to map them in the
+  // background; until they are, the ring reads the file.
+  void map_pages() {
+    if (!ring_) return;
+    populate_ = std::thread([this] {
+      const auto map = [this](size_t first) {
+        for (size_t layer = first; layer < sources_.size(); layer += 4)
+          for (const auto* source : sources_[layer])
+            if (!stop_) weights_.populate(*source);
+      };
+      std::thread others[]{std::thread(map, 1), std::thread(map, 2), std::thread(map, 3)};
+      map(0);
+      for (auto& other : others) other.join();
+      mapped_ = true;
+    });
+  }
+
+  ~TextEncoder() {
+    stop_ = true;
+    if (populate_.joinable()) populate_.join();
   }
 
   VisionEmbedding encode_vision(QwenImage21Extent extent, std::span<const uint8_t> rgba) const {
@@ -719,7 +744,7 @@ class TextEncoder {
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
     }, [&](const uint8_t* data, size_t bytes) {
       if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
-    }, weights_.reader(sources));
+    }, weights_.reader(sources), mapped_ ? 1 : std::numeric_limits<double>::infinity());
     ggml_backend_synchronize(queue);
     memory.encoded(graphs);
     return read_prompt(inputs.hidden, tokens);
@@ -751,6 +776,8 @@ class TextEncoder {
   std::vector<Qwen3VLTextWeights> layers_;
   std::vector<std::array<const MiniMaxH3Weight*, kTextWeights.size()>> sources_;
   mutable std::unique_ptr<VisionWeights> vision_;
+  std::atomic<bool> stop_{false}, mapped_{false};
+  std::thread populate_;
 };
 
 }  // namespace
@@ -798,6 +825,7 @@ struct QwenImage21Pipeline::Model {
     const auto values = nlohmann::json::parse(config);
     latent_mean = values.at("latents_mean").get<std::array<float, 64>>();
     latent_std = values.at("latents_std").get<std::array<float, 64>>();
+    text.map_pages();
   }
 
   // CPU graph workspaces live across requests: a fresh multi-GB workspace per request paid ~0.5-4 s of page faults

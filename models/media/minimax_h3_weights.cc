@@ -410,6 +410,14 @@ ggml_tensor* MiniMaxH3Weights::tensor(ggml_context* context, const std::string& 
   return tensor;
 }
 
+void MiniMaxH3Weights::populate(const MiniMaxH3Weight& source) const noexcept {
+  // One read in each page. Not MADV_POPULATE_READ: it holds the address space's lock across its range, and the first
+  // request, which allocates meanwhile, took 3 s longer. A fault holds it for a microsecond.
+  const volatile uint8_t* bytes = source.data;
+  for (size_t at = 0; at < source.bytes; at += 4096) (void)bytes[at];
+  if (source.bytes) (void)bytes[source.bytes - 1];
+}
+
 void MiniMaxH3Weights::discard(const MiniMaxH3Weight& source) const {
 #if defined(_WIN32)
   (void)source;  // The Windows memory manager handles reclaiming file-backed pages.
