@@ -71,8 +71,10 @@ static bool has_words(std::string_view text) {
   return false;
 }
 
-Error split_pauses(const std::string& text, std::vector<AudioPiece>* parts, std::vector<double>* pauses) {
-  static const std::regex mark(R"(\[pause: ?([0-9]{1,6}(?:\.[0-9]{1,6})?) ?(ms|s)? ?\])", std::regex::icase);
+Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
+                  std::vector<std::string>* voices) {
+  static const std::regex mark(R"(\[(?:pause: ?([0-9]{1,6}(?:\.[0-9]{1,6})?) ?(ms|s)? ?|voice: ?([^\[\]\n]{1,100}?) ?)\])",
+                               std::regex::icase);
   const auto refuse = [](const char* message) {
     return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_input", message, "input");
   };
@@ -85,11 +87,16 @@ Error split_pauses(const std::string& text, std::vector<AudioPiece>* parts, std:
     while (space(to - 1)) --to;
     parts->push_back({from, to});
     pauses->push_back(std::exchange(pause, 0));
+    voices->push_back(voice);
   };
   if (text.find('[') == std::string::npos) return {};
   for (std::sregex_iterator found(text.begin(), text.end(), mark), end; found != end; ++found) {
     part(size_t(found->position()));
     from = size_t(found->position() + found->length());
+    if ((*found)[3].matched) {
+      voice = (*found)[3];
+      continue;
+    }
     const double seconds = std::stod((*found)[1]) / (std::tolower((*found)[2].str()[0]) == 'm' ? 1000 : 1);
     pause += seconds;
     all += seconds;
@@ -97,7 +104,7 @@ Error split_pauses(const std::string& text, std::vector<AudioPiece>* parts, std:
   }
   if (from == 0) return {};
   part(text.size());
-  if (parts->empty()) return refuse("input has pauses but no words");
+  if (parts->empty()) return refuse("input has no words between its marks");
   pauses->push_back(pause);
   return {};
 }
