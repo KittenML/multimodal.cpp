@@ -27,12 +27,13 @@ struct alignas(16) WStage {
 __device__ __forceinline__ uint32_t sh(const void* p) { return (uint32_t)__cvta_generic_to_shared(p); }
 // volatile and "memory": the compiler does not see that these read shared memory, and must not move them across a
 // barrier.
-__device__ __forceinline__ void ldm4(uint32_t (&r)[4], const void* p) {
+__device__ __forceinline__ void ldm4(uint32_t (&r)[4], uint32_t p) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
-                 : "r"(sh(p))
+                 : "r"(p)
                  : "memory");
 }
+__device__ __forceinline__ void ldm4(uint32_t (&r)[4], const void* p) { ldm4(r, sh(p)); }
 __device__ __forceinline__ void ldm4t(uint32_t (&r)[4], const void* p) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0,%1,%2,%3}, [%4];"
                  : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3])
@@ -58,9 +59,12 @@ __device__ __forceinline__ void mma_f16(float (&c)[4], const uint32_t (&a)[4], u
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 // Asynchronous 16-byte copies, tracked per thread in commit groups.
-__device__ __forceinline__ void cpa16(void* s, const void* g) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(sh(s)), "l"(__cvta_generic_to_global(g)) : "memory");
+template <int OFF>  // bytes added to both addresses, inside the instruction
+__device__ __forceinline__ void cpa16(uint32_t s, const void* g) {
+    asm volatile("cp.async.cg.shared.global [%0+%2], [%1+%2], 16;" ::"r"(s), "l"(__cvta_generic_to_global(g)), "n"(OFF)
+                 : "memory");
 }
+__device__ __forceinline__ void cpa16(void* s, const void* g) { cpa16<0>(sh(s), g); }
 __device__ __forceinline__ void cpa_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
 template <int N>
 __device__ __forceinline__ void cpa_wait() {
@@ -69,6 +73,8 @@ __device__ __forceinline__ void cpa_wait() {
 #else  // release builds also compile for 7.5, which has none of these; ltx25_dit_open refuses such a card
 __device__ void mma_i8(int (&)[4], const uint32_t (&)[4], uint32_t, uint32_t, const int (&)[4]) {}
 __device__ void mma_f16(float (&)[4], const uint32_t (&)[4], uint32_t, uint32_t) {}
+template <int OFF>
+__device__ void cpa16(uint32_t, const void*) {}
 __device__ void cpa16(void*, const void*) {}
 __device__ void cpa_commit() {}
 template <int N>

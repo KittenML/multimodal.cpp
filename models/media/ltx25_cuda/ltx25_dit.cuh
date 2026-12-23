@@ -539,17 +539,19 @@ int attn_shared() {
     LTX_CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
     return major == 9 && minor == 0 ? sizeof(AttnSh90<DH>) : sizeof(AttnSh<DH>);
 }
+template <class Epi>
+inline void allow_gemm_memory() {
+    LTX_CK(cudaFuncSetAttribute(ltx_gemm<1, Epi>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh<1>)));
+    LTX_CK(cudaFuncSetAttribute(ltx_gemm<2, Epi>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh<2>)));
+    LTX_CK(cudaFuncSetAttribute(ltx_gemm_k<Epi>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(KSh)));
+}
 inline void allow_shared_memory() {
-    LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiProj>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
-    LTX_CK(cudaFuncSetAttribute(ltx_gemm<EpiResid>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
-    LTX_CK(
-        cudaFuncSetAttribute(ltx_gemm<EpiGelu<XStage>>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(GemmSh)));
+    allow_gemm_memory<EpiProj>();
+    allow_gemm_memory<EpiResid<float>>();
+    allow_gemm_memory<EpiGelu<XStage>>();
     LTX_CK(
         cudaFuncSetAttribute(ltx_attn<XStage, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<128>()));
     LTX_CK(cudaFuncSetAttribute(ltx_attn<XStage, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<64>()));
-    LTX_CK(cudaFuncSetAttribute(ltx_gemm_k<EpiProj>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(KSh)));
-    LTX_CK(cudaFuncSetAttribute(ltx_gemm_k<EpiResid>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(KSh)));
-    LTX_CK(cudaFuncSetAttribute(ltx_gemm_k<EpiGelu<XStage>>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(KSh)));
     LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 128>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<128>()));
     LTX_CK(cudaFuncSetAttribute(ltx_attn<bf16, 64>, cudaFuncAttributeMaxDynamicSharedMemorySize, attn_shared<64>()));
 }
@@ -686,7 +688,7 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
     };
     const int B = w.B, TV = w.TV, TA = w.TA, TC = w.TC, DV = kDV, DA = kDA, H = kH;
     constexpr bool kBF16 = std::is_same<Input, bf16>::value;
-    constexpr bool kRows = !std::is_same<Input, XStage>::value;
+    using State = std::conditional_t<kBF16, bf16, float>;
 #ifndef __HIP__
     for (const Mat& a : b.mats)
         if (is_kquant(a.type)) {
@@ -709,8 +711,7 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
             ltx_gemm_k<<<(a.M + 127) / 128 * ((N + 127) / 128), 256, sizeof(KSh), st>>>(
                 w.tiles + a.at, (const XStage*)x, a.M, N, a.K, e);
         else
-            ltx_gemm<<<dim3((a.M + 127) / 128, (N + 127) / 128), gemm_threads(), sizeof(GemmSh), st>>>(
-                (const WStage*)a.w, (const XStage*)x, a.M, N, a.K, e);
+            launch_gemm((const WStage*)a.w, (const XStage*)x, a.M, N, a.K, e, st);
 #endif
     };
     // the first feed-forward GEMM; its output, after bias and GELU, is the input of the second
@@ -721,28 +722,17 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
             gemm(a, x, N, EpiGelu<Input>{(Input*)w.Xf, row_stride(a.M), bias});
     };
     auto norm = [&](const void* x, int N, int D, NormOut o, NormOut p = {}) {
-        if constexpr (kRows)
-            ltx_norm_mod_rows<Input, true><<<N, 128, 0, st>>>(FromState<RowState>{(const RowState*)x, D}, D, p.out ? 2 : 1,
-                                                              o, p);
-#ifndef __HIP__
-        else
-            ltx_norm_mod<Input, true><<<N, 128, 0, st>>>((const float*)x, D, p.out ? 2 : 1, o, p);
-#endif
+        ltx_norm_mod<Input, true><<<N, 128, 0, st>>>(FromState<State>{(const State*)x, D}, D, p.out ? 2 : 1, o, p);
     };
     auto context = [&](const float* x, int N, int D, NormOut o) {
-        if constexpr (kRows)
-            ltx_norm_mod_rows<Input, false><<<N, 128, 0, st>>>(FromState<float>{x, D}, D, 1, o, NormOut{});
-#ifndef __HIP__
-        else
-            ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(x, D, 1, o, NormOut{});
-#endif
+        ltx_norm_mod<Input, false><<<N, 128, 0, st>>>(FromState<float>{x, D}, D, 1, o, NormOut{});
     };
     // the GEMM that updates the state, then the norm that reads it
-    auto update = [&](const Mat& a, const void* x, int N, const EpiResid& e, NormOut o, NormOut p = {}) {
+    auto update = [&](const Mat& a, const void* x, int N, const EpiResid<State>& e, NormOut o, NormOut p = {}) {
         if constexpr (kBF16)
             if (o.out) {
                 blas.run(a, x, w.y, N, false, st);
-                ltx_norm_mod_rows<Input, true><<<N, 128, 0, st>>>(FromGemm{w.y, e}, e.D, p.out ? 2 : 1, o, p);
+                ltx_norm_mod<Input, true><<<N, 128, 0, st>>>(FromGemm{w.y, e}, e.D, p.out ? 2 : 1, o, p);
                 return;
             }
         gemm(a, x, N, e);
@@ -750,14 +740,7 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
     };
     auto norm_rope = [&](int DH, int D, const NormRope& q, const NormRope& k) {
         const auto run = [&](auto* kernel) { kernel<<<q.N + k.N, 128, 0, st>>>(q, k, D); };
-#ifdef __HIP__
-        run(DH == 128 ? ltx_qk_norm_rope_rows<128> : ltx_qk_norm_rope_rows<64>);
-#else
-        if (DH == 128)
-            run(kBF16 ? ltx_qk_norm_rope_rows<128> : ltx_qk_norm_rope<128>);
-        else
-            run(kBF16 ? ltx_qk_norm_rope_rows<64> : ltx_qk_norm_rope<64>);
-#endif
+        run(DH == 128 ? ltx_qk_norm_rope<128, State> : ltx_qk_norm_rope<64, State>);
     };
     // A GEMM that makes q or k. For BF16 their norm and rotary embedding read them from cuBLAS's output.
     auto project = [&](const Mat& a, const void* x, int N, const EpiProj& e, NormRope q, NormRope k) {
@@ -795,7 +778,7 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
         const NormRope q{w.q, p.qn, cs, sn, w.hq, B * T, T, D}, k{w.k, p.kn, cs, sn, w.hk, B * T, T, D};
         project(p.all, X, B * T, EpiProj{0, D, 2 * D, 3 * D, D, p.DH, T, w.q, w.k, w.g, w.hv, p.b_all}, q, k);
         attention(p, Y, T, T, q, k);
-        update(p.out, Y, B * T, EpiResid{x, D, p.b_out, gate}, o);
+        update(p.out, Y, B * T, EpiResid{(State*)x, D, p.b_out, gate}, o);
     };
     // X and C: query and context inputs, already normalised and modulated
     auto cross = [&](const Proj& p, void* x, int DX, int Tq, int Tk, void* X, void* C, void* Y, Ada gate,
@@ -805,7 +788,7 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
         project(p.qg, X, B * Tq, EpiProj{0, -1, -1, D, D, p.DH, Tq, w.q, nullptr, w.g, nullptr, p.b_qg}, q, k);
         project(p.kv, C, B * Tk, EpiProj{-1, 0, D, -1, D, p.DH, Tk, nullptr, w.k, nullptr, w.hv, p.b_kv}, q, k);
         attention(p, Y, Tq, Tk, q, k);
-        update(p.out, Y, B * Tq, EpiResid{x, DX, p.b_out, gate}, o, o2);
+        update(p.out, Y, B * Tq, EpiResid{(State*)x, DX, p.b_out, gate}, o, o2);
     };
     auto V = [&](int p) { return Ada{b.sv + p * DV, c.v_mod + p * DV, 9 * DV, c.idx_v}; };
     auto A = [&](int p) { return Ada{b.sa + p * DA, c.a_mod + p * DA, 9 * DA, c.idx_0}; };
@@ -849,10 +832,10 @@ void run_block(const Block& b, const Block* next, int i, const Cond& c, const Wo
     // feed-forward, video then audio
     now(video);
     gemm_gelu(b.f1, w.X1, B * TV, nullptr);
-    update(b.f2, w.Xf, B * TV, EpiResid{w.vx, DV, nullptr, V(5)}, next ? first_v(*next) : NormOut{});
+    update(b.f2, w.Xf, B * TV, EpiResid{(State*)w.vx, DV, nullptr, V(5)}, next ? first_v(*next) : NormOut{});
     now(audio);
     gemm_gelu(b.g1, w.XA1, B * TA, b.bg1);
-    update(b.g2, w.Xf, B * TA, EpiResid{w.ax, DA, b.bg2, A(5)}, next ? first_a(*next) : NormOut{});
+    update(b.g2, w.Xf, B * TA, EpiResid{(State*)w.ax, DA, b.bg2, A(5)}, next ? first_a(*next) : NormOut{});
     if (!next) wait(video, audio);
 }
 
