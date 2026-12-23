@@ -72,9 +72,11 @@ class WeightRing {
   // Uploads every group in order. On the calling thread, before(i) runs ahead of the group's first copy and after(i) once its
   // last copy is queued; the source bytes of group i are no longer needed then. Work in copied() and read() does not hold up
   // the bus, work in after() does.
+  // `lead`: how many times the large ring's seconds the small one may take in the trial below and still be used. It starts
+  // slowly, at two thirds of its speed, so in a long run a small lead of the large ring says little.
   template <class Before, class After>
   void run(std::span<const std::vector<Copy>> groups, const Before& before, const After& after, const Copied& copied = {},
-           const Read& read = {}) {
+           const Read& read = {}, double lead = 1) {
     open();
     const auto fill = [&](bool small, uint8_t* to, const uint8_t* source, size_t bytes) {
       if (small && read) return read(to, source, bytes);
@@ -99,17 +101,16 @@ class WeightRing {
     // On a quiet PC the small ring is about 1.4 times as fast, because it stays in the CPU's cache; a larger one is written to
     // memory and read back. When other programs keep the CPU busy it runs dry, and the large one is twice as fast. So a long
     // run times both in turn first.
-    // Without read() the ring stays as it was: for weights that come from a disk, where few large copies are faster, and for
-    // MiniMax-H3. shortcut: the small ring is not measured there; pass read() when it is.
+    // Without read() the ring stays as it was: for weights that come from a disk, where few large copies are faster.
     const bool adapts = adapts_ && read;
     if (adapts && total >= 16 * kTrial) {
-      double lead = 0;
+      double small = 0, large = 0;
       part(1, kSmall);  // the first copies after a pause are slower
       for (int i = 0; i < 2; ++i) {
-        lead -= part(kTrial, kSmall);
-        lead += part(kTrial, kLarge);
+        small += part(kTrial, kSmall);
+        large += part(kTrial, kLarge);
       }
-      small_ = lead > 0;
+      small_ = small < lead * large;
     }
     part(SIZE_MAX, !adapts ? kOther : small_ ? kSmall : kLarge);
   }

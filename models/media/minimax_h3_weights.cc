@@ -284,6 +284,8 @@ class MiniMaxH3Weights::Mapping {
     for (auto& [weight, offset] : places) weight->data = base + offset;
   }
 
+  bool mapped(const MiniMaxH3Weight& weight) const { return shard_of(weight.data) != nullptr; }
+
   void read_piece(const uint8_t* source, uint8_t* to, size_t bytes) const {
     const auto* shard = shard_of(source);
     if (!shard || !shard->read(size_t(source - shard->data), to, bytes)) std::memcpy(to, source, bytes);
@@ -381,6 +383,10 @@ MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool relea
   mapping_->read(path);
   if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
+void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected) {
+  mapping_->pin(pinned_host, selected);
+}
+bool MiniMaxH3Weights::mapped(const MiniMaxH3Weight& source) const { return mapping_->mapped(source); }
 MiniMaxH3Weights::~MiniMaxH3Weights() = default;
 
 const MiniMaxH3Weight& MiniMaxH3Weights::at(std::string_view name) const {

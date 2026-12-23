@@ -50,6 +50,8 @@ class MiniMaxH3ImageRuntime {
   void on_step(std::function<void(int done, int steps)> report);  // called after every denoising step
   void request_cancel() noexcept;
   void clear_cancel() noexcept;
+  // Whether another process has a model on the same device, or loads one: then no text layers stay there. From any thread.
+  void share_device(bool shared);
 
  private:
   class Impl;
