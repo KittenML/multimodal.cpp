@@ -889,7 +889,8 @@ def stuck(router):
     manifest = json.loads(path.read_text())
     manifest["precisions"]["q8_0"]["files"] = []
     path.write_text(json.dumps(manifest))
-    run = subprocess.run([str(router.cli), "run", "ltx", "stuck once", "-o", str(router.state / "a.mp4")],
+    # --threads: a run with the server's own settings would send the clip to the server.
+    run = subprocess.run([str(router.cli), "run", "ltx", "stuck once", "-o", str(router.state / "a.mp4"), "--threads", "1"],
                          stderr=subprocess.PIPE, text=True, timeout=20, **router.start)
     assert "got stuck" in run.stderr and sent().count("stuck once") == runs + 2, run.stderr
     # Ctrl-C during a repeat ends the server as usual.
