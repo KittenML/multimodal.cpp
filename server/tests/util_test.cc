@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "host.h"
+#include "subtitles.h"
 #include "util.h"
 #include "ltx_weights.h"
 #include "offload_option.h"
@@ -650,6 +651,49 @@ static void model_text_json_test() {
   CHECK(vc::dump_text(fine) == fine.dump());
 }
 
+static void subtitle_test() {
+  const auto lines = [](std::vector<std::tuple<double, double, std::string>> spoken, std::vector<std::pair<double, double>> quiet = {}) {
+    nlohmann::json segments = nlohmann::json::array();
+    for (const auto& [start, end, text] : spoken) segments.push_back({{"start", start}, {"end", end}, {"text", text}});
+    std::vector<vc::AudioPiece> pauses;
+    for (const auto& [begin, end] : quiet) pauses.push_back({size_t(begin * 16000), size_t(end * 16000)});
+    std::string out;
+    for (const auto& line : vc::subtitle_lines(segments, pauses))
+      out += vc::fmt_ts(line.start, '.').substr(6) + " " + vc::fmt_ts(line.end, '.').substr(6) + " " + line.text + "|";
+    return out;
+  };
+  // What fits stays as it is, without the space that some models put first. A lone "Mr." joins what follows.
+  CHECK(lines({{0, 2, " Good morning."}, {3, 5, " How are you?"}, {6, 7, " "}}, {{0, 1}, {4, 5}}) ==
+        "00.000 02.000 Good morning.|03.000 05.000 How are you?|");
+  CHECK(lines({{0, 0.4, "Mr."}, {0.5, 3, " Fox is here."}}) == "00.000 03.000 Mr. Fox is here.|");
+  // Without a pause, a line takes its share of the time. With one that fits, it starts there and the last one ends there.
+  const std::string a(40, 'a'), b(40, 'b'), c = "Mr. " + std::string(35, 'c') + ".", d(40, 'd');
+  const std::string text = a + " " + b + ". " + c + " " + d + ".";
+  CHECK(lines({{0, 16.2, text}}) == "00.000 08.100 " + a + "\n" + b + ".|08.100 16.200 " + c + "\n" + d + ".|");
+  CHECK(lines({{0, 16.2, text}}, {{0, 0.5}, {2, 2.2}, {8.5, 9}, {15, 16.2}}) ==
+        "00.500 08.500 " + a + "\n" + b + ".|09.000 15.000 " + c + "\n" + d + ".|");
+  // Without any voice in the recording, the lines share the segment. No line ends before it starts.
+  const auto sung = lines({{0, 16.2, text}}, {{0, 16.2}});
+  CHECK(sung.find("00.000 0") == 0 && sung.find(" 16.200 ") != std::string::npos);
+  CHECK(sung == lines({{0, 16.2, text}}, {{0, 8}, {8, 16.2}}));
+  // Segments that overlap keep the later end.
+  CHECK(lines({{0, 0.9, "Mr."}, {0.4, 0.6, "Fox."}}) == "00.000 00.900 Mr. Fox.|");
+  // Chinese has no spaces, its letters are twice as wide, and a line does not begin with a comma.
+  std::string han, row;
+  for (int i = 0; i < 21; ++i) row += "\xe4\xb8\x80";
+  for (int i = 0; i < 41; ++i) han += "\xe4\xb8\x80";
+  CHECK(lines({{0, 9, han + "\xef\xbc\x8c" + row}}).find("|") != std::string::npos);
+  CHECK(lines({{0, 9, han + "\xef\xbc\x8c" + row}}).find("|\xef\xbc\x8c") == std::string::npos);
+  // Hours without a break, a word that is longer than a line, and bytes that are no text end well too.
+  std::string words;
+  std::vector<std::pair<double, double>> many;
+  for (int i = 0; i < 30000; ++i) words += "word ";
+  for (int i = 0; i < 6000; ++i) many.push_back({2 * i + 1.5, 2 * i + 1.9});
+  CHECK(lines({{0, 12000, words}}, many).size() > words.size());
+  CHECK(lines({{0, 9, std::string(200, 'a')}}).find(std::string(84, 'a') + "|") != std::string::npos);
+  CHECK(!lines({{0, 9, std::string(200, '\xe4')}}).empty());
+}
+
 static void joint_test() {
   const auto join = [](const std::string& text, const std::string& next) { return text + vc::joint(text, next) + next; };
   CHECK(join("One.", "Two") == "One. Two");
@@ -671,6 +715,7 @@ int main() {
 #endif
   model_text_json_test();
   joint_test();
+  subtitle_test();
 #ifdef MM_TEST_EDGE_MP4
   edge_mp4_test();
   edge_mp4_colour_test();

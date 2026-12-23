@@ -496,7 +496,7 @@ new file mode 100644
 index 0000000..5cb3dd5
 --- /dev/null
 +++ b/src/core/runtime/mapped_weights.h
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,341 @@
 +#ifndef __ED_MAPPED_WEIGHTS_H__
 +#define __ED_MAPPED_WEIGHTS_H__
 +
@@ -505,6 +505,8 @@ index 0000000..5cb3dd5
 +// tensor being uploaded: each upload drops its source pages again (MADV_DONTNEED keeps
 +// them in the page cache, outside the process RSS).
 +
++#include <algorithm>
++#include <cerrno>
 +#include <cstdint>
 +#include <cstdlib>
 +#include <map>
@@ -602,7 +604,7 @@ index 0000000..5cb3dd5
 +
 +// Offloaded tensors whose stored bytes differ from what the runner uses (BF16 VAE convs run as
 +// F16, swapped halves, small F32 norms) get an unlinked scratch file instead of pinned memory.
-+// The loader converts into it as usual; its pages then sit in the page cache, not in RSS.
++// The loader writes the converted bytes to it (write_scratch); its pages sit in the page cache, not in RSS.
 +// ED_MAPPED_SCRATCH_DIR picks the directory (default /var/tmp; must not be tmpfs to save RAM).
 +inline const File* map_scratch(size_t size) {
 +#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
@@ -697,6 +699,35 @@ index 0000000..5cb3dd5
 +        }
 +    }
 +    return nullptr;
++}
++
++// Fills a tensor of the scratch file. pwrite() instead of the mapping: no page fault for each 4 KiB, and the bytes stay in the
++// page cache, not in RSS.
++inline bool write_scratch(const ggml_tensor* t, const void* data) {
++#if defined(ED_MAPPED_WEIGHTS_SUPPORTED)
++    const size_t n = ggml_nbytes(t);
++    const File* f = find_file(t->data, n);
++    if (f == nullptr) {
++        return false;
++    }
++    const off_t offset = static_cast<const char*>(t->data) - static_cast<const char*>(f->base);
++    for (size_t done = 0; done < n;) {
++        // macOS refuses a single write of 2 GiB or more.
++        const ssize_t written = pwrite(f->fd, static_cast<const char*>(data) + done, std::min(n - done, size_t{1} << 30), offset + done);
++        if (written < 0 && errno == EINTR) {
++            continue;
++        }
++        if (written <= 0) {
++            return false;
++        }
++        done += written;
++    }
++    return true;
++#else
++    (void)t;
++    (void)data;
++    return false;
++#endif
 +}
 +
 +// Call after the bytes at `data` have been consumed by an upload; no-op unless they are mapped.
@@ -829,13 +860,24 @@ index 3e9cc36..1a3ea35 100644
  
                      const size_t nbytes_to_read = static_cast<size_t>(tensor_storage.nbytes_to_read());
                      // Device weights that need no conversion stream through a bounded host buffer,
-@@ -2066,6 +2072,10 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+@@ -1957,7 +1963,8 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
+                     char* target_buf = nullptr;
+                     char* convert_buf = nullptr;
+ 
+-                    if (dst_tensor->buffer == nullptr || ggml_backend_buffer_is_host(dst_tensor->buffer)) {
++                    const bool scratch = ed_mapped_weights::is_scratch(dst_tensor);
++                    if (dst_tensor->buffer == nullptr || (ggml_backend_buffer_is_host(dst_tensor->buffer) && !scratch)) {
+                         if (tensor_storage.type == dst_tensor->type && !tensor_storage.is_f64 && !tensor_storage.is_i64) {
+                             read_buf = static_cast<char*>(dst_tensor->data);
+                             target_buf = static_cast<char*>(dst_tensor->data);
+@@ -2066,6 +2073,11 @@ bool ModelLoader::load_tensors(on_new_tensor_cb_t on_new_tensor_cb, int n_thread
                      if (dst_tensor->buffer != nullptr && !ggml_backend_buffer_is_host(dst_tensor->buffer)) {
                          ggml_backend_tensor_set(dst_tensor, convert_buf, 0, ggml_nbytes(dst_tensor));
                      }
-+                    if (ed_mapped_weights::is_scratch(dst_tensor)) {
-+                        // Converted bytes now live in the scratch file's page cache; keep them out of RSS.
-+                        ed_mapped_weights::release(dst_tensor);
++                    if (scratch && !ed_mapped_weights::write_scratch(dst_tensor, convert_buf)) {
++                        LOG_ERROR("cannot write the converted weights to the temporary folder (ED_MAPPED_SCRATCH_DIR, default /var/tmp): %s", std::strerror(errno));
++                        failed = true;
++                        break;
 +                    }
  
                      bytes_processed.fetch_add(nbytes_to_read);

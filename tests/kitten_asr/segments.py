@@ -1,5 +1,5 @@
 """A long recording comes back with one segment per chunk, and streamed text adds up to the transcript.
-Arguments: the port of a running server, one of its KittenASR models, and a WAV with speech of over 60 seconds."""
+Arguments: the port of a running server, one of its KittenASR models, and a WAV with speech of 61 to 600 seconds."""
 
 import json
 import subprocess

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Check Whisper HTTP controls against the upstream JFK WAV and a configured Silero VAD model.
+"""Check Whisper HTTP controls against the upstream JFK WAV.
 
 Pass an already running server, its Whisper model ID and the upstream samples/jfk.wav.
-The model must have options.vad_model set. Use --no-vad-model to check an additional model
-registered without options.vad_model.
 """
 
 import argparse
@@ -66,7 +64,6 @@ def main():
     parser.add_argument("base_url")
     parser.add_argument("model")
     parser.add_argument("wav", type=Path)
-    parser.add_argument("--no-vad-model")
     args = parser.parse_args()
     url = args.base_url.rstrip("/") + "/v1/audio/transcriptions"
     wav = args.wav.read_bytes()
@@ -109,8 +106,6 @@ def main():
 
     rejected = [(args.model, "beam_size", "9"), (args.model, "beam_size", "1.5"),
                 (args.model, "vad", "maybe")]
-    if args.no_vad_model:
-        rejected.append((args.no_vad_model, "vad", "true"))
     for model, key, value in rejected:
         with request(url, wav, model=model, language="en", **{key: value}) as response:
             result = json.load(response)

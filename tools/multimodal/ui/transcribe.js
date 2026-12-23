@@ -1,8 +1,9 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader} from "./app.js";
+import {listed, star} from "./library.js";
 
 const RATE = 16000; // what the models listen to
-const LIMIT = 24e6, WHOLE = LIMIT / 2 / RATE; // bytes one request may hold, and the seconds of sound that fit in them
+const LIMIT = 250e6, WHOLE = 750; // bytes one request may hold, and the seconds of sound that this page opens itself
 const wav = (parts, bytes) => new Blob([wavHeader(bytes, RATE), ...parts], {type: "audio/wav"});
 
 // One transcript, and the work on it
@@ -98,7 +99,7 @@ export async function useFile(file, mic) {
       take.bars = squeeze(meter.heights);
       await post(take, wav([small.pcm], small.pcm.length * 2), "sound.wav");
     } else {
-      if (file.size > LIMIT) throw {message: "This file is too large.", hint: "Use a file under 24 MB, for example an MP3."};
+      if (file.size > LIMIT) throw {message: "This file is too large.", hint: "Use a file under 250 MB, for example an MP3."};
       take.bars = [0];
       await post(take, file, "sound." + take.format);
     }
@@ -200,8 +201,8 @@ export const drawDrop = () => {
     : `${icon("transcription")}<span>${S.file ? `${esc(S.file.name)} starts when the model is here.` : "Drop a sound or video file here, or choose one."}</span><input type="file" id="file" accept="audio/*,video/*" ${job ? "disabled" : ""}>`;
 };
 export const history = () => {
-  const all = S.takes.filter(t => t.kind === "transcription").reverse();
-  return all.length ? `<div class="head"><h2>${all.length === 1 ? "1 transcript" : all.length + " transcripts"}</h2></div><div class="cards wide">${all.map(take => `<button type="button" id="t-${take.id}" data-tool="select" data-tone="${take.tone}" ${take.id === S.on ? 'aria-current="true"' : ""}><span><b>${esc(take.voice)}</b><small>${take.seconds ? clock(take.seconds) + ", " : ""}${new Date(take.id).toLocaleString([], {dateStyle: "medium", timeStyle: "short"})}</small></span></button>`).join("")}</div>` : "";
+  const all = listed("transcription");
+  return all.length ? `<div class="head"><h2>${all.length === 1 ? "1 transcript" : all.length + " transcripts"}</h2></div><div class="cards wide">${all.map(take => `<button type="button" id="t-${take.id}" data-tool="select" data-tone="${take.tone}" ${take.id === S.on ? 'aria-current="true"' : ""}><span><b>${star(take)}${esc(take.voice)}</b><small>${take.seconds ? clock(take.seconds) + ", " : ""}${new Date(take.id).toLocaleString([], {dateStyle: "medium", timeStyle: "short"})}</small></span></button>`).join("")}</div>` : "";
 };
 export function drawPaper() {
   const take = current(), el = $("#paper"), timed = take?.lines[0]?.start !== undefined, edit = S.editing === take?.id;
@@ -233,12 +234,12 @@ export function correct(el) {
   delete line.words; // their times belong to the old text
   take.text = take.lines.map(l => l.text).filter(Boolean).join(/\s/.test(take.text) ? " " : ""); // Chinese and Japanese have no spaces
   clearTimeout(saving);
-  saving = setTimeout(() => records("readwrite", takes => takes.put(take)).catch(() => note("The browser could not keep this change.")), 400);
+  saving = setTimeout(() => amend(take, {lines: take.lines, text: take.text}), 400);
 }
 
 // Copies for other programs
 const stamp = (seconds, point) => new Date(Math.round(seconds * 1000)).toISOString().slice(11, 23).replace(".", point);
-const FILES = {
+export const FILES = {
   txt: take => take.lines.map(line => line.text).join("\n") + "\n",
   srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${line.text}\n`).join("\n"),
   vtt: take => "WEBVTT\n\n" + take.lines.map(line => `${stamp(line.start, ".")} --> ${stamp(line.end, ".")}\n${line.text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n"),
