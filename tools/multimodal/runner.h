@@ -131,7 +131,6 @@ std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, st
 void stop_runner(RunnerHandle& runner) noexcept;
 std::filesystem::path frontend_prefix();
 std::filesystem::path runner_binary(const std::string& runner, const std::string& backend = {});
-std::filesystem::path bundled_ffmpeg_path();
 std::filesystem::path runner_ffmpeg_path();
 // ffmpeg arguments that encode s16le mono PCM at `rate` from stdin as `format` (mp3, opus, aac, flac) to `output`
 // ("pipe:1" for stdout); the same codec settings as the runner's own encoder.

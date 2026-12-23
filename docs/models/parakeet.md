@@ -29,6 +29,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F response_format=text
 ```
 
+Parakeet can miss words in a recording that starts or ends in the middle of a sentence. If a second or more of sound has no words, it tries again with a little silence around the recording and keeps the more complete transcript. Such a recording takes two or three times as long.
+
 ### Language detection
 
 Parakeet detects the spoken language from the recording. Save a Spanish recording as `spanish.wav` to transcribe it without a language setting.

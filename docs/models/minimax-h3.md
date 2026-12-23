@@ -27,7 +27,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ### Image editing
 
-On CUDA, use a PNG and describe the edit.
+On CUDA, use a PNG or JPEG and describe the edit.
 
 ```sh
 multimodal run minimax-h3-image 'Paint the bicycle yellow' --size 128x128 --set min_generation_area=16384 --seed 417 --in image=bicycle.png -o edited.png

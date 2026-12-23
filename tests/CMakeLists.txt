@@ -16,6 +16,7 @@ mm_add_test(mm_layout_test SOURCES core/abi_layout_test.cc LIBS mm_core_static L
 mm_add_test(mm_platform_test SOURCES core/platform_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_abi_stub_test SOURCES core/abi_stub_test.cc LIBS multimodal_core LABELS cpu)
 mm_add_test(mm_kokoro_lang_test SOURCES core/kokoro_lang_test.cc LIBS mm_core_static LABELS cpu)
+mm_add_test(mm_parakeet_missed_speech_test SOURCES core/parakeet_missed_speech_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LABELS cpu)
@@ -88,9 +89,21 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_ready_gguf_revision_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_ready_gguf_revision.py")
   set_tests_properties(mm_ready_gguf_revision_test PROPERTIES LABELS cpu)
+  add_test(NAME mm_minimax_h3_pack_test COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_minimax_h3_pack.py")
+  set_tests_properties(mm_minimax_h3_pack_test PROPERTIES LABELS cpu)
   add_test(NAME mm_model_docs_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_model_docs.py" --root "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_model_docs_test PROPERTIES LABELS cpu)
+  if(TARGET kokoro-g2p)
+    add_library(mm_fake_espeak MODULE core/fake_espeak.cc)
+    if(MSVC)
+      target_compile_options(mm_fake_espeak PRIVATE /utf-8)
+    endif()
+    add_test(NAME mm_kokoro_g2p_test COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/core/kokoro_g2p_test.py"
+      $<TARGET_FILE:kokoro-g2p> $<TARGET_FILE:mm_fake_espeak>)
+    set_tests_properties(mm_kokoro_g2p_test PROPERTIES LABELS cpu)
+  endif()
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)

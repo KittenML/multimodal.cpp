@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/generate \
 
 Send JSON with `model` and `input`. Optional fields include `voice`, `language`, `speed`, `seed`, `stream`, and a model-specific `control` object. Supported models also accept sampler fields such as `temperature`, `top_p`, `top_k`, `max_tokens` and `cfg_scale`. For cloning on supported models, send `reference_audio_b64` and, when required, `reference_text` at the top level.
 
-`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. The speech body limit is 9 MiB. The overall request body limit is 25 MiB.
+`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. A build from source uses the FFmpeg on `PATH`. The speech body limit is 9 MiB. The overall request body limit is 25 MiB.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -88,11 +88,11 @@ Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients.
 
 ### POST /v1/images/edits
 
-Send `image` as a base64 PNG or an ordered array of base64 PNGs. OpenAI clients can upload `multipart/form-data` instead, with one `image` PNG file or several `image[]` files of up to 13.5 MiB each. `mask` is not supported. Some models accept `output_resolution`.
+Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them. OpenAI clients can upload `multipart/form-data` instead, with one `image` file or several `image[]` files of up to 13.5 MiB each. JPEG EXIF orientation is applied, and images may have at most 4096 pixels a side. `mask` is not supported. Some models accept `output_resolution`.
 
 ### POST /v1/clips and /v1/videos
 
-`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. The server infers `task` from the references. For generated audio where supported, set `audio` to true. See the model guides for the references and settings each model accepts.
+`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide; it and `end_image` take base64 PNG or JPEG. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. The server infers `task` from the references. For generated audio where supported, set `audio` to true. See the model guides for the references and settings each model accepts.
 
 ## Streaming
 

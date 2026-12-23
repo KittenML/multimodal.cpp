@@ -309,6 +309,22 @@ def test_installed(executable, root, backend="cpu"):
     assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
     print("PASS installed CPU companion, catalog, FFmpeg and eSpeak paths")
 
+    # Without one in the package, the first FFmpeg on PATH that can run is used.
+    other = root / "other"
+    other.mkdir()
+    (bin_dir / "ffmpeg").replace(other / "ffmpeg")
+    for folder, mode in (("not-executable", 0o644), ("first", 0o755), ("second", 0o755)):
+        (other / folder).mkdir()
+        shutil.copy2(other / "ffmpeg", other / folder / "ffmpeg")
+        (other / folder / "ffmpeg").chmod(mode)
+    searched = dict(env, TEST_FFMPEG=str(other / "first" / "ffmpeg"), PATH=os.pathsep.join(
+        ["", str(other / "missing"), *(str(other / name) for name in ("not-executable", "first", "second")), env["PATH"]]))
+    result = subprocess.run([installed, "run", "voice", "installed", "--device", "cpu", "--stream", "-o", "-", "-q"],
+                            cwd=root, env=searched, capture_output=True, timeout=15)
+    assert (result.returncode, result.stdout, result.stderr) == (0, PCM, b""), result
+    (other / "ffmpeg").replace(bin_dir / "ffmpeg")
+    print("PASS FFmpeg from PATH")
+
     voice_path = bundle / "share" / "multimodal" / "catalog" / "voice.json"
     voice = json.loads(voice_path.read_text(encoding="utf-8"))
     for key in ("backends", "default_on"):
@@ -334,7 +350,7 @@ if __name__ == "__main__":
         runner_dir = Path(sys.argv[0]).parent
         if runner_dir.name == "fake-cpu":
             runtime = runner_dir.with_name("runtime")
-            assert args.ffmpeg == runner_dir.parents[2] / "bin" / "ffmpeg"
+            assert args.ffmpeg == Path(os.environ.get("TEST_FFMPEG", runner_dir.parents[2] / "bin" / "ffmpeg"))
             assert os.environ["AUDIOCPP_ESPEAK_LIBRARY"] == str(runtime / ESPEAK)
             assert os.environ["AUDIOCPP_ESPEAK_DATA"] == str(runtime / "espeak-ng-data")
         if runner_dir.name == "fake":

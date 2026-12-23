@@ -125,7 +125,7 @@ std::string espeak_raw(const std::string & text, const std::string & language, c
         else chunk += encode(U(1, c));
     }
     flush();
-    return std::regex_replace(out, std::regex("\\([a-z-]+\\)"), "");
+    return std::regex_replace(out, std::regex("\\([a-z^-]+\\)"), "");
 }
 
 /// The mapping every language except English gets: the tie-bar digraphs, and nothing else.
