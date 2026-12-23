@@ -1233,6 +1233,7 @@ void HttpSession::enc_read() {
   enc_out_->async_read_some(net::buffer(enc_buf_), [self = shared_from_this()](beast::error_code ec, size_t n) {
     if (!self->enc_out_) return;
     if (n > 0 && !self->closed_) self->emit_audio(std::string(self->enc_buf_.data(), n));
+    if (!self->enc_out_) return;  // a client that reads too slowly was dropped
     if (!ec) return self->enc_read();
     // EOF (or a pipe error): the encoder is finished.
     bool eof = ec == net::error::eof;
@@ -1316,8 +1317,8 @@ void HttpSession::emit_audio(std::string&& b) {
     enqueue(chunk(json{{"type", "audio"}, {"pcm_b64", vc::base64(b)}}.dump() + "\n"));
   else if (sse_)
     enqueue(chunk("data: " + json{{"type", "speech.audio.delta"}, {"audio", vc::base64(b)}}.dump() + "\n\n"));
-  else
-    enqueue(chunk(b));
+  else  // one write may take write_stall_s, so a slow reader gets a large answer in pieces
+    for (size_t at = 0; at < b.size(); at += 1 << 20) enqueue(chunk(b.substr(at, 1 << 20)));
 }
 
 void HttpSession::deliver_event(const json& ev) {
