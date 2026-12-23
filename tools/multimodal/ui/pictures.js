@@ -9,6 +9,8 @@ const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // the page's sides are multiples o
 const PIXELS = 160e6; // the most a video may have in all its frames
 const queue = [];
 let now = null; // the one the model is working on
+// The queue lives in this page only, so the browser asks before a reload or a closed tab loses it.
+addEventListener("beforeunload", event => { if (now || queue.length) event.preventDefault(); });
 
 // Size and length
 const ORDER = ["image", "end_image", "audio"]; // the server lists them by name
