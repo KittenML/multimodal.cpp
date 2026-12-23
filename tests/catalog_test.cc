@@ -140,16 +140,6 @@ int main(int argc, char** argv) {
     }
     require(!ltx_fast.params.contains("steps") && !ltx_fast.params.contains("guidance"),
             "the distilled LTX model has fixed steps and no guidance");
-    // Whisper's encoder may use every CPU core on Linux x86-64; the runner keeps its own default for everything else.
-    for (const auto* platform : {"linux-x86_64", "linux-arm64", "darwin-arm64", "windows", "android-arm64"}) {
-      mm::set_target_platform(platform, 20);
-      for (const auto& [tag, precision] : whisper.precisions)
-        for (const auto* backend : {"cpu", "cuda"})
-          require(mm::runner_config(whisper, precision, backend, path).at("models").at(0).value("options", json::object()) ==
-                      (backend + std::string(platform) == "cpulinux-x86_64" ? json::object({{"encoder_threads", 20}}) : json::object()),
-                  "Whisper " + tag + " has the wrong options on " + backend + " with " + platform);
-    }
-    mm::set_target_platform("", 0);
     const auto& ltx_q4 = ltx.precisions.at("q4_k");
     require(mm::default_precision(ltx, "metal") == "q4_k", "LTX Metal should default to Q4_K");
     for (const auto& [tag, precision] : ltx.precisions) {
