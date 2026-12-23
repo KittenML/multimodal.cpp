@@ -388,6 +388,7 @@
     "Drama3-Small-GGUF/drama3-small-iq3_xxs.gguf": 10460748576,
     "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-bf16.gguf": 7751099872,
     "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-f16.gguf": 7751099872,
+    "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-f32.gguf": 15502189024,
     "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_k.gguf": 2460378720,
     "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q8_0.gguf": 4300629600,
     "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf": 8056388960,
