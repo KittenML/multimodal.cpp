@@ -28,6 +28,9 @@ _GROUPS = {
     **{f"KittenASR-{size}-GGUF/kitten-asr-{size.lower()}-files.gguf":
        (f"KittenASR-{size}-GGUF", [f"{tag}/manifest.json" for tag in ("bf16", "int4", "int8")])
        for size in ("Tiny", "Small-Enhanced", "Medium-Enhanced")},
+    "IndicConformer-600M-GGUF/indic-conformer-600m-files.gguf":  # the engine checks the catalog's revision in these
+        ("IndicConformer-600M-GGUF",
+         [f"{tag}/vc_pack/manifest.json" for tag in ("f32", "bf16", "f16", "q8_0", "q4_k")]),
     "KittenTTS-0.8-GGUF/kitten-tts-0.8-files.gguf": ("KittenTTS-0.8-GGUF", ["phonemizer-data-en.tar"]),
     "KittenTTS-2-GGUF/ternary/kitten-tts-2-ternary-files.gguf":
         ("KittenTTS-2-GGUF/ternary", ["config.json", *_TERNARY, "native/tokenizer.json"]),
