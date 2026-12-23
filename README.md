@@ -191,7 +191,7 @@ Video:
 multimodal pull wan2.2-ti2v-5b
 curl -fsS http://127.0.0.1:8000/v1/clips \
   -H 'Content-Type: application/json' \
-  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","seed":42}' \
+  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red paper kite with a long ribbon tail sways in a deep blue sky above a wide grassy field. Realistic documentary footage, natural colours, soft light.","seed":42}' \
   | jq -r .video_b64 | base64 -d > kite.mp4
 ```
 
