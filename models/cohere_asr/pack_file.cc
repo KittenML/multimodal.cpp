@@ -331,7 +331,7 @@ void PackFile::prefetch(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
   }
   auto next = std::make_shared<std::atomic<size_t>>(0);
   const auto prefetch_pieces = [this, pieces, next, page] {
-    std::vector<uint8_t> scratch(kPrefetchBytes);
+    std::vector<uint8_t> scratch;  // only where the kernel cannot map the pages itself
 #ifdef __APPLE__
     std::vector<char> resident(kPrefetchBytes / page);
 #else
@@ -349,6 +349,7 @@ void PackFile::prefetch(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
           std::all_of(resident.begin(), resident.begin() + count, [](auto entry) { return (entry & 1) != 0; })) {
         continue;
       }
+      scratch.resize(kPrefetchBytes);
       read(at, scratch.data(), bytes);
     }
   };
@@ -359,6 +360,23 @@ void PackFile::prefetch(std::vector<std::pair<uint64_t, uint64_t>> ranges) {
   }
 #else
   (void)ranges;
+#endif
+}
+
+void PackFile::release(const void* data, size_t bytes) {
+#ifdef __linux__
+  const auto* begin = static_cast<const uint8_t*>(data);
+  // Outside a file mapping MADV_DONTNEED would zero the memory.
+  if (!mapped_ || begin < mapped_ || begin + bytes > mapped_ + size_) return;
+  for (auto& thread : prefetchers_) thread.join();
+  prefetchers_.clear();
+  const auto page = static_cast<uintptr_t>(::sysconf(_SC_PAGESIZE));
+  const uintptr_t from = (reinterpret_cast<uintptr_t>(begin) + page - 1) / page * page;
+  const uintptr_t to = reinterpret_cast<uintptr_t>(begin + bytes) / page * page;
+  if (to > from) ::madvise(reinterpret_cast<void*>(from), to - from, MADV_DONTNEED);
+#else
+  (void)data;
+  (void)bytes;
 #endif
 }
 

@@ -162,6 +162,7 @@ Model::Model(const std::filesystem::path& path, int threads, bool exact_attentio
           l.cpu = &w_->packed.emplace_back(
               Packed{vc::cpu::pack_b_nr(static_cast<const float*>(l.w->data), in, out, in, true, 16),
                      l.b ? static_cast<const float*>(l.b->data) : nullptr});
+          pack_->release(l.w->data, ggml_nbytes(l.w));  // the packed copy replaces the file's
         };
         pack(w_->proj_in, kStacked, kDim);
         pack(w_->head_proj, kDim, kHead);
