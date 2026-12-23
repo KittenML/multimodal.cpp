@@ -230,7 +230,7 @@ async function lastFrame(file) {
 
 // Results
 function state(take) {
-  if (now?.take !== take) return "Waiting";
+  if (now?.take !== take) return now && now.take.kind !== take.kind ? `Waiting for the ${now.take.kind === "image" ? "picture" : "video"} to finish` : "Waiting"; // the other screen's job
   if (!now.step) return `${now.cold ? "Loading the model" : "Starting"}, ${clock((performance.now() - now.began) / 1000)}`;
   if (now.step === now.steps) return "Finishing";
   const left = now.step > now.first ? ((now.at - now.since) / (now.step - now.first) * (now.steps - now.step) - (performance.now() - now.at)) / 1000 : 0;

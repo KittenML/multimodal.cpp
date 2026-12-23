@@ -16,7 +16,7 @@ Object.assign(globalThis, {
   grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise(() => {}), params: () => ({}), letters: () => 0, keyOf: id => id,
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
-const {create, pickModel, pickSize} = await import("data:text/javascript," + encodeURIComponent(source));
+const {create, drawStage, pickModel, pickSize} = await import("data:text/javascript," + encodeURIComponent(source));
 const reload = () => { let asked = false; listeners.beforeunload({preventDefault: () => asked = true}); return asked; };
 
 // Every size the page offers is one the model takes: this one wants multiples of 64.
@@ -41,3 +41,13 @@ Object.assign(S, {kind: "video", takes: [], runOn: {}});
 S.video.refs = {};
 await create();
 assert.ok(reload());
+
+// A picture behind a video says what it waits for; the video screen is not the one on show.
+const stage = {contains: () => false};
+Object.assign(globalThis, {current: () => S.takes.at(-1), $: query => query === "img" ? null : query === "#stage" ? stage : element});
+Object.assign(S, {kind: "image", image: {model: "flux", refs: {}}});
+S.manifests.flux = manifest("flux-3-image-klein");
+element.value = "a kite";
+await create();
+await drawStage();
+assert.match(stage.innerHTML, /Waiting for the video to finish/);
