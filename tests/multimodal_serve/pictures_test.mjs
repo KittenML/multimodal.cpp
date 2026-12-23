@@ -13,7 +13,7 @@ let endJob;
 const listeners = {}, element = {value: "a kite", textContent: "", prepend() {}, scrollIntoView() {}, focus() {}, contains: () => false};
 Object.assign(globalThis, {
   $: query => query === "img" ? null : element, document: {getElementById: () => null, createElement: () => ({}), querySelectorAll: () => []}, matchMedia: () => ({matches: false}),
-  addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0, current: () => S.takes.at(-1),
+  addEventListener: (type, listener) => listeners[type] = listener, setInterval: () => 0, current: () => S.takes.at(-1), clock: () => "",
   grow() {}, drawEmpty() {}, select() {}, isCold() {}, manifest: () => new Promise((_, fail) => endJob ??= fail), params: () => ({}), letters: () => 0, keyOf: id => id,
   esc: String, icon: () => "", star: () => "", TONES: 8,
 });
