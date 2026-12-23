@@ -249,7 +249,7 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
 
 httplib::Request build_request(const Model& model, const json& params, const json& inputs,
                                const std::string& prompt, const std::string& task,
-                               const std::string& format, bool stream, std::size_t& input_chars) {
+                               const std::string& format, bool stream, std::size_t& input_chars, int count) {
     httplib::Request request;
     request.method = "POST";
     request.path = model.route;
@@ -281,6 +281,7 @@ httplib::Request build_request(const Model& model, const json& params, const jso
     } else {
         if (model.kind == "video" && !task.empty()) fields["task"] = task == "text-to-video" ? "t2v" : task;
         if (stream) fields["stream"] = true;
+        if (count > 1) fields["n"] = count;
     }
     for (const auto& [role, path] : inputs.items()) {
         if (role == main) continue;
@@ -343,6 +344,16 @@ void summarize_wav(std::string_view head, size_t bytes, GenerationResult& result
 
 }  // namespace
 
+std::string numbered_output(const std::string& output, int index) {
+    if (index == 0) return output;
+    const auto path = file_path(output);
+    auto name = path.stem();
+    name += "-" + std::to_string(index + 1);
+    name += path.extension();
+    const auto numbered = (path.parent_path() / name).u8string();
+    return {numbered.begin(), numbered.end()};
+}
+
 void probe_output(const std::string& output) {
     if (output.empty() || output == "-") return;
     const auto path = file_path(output);
@@ -399,7 +410,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           const std::string& prompt, const std::string& task, std::string output,
                           bool stream, bool json_output, bool verbose, bool progress,
                           const std::function<bool()>& interrupted,
-                          const std::function<bool(std::string_view, int)>& audio_tap) {
+                          const std::function<bool(std::string_view, int)>& audio_tap, int count) {
     const auto format = output_format(model, precision, output, stream);
     const bool speech = model.kind == "speech";
     const bool asr = model.kind == "transcription";
@@ -410,11 +421,12 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     GenerationResult result;
     // An image or a video is streamed for its steps, which the progress line shows.
     auto request = build_request(model, params, inputs, prompt, task, stream_wav ? "pcm" : format,
-                                 speech || asr ? stream : progress, result.input_chars);
+                                 speech || asr ? stream : progress, result.input_chars, count);
 
     httplib::Client client("127.0.0.1", port);
     client.set_connection_timeout(2, 0);
-    client.set_read_timeout(asr ? 4 * 3600 + 20 : 3600, 0);  // the runner allows a recording as long as it lasts
+    // The runner allows a recording as long as it lasts, and each image of several the time of one request.
+    client.set_read_timeout(asr ? 4 * 3600 + 20 : 3600 * count, 0);
     client.set_write_timeout(30, 0);
     client.set_keep_alive(false);
     const auto start = Clock::now();
@@ -468,7 +480,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     size_t bytes = 0;
     int status = 0;
     std::string buffered, audio_header, streamed_text;
-    json media;  // the last event of a streamed image or video
+    auto media = json::array();  // the video, or each image: the completed events of a stream
     bool stream_done = false, media_events = false;
     if (verbose) std::cerr << "http     POST " << request.path << '\n';
     const auto post_start = Clock::now();
@@ -534,7 +546,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                 if (!step) first_step_s = step_s.load(), first_step = done;
                 step = done;
             }
-            if (type.ends_with(".completed")) media = std::move(event);
+            if (type.ends_with(".completed")) media.push_back(std::move(event));
             if (type == "error") throw std::runtime_error(error_field(event, "message", "runner reported a streaming error"));
             if (type == "transcript.text.delta") text_delta(event.value("delta", ""));
             if (type == "transcript.text.snapshot") {
@@ -610,12 +622,30 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
             }
         }
     } else {
-        if (media_events && media.is_null()) throw RunnerConnectionError("runner closed the stream before the result");
-        const auto body = media_events ? std::move(media) : json::parse(buffered, nullptr, false);
-        if (!body.is_object()) throw std::runtime_error("runner returned invalid media JSON");
-        destination.write(media_bytes(body, media_events ? "b64_json" : model.kind == "image" ? "image_b64" : "video_b64"));
+        if (media_events && media.empty()) throw RunnerConnectionError("runner closed the stream before the result");
+        if (!media_events) {
+            auto body = json::parse(buffered, nullptr, false);
+            if (!body.is_object()) throw std::runtime_error("runner returned invalid media JSON");
+            media = count > 1 ? body.value("data", json::array()) : json::array({std::move(body)});
+        }
+        if (media.size() != static_cast<size_t>(count))
+            throw std::runtime_error("runner returned " + std::to_string(media.size()) + " of " + std::to_string(count) + " images");
+        const char* key = media_events || count > 1 ? "b64_json" : model.kind == "image" ? "image_b64" : "video_b64";
+        for (int index = 0; index < count; ++index) {
+            const auto& item = media[static_cast<size_t>(index)];
+            if (index == 0) {
+                destination.write(media_bytes(item, key));
+            } else {
+                Output next(numbered_output(output, index));
+                next.write(media_bytes(item, key));
+                next.finish();
+            }
+            if (count > 1) result.images.emplace_back(numbered_output(output, index), item.at("seed").get<int64_t>());
+        }
         if (params.contains("seed") && params.at("seed") == -1) {
-            if (const auto effective = body.find("effective"); effective != body.end() && effective->contains("seed"))
+            const auto effective = media[0].find("effective");
+            if (count > 1) result.random_seed = result.images.front().second;
+            else if (effective != media[0].end() && effective->contains("seed"))
                 result.random_seed = effective->at("seed").get<int64_t>();
         }
         first_output();

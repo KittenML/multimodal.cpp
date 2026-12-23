@@ -38,6 +38,7 @@ Drop a sound or video file of up to 250 MB, or press **Record** and speak. With 
 
 Describe what you want and press the arrow. The page shows each step while it works.
 
+- **How many**, in **Shape** on the Images screen, makes up to 10 pictures at once, with seeds that follow each other.
 - Add a picture to edit it or to use it as a reference, with models that support this.
 - A finished picture can start a video with **Make a video from it**.
 - A saved picture keeps its model, prompt, seed and settings. Drop or choose it on the Images screen, with nothing in the box, to bring them back. With words or a picture already there, it is added as a picture to work from. The pictures an edit started from are not kept: add them again.

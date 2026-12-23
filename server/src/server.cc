@@ -705,7 +705,12 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (requires_reference && p.reference.empty() && p.image_references.empty())
       return send_error(invalid("image", "a reference image is required"));
 
-    if (body.contains("n") && body["n"] != 1) return send_error(invalid("n", "one output per request is supported"));
+    // One video in a request, or up to 10 images, the limit of the OpenAI API.
+    if (const auto n = body.find("n"); n != body.end() && !n->is_null() && *n != 1) {
+      if (task == "video") return send_error(invalid("n", "one output per request is supported"));
+      if (!n->is_number_integer() || *n < 1 || *n > 10) return send_error(invalid("n", "expected 1 to 10 images"));
+      p.count = n->get<int>();
+    }
     if (body.contains("response_format") && body["response_format"] != "b64_json")
       return send_error(invalid("response_format", "use b64_json for a buffered response"));
 
@@ -797,7 +802,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     picture_ = {{"model", p.model}, {"prompt", p.prompt}};
     if (const auto from = p.image_references.size() + !p.reference.empty(); from) picture_["images"] = from;
   }
-  const int64_t deadline = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
+  const int64_t deadline = t0_ + int64_t(srv_.opt.request_timeout_s) * p.count * 1000000000LL;  // each image has a request's time
   p.deadline_ns = deadline;
   active_ = media_ = true;
   sse_ = stream;
@@ -1412,20 +1417,34 @@ void HttpSession::deliver_done(int status, json info) {
 #ifdef MM_GGML_MEDIA
     if (const auto image = info.find("image_b64"); image != info.end() && !picture_.is_null()) {
       picture_["settings"] = info.value("effective", json::object());
-      vc::add_png_text(image->get_ref<std::string&>(), "multimodal", vc::dump_text(picture_));
+      const auto keep = [&](json& png) { vc::add_png_text(png.get_ref<std::string&>(), "multimodal", vc::dump_text(picture_)); };
+      keep(*image);
+      if (const auto data = info.find("data"); data != info.end())  // several images of one request, each with its seed
+        for (auto& one : *data) {
+          picture_["settings"]["seed"] = one["seed"];
+          keep(one["b64_json"]);
+        }
     }
 #endif
     if (media_ && sse_) {
       if (!headers_sent_) begin_stream("text/event-stream");
       const auto* output = info.contains("image_b64") ? "image_b64" : "video_b64";
-      info["b64_json"] = std::move(info[output]);
+      // As in the OpenAI API, each image has a completed event of its own.
+      auto results = info.contains("data") ? std::move(info["data"]) : json::array({{{"b64_json", std::move(info[output])}}});
+      info.erase("data");
       info.erase(output);
       info["type"] = media_event_ + ".completed";
       info["created_at"] = std::time(nullptr);
-      const auto event = "data: " + vc::dump_text(info) + "\n\n";
-      bytes_ = event.size();
-      // One write may take write_stall_s, so a slow reader gets a large result in pieces.
-      for (size_t at = 0; at < event.size(); at += 1 << 20) enqueue(chunk(event.substr(at, 1 << 20)));
+      bytes_ = 0;
+      for (auto& result : results) {
+        auto completed = info;
+        if (result.contains("seed") && completed.contains("effective")) completed["effective"]["seed"] = result["seed"];
+        completed.update(result);
+        const auto event = "data: " + vc::dump_text(completed) + "\n\n";
+        bytes_ += event.size();
+        // One write may take write_stall_s, so a slow reader gets a large result in pieces.
+        for (size_t at = 0; at < event.size(); at += 1 << 20) enqueue(chunk(event.substr(at, 1 << 20)));
+      }
       enqueue("0\r\n\r\n");
       finish_after_write_ = true;
       log_done(200, "ok");
@@ -1435,7 +1454,7 @@ void HttpSession::deliver_done(int status, json info) {
       active_ = false;
       // OpenAI image clients (the SDK, Open WebUI) read data[0].b64_json.
       if (const auto image = info.find("image_b64"); image != info.end()) {
-        info["data"] = json::array({{{"b64_json", *image}}});
+        if (!info.contains("data")) info["data"] = json::array({{{"b64_json", *image}}});
         info["created"] = std::time(nullptr);
       }
       auto body = vc::dump_text(info);
