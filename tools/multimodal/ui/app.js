@@ -1034,6 +1034,8 @@ document.addEventListener("paste", ({clipboardData: {files}}) => { if (S.kind in
 addEventListener("resize", () => { if (S.menu && (matchMedia("(pointer:fine)").matches || !menu.contains(document.activeElement))) closeMenu(); grow(); });
 matchMedia("(max-width:720px)").addEventListener("change", showVoice); // a phone turned upright has the row again
 addEventListener("hashchange", route);
+// Speech or a transcript being made lives in this page only, so the browser asks before a reload or a closed tab loses it.
+addEventListener("beforeunload", event => { if (S.speech.job || S.transcription.job) event.preventDefault(); });
 // A browser allows six connections to one server. A tab nobody looks at gives its event stream back.
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return follow();
