@@ -121,7 +121,9 @@ async function useDevice(id, device) {
   await refreshing; // it may have asked before this choice
   await refresh();
   // A result and saved settings bring their hardware back with them. Run on is out of sight, so the page says so.
-  note(`Run on is now ${S.runOn[id] ? deviceName(S.runOn[id]) : "Automatic"} for ${S.models.get(id).name}.`);
+  const said = `Run on is now ${S.runOn[id] ? deviceName(S.runOn[id]) : "Automatic"} for ${S.models.get(id).name}.`;
+  note(said);
+  return said;
 }
 async function choose(id) {
   const {kind} = S.models.get(id), at = S[kind];
@@ -866,11 +868,11 @@ async function restore(take, edit) { // the model and settings a result was made
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values};
   if (take.kind === "speech" && !take.cast) S.format = take.format; // a play is always WAV
-  await useDevice(take.model, take.device);
+  const moved = await useDevice(take.model, take.device);
   await choose(take.model);
   if (S.manifests[take.model]) tidy(S.manifests[take.model]);
   const lost = S.manifests[take.model] && [voice, ...(take.cast ?? []).map(line => line.voice)].find(name => gone(S.manifests[take.model], name));
-  if (lost) { if (lost === voice) delete S.values[take.model].voice; note(`The voice ${lost} was deleted.`); }
+  if (lost) { if (lost === voice) delete S.values[take.model].voice; note(`The voice ${lost} was deleted.${moved ? " " + moved : ""}`); }
   drawBox();
   return edit || !lost;
 }
