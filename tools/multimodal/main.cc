@@ -97,7 +97,7 @@ constexpr std::string_view help =
     "  --offload auto|none|SIZE\n"
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
-    "  --stream            -o FILE|-\n\n"
+    "  --stream            --play             -o FILE|-\n\n"
     "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
     "  --max-memory 24GB   --models a,b       --no-ui\n\n"
@@ -114,6 +114,23 @@ bool terminal(FILE* file) {
 
 double elapsed(Clock::time_point start) {
   return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+// Plays a WAV file with what the system has for it, and returns when it is over.
+void play(const fs::path& file) {
+#ifdef _WIN32
+  const char* system = std::getenv("SystemRoot");
+  const std::vector<std::string> player{
+      std::string(system ? system : "C:\\Windows") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-Command",
+      "$ErrorActionPreference = 'Stop'; (New-Object Media.SoundPlayer $env:MULTIMODAL_PLAY).PlaySync()"};
+#else
+  const std::vector<std::string> player{"/bin/sh", "-c",
+      "for player in afplay pw-play paplay aplay; do command -v $player && $player \"$MULTIMODAL_PLAY\" && exit 0; done; exit 1"};
+#endif
+  const auto played = run_tool(player, std::chrono::hours(24), {{"MULTIMODAL_PLAY", utf8(fs::absolute(file))}},
+                               [] { return !interrupted(); });
+  if (played.code != 0 && !interrupted())
+    throw CliError(1, "cannot play " + utf8(file), "check the sound output, or open the file yourself; Linux needs pw-play, paplay or aplay");
 }
 
 void stage(const std::string& name, const std::string& detail, double seconds) {
@@ -379,6 +396,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       throw CliError(1, ex.what(), "see: multimodal show " + model->id);
     }
     if (output.empty() && model->kind != "transcription") output = model->id + "." + format;
+    if (options.play && (model->kind != "speech" || format != "wav" || output == "-"))
+      throw CliError(1, "--play needs speech in a .wav file", "leave out --stream, and use -o with a name that ends in .wav");
     try {
       probe_output(output);
     } catch (const std::exception& ex) {
@@ -668,14 +687,15 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (result.random_seed) json_result["seed"] = *result.random_seed;
     if (!result.text.empty()) json_result["text"] = result.text;
     if (kept) json_result["input"] = options.positional;
-    std::cout << json_result.dump(-1, ' ', false, json::error_handler_t::replace) << '\n';
+    std::cout << json_result.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
   } else if (!result.output_path.empty() && result.output_path != "-") {
-    std::cout << result.output_path << '\n';
+    std::cout << result.output_path << '\n' << std::flush;
   } else if (!result.text.empty()) {
     std::cout << result.text;
     if (result.text.back() != '\n') std::cout << '\n';
   }
-  return 0;
+  if (options.play) play(utf8_path(result.output_path));
+  return options.play && interrupted() ? 130 : 0;
 }
 
 // "-o .srt" and "-o folder/.srt" name only the ending: each recording's own name goes before it.
