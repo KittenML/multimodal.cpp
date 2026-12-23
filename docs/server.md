@@ -15,7 +15,7 @@ serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
 open     http://127.0.0.1:8000
 ```
 
-Open that address in a browser to download and delete models, make speech, pictures and videos, and turn recordings, videos or your microphone into text. The page works offline, shows the command and API request behind each result, and keeps the last 500 results in that browser, and favourites until you delete them. A text becomes one recording with several voices when two or more lines start with the name of a voice, like `Bella: Hello.` It is served only on a loopback address. Turn it off with `--no-ui`.
+Open that address in a browser to download and delete models, make speech, pictures and videos, and turn recordings, videos or your microphone into text. The page works offline, shows the command and API request behind each result, and keeps the last 500 results in that browser, and favourites until you delete them. A text becomes one recording with several voices when two or more lines start with the name of a voice, like `Bella: Hello.` Where the model can, speech plays while it is made and a transcript shows its words as they come; turn either off in the settings on the page. It is served only on a loopback address. Turn it off with `--no-ui`.
 
 The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
 
