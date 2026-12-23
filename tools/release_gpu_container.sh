@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Run package_release.py inside a pinned CUDA or ROCm build image (release CI). Arguments go to package_release.py.
+# Run package_release.py inside a pinned build image (release CI): CUDA, ROCm, or Debian 12 for the Linux CPU
+# packages. Arguments go to package_release.py.
 set -euo pipefail
 
-backend=${MULTIMODAL_BACKEND:?set MULTIMODAL_BACKEND to cuda or rocm}
+backend=${MULTIMODAL_BACKEND:?set MULTIMODAL_BACKEND to cpu, cuda or rocm}
 bash tools/release_linux_deps.sh
 if [[ -n "${CCACHE_DIR:-}" ]]; then
   # Compile cache for every CMake project the runner recipes configure (CMake reads these launcher variables).
