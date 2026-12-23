@@ -306,7 +306,12 @@ function fields(m, set) {
   return out;
 }
 // The request of a result, for a terminal or a program
-const quote = text => /^[\w.:/+-]+$/.test(text) ? text : !/['\n]/.test(text) && !navigator.userAgent.includes("Windows") ? `'${text}'` : `"${String(text).replace(/["\\$`]/g, "\\$&")}"`;
+// Bash expands "!" inside double quotes, so a text with one stays in single quotes.
+const quote = text => /^[\w.:/+-]+$/.test(text) ? text
+  : navigator.userAgent.includes("Windows") || /['\n]/.test(text) && !String(text).includes("!") ? `"${String(text).replace(/["\\$`]/g, "\\$&")}"`
+  : `'${String(text).replaceAll("'", "'\\''")}'`;
+// A text that starts with "-" goes last, after "--": before it, multimodal would read it as an option.
+const said = (text, options) => text.startsWith("-") ? [...options, "--", quote(text)] : [quote(text), ...options];
 function command(take, m) {
   if (take.kind === "transcription") return transcriptCommand(take, m, S.view);
   if (take.kind in PICTURES) return pictureCommand(take, m, S.view);
@@ -315,7 +320,7 @@ function command(take, m) {
     const options = Object.entries(take.set).map(([name, v]) => name === "voice" ? `--voice ${quote(v)}` : m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
     if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
     if (take.device) options.push(`--device ${take.device}`);
-    return ["multimodal run", take.key, quote(take.text), ...options, "-o", "speech." + take.format].join(" ");
+    return ["multimodal run", take.key, ...said(take.text, [...options, "-o", "speech." + take.format])].join(" ");
   }
   const body = {model: take.key, ...take.device && {device: take.device}, input: take.text, response_format: take.format, ...fields(m, take.set)};
   if (take.ref) body.reference_audio_b64 = "...";
@@ -1055,4 +1060,4 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, amend, api, base64, choose, clock, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
+export {$, $$, S, TONES, amend, api, base64, choose, clock, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
