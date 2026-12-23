@@ -14,7 +14,7 @@ Open http://127.0.0.1:8000. A new install has no models: each screen offers one 
 
 ## Speech
 
-Pick a model and a voice, type the text and press the arrow. With models that can stream, speech starts to play while it is made.
+Pick a model and a voice, type the text and press the arrow. With models that can stream, speech starts to play while it is made. Turn that off with **Play while it is made** in the settings.
 
 - Start two or more lines with a voice name, such as `Bella: Hello.`, to read a text with several voices. `[pause:2s]` makes a pause.
 - Models that clone voices copy a recording of one person, from a file or the microphone. 5 to 30 seconds works best. Save the voice to use it again.
@@ -22,11 +22,15 @@ Pick a model and a voice, type the text and press the arrow. With models that ca
 
 ![A saved voice on the Speech screen and a recording made with it](ui/voice.png)
 
+In a model's settings, **Run on** chooses the graphics card or the processor. Turn off **Play while it is made** to hear speech only once all of it is ready.
+
+![A speech model's settings with Run on and Play while it is made](ui/settings.png)
+
 ## Transcribe
 
 ![The Transcribe screen with a finished transcript, a time beside each line](ui/transcribe.png)
 
-Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
+Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. **Show words as they come**, in the settings, turns the live words off. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
 
 ## Images and video
 
@@ -34,8 +38,11 @@ Drop a sound or video file of up to 250 MB, or press **Record** and speak. With 
 
 Describe what you want and press the arrow. The page shows each step while it works.
 
+- **How many**, in **Shape** on the Images screen, makes up to 10 pictures at once, with seeds that follow each other.
 - Add a picture to edit it or to use it as a reference, with models that support this.
 - A finished picture can start a video with **Make a video from it**.
+- A saved picture keeps its model, prompt, seed and settings. Drop or choose it on the Images screen, with nothing in the box, to bring them back. With words or a picture already there, it is added as a picture to work from. The pictures an edit started from are not kept: add them again.
+- To share a picture without its prompt, clear **Keep these settings in the picture** in the settings before you make it. Videos and recordings do not keep their settings.
 - A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** makes the next clip.
 
 ![The Video screen with a finished clip and the one before it](ui/video.png)

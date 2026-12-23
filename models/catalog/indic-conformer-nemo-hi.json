@@ -81,5 +81,5 @@
       "memory_gb_scope": "peak RSS of the FP32 Hindi CTC pack on a Ryzen 5 3600 (2,449 MiB)"
     }
   },
-  "features": {"transcription": "now", "ctc": "now"}
+  "features": {"live_microphone": "partial", "transcription": "now", "ctc": "now"}
 }

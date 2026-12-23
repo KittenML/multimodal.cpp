@@ -1,6 +1,7 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {listed, star} from "./library.js";
+import {textInPieces, transcriptOptions} from "./stream.js";
 
 const RATE = 16000; // what the models listen to
 const LIMIT = 250e6, WHOLE = 750; // bytes one request may hold, and the seconds of sound that this page opens itself
@@ -9,7 +10,7 @@ const wav = (parts, bytes) => new Blob([wavHeader(bytes, RATE), ...parts], {type
 // One transcript, and the work on it
 function begin(name, doing) {
   const at = S.transcription, m = S.manifests[at.model], id = Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), key = keyOf(m.id);
-  const take = {kind: "transcription", tone: letters(name) % TONES, id, text: "", lines: [], key, model: m.id, name: m.name, voice: name, set: params(m), translate: !!S.values[m.id]?.translate, format: name.split(".").pop(), seconds: 0, bars: [], done: false};
+  const take = {kind: "transcription", tone: letters(name) % TONES, id, text: "", lines: [], key, device: S.runOn[m.id], model: m.id, name: m.name, voice: name, set: params(m), translate: !!S.values[m.id]?.translate && translates(m), format: name.split(".").pop(), seconds: 0, bars: [], done: false};
   at.problem = S.file = null;
   at.job = {take, doing, began: performance.now(), stop: new AbortController()};
   S.takes.push(take);
@@ -32,14 +33,17 @@ async function end(take, sound, error) {
 }
 
 const form = (m, take) => Object.entries(fields(m, take.set)).map(([name, v]) => [name, typeof v === "object" ? JSON.stringify(v) : v]);
+const asTheyCome = m => textInPieces(m, tagOf(m.id), S.transcription.stream);
 async function post(take, sound, name) {
   const body = new FormData(), {job} = S.transcription, m = await manifest(take.model);
-  for (const [name, v] of [["model", take.key], ["stream", "true"], ...form(m, take)]) body.append(name, v);
+  const stream = asTheyCome(m), how = Object.entries(transcriptOptions(stream, take.set.timestamps));
+  for (const [name, v] of [["model", take.key], ...take.device ? [["device", take.device]] : [], ...how, ...form(m, take)]) body.append(name, v);
   body.append("file", sound, name);
   isCold(job);
   const response = await api(`/v1/audio/${take.translate ? "translations" : "transcriptions"}`, {body, signal: job.stop.signal});
   let last;
-  for await (const event of eventsOf(response)) last = hear(take, event);
+  if (stream) for await (const event of eventsOf(response)) last = hear(take, event);
+  else last = hear(take, {type: "transcript.text.done", ...await response.json()});
   if (!last) throw {message: "The model stopped before the end.", hint: "Try again, or choose another model."};
 }
 // Returns true for the last event of a transcript.
@@ -128,7 +132,7 @@ function listen(take, m) {
     socket.onmessage = ({data}) => { const event = JSON.parse(data); try { if (hear(take, event)) done(true); } catch { socket.close(); } };
     socket.onclose = () => done(false);
   });
-  socket.onopen = () => { for (const piece of [JSON.stringify({type: "session.config", session: {model: take.key, ...rest, ...times && {timestamp_granularities: [times]}}}), ...early]) socket.send(piece); };
+  socket.onopen = () => { for (const piece of [JSON.stringify({type: "session.config", session: {model: take.key, ...take.device && {device: take.device}, ...rest, ...times && {timestamp_granularities: [times]}}}), ...early]) socket.send(piece); };
   const send = piece => { if (socket.readyState === 1) socket.send(piece); else if (!socket.readyState) early.push(piece); };
   return {send, async finish(signal) {
     signal.addEventListener("abort", () => socket.close());
@@ -170,7 +174,7 @@ export async function record() {
   try { close = await openMic(RATE, data => heard(data), stop); } catch (error) { at.problem = error; return drawDock(); }
   if (!close) return;
   if (at.job) return close(); // a file was dropped before the microphone opened
-  const take = begin("Recording", "Listening"), {job} = at, parts = [], meter = meterOf(RATE), live = take.translate ? null : listen(take, m);
+  const take = begin("Recording", "Listening"), {job} = at, parts = [], meter = meterOf(RATE), live = take.translate || !asTheyCome(m) ? null : listen(take, m);
   job.stop = {abort: stop};
   heard = data => {
     parts.push(Int16Array.from(data, s => Math.max(-1, Math.min(1, s)) * 32767));
@@ -256,6 +260,7 @@ export async function save(take, kind) {
 }
 export function transcriptCommand(take, m, view) {
   const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;
-  if (view === "Command") return ["multimodal run", take.key, quote(file), ...take.translate ? ["--task translate"] : [], ...Object.entries(take.set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")].join(" ");
-  return [`curl ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, `-F file=@${quote(file)}`, ...form(m, take).map(([name, v]) => `-F ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
+  const set = timed && take.set.timestamps === "word" ? {...take.set, timestamps: "segment"} : take.set; // word times would put one word in each subtitle
+  if (view === "Command") return ["multimodal run", take.key, quote(file), ...take.device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")].join(" ");
+  return [`curl ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...take.device ? [`-F device=${take.device}`] : [], `-F file=@${quote(file)}`, ...form(m, take).map(([name, v]) => `-F ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
 }

@@ -37,7 +37,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 - OpenAI-compatible routes: `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`, `/v1/images/edits` and `/v1/videos`, plus `/v1/models` and `/v1/generate`.
 - Runs on x86-64 and ARM64 CPUs, NVIDIA CUDA, AMD ROCm and Apple Metal, on Linux, macOS and Windows, and on Android and iPhone.
 - Many models offer `f32`, `bf16`, `f16`, `q8_0` and `q4_k` weights. Pick one with `model:precision`.
-- Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket.
+- Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket, also as an [OpenAI Realtime transcription session](docs/server.md#openai-realtime-transcription), or from your microphone with `multimodal listen` (Linux and macOS).
 - Voice cloning from a reference clip with Qwen3-TTS Base, OmniVoice, BreezeTTS 2 and Chatterbox Turbo; save a voice once and use it by name. Preset voices for KittenTTS, Kokoro, Qwen3-TTS CustomVoice, VieNeu and others.
 - Use several of a model's own voices in one text with `[voice:NAME]`, add silence with `[pause:1s]`, and hear the result with `--play`.
 - Transcribe long recordings, or several files in one command, with SRT or WebVTT subtitles from models that give times.
@@ -82,6 +82,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -d '{"model":"kokoro","input":"Hello","response_format":"wav"}' \
   -o hello.wav
 ```
+
+Only need Kitten TTS and Kitten ASR? You can [build a smaller package with just those](docs/build.md#kitten-models-only) from source.
 
 ## Run on your hardware
 
@@ -135,7 +137,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`kitten-asr-medium-enhanced`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`kitten-asr-small-enhanced`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
 | Transcription | [`kitten-asr-tiny`](docs/models/kittenasr.md) | bf16, int4, int8 | CPU, CUDA, ROCm, Metal |
-| Transcription | [`nemotron-3.5-asr-streaming`](docs/models/nemotron-asr.md) | f32 | CPU, CUDA |
+| Transcription | [`nemotron-3.5-asr-streaming`](docs/models/nemotron-asr.md) | f32, bf16, f16, q8_0 | CPU, CUDA |
 | Transcription | [`moonshine-streaming-tiny`, `-small`, `-medium`](docs/models/moonshine.md) | f32, bf16, f16, q8_0 | CPU, CUDA, ROCm |
 | Transcription | [`parakeet`](docs/models/parakeet.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
@@ -144,7 +146,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal (`q4_k` only) |
 | Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CUDA |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 

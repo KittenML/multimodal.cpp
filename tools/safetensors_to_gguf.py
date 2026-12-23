@@ -14,7 +14,7 @@ from pathlib import Path
 
 ALIGN = 32
 TYPES = {"F32": 0, "BF16": 30, "I64": 27}  # I64: bookkeeping tensors such as bn.num_batches_tracked
-SIZES = {"F32": 4, "BF16": 2, "I64": 8}  # bytes per element
+SIZES = {"F32": 4, "BF16": 2, "I64": 8, "F16": 2, "Q8_0": 34 / 32}  # bytes per element; Q8_0 is 34 per 32
 
 
 def string(value):
@@ -49,23 +49,23 @@ def main():
     write_gguf(args.out, chosen, kv)
 
 
-def validate_dtypes(chosen):
+def validate_dtypes(chosen, types=TYPES):
     for name, spec, *_ in chosen:
-        if spec["dtype"] not in TYPES:
+        if spec["dtype"] not in types:
             raise SystemExit(f"{name}: unsupported dtype {spec['dtype']}")
         begin, end = spec["data_offsets"]
         if end - begin != math.prod(spec["shape"]) * SIZES[spec["dtype"]]:
             raise SystemExit(f"{name}: {end - begin} bytes do not match {spec['dtype']} shape {spec['shape']}")
 
 
-def write_gguf(output, chosen, kv):
-    validate_dtypes(chosen)
+def write_gguf(output, chosen, kv, types=TYPES):
+    validate_dtypes(chosen, types)
     info, offset = b"", 0
     for name, spec, *_ in chosen:
         begin, end = spec["data_offsets"]
         ne = list(reversed(spec["shape"])) or [1]
         info += string(name) + struct.pack("<I", len(ne)) + b"".join(struct.pack("<Q", n) for n in ne)
-        info += struct.pack("<IQ", TYPES[spec["dtype"]], offset)
+        info += struct.pack("<IQ", types[spec["dtype"]], offset)
         offset += end - begin
         offset += -offset % ALIGN
     head = b"GGUF" + struct.pack("<IQQ", 3, len(chosen), len(kv))

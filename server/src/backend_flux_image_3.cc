@@ -266,8 +266,10 @@ class FluxImageBackend final : public Backend {
       return invalid("images", error.what());
     }
     return queue_.submit(request.deadline_ns, std::move(sink),
-                         [this, prompt = std::move(request.prompt), settings = std::move(settings),
-                          references = std::move(references)] { return generate(prompt, settings, references); }, handle);
+                         [this, count = request.count, prompt = std::move(request.prompt), settings = std::move(settings),
+                          references = std::move(references)]() mutable {
+                           return queue_.images(count, settings, [&] { return generate(prompt, settings, references); });
+                         }, handle);
   }
 
   void cancel(uint64_t handle, int reason) override { queue_.cancel(handle, reason); }

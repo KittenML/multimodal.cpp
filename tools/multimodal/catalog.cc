@@ -772,6 +772,7 @@ std::string validate_request(const Model& model, const json& params, const json&
       if (!error.empty()) return error;
     }
   }
+  if (inputs.is_null()) return {};  // a microphone: no files to ask for
   for (const auto& [role, definition] : model.inputs.items()) {
     if (inputs.contains(role)) continue;
     const auto required_on = definition.value("required_on", std::vector<std::string>{});
@@ -784,7 +785,8 @@ std::string validate_request(const Model& model, const json& params, const json&
   return {};
 }
 
-std::string render_list(const Catalog& catalog, const std::vector<std::string>& pulled, bool show_all) {
+std::string render_list(const Catalog& catalog, const std::vector<std::string>& pulled, bool show_all,
+                        const std::function<bool(const Precision&)>& runnable) {
   std::map<std::string, std::vector<std::string>> installed;
   for (const auto& entry : pulled) {
     const auto colon = entry.find(':');
@@ -802,11 +804,18 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
       if (!show_all && !cached->second.empty() && !contains(cached->second, tag)) continue;
       tags.push_back(tag + (precision.source == "convert" && model->source != "convert" ? " (convert)" : ""));
     }
-    const bool here = std::any_of(model->precisions.begin(), model->precisions.end(),
-                                  [](const auto& entry) { return !entry.second.backends.empty(); });
+    const auto runs = [&](const auto& entry) {
+      return !entry.second.backends.empty() && (!runnable || runnable(entry.second));
+    };
+    const bool here = std::any_of(model->precisions.begin(), model->precisions.end(), runs);
     std::string status = !here ? "other platforms" : model->source == "convert" ? "convert"
                        : model->gated ? "gated" : "available";
-    if (cached != installed.end()) status = "pulled";
+    if (cached != installed.end()) {
+      const bool usable = std::any_of(model->precisions.begin(), model->precisions.end(), [&](const auto& entry) {
+        return (cached->second.empty() || contains(cached->second, entry.first)) && runs(entry);
+      });
+      status = usable ? "pulled" : "pulled, cannot run here";
+    }
     rows.push_back({model->id, model->kind, join(tags), status});
   }
   if (rows.size() == 1 && !show_all) return "No models pulled. See: multimodal list --all\n";
@@ -817,7 +826,12 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
 
 std::string render_loaded(const json& models) {
   if (models.empty()) return "No models loaded.\n";
+  // Which device each row is on matters only when a model has a copy on two.
+  std::set<std::string> ids;
+  for (const auto& model : models) ids.insert(model.value("id", ""));
+  const bool copies = ids.size() < models.size();
   std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "RAM IN USE", "STATE", "UNLOADS IN"}};
+  if (copies) rows.front().push_back("DEVICE");
   for (const auto& model : models) {
     std::string left = "-";
     if (model.contains("expires_in")) {
@@ -827,6 +841,7 @@ std::string render_loaded(const json& models) {
     rows.push_back({model.value("id", ""), format_memory_gb(model.value("memory_gb", 0.0) / gib_in_gb),
                     model.contains("ram_gb") ? format_memory_gb(model.value("ram_gb", 0.0) / gib_in_gb) : "-",
                     model.value("state", ""), std::move(left)});
+    if (copies) rows.back().push_back(model.value("device", ""));
   }
   std::ostringstream out;
   table(out, rows);

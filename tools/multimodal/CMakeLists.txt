@@ -1,4 +1,7 @@
 add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc mcp.cc request.cc runner.cc voices.cc)
+if(NOT WIN32 AND NOT ANDROID)
+  target_sources(multimodal PRIVATE listen.cc)  # their packaged FFmpeg cannot read a microphone yet
+endif()
 if(WIN32)
   # main() gets the ANSI code page without this, so non-ASCII text such as 'Buenos días.' is rejected.
   target_sources(multimodal PRIVATE utf8.manifest)
@@ -42,6 +45,7 @@ mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/voices.js" MM_UI_VOICES)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/pictures.js" MM_UI_PICTURES)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/library.js" MM_UI_LIBRARY)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/cast.js" MM_UI_CAST)
+mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/stream.js" MM_UI_STREAM)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/mic.js" MM_UI_MIC)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/figtree.woff2" MM_UI_FONT)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/kitten.svg" MM_UI_KITTEN)

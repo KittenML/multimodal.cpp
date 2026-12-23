@@ -198,6 +198,8 @@ qwen-native)
   models='stub;qwen_native'; args=("-DMM_QWEN_NATIVE_SDK=$out/sdk/qwen"); L="$out/sdk/qwen/lib"; libs=("$L/libqwen-core.a") ;;
 speech)
   clone https://github.com/nyosegawa/speech.cpp.git d4b53e6091d28e0f127e718aec06eaa433f407dd "$S/speech"
+  git -C "$S/speech" apply -R --check "$repo/tools/speech_asr_bf16_sdk.patch" 2>/dev/null ||
+    git -C "$S/speech" apply "$repo/tools/speech_asr_bf16_sdk.patch"
   cmake -S "$S/speech" -B "$out/b-speech" -G Ninja "$TC" -DCMAKE_BUILD_TYPE=Release "${CPU[@]}" -DBUILD_SHARED_LIBS=OFF
   cmake --build "$out/b-speech" --target speech-static --parallel "$J"
   collect "$out/b-speech" "$out/sdk/speech"

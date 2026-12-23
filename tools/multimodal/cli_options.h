@@ -24,11 +24,13 @@ struct Assignment {
 struct CliOptions {
   std::string command, model, positional, output, device, offload, task;
   bool has_positional = false;
-  std::string host = "127.0.0.1";
+  std::string host = "127.0.0.1", mic;
   int port = 8000;
-  std::string keep_alive = "5m", max_memory = "24GB", models;
+  std::string keep_alive = "5m", max_memory, models;  // max_memory: empty = the default, 24GB
   int threads = 0;
-  bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false, play = false, no_ui = false;
+  int count = 1;  // run -n: how many images
+  bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false, play = false, no_ui = false,
+       list_mics = false;
   std::vector<Assignment> params, inputs;
   std::vector<std::string> more;  // recordings after the first one
 };
@@ -37,7 +39,15 @@ struct Device {
   std::string backend, label, name;
   int index = 0;
   // "iphone" or "iphone:UDID" when the model runs on a connected iPhone (backend is then the phone's metal or cpu).
-  std::string phone;
+  std::string phone{};
+  // For a GPU that a request chose: what CUDA_VISIBLE_DEVICES or HIP_VISIBLE_DEVICES shows its runner. Empty: all.
+  std::string visible{};
+};
+
+// A GPU or the processor of this computer, which a request or the page can choose.
+struct Choice {
+  std::string id, name, uuid;
+  double memory_gb = 0;  // GiB of a graphics card's own memory
 };
 
 CliOptions parse_cli(int argc, char** argv);
@@ -46,6 +56,12 @@ std::filesystem::path utf8_path(std::string_view value);
 std::string utf8(const std::filesystem::path& path);
 // tag (a requested precision) only matters for --device iphone, which uses the phone's CPU for CPU-only precisions.
 Device select_device(const std::string& requested, const Model* model = nullptr, std::string_view tag = {});
+// Each GPU (cuda:N, rocm:N or metal) that this package can use, then "cpu". Asked once.
+const std::vector<Choice>& device_choices();
+// The device that a request names, which has to be one of device_choices().
+Device chosen_device(const std::string& requested);
+// Whether this install has what it takes to run the precision on the device.
+bool runs_on(const Precision& precision, const Device& device);
 // GET /v1/system: the hardware that runs the models, main memory and disk, in GB. What cannot be read is left out.
 json system_info(const Device& device, const std::filesystem::path& home);
 json offload_value(const std::string& value);
