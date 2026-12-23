@@ -80,7 +80,7 @@ def live(port, audio, step, last="input_audio.done", until_closed=False, **sessi
             try:
                 assert stream.read() == b""
             except ConnectionResetError:  # Windows drops a client that did not answer the close with a reset
-                pass
+                assert sys.platform == "win32"
         return events
 
 

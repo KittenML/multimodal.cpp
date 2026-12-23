@@ -1366,7 +1366,7 @@ def page(router):
     models = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}
     # The page compares these with what a model needs.
     system = expect_ok(router.request("/v1/system"))
-    assert system["device"]["id"] == "cpu" and system["device"]["name"] and "memory_gb" not in system["device"], system
+    assert system["device"]["id"] == ("metal" if sys.platform == "darwin" and os.uname().machine == "arm64" else "cpu") and system["device"]["name"] and "memory_gb" not in system["device"], system
     assert system["ram_gb"] > .1 and system["disk_free_gb"] >= 0 and system["models_gb"] >= 0, system
     assert {model["device"] for model in models.values()} == {"cpu"}, models
     voice = models[VOICE]
