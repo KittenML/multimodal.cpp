@@ -2,12 +2,14 @@
 
 import argparse
 import hashlib
+import io
 import json
 import re
 import subprocess
 import time
 import urllib.error
 import urllib.request
+import wave
 from pathlib import Path
 
 
@@ -51,6 +53,26 @@ def post_stream(url, model, audio, **fields):
     raise AssertionError("stream ended without transcript.text.done")
 
 
+def check_long_words(url, model, audio, **fields):
+    """Word times of a recording that takes more than one group of chunks run along the whole recording."""
+    with wave.open(io.BytesIO(audio)) as clip:
+        layout, frames = clip.getparams(), clip.readframes(clip.getnframes())
+    seconds = layout.nframes / layout.framerate
+    repeats = int(300 / seconds) + 1  # a group is at most 8 chunks of 35 seconds
+    joined = io.BytesIO()
+    with wave.open(joined, "wb") as out:
+        out.setparams(layout)
+        out.writeframes(frames * repeats)
+    plain = post(url, model, joined.getvalue(), **fields)
+    timed = post(url, model, joined.getvalue(), response_format="verbose_json",
+                 **{"timestamp_granularities[]": "word"}, **fields)
+    if timed["text"] != plain["text"]:
+        raise AssertionError(f"word timestamps changed the transcript: {plain['text']!r}, {timed['text']!r}")
+    starts = [word["start"] for word in timed["words"]]
+    if starts != sorted(starts) or not seconds * (repeats - 1) < starts[-1] < seconds * repeats:
+        raise AssertionError(f"word times do not run along {seconds * repeats:.2f} seconds: {starts!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
@@ -68,11 +90,12 @@ def main():
     parser.add_argument("--mode", choices=["verbatim", "clean"], default="verbatim")
     parser.add_argument("--auto", action="store_true", help="omit request language")
     parser.add_argument("--stream", action="store_true", help="request stream=true and check the text deltas")
+    parser.add_argument("--long-words", action="store_true", help="also check the word timestamps of a long recording")
     args = parser.parse_args()
     if bool(args.cli) == bool(args.server) or (args.cli and not args.pack):
         parser.error("provide --server, or --cli together with --pack")
-    if args.stream and not args.server:
-        parser.error("--stream needs --server")
+    if (args.stream or args.long_words) and not args.server:
+        parser.error("--stream and --long-words need --server")
     samples = json.loads((args.fixtures / "transcripts.json").read_text(encoding="utf-8"))["samples"]
     for language, filename in {"en": "english.wav", "es": "spanish.wav"}.items():
         if args.language and language not in args.language:
@@ -116,6 +139,8 @@ def main():
                          ensure_ascii=False), flush=True)
         if got != expected:
             raise AssertionError(f"{sample['sample_id']}: expected {expected!r}, got {got!r}")
+        if args.long_words:
+            check_long_words(args.server, args.model, audio, control=control, **fields)
     if args.server:
         fixture = args.fixtures / "english.wav"
         try:
