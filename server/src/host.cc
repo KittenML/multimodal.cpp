@@ -109,6 +109,42 @@ Error split_marks(const std::string& text, std::string voice, std::vector<AudioP
   return {};
 }
 
+void split_long(const std::string& text, size_t limit, const std::string& voice, std::vector<AudioPiece>* parts,
+                std::vector<double>* pauses, std::vector<std::string>* voices) {
+  const auto space = [&](size_t at) { return std::isspace(static_cast<unsigned char>(text[at])) != 0; };
+  if (parts->empty()) {
+    size_t from = 0, to = text.size();
+    while (from < to && space(from)) ++from;
+    while (to > from && space(to - 1)) --to;
+    if (to - from <= limit) return;
+    *parts = {{from, to}};
+    *pauses = {0, 0};
+    *voices = {voice};
+  }
+  const auto in = [](std::string_view signs, char c) { return signs.find(c) != std::string_view::npos; };
+  for (size_t i = 0; i < parts->size(); ++i) {
+    const auto [begin, end] = (*parts)[i];
+    if (end - begin <= limit) continue;
+    size_t sentence = 0, comma = 0, word = 0;
+    for (size_t at = begin + 1; at <= begin + limit; ++at) {
+      if (!space(at)) continue;
+      const char last = in("\"')", text[at - 1]) && at > begin + 1 ? text[at - 2] : text[at - 1];
+      (in(".!?", last) || text[at] == '\n' ? sentence : in(",;:", last) ? comma : word) = at;
+    }
+    size_t cut = sentence ? sentence : comma ? comma : word;
+    if (!cut)  // one very long word: between two characters
+      for (cut = begin + limit; cut > begin + 1 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80;) --cut;
+    size_t next = cut;
+    while (next < end && space(next)) ++next;
+    while (cut > begin && space(cut - 1)) --cut;
+    (*parts)[i] = {begin, cut};
+    if (next == end || !has_words(std::string_view(text).substr(next, end - next))) continue;
+    parts->insert(parts->begin() + i + 1, {next, end});
+    pauses->insert(pauses->begin() + i + 1, 0);
+    voices->insert(voices->begin() + i + 1, std::string((*voices)[i]));
+  }
+}
+
 Error TtsParams::parse(const json& b, TtsParams* p, size_t max_input_chars) {
   auto bad = [](const std::string& param, const std::string& msg) {
     return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error", msg, param);
