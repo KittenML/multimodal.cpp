@@ -1,7 +1,7 @@
 # Z-Image Turbo
 
-Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA GPUs with 24 GB and on
-x86-64 CPUs.
+Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA and AMD GPUs with 24 GB
+and on x86-64 CPUs.
 
 ## Run it
 
@@ -41,4 +41,5 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 - 2048x2048 does not fit a 24 GB card: the request fails with "graph does not fit on the device" (the publisher's
   pipeline with everything on the card runs out of memory there too). 1024x1024 peaks at about 21.2 GB.
 - On 8 cores of an AMD EPYC 9654 a 256x256 picture takes about 25 seconds and 20 GB of RAM.
-- ROCm, Metal, Arm CPUs and Windows are not verified.
+- `f32` needs more than 24 GB of GPU memory; it runs on a CPU.
+- Metal, Arm CPUs and Windows are not verified.
