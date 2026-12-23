@@ -600,7 +600,7 @@ const tool = (name, text, more = "") => `<button type="button" id="tool-${name}"
 function drawPlayer() {
   const take = current(), el = $("#player");
   const seen = take?.kind in PICTURES;
-  el.hidden = !(seen || take?.bars.length) || take.kind !== "speech" && !take.done;
+  el.hidden = !(seen || take?.bars.length) || take.kind !== "speech" && !take.done || seen && S.page === "models"; // a sound can go on playing there; a picture's bar is its own screen's
   el.classList.toggle("seen", seen);
   if (el.hidden) return;
   const menuOf = kind => `data-menu="${kind}" aria-haspopup="dialog" aria-expanded="${S.menu === kind}"`;
@@ -841,7 +841,7 @@ function route() {
   document.title = `${PAGES[S.page][0]} | Multimodal.cpp`;
   $("#create").hidden = S.page === "models";
   $("#models").hidden = S.page !== "models";
-  if (S.page === "models") drawModels(); else show(PAGES[S.page][1]);
+  if (S.page === "models") { drawModels(); drawPlayer(); } else show(PAGES[S.page][1]);
   drawTabs();
 }
 const hush = () => { audio.pause(); endLive(); quiet(); };
