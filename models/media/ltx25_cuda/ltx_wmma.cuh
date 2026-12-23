@@ -4,11 +4,17 @@
 //   gfx12: 8 values, from column lane / 16 * 8 on, and of c the rows lane / 16 * 8 + l.
 // (GPUOpen, "Using the matrix cores of AMD RDNA 4"; LLVM's __builtin_amdgcn_wmma_*.)
 #pragma once
+#include <string>
 template <class T, int N>
 using vec = T __attribute__((ext_vector_type(N)));
 typedef vec<_Float16, 8> h8;
 typedef vec<float, 8> f8;
 
+// The chips of LTX_WMMA below. For any other chip the kernels are compiled empty, so the denoiser must not open there.
+inline bool ltx_wmma_chip(const std::string& name) {
+    const std::string chip = name.substr(0, name.find(':'));  // HIP can add features, for example gfx942:sramecc+
+    return chip == "gfx1100" || chip == "gfx1101" || chip == "gfx1102" || chip == "gfx1200" || chip == "gfx1201";
+}
 #if defined(__gfx1200__) || defined(__gfx1201__)
 #define LTX_WMMA 12
 #elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__)

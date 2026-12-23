@@ -36,10 +36,8 @@ ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, cha
 #ifdef __HIP__
         hipDeviceProp_t card;
         LTX_CK(hipGetDeviceProperties(&card, device));
-        const std::string arch = std::string(card.gcnArchName).substr(0, 7);  // WSL may add features after a colon
-        // The list of LTX_WMMA in ltx_wmma.cuh: for any other card the kernels are compiled empty.
-        if (arch != "gfx1100" && arch != "gfx1101" && arch != "gfx1102" && arch != "gfx1200" && arch != "gfx1201")
-            throw std::runtime_error("no matrix kernels for " + arch);
+        if (!ltx_wmma_chip(card.gcnArchName))
+            throw std::runtime_error(std::string("no matrix kernels for ") + card.gcnArchName);
 #else
         int major, minor;
         LTX_CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));

@@ -233,7 +233,14 @@ static void speed() {
     const NormRope a{q, b, s, s, o, N, N / 2, D}, c{k, b, s, s, x, N, N / 2, D};
     rate("q and k norm, rotation", 0, [&] { ltx_qk_norm_rope_rows<128><<<2 * N, 128>>>(a, c, D); });
 }
+static void test_chips() {
+    for (const char* chip : {"gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx1201:xnack-"})
+        if (!ltx_wmma_chip(chip)) printf("%s is refused\n", chip), ++bad;
+    for (const char* chip : {"", "gfx1030", "gfx1103", "gfx1150", "gfx1151", "gfx942:sramecc+:xnack-", "gfx950", "gfx12010"})
+        if (ltx_wmma_chip(chip)) printf("%s is accepted, but its kernels are empty\n", chip), ++bad;
+}
 int main(int argc, char**) {
+    test_chips();
     test_gemm(2 * 64 + 32, 98, 256, 64, 49);
     test_gemm(2 * 256 + 32, 300, 1024, 128, 150);
     test_widen<block_q8_0>("Q8_0 to F16", GGML_TYPE_Q8_0);
