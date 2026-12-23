@@ -977,7 +977,7 @@ document.addEventListener("change", ({target: el}) => {
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
   else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});
-  else if (S.kind in PICTURES && ["fps", "height", "width"].includes(el.dataset.param)) drawBox(); // Shape, Size and Length follow
+  else if (S.kind in PICTURES && ["fps", "height", "width"].includes(el.dataset.param)) drawVoices(); // Shape, Size and Length follow; redrawing Create would eat the click that ends the typing
   else if (el.dataset.precision) { S.picked[el.dataset.precision] = el.value; drawPulls(); }
   else if (el.dataset.runOn) changeDevice(el.dataset.runOn, el.value);
   const choice = S.menu === "settings" && $("#stream-row"); // the file type and the precision decide whether it shows
