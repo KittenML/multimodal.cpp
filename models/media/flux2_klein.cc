@@ -139,6 +139,8 @@ void upload(const MiniMaxH3Weights& weights, const Slice& slice, std::span<uint8
     for (int64_t i = first; i < first + rows; ++i)
       std::memcpy(staging.data() + size_t((i < slice.rotary ? half_split(i) : i) - first) * unit, source.data + i * stride + offset, unit);
     ggml_backend_tensor_set(slice.target, staging.data(), size_t(first) * unit, size_t(rows) * unit);
+    // Copied: drop the file's pages, or the whole GGUF counts in host memory until the load ends.
+    MiniMaxH3Weights::discard_piece(source.data + first * stride, size_t(rows) * stride);
   }
 }
 
