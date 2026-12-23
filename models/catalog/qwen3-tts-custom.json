@@ -59,7 +59,7 @@
         "dtype": "fp32+fp32-codec",
         "quant": "none",
         "plugin": "qwen3-tts-custom-native",
-        "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
+        "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "default_voice": "ryan",
         "$cpu_platform": {
@@ -90,7 +90,7 @@
         "dtype": "bf16+fp32",
         "quant": "none",
         "plugin": "qwen3-tts-custom-native",
-        "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
+        "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "default_voice": "ryan",
         "$cpu_platform": {
@@ -145,7 +145,7 @@
         "dtype": "q8_0+fp32-codec",
         "quant": "q8_0",
         "plugin": "qwen3-tts-custom-native",
-        "$backend": {"cuda": {"max_inflight": 8, "options": {"max_batch": 8}}, "rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
+        "$backend": {"rocm": {"max_inflight": 8, "options": {"max_batch": 8}}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "default_voice": "ryan",
         "$cpu_platform": {

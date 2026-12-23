@@ -152,7 +152,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Several requests at once
 
-On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait (`q4_k`: one at a time). Send them in parallel; there is nothing to set. Each request beside the first takes about 0.3 GB more GPU memory, and more for a text of several minutes. That memory is free again a few seconds after the last answer. When the card has no room for another request, that request waits for a running one to finish. NVIDIA cards need about 13 GB free for all 8, AMD cards about 8 GB.
+On AMD GPUs, `multimodal serve` speaks up to 8 requests at the same time and lets further ones wait (`q4_k`: one at a time). Send them in parallel; there is nothing to set. Each request beside the first takes about 0.3 GB more GPU memory, and more for a text of several minutes. That memory is free again a few seconds after the last answer. When the card has no room for another request, that request waits for a running one to finish. AMD cards need about 8 GB free for all 8. NVIDIA GPUs, CPUs and Macs speak one request at a time.
 
 The same seed gives the same audio only while no other request is spoken. Requests spoken together are computed in one batch, which changes the rounding and with it the sampled voice frames. To repeat an audio file exactly, send one request at a time.
 
