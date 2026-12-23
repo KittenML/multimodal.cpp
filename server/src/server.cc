@@ -216,6 +216,10 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   std::string encode_;
   int enc_rate_ = 24000;
   std::string wav_pcm_;
+  // A FLAC that was not asked for as a stream is held, so that its header can say how long it is.
+  bool whole_ = false;
+  std::string flac_;
+  uint64_t flac_samples_ = 0;
   vc::EncoderProc enc_;
 #if defined(_WIN32)
   std::optional<net::windows::stream_handle> enc_in_, enc_out_;
@@ -922,6 +926,7 @@ void HttpSession::speech() {
   benchmark_rate_ = p.benchmark_rate;
   encode_.clear();
   wav_pcm_.clear();
+  whole_ = !sse_ && body.value("stream", json()) != true;
   chars_ = int64_t(p.input.size());
   active_ = true;
   done_ = headers_sent_ = finish_after_write_ = false;
@@ -1277,6 +1282,8 @@ void HttpSession::deliver_headers(const json& h) {
 bool HttpSession::start_encoder(const json& h) {
   enc_rate_ = h.value("sample_rate", 24000);
   wav_pcm_.clear();
+  flac_.clear();
+  flac_samples_ = 0;
   enc_q_.clear();
   enc_writing_ = enc_input_done_ = enc_have_done_ = false;
   if (encode_ == "wav") return true;
@@ -1294,7 +1301,8 @@ bool HttpSession::start_encoder(const json& h) {
 void HttpSession::enc_read() {
   enc_out_->async_read_some(net::buffer(enc_buf_), [self = shared_from_this()](beast::error_code ec, size_t n) {
     if (!self->enc_out_) return;
-    if (n > 0 && !self->closed_) self->emit_audio(std::string(self->enc_buf_.data(), n));
+    if (n > 0 && self->whole_ && self->encode_ == "flac") self->flac_.append(self->enc_buf_.data(), n);
+    else if (n > 0 && !self->closed_) self->emit_audio(std::string(self->enc_buf_.data(), n));
     if (!self->enc_out_) return;  // a client that reads too slowly was dropped
     if (!ec) return self->enc_read();
     // EOF (or a pipe error): the encoder is finished.
@@ -1305,7 +1313,13 @@ void HttpSession::enc_read() {
     const bool ok = eof && self->enc_have_done_;
     self->stop_encoder(!ok);
     if (self->closed_ || !self->active_) return;
-    if (ok) return self->finish_tts_ok(self->enc_done_info_);
+    if (ok) {
+      if (!self->flac_.empty()) {
+        vc::set_flac_samples(self->flac_, self->flac_samples_);
+        self->emit_audio(std::exchange(self->flac_, {}));
+      }
+      return self->finish_tts_ok(self->enc_done_info_);
+    }
     self->log_done(500, "error_mid_stream", json{{"code", "encoder_failed"}});
     self->abort_connection();
   });
@@ -1348,6 +1362,7 @@ void HttpSession::deliver_audio(std::string&& b, bool) {
     return;
   }
   if (!encode_.empty()) {
+    flac_samples_ += b.size() / 2;
     enc_q_.push_back(std::move(b));  // no limit: a fast model can be done before FFmpeg is, as with WAV above
     return enc_write_next();
   }
