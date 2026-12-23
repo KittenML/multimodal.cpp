@@ -75,6 +75,9 @@ def main(server):
             assert len(post(port, "a" * 600, response_format="wav")) == 44 + half_a_minute
             if Path("/usr/bin/ffmpeg").exists():
                 assert len(post(port, "a" * 600, response_format="mp3")) > 100_000
+                for text in ("Hello.", "Hello. [pause:1.5s] Bye now."):
+                    flac = post(port, text, response_format="flac")  # STREAMINFO ends with its number of samples
+                    assert flac[:4] == b"fLaC" and int.from_bytes(flac[21:26], "big") % 2**36 == len(post(port, text)) // 2
             for text in ("Hello [pause] there", "Hello [pause:x] there", "Hello [pause:-1s] there", "[1] Hello", "[pause:1" + " " * 300):
                 assert len(post(port, text)) == len(text) * RATE // 20 * 2, "text without a pause changed: " + text
             assert b"no words" in post(port, "[pause:2s] ...", status=400)
