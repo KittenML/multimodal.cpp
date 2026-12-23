@@ -30,7 +30,7 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
 
 ## Smaller builds
 
-Name the runners you want. The package holds only those and their models.
+Name the runners you want. The package holds only those and their models. For example, on Linux ARM64:
 
 ```sh
 bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
@@ -58,7 +58,7 @@ bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
 
 Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. Not every platform has every runner: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless you name `kokoro` or `sano`. The archive name ends in the runner names, such as `-kokoro`.
 
-`--kitten` picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux CUDA and ROCm. Its archive name ends in `-kitten`.
+`--kitten`, used in place of `--only`, picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux CUDA and ROCm. Its archive name ends in `-kitten`.
 
 ## CUDA
 

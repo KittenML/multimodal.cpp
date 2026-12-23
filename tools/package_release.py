@@ -294,7 +294,7 @@ def prune_catalog(stage, runners):
 
 def only_runners(runners, only, key):
     """The runners named by --only, each with its CPU fallback."""
-    wanted = {name for name in only.split(",") if name}
+    wanted = {name.strip() for name in only.split(",")} - {""}
     choices = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
     unknown = sorted(wanted - choices.keys())
     if not wanted or unknown:
@@ -621,8 +621,8 @@ def package(args):
         raise ValueError("android-arm64 packages are CPU only\nhint: pass cpu as the backend")
     if android and (args.runners is not None or args.assemble or args.export_runners):
         raise ValueError("android-arm64 is built as one package\nhint: drop --runners, --assemble and --export-runners")
-    if args.only is not None and args.assemble:
-        raise ValueError("--only cannot be used with --assemble\nhint: drop one of them")
+    if args.only is not None and (args.assemble or args.export_runners):  # its parts would take a full export's name
+        raise ValueError("--only cannot be used with --assemble or --export-runners\nhint: drop one of them")
     # Android has one package per ABI, named without a backend: multimodal-VERSION-android-arm64.tar.gz.
     key = args.platform if android else f"{args.platform}-{args.backend}"
     manifest = json.loads((ROOT / "packaging/runners.json").read_text())

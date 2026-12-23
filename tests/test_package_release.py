@@ -1,5 +1,6 @@
 """Check that a --kitten or --only package offers what its runners can run, and no more."""
 
+from argparse import Namespace
 import json
 from pathlib import Path
 import shutil
@@ -8,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_glibc_floor
-from package_release import KITTEN_RUNNERS, ROOT, archive_basename, needs_espeak, only_runners, prune_catalog
+from package_release import KITTEN_RUNNERS, ROOT, archive_basename, needs_espeak, only_runners, package, prune_catalog
 
 
 platforms = json.loads((ROOT / "packaging/runners.json").read_text(encoding="utf-8"))["platforms"]
@@ -99,6 +100,7 @@ assert archive_basename("v1", "linux-x64-cuda", kokoro, False, "kokoro") == "mul
 both = only_runners(cuda, "whisper,kokoro,", "linux-x64-cuda")
 assert archive_basename("v1", "linux-x64-cuda", both, False, "whisper,kokoro,").endswith("-cuda-kokoro+whisper")
 assert archive_basename("v1", "linux-x64-cuda", cuda, True, None) == "multimodal-v1-linux-x64-cuda-kitten"
+assert only_runners(cuda, "kokoro, whisper", "linux-x64-cuda") == both
 # On macOS Metal some runners exist only as CPU fallbacks.
 metal = only_runners(package_runners("macos-arm64-metal"), "sano", "macos-arm64-metal")
 assert [(name, backend) for name, _, backend in metal] == [("sano", "cpu")]
@@ -115,6 +117,16 @@ for only, unknown in (("kokoro,nope", "nope"), ("", "(none)"), ("kitten2", "kitt
     assert message.startswith(f"unknown runner {unknown} for linux-x64-cpu\nhint: choose from kokoro, "), message
 assert refusal("windows-x64-cpu", "turbo").endswith("hint: pass --only ggml-tts,turbo")
 assert len(only_runners(package_runners("windows-x64-cpu"), "turbo,ggml-tts", "windows-x64-cpu")) == 2
+
+# Runner parts of a smaller package would take a full export's name, and assembling takes no choice.
+for option in ("assemble", "export_runners"):
+    args = dict(platform="linux-x64", backend="cpu", only="kokoro", runners=None, assemble=None, export_runners=None)
+    try:
+        package(Namespace(**args | {option: Path("parts")}))
+    except ValueError as error:
+        assert str(error).startswith("--only cannot be used with"), error
+    else:
+        raise AssertionError(f"--only with {option} was accepted")
 
 # The build page lists every runner.
 page = (ROOT / "docs/build.md").read_text(encoding="utf-8")
