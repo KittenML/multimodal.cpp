@@ -155,7 +155,7 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
             try {
                 m.check_room();
                 {
-                    const Limit limit(60);  // it reads 1.8 GB
+                    const Limit limit(30 + 1.8e9 / 2e7);  // it reads 1.8 GB, and a disk with 20 MB/s is not stuck
                     m.prepare(c, vc.data(), ac.data());
                 }
                 m.check_room();
@@ -239,5 +239,6 @@ void ltx25_dit_release(ltx25_dit* d) {
     });
 }
 int ltx25_dit_for_small_cards(const ltx25_dit* d) { return d->m->streams(); }
+int ltx25_dit_weights(const ltx25_dit* d) { return d->m->type(); }
 const char* ltx25_dit_message(const ltx25_dit* d) { return d->message.c_str(); }
 void ltx25_dit_close(ltx25_dit* d) { delete d; }

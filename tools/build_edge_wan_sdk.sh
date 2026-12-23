@@ -337,7 +337,7 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # a card that can hold every part, 0 never keeps every part loaded.
     patches+=(edge_ltx_large_card.patch)
     # WSL2: a step of our denoiser can get stuck beside another program that uses the card. `multimodal serve` and `run`
-    # repeat the clip then (ED_LTX_STUCK_EXIT, ED_LTX_FUSED_DIT=next), so auto turns it on there, except for Q4_K.
+    # repeat the clip then (ED_LTX_STUCK_EXIT, ED_LTX_FUSED_DIT=next), so auto turns it on there for Q8_0.
     patches+=(edge_ltx_fused_wsl.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;

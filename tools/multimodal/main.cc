@@ -609,7 +609,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     try {
       request();
     } catch (const RunnerConnectionError&) {
-      if (interrupted() || !runner_stuck(runner)) throw;
+      if (interrupted() || model->kind != "video" || !runner_stuck(runner)) throw;
       std::cerr << runner_stuck_warning;
       run.environment["ED_LTX_FUSED_DIT"] = "next";
       runner = start_runner(precision.runner, path, run);
