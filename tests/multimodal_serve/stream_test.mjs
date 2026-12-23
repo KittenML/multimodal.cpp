@@ -27,9 +27,9 @@ for (const times of [undefined, "none"]) assert.deepEqual(transcriptOptions(fals
 assert.ok(!watching(...tiny, false));
 assert.ok(watching(...buffered, false) && watching(...sounds, false));
 
-// Cohere refuses word times in pieces, so the page asks for segments at first, and for words only in one answer.
+// Cohere refuses word times in pieces: it is asked for them in one answer, and then shows no switch.
 const cohere = model("cohere-transcribe-2.0"), nemotron = model("nemotron-3.5-asr-streaming");
-for (const id of ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"]) assert.equal(model(id)[0].params.timestamps.values[0], "segment");
+assert.ok(!switchShown(...cohere, "txt", "word") && switchShown(...cohere, "txt", "segment"));
 assert.ok(textInPieces(...cohere, true, "segment") && !textInPieces(...cohere, true, "word"));
 assert.ok(textInPieces(...nemotron, true, "word")); // its words come with the pieces
 assert.ok(!textInPieces(...sounds, true)); // a model without the switch is asked for one answer: AST refuses pieces

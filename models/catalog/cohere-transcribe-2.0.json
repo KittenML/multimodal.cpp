@@ -24,7 +24,7 @@
       "server": "control.transcript_mode"
     },
     "beam_size": {"type": "int", "min": 1, "max": 8, "default": 1, "server": "beam_size"},
-    "timestamps": {"type": "enum", "values": ["segment", "word"], "server": "timestamp_granularities[]"},
+    "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"},
     "align_text": {"type": "string", "server": "control.align_text"},
     "vad": {"type": "bool", "default": false, "server": "vad"}
   },
