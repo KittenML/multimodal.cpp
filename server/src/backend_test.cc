@@ -11,6 +11,7 @@
 #include "host.h"
 #ifdef MM_GGML_MEDIA
 #include "buffered_media_queue.h"
+#include "latent_preview.h"
 #include "util.h"
 #endif
 
@@ -228,14 +229,15 @@ class TestImageBackend final : public Backend {
   json stats() override { return json::object(); }
   Error start_media(MediaParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     const int steps = p.settings.value("steps", 4);
-    return queue_.submit(p.deadline_ns, std::move(sink), [this, steps, prompt = std::move(p.prompt)] {
+    return queue_.submit(p.deadline_ns, std::move(sink), [this, steps, preview = p.preview, prompt = std::move(p.prompt)] {
       cancelled_ = false;
       queue_.interrupt_if_cancelled();
       for (int step = 0; step < steps; ++step) {
         if (prompt == "fail " + std::to_string(step)) throw std::runtime_error("the test image failed");
         if (cancelled_) throw std::runtime_error("cancelled");
         std::this_thread::sleep_for(step_);
-        queue_.progress(step + 1, steps);
+        const std::vector<float> latent(32 * 3 * 2, 0.0f);  // 3 x 2 pixels, to run the real preview code
+        queue_.progress(step + 1, steps, preview ? preview_png(latent.data(), 6, 3, 2, kFluxPreview) : std::string{});
       }
       return json{{"image_b64", base64(prompt == "big" ? std::string(3 << 20, 'x') : prompt)}, {"format", "png"}, {"effective", {{"steps_run", steps}}}};
     }, handle);

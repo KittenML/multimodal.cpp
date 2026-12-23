@@ -32,6 +32,7 @@ if ($Backend -eq 'cpu') {
 }
 Copy-Item (Join-Path $PSScriptRoot 'edge_wan_unipc.hpp') (Join-Path $source 'src/dit_models/components/scheduler/wan_unipc.hpp')  # Wan's solver
 $patches += 'edge_wan_unipc.patch'
+$patches += 'edge_wan_step_latent.patch'  # every step's latent estimate, for previews
 foreach ($patch in $patches) {
     Invoke-BuildCommand git @('-C', $source, 'apply', (Join-Path $PSScriptRoot $patch))
 }

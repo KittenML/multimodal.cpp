@@ -1,4 +1,5 @@
 #include "buffered_media_queue.h"
+#include "latent_preview.h"
 #include "ltx_weights.h"
 #include "offload_option.h"
 #include "util.h"
@@ -19,6 +20,7 @@ extern "C" {
 #include <cstdlib>
 #include <cmath>
 #include <future>
+#include <mutex>
 #include <stdexcept>
 
 namespace vc {
@@ -427,8 +429,8 @@ class EdgeVideoBackend final : public Backend {
     return worker_.submit(args.deadline_ns, std::move(sink),
                           [this, prompt = std::move(args.prompt), settings = std::move(settings),
                            reference = std::move(reference), end_reference = std::move(end_reference),
-                           audio = std::move(audio)]() mutable {
-                            return run(prompt, settings, reference, end_reference, audio);
+                           audio = std::move(audio), preview = args.preview]() mutable {
+                            return run(prompt, settings, reference, end_reference, audio, preview);
                           }, handle);
   }
 
@@ -487,7 +489,7 @@ class EdgeVideoBackend final : public Backend {
   }
 
   json run(const std::string& prompt, const json& settings, ReferenceImage& reference, ReferenceImage& end_reference,
-           const ReferenceAudio& audio) {
+           const ReferenceAudio& audio, bool preview) {
     ed_video_generation_params_t params{};
     ed_video_generation_params_init(&params);
     params.prompt = prompt.c_str();
@@ -540,13 +542,37 @@ class EdgeVideoBackend final : public Backend {
     params.frames_ready = [](const ed_video_t* frames, void* start) { (*static_cast<decltype(encode)*>(start))(*frames); };
     params.frames_ready_user_data = &encode;
 #endif
+    // The middle frame of each step's latent, drawn on the generating thread; the watch below sends it with the step.
+    struct Latest {
+      std::mutex mutex;
+      std::string picture;
+    } latest;
+#ifdef ED_STEP_LATENT
+    if (preview && !ltx_) {  // shortcut: no LTX previews, fit its factors once a test machine holds its weights
+      params.sample.step_latent = [](const float* latent, const int64_t ne[4], void* data) {
+        if (ne[3] != kWanPreview.channels) return;
+        const size_t frame = size_t(ne[0] * ne[1]), frames = size_t(ne[2]);
+        auto picture = preview_png(latent + frames / 2 * frame, frame * frames, int(ne[0]), int(ne[1]), kWanPreview);
+        auto& latest = *static_cast<Latest*>(data);
+        const std::lock_guard lock(latest.mutex);
+        latest.picture = std::move(picture);
+      };
+      params.sample.step_latent_user_data = &latest;
+    }
+#endif
     // The engine counts its steps and has no callback, so they are read while it works.
     std::promise<void> finished;
     auto watch = std::async(std::launch::async, [&, done = finished.get_future()] {
       for (int last = 0; done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;) {
         const int step = ed_context_progress_current_step(context_.get());
         const int steps = ed_context_progress_total_steps(context_.get());
-        if (step > last && step <= steps) worker_.progress(last = step, steps);
+        if (step <= last || step > steps) continue;
+        std::string picture;
+        {
+          const std::lock_guard lock(latest.mutex);
+          picture.swap(latest.picture);
+        }
+        worker_.progress(last = step, steps, std::move(picture));
       }
     });
     // Ends the watch before its future is destroyed, which waits for it, also when the engine throws.

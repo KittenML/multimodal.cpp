@@ -412,8 +412,8 @@ def routing(router):
         "model": "ltx", "task": "flf2v", "prompt": "flowers", "inputs": first_frame,
     }), 400)
     assert "missing required input 'end_image'" in err["message"], err
-    steps = expect_ok(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "params": {"stream": True}}))
-    assert steps["request"]["stream"] is True, steps
+    steps = expect_ok(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "params": {"stream": True, "preview": True}}))
+    assert steps["request"]["stream"] is True and steps["request"]["preview"] is True, steps
     err = expect_error(router.request("/v1/generate", {
         "model": "whisper:whole", "inputs": {"audio": "UklGRg=="}, "params": {"stream": True},
     }), 400)

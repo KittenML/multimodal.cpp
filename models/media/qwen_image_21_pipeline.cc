@@ -841,9 +841,10 @@ struct QwenImage21Pipeline::Model {
 
   std::vector<float> denoise(const DenoiseCondition& positive, const DenoiseCondition* negative,
                              float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
-                             const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
+                             const std::function<void()>& check_cancel, const std::function<void(int)>& step_done,
+                             const std::function<void(std::span<const float>)>& preview) const {
     if (flash_attention && !transformer.uses_mapped_blocks())
-      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel, step_done);
+      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel, step_done, preview);
     const int steps = int(sigmas.size()) - 1;
     const int64_t image_tokens = positive.sequence.image_tokens;
     const int64_t target_tokens = positive.sequence.target_tokens;
@@ -1015,6 +1016,8 @@ struct QwenImage21Pipeline::Model {
     std::vector<float> start(image_latents.begin(), image_latents.end());
     std::transform(start.begin(), start.end(), start.begin(), bf16);
     set(image, start.data());
+    std::vector<float> previous;  // the target's latents before the running step, for previews
+    if (preview) previous.assign(start.end() - target_tokens * 64, start.end());
     const auto frozen = qwen_image_21_timestep(0.0f);
     ggml_backend_tensor_set(timesteps, frozen.data(), sizeof(frozen), sizeof(frozen));
     for (int step = 0; step < steps; ++step) {
@@ -1028,6 +1031,7 @@ struct QwenImage21Pipeline::Model {
       if (step > 0 && cached) {
         compute(backend, cached);
         ggml_backend_tensor_copy(cached_next, target);
+        if (preview) show(preview, target, previous, sigmas[step], sigmas[step + 1]);
         if (step_done) step_done(step + 1);
         continue;
       }
@@ -1059,6 +1063,7 @@ struct QwenImage21Pipeline::Model {
         compute(backend, graph);
       }
       ggml_backend_tensor_copy(next, target);
+      if (preview) show(preview, target, previous, sigmas[step], sigmas[step + 1]);
       if (step_done) step_done(step + 1);
     }
     return read_floats(target);
@@ -1069,7 +1074,8 @@ struct QwenImage21Pipeline::Model {
   // own graph over a shared workspace, so its weights can be resident or arrive in the streaming slot just before it runs.
   std::vector<float> denoise_split(const DenoiseCondition& positive, const DenoiseCondition* negative,
                                    float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
-                                   const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
+                                   const std::function<void()>& check_cancel, const std::function<void(int)>& step_done,
+                                   const std::function<void(std::span<const float>)>& preview) const {
     const int steps = int(sigmas.size()) - 1;
     const int64_t target_tokens = positive.sequence.target_tokens;
     const int64_t reference_tokens = positive.sequence.image_tokens - target_tokens;
@@ -1171,6 +1177,8 @@ struct QwenImage21Pipeline::Model {
     if (negative) upload_prefix_input(prompts.back(), *negative);
     if (reference) set(reference, image_latents.data());
     set(target, image_latents.data() + reference_tokens * 64);
+    std::vector<float> previous;  // the target's latents before the running step, for previews
+    if (preview) previous.assign(image_latents.begin() + reference_tokens * 64, image_latents.end());
     const auto frozen = qwen_image_21_timestep(0.0f);
     set(prefix.timestep, frozen.data());
     const auto submit = [&](ggml_cgraph* work) {
@@ -1207,6 +1215,7 @@ struct QwenImage21Pipeline::Model {
       }
       submit(end);
       ggml_backend_synchronize(backend);
+      if (preview) show(preview, target, previous, sigmas[step], sigmas[step + 1]);
       if (step_done) step_done(step + 1);
     }
     memory->ran(graphs);
@@ -1235,6 +1244,30 @@ struct QwenImage21Pipeline::Model {
     for (size_t pixel = 0; pixel < tokens; ++pixel)
       for (size_t channel = 0; channel < 64; ++channel)
         latents.push_back((encoded[channel * tokens + pixel] - latent_mean[channel]) / latent_std[channel]);
+  }
+
+  // [64][rows][columns] as the VAE decoder takes it, from 64 normalized values per latent pixel.
+  std::vector<float> vae_input(std::span<const float> latents) const {
+    const size_t plane = latents.size() / 64;
+    std::vector<float> planar(latents.size());
+    for (size_t channel = 0; channel < 64; ++channel)
+      for (size_t pixel = 0; pixel < plane; ++pixel)
+        planar[channel * plane + pixel] = latents[pixel * 64 + channel] * latent_std[channel] + latent_mean[channel];
+    return planar;
+  }
+
+  // The finished latent as the step from sigma `from` to sigma `to` expects it. The sampler walks a straight line,
+  // x(sigma) = clean + sigma * velocity, so x before and after the step give `clean`, and the graphs stay as they are.
+  void show(const std::function<void(std::span<const float>)>& preview, ggml_tensor* latents, std::vector<float>& previous,
+            float from, float to) const {
+    if (from == to) return;  // given sigmas may repeat: nothing moved
+    auto clean = read_floats(latents);
+    for (size_t i = 0; i < clean.size(); ++i) {
+      const float now = clean[i];
+      clean[i] += (now - previous[i]) * to / (from - to);
+      previous[i] = now;
+    }
+    preview(vae_input(clean));
   }
 
   std::vector<uint8_t> decode(std::span<const float> latents, int width, int height) const {
@@ -1271,11 +1304,7 @@ struct QwenImage21Pipeline::Model {
     }
     const auto placement = place_vae(data.get(), graphs);
     const size_t plane = size_t(width) * height;
-    std::vector<float> planar(latents.size());
-    for (size_t channel = 0; channel < 64; ++channel)
-      for (size_t pixel = 0; pixel < plane; ++pixel)
-        planar[channel * plane + pixel] = latents[pixel * 64 + channel] * latent_std[channel] + latent_mean[channel];
-    set(input, planar.data());
+    set(input, vae_input(latents).data());
     for (auto* graph : graphs) compute(backend, graph);
     if (memory) memory->ran(graphs);
     const auto rgba = read_floats(output);
@@ -1358,7 +1387,8 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
                                                 std::span<const QwenImage21Reference> references, int output_resolution,
                                                 std::optional<std::string_view> negative_prompt, float guidance_scale,
                                                 std::span<const float> sigmas, const QwenImage21Prompt& prepared,
-                                                const std::function<void(int)>& step_done) const {
+                                                const std::function<void(int)>& step_done,
+                                                const std::function<void(std::span<const float>)>& preview) const {
   if (prompt.empty() || width < 32 || height < 32 || width > 1024 || height > 1024 ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
@@ -1449,7 +1479,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   if (negative_tokens) negative = condition(*negative_tokens, prepared.negative);
   phase("text");
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas);
-  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel, step_done);
+  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel, step_done, preview);
   phase("denoise");
   check_cancel();
   auto rgba = model_->decode(latents, grid_width, grid_height);

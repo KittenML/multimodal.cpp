@@ -641,6 +641,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
     if (const auto refused = vc::refused_media_field(body, task)) return send_error(invalid(refused->first, refused->second));
     if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
+    if (const auto value = body.find("preview"); value != body.end() && !value->is_null()) p.preview = value->get<bool>();
+    if (p.preview && !stream) return send_error(invalid("preview", "previews are sent with progress events: set stream to true"));
     p.model = body.value("model", srv_.host->sole_media_model(task));
     p.prompt = body.value("prompt", "");
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));

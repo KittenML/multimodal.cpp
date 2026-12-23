@@ -30,6 +30,7 @@ int main() {
                        {"mask", nullptr}, {"task", "t2i"}});
     accepted("image", {{"stream", true}});
     accepted("video", {{"stream", true}});
+    accepted("video", {{"stream", true}, {"preview", true}});
 
     refused("image", "num_inference_steps", 50, "Accepted fields: model, prompt, image, size,");
     refused("image", "true_cfg_scale", 4, "'true_cfg_scale' is not a field of an image request");
@@ -45,6 +46,7 @@ int main() {
     refused("image", "strength", 0.5, "is not a field of an image request");
     refused("video", "quality", "high", "is not a field of a video request");
     refused("video", "stream", "yes", "expected true or false");
+    refused("image", "preview", "yes", "expected true or false");
   } catch (const std::exception& error) {
     std::cerr << "error: " << error.what() << '\n';
     return 1;

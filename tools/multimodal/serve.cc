@@ -889,7 +889,7 @@ constexpr size_t max_reference_bytes = (18u << 20) * 3 / 4;
 json image_form(const httplib::Request& request) {
     constexpr std::string_view typed[] = {"n", "width", "height", "steps", "seed", "noise_seed", "guidance_scale",
                                           "min_generation_area", "output_resolution", "prompt_upsampling", "boxes",
-                                          "flow_shift", "sigmas", "stream", "output_compression"};
+                                          "flow_shift", "sigmas", "stream", "preview", "output_compression"};
     json body = json::object(), images = json::array();
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
@@ -1216,6 +1216,11 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
             fields[key] = std::move(*found);
             params.erase(found);
         }
+    }
+    // Only image and video progress can carry previews; the runner checks the value.
+    if (auto found = params.find("preview"); found != params.end() && (model.kind == "image" || model.kind == "video")) {
+        fields["preview"] = std::move(*found);
+        params.erase(found);
     }
     if ((fields.contains("stream") && !fields["stream"].is_boolean()) ||
         (fields.contains("response_format") && !fields["response_format"].is_string()) ||

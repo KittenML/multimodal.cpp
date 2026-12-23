@@ -60,7 +60,10 @@ class FluxImage3Pipeline {
   FluxImage3Output generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                             std::span<const FluxImage3Reference> references,
                             const std::function<void()>& check_cancel, std::span<const float> fixed_noise = {},
-                            float flow_shift = 16.0f, const std::function<void(int)>& step_done = {}) const;
+                            float flow_shift = 16.0f, const std::function<void(int)>& step_done = {},
+                            // Before step_done: the finished latent as this step expects it, laid out as the VAE decoder takes
+                            // it ([32][height / 8][width / 8]). Empty: not computed.
+                            const std::function<void(std::span<const float>)>& preview = {}) const;
 
  private:
   struct Model;
