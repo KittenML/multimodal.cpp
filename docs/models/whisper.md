@@ -126,6 +126,14 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=whisper-large-v3-turbo:q8_0 -F file=@speech.wav -F response_format=text
 ```
 
+### CPU threads
+
+On a Linux x86-64 CPU with more than 4 cores, Whisper uses up to one thread per core while nothing else runs, and gives threads back when other programs need the CPU. On Intel CPUs with fast and slow cores it uses about three quarters of the cores, or 4 threads if there are fewer than 16 cores. The CPU limit of a container or service also limits the threads, but not below 4. On Windows, macOS and Linux Arm computers it uses 4 threads. `--threads` sets a fixed number instead.
+
+```sh
+multimodal run whisper-large-v3-turbo speech.wav --device cpu --threads 8
+```
+
 ### Word timestamps
 
 Request start and end times for each word in verbose JSON. The first such request loads a second copy of the model for alignment, which stays loaded. It needs free device memory (host memory on CPU) for the model file plus 1 GiB, about 2.5 GiB for F16, and `multimodal serve` does not count it when it plans memory for other models. If it does not fit, the request fails and other requests keep working. Word timestamps do not use VAD, and `vad=true` with them is refused. Android and iOS need the load option below. Word timestamps remain unverified on ROCm.
