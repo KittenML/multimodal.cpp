@@ -329,6 +329,10 @@ def test(executable, root):
     assert result.stderr.endswith(b"error: not transcribed: talks/two.wav\n"), result.stderr
     assert result.stderr.count(b"loaded ") == 1, result.stderr
     assert sorted(path.name for path in (root / "texts").iterdir()) == ["one.text", "ref.text", "three.text"]
+    if os.name != "nt":
+        (root / "linked").symlink_to(root, target_is_directory=True)
+        assert b"two recordings would be written to" in cli("whisper", "ref.wav", "linked/ref.wav", "-o", ".text", code=1).stderr
+        (root / "linked").unlink()
     with (root / "huge.wav").open("wb") as huge:
         huge.truncate(257 << 20)
     for args, said in ((["whisper", *talks, "-o", "all.srt"], b"cannot share the output 'all.srt'"),
@@ -368,13 +372,13 @@ def test(executable, root):
         ours, theirs = pty.openpty()
         result = subprocess.run([executable, "run", "video", "a kite", "-o", "steps.mp4", "--device", "cpu"],
                                 timeout=15, **dict(options, stderr=theirs))
-        os.close(theirs)
         shown = b""
-        while select.select([ours], [], [], 0)[0]:
+        while select.select([ours], [], [], 0)[0]:  # read first: macOS blocks the close until the output is read
             try:
                 shown += os.read(ours, 65536)
             except OSError:
                 break
+        os.close(theirs)
         os.close(ours)
         assert result.returncode == 0 and (root / "steps.mp4").read_bytes() == MP4, shown
         assert b"[========--------]" in shown and b"step 2 of 4" in shown, shown
@@ -510,14 +514,14 @@ def test_installed(executable, root, backend="cpu"):
     bin_dir.mkdir(parents=True)
     installed = bin_dir / "multimodal"
     shutil.copy2(executable, installed)
-    shutil.copy2(shutil.which("true") or "/bin/true", bin_dir / "ffmpeg")
+    shutil.copy(shutil.which("true") or "/bin/true", bin_dir / "ffmpeg")  # copy2 cannot copy macOS system file flags
     shutil.copytree(root / "catalog", bundle / "share" / "multimodal" / "catalog")
     runner_dir = bundle / "libexec" / "multimodal" / "fake-cpu"
     runner_dir.mkdir(parents=True)
     shutil.copy2(root / "multimodal-server", runner_dir / "multimodal-server")
     default_runner = runner_dir.with_name("fake")
     default_runner.mkdir()
-    shutil.copy2(shutil.which("false") or "/bin/false", default_runner / "multimodal-server")
+    shutil.copy(shutil.which("false") or "/bin/false", default_runner / "multimodal-server")
     runtime = runner_dir.with_name("runtime")
     (runtime / "espeak-ng-data").mkdir(parents=True)
     (runtime / ESPEAK).touch()
@@ -581,6 +585,7 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory(prefix="multimodal-cli-routes-") as temp:
             executable = str(Path(sys.argv[1]).resolve())
-            test(executable, Path(temp))
-            test_mcp(executable, Path(temp))
-            test_installed(executable, Path(temp), *sys.argv[2:])
+            root = Path(temp).resolve()  # macOS's temporary folder is a link
+            test(executable, root)
+            test_mcp(executable, root)
+            test_installed(executable, root, *sys.argv[2:])
