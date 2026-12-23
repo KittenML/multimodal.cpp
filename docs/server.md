@@ -126,6 +126,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio. A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address.
 
+`vad=true` finds the parts of the recording with speech and gives the model only those, so that it makes up fewer words for silence and noise. Times still count from the start of the recording, and one without speech gets an empty text. Pauses of less than two seconds stay in. It works with every speech recognition model on this route, not over WebSocket.
+
 To transcribe up to 16 recordings in one request, repeat `file`. The response lists one transcript per file in upload order: `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`. Other formats, `stream` and timestamps take one file.
 
 ## POST /v1/audio/translations

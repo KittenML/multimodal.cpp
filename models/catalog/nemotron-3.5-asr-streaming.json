@@ -15,7 +15,8 @@
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "num_lookahead_tokens": {"type": "enum", "values": ["0", "1", "3", "6", "13"], "default": "3", "server": "control.num_lookahead_tokens"},
     "strip_lang_tags": {"type": "bool", "default": true, "server": "control.strip_lang_tags"},
-    "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"}
+    "timestamps": {"type": "enum", "values": ["word", "segment"], "server": "timestamp_granularities[]"},
+    "vad": {"type": "bool", "default": false, "server": "vad"}
   },
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": true},
   "route": "/v1/audio/transcriptions",
