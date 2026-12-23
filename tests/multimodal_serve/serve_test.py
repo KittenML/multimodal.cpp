@@ -937,7 +937,7 @@ def told_shared(router, model):
 
 
 def runner_options(router, model):
-    [path] = (router.home / "runners").glob(f"*{model}-q8_0.json")
+    [path] = (router.home / "runners").glob(f"*{model}-q8_0-*.json")  # the name ends with the device
     return json.loads(path.read_text())["models"][0].get("options")
 
 
