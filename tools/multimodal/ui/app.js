@@ -667,6 +667,9 @@ function drawVoices() {
   if (S.kind in PICTURES) { if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); } return; }
   swap($("#voices"), (m ? drawCopy(m) : "") + (m && names(m).size > 1 ? `<p class="words" id="cast"></p>` : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b${vietnamese(name)}>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>No voice matches.</p>` : ""));
   drawCast();
+  // On a phone the voices are one row that scrolls: the chosen one is brought into it, without moving the page.
+  const on = $("#voices .cards [aria-pressed=true]");
+  if (on) on.parentNode.scrollLeft += on.getBoundingClientRect().left - on.parentNode.getBoundingClientRect().left - (on.parentNode.clientWidth - on.offsetWidth) / 2;
 }
 function drawCast() { // who will read the text
   const el = $("#cast"), m = S.manifests[S.model];
