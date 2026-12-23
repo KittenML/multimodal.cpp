@@ -87,11 +87,37 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   | jq -er .image_b64 | base64 -d > settings.png
 ```
 
-For `--offload`, FLUX treats a size such as `12GB` like `auto`.
-
 ## Precision and memory
 
 Q8_0 is the default denoiser precision. The text encoder and VAE use BF16. CUDA Q8_0 uses about 10 GB of device memory at 1024×1024, and Q4_K uses about 7.5 GB; ROCm uses about the same. On Apple silicon, Metal runs Q8_0 and Q4_K; at 128×128 the process peaked at about 13 GB and 10.5 GB, so use a Mac with at least 16 GB. See `multimodal show flux` for other precisions.
+
+### More memory for faster new prompts
+
+On NVIDIA GPUs, `--offload none` keeps the text encoder on the card. Without it, about 6 GB of weights are copied from system memory for every new prompt.
+
+```sh
+multimodal serve --models flux --offload none
+```
+
+| BF16, new prompt | Default | `--offload none` |
+| --- | --- | --- |
+| RTX 4090, 512×512 | 1.42 s | **1.19 s** |
+| RTX 4090, 1024×1024 | 4.97 s | **4.77 s** |
+| RTX 5090, 512×512 | 0.95 s | **0.85 s** |
+| RTX 5090, 1024×1024 | 3.53 s | **3.43 s** |
+| Peak GPU memory, 512×512 | **12.1 GiB** | 18.0 GiB |
+| Peak GPU memory, 1024×1024 | **14.3 GiB** | 20.1 GiB |
+| Peak system memory | 6.8 GiB | **0.8 GiB** |
+
+Times are medians of 10 requests, memory is the higher value of the two cards, and the images are the same. Q8_0 gains 0.08 to 0.21 s and also needs 5.8 GiB more GPU memory.
+
+This is supported, but not the best choice for every server:
+
+- The flag applies to every model the server runs. Use it on a server that runs only FLUX.
+- While FLUX is busy, another model may not find enough GPU memory. While it is idle, loading another model may unload it; on an RTX 4090 the next image then took 8.8 s.
+- The start can take longer. On one RTX 4090 computer the first image was ready after 5.1 instead of 4.4 s, and after 16 to 75 s instead of 10 s when the files were not in memory yet, as after a reboot.
+
+`--offload auto` and a size such as `12GB` both keep the default, which copies the text encoder for every new prompt.
 
 For text-to-image prompt upsampling, configure an upsampler in a [server built from source](../build.md#development-builds).
 
