@@ -135,6 +135,11 @@ std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, st
                                                  bool connection_lost);
 // Whether a runner that still runs wrote to its log, from byte `from` on, that it got no more memory.
 bool runner_out_of_memory(const std::filesystem::path& log, std::uintmax_t from = 0);
+// OmniVoice takes only set attributes as instructions, and its refusal does not say which. "" for other errors.
+inline std::string instructions_hint(std::string_view message) {
+    if (message.find("nsupported OmniVoice instruct items") == std::string_view::npos) return {};
+    return "use comma-separated voice attributes such as female, young adult, moderate pitch, british accent";
+}
 void stop_runner(RunnerHandle& runner) noexcept;
 std::filesystem::path frontend_binary();  // this program
 std::filesystem::path frontend_prefix();

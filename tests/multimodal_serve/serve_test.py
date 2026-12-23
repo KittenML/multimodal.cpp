@@ -542,6 +542,10 @@ def memory(router):
     assert event["error"]["message"] == "decode failed: out of memory" and "smaller precision" in event["error"]["hint"], event
     listed(router, "decode failed: out of memory")
 
+    # A refusal that does not say what would be accepted gets that as its hint.
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "instruct"}), 503)
+    assert "comma-separated" in error["hint"], error
+
     error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "die"}), 503)
     assert error["message"] == "The model runner stopped: out of memory." and "smaller precision" in error["hint"], error
 

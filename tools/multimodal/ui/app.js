@@ -260,7 +260,7 @@ function field(m, name) {
   if (p.values) return `<label>${esc(label(name))}<select ${at}>${v === "" ? '<option value="">Automatic</option>' : ""}${p.values.map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>`;
   if (p.type === "float" && p.default != null && p.min != null && p.max <= 10) return `<label><span>${esc(label(name))} <output>${v}</output></span><input type="range" ${at} min="${p.min}" max="${p.max}" step="0.05" value="${v}"></label>`;
   if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? p.step ?? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="${name === "seed" ? "A new one every time" : "Automatic"}"></label>`;
-  return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${name === "language" ? "Automatic" : "Optional"}"></label>`;
+  return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${esc(p.placeholder ?? (name === "language" ? "Automatic" : "Optional"))}"></label>`;
 }
 // The settings of a play's line with a voice of its own: the words of a loaded recording belong to that recording.
 const lineSet = (m, set, voice) => ({...Object.fromEntries(Object.entries(set).filter(([name]) => name !== SOUND_ONLY && !isRefText(m.params[name] ?? {}))), voice});

@@ -644,8 +644,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     std::string hint = "see: multimodal show " + model->id + " for accepted inputs and parameters";
     if (response_error && !response_error->hint.empty()) {
       hint = response_error->hint;
-    } else if (error.starts_with("unsupported OmniVoice instruct items")) {
-      hint = "use comma-separated voice attributes such as female, young adult, moderate pitch, british accent";
+    } else if (const auto attributes = instructions_hint(error); !attributes.empty()) {
+      hint = attributes;
     } else if (connection_lost) {
       hint = "the runner disconnected before completing inference; see the runner log";
     } else if (error.find("FFmpeg") != std::string_view::npos) {

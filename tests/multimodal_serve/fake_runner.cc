@@ -115,6 +115,9 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     } else if (input == "reject") {
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
+    } else if (input == "instruct") {
+      res.result(http::status::service_unavailable);
+      res.body() = R"({"error":{"message":"unsupported OmniVoice instruct items: sad","code":"runner_error"}})";
     } else if (input == "fail" || input == "memory") {
       if (input == "memory") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);
