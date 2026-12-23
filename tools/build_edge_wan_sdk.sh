@@ -278,6 +278,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_upload_pieces.patch)
         # Tell the caller when the frames are ready, so that it can encode them while the sound is decoded.
         patches+=(edge_ltx_frames_ready.patch)
+        # The ring uploads the DiT once per step, not once per guidance pass, when the activations of both passes fit.
+        patches+=(edge_ltx_ring_cfg_pair.patch)
     fi
 fi
 # CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
