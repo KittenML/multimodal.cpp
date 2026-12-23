@@ -228,7 +228,7 @@ std::string end_of_line(std::string text) {
 // only a terminal shows them, on one line that the next event writes over.
 struct Words {
   bool preview = false;
-  std::string heard;
+  std::string heard{};
   std::size_t printed = 0;
   bool shown = false;
 
