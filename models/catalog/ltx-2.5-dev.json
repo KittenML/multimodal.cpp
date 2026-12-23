@@ -186,7 +186,8 @@
             "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
-            "ED_LTX_FUSED_DIT": "auto"
+            "ED_LTX_FUSED_DIT": "auto",
+            "ED_LTX_KEEP_LOADED": "1"
           },
           "rocm": {
             "ED_LTX_PREPARE_CONTEXT": "1",
@@ -303,7 +304,8 @@
             "ED_LTX_RESIDENT_DENOISE_ONLY": "1",
             "ED_LTX_RESIDENT_CONNECTORS_ONLY": "1",
             "ED_LTX_COMPACT_MODULATION": "1",
-            "ED_LTX_FUSED_DIT": "auto"
+            "ED_LTX_FUSED_DIT": "auto",
+            "ED_LTX_KEEP_LOADED": "1"
           },
           "rocm": {
             "ED_LTX_PREPARE_CONTEXT": "1",
@@ -332,6 +334,11 @@
           "memory_gb": 7.171183824539185,
           "memory_gb_source": "measured",
           "memory_gb_scope": "process footprint (lifetime peak)"
+        },
+        "cuda": {
+          "memory_gb": 13.63,
+          "memory_gb_source": "measured",
+          "minimum_gb": 6.75
         },
         "rocm": {
           "memory_gb": 15.50732421875,

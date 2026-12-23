@@ -81,6 +81,9 @@ def check_manifests(manifests, checksums, runners_path):
                 if (backend not in precision["backends"] or type(gb) not in (int, float)
                         or not math.isfinite(gb) or gb <= 0 or peak["memory_gb_source"] not in ("measured", "estimate")):
                     raise ValueError(f"{model}:{tag}: invalid {backend} memory peak or source")
+                least = peak.get("minimum_gb", gb)
+                if type(least) not in (int, float) or not 0 < least <= gb:
+                    raise ValueError(f"{model}:{tag}: invalid {backend} minimum_gb")
             for file in precision["files"]:
                 if not re.fullmatch(r"[0-9a-f]{64}", checksums.get(file, "")):
                     raise ValueError(f"{model}:{tag}: no valid SHA-256 for {file} in tools/gguf-release.json")

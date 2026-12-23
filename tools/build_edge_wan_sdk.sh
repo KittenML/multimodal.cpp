@@ -269,9 +269,15 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     # ED_LTX_FUSED_DIT=1: run Q8_0, BF16 and Q4_K LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in
     # below); auto (set by the catalog): the same, but not under WSL2. Off when unset. Requests it does not support, or that
     # do not fit in memory, stay on the route above. The patch does not apply on the route that streams BF16 weights.
-    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_fused_dit.patch)
-    # The distilled LTX-2.5 model's recipe: 8 fixed ancestral steps, then 3 at full size after the x2 latent upscaler.
-    [[ ${MM_EDGE_LTX_BF16_STREAM:-0} == 1 ]] || patches+=(edge_ltx_distilled.patch edge_ltx_two_pass.patch)
+    if [[ ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]; then
+        patches+=(edge_ltx_fused_dit.patch)
+        # The distilled LTX-2.5 model's recipe: 8 fixed ancestral steps, then 3 at full size after the x2 latent upscaler.
+        patches+=(edge_ltx_distilled.patch edge_ltx_two_pass.patch)
+        # Read the weights in 2 MB pieces with four threads (RTX 4090 on PCIe 3.0: 9.4 instead of 5.7 GB/s, same bytes).
+        patches+=(edge_ltx_upload_pieces.patch)
+        # Tell the caller when the frames are ready, so that it can encode them while the sound is decoded.
+        patches+=(edge_ltx_frames_ready.patch)
+    fi
 fi
 # CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
 # does not take keeps ggml's operators.
@@ -319,6 +325,14 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # after the clip, because the next one needs the memory on a 24 GB card.
     patches+=(edge_ltx_cuda_release_scratch.patch)
     ggml_patches+=(edge_ltx_cuda_release_scratch_ggml.patch)
+    # Less host work per clip: noise without an allocation per number, the plan of the last clip size, threads for the frames.
+    patches+=(edge_ltx_host_work.patch)
+    # When every part fits, the text encoder and the VAEs come from the mapped files with the first clip, through the
+    # threaded uploader, and stay. Start to first clip 18.1 -> 15.3 s on an H100, and no second copy in host memory.
+    patches+=(edge_ltx_staged_start.patch)
+    # The catalog's memory limit for q8_0 (23.3 GiB) is meant for 24 GB cards. With ED_LTX_KEEP_LOADED=1 it no longer holds on
+    # a card that can hold every part, 0 never keeps every part loaded.
+    patches+=(edge_ltx_large_card.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
