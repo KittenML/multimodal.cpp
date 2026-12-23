@@ -119,7 +119,7 @@ Send audio as it is recorded over the [live transcription WebSocket](../server.m
 {"type":"session.config","session":{"model":"kitten-asr-tiny"}}
 ```
 
-On an NVIDIA GPU with the default `bf16`, `multimodal serve` keeps up to eight live sessions and uploads open at once for each model. More wait in line. A live session holds its place until it ends. The model computes one of them at a time, so with several open the text arrives later.
+On an NVIDIA GPU with the default `bf16`, `multimodal serve` keeps up to eight live sessions and uploads open at once for each model. More wait in line. A live session holds its place until it ends. The model computes one of them at a time, so with several open the text arrives later. Beside a large upload, the last words of a live session can come more than 15 seconds late.
 
 ## Precisions and memory
 
