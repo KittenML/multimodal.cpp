@@ -13,13 +13,13 @@
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
     "image": {
-      "types": ["png"],
+      "types": ["png", "jpg", "jpeg"],
       "tasks": ["i2v", "flf2v", "a2v"],
       "required_on": ["i2v", "flf2v"],
       "server": "image"
     },
     "end_image": {
-      "types": ["png"],
+      "types": ["png", "jpg", "jpeg"],
       "tasks": ["e2v", "flf2v", "a2v"],
       "required_on": ["e2v", "flf2v"],
       "server": "end_image"

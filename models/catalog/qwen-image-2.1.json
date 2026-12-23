@@ -12,7 +12,7 @@
   "tasks": ["t2i", "i2i"],
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
-    "image": {"types": ["png"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 10}
+    "image": {"types": ["png", "jpg", "jpeg"], "tasks": ["i2i"], "required": true, "server": "image", "max_items": 10}
   },
   "params": {
     "width": {"type": "int", "server": "width", "default": 512, "min": 32, "max": 1024, "step": 32},
