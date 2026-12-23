@@ -1,0 +1,42 @@
+# Z-Image Turbo
+
+Text to image with [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) (Apache-2.0). Verified on NVIDIA GPUs with 24 GB only.
+
+## Run it
+
+```sh
+multimodal pull z-image
+multimodal serve
+```
+
+```sh
+multimodal run z-image 'A red fox in fresh snow at sunrise' --size 1024x1024 --seed 42 -o fox.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"z-image","prompt":"A red fox in fresh snow at sunrise","size":"1024x1024","seed":42}' \
+  | jq -er .image_b64 | base64 -d > fox.png
+```
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `size`, `width`, `height` | 1024 | 64 to 2048, multiples of 16 |
+| `steps` | 9 | denoising steps |
+| `seed` | 42 | same seed, same picture (not the same noise as PyTorch); -1 draws one |
+| `guidance_scale` | 0 | Turbo is distilled for 0; above 0 runs classifier-free guidance |
+| `negative_prompt` | empty | used with guidance |
+| `cfg_normalization`, `cfg_truncation` | 0, 1 | the publisher's guidance controls |
+| `max_sequence_length` | 512 | prompt tokens kept |
+| `sigmas` | unset | custom noise levels before the schedule shift |
+
+## Limits
+
+- No reference pictures: image-to-image and inpainting are not ported.
+- LoRA, ControlNet and batches of prompts are not supported.
+- 2048x2048 does not fit a 24 GB card: the request fails with "graph does not fit on the device" (the publisher's
+  pipeline with everything on the card runs out of memory there too). 1024x1024 peaks at about 21.2 GB.
+- CPU, ROCm, Metal and Windows are not verified.

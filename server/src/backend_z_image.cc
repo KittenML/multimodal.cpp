@@ -1,0 +1,173 @@
+#include "buffered_media_queue.h"
+#include "png_encode.h"
+#include "util.h"
+#include "z_image.h"
+
+#include <ggml-backend.h>
+#include "ggml_cpu_backend.h"
+
+#include <atomic>
+#include <fstream>
+#include <stdexcept>
+
+namespace vc {
+namespace {
+
+using Device = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
+
+Device open_device(const std::string& name, int threads) {
+  if (threads < 1 || threads > 128) throw std::invalid_argument("invalid Z-Image thread count");
+  ggml_backend_load_all();
+  Device result(ggml_backend_init_by_name(name.c_str(), nullptr), &ggml_backend_free);
+  if (!result) throw std::runtime_error("Z-Image device is unavailable " + name);
+  if (media::is_cpu_backend(result.get())) media::set_cpu_threads(result.get(), threads);
+  return result;
+}
+
+Error invalid(std::string field, std::string detail) {
+  return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_z_image_request", std::move(detail), std::move(field));
+}
+
+class ZImageBackend final : public Backend {
+ public:
+  ZImageBackend(const std::string& name, const json& config)
+      : name_(name), identity_(config.value("identity", json::object())), options_(config.value("options", json::object())),
+        device_(options_.value("device", "CUDA0")), backend_(open_device(device_, options_.value("threads", 6))),
+        runtime_(config.at("assets").at("diffusion").get<std::string>(), config.at("assets").at("text").get<std::string>(),
+                 config.at("assets").at("tokenizer").get<std::string>(), config.at("assets").at("vae").get<std::string>(),
+                 backend_.get()),
+        queue_([this] { cancelled_.store(true); }) {
+    defaults_.update(config.value("defaults", json::object()));
+    if (auto error = validate(defaults_)) throw std::invalid_argument(error.message);
+    queue_.start();
+  }
+
+  ~ZImageBackend() override { shutdown(); }
+  std::string kind() const override { return "image"; }
+  json info() const override {
+    return {{"backend", "z-image"}, {"task", "image"}, {"device", device_}, {"reference_image", false}};
+  }
+  json stats() override { return json::object(); }
+
+  Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    auto settings = defaults_;
+    for (const auto& [key, value] : request.settings.items()) {
+      if (identity_.contains(key)) {
+        if (identity_.at(key) != value) return invalid(key, "requested identity differs from the loaded pack");
+      } else if (settings.contains(key)) {
+        settings[key] = value;
+      } else {
+        return invalid(key, "Z-Image does not accept this setting");
+      }
+    }
+    if (auto error = validate(settings)) return error;
+    if (!request.reference.empty() || !request.image_references.empty())
+      return invalid("image", "Z-Image Turbo is a text-to-image model and takes no reference pictures");
+    return queue_.submit(request.deadline_ns, std::move(sink),
+                         [this, prompt = std::move(request.prompt), settings = std::move(settings)] {
+                           return generate(prompt, settings);
+                         }, handle);
+  }
+
+  void cancel(uint64_t handle, int reason) override { queue_.cancel(handle, reason); }
+  void shutdown() override { queue_.stop(); }
+
+ private:
+  static Error validate(const json& settings) {
+    for (const char* field : {"width", "height"}) {
+      const auto& value = settings.at(field);
+      if (!value.is_number_integer()) return invalid(field, "expected an integer dimension");
+      const auto extent = value.get<int64_t>();
+      if (extent < 64 || extent > 2048 || extent % 16)
+        return invalid(field, "dimensions must have sides from 64 to 2048 and divisible by 16");
+    }
+    const auto in_range = [&](const char* field, double low, double high) {
+      const auto& value = settings.at(field);
+      return value.is_number() && value.get<double>() >= low && value.get<double>() <= high;
+    };
+    const auto& steps = settings.at("steps");
+    if (!steps.is_number_integer() || !in_range("steps", 1, 100)) return invalid("steps", "expected an integer between 1 and 100");
+    if (!settings.at("max_sequence_length").is_number_integer() || !in_range("max_sequence_length", 1, 4096))
+      return invalid("max_sequence_length", "expected an integer between 1 and 4096");
+    if (!settings.at("seed").is_number_integer()) return invalid("seed", "expected an integer");
+    if (!in_range("guidance_scale", 0, 20)) return invalid("guidance_scale", "expected a number from 0 to 20");
+    if (!in_range("cfg_truncation", 0, 1)) return invalid("cfg_truncation", "expected a number from 0 to 1");
+    if (!in_range("cfg_normalization", 0, 100)) return invalid("cfg_normalization", "expected a number from 0 to 100");
+    if (!settings.at("negative_prompt").is_string()) return invalid("negative_prompt", "expected text");
+    if (const auto& sigmas = settings.at("sigmas"); !sigmas.is_null()) {
+      bool valid = sigmas.is_array() && !sigmas.empty() && sigmas.size() <= 100;
+      for (size_t i = 0; valid && i < sigmas.size(); ++i)
+        valid = sigmas[i].is_number() && sigmas[i].get<double>() > 0 && sigmas[i].get<double>() <= 1;
+      if (!valid) return invalid("sigmas", "expected 1 to 100 numbers above 0 and at most 1");
+    }
+    return {};
+  }
+
+  json generate(const std::string& prompt, const json& settings) {
+    cancelled_.store(false);
+    queue_.interrupt_if_cancelled();
+    media::ZImageRequest request;
+    request.prompt = prompt;
+    request.negative_prompt = settings.at("negative_prompt");
+    request.width = settings.at("width");
+    request.height = settings.at("height");
+    request.steps = settings.at("steps");
+    request.seed = settings.at("seed").get<uint64_t>();
+    request.max_sequence_length = settings.at("max_sequence_length");
+    request.guidance_scale = settings.at("guidance_scale");
+    request.cfg_truncation = settings.at("cfg_truncation");
+    request.cfg_normalization = settings.at("cfg_normalization");
+    if (!settings.at("sigmas").is_null()) request.sigmas = settings.at("sigmas").get<std::vector<float>>();
+    // Comparisons with other engines start from the same latent: a raw FP32 [channels, height, width] file.
+    if (const auto path = options_.value("benchmark_noise", ""); !path.empty()) {
+      std::ifstream input(path, std::ios::binary);
+      request.noise.resize(size_t(request.width / 8) * (request.height / 8) * 16);
+      if (!input.read(reinterpret_cast<char*>(request.noise.data()), std::streamsize(request.noise.size() * sizeof(float))))
+        throw std::runtime_error("could not read the Z-Image benchmark noise");
+    }
+    const auto output = runtime_.generate(
+        request,
+        [this] {
+          if (cancelled_.load()) throw std::runtime_error("Z-Image generation cancelled");
+        },
+        [this, &request](int step) {
+          queue_.progress(step, request.sigmas.empty() ? request.steps : int(request.sigmas.size()));
+        });
+    if (const auto path = options_.value("benchmark_latent", ""); !path.empty())
+      std::ofstream(path, std::ios::binary)
+          .write(reinterpret_cast<const char*>(output.latent.data()), std::streamsize(output.latent.size() * sizeof(float)));
+    auto effective = identity_;
+    effective.update(settings);
+    if (settings.at("sigmas").is_null()) effective.erase("sigmas");
+    effective["steps"] = effective["steps_run"] = output.steps;
+    effective["model"] = name_;
+    return {{"image_b64", base64(encode_png(output.rgb.data(), output.width, output.height, 3))}, {"format", "png"},
+            {"effective", std::move(effective)}, {"cache", json::array()}};
+  }
+
+  std::string name_;
+  json identity_;
+  json options_;
+  std::string device_;
+  // The publisher's recommended Turbo settings: 9 steps, no guidance, 1024 x 1024.
+  json defaults_{{"width", 1024}, {"height", 1024}, {"steps", 9}, {"guidance_scale", 0.0}, {"negative_prompt", ""},
+                 {"cfg_normalization", 0.0}, {"cfg_truncation", 1.0}, {"seed", 42}, {"sigmas", nullptr},
+                 {"max_sequence_length", 512}};
+  Device backend_;
+  media::ZImage runtime_;
+  std::atomic<bool> cancelled_{false};
+  BufferedMediaQueue queue_;
+};
+
+}  // namespace
+
+std::unique_ptr<Backend> make_z_image_backend(const std::string& name, const json& config, std::string* err) {
+  try {
+    return std::make_unique<ZImageBackend>(name, config);
+  } catch (const std::exception& error) {
+    *err = error.what();
+    return nullptr;
+  }
+}
+
+}  // namespace vc

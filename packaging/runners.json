@@ -154,7 +154,7 @@
         "sdk_dirs": ["${sdk}/speech"]
       },
       "image": {
-        "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "flux-3-image-klein", "z-image-turbo", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
@@ -313,7 +313,7 @@
         ]
       },
       "image": {
-        "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "flux-3-image-klein", "z-image-turbo", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
@@ -450,7 +450,7 @@
         ]
       },
       "image": {
-        "models": ["qwen-image-2.1", "flux-3-image-klein", "minimax-h3-image"],
+        "models": ["qwen-image-2.1", "flux-3-image-klein", "z-image-turbo", "minimax-h3-image"],
         "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DMM_SERVER_WITH_QWEN_IMAGE_21=ON", "-DMM_SERVER_WITH_FLUX_IMAGE_3=ON", "-DMM_SERVER_WITH_MINIMAX_H3_IMAGE=ON"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,

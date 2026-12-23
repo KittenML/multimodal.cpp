@@ -105,7 +105,8 @@ endif()
 if(MM_SERVER_WITH_FLUX_IMAGE_3)
   target_sources(mm_server_host PRIVATE src/backend_flux_image_3.cc
     "${media_root}/flux_image_3.cc" "${media_root}/flux_image_3_cpu.cc" "${media_root}/flux_image_3_checkpoint.cc"
-    "${media_root}/flux_image_3_pipeline.cc" "${media_root}/flux_image_3_text.cc" "${media_root}/flux_image_3_vae.cc")
+    "${media_root}/flux_image_3_pipeline.cc" "${media_root}/flux_image_3_text.cc" "${media_root}/flux_image_3_vae.cc"
+    src/backend_z_image.cc "${media_root}/z_image.cc" "${media_root}/qwen_image_tokenizer.cc")
   target_compile_definitions(mm_server_host PRIVATE MM_FLUX_IMAGE_3=1)
   # Packed FP32 CPU matmuls (cpu_blas + weight_storage packed) call OpenBLAS directly when it is installed.
   set(BLA_VENDOR OpenBLAS)

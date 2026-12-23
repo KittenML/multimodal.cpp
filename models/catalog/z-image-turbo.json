@@ -1,0 +1,399 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "z-image-turbo",
+  "aliases": [
+    "z-image"
+  ],
+  "name": "Z-Image Turbo",
+  "kind": "image",
+  "runner": "image",
+  "server_model": "z-image-turbo",
+  "license": "Apache-2.0",
+  "license_url": "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo/blob/f332072aa78be7aecdf3ee76d5c247082da564a6/README.md",
+  "gated": false,
+  "tasks": [
+    "t2i"
+  ],
+  "inputs": {
+    "prompt": {
+      "types": [
+        "txt"
+      ],
+      "main": true,
+      "server": "prompt"
+    }
+  },
+  "params": {
+    "width": {
+      "type": "int",
+      "server": "width",
+      "default": 1024,
+      "min": 64,
+      "max": 2048,
+      "step": 16
+    },
+    "height": {
+      "type": "int",
+      "server": "height",
+      "default": 1024,
+      "min": 64,
+      "max": 2048,
+      "step": 16
+    },
+    "size": {
+      "type": "size",
+      "server": "size",
+      "min": 64,
+      "max": 2048,
+      "step": 16,
+      "values": [
+        "auto"
+      ],
+      "flag": "--size"
+    },
+    "steps": {
+      "type": "int",
+      "server": "steps",
+      "default": 9,
+      "min": 1,
+      "max": 100,
+      "flag": "--steps"
+    },
+    "seed": {
+      "type": "int",
+      "server": "seed",
+      "default": 42,
+      "min": -1,
+      "max": 9223372036854775807,
+      "flag": "--seed"
+    },
+    "guidance_scale": {
+      "type": "float",
+      "server": "guidance_scale",
+      "default": 0,
+      "min": 0,
+      "max": 20
+    },
+    "negative_prompt": {
+      "type": "string",
+      "server": "negative_prompt"
+    },
+    "cfg_normalization": {
+      "type": "float",
+      "server": "cfg_normalization",
+      "default": 0,
+      "min": 0,
+      "max": 100
+    },
+    "cfg_truncation": {
+      "type": "float",
+      "server": "cfg_truncation",
+      "default": 1,
+      "min": 0,
+      "max": 1
+    },
+    "max_sequence_length": {
+      "type": "int",
+      "server": "max_sequence_length",
+      "default": 512,
+      "min": 1,
+      "max": 4096
+    },
+    "sigmas": {
+      "type": "array",
+      "server": "sigmas"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "png"
+    ],
+    "default": "png",
+    "stream": false
+  },
+  "route": "/v1/images/generations",
+  "precisions": {
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "files": [
+        "Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+      ],
+      "memory_gb": 20.7,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "z-image-turbo",
+        "backend": "z-image",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+          "dtype": "bf16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf",
+          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+          "vae": "$file:Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      }
+    },
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "files": [
+        "Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+      ],
+      "memory_gb": 36,
+      "memory_gb_source": "estimate",
+      "server_config": {
+        "name": "z-image-turbo",
+        "backend": "z-image",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+          "dtype": "fp32",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf",
+          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+          "vae": "$file:Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "files": [
+        "Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+      ],
+      "memory_gb": 20.9,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "z-image-turbo",
+        "backend": "z-image",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+          "dtype": "fp16",
+          "quant": "none"
+        },
+        "assets": {
+          "diffusion": "$file:Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf",
+          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf",
+          "vae": "$file:Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      }
+    },
+    "q8_0": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "files": [
+        "Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+      ],
+      "memory_gb": 11.9,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "z-image-turbo",
+        "backend": "z-image",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+          "dtype": "q8_0",
+          "quant": "q8_0"
+        },
+        "assets": {
+          "diffusion": "$file:Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf",
+          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf",
+          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q8_0.gguf",
+          "vae": "$file:Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      }
+    },
+    "q4_k": {
+      "backends": [
+        "cpu",
+        "cuda",
+        "rocm"
+      ],
+      "default_on": [],
+      "files": [
+        "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf",
+        "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+      ],
+      "memory_gb": 7.2,
+      "memory_gb_source": "measured",
+      "server_config": {
+        "name": "z-image-turbo",
+        "backend": "z-image",
+        "max_inflight": 1,
+        "identity": {
+          "model_revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+          "dtype": "q4_k",
+          "quant": "q4_k"
+        },
+        "assets": {
+          "diffusion": "$file:Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf",
+          "text": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf",
+          "tokenizer": "$file:Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-q4_k.gguf",
+          "vae": "$file:Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf"
+        },
+        "options": {
+          "device": "CUDA0"
+        },
+        "$cpu_platform": {
+          "linux": {
+            "options": {
+              "threads": "$cpu_limit:cores"
+            }
+          }
+        },
+        "$backend": {
+          "cpu": {
+            "queue_timeout_ms": 600000,
+            "options": {
+              "device": "CPU",
+              "threads": "$cpu_limit:half-hardware-16"
+            }
+          },
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
+        }
+      }
+    }
+  },
+  "features": {
+    "text_to_image": "now"
+  }
+}

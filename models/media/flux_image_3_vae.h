@@ -12,7 +12,9 @@ namespace vc::media {
 
 class FluxImage3Vae {
  public:
-  FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode = false);
+  // fused: the kernels of dit_ops.h in the direct convolution paths; the backend must have them.
+  FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode = false,
+                bool fused = false);
   ~FluxImage3Vae();
   FluxImage3Vae(const FluxImage3Vae&) = delete;
   FluxImage3Vae& operator=(const FluxImage3Vae&) = delete;
@@ -28,6 +30,7 @@ class FluxImage3Vae {
   std::unique_ptr<Storage> storage_;
   bool direct_decode_;
   bool direct_encode_;
+  bool fused_;
 };
 
 }  // namespace vc::media
