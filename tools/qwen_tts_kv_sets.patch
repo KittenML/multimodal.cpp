@@ -385,7 +385,7 @@ index 429d540..38c51ce 100644
      }
  }
 diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
-index b8ee5d9..2a5ea75 100644
+index b8ee5d9..150a0b5 100644
 --- a/src/pipeline-tts.h
 +++ b/src/pipeline-tts.h
 @@ -253,3 +253,13 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired);
@@ -398,8 +398,8 @@ index b8ee5d9..2a5ea75 100644
 +void tts_engine_trim(TtsEngine * e);
 +
 +// True when one more slot may join: the first always may, a further one
-+// only while the device has memory for every slot's longest talker cache
-+// plus 512 MiB of working buffers. A request that finds no room waits for
++// only while the device has room for 1.5 times every slot's longest talker cache plus
++// 512 MiB and 256 MiB per slot of working buffers. A request that finds no room waits for
 +// a slot, as with max_batch 1, instead of failing the running ones.
 +bool tts_engine_has_room(const TtsEngine * e);
 diff --git a/src/qwen.cpp b/src/qwen.cpp

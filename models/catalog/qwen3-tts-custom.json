@@ -162,7 +162,8 @@
       ],
       "memory_gb": 0.0,
       "memory_by_backend": {
-        "cuda": {"memory_gb": 1.34, "memory_gb_source": "measured"}
+        "cuda": {"memory_gb": 1.34, "memory_gb_source": "measured"},
+        "rocm": {"memory_gb": 1.23, "memory_gb_source": "measured"}
       },
       "server_config": {
         "name": "qwen3-tts-custom",
