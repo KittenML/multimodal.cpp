@@ -549,9 +549,9 @@ CliOptions parse_cli(int argc, char** argv) {
     } else if (run) options.more.push_back(std::move(arg));
     else usage("unexpected argument '" + arg + "'");
   }
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__ANDROID__)
   if (listen && !options.help)
-    throw CliError(1, "the microphone is not supported on Windows yet", "transcribe a recording with: multimodal run <model> <file>");
+    throw CliError(1, "the microphone is not supported on Windows or Android yet", "transcribe a recording with: multimodal run <model> <file>");
 #endif
   if ((model_command || stop) && options.model.empty() && !options.help && !options.list_mics) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
