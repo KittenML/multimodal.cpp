@@ -1,9 +1,9 @@
 diff --git a/src/ggml-cuda/dit-ops.cu b/src/ggml-cuda/dit-ops.cu
 new file mode 100644
-index 0000000..e15c92d
+index 0000000..e294bf8
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cu
-@@ -0,0 +1,1306 @@
+@@ -0,0 +1,1316 @@
 +#include "dit-ops.cuh"
 +#include "convert.cuh"
 +
@@ -766,6 +766,12 @@ index 0000000..e15c92d
 +                }
 +                now = fmaxf(now, __shfl_xor_sync(0xFFFFFFFF, now, 1));
 +                now = fmaxf(now, __shfl_xor_sync(0xFFFFFFFF, now, 2));
++                // Moving the maximum rescales the row pair's 128 sums, as many instructions as their matmuls, so the
++                // denoiser moves it only when a score passes it by 2^8: probabilities stay below that, and BF16 keeps
++                // their relative precision at any size. The text encoder keeps the exact maximum: its largest
++                // activations can change token on a change of rounding.
++                const bool moved = CAUSAL || now > mx[t][h] + 8.0f;
++                now = moved ? now : mx[t][h];
 +                float part = 0.0f;
 +#pragma unroll
 +                for (int j = 0; j < NK; ++j) {
@@ -773,13 +779,17 @@ index 0000000..e15c92d
 +                    s[t][j][h * 2 + 1] = dit_exp2(s[t][j][h * 2 + 1] - now);
 +                    part += s[t][j][h * 2] + s[t][j][h * 2 + 1];
 +                }
-+                const float keep = dit_exp2(mx[t][h] - now);  // 0 in the first step
-+                sum[t][h] = sum[t][h] * keep + part;
-+                mx[t][h]  = now;
++                if (moved) {  // a branch, not 128 predicated multiplies, which would still be issued
++                    const float keep = dit_exp2(mx[t][h] - now);  // 0 in the first step
++                    sum[t][h] = sum[t][h] * keep + part;
++                    mx[t][h]  = now;
 +#pragma unroll
-+                for (int j = 0; j < 16; ++j) {
-+                    o[t][j][h * 2]     *= keep;
-+                    o[t][j][h * 2 + 1] *= keep;
++                    for (int j = 0; j < 16; ++j) {
++                        o[t][j][h * 2]     *= keep;
++                        o[t][j][h * 2 + 1] *= keep;
++                    }
++                } else {
++                    sum[t][h] += part;
 +                }
 +            }
 +            // the probabilities as the left operand of the next product: 16 queries x 16 keys
