@@ -66,6 +66,7 @@ using namespace std::chrono_literals;
 constexpr size_t max_request_body = max_request_mb << 20;
 constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
+constexpr double runner_extra_gib = 5;  // what a runner that is alone may hold beyond its estimate (FLUX: 26 text layers)
 constexpr size_t max_waiters = 512;
 constexpr auto disconnect_poll_interval = 50ms;
 constexpr auto event_interval = 250ms;
@@ -163,6 +164,8 @@ class RunnerPool {
     bool loading = false;
     bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
     bool phone = false;
+    std::string shared_on;  // the device whose memory it shares; empty for a phone, which holds one runner
+    bool shared = false;  // whether the runner was told to keep to its estimate
   };
 
  public:
@@ -179,9 +182,10 @@ class RunnerPool {
     fs::path log_path;
   };
 
-  RunnerPool(RunOptions options, fs::path files_dir, double limit, Seconds keep_alive,
+  // `limited`: the user gave the limit. Then it also holds for what a runner keeps beyond its estimate.
+  RunnerPool(RunOptions options, fs::path files_dir, double limit, bool limited, Seconds keep_alive,
              std::string config_prefix)
-      : options_(std::move(options)), files_dir_(std::move(files_dir)), limit_(limit),
+      : options_(std::move(options)), files_dir_(std::move(files_dir)), limit_(limit), limited_(limited),
         keep_alive_(keep_alive), config_prefix_(std::move(config_prefix)) {
     options_.cancelled = [this] { return closing_.load(); };
   }
@@ -224,7 +228,7 @@ class RunnerPool {
   }
 
   void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
-               const json& offload, socket_t client, std::string_view& start) {
+               const json& offload, socket_t client, std::string_view& start, bool stuck = false) {
     const std::string key = model.id + ":" + precision.tag;
     std::unique_lock lock(mutex_);
     Slot& slot = *lease.slot;
@@ -275,6 +279,9 @@ class RunnerPool {
       reserve(slot, !device.phone.empty() ? limit_
                                           : (estimate > 0 ? estimate : unestimated_runner_gib) + runner_context_gib,
               key, lock, !device.phone.empty());
+      slot.shared_on = device.phone.empty() ? device.name : "";
+      slot.shared = false;
+      tell_shared(lock);
       lock.unlock();
       try {
         const auto dir = options_.home / "runners";
@@ -287,6 +294,13 @@ class RunnerPool {
         auto& entry = config["models"].at(0);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
+        // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
+        // would add "options": null, which runners refuse.
+        if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
+            settings != entry.end() && settings->value("offload", json()).is_string()) {
+          if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
+          (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+        }
         std::ofstream output(path);
         output << config.dump(2) << '\n';
         output.close();
@@ -299,6 +313,7 @@ class RunnerPool {
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
           options.environment["ED_LTX_KEEP_LOADED"] = "0";
+        if (stuck) options.environment["ED_LTX_FUSED_DIT"] = "next";
         // --device iphone: the runner runs in the phone's runner app (one model at a time); this router forwards to it.
         options.phone = device.phone;
         options.files_dir = files_dir_;
@@ -318,6 +333,7 @@ class RunnerPool {
             lock.lock();
             slot.runner.emplace(std::move(runner));
             slot.phone = !device.phone.empty();
+            tell_shared(lock);
             break;
           } catch (const RunnerError& ex) {
             using LoadFailure = RunnerError::LoadFailure;
@@ -356,6 +372,7 @@ class RunnerPool {
         changed_.notify_all();
       }
     }
+    tell_shared(lock);
   }
 
   // The runners the router holds now, for `multimodal ps`.
@@ -433,6 +450,27 @@ class RunnerPool {
 
   static bool idle(const Slot& slot) {
     return slot.runner && !slot.busy && slot.waiters.empty();
+  }
+
+  // Tells the runners whether they must keep to their estimate: another model is, or is being loaded, on their device, or
+  // the user's --max-memory has no room for more. A runner that holds more gives it back before it answers here.
+  void tell_shared(std::unique_lock<std::mutex>& lock) {
+    for (auto& [key, slot] : slots_) {
+      const bool shared = !slot.shared_on.empty() && ((limited_ && slot.memory_gb + runner_extra_gib > limit_) ||
+          std::any_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
+            return &entry.second != &slot && entry.second.shared_on == slot.shared_on && entry.second.memory_gb > 0;
+          }));
+      if (closing_ || !slot.runner || slot.shared == shared) continue;
+      // shortcut: the runner counts as told before it answers, and is not told again when it does not. A model that loads at
+      // that moment may find the memory still taken, and then its load is tried once more. Wait here if that is not enough.
+      slot.shared = shared;
+      httplib::Client runner("127.0.0.1", slot.runner->port);
+      runner.set_connection_timeout(1s);
+      runner.set_read_timeout(10s);
+      lock.unlock();
+      runner.Post("/v1/device", json({{"shared", shared}}).dump(), "application/json");
+      lock.lock();
+    }
   }
 
   void unload(Slot& slot, std::unique_lock<std::mutex>& lock) {
@@ -539,6 +577,7 @@ class RunnerPool {
   RunOptions options_;
   fs::path files_dir_;
   double limit_;
+  bool limited_;
   Seconds keep_alive_;
   std::string config_prefix_;
   std::mutex mutex_;
@@ -1939,11 +1978,15 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
                    lookup("code", "runner_error"), param);
 }
 
+// Sends the request once more, to a new runner, if the last one ended because the GPU got stuck. Otherwise returns null.
+using OpenAgain = std::function<std::shared_ptr<RunnerConnection>(httplib::Response&)>;
+
 constexpr std::string_view kErrorEvent = "data: {\"error\":{";  // how a runner ends an event stream that failed
 
 void proxy_http(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,
-                int port, std::shared_ptr<void> lease) {
+                int port, std::shared_ptr<void> lease, const OpenAgain& again = {}) {
     auto runner = open_runner(request, forward, port, response, false);
+    if (!runner && again) runner = again(response);
     if (!runner) return;
     // The client may ask for the next thing as soon as it has the last byte, so the lease ends before that byte is sent.
     runner->lease = std::move(lease);
@@ -2005,27 +2048,45 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     const auto type = upstream.get_header_value("Content-Type", "application/octet-stream");
     response.headers.erase("Content-Type");
-    auto deliver = [runner, size = chunked ? 0 : length, events = type.starts_with("text/event-stream")](httplib::DataSink& sink) {
+    auto deliver = [runner, again, size = chunked ? 0 : length, events = type.starts_with("text/event-stream")](httplib::DataSink& sink) {
         std::string last;
         uint64_t passed = 0;
         bool taken = true;
         std::string explained;
-        const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
-            const std::string_view part(bytes, n);
-            if (const auto event = events ? part.rfind(kErrorEvent) : part.npos; event != part.npos) {
-                const auto end = std::min(part.find('\n', event), n);
-                auto failed = json::parse(part.substr(event + 6, end - event - 6), nullptr, false);
-                if (explain_memory(failed)) {
-                    explained.assign(part.substr(0, event + 6)).append(json_text(failed)).append(part.substr(end));
-                    last.append(explained);
-                    return taken = sink.write(explained.data(), explained.size());
+        const auto pass = [&](RunnerConnection& from) {
+            return read_runner_body(from, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+                const std::string_view part(bytes, n);
+                if (const auto event = events ? part.rfind(kErrorEvent) : part.npos; event != part.npos) {
+                    const auto end = std::min(part.find('\n', event), n);
+                    auto failed = json::parse(part.substr(event + 6, end - event - 6), nullptr, false);
+                    if (explain_memory(failed)) {
+                        explained.assign(part.substr(0, event + 6)).append(json_text(failed)).append(part.substr(end));
+                        last.append(explained);
+                        return taken = sink.write(explained.data(), explained.size());
+                    }
+                }
+                if (events) last.append(bytes, n);
+                if (last.size() > 4096) last.erase(0, last.size() - 4096);
+                if ((passed += n) == size) runner->lease.reset();
+                return taken = sink.write(bytes, n);
+            });
+        };
+        bool whole = pass(*runner);
+        if (!whole && taken && again && events) {  // so far the client only has the steps of a video
+            httplib::Response failed;
+            const auto next = again(failed);
+            if (next && next->response.status == 200) {
+                whole = pass(*next);
+            } else {
+                if (next) runner_error(*next, failed);
+                // The answer has begun, so its last event says why there is no clip.
+                if (auto error = json::parse(failed.body, nullptr, false); error.is_object()) {
+                    error["type"] = "error";
+                    last = "data: " + json_text(error) + "\n\n";
+                    whole = taken = sink.write(last.data(), last.size());
                 }
             }
-            if (events) last.append(bytes, n);
-            if (last.size() > 4096) last.erase(0, last.size() - 4096);
-            if ((passed += n) == size) runner->lease.reset();
-            return taken = sink.write(bytes, n);
-        });
+        }
         if (whole) runner->lease.reset();
         if (!whole) {
             request_log.cut = !wire::is_socket_alive(downstream_stream->socket()) ? "the client left during the answer"
@@ -2443,7 +2504,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   if (!args.device.empty()) select_device(args.device);
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
       {{"", 1}, {"MS", 0.001}, {"S", 1}, {"M", 60}, {"H", 3600}}, "5m"));
-  const double max_memory = quantity(args.max_memory, "--max-memory",
+  const double max_memory = quantity(args.max_memory.empty() ? "24GB" : args.max_memory, "--max-memory",
       {{"", 1}, {"GB", 1 / gib_in_gb}, {"GIB", 1}, {"MB", 0.001 / gib_in_gb}, {"MIB", 1.0 / 1024}}, "24GB");
   const auto allowed = allowed_models(catalog, args.models);
   const auto offload = offload_value(args.offload);
@@ -2455,7 +2516,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   options.home = home;
   options.threads = args.threads;
   options.verbose = args.verbose;
-  RunnerPool runners(std::move(options), files_dir, max_memory, idle_time, config_prefix);
+  RunnerPool runners(std::move(options), files_dir, max_memory, !args.max_memory.empty(), idle_time, config_prefix);
   PullQueue pulls(files_dir);
   ProxyServer server;
   server.set_payload_max_length(max_recording_mb << 20);
@@ -2767,14 +2828,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     auto lease = runners.admit(*model, precision, device, downstream_stream->socket(), std::move(session));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
+  const auto log_from_here = [](const fs::path& log) {
+    std::error_code no_log;
+    const auto written = fs::file_size(log, no_log);
+    request_log.runner_log = log;
+    request_log.runner_log_start = no_log ? 0 : written;
+  };
+
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
     auto& lease = pending.lease;
     runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload,
                     downstream_stream->socket(), request_log.start);
-    request_log.runner_log = lease->log_path;
-    std::error_code no_log;
-    const auto written = fs::file_size(lease->log_path, no_log);
-    request_log.runner_log_start = no_log ? 0 : written;
+    log_from_here(lease->log_path);
     if (!pending.forward.encode.empty()) {
       static std::atomic<unsigned> encoders{0};
       const auto dir = lease->log_path.empty() ? fs::temp_directory_path() : lease->log_path.parent_path();
@@ -2818,9 +2883,30 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       }
       downstream_stream->deferred = [&, pending = select(req, model, device), websocket](const auto& request, auto& response) mutable {
         respond(response, [&] {
-          auto upstream = acquire(pending);
-          if (websocket) proxy_websocket(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
-          else proxy_http(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
+          auto* lease = pending.lease.get();  // acquire moves the pointer; the lease lasts until the last byte
+          const auto upstream = std::make_shared<SelectedRequest>(acquire(pending));
+          if (websocket) {
+            return proxy_websocket(request, response, upstream->forward, upstream->port, std::move(upstream->lease));
+          }
+          OpenAgain again;
+          if (pending.model->kind == "video") {
+            again = [&, lease, upstream](httplib::Response& failed) -> std::shared_ptr<RunnerConnection> {
+              const auto client = downstream_stream->socket();
+              if (!wire::is_socket_alive(client) || !lease->slot->runner || !runner_stuck(*lease->slot->runner) ||
+                  !wire::is_socket_alive(client)) return {};
+              std::cerr << runner_stuck_warning;
+              failed = httplib::Response{};
+              std::shared_ptr<RunnerConnection> next;
+              respond(failed, [&] {  // nothing may be thrown out of an answer that has begun
+                runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, client,
+                                request_log.start, true);
+                log_from_here(lease->log_path);
+                next = open_runner(request, upstream->forward, lease->port, failed, false);
+              });
+              return next;
+            };
+          }
+          proxy_http(request, response, upstream->forward, upstream->port, std::move(upstream->lease), again);
         });
       };
     });

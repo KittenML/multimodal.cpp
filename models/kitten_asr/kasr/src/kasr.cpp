@@ -260,10 +260,8 @@ struct kasr_ctx {
     std::string text;
     std::string info;
     std::string detok;
-    // kasr_transcribe_batch: a second decoding context with one KV stream per slot, made on first use
+    // kasr_transcribe_batch: a second decoding context with one KV stream per slot; it lives for one call
     llama_context * lctx_b = nullptr;
-    int32_t b_slots = 0;
-    int32_t b_ctx_seq = 0;
     std::vector<std::vector<int32_t>> b_tokens;
     std::vector<std::string> b_text;
     // Live audio: the decoder state of one growing window is kept between calls with the same stream id. What is
@@ -444,10 +442,7 @@ static void reset_decoder_threadpools(kasr_ctx * c, int32_t n_threads, int32_t n
     if (!c->tp_new || !c->tp_free) {
         return;
     }
-    if (c->tp || c->tp_batch) {
-        if (c->lctx) llama_detach_threadpool(c->lctx);
-        if (c->lctx_b) llama_detach_threadpool(c->lctx_b);
-    }
+    if ((c->tp || c->tp_batch) && c->lctx) llama_detach_threadpool(c->lctx);
     if (c->tp) c->tp_free(c->tp);
     if (c->tp_batch) c->tp_free(c->tp_batch);
     c->tp = nullptr;
@@ -463,11 +458,7 @@ static void reset_decoder_threadpools(kasr_ctx * c, int32_t n_threads, int32_t n
             c->tp = nullptr;
         }
     }
-    if (c->tp) {
-        auto batch_pool = c->tp_batch ? c->tp_batch : c->tp;
-        if (c->lctx) llama_attach_threadpool(c->lctx, c->tp, batch_pool);
-        if (c->lctx_b) llama_attach_threadpool(c->lctx_b, c->tp, batch_pool);
-    }
+    if (c->tp && c->lctx) llama_attach_threadpool(c->lctx, c->tp, c->tp_batch ? c->tp_batch : c->tp);
 }
 
 extern "C" {
@@ -840,9 +831,6 @@ void kasr_free(kasr_ctx * c) {
     if (c->lctx) {
         llama_free(c->lctx);
     }
-    if (c->lctx_b) {
-        llama_free(c->lctx_b);
-    }
     if (c->tp_free) {
         if (c->tp) {
             c->tp_free(c->tp);
@@ -882,15 +870,10 @@ int32_t kasr_set_threads(kasr_ctx * c, int32_t n_threads, int32_t n_threads_batc
         return 1;
     }
     if (c->lctx) llama_synchronize(c->lctx);
-    if (c->lctx_b) llama_synchronize(c->lctx_b);
     reset_decoder_threadpools(c, n_threads, n_threads_batch);
     if (c->lctx) {
         llama_set_n_threads(c->lctx, n_threads, n_threads_batch);
         llama_memory_clear(llama_get_memory(c->lctx), true);
-    }
-    if (c->lctx_b) {
-        llama_set_n_threads(c->lctx_b, n_threads, n_threads_batch);
-        llama_memory_clear(llama_get_memory(c->lctx_b), true);
     }
     c->params.n_threads = n_threads;
     c->params.n_threads_batch = n_threads_batch;
@@ -1367,14 +1350,14 @@ void kasr_stream_release(kasr_ctx * c, int64_t stream_id) {
 // Audio tokens per second of 16 kHz audio after the encoder (12.5 for these models), with room to spare: only used
 // to size the per-slot context; a window whose prompt does not fit after all runs through kasr_transcribe instead.
 static const double kBatchAudioTokPerS = 14.0;
-static const int32_t kBatchTextTokens = 128;
 
 static llama_context * make_batch_ctx(kasr_ctx * c, int32_t n_slots, int32_t ctx_seq) {
     llama_context_params cp = llama_context_default_params();
-    cp.n_ctx = (uint32_t) ((n_slots + 1) * ctx_seq);
+    cp.n_seq_max = (uint32_t) std::max(2, n_slots);     // two, so that a lone window has a free one for its padding row
+    cp.n_ctx = cp.n_seq_max * (uint32_t) ctx_seq;
     cp.n_batch = (uint32_t) c->params.n_batch;
     cp.n_ubatch = (uint32_t) c->gpu_ubatch;
-    cp.n_seq_max = (uint32_t) (n_slots + 1);   // + the padding row's sequence (see kasr_transcribe_batch)
+    cp.n_outputs_max = cp.n_seq_max;    // logits of one row per window, not of a whole prompt batch
     cp.kv_unified = false;              // one KV stream per slot: attention only reads that window's cells
     cp.n_threads = c->params.n_threads;
     cp.n_threads_batch = c->params.n_threads_batch;
@@ -1486,9 +1469,10 @@ static int batch_start(kasr_ctx * c, batch_slot & sl, int32_t s, int32_t w, cons
     return 1;
 }
 
-int32_t kasr_transcribe_batch(kasr_ctx * c, int32_t n, const float * const * pcm, const int32_t * n_samples,
-                              const char * head, const char * tail, const int32_t * max_new_tokens, int32_t n_slots,
-                              kasr_result * out) {
+int32_t kasr_transcribe_batch_progress(kasr_ctx * c, int32_t n, const float * const * pcm, const int32_t * n_samples,
+                                       const char * head, const char * tail, const int32_t * max_new_tokens,
+                                       int32_t n_slots, kasr_progress_callback progress, void * progress_user,
+                                       kasr_result * out) {
     g_error.clear();
     if (!c || n <= 0 || !pcm || !n_samples || !max_new_tokens || !out) {
         set_error("kasr_transcribe_batch: no windows or no context");
@@ -1501,48 +1485,56 @@ int32_t kasr_transcribe_batch(kasr_ctx * c, int32_t n, const float * const * pcm
         }
     }
     n_slots = std::max(1, std::min({n_slots, n, (int32_t) 255}));
+    const std::string prompt = std::string(head ? head : "") + mtmd_default_marker() + (tail ? tail : "");
     // the per-slot context: room for the longest window's prompt and token budget, rounded up to 256 cells
+    const int32_t n_text = -llama_tokenize(c->vocab, prompt.c_str(), (int32_t) prompt.size(), nullptr, 0, false, true);
     int32_t need = 0;
     for (int32_t i = 0; i < n; i++) {
-        need = std::max(need, (int32_t) (n_samples[i] / 16000.0 * kBatchAudioTokPerS) + kBatchTextTokens +
+        need = std::max(need, (int32_t) (n_samples[i] / 16000.0 * kBatchAudioTokPerS) + n_text + 8 +
                                   std::max(0, max_new_tokens[i]) + 1);
     }
-    // at least a 30 s window's (the longest KittenASR makes), so the context is made once, not per call
-    need = std::max(need, (int32_t) (30 * kBatchAudioTokPerS) + kBatchTextTokens + 64 + 16 * 30 + 1);
-    int32_t ctx_seq = std::min((need + 255) / 256 * 256, std::max(256, c->adaptive_ctx ? c->params.n_ctx : c->n_ctx));
-    n_slots = std::max(n_slots, c->b_slots);    // a context made for more slots is kept (a slot costs only memory)
-    if (!c->lctx_b || c->b_slots != n_slots || c->b_ctx_seq < ctx_seq) {
-        if (c->lctx_b) {
-            llama_free(c->lctx_b);
-            c->lctx_b = nullptr;
-        }
-        c->lctx_b = make_batch_ctx(c, n_slots, ctx_seq);
-        if (!c->lctx_b) {
-            set_error("could not create the batch decoding context: " + g_error);
-            return 0;
-        }
-        c->b_slots = n_slots;
-        c->b_ctx_seq = ctx_seq;
+    const int32_t ctx_seq = std::min((need + 255) / 256 * 256, std::max(256, c->adaptive_ctx ? c->params.n_ctx : c->n_ctx));
+    c->lctx_b = make_batch_ctx(c, n_slots, ctx_seq);
+    if (!c->lctx_b) {
+        set_error("could not create the batch decoding context: " + g_error);
+        return 0;
     }
-    ctx_seq = c->b_ctx_seq;
+    // The encoder's and ggml's own buffers still grow during the call (0.2 GB measured), and ggml ends the process when
+    // the card is full. Leave them room.
+    size_t mem_free = 0, mem_total = 0;
+    if (ggml_backend_dev_t gpu = c->params.use_gpu ? ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) : nullptr) {
+        ggml_backend_dev_memory(gpu, &mem_free, &mem_total);
+    }
+    if (mem_total && mem_free < (size_t) 512 << 20) {
+        llama_free(c->lctx_b);
+        c->lctx_b = nullptr;
+        set_error("less than 512 MB of GPU memory would be left");
+        return 0;
+    }
     const int32_t room = ctx_seq - 1;
-    const llama_seq_id pad_seq = n_slots;       // the padding row's sequence
     std::memset(out, 0, sizeof(kasr_result) * (size_t) n);
     c->b_tokens.assign((size_t) n, std::vector<int32_t>());
     c->b_text.assign((size_t) n, std::string());
-    llama_memory_clear(llama_get_memory(c->lctx_b), true);
-    const std::string prompt = std::string(head ? head : "") + mtmd_default_marker() + (tail ? tail : "");
 
     std::vector<batch_slot> slots((size_t) n_slots);
     std::vector<int32_t> rest;          // windows whose prompt did not fit a slot
     llama_batch_ext * batch = llama_batch_ext_init(c->lctx_b);
     int32_t next = 0;
     bool ok = true;
+    const auto stopped = [&] {
+        if (!progress || progress(nullptr, 0, progress_user)) return false;
+        set_error("transcription cancelled during decoding");
+        return true;
+    };
     while (ok) {
         for (int32_t s = 0; s < n_slots && ok; s++) {     // fill free slots
             batch_slot & sl = slots[(size_t) s];
             // a waiting caller stops new windows, but each call starts at least one, so a file is never starved
             while (sl.win < 0 && next < n && (next == 0 || c->yield_req.load(std::memory_order_relaxed) <= 0)) {
+                if (stopped()) {
+                    ok = false;
+                    break;
+                }
                 int32_t w = next++;
                 int rc = batch_start(c, sl, s, w, pcm[w], n_samples[w], prompt, max_new_tokens[w], room, out[w]);
                 if (rc < 0) {
@@ -1580,11 +1572,16 @@ int32_t kasr_transcribe_batch(kasr_ctx * c, int32_t n, const float * const * pcm
         if (!ok || n_active == 0) {
             break;
         }
+        if (stopped()) {
+            ok = false;
+            break;
+        }
         // A step is never one row: with one row ggml takes its single-token kernels (matrix-vector products and,
         // from 512 cached positions, attention split across threads), whose summation order differs from the
-        // batched ones. A throwaway row of a padding sequence keeps every step on the batched kernels, so a window's
+        // batched ones. A throwaway row in a free slot's sequence keeps every step on the batched kernels, so a window's
         // text does not depend on which other windows share its steps (or on being alone at the end of a list).
         if (n_active == 1) {
+            const llama_seq_id pad_seq = slots[0].win < 0 ? 0 : 1;
             llama_memory_seq_rm(llama_get_memory(c->lctx_b), pad_seq, -1, -1);
             int32_t pi = llama_batch_ext_add_token(batch, pad_seq, 0);
             llama_pos p0 = 0;
@@ -1620,6 +1617,8 @@ int32_t kasr_transcribe_batch(kasr_ctx * c, int32_t n, const float * const * pcm
     }
     llama_batch_ext_free(batch);
     pause_pools(c);
+    llama_free(c->lctx_b);  // its memory is for this call only: the model's other requests may need it
+    c->lctx_b = nullptr;
     if (!ok) {
         return 0;
     }
@@ -1627,7 +1626,8 @@ int32_t kasr_transcribe_batch(kasr_ctx * c, int32_t n, const float * const * pcm
         out[w].finish = -1;
     }
     for (int32_t w : rest) {            // one at a time, exactly as kasr_transcribe
-        if (!kasr_transcribe(c, pcm[w], n_samples[w], head, tail, nullptr, 0, max_new_tokens[w], &out[w])) {
+        if (!kasr_transcribe_progress(c, pcm[w], n_samples[w], head, tail, nullptr, 0, max_new_tokens[w], 0,
+                                      progress, progress_user, &out[w])) {
             return 0;
         }
         c->b_tokens[(size_t) w] = c->tokens;
@@ -1647,6 +1647,13 @@ int32_t kasr_transcribe_batch(kasr_ctx * c, int32_t n, const float * const * pcm
         out[w].text = txt.c_str();
     }
     return 1;
+}
+
+int32_t kasr_transcribe_batch(kasr_ctx * c, int32_t n, const float * const * pcm, const int32_t * n_samples,
+                              const char * head, const char * tail, const int32_t * max_new_tokens, int32_t n_slots,
+                              kasr_result * out) {
+    return kasr_transcribe_batch_progress(c, n, pcm, n_samples, head, tail, max_new_tokens, n_slots, nullptr, nullptr,
+                                          out);
 }
 
 const char * kasr_detokenize(kasr_ctx * c, const int32_t * tokens, int32_t n_tokens) {

@@ -21,7 +21,7 @@ The server listens on `127.0.0.1:8000` by default. Change the address with `--ho
 
 On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin. A web page served from such an origin, such as a local app on `http://localhost:3000`, can call the API from the browser. JSON routes require `Content-Type: application/json`.
 
-A model loads on its first request. `--keep-alive` controls how long a model stays loaded after its last request. The default is `5m`. Use `--keep-alive 0` to unload it as soon as it goes idle. `--max-memory` defaults to `24GB` and counts each model's estimate (or `1GB` if missing) plus `0.5GB` per runner. When space is needed, the least recently used idle model unloads first. If a runner runs out of memory during startup, or exits during startup with idle runners present, the server unloads all idle runners and retries once.
+A model loads on its first request. `--keep-alive` controls how long a model stays loaded after its last request. The default is `5m`. Use `--keep-alive 0` to unload it as soon as it goes idle. `--max-memory` defaults to `24GB` and counts each model's estimate (or `1GB` if missing) plus `0.5GB` per runner. A model that fills the free GPU memory may take more than its estimate; its page says whether a `--max-memory` that you give limits that. When space is needed, the least recently used idle model unloads first. If a runner runs out of memory during startup, or exits during startup with idle runners present, the server unloads all idle runners and retries once.
 
 Requests wait in FIFO order for their model and precision until served or disconnected, with HTTP 429 and `Retry-After: 1` when 512 requests are already waiting server-wide.
 
@@ -166,7 +166,7 @@ data: {"step":3,"steps":16,"type":"image_generation.progress"}
 data: {"b64_json":"...","created_at":1797940000,"format":"png","type":"image_generation.completed"}
 ```
 
-The names start with `image_edit` for edits and `video_generation` for clips. A request that fails before its first step gets an HTTP error, and one that fails later ends with an `error` event. Closing the connection stops the work.
+The names start with `image_edit` for edits and `video_generation` for clips. A request that fails before its first step gets an HTTP error, and one that fails later ends with an `error` event. On NVIDIA cards under WSL2 `step` can start again at 1: then the first run got stuck beside another program, and [the clip is made again](models/ltx.md). Closing the connection stops the work.
 
 ### POST /v1/images/generations
 
