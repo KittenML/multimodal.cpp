@@ -579,8 +579,11 @@ def write_kokoro_config(pack, destination, backend, filename, precision):
     if backend == "cpu" and sys.platform == "linux":
         cpus = len(os.sched_getaffinity(0))
         options = {"threads": min(8, cpus), "instances": min(4, cpus)}
+    # The hand-tuned GPU kernels compute several requests in one batch.
+    limits = {"max_inflight": 16} if backend in ("cuda", "rocm") else None
     write_config(pack, destination, backend, name="kokoro", revision=KOKORO_REVISION, dtype=dtype, quant=quant,
-                 default_voice="af_heart", mode="desktop" if desktop_neon else None, options=options, filename=filename)
+                 default_voice="af_heart", mode="desktop" if desktop_neon else None, options=options, filename=filename,
+                 limits=limits)
 
 
 def kokoro(backend, destination, precision=None, *, multilingual=False):
@@ -1105,6 +1108,8 @@ def turbo(backend, destination, precision=None, *, convert=False):
                      dtype=dtype, quant=quant, default_voice="default", filename=filename,
                      plugin=plugin, options=options,
                      limits={"max_inflight": 8, "native_formats": ["wav", "pcm"]} if apple_cpu
+                     else {"max_inflight": 1} if backend == "rocm"  # this runner hangs with several requests at once
+                     else {"max_inflight": 8} if backend == "cuda" and precision in ("f32", "f16", "q8_0")
                      else None if plugin is None else {"native_formats": ["wav", "pcm"]})
         pack.rename(destination)
 
@@ -1811,12 +1816,17 @@ def qwen_tts_native(model, backend, destination, bf16_talker=False, precision_fl
                 options["cp_quant"] = "q8_0"
             if backend == "cuda" and precision_flag == "f16":
                 options["clamp_fp16"] = True
+            # Requests spoken together: the precisions that passed with 8 users. F16 and 4-bit files did not.
+            together = backend == "rocm" and precision_flag not in ("f16", "q4_k")  # CUDA: slower than one at a time on slow CPUs
+            if together:
+                options["max_batch"] = 8
             write_config(pack, destination, backend, name=model.removesuffix("-native"),
                          revision=QWEN_TTS_NATIVE_REVISION, dtype=dtype,
                          quant=quant,
                          plugin=model, filename=talker,
                          default_voice="ryan" if variant == "customvoice" else None,
-                         options=options)
+                         options=options,
+                         limits={"max_inflight": 8} if together else None)
         pack.rename(destination)
 
 

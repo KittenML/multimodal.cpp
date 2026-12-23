@@ -1,5 +1,5 @@
 import base64
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from concurrent.futures import ThreadPoolExecutor, TimeoutError, wait
 from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import http.client
@@ -152,7 +152,7 @@ class Mirror(ThreadingHTTPServer):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
-                 mirror=False, gpus=False):
+                 configured="flux", mirror=False, gpus=False):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -166,12 +166,13 @@ class Router:
             manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": []}
             path.write_text(json.dumps(manifest))
         if server_config is not None:
-            path = self.catalog / "flux.json"
+            path = self.catalog / f"{configured}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["server_config"].update(server_config)
             path.write_text(json.dumps(manifest))
         if gpus:  # the speech model runs on both, transcription on the processor only, and flux's runner is not installed
-            for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]}),
+            for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"],
+                                           "server_config": {"kind": "speech", "max_inflight": 2}}),
                                   ("flux", {"backends": ["cpu", "cuda"], "runner": "not-installed"})):
                 path = self.catalog / f"{model}.json"
                 manifest = json.loads(path.read_text())
@@ -295,10 +296,10 @@ class Router:
             response = conn.getresponse()
             return response.status, json.loads(response.read())
 
-    def stream(self, content, model=VOICE):
+    def stream(self, content, model=VOICE, **more):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
         body = {"model": model, "input": content, "stream": True,
-                "stream_format": "sse" if content.startswith("sse") else "audio", "response_format": "pcm"}
+                "stream_format": "sse" if content.startswith("sse") else "audio", "response_format": "pcm", **more}
         conn.request("POST", SPEECH, json.dumps(body),
                      {"Content-Type": "application/json"})
         return conn
@@ -549,6 +550,19 @@ def memory(router):
     assert event["error"]["message"] == "decode failed: out of memory" and "smaller precision" in event["error"]["hint"], event
     listed(router, "decode failed: out of memory")
 
+    # A refusal that does not say what would be accepted gets that as its hint.
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "instruct"}), 503)
+    assert "comma-separated" in error["hint"], error
+
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "die"}), 503)
+    assert error["message"] == "The model runner stopped: out of memory." and "smaller precision" in error["hint"], error
+
+
+def memory_load(router):
+    """A load can fail with an error that leaves out why, after a line that says memory ran out."""
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "hello"}), 503)
+    assert error["message"].endswith("pipeline load failed: out of memory") and "smaller precision" in error["hint"], error
+
 
 def queue(router):
     first = speech(router)
@@ -598,6 +612,33 @@ def two_seats(router):
             request.result(timeout=4)
     assert len(router.starts("flux")) == 1
     print("The runner had two requests at once and the third one waited")
+
+
+def recording_seats(router):
+    """serve counts requests and the runner recordings: one request brings up to 16, and they must not wait there."""
+    expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
+    config = next((router.home / "runners").glob("*whisper*.json"))
+    assert json.loads(config.read_text())["models"][0]["max_inflight"] == 32, config.read_text()
+    print("The runner takes every recording of its requests")
+
+
+def devices_seats(router):
+    """A speech model that takes two requests gets both at once on a graphics card and one after the other on the processor."""
+    release = router.state / "release"
+    for device, together in (("cuda:0", True), ("cpu", False)):
+        release.unlink(missing_ok=True)
+        with closing(router.stream("pcm", device=device)) as conn, ThreadPoolExecutor(max_workers=1) as executor:
+            response = conn.getresponse()
+            assert response.status == 200 and response.read(5) == b"first", (device, response.status)
+            second = executor.submit(router.request, SPEECH, {"model": VOICE, "input": "second", "device": device})
+            done, _ = wait([second], timeout=3 if together else 0.5)
+            release.touch()
+            assert bool(done) == together, f"{device}: the second request {'waited' if together else 'did not wait'}"
+            threads = (router.state / "threads-fake-tts").read_text()
+            assert threads == ("6" if together else "4"), f"{device}: {threads} network threads"
+            assert response.read() == b"last"
+            expect_ok(second.result(timeout=4))
+    print("A speech model with two seats took two requests at once on a GPU and one at a time on the processor")
 
 
 def overload(router):
@@ -1673,6 +1714,7 @@ def main():
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {}),
         "two_seats": (two_seats, [], {"server_config": {"max_inflight": 2}}),
+        "recording_seats": (recording_seats, [], {"server_config": {"max_inflight": 2}, "configured": "whisper"}),
         "overload": (overload, [], {"queue_limit": 24}),
         "trust": (trust, [], {}),
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
@@ -1699,11 +1741,13 @@ def main():
         "client_gone": (client_gone, [], {}),
         "upload_pause": (upload_pause, [], {}),
         "memory": (memory, [], {}),
+        "memory_load": (memory_load, [], {"pressure": "full"}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, [], {}),
         "page": (page, [], {"missing": {"ltx"}}),
         "devices": (devices, [], {"gpus": True}),
+        "devices_seats": (devices_seats, [], {"gpus": True}),
         "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),
                          ["--device", "cuda:1"], {"gpus": True}),
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),

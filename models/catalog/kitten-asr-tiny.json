@@ -32,6 +32,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cuda": {"memory_gb": 1.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "estimate"},
         "cpu": {
           "memory_gb": 1.4257049560546875,
           "memory_gb_source": "measured"
@@ -49,7 +50,8 @@
         "revision": "bbb155ad3bc52af15d9b27fc89ed9065878d52d3",
         "dtype": "bf16",
         "quant": "none",
-        "options": {"runtime": "native"}
+        "options": {"runtime": "native"},
+        "$backend": {"cuda": {"max_inflight": 8}}
       }
     },
     "int4": {
@@ -62,6 +64,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cuda": {"memory_gb": 1.5, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.5, "memory_gb_source": "estimate"},
         "cpu": {
           "memory_gb": 0.917,
           "memory_gb_source": "measured"
@@ -92,6 +95,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cuda": {"memory_gb": 1.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.6, "memory_gb_source": "estimate"},
         "cpu": {
           "memory_gb": 1.161,
           "memory_gb_source": "measured"
