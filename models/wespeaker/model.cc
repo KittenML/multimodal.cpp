@@ -164,6 +164,9 @@ struct Model::Net {
   Layer stem;
   std::vector<Block> blocks;
   std::vector<float> head, head_bias;  // [256][5120]
+  // What the pack stores the convolution and head weights as. Loading widens them to F32; a ggml backend takes them back
+  // to this type and multiplies in it, the CPU kernels compute in F32.
+  ggml_type type = GGML_TYPE_F32;
 
   // CPU kernels
   const Kernels* kernels = nullptr;
@@ -217,14 +220,20 @@ struct Model::Net {
         std::strcmp(gguf_get_val_str(gguf.p, arch), "wespeaker_resnet")) {
       fail("not a WeSpeaker ResNet pack");
     }
-    const auto tensor = [&](const std::string& name, std::array<int64_t, 4> shape) {
+    if (const ggml_tensor* t = ggml_get_tensor(gguf.data, "conv1.weight")) type = t->type;
+    if (type != GGML_TYPE_F32 && type != GGML_TYPE_F16 && type != GGML_TYPE_BF16) fail("weights must be F32, F16 or BF16");
+    const auto tensor = [&](const std::string& name, std::array<int64_t, 4> shape, ggml_type want = GGML_TYPE_F32) {
       const ggml_tensor* t = ggml_get_tensor(gguf.data, name.c_str());
-      if (!t || t->type != GGML_TYPE_F32 || t->ne[0] != shape[0] || t->ne[1] != shape[1] || t->ne[2] != shape[2] ||
+      if (!t || t->type != want || t->ne[0] != shape[0] || t->ne[1] != shape[1] || t->ne[2] != shape[2] ||
           t->ne[3] != shape[3]) {
         fail("tensor " + name + " is missing or has the wrong type or shape");
       }
-      const float* data = static_cast<const float*>(t->data);
-      return std::vector<float>(data, data + ggml_nelements(t));
+      std::vector<float> values(static_cast<size_t>(ggml_nelements(t)));
+      const int64_t n = ggml_nelements(t);
+      if (want == GGML_TYPE_F16) ggml_fp16_to_fp32_row(static_cast<const ggml_fp16_t*>(t->data), values.data(), n);
+      else if (want == GGML_TYPE_BF16) ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(t->data), values.data(), n);
+      else std::memcpy(values.data(), t->data, ggml_nbytes(t));
+      return values;
     };
     const auto layer = [&](Layer* l, const std::string& conv, const std::string& norm, int in, int out, int k,
                            int stride) {
@@ -232,7 +241,7 @@ struct Model::Net {
       l->out = out;
       l->k = k;
       l->stride = stride;
-      l->weights = tensor(conv + ".weight", {k, k, in, out});
+      l->weights = tensor(conv + ".weight", {k, k, in, out}, type);
       const auto gamma = tensor(norm + ".weight", {out, 1, 1, 1});
       const auto beta = tensor(norm + ".bias", {out, 1, 1, 1});
       const auto mean = tensor(norm + ".running_mean", {out, 1, 1, 1});
@@ -264,7 +273,7 @@ struct Model::Net {
         in = out;
       }
     }
-    head = tensor("seg_1.weight", {kStatistics, kEmbedding, 1, 1});
+    head = tensor("seg_1.weight", {kStatistics, kEmbedding, 1, 1}, type);
     head_bias = tensor("seg_1.bias", {kEmbedding, 1, 1, 1});
   }
 
@@ -330,19 +339,31 @@ struct Model::Net {
     weights_context = ggml_init({ggml_tensor_overhead() * 128, nullptr, true});
     std::vector<std::pair<ggml_tensor*, const std::vector<float>*>> values;
     each_layer([&](Layer& l) {
-      l.w = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, l.k, l.k, l.in, l.out);
+      l.w = ggml_new_tensor_4d(weights_context, type, l.k, l.k, l.in, l.out);
       l.b = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 1, 1, l.out, 1);
       values.emplace_back(l.w, &l.weights);
       values.emplace_back(l.b, &l.bias);
     });
-    head_w = ggml_new_tensor_2d(weights_context, GGML_TYPE_F32, kStatistics, kEmbedding);
+    head_w = ggml_new_tensor_2d(weights_context, type, kStatistics, kEmbedding);
     head_b = ggml_new_tensor_1d(weights_context, GGML_TYPE_F32, kEmbedding);
     values.emplace_back(head_w, &head);
     values.emplace_back(head_b, &head_bias);
     weights_buffer = ggml_backend_alloc_ctx_tensors(weights_context, backend);
     if (!weights_buffer) throw std::bad_alloc();
     ggml_backend_buffer_set_usage(weights_buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    for (const auto& [t, data] : values) ggml_backend_tensor_set(t, data->data(), 0, ggml_nbytes(t));
+    if (type == GGML_TYPE_BF16) {  // a ggml without the package patch, or a GPU older than Ampere, aborts otherwise
+      ggml_tensor* map = ggml_new_tensor_4d(weights_context, GGML_TYPE_F32, 8, 8, 1, 1);
+      if (!ggml_backend_supports_op(backend, ggml_conv_2d_direct(weights_context, stem.w, map, 1, 1, 1, 1, 1, 1))) {
+        fail("this ggml backend has no BF16 convolution");
+      }
+    }
+    for (const auto& [t, data] : values) {
+      const int64_t n = ggml_nelements(t);
+      std::vector<uint16_t> half(t->type == GGML_TYPE_F32 ? 0 : n);
+      if (t->type == GGML_TYPE_F16) ggml_fp32_to_fp16_row(data->data(), reinterpret_cast<ggml_fp16_t*>(half.data()), n);
+      if (t->type == GGML_TYPE_BF16) ggml_fp32_to_bf16_row(data->data(), reinterpret_cast<ggml_bf16_t*>(half.data()), n);
+      ggml_backend_tensor_set(t, half.empty() ? static_cast<const void*>(data->data()) : half.data(), 0, ggml_nbytes(t));
+    }
     ggml_backend_synchronize(backend);
     each_layer([](Layer& l) { l.weights = {}; });
     head = {};
@@ -438,8 +459,8 @@ struct Model::Net {
     const auto apply = [&](const Layer& l, ggml_tensor* x) {
       const int pad = l.k / 2;
       ggml_tensor* y = ggml_conv_2d_direct(c, l.w, x, l.stride, l.stride, pad, pad, 1, 1);
-      // FP32, as the publisher computes: CUDA otherwise multiplies in FP16. Read by tools/ggml_cuda_conv2d_f32.patch,
-      // which the CUDA packages apply; the CPU is FP32 either way.
+      // F32 packs multiply in F32, as the publisher computes: CUDA otherwise multiplies in FP16. Read by
+      // tools/ggml_cuda_conv2d_f32.patch, which the CUDA packages apply; it also adds the convolution for BF16 packs.
       // shortcut: a ggml built without the patch ignores this and runs FP16 (same EER, cosine 0.999998).
       y->op_params[7] = 1;
       return ggml_add(c, y, l.b);

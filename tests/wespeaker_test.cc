@@ -32,7 +32,7 @@ struct Random {
 };
 
 // A pack of the checkpoint's shapes with random weights.
-void write_pack(const std::filesystem::path& path) {
+void write_pack(const std::filesystem::path& path, ggml_type weights = GGML_TYPE_F32) {
   Random random;
   gguf_context* gguf = gguf_init_empty();
   ggml_context* context = ggml_init({size_t{64} << 20, nullptr, false});
@@ -41,6 +41,14 @@ void write_pack(const std::filesystem::path& path) {
     ggml_tensor* t = ggml_new_tensor_4d(context, GGML_TYPE_F32, a, b, c, d);
     ggml_set_name(t, name.c_str());
     for (int64_t i = 0; i < ggml_nelements(t); ++i) static_cast<float*>(t->data)[i] = base + spread * random();
+    if (weights != GGML_TYPE_F32 && b * c * d > 1 && name.ends_with(".weight")) {  // convolution and head weights, as the converter
+      ggml_tensor* half = ggml_new_tensor_4d(context, weights, a, b, c, d);
+      ggml_set_name(half, name.c_str());
+      const auto* from = static_cast<const float*>(t->data);
+      if (weights == GGML_TYPE_F16) ggml_fp32_to_fp16_row(from, static_cast<ggml_fp16_t*>(half->data), ggml_nelements(t));
+      else ggml_fp32_to_bf16_row(from, static_cast<ggml_bf16_t*>(half->data), ggml_nelements(t));
+      t = half;
+    }
     gguf_add_tensor(gguf, t);
   };
   const auto conv = [&](const std::string& conv_name, const std::string& norm, int in, int out, int k) {
@@ -145,20 +153,28 @@ TEST(avx2_and_avx512_kernels_agree) {
 
 TEST(cpu_kernels_match_ggml) {
   if (!mm_wespeaker::cpu_kernels()) return;
-  ggml_backend_t ggml = mm_cohere_asr::init_cpu_backend();
-  if (!ggml) {
+  if (ggml_backend_t probe = mm_cohere_asr::init_cpu_backend()) {
+    ggml_backend_free(probe);
+  } else {
     std::printf("skipped: no ggml CPU backend module next to the test\n");
     return;
   }
   const auto path = std::filesystem::temp_directory_path() / "mm_wespeaker_test.gguf";
-  write_pack(path);
-  {
+  for (const ggml_type weights : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
+    write_pack(path, weights);
     mm_wespeaker::Model native(path, nullptr, 3);
-    // A GPU has its own convolution kernel, so check it too where there is one.
+    // A GPU has its own convolution kernels, so check them too where there is one. ggml's CPU has no BF16 convolution.
     std::vector<std::unique_ptr<mm_wespeaker::Model>> references;
-    references.push_back(std::make_unique<mm_wespeaker::Model>(path, ggml, 1));
+    if (weights != GGML_TYPE_BF16) {
+      references.push_back(std::make_unique<mm_wespeaker::Model>(path, mm_cohere_asr::init_cpu_backend(), 1));
+    }
     if (ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
-      references.push_back(std::make_unique<mm_wespeaker::Model>(path, ggml_backend_dev_init(gpu, nullptr), 1));
+      try {
+        references.push_back(std::make_unique<mm_wespeaker::Model>(path, ggml_backend_dev_init(gpu, nullptr), 1));
+      } catch (const std::runtime_error& error) {
+        if (weights != GGML_TYPE_BF16) throw;
+        std::printf("skipped: %s\n", error.what());
+      }
     }
     Random random;
     for (const int frames : {9, 10, 17, 31, 98, 200}) {  // odd widths and both ends of the row tiles
@@ -174,8 +190,10 @@ TEST(cpu_kernels_match_ggml) {
           bb += static_cast<double>(b[i]) * b[i];
         }
         CHECK(a.size() == mm_wespeaker::kEmbedding);
-        CHECK(dot / std::sqrt(aa * bb) > 0.99999);
-        CHECK(std::fabs(std::sqrt(aa) - std::sqrt(bb)) < 1e-3 * std::sqrt(bb));
+        // 16-bit weights and products against the CPU's F32 arithmetic agree less closely.
+        const bool f32 = weights == GGML_TYPE_F32;
+        CHECK(dot / std::sqrt(aa * bb) > (f32 ? 0.99999 : 0.999));
+        CHECK(std::fabs(std::sqrt(aa) - std::sqrt(bb)) < (f32 ? 1e-3 : 2e-2) * std::sqrt(bb));
       }
     }
   }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy BF16/F32 safetensors tensors into one GGUF file, bit for bit (no dependencies).
+"""Copy BF16/F16/F32 safetensors tensors into one GGUF file, bit for bit (no dependencies).
 
   safetensors_to_gguf.py OUT.gguf SOURCE [--prefix P ...] [--tokenizer tokenizer.json]
 
@@ -12,7 +12,7 @@ import struct
 from pathlib import Path
 
 ALIGN = 32
-TYPES = {"F32": 0, "BF16": 30, "I64": 27}  # I64: bookkeeping tensors such as bn.num_batches_tracked
+TYPES = {"F32": 0, "F16": 1, "BF16": 30, "I64": 27}  # I64: bookkeeping tensors such as bn.num_batches_tracked
 
 
 def string(value):

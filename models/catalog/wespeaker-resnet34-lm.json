@@ -74,6 +74,60 @@
         "dtype": "f32",
         "quant": "none"
       }
+    },
+    "f16": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "wespeaker-resnet34-lm",
+        "backend": "multimodal",
+        "pack": "$file:WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f16.gguf",
+        "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
+        "dtype": "f16",
+        "quant": "none"
+      }
+    },
+    "bf16": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-bf16.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "wespeaker-resnet34-lm",
+        "backend": "multimodal",
+        "pack": "$file:WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-bf16.gguf",
+        "revision": "f0c48c298fd835726c27956a5d617bad7115627e",
+        "dtype": "bf16",
+        "quant": "none"
+      }
     }
   },
   "features": {

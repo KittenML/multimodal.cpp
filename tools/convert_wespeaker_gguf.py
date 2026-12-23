@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Convert the pinned WeSpeaker VoxCeleb ResNet34-LM checkpoint to F32 GGUF, bit for bit (needs torch, safetensors).
+"""Convert the pinned WeSpeaker VoxCeleb ResNet34-LM checkpoint to GGUF (needs torch, safetensors).
 
-  convert_wespeaker_gguf.py avg_model OUT.gguf
+  convert_wespeaker_gguf.py avg_model OUT.gguf [--type f32|f16|bf16]
+
+f32 keeps the publisher's tensors bit for bit; f16 and bf16 round the convolution and head weights.
 
 avg_model is the publisher's file at the pinned revision. The classification head used only in training
 (projection.weight) and the batch counters are left out.
@@ -48,7 +50,7 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def convert(source, output):
+def convert(source, output, kind="f32"):
     import torch
     from safetensors.torch import save_file
 
@@ -85,7 +87,10 @@ def convert(source, output):
     ]
     with tempfile.TemporaryDirectory() as tmp:
         staged = Path(tmp) / "model.safetensors"
-        save_file({name: state[name].contiguous() for name in want}, staged)
+        dtype = {"f32": torch.float32, "f16": torch.float16, "bf16": torch.bfloat16}[kind]
+        # convolution and head weights have 4 and 2 dimensions; the batch normalisation the loader folds stays F32
+        save_file({name: (state[name].to(dtype) if state[name].dim() > 1 else state[name]).contiguous() for name in want},
+                  staged)
         write_gguf(output, sorted(tensors(staged), key=lambda t: t[0]), metadata)
     print(f"SHA-256 {sha256(output)}  {output}")
 
@@ -94,9 +99,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--type", choices=("f32", "f16", "bf16"), default="f32")
     args = parser.parse_args()
     try:
-        convert(args.checkpoint, args.output)
+        convert(args.checkpoint, args.output, args.type)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
