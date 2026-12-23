@@ -960,7 +960,7 @@ document.addEventListener("change", ({target: el}) => {
   else if (el.id === "format") S.format = el.value;
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
-  else if (el.id === "size" || el.id === "frames") pickSize(S.manifests[S.model], {[el.id]: el.value});
+  else if (["size", "frames", "count"].includes(el.id)) pickSize(S.manifests[S.model], {[el.id]: el.value});
   else if (S.kind in PICTURES && ["fps", "height", "width"].includes(el.dataset.param)) drawBox(); // Shape, Size and Length follow
   else if (el.dataset.precision) { S.picked[el.dataset.precision] = el.value; drawPulls(); }
   else if (el.dataset.runOn) changeDevice(el.dataset.runOn, el.value);

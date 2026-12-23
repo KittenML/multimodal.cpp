@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace mm {
 
@@ -31,10 +32,13 @@ struct GenerationResult {
     std::size_t input_chars = 0;
     std::string output_path, text, summary;
     std::optional<int64_t> random_seed;  // the seed drawn for --seed -1
+    std::vector<std::pair<std::string, int64_t>> images;  // of several images: each file and its seed
 };
 
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream);
 void probe_output(const std::string& output);
+// The file of image number `index`, from 0, of several: kite.png, then kite-2.png, kite-3.png.
+std::string numbered_output(const std::string& output, int index);
 
 // The most that one request may hold, and one with recordings to transcribe: an hour of 16 kHz WAV is 115 MB.
 constexpr std::size_t max_request_mb = 25, max_recording_mb = 256;
@@ -45,6 +49,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           bool stream, bool json_output, bool verbose, bool progress,
                           const std::function<bool()>& interrupted,
                           // Speech only: each audio chunk as it arrives, with the sample rate (for raw PCM output).
-                          const std::function<bool(std::string_view, int)>& audio_tap = {});
+                          const std::function<bool(std::string_view, int)>& audio_tap = {},
+                          // Images only: how many to make. Each goes to its numbered_output().
+                          int count = 1);
 
 }  // namespace mm

@@ -163,7 +163,11 @@ class Runner(BaseHTTPRequestHandler):
             else:
                 assert self.path == "/v1/images/generations" and "image" not in body, body
             seed = 1234 if body["seed"] == -1 else body["seed"]
-            self.json_reply({"image_b64": base64.b64encode(PNG).decode(), "effective": {"seed": seed}})
+            picture = base64.b64encode(PNG).decode()
+            reply = {"image_b64": picture, "effective": {"seed": seed}}
+            if "n" in body:
+                reply["data"] = [{"b64_json": picture, "seed": seed + index} for index in range(body["n"])]
+            self.json_reply(reply)
 
 
 def manifest(directory, model, kind, route, tasks, inputs, params, formats, stream=False):
@@ -373,6 +377,19 @@ def test(executable, root):
     assert "seed" not in json.loads(result.stdout), result.stdout
     cli("image", "a kite", "--size", "auto", "-o", "auto.png")
     print("PASS random seed report, own noise schedule, output area without a size and automatic size")
+
+    result = cli("image", "a kite", "-n", "3", "-o", "several.png")
+    names = ["several.png", "several-2.png", "several-3.png"]
+    assert result.stdout.decode().split() == names and all((root / name).read_bytes() == PNG for name in names), result.stdout
+    assert [line.split()[1::2] for line in result.stderr.decode().splitlines() if line.startswith("wrote")] == [
+        ["several.png", "42"], ["several-2.png", "43"], ["several-3.png", "44"]], result.stderr
+    listed = json.loads(cli("image", "a kite", "-n", "2", "--seed", "-1", "--json", "-o", "random.png").stdout)
+    assert listed["seed"] == 1234 and listed["images"] == [
+        {"output_path": "random.png", "seed": 1234}, {"output_path": "random-2.png", "seed": 1235}], listed
+    cli("image", "a kite", "-n", "11", code=1)
+    cli("image", "a kite", "-n", "2", "-o", "-", code=1)
+    cli("video", "a kite", "-n", "2", code=1)
+    print("PASS several images with consecutive seeds in numbered files")
     if os.name != "nt":
         import pty
         ours, theirs = pty.openpty()
