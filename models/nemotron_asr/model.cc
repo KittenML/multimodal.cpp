@@ -405,6 +405,13 @@ void Model::grow_slots(int capacity) {
   capacity_ = capacity;
 }
 
+bool Model::has_room() const {
+  if (!gpu_) return true;
+  size_t free = 0, total = 0;
+  ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
+  return free >= size_t{1536} << 20;  // 32 requests took 1,220 MiB more than one on an RTX 4090
+}
+
 int Model::acquire_slot() {
   if (!free_slots_.empty()) {
     const int slot = free_slots_.back();
