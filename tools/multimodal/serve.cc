@@ -224,7 +224,7 @@ class RunnerPool {
   }
 
   void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
-               const json& offload, socket_t client, std::string_view& start) {
+               const json& offload, socket_t client, std::string_view& start, bool stuck = false) {
     const std::string key = model.id + ":" + precision.tag;
     std::unique_lock lock(mutex_);
     Slot& slot = *lease.slot;
@@ -299,6 +299,7 @@ class RunnerPool {
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
           options.environment["ED_LTX_KEEP_LOADED"] = "0";
+        if (stuck) options.environment["ED_LTX_FUSED_DIT"] = "next";
         // --device iphone: the runner runs in the phone's runner app (one model at a time); this router forwards to it.
         options.phone = device.phone;
         options.files_dir = files_dir_;
@@ -1939,11 +1940,15 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
                    lookup("code", "runner_error"), param);
 }
 
+// Sends the request once more, to a new runner, if the last one ended because the GPU got stuck. Otherwise returns null.
+using OpenAgain = std::function<std::shared_ptr<RunnerConnection>(httplib::Response&)>;
+
 constexpr std::string_view kErrorEvent = "data: {\"error\":{";  // how a runner ends an event stream that failed
 
 void proxy_http(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,
-                int port, std::shared_ptr<void> lease) {
+                int port, std::shared_ptr<void> lease, const OpenAgain& again = {}) {
     auto runner = open_runner(request, forward, port, response, false);
+    if (!runner && again) runner = again(response);
     if (!runner) return;
     // The client may ask for the next thing as soon as it has the last byte, so the lease ends before that byte is sent.
     runner->lease = std::move(lease);
@@ -2005,27 +2010,45 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     const auto type = upstream.get_header_value("Content-Type", "application/octet-stream");
     response.headers.erase("Content-Type");
-    auto deliver = [runner, size = chunked ? 0 : length, events = type.starts_with("text/event-stream")](httplib::DataSink& sink) {
+    auto deliver = [runner, again, size = chunked ? 0 : length, events = type.starts_with("text/event-stream")](httplib::DataSink& sink) {
         std::string last;
         uint64_t passed = 0;
         bool taken = true;
         std::string explained;
-        const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
-            const std::string_view part(bytes, n);
-            if (const auto event = events ? part.rfind(kErrorEvent) : part.npos; event != part.npos) {
-                const auto end = std::min(part.find('\n', event), n);
-                auto failed = json::parse(part.substr(event + 6, end - event - 6), nullptr, false);
-                if (explain_memory(failed)) {
-                    explained.assign(part.substr(0, event + 6)).append(json_text(failed)).append(part.substr(end));
-                    last.append(explained);
-                    return taken = sink.write(explained.data(), explained.size());
+        const auto pass = [&](RunnerConnection& from) {
+            return read_runner_body(from, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+                const std::string_view part(bytes, n);
+                if (const auto event = events ? part.rfind(kErrorEvent) : part.npos; event != part.npos) {
+                    const auto end = std::min(part.find('\n', event), n);
+                    auto failed = json::parse(part.substr(event + 6, end - event - 6), nullptr, false);
+                    if (explain_memory(failed)) {
+                        explained.assign(part.substr(0, event + 6)).append(json_text(failed)).append(part.substr(end));
+                        last.append(explained);
+                        return taken = sink.write(explained.data(), explained.size());
+                    }
+                }
+                if (events) last.append(bytes, n);
+                if (last.size() > 4096) last.erase(0, last.size() - 4096);
+                if ((passed += n) == size) runner->lease.reset();
+                return taken = sink.write(bytes, n);
+            });
+        };
+        bool whole = pass(*runner);
+        if (!whole && taken && again && events) {  // so far the client only has the steps of a video
+            httplib::Response failed;
+            const auto next = again(failed);
+            if (next && next->response.status == 200) {
+                whole = pass(*next);
+            } else {
+                if (next) runner_error(*next, failed);
+                // The answer has begun, so its last event says why there is no clip.
+                if (auto error = json::parse(failed.body, nullptr, false); error.is_object()) {
+                    error["type"] = "error";
+                    last = "data: " + json_text(error) + "\n\n";
+                    whole = taken = sink.write(last.data(), last.size());
                 }
             }
-            if (events) last.append(bytes, n);
-            if (last.size() > 4096) last.erase(0, last.size() - 4096);
-            if ((passed += n) == size) runner->lease.reset();
-            return taken = sink.write(bytes, n);
-        });
+        }
         if (whole) runner->lease.reset();
         if (!whole) {
             request_log.cut = !wire::is_socket_alive(downstream_stream->socket()) ? "the client left during the answer"
@@ -2767,14 +2790,18 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     auto lease = runners.admit(*model, precision, device, downstream_stream->socket(), std::move(session));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
+  const auto log_from_here = [](const fs::path& log) {
+    std::error_code no_log;
+    const auto written = fs::file_size(log, no_log);
+    request_log.runner_log = log;
+    request_log.runner_log_start = no_log ? 0 : written;
+  };
+
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
     auto& lease = pending.lease;
     runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload,
                     downstream_stream->socket(), request_log.start);
-    request_log.runner_log = lease->log_path;
-    std::error_code no_log;
-    const auto written = fs::file_size(lease->log_path, no_log);
-    request_log.runner_log_start = no_log ? 0 : written;
+    log_from_here(lease->log_path);
     if (!pending.forward.encode.empty()) {
       static std::atomic<unsigned> encoders{0};
       const auto dir = lease->log_path.empty() ? fs::temp_directory_path() : lease->log_path.parent_path();
@@ -2818,9 +2845,30 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       }
       downstream_stream->deferred = [&, pending = select(req, model, device), websocket](const auto& request, auto& response) mutable {
         respond(response, [&] {
-          auto upstream = acquire(pending);
-          if (websocket) proxy_websocket(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
-          else proxy_http(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
+          auto* lease = pending.lease.get();  // acquire moves the pointer; the lease lasts until the last byte
+          const auto upstream = std::make_shared<SelectedRequest>(acquire(pending));
+          if (websocket) {
+            return proxy_websocket(request, response, upstream->forward, upstream->port, std::move(upstream->lease));
+          }
+          OpenAgain again;
+          if (pending.model->kind == "video") {
+            again = [&, lease, upstream](httplib::Response& failed) -> std::shared_ptr<RunnerConnection> {
+              const auto client = downstream_stream->socket();
+              if (!wire::is_socket_alive(client) || !lease->slot->runner || !runner_stuck(*lease->slot->runner) ||
+                  !wire::is_socket_alive(client)) return {};
+              std::cerr << runner_stuck_warning;
+              failed = httplib::Response{};
+              std::shared_ptr<RunnerConnection> next;
+              respond(failed, [&] {  // nothing may be thrown out of an answer that has begun
+                runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, client,
+                                request_log.start, true);
+                log_from_here(lease->log_path);
+                next = open_runner(request, upstream->forward, lease->port, failed, false);
+              });
+              return next;
+            };
+          }
+          proxy_http(request, response, upstream->forward, upstream->port, std::move(upstream->lease), again);
         });
       };
     });
