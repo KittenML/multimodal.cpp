@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "host.h"
+#include "realtime.h"
 #include "subtitles.h"
 #include "util.h"
 #include "ltx_weights.h"
@@ -729,7 +730,24 @@ static void joint_test() {
   CHECK(join("\xed\x95\x9c", "\xea\xb8\x80") == "\xed\x95\x9c \xea\xb8\x80");  // Korean keeps its spaces
 }
 
+// A model that revises its guesses: the deltas of the Realtime API only ever add, between whole characters.
+static void realtime_test() {
+  vc::Realtime session("a", "");
+  const auto told = [&](const std::string& text) {
+    std::string deltas;
+    for (const auto& event : session.events({{"type", "transcript.text.snapshot"}, {"text", text}, {"snapshot", 1}}))
+      deltas += event["delta"].get<std::string>() + "|";
+    return deltas;
+  };
+  CHECK(told("The fox.") == "");
+  CHECK(told("The fox jumps") == "The fox|");
+  CHECK(told("The fox jumps over \xc3\xa9") == " jumps|");
+  CHECK(told("The fox jumps over \xc3\xa8") == " over |");  // the two letters share their first byte
+  CHECK(told("A dog") == "" && told("A dog ran") == "");     // what was sent cannot be taken back
+}
+
 int main() {
+  realtime_test();
   ltx_weights_test();
 #ifdef MM_GGML_MEDIA
   png_test();

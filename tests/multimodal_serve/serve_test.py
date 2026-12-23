@@ -1173,7 +1173,22 @@ def websocket_deferred(router):
         refused = json.loads(ws_frame(stream)[1])["error"]
         assert refused["code"] == "model_not_found", refused
     listed(router, refused["message"], 101)
-    print("WebSocket requests selected models from a speech request and a nested ASR session")
+    # An OpenAI Realtime client names the model deep in its session settings, and its message goes on unchanged.
+    update = {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
+        "transcription": {"model": "whisper"}}}}}
+    for target, message in (("/v1/realtime?intent=transcription", update),
+                            ("/v1/realtime?model=whisper", {"type": "input_audio_buffer.commit"})):
+        with ws_connect(router, target) as (conn, stream):
+            created = json.loads(ws_frame(stream)[1])
+            assert (created["type"], created["session"]["type"]) == ("session.created", "transcription"), created
+            ws_send(conn, 1, json.dumps(message).encode())
+            assert json.loads(ws_frame(stream)[1]) == message
+    with ws_connect(router, "/v1/realtime") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "session.update", "session": {"type": "transcription"}}).encode())
+        refused = json.loads(ws_frame(stream)[1])["error"]
+        assert (refused["code"], refused["type"]) == ("invalid_websocket_model", "invalid_request_error"), refused
+    print("WebSocket requests selected models from a speech request, a nested ASR session and a Realtime session")
 
 
 def websocket(router):

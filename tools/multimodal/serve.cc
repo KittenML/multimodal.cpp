@@ -1430,7 +1430,7 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     }
     const bool speech = path == "/v1/audio/speech" || path == "/v1/audio/speech/stream";
     const bool asr = path == "/v1/audio/transcriptions" || path == "/v1/audio/translations" ||
-                     path == "/v1/audio/transcriptions/stream";
+                     path == "/v1/audio/transcriptions/stream" || path == "/v1/realtime";
     const bool image = path == "/v1/images/generations" || path == "/v1/images/edits";
     if ((speech && model.kind != "speech") || (asr && model.kind != "transcription") ||
         (image && model.kind != "image") || (!speech && !asr && !image && model.kind != "video"))
@@ -1820,9 +1820,10 @@ private:
 
 using HeaderNames = std::unordered_set<std::string, wire::case_ignore::hash, wire::case_ignore::equal_to>;
 
-HeaderNames connection_fields(const httplib::Headers& headers) {
+// The values of a header that is a comma-separated list.
+HeaderNames connection_fields(const httplib::Headers& headers, const char* name = "Connection") {
     HeaderNames fields;
-    const auto [first, last] = headers.equal_range("Connection");
+    const auto [first, last] = headers.equal_range(name);
     for (auto it = first; it != last; ++it) {
         const auto& value = it->second;
         wire::split(value.data(), value.data() + value.size(), ',', [&](const char* start, const char* end) {
@@ -2338,14 +2339,24 @@ void websocket_error(ProxyStream& client, const httplib::Response& error) {
     }
     request_log.cut = event["error"].value("message", "");
     event["type"] = "error";
+    if (!event["error"].contains("type"))  // OpenAI clients expect one
+        event["error"]["type"] = error.status >= 500 ? "server_error" : "invalid_request_error";
     const std::string close = error.status >= 500 ? "\x03\xf3" : "\x03\xf0";
     if (write_websocket_frame(client, 1, event.dump())) write_websocket_frame(client, 8, close);
 }
 
+// An OpenAI Realtime API transcription session. Its events are in the runner; only the model is chosen here.
+constexpr std::string_view kRealtime = "/v1/realtime";
+
 void relay_selected_websocket(ProxyStream& client, httplib::Request request, const WebsocketSelector& select) {
     static std::atomic<uint64_t> next_session{0};
-    if (!write_websocket_frame(client, 1, json{{"type", "session.created"},
-                                               {"id", "serve-" + std::to_string(++next_session)}}.dump())) return;
+    const bool realtime = request.path == kRealtime;
+    const auto id = "serve-" + std::to_string(++next_session);
+    const json welcomed = realtime
+        ? json{{"type", "session.created"}, {"event_id", "event_" + id},
+               {"session", {{"type", "transcription"}, {"object", "realtime.transcription_session"}, {"id", "sess_" + id}}}}
+        : json{{"type", "session.created"}, {"id", id}};
+    if (!write_websocket_frame(client, 1, welcomed.dump())) return;
     httplib::Response error;
     std::string text;
     FrameMask mask{};
@@ -2353,7 +2364,13 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     if (first == WebsocketRead::closed) return;
     auto message = json::parse(text, nullptr, false);
     json* options = nullptr;
-    if (first == WebsocketRead::complete && message.is_object()) {
+    json named;  // of a Realtime session: the model in its settings, or in the URL
+    if (realtime && first == WebsocketRead::complete) {
+        const json::json_pointer at("/session/audio/input/transcription/model");
+        if (message.is_object() && message.contains(at)) named["model"] = message.at(at);
+        else if (request.has_param("model")) named["model"] = request.get_param_value("model");
+        options = &named;
+    } else if (first == WebsocketRead::complete && message.is_object()) {
         const auto type = message.find("type");
         if (type != message.end() && type->is_string()) {
             if (*type == "speech.create") options = &message;
@@ -2366,7 +2383,9 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
     if (!options || !options->is_object() || !options->contains("model") ||
         !(*options)["model"].is_string() || (*options)["model"].get_ref<const std::string&>().empty()) {
         error_response(error, 400, "The WebSocket session needs a model.",
-                       "Send the model in speech.create or session.config.", "invalid_websocket_model");
+                       realtime ? "Send session.update with session.audio.input.transcription.model first."
+                                : "Send the model in speech.create or session.config.",
+                       "invalid_websocket_model");
         return websocket_error(client, error);
     }
 
@@ -2405,7 +2424,8 @@ void relay_selected_websocket(ProxyStream& client, httplib::Request request, con
                        "Check that this runner supports the WebSocket route.", "upgrade_failed");
         return websocket_error(client, error);
     }
-    if (write_websocket_frame(runner->stream, 1, message.dump(), &mask))
+    // A Realtime message goes on as it came: its runner has the model from the URL.
+    if (write_websocket_frame(runner->stream, 1, realtime ? text : message.dump(), &mask))
         relay_websocket(client, runner->stream);
 }
 
@@ -2423,6 +2443,9 @@ void proxy_deferred_websocket(const httplib::Request& request, httplib::Response
     response.status = 101;
     response.set_header("Upgrade", "websocket");
     response.set_header("Sec-WebSocket-Accept", websocket_accept(key));
+    // A browser gives up unless the server picks one of the protocols that it offers.
+    if (request.path == kRealtime && connection_fields(request.headers, "Sec-WebSocket-Protocol").contains("realtime"))
+        response.set_header("Sec-WebSocket-Protocol", "realtime");
     auto* client = downstream_stream;
     response.set_content_provider("application/octet-stream",
         [client, request, select = std::move(select)](size_t, httplib::DataSink&) {
@@ -2863,7 +2886,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       downstream_stream->close_after_response = true;
       std::string device;
       const auto model = request_model(req, &device);
-      if (websocket && model.empty()) {
+      // A Realtime session names its model in its first message, whatever the URL says.
+      if (websocket && (model.empty() || req.path == kRealtime)) {
         auto session = runners.admit_session();
         downstream_stream->deferred = [&, session = std::move(session)](const auto& request, auto& response) {
           respond(response, [&] {
@@ -3098,7 +3122,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       };
     });
   });
-  server.Get(R"(/v1/audio/(speech|transcriptions)/stream)", route);
+  server.Get(R"(/v1/(realtime|audio/(speech|transcriptions)/stream))", route);
   server.Post(R"(/v1/(generate|audio/(speech|transcriptions|translations)|images/(generations|edits)|clips|videos))", route);
 
   interrupted.clear(std::memory_order_relaxed);
