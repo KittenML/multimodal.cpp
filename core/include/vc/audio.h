@@ -30,6 +30,25 @@ inline bool decode_reference_base64(std::string_view input, std::string& bytes) 
   return true;
 }
 
+constexpr int kResampleHalf = 16;  // input samples on each side that make one output sample
+
+// One output sample of the resampler, at position `x` of `in`.
+inline float resample_at(const std::vector<float>& in, double x, double cutoff) {
+  constexpr int half = kResampleHalf;
+  constexpr double pi = std::numbers::pi_v<double>;
+  const long c = long(std::floor(x));
+  double acc = 0, wsum = 0;
+  for (long k = c - half + 1; k <= c + half; ++k) {
+    if (k < 0 || k >= long(in.size())) continue;
+    const double t = x - double(k);
+    const double s = std::abs(t) < 1e-9 ? 1.0 : std::sin(pi * t * cutoff) / (pi * t * cutoff);
+    const double w = 0.5 + 0.5 * std::cos(pi * t / half);
+    acc += in[size_t(k)] * s * w;
+    wsum += s * w;
+  }
+  return float(wsum != 0 ? acc / wsum : 0);
+}
+
 // Linear-phase windowed-sinc resampler for mono PCM.
 inline std::vector<float> resample(const std::vector<float>& in, int from, int to) {
   if (from == to || in.empty()) return in;
@@ -37,22 +56,7 @@ inline std::vector<float> resample(const std::vector<float>& in, int from, int t
   const size_t n = size_t(std::floor(double(in.size()) * ratio));
   std::vector<float> out(n);
   const double cutoff = std::min(1.0, ratio);
-  constexpr int half = 16;
-  constexpr double pi = std::numbers::pi_v<double>;
-  for (size_t i = 0; i < n; ++i) {
-    const double x = double(i) / ratio;
-    const long c = long(std::floor(x));
-    double acc = 0, wsum = 0;
-    for (long k = c - half + 1; k <= c + half; ++k) {
-      if (k < 0 || k >= long(in.size())) continue;
-      const double t = x - double(k);
-      const double s = std::abs(t) < 1e-9 ? 1.0 : std::sin(pi * t * cutoff) / (pi * t * cutoff);
-      const double w = 0.5 + 0.5 * std::cos(pi * t / half);
-      acc += in[size_t(k)] * s * w;
-      wsum += s * w;
-    }
-    out[i] = float(wsum != 0 ? acc / wsum : 0);
-  }
+  for (size_t i = 0; i < n; ++i) out[i] = resample_at(in, double(i) / ratio, cutoff);
   return out;
 }
 
