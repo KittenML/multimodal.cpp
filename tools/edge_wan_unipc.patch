@@ -1,0 +1,68 @@
+diff --git a/include/edge-dit.h b/include/edge-dit.h
+index ffd6424..fefe372 100644
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -78,5 +78,6 @@ typedef enum ed_sampler_t {
+     ED_SAMPLER_RES_MULTISTEP,
+     ED_SAMPLER_RES_2S,
+-    ED_SAMPLER_ER_SDE
++    ED_SAMPLER_ER_SDE,
++    ED_SAMPLER_UNIPC  // flow models: UniPC of order 2 (bh2), the publisher's solver for Wan
+ } ed_sampler_t;
+ 
+diff --git a/src/dit_models/components/scheduler/denoiser.hpp b/src/dit_models/components/scheduler/denoiser.hpp
+index 1d6b50d..07f34c0 100644
+--- a/src/dit_models/components/scheduler/denoiser.hpp
++++ b/src/dit_models/components/scheduler/denoiser.hpp
+@@ -7,4 +7,5 @@
+ #include "core/backend/ggml/ggml_extend.hpp"
+ #include "dit_models/components/scheduler/gits_noise.inl"
++#include "dit_models/components/scheduler/wan_unipc.hpp"
+ #include "utils/tensor.hpp"
+ 
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index 5200232..cbeabf2 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1087,4 +1087,9 @@ std::vector<float> WanPipeline::build_sigmas(const ed_sample_params_t& params,
+                                              int total_steps) const {
+     const int steps = resolve_steps(total_steps);
++    if (params.sampler == ED_SAMPLER_UNIPC) {  // with the publisher's noise levels
++        if (const auto flow = std::dynamic_pointer_cast<DiscreteFlowDenoiser>(denoiser_)) {
++            return flow_unipc_sigmas(steps, flow->shift);
++        }
++    }
+     const ed_scheduler_t scheduler = resolve_scheduler(params.scheduler, params.sampler);
+     return denoiser_->get_sigmas(steps,
+@@ -1212,4 +1217,8 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+     (void)eta;  // Euler deterministic update does not use eta.
+     constexpr int shifted_timestep = 0;
++    // UniPC keeps the last two predictions between steps. A model pair that shares the steps (Wan2.2 14B) restarts it
++    // where the second model takes over.
++    const bool unipc = sample_params.sampler == ED_SAMPLER_UNIPC;
++    FlowUniPc solver(sigmas);
+ 
+     // One cache controller per stage (per euler_denoise call) so high/low-noise
+@@ -1274,4 +1283,7 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+                                     &c_skip,
+                                     &c_out);
++        if (unipc) {  // the publisher's pipeline passes whole timesteps
++            for (float& t : timesteps_vec) t = std::floor(t);
++        }
+ 
+         sd::Tensor<float> timesteps({static_cast<int64_t>(timesteps_vec.size())}, timesteps_vec);
+@@ -1516,4 +1528,5 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+         //   x_next = x + d * (sigma_next - sigma)
+         sd::Tensor<float> d = (x - denoised) / sigma;
+-        x = x + d * (sigma_next - sigma);
++        if (unipc) solver.step(x.data(), denoised.data(), static_cast<size_t>(x.numel()));
++        else x = x + d * (sigma_next - sigma);
+         if (!denoise_mask.empty() && version_ == VERSION_WAN2_2_TI2V) {
+@@ -1742,5 +1755,6 @@ ed_status_t WanPipeline::generate_video(const ed_video_generation_params_t* para
+         LOG_WARN("WanPipeline stage 1 ignores LoRA list; apply LoRA before prepare() or add adapter wiring");
+     }
+-    if (params->sample.sampler != ED_SAMPLER_AUTO && params->sample.sampler != ED_SAMPLER_EULER) {
++    if (params->sample.sampler != ED_SAMPLER_AUTO && params->sample.sampler != ED_SAMPLER_EULER &&
++        params->sample.sampler != ED_SAMPLER_UNIPC) {
+         LOG_WARN("WanPipeline stage 1 uses deterministic Euler; requested sampler %d is ignored",
+                  static_cast<int>(params->sample.sampler));
