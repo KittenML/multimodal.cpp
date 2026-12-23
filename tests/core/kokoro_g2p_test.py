@@ -1,4 +1,4 @@
-"""kokoro-g2p does not hand eSpeak's language marks to Kokoro, which would speak them."""
+"""kokoro-g2p does not hand eSpeak's language marks to Kokoro, and says what Japanese needs when it is missing."""
 
 import json
 import os
@@ -13,7 +13,8 @@ with tempfile.TemporaryDirectory() as directory:
     data = Path(directory, "espeak-ng-data")
     data.mkdir()
     (data / "phontab").touch()
-    env = os.environ | {"AUDIOCPP_ESPEAK_LIBRARY": espeak, "AUDIOCPP_ESPEAK_DATA": str(data), "MM_KOKORO_G2P_LANGS": "a,b,f,h"}
+    env = os.environ | {"AUDIOCPP_ESPEAK_LIBRARY": espeak, "AUDIOCPP_ESPEAK_DATA": str(data), "MM_KOKORO_G2P_LANGS": "a,b,f,h,j",
+                        "AUDIOCPP_MECAB_LIBRARY": str(Path(directory, "no-mecab"))}
     with subprocess.Popen([helper, "--root", directory], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as process:
         def receive():
             return json.loads(process.stdout.read(struct.unpack("<I", process.stdout.read(4))[0]))
@@ -27,4 +28,19 @@ with tempfile.TemporaryDirectory() as directory:
             phonemes = answer["phonemes"].replace("ː", "")
             assert answer["error"] is None and phonemes.count("sə wik k") == 3, (language, answer)
             assert phonemes.count("(") == 1, (language, answer)  # the bracket of the text itself stays
+        def japanese():
+            request = json.dumps({"id": 2, "lang": "j", "text": "\u3042"}).encode()
+            process.stdin.write(struct.pack("<I", len(request)) + request)
+            process.stdin.flush()
+            return receive()["error"]
+
+        assert "f32-multilingual" in japanese()
+        for name, text in (("g2p/ja.json", '{"kana":{},"words":[]}'), ("unidic/dicrc", "")):
+            Path(directory, name).parent.mkdir()
+            Path(directory, name).write_text(text)
+        process.stdin.close()
+        process.wait()
+    with subprocess.Popen([helper, "--root", directory], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as process:
+        assert receive()["ready"]
+        assert "libmecab2" in japanese()
         process.stdin.close()

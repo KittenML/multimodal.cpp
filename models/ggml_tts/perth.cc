@@ -58,7 +58,7 @@ class Gguf {
       const auto key = str();
       const auto type = u32();
       if (key == "general.alignment" && type == 4) alignment = u32();
-      else if (key.rfind("multimodal.", 0) == 0 && type == 8) strings_[key] = str();
+      else if (key == "voicecpp.perth" && type == 8) strings_[key] = str();  // the name published GGUFs carry
       else skip(type);
     }
     for (uint64_t i = 0; i < tensors; ++i) {

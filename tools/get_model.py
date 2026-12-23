@@ -1816,12 +1816,17 @@ def qwen_tts_native(model, backend, destination, bf16_talker=False, precision_fl
                 options["cp_quant"] = "q8_0"
             if backend == "cuda" and precision_flag == "f16":
                 options["clamp_fp16"] = True
+            # Requests spoken together: the precisions that passed with 8 users. F16 and 4-bit files did not.
+            together = backend in ("cuda", "rocm") and precision_flag not in ("f16", "q4_k")
+            if together:
+                options["max_batch"] = 8
             write_config(pack, destination, backend, name=model.removesuffix("-native"),
                          revision=QWEN_TTS_NATIVE_REVISION, dtype=dtype,
                          quant=quant,
                          plugin=model, filename=talker,
                          default_voice="ryan" if variant == "customvoice" else None,
-                         options=options)
+                         options=options,
+                         limits={"max_inflight": 8} if together else None)
         pack.rename(destination)
 
 

@@ -169,6 +169,18 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F 'timestamp_granularities[]=word' -F response_format=verbose_json -o words.verbose_json
 ```
 
+For subtitles with one cue per word, write SRT or VTT instead.
+
+```sh
+multimodal run cohere-transcribe-2.0 speech.wav --set timestamps=word -o words.srt
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=cohere-transcribe-2.0 -F file=@speech.wav \
+  -F 'timestamp_granularities[]=word' -F response_format=srt -o words.srt
+```
+
 ### Forced alignment
 
 Give the transcript you already have, and Cohere Transcribe times its words in the recording instead of transcribing it.

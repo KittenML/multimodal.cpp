@@ -550,6 +550,19 @@ def memory(router):
     assert event["error"]["message"] == "decode failed: out of memory" and "smaller precision" in event["error"]["hint"], event
     listed(router, "decode failed: out of memory")
 
+    # A refusal that does not say what would be accepted gets that as its hint.
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "instruct"}), 503)
+    assert "comma-separated" in error["hint"], error
+
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "die"}), 503)
+    assert error["message"] == "The model runner stopped: out of memory." and "smaller precision" in error["hint"], error
+
+
+def memory_load(router):
+    """A load can fail with an error that leaves out why, after a line that says memory ran out."""
+    error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "hello"}), 503)
+    assert error["message"].endswith("pipeline load failed: out of memory") and "smaller precision" in error["hint"], error
+
 
 def queue(router):
     first = speech(router)
@@ -621,6 +634,8 @@ def devices_seats(router):
             done, _ = wait([second], timeout=3 if together else 0.5)
             release.touch()
             assert bool(done) == together, f"{device}: the second request {'waited' if together else 'did not wait'}"
+            threads = (router.state / "threads-fake-tts").read_text()
+            assert threads == ("6" if together else "4"), f"{device}: {threads} network threads"
             assert response.read() == b"last"
             expect_ok(second.result(timeout=4))
     print("A speech model with two seats took two requests at once on a GPU and one at a time on the processor")
@@ -1726,6 +1741,7 @@ def main():
         "client_gone": (client_gone, [], {}),
         "upload_pause": (upload_pause, [], {}),
         "memory": (memory, [], {}),
+        "memory_load": (memory_load, [], {"pressure": "full"}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, [], {}),

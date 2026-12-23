@@ -65,7 +65,10 @@
         "pack": "$file:Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-f32.gguf",
         "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
         "dtype": "fp32",
-        "quant": "none"
+        "quant": "none",
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"encoder_threads": "$cpu_limit:cores"}}
+        }
       }
     },
     "bf16": {
@@ -82,6 +85,9 @@
         "quant": "none",
         "$backend": {
           "cpu": {"dtype": "bf16w+fp32"}
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"encoder_threads": "$cpu_limit:cores"}}
         }
       }
     },
@@ -110,6 +116,9 @@
         "quant": "none",
         "$backend": {
           "cpu": {"dtype": "fp16w+fp32"}
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"encoder_threads": "$cpu_limit:cores"}}
         }
       }
     },
@@ -127,6 +136,9 @@
         "quant": "q8_0",
         "$backend": {
           "cpu": {"dtype": "q8_0w+fp32"}
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"encoder_threads": "$cpu_limit:cores"}}
         }
       }
     },
@@ -144,6 +156,9 @@
         "quant": "q4_k",
         "$backend": {
           "cpu": {"dtype": "q4_kw+fp32"}
+        },
+        "$cpu_platform": {
+          "linux-x86_64": {"options": {"encoder_threads": "$cpu_limit:cores"}}
         }
       }
     }
