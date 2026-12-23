@@ -44,7 +44,7 @@ jq -n --rawfile ref1 <(base64 < day.png | tr -d '\n') \
   | jq -er .video_b64 | base64 -d > guided.mp4
 ```
 
-`strength` sets how closely the clip keeps its first and last frame, from 0 (it ignores them) to 1 (it holds them fixed). The default is 0.75. Use `--set strength=0.9` or the JSON field `"strength":0.9`.
+`strength` sets how closely the clip keeps its first and last frame, from 0 (almost no influence) to 1 (it holds them fixed). The default is 0.75. Use `--set strength=0.9` or the JSON field `"strength":0.9`.
 
 ### Last-frame guidance
 
@@ -110,7 +110,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 ### Fast version (distilled)
 
-`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, makes text-to-video and image-to-video clips with sound, and needs fewer steps than `ltx-2.5`. On 200 prompts we found no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker a little more.
+`ltx-2.5-distilled` is the publisher's own fast version of the model. It runs on NVIDIA cards, makes text-to-video and image-to-video clips with sound, and needs fewer steps than `ltx-2.5`. On 200 prompts, run with the publisher's own pipeline, automatic checks showed no clear loss against `ltx-2.5` at 20 steps: clips from a start image are slightly less sharp, and text-to-video clips move more and flicker more.
 
 ```sh
 multimodal run ltx-2.5-distilled 'A red kite sways over a grassy field' -o fast.mp4
@@ -125,7 +125,7 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 It follows the publisher's recipe: 8 steps at half the size, an upscaler, then 3 steps at the full size. The steps are fixed and there is no guidance, so `steps`, `guidance` and `negative` do not apply. Width and height must be multiples of 64. Last-frame guidance and audio guidance need `ltx-2.5`.
 
-The model stays loaded for a whole clip when about 23 GB of graphics memory is free for `q8_0`, or about 39 GB for `bf16`. With less, it streams its weights and a clip takes several times longer. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
+`q8_0` needs about 23 GB of free graphics memory and `bf16` about 39 GB. With less, the model streams its weights and a clip takes several times longer. With prompts longer than about 70 words the sound is about 2 dB quieter than the publisher's.
 
 The files of the two versions look the same from outside. The server therefore checks the weights when it loads them and refuses a distilled file under `ltx-2.5-dev`, or the reverse. Weights that match neither, such as a fine-tune, load with a warning in the log.
 
@@ -171,11 +171,17 @@ Q8_0 is the default on CPU, CUDA, and ROCm, with an estimated 30 GB memory budge
 
 On CUDA, `ltx-2.5:bf16` needs about 38 GB of device memory. Use it on a card with 48 GB or more. On a smaller card the weights stream during every step, a clip takes minutes and Q8_0 is faster, so keep Q8_0 there.
 
-On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. This needs the whole denoiser and the clip to fit in free memory: about 21 GB for `q8_0` and 38 GB for `bf16` at 768x448 and 49 frames. All other requests run on edge-dit.cpp's denoiser, and the server log names the reason:
+On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. This needs the whole denoiser and the clip to fit in free memory: about 21 GB for `q8_0` and 38 GB for `bf16` at 768x448 and 49 frames. Other `q8_0` and `bf16` requests run on edge-dit.cpp's denoiser, and the server log names the reason:
 
 - Requests with a last-frame image or with input audio.
 - Servers started with `--offload`, when edge-dit.cpp's denoiser fits in that budget. It then stays loaded between clips, for example `q8_0` with `--offload auto` on 32 GB. For our denoiser, leave `--offload` out.
 - With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the 23.3 GiB that `q8_0` may use by default.
+
+Under native Linux, `ltx-2.5:q4_k` runs on our own kernels too, on compute capability 8.6, 8.9 and 12.0 (for example RTX 3060, RTX 4090 and RTX 5090). It does not need room for the whole denoiser. If not every block fits, the server keeps the denoiser's weights and buffers within 4 GB and reads the other blocks from the model file in every step, while the card computes. Larger clips read every block in every step and need more than 4 GB for their buffers. On an RTX 3060 12 GB, a clip of 49 frames at 768x448 takes about 87 s instead of 163 s. The peak of the whole clip, about 5 GB, comes from the text encoder or the video decode, not from the denoiser. `--offload 3GB` gives the denoiser less than 4 GB.
+
+On cards with 12 or 16 GB, run `ltx-2.5:q4_k` without `--offload`. `multimodal run` warns there that the model needs about 18 GB, but that figure counts the whole model, and the clip is made anyway. `--offload auto` works too, but can be slower: with 15 GB free on an RTX 5090, a clip took 17 s with it and 14 s without.
+
+The largest clips that worked on the RTX 3060 12 GB were 121 frames at 768x448 and 49 frames at 1280x704. With 73 frames at 1280x704 the request fails at the end, when the video is decoded, because the decoder needs more memory than the card has.
 
 The two denoisers round differently, so the same request and seed can give a slightly different clip on the other one. When another program holds memory, or when a clip is close to the limit, the choice can change from one request to the next. Set `ED_LTX_FUSED_DIT=0` in the server's environment to always use edge-dit.cpp's denoiser.
 
