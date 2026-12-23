@@ -62,17 +62,22 @@
     "f32": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "cpu_platforms": [
         "linux-x86_64"
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -92,7 +97,8 @@
     "bf16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -100,6 +106,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -119,7 +128,8 @@
     "f16": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -127,6 +137,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
@@ -146,7 +159,8 @@
     "q8_0": {
       "backends": [
         "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "cpu_platforms": [
@@ -154,6 +168,9 @@
       ],
       "backend_platforms": {
         "cuda": [
+          "linux-x86_64"
+        ],
+        "rocm": [
           "linux-x86_64"
         ]
       },
