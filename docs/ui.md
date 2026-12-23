@@ -30,7 +30,7 @@ In a model's settings, **Run on** chooses the graphics card or the processor. Tu
 
 ![The Transcribe screen with a finished transcript, a time beside each line](ui/transcribe.png)
 
-Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. **Show words as they come**, in the settings, turns the live words off. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
+Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. **Show words as they come**, in the settings, turns the live words off. Cohere Transcribe gives a time for each segment. With **Times for every: word**, its text shows once all of it is ready. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
 
 ## Images and video
 

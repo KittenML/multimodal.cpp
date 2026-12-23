@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/stream.js", import.meta.url), "utf8");
-const {speechOptions, switchShown, transcriptOptions, watching} = await import("data:text/javascript," + encodeURIComponent(source));
+const {speechOptions, switchShown, textInPieces, transcriptOptions, watching} = await import("data:text/javascript," + encodeURIComponent(source));
 const model = id => {
   const m = JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
   return [m, Object.keys(m.precisions)[0]];
@@ -26,3 +26,9 @@ for (const times of [undefined, "none"]) assert.deepEqual(transcriptOptions(fals
 // A model without a switch works as before, whatever was chosen for another one.
 assert.ok(!watching(...tiny, false));
 assert.ok(watching(...buffered, false) && watching(...sounds, false));
+
+// Cohere refuses word times in pieces, so the page asks for segments at first, and for words only in one answer.
+const cohere = model("cohere-transcribe-2.0"), nemotron = model("nemotron-3.5-asr-streaming");
+for (const id of ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"]) assert.equal(model(id)[0].params.timestamps.values[0], "segment");
+assert.ok(textInPieces(...cohere, true, "segment") && !textInPieces(...cohere, true, "word"));
+assert.ok(textInPieces(...nemotron, true, "word")); // its words come with the pieces
