@@ -954,7 +954,15 @@ document.addEventListener("input", ({target: el}) => {
     if (shown) shown.textContent = el.value;
   }
 });
+// A number that the model does not take would be refused when it is used, so it moves to the nearest one that it takes.
+function fit(el) {
+  const typed = Number(el.value), step = Number(el.step) || 0, from = Number(el.min); // a step of "any" is none
+  const near = step ? from + Math.round((typed - from) / step) * step : typed;
+  const fits = Math.min(Number(el.max || Infinity), Math.max(Number(el.min || -Infinity), near));
+  if (fits !== typed) el.value = (S.values[S.model] ??= {})[el.dataset.param] = String(fits);
+}
 document.addEventListener("change", ({target: el}) => {
+  if (el.type === "number" && el.dataset.param && el.value !== "") fit(el);
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) useFile(el.files[0]);
   else if (el.id === "format") S.format = el.value;
