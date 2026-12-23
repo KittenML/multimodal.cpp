@@ -1,6 +1,7 @@
 #include "qwen_image_21_vae.h"
 
 #include "cpu_gemm.h"
+#include "fast_f16_sums.h"
 #include "minimax_h3_weights.h"
 #include "qwen_image_21.h"
 
@@ -39,9 +40,10 @@ ggml_tensor* spatial_first(ggml_context* context, ggml_tensor* input) {
 class VaeGraph {
  public:
   VaeGraph(ggml_context* context, const std::map<std::string, ggml_tensor*>& weights,
-              const std::array<ggml_tensor*, 4>& shortcut_indices, bool direct_convolution, bool fp16_convolution)
+              const std::array<ggml_tensor*, 4>& shortcut_indices, bool direct_convolution, bool fp16_convolution,
+           bool float16_sums)
       : context_(context), weights_(weights), shortcut_indices_(shortcut_indices),
-        direct_convolution_(direct_convolution), fp16_convolution_(fp16_convolution) {}
+        direct_convolution_(direct_convolution), fp16_convolution_(fp16_convolution), float16_sums_(float16_sums) {}
 
   ggml_tensor* decode_base(ggml_tensor* latent) const {
     auto* hidden = convolution(convolution(latent, "post_quant_conv"), "decoder.conv_in");
@@ -140,6 +142,7 @@ class VaeGraph {
       // Per-patch im2col plus tiled GEMM; the plain CPU im2col splits each patch row across threads.
       if (range != 1.0f) input = ggml_scale(context_, input, 1.0f / range);
       auto* result = ggml_conv_2d_direct(context_, kernel, input, stride, stride, padding, padding, 1, 1);
+      if (float16_sums_) allow_float16_sums(result);
       if (range != 1.0f) result = ggml_scale(context_, result, range);
       return ggml_add(context_, result, ggml_reshape_3d(context_, weights_.at(name + ".bias"), 1, 1, kernel->ne[3]));
     }
@@ -178,6 +181,7 @@ class VaeGraph {
   const std::array<ggml_tensor*, 4>& shortcut_indices_;
   bool direct_convolution_;
   bool fp16_convolution_;
+  bool float16_sums_;
 };
 
 }  // namespace
@@ -190,11 +194,12 @@ struct QwenImage21Vae::Storage {
   std::array<ggml_tensor*, 4> shortcut_indices{};
   bool direct_convolution = false;
   bool fp16_convolution = false;  // the backend's direct convolution reads its input as FP16
+  bool float16_sums = false;
   ggml_backend* backend = nullptr;
   std::vector<ggml_tensor*> host_tensors;  // staged: page-locked sources, weights then shortcut indices
 
   VaeGraph graph(ggml_context* context) const {
-    return VaeGraph(context, weights, shortcut_indices, direct_convolution, fp16_convolution);
+    return VaeGraph(context, weights, shortcut_indices, direct_convolution, fp16_convolution, float16_sums);
   }
 };
 
@@ -212,6 +217,7 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
   auto* device = ggml_backend_get_device(backend);
   storage_->fp16_convolution = direct_convolution && ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU &&
                                std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device))) != "MTL";
+  storage_->float16_sums = direct_convolution && has_fast_f16_sums(backend);
   storage_->backend = backend;
   // One record per checkpoint tensor (publisher Safetensors or converted GGUF): outermost-first shape and the
   // absolute offset of its float32 bytes.

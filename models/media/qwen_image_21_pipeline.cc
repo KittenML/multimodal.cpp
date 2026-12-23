@@ -115,7 +115,7 @@ ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_
       ggml_prec_set_acc(node, GGML_PREC_F32);
       if (float_inputs) ggml_prec_set_src(node, GGML_PREC_F32, 1);
     }
-    if (float16_sums) allow_float16_sums(node);
+    if (float16_sums) allow_float16_sums(node), keep_group_input(node);
   }
   if (cast_weights) graph = expand();
   return graph;
