@@ -35,6 +35,8 @@ struct GenerationResult {
     std::vector<std::pair<std::string, int64_t>> images;  // of several images: each file and its seed
 };
 
+// The session.config of live transcription: a recording's parameters, under the names that the WebSocket takes.
+json live_session(const Model& model, const json& params);
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream);
 void probe_output(const std::string& output);
 // The file of image number `index`, from 0, of several: kite.png, then kite-2.png, kite-3.png.
