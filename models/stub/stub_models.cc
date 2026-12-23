@@ -328,6 +328,7 @@ class StubTts final : public vc::ModelInstance {
 
 // ---------------------------------------------------------------- stub-asr
 struct AsrJob {
+  bool chinese = false;  // the prompt "chinese" gives two Chinese segments, the second one cut inside a character
   uint64_t id = 0;
   int32_t input = 0;
   int32_t rate = 16000;
@@ -413,6 +414,7 @@ class StubAsr final : public vc::ModelInstance {
     job->id = h.id;
     job->input = p.input;
     job->rate = p.input == MM_AUDIO_IN_ENCODED ? 16000 : p.sample_rate;
+    job->chinese = p.prompt && std::string_view(p.prompt) == "chinese";
     std::lock_guard<std::mutex> lk(mu_);
     jobs_[h.id] = job;
     return job;
@@ -436,6 +438,13 @@ class StubAsr final : public vc::ModelInstance {
     t.text = "stub transcript: " + std::to_string(samples) + " samples at " + std::to_string(job->rate) + " Hz";
     t.t0_ms = 0;
     t.t1_ms = job->rate > 0 ? int64_t(samples * 1000 / uint64_t(job->rate)) : -1;
+    if (job->chinese) {
+      EventRecord first = t;
+      first.text = "大家好。";
+      sink_->publish(job->id, std::move(first));
+      t.segment_index = 1;
+      t.text = "今天天气很好。\xe4\xbd";
+    }
     sink_->publish(job->id, std::move(t));
     sink_->publish(job->id, done_event(MM_OK));
   }

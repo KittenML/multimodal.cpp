@@ -1,6 +1,8 @@
 #include "download.h"
 
+#include "catalog.h"
 #include "gguf_release.h"
+#include "stop_thread.h"
 #include "../../models/vieneu/cpu/sha256.h"
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
 #include <httplib.h>
@@ -142,10 +144,18 @@ std::string sha256(const fs::path& path, const DownloadOptions& options) {
   return digest.hex();
 }
 
+// The next try at a lock comes after 0.1 s. After a second of that, says why nothing happens.
+void wait_for_lock(const DownloadOptions& options, int& tries) {
+  if (interrupted(options)) throw DownloadError("interrupted while waiting for another download", "run the command again", true);
+  if (++tries == 10 && options.progress) std::cerr << "waiting  for another download to finish" << std::endl;
+  std::this_thread::sleep_for(100ms);
+}
+
 class CacheLock {
  public:
   explicit CacheLock(const fs::path& path, const DownloadOptions& options = {}) {
     fs::create_directories(path.parent_path());
+    int tries = 0;
 #ifdef _WIN32
     lock_.reset(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -154,8 +164,7 @@ class CacheLock {
     while (!LockFileEx(lock_.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
       const auto error = GetLastError();
       if (error != ERROR_LOCK_VIOLATION) throw std::system_error(error, std::system_category(), "lock model cache");
-      check_interrupt(options);
-      std::this_thread::sleep_for(100ms);
+      wait_for_lock(options, tries);
     }
 #else
     const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -165,8 +174,7 @@ class CacheLock {
         if (errno != EWOULDBLOCK && errno != EINTR) {
           throw std::system_error(errno, std::generic_category(), "lock model cache");
         }
-        check_interrupt(options);
-        std::this_thread::sleep_for(100ms);
+        wait_for_lock(options, tries);
       }
     } catch (...) {
       close(fd);
@@ -257,7 +265,7 @@ class Claim {
 class Progress {
  public:
   Progress(const DownloadOptions& options, const std::string& file, bool many)
-      : enabled_(options.progress), label_(options.label) {
+      : enabled_(options.progress), on_bytes_(options.on_bytes), label_(options.label) {
     if (label_.empty() || many) {
       if (!label_.empty()) label_ += "  ";
       label_ += fs::path(file).filename().string();
@@ -278,6 +286,7 @@ class Progress {
   }
 
   void update(std::uint64_t bytes, std::uint64_t total, std::uint64_t offset, bool force = false) {
+    if (on_bytes_) on_bytes_(bytes);
     if (!enabled_) return;
     const auto now = Clock::now();
     if (!force && now - last_ < 250ms) return;
@@ -305,6 +314,7 @@ class Progress {
 
  private:
   bool enabled_;
+  std::function<void(std::uint64_t)> on_bytes_;
   std::string label_;
   Clock::time_point start_ = Clock::now(), last_{};
   std::size_t width_ = 0;
@@ -451,6 +461,21 @@ Transfer fetch_http(const std::string& address, const fs::path& partial, const s
     int status = 0;
     bool gated = false;
     std::uint64_t actual_offset = 0, written = 0, total = 0;
+    // A stalled read blocks for stall_seconds; closing the connection ends it as soon as the pull is interrupted.
+    StopThread watch;
+    if (options.interrupted) {
+      watch = StopThread([&](StopToken done) {
+        while (!done.sleep_for(100ms))
+          if (interrupted(options)) {
+            client.stop();
+#ifdef _WIN32
+            // On Windows a read keeps waiting after its own side has shut the connection down.
+            if (const auto socket = client.socket(); socket != INVALID_SOCKET)
+              CancelIoEx(reinterpret_cast<HANDLE>(socket), nullptr);
+#endif
+          }
+      });
+    }
     auto result = client.Get(url.path, headers, [&](const httplib::Response& response) {
       status = response.status;
       if (status == 403) {
@@ -942,18 +967,60 @@ bool files_cached(const fs::path& files_dir, const std::vector<std::string>& fil
   });
 }
 
+// True when an earlier pull finished this model and its files have not changed since.
+bool ready(const fs::path& files_dir, const fs::path& marker, const std::string& names, const std::vector<std::string>& files,
+           const std::vector<std::string>& sidecars) {
+  if (marker.empty() || !cache_file_matches(marker, names)) return false;
+  for (const auto& file : files) {
+    if (!regular_file(files_dir / file)) return false;
+    if (!cache_file_matches(files_dir / ".verified" / file, verification_stamp(files_dir / file, pinned_hash(file)))) return false;
+  }
+  return std::all_of(sidecars.begin(), sidecars.end(), [&](const auto& file) {
+    return cache_file_matches(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
+  });
+}
+
+std::uint64_t download_size(const std::vector<std::string>& files) {
+  std::uint64_t total = 0;
+  for (const auto& file : files) {
+    const auto size = release().at("sizes").value(file, std::uint64_t{0});
+    if (size == 0) return 0;  // a file from another catalog: the total is unknown
+    total += size;
+  }
+  return total;
+}
+
+DownloadOptions download_options(const Model& model, const Precision& precision) {
+  DownloadOptions options;
+  options.label = model.id + ":" + precision.tag;
+  options.license_url = model.license_url;
+  options.cache_key = model.id + "--" + precision.tag;
+  options.sha256_sidecars = precision.sha256_sidecars;
+  options.gated = model.gated;
+  return options;
+}
+
 PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
   try {
     if (files.empty()) return {};
     for (const auto& file : files) pinned_hash(file);
     const auto marker = options.cache_key.empty() ? fs::path() : marker_path(files_dir, options.cache_key);
     const auto names = json(files).dump() + '\n';
+    // `run` of a model that is ready does not wait for the download of another one.
+    if (options.reuse_verification && ready(files_dir, marker, names, files, options.sha256_sidecars)) return {};
     // The cache lock comes first: a pull waiting for its turn must not hold up `rm` of its model.
     CacheLock lock(files_dir / ".lock", options);
     std::optional<CacheLock> model_lock;
     if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
     const Claim claim(files_dir, marker, names, options);
     PullResult result;
+    std::uint64_t present = 0;
+    auto file_options = options;
+    if (options.on_bytes) file_options.on_bytes = [&](std::uint64_t bytes) { options.on_bytes(present + bytes); };
+    const auto finished = [&](const fs::path& path) {
+      present += fs::file_size(path);
+      if (options.on_bytes) options.on_bytes(present);
+    };
     for (const auto& file : files) {
       check_interrupt(options);
       const auto dest = files_dir / file;
@@ -961,15 +1028,20 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
       const auto stamp = files_dir / ".verified" / file;
       if (regular_file(dest)) {
         const auto signature = verification_stamp(dest, hash);
-        if (options.reuse_verification && cache_file_matches(stamp, signature)) continue;
+        if (options.reuse_verification && cache_file_matches(stamp, signature)) {
+          finished(dest);
+          continue;
+        }
         if (sha256(dest, options) == hash) {
           write_cache_file(stamp, signature);
+          finished(dest);
           continue;
         }
       }
       fs::remove(stamp);
-      download_file(file, dest, hash, options, files.size() > 1);
+      download_file(file, dest, hash, file_options, files.size() > 1);
       write_cache_file(stamp, verification_stamp(dest, hash));
+      finished(dest);
       result.downloaded = true;
       result.bytes += fs::file_size(dest);
     }
@@ -994,14 +1066,15 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
 }
 
 std::size_t remove_files(const fs::path& files_dir, const std::vector<std::string>& files,
-                         const std::vector<std::string>& retain, const std::string& cache_key) {
+                         const std::vector<std::string>& retain, const std::string& cache_key,
+                         const DownloadOptions& options) {
   try {
     if (!fs::exists(files_dir)) return 0;
     const auto marker = cache_key.empty() ? fs::path() : marker_path(files_dir, cache_key);
     const auto claim = marker.empty() ? fs::path() : claim_path(marker);
     std::optional<CacheLock> model_lock;
-    if (!marker.empty()) model_lock.emplace(model_lock_path(marker));
-    CacheLock lock(refs_lock_path(files_dir));
+    if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
+    CacheLock lock(refs_lock_path(files_dir), options);
     std::set<std::string> kept(retain.begin(), retain.end());
     const auto refs = files_dir / ".refs";
     if (fs::exists(refs)) {
@@ -1047,6 +1120,26 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
   } catch (const std::system_error& error) {
     throw DownloadError(error.what(), cache_hint);
   }
+}
+
+std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, const Model& model,
+                           const Precision& precision, const DownloadOptions& options) {
+  if (!needs_conversion(model, precision)) {
+    // An older release recorded this precision under its own model name; drop that record too.
+    for (const auto& old : model.manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
+      remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
+    return remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
+  }
+  // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
+  std::size_t removed = 0;
+  const auto dir = converted_dir(home, model, precision);
+  std::error_code error;
+  for (fs::recursive_directory_iterator it(dir, error), end; !error && it != end; it.increment(error))
+    if (it->is_regular_file(error)) ++removed;
+  fs::remove_all(dir, error);
+  if (error) throw DownloadError("could not remove " + dir.string(), error.message());
+  if (fs::is_empty(dir.parent_path(), error) && !error) fs::remove(dir.parent_path(), error);
+  return removed;
 }
 
 }  // namespace mm

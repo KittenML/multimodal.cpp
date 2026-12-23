@@ -25,9 +25,11 @@ endif()
 
 set(mm_release "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mm_release}")
-file(READ "${mm_release}" MM_GGUF_RELEASE_JSON)
-# Keep individual raw string literals within MSVC's literal size limit.
-string(REPLACE "\n" ")mm_release\"\nR\"mm_release(" MM_GGUF_RELEASE_JSON "${MM_GGUF_RELEASE_JSON}")
+# Embedded as bytes, 32 a line: MSVC limits a string literal to 64 KiB, adjacent literals included.
+file(READ "${mm_release}" MM_GGUF_RELEASE_BYTES HEX)
+string(REPEAT "." 64 mm_line)
+string(REGEX REPLACE "(${mm_line})" "\\1\n" MM_GGUF_RELEASE_BYTES "${MM_GGUF_RELEASE_BYTES}")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," MM_GGUF_RELEASE_BYTES "${MM_GGUF_RELEASE_BYTES}")
 configure_file(gguf_release.h.in gguf_release.h @ONLY)
 
 find_package(OpenSSL QUIET)

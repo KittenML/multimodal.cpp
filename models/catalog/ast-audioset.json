@@ -1,0 +1,106 @@
+{
+  "schema": "multimodal.model.v1",
+  "id": "ast-audioset",
+  "aliases": [],
+  "name": "AST AudioSet",
+  "kind": "transcription",
+  "runner": "cohere-asr",
+  "server_model": "ast-audioset",
+  "license": "BSD-3-Clause",
+  "license_url": "https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593/tree/f826b80d28226b62986cc218e5cec390b1096902",
+  "gated": false,
+  "tasks": [
+    "transcribe"
+  ],
+  "inputs": {
+    "audio": {
+      "types": [
+        "wav",
+        "mp3",
+        "flac",
+        "opus",
+        "aac",
+        "m4a",
+        "ogg"
+      ],
+      "main": true,
+      "max_items": 16
+    }
+  },
+  "params": {
+    "top_k": {
+      "type": "int",
+      "min": 1,
+      "max": 527,
+      "default": 5,
+      "server": "control.top_k"
+    },
+    "function_to_apply": {
+      "type": "enum",
+      "values": [
+        "softmax",
+        "sigmoid",
+        "none"
+      ],
+      "default": "softmax",
+      "server": "control.function_to_apply"
+    },
+    "attention": {
+      "type": "enum",
+      "values": [
+        "flash",
+        "exact"
+      ],
+      "default": "flash",
+      "server": "control.attention"
+    }
+  },
+  "outputs": {
+    "formats": [
+      "txt",
+      "json",
+      "verbose_json"
+    ],
+    "default": "txt",
+    "stream": false
+  },
+  "route": "/v1/audio/transcriptions",
+  "precisions": {
+    "f32": {
+      "backends": [
+        "cpu",
+        "cuda"
+      ],
+      "default_on": [
+        "cpu",
+        "cuda"
+      ],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "files": [
+        "AST-AudioSet-GGUF/ast-audioset-f32.gguf"
+      ],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "ast-audioset",
+        "backend": "multimodal",
+        "pack": "$file:AST-AudioSet-GGUF/ast-audioset-f32.gguf",
+        "revision": "f826b80d28226b62986cc218e5cec390b1096902",
+        "dtype": "f32",
+        "quant": "none"
+      }
+    }
+  },
+  "features": {
+    "audio_classification": "now",
+    "top_k": "now",
+    "function_to_apply": "now",
+    "batch": "now"
+  }
+}

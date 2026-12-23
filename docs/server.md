@@ -38,9 +38,31 @@ curl -fsS http://127.0.0.1:8000/v1/models/kokoro
 curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 ```
 
-`GET /v1/models/loaded` lists the models the server holds: `id` (`model:precision`), `memory_gb` as counted against `--max-memory`, `state` (`loading`, `idle`, `busy`, `unloading` or `exited`) and, when idle, `expires_in` seconds. `POST /v1/models/unload` with `{"model":"kokoro"}` or `{"model":"kokoro:f32"}` unloads the idle ones and answers `{"unloaded":["kokoro:f32"],"busy":[]}`; a busy model stays loaded and is named in `busy`. `multimodal ps` and `multimodal stop` call these routes.
+`GET /v1/models/loaded` lists the models the server holds: `id` (`model:precision`), `memory_gb` as counted against `--max-memory`, `ram_gb` as the main memory its process uses now (left out while unknown, such as during a load), `state` (`loading`, `idle`, `busy`, `unloading` or `exited`) and, when idle, `expires_in` seconds. `POST /v1/models/unload` with `{"model":"kokoro"}` or `{"model":"kokoro:f32"}` unloads the idle ones and answers `{"unloaded":["kokoro:f32"],"busy":[]}`; a busy model stays loaded and is named in `busy`. `multimodal ps` and `multimodal stop` call these routes.
 
 `GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+
+### Download and delete models
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/models/pull -H 'Content-Type: application/json' -d '{"model":"kokoro:f32"}'
+curl -fsSN http://127.0.0.1:8000/v1/events
+curl -fsS -X DELETE http://127.0.0.1:8000/v1/models/kokoro:f32
+```
+
+`POST /v1/models/pull` starts a download, or joins one that is already running, and answers at once. Downloads keep going when the client disconnects and run one after another. `POST /v1/models/pull/cancel` with the same body stops one and keeps the part already downloaded, so the next pull resumes.
+
+`GET /v1/events` streams progress as server-sent events, starting with the current state of every download:
+
+```text
+data: {"attempt":1,"done":116391936,"model":"kokoro:f32","state":"downloading","total":365758240,"type":"pull"}
+```
+
+`state` is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`, and a failed download has an `error` with a `message` and a `hint`. `done` and `total` are bytes, and `total` is 0 when unknown. `attempt` goes up each time the download is queued again.
+
+`DELETE /v1/models/{model:precision}` deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409.
+
+These four routes work only while the server listens on a loopback address, and refuse web pages from any other address, including another local port.
 
 ## POST /v1/generate
 
@@ -57,7 +79,7 @@ curl -fsS http://127.0.0.1:8000/v1/generate \
 
 Send JSON with `model` and `input`. Optional fields include `voice`, `language`, `speed`, `seed`, `stream`, and a model-specific `control` object. Supported models also accept sampler fields such as `temperature`, `top_p`, `top_k`, `max_tokens` and `cfg_scale`. For cloning on supported models, send `reference_audio_b64` and, when required, `reference_text` at the top level.
 
-`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. The speech body limit is 9 MiB. The overall request body limit is 25 MiB.
+`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. A build from source uses the FFmpeg on `PATH`. The speech body limit is 9 MiB. The overall request body limit is 25 MiB.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -88,11 +110,11 @@ Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients.
 
 ### POST /v1/images/edits
 
-Send `image` as a base64 PNG or an ordered array of base64 PNGs. OpenAI clients can upload `multipart/form-data` instead, with one `image` PNG file or several `image[]` files of up to 13.5 MiB each. `mask` is not supported. Some models accept `output_resolution`.
+Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them. OpenAI clients can upload `multipart/form-data` instead, with one `image` file or several `image[]` files of up to 13.5 MiB each. JPEG EXIF orientation is applied, and images may have at most 4096 pixels a side. `mask` is not supported. Some models accept `output_resolution`.
 
 ### POST /v1/clips and /v1/videos
 
-`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. The server infers `task` from the references. For generated audio where supported, set `audio` to true. See the model guides for the references and settings each model accepts.
+`/v1/videos` is an alias for `/v1/clips`. The response contains an MP4 in `video_b64`. Set `num_frames` and `fps` for clip length. Send `image` for a first-frame guide; it and `end_image` take base64 PNG or JPEG. Where supported, `end_image` guides the last frame and `audio_reference` is a base64 WAV with optional `audio_start_time` in seconds. The server infers `task` from the references. For generated audio where supported, set `audio` to true. See the model guides for the references and settings each model accepts.
 
 ## Streaming
 
@@ -111,7 +133,7 @@ For speech models that support NDJSON, send `Accept: application/x-ndjson` and i
 Use a WebSocket client and wait for `session.created` before sending input.
 
 - `GET /v1/audio/speech/stream`. Send `{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}` for a complete input. With a compatible model, send `session.config` with the model and voice, then `input_text.append` with each `text` fragment. Send `input_text.commit` to commit buffered text and `input_text.done` to end input. The server sends binary audio and a `speech.done` event.
-- `GET /v1/audio/transcriptions/stream`. Use a model whose guide lists live audio to get text while you speak. Send `{"type":"session.config","session":{"model":"MODEL"}}` with its ID. The session also accepts `language`, `prompt` and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta`, `transcript.text.snapshot` (replacement text), and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
+- `GET /v1/audio/transcriptions/stream`. Use a model whose guide lists live audio to get text while you speak. Send `{"type":"session.config","session":{"model":"MODEL"}}` with its ID. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta`, `transcript.text.snapshot` (replacement text), and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
 
 ## Errors
 

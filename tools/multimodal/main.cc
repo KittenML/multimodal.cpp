@@ -273,20 +273,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       for (const auto& file : precision.files)
         if (!shared.contains(file)) unshared.push_back(file);
       removed = iphone::remove_files(device.phone, home, unshared);
-    } else if (needs_conversion(*model, precision)) {
-      // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
-      const auto dir = converted_dir(home, *model, precision);
-      std::error_code error;
-      for (fs::recursive_directory_iterator it(dir, error), end; !error && it != end; it.increment(error))
-        if (it->is_regular_file(error)) ++removed;
-      fs::remove_all(dir, error);
-      if (error) throw CliError(3, "could not remove " + dir.string(), error.message());
-      if (fs::is_empty(dir.parent_path(), error) && !error) fs::remove(dir.parent_path(), error);
     } else {
-      // An older release recorded this precision under its own model name; drop that record too.
-      for (const auto& old : model->manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
-        remove_files(files_dir, {}, {}, old + "--" + precision.tag);
-      removed = remove_files(files_dir, precision.files, {}, key);
+      DownloadOptions waiting;
+      waiting.progress = progress;
+      waiting.interrupted = interrupted;
+      removed = remove_weights(home, files_dir, *model, precision, waiting);
     }
     if (options.json) {
       auto result = run_report(*model, precision, device, timings, nullptr);
@@ -370,8 +361,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       const auto ffmpeg = runner_ffmpeg_path();
       if (!ffmpeg_available(ffmpeg)) {
         throw CliError(5, "ffmpeg was not found at " + ffmpeg.string(),
-                       "restore the bundled executable at " + bundled_ffmpeg_path().string() +
-                       " or set MULTIMODAL_FFMPEG to an executable path");
+                       "install FFmpeg or set MULTIMODAL_FFMPEG to an executable path");
       }
     }
     if (!device.phone.empty()) {
@@ -433,12 +423,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
 
   const auto pulling = Clock::now();
-  DownloadOptions download;
-  download.label = label;
-  download.license_url = model->license_url;
-  download.cache_key = key;
-  download.sha256_sidecars = precision.sha256_sidecars;
-  download.gated = model->gated;
+  auto download = download_options(*model, precision);
   download.progress = progress;
   download.reuse_verification = options.command == "run";
   download.interrupted = interrupted;

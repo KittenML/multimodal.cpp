@@ -62,6 +62,8 @@ constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
 constexpr size_t max_waiters = 512;
 constexpr auto disconnect_poll_interval = 50ms;
+constexpr auto event_interval = 250ms;
+constexpr int max_event_streams = 32;  // each one holds a thread
 constexpr int http_workers = 16;
 
 size_t queue_limit() {
@@ -270,6 +272,10 @@ class RunnerPool {
         options.backend = device.backend;
         options.model = model.id;
         options.environment = runner_environment(precision, device.backend, files);
+        // On a large card LTX keeps every part loaded, far more than memory_gb says. That is for a model that runs alone:
+        // when the limit lets another one in beside it, both have to fit.
+        if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
+          options.environment["ED_LTX_KEEP_LOADED"] = "0";
         // --device iphone: the runner runs in the phone's runner app (one model at a time); this router forwards to it.
         options.phone = device.phone;
         options.files_dir = files_dir_;
@@ -339,6 +345,7 @@ class RunnerPool {
       json entry = {{"id", key}, {"object", "model"},
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
                     {"state", state}};
+      if (const auto ram = slot.runner ? runner_ram(*slot.runner) : 0) entry["ram_gb"] = std::round(ram / 1e6) / 1e3;
       if (std::string_view(state) == "idle") {
         const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
         entry["expires_in"] = std::max(0.0, std::ceil(left.count()));
@@ -363,6 +370,24 @@ class RunnerPool {
       if (wanted(key) && !idle(slot) && (slot.busy || !slot.waiters.empty())) busy.push_back(key);
     }
     return {{"unloaded", unload_idle(lock, wanted)}, {"busy", std::move(busy)}};
+  }
+
+  // Runs `action` while this model has no runner. Requests for it wait until the action is done.
+  template <typename Action>
+  void while_unloaded(const std::string& key, const Action& action) {
+    std::unique_lock lock(mutex_);
+    check_open();
+    Slot& slot = slots_[key];
+    if (slot.runner || slot.busy || !slot.waiters.empty() || slot.memory_gb > 0)
+      throw ServeError{409, key + " is loaded", "unload it first: multimodal stop " + key, "model_loaded"};
+    slot.busy = true;
+    lock.unlock();
+    const auto release = wire::scope_exit([&] {
+      lock.lock();
+      slot.busy = false;
+      changed_.notify_all();
+    });
+    action();
   }
 
   void close() {
@@ -475,10 +500,7 @@ class RunnerPool {
       remove_waiter(lease);
     } else {
       slot.last_used = Clock::now();
-      if (--slot.requests == 0) {
-        if (slot.runner && keep_alive_ == Seconds::zero() && slot.waiters.empty()) unload(slot, lock);
-        slot.busy = false;
-      }
+      if (--slot.requests == 0) slot.busy = false;
     }
     changed_.notify_all();
   }
@@ -499,6 +521,129 @@ class RunnerPool {
   const size_t queue_limit_ = queue_limit();
   size_t waiting_ = 0;
   int stopping_ = 0;
+};
+
+// Downloads asked for over HTTP. They belong to the server, not to a connection, and run one at a time in order.
+class PullQueue {
+  struct Job {
+    std::string_view state = "queued";
+    int attempt = 0;
+    std::uint64_t total = 0;
+    std::atomic<std::uint64_t> done{0};  // kept when a cancelled or failed pull is asked for again: it resumes there
+    std::atomic<bool> cancel{false};
+    const Model* model = nullptr;
+    const Precision* precision = nullptr;
+    json error;
+  };
+
+ public:
+  explicit PullQueue(fs::path files_dir)
+      : files_dir_(std::move(files_dir)), worker_([this](StopToken stop) { work(stop); }) {}
+
+  // Starts a download, or joins the one already waiting or running.
+  json start(const Model& model, const Precision& precision) {
+    const auto key = model.id + ":" + precision.tag;
+    const auto total = download_size(precision.files);
+    std::lock_guard lock(mutex_);
+    Job& job = jobs_[key];
+    if (!waiting(key) && (key != running_ || job.cancel)) {
+      if (key != running_) {
+        job.state = "queued";
+        job.total = total;
+        job.model = &model;
+        job.precision = &precision;
+        job.error = nullptr;
+      }
+      ++job.attempt;
+      queue_.push_back(key);
+    }
+    return describe(key, job);
+  }
+
+  // The part already downloaded stays, so the next pull resumes.
+  json cancel(const std::string& key) {
+    std::lock_guard lock(mutex_);
+    const bool waited = std::erase(queue_, key) > 0;
+    if (!waited && key != running_)
+      throw ServeError{404, key + " is not downloading", "start it with POST /v1/models/pull", "download_not_found"};
+    Job& job = jobs_.at(key);
+    if (key == running_) job.cancel = true;
+    else job.state = "cancelled";
+    return describe(key, job);
+  }
+
+  // Before the files are deleted.
+  void forget(const std::string& key) {
+    std::lock_guard lock(mutex_);
+    if (waiting(key) || key == running_)
+      throw ServeError{409, key + " is downloading", "cancel it first with POST /v1/models/pull/cancel", "model_downloading"};
+    jobs_.erase(key);
+  }
+
+  std::vector<json> status() {
+    std::lock_guard lock(mutex_);
+    std::vector<json> jobs;
+    for (const auto& [key, job] : jobs_) jobs.push_back(describe(key, job));
+    return jobs;
+  }
+
+ private:
+  bool waiting(const std::string& key) const { return std::find(queue_.begin(), queue_.end(), key) != queue_.end(); }
+
+  json describe(const std::string& key, const Job& job) const {
+    // `attempt` makes a retry that fails the same way at once a new event.
+    json entry = {{"type", "pull"}, {"model", key}, {"attempt", job.attempt},
+                  {"state", key == running_ && job.cancel ? "cancelling" : job.state},
+                  {"done", job.done.load()}, {"total", job.total}};
+    if (!job.error.is_null()) entry["error"] = job.error;
+    return entry;
+  }
+
+  void work(StopToken stop) {
+    while (!stop.sleep_for(50ms)) {
+      std::unique_lock lock(mutex_);
+      if (queue_.empty()) continue;
+      const auto key = running_ = queue_.front();
+      queue_.pop_front();
+      Job& job = jobs_.at(key);
+      job.state = "downloading";
+      job.cancel = false;
+      job.error = nullptr;
+      const auto files = job.precision->files;
+      auto options = download_options(*job.model, *job.precision);
+      lock.unlock();
+      options.interrupted = [&] { return job.cancel || stop.stop_requested(); };
+      options.on_bytes = [&](std::uint64_t bytes) { job.done = bytes; };
+      std::string_view state = "done";
+      json error;
+      const auto started = Clock::now();
+      try {
+        pull_files(files_dir_, files, options);
+      } catch (const DownloadError& ex) {
+        state = ex.interrupted ? "cancelled" : "failed";
+        if (!ex.interrupted) error = {{"message", ex.what()}, {"hint", ex.hint}};
+      } catch (const std::exception& ex) {
+        state = "failed";
+        error = {{"message", ex.what()}, {"hint", "check the router log and MULTIMODAL_HOME"}};
+      }
+      std::ostringstream line;
+      line << "pull  model=" << key << "  state=" << state << "  time=" << std::fixed << std::setprecision(1)
+           << Seconds(Clock::now() - started).count() << " s";
+      if (!error.is_null()) line << "  " << error.at("message").get<std::string>();
+      std::cerr << line.str() + '\n';
+      lock.lock();
+      job.state = waiting(key) ? "queued" : state;  // asked for again while it was being cancelled
+      job.error = std::move(error);
+      running_.clear();
+    }
+  }
+
+  fs::path files_dir_;
+  std::mutex mutex_;
+  std::map<std::string, Job> jobs_;
+  std::list<std::string> queue_;
+  std::string running_;
+  StopThread worker_;  // last: it uses the members above
 };
 
 struct RequestLog {
@@ -696,7 +841,7 @@ json image_form(const httplib::Request& request) {
     for (const auto& [name, field] : request.files) {
         if (name == "image" || name == "image[]") {
             if (field.content.size() > max_reference_bytes)  // the runner's limit, with a clearer message
-                throw ServeError{413, "each image must be at most 13.5 MiB", "send a smaller PNG", "request_too_large"};
+                throw ServeError{413, "each image must be at most 13.5 MiB", "send a smaller image", "request_too_large"};
             images.push_back(httplib::detail::base64_encode(field.content));
         } else if (name == "mask") {
             invalid_proxy_input("masks are not supported", "describe the change in the prompt");
@@ -1520,6 +1665,7 @@ public:
 
     ProxyStream stream;
     httplib::Response response;
+    std::shared_ptr<void> lease;
 };
 
 std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, const ForwardRequest& forward,
@@ -1573,6 +1719,12 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         }
     }
 
+    // The read above gives up when the client leaves, which says nothing about the runner.
+    // A router that is shutting down closes the client sockets itself, so that is not the client leaving.
+    if (downstream_stream->listening() && !wire::is_socket_alive(downstream_stream->socket())) {
+        error_response(response, 499, "the client disconnected", "", "client_disconnected");
+        return {};
+    }
     error_response(response, 503, "The model runner did not return a valid HTTP response.",
                    "Check the runner log and retry.", "runner_unavailable");
     return {};
@@ -1615,6 +1767,8 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
                 int port, std::shared_ptr<void> lease) {
     auto runner = open_runner(request, forward, port, response, false);
     if (!runner) return;
+    // The client may ask for the next thing as soon as it has the last byte, so the lease ends before that byte is sent.
+    runner->lease = std::move(lease);
     const auto& upstream = runner->response;
     if (upstream.status >= 400) return runner_error(*runner, response);
     if (upstream.status == 101) {
@@ -1630,7 +1784,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
         response.headers.erase("Content-Length");
         auto args = pcm_encoder_args(forward.encode, forward.sample_rate, "pipe:1");
         response.set_chunked_content_provider(audio_content_type(forward.encode),
-            [runner, lease = std::move(lease), args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
+            [runner, args = std::move(args), log = forward.encoder_log](size_t, httplib::DataSink& sink) {
                 ToolInput encoder(args, log, true);
                 std::atomic<bool> stop{false};
                 bool fed = false;
@@ -1656,6 +1810,7 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
                                              << "); see " << log.string() << '\n';
                     return false;
                 }
+                runner->lease.reset();
                 sink.done();
                 return true;
             });
@@ -1672,10 +1827,14 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     const auto type = upstream.get_header_value("Content-Type", "application/octet-stream");
     response.headers.erase("Content-Type");
-    auto deliver = [runner, lease = std::move(lease)](httplib::DataSink& sink) {
-        return read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+    auto deliver = [runner, size = chunked ? 0 : length](httplib::DataSink& sink) {
+        uint64_t passed = 0;
+        const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+            if ((passed += n) == size) runner->lease.reset();
             return sink.write(bytes, n);
         });
+        if (whole) runner->lease.reset();
+        return whole;
     };
     if (!chunked && length > 0 && length <= std::numeric_limits<size_t>::max()) {
         response.set_content_provider(static_cast<size_t>(length), type,
@@ -2081,6 +2240,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   options.threads = args.threads;
   options.verbose = args.verbose;
   RunnerPool runners(std::move(options), files_dir, max_memory, idle_time, config_prefix);
+  PullQueue pulls(files_dir);
   ProxyServer server;
   server.set_payload_max_length(max_request_body);
   const auto bound_host = args.host.find(':') == std::string::npos ? args.host : "[" + args.host + "]";
@@ -2271,7 +2431,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};
   };
   const auto acquire = [&](PendingRequest& pending) -> SelectedRequest {
-    const auto& lease = pending.lease;
+    auto& lease = pending.lease;
     runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload,
                     downstream_stream->socket(), request_log.start);
     request_log.runner_log = lease->log_path;
@@ -2281,7 +2441,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       pending.forward.encoder_log = dir /
           ("iphone-ffmpeg-" + std::to_string(encoders.fetch_add(1) % 16) + ".log");
     }
-    return {std::move(pending.forward), lease->port, lease, pending.model->server_model};
+    return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model};
   };
 
   const auto respond = [](httplib::Response& res, const auto& action) {
@@ -2347,6 +2507,106 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         throw ServeError{400, "invalid model selector '" + selector + "'", "use model[:precision]", "invalid_model"};
       }
       json_response(res, 200, runners.stop(tag.empty() ? model->id : model->id + ":" + std::string(tag)));
+    });
+  });
+  // Routes that change what is installed are for this server's own page, whose requests carry its own Origin, and for
+  // command-line clients, which send neither header. The router has no authentication, so a network address has none.
+  const auto allow_management = [&](const httplib::Request& req) {
+    if (!local_only) {
+      throw ServeError{403, "models cannot be managed over the network", "run multimodal pull or multimodal rm on the server",
+                       "management_disabled"};
+    }
+    const auto site = req.get_header_value("Sec-Fetch-Site");
+    if ((req.has_header("Origin") &&
+         !wire::case_ignore::equal(req.get_header_value("Origin"), "http://" + req.get_header_value("Host"))) ||
+        (!site.empty() && site != "same-origin" && site != "none")) {
+      throw ServeError{403, "a page from another address cannot manage models", "open this server's own address",
+                       "forbidden_origin_or_host"};
+    }
+  };
+  // Like the CLI: `rm` takes any precision that is named, `pull` only one that runs on this device.
+  const auto managed = [&](const std::string& selector, bool pull) -> std::pair<const Model*, const Precision*> {
+    const auto [model, tag] = named(selector);
+    const auto device = select_device(args.device, model, tag);
+    if (!device.phone.empty()) {
+      throw ServeError{400, "models on the iPhone cannot be managed over HTTP",
+                       "run multimodal pull or multimodal rm with --device iphone", "management_disabled"};
+    }
+    const auto found = model->precisions.find(std::string(tag));
+    const auto& precision = !pull && found != model->precisions.end() ? found->second : select_precision(*model, tag, device);
+    request_log.model = model->id + ":" + precision.tag;
+    if (pull) {
+      check_architecture(*model, precision, device, model->id);
+      if (needs_conversion(*model, precision)) {
+        throw ServeError{400, request_log.model + " needs conversion",
+                         conversion_hint(precision, device.backend, converted_dir(home, *model, precision)),
+                         "needs_conversion"};
+      }
+    }
+    return {model, &precision};
+  };
+  server.Post("/v1/models/pull", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req);
+      const auto [model, precision] = managed(request_model(req), true);
+      json_response(res, 202, pulls.start(*model, *precision));
+    });
+  });
+  server.Post("/v1/models/pull/cancel", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req);
+      const auto [model, precision] = managed(request_model(req), false);
+      json_response(res, 202, pulls.cancel(model->id + ":" + precision->tag));
+    });
+  });
+  server.Delete(R"(/v1/models/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req);
+      const auto [model, precision] = managed(req.matches[1].str(), false);
+      const auto key = model->id + ":" + precision->tag;
+      std::size_t removed = 0;
+      runners.while_unloaded(key, [&] {
+        pulls.forget(key);
+        DownloadOptions wait;
+        wait.interrupted = [give_up = Clock::now() + 1s] { return Clock::now() > give_up; };
+        try {
+          removed = remove_weights(home, files_dir, *model, *precision, wait);
+        } catch (const DownloadError& ex) {
+          if (!ex.interrupted) throw ServeError{500, ex.what(), ex.hint, "remove_failed"};
+          throw ServeError{409, key + " is being downloaded by another multimodal command", "wait for it or stop it",
+                           "model_downloading"};
+        }
+      });
+      json_response(res, 200, {{"id", key}, {"object", "model"}, {"deleted", true}, {"removed_files", removed}});
+    });
+  });
+  // What the server is doing, as server-sent events. A new stream starts with the current state of every download.
+  std::atomic<int> streams{0};
+  server.Get("/v1/events", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req);
+      const std::shared_ptr<void> place(nullptr, [&](void*) { --streams; });
+      if (++streams > max_event_streams)
+        throw ServeError{429, "too many event streams are open", "close one and retry", "server_overloaded"};
+      downstream_stream->close_after_response = true;
+      downstream_stream->deferred = [&, place](const auto&, auto& response) {
+        response.status = 200;
+        response.set_header("Cache-Control", "no-store");
+        response.set_chunked_content_provider("text/event-stream",
+            [&, place, socket = downstream_stream->socket(), sent = std::map<std::string, json>{}, first = true](
+                size_t, httplib::DataSink& sink) mutable {
+          if (!std::exchange(first, false)) std::this_thread::sleep_for(event_interval);
+          if (!wire::is_socket_alive(socket)) return false;
+          std::string events;
+          for (auto& job : pulls.status()) {
+            auto& last = sent[job.at("model").template get<std::string>()];
+            if (last == job) continue;
+            events += "data: " + json_text(job) + "\n\n";
+            last = std::move(job);
+          }
+          return events.empty() || sink.write(events.data(), events.size());
+        });
+      };
     });
   });
   server.Get(R"(/v1/audio/(speech|transcriptions)/stream)", route);

@@ -81,6 +81,12 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     }
     if (body.is_object() && body.value("prompt", json()) == "hold") wait_for_release(state);
 
+    if (input == "slow") {
+      const auto deadline = Clock::now() + 5s;
+      while (!fs::exists(state / "release") && Clock::now() < deadline)
+        std::this_thread::sleep_for(10ms);
+    }
+
     http::response<http::string_body> res{http::status::ok, 11};
     res.set(http::field::content_type, "application/json");
     res.set("Access-Control-Allow-Origin", "*");  // the router must replace it, not add a second one
@@ -143,6 +149,7 @@ int main(int argc, char** argv) {
     if (!dir) throw std::runtime_error("missing MM_SERVE_TEST_STATE");
     const fs::path state(dir);
     std::ofstream(state / ("start-" + id), std::ios::app) << port << '\n';
+    if (const char* keep = std::getenv("ED_LTX_KEEP_LOADED")) std::ofstream(state / "keep-loaded") << keep;
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const char* crash = std::getenv("MM_SERVE_TEST_CRASH");

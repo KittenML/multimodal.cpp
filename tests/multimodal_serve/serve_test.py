@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import io
 import json
 import os
@@ -77,6 +77,7 @@ def write_manifests(catalog):
             "route": route,
             "precisions": {
                 "q8_0": {
+                    "aliases": [f"{model}-old"],
                     "backends": ["cpu"],
                     "default_on": ["cpu"],
                     "files": [WEIGHTS[model]],
@@ -96,11 +97,56 @@ def write_manifests(catalog):
         if model == "whisper":
             for field in ("memory_gb", "memory_by_backend"):
                 del manifest["precisions"]["q8_0"][field]
+        if model == "ltx":
+            manifest["precisions"]["q8_0"]["runner_env"] = {"ED_LTX_KEEP_LOADED": "1"}
         (catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
+class Mirror(ThreadingHTTPServer):
+    """A weights host with one small pinned file. A stalled transfer stops after 19 bytes until `flow` is set."""
+
+    asset = "layout-version.txt"
+    payload = b"Multimodal.cpp weights layout 2: one folder per model.\n"
+    daemon_threads = True
+
+    def __init__(self, release):
+        super().__init__(("127.0.0.1", 0), self.Handler)
+        assert hashlib.sha256(self.payload).hexdigest() == release["sha256"][self.asset]
+        assert len(self.payload) == release["sizes"][self.asset]
+        self.flow = threading.Event()
+        self.status = 200
+        self.ranges = []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            mirror = self.server
+            asked = self.headers.get("Range")
+            mirror.ranges.append(asked)
+            start = int(asked[6:-1]) if asked else 0
+            body = mirror.payload[start:] if mirror.status == 200 else b""
+            self.send_response(206 if start and body else mirror.status)
+            self.send_header("Content-Length", str(len(body)))
+            if start:
+                self.send_header("Content-Range", f"bytes {start}-{len(mirror.payload) - 1}/{len(mirror.payload)}")
+            self.end_headers()
+            try:
+                if not mirror.flow.is_set():
+                    if not start:
+                        self.wfile.write(body[:19])
+                        self.wfile.flush()
+                        body = body[19:]
+                    mirror.flow.wait(15)
+                self.wfile.write(body)
+            except OSError:
+                pass  # the client cancelled
+
+
 class Router:
-    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, seats=None):
+    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, seats=None, mirror=False):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -111,13 +157,20 @@ class Router:
         if queue_limit is not None:
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
-            manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "default_on": []}
+            manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": []}
             path.write_text(json.dumps(manifest))
         if seats is not None:
             path = self.catalog / "flux.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["server_config"]["max_inflight"] = seats
             path.write_text(json.dumps(manifest))
+        if mirror:
+            self.mirror = Mirror(release)
+            for model in (VOICE, "whisper"):
+                path = self.catalog / f"{model}.json"
+                manifest = json.loads(path.read_text())
+                manifest["precisions"]["q8_0"]["files"] = [Mirror.asset]
+                path.write_text(json.dumps(manifest))
         for model in RUNNERS:
             if model not in missing:
                 self.pull_fixture(model)
@@ -137,6 +190,9 @@ class Router:
         )
         if queue_limit is not None:
             env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
+        if mirror:
+            env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
+            env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
@@ -210,6 +266,13 @@ class Router:
                 return response.status, json.loads(raw)
             except (ValueError, UnicodeError) as error:
                 raise AssertionError(f"{path} returned HTTP {response.status}, expected JSON, got {raw[:200]!r}") from error
+
+    def send(self, method, path, body=None, headers=None):
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)) as conn:
+            headers = {**({"Content-Type": "application/json"} if body is not None else {}), **(headers or {})}
+            conn.request(method, path, None if body is None else json.dumps(body), headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
 
     def stream(self, content, model=VOICE):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
@@ -394,6 +457,12 @@ def oversize(router):
     assert not router.healthy(first["port"]), "a model above the budget should run alone"
     assert router.healthy(second["port"]), second
     print("models above a 0.5 GB budget load alone instead of failing with memory_limit")
+
+
+def keep_loaded(router, value):
+    expect_ok(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}))
+    assert (router.state / "keep-loaded").read_text() == value
+    print(f"the runner started with ED_LTX_KEEP_LOADED={value}")
 
 
 def streaming(router):
@@ -679,19 +748,14 @@ def ps_stop(router):
     cli = lambda *args, **kwargs: router_cli(router, *args, **kwargs)
     loaded = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
 
-    def settled():
-        # A request's lease is released just after its last byte reaches the client.
-        deadline = time.monotonic() + 3
-        while loaded()[0]["state"] != "idle" and time.monotonic() < deadline:
-            time.sleep(0.02)
-        return loaded()
-
     key = VOICE + ":q8_0"
     assert loaded() == [] and cli("ps") == "No models loaded.\n"
     first = speech(router)
-    [model] = settled()
+    [model] = loaded()
     assert model["id"] == key and model["state"] == "idle", model
     assert model["memory_gb"] > 0 and 0 < model["expires_in"] <= 300, model
+    # The fake runner holds a few megabytes, far below the estimate.
+    assert 0 < model["ram_gb"] < 0.1 and "RAM IN USE" in cli("ps"), model
     assert key in cli("ps") and json.loads(cli("ps", "--json"))["data"][0]["id"] == key
 
     # A runner that is answering a request is reported and left running.
@@ -705,7 +769,13 @@ def ps_stop(router):
             (router.state / "release").touch()
         assert response.read() == b"last", "stop interrupted a request"
 
-    settled()
+    # A model is idle as soon as a client has the whole answer, of a known length or in chunks.
+    for _ in range(200):
+        speech(router)
+        assert loaded()[0]["state"] == "idle", "a finished request kept the model busy"
+        with closing(router.stream("pcm")) as conn:
+            assert conn.getresponse().read() == b"firstlast"
+        assert loaded()[0]["state"] == "idle", "a finished stream kept the model busy"
     assert cli("stop", "test-voice:q8_0") == f"Stopped {key}.\n"  # an alias names the same model
     assert loaded() == [] and not router.healthy(first["port"]), "stop left the runner running"
     assert cli("stop", VOICE) == f"{VOICE} is not loaded.\n"
@@ -755,6 +825,30 @@ def image_form(router):
     generated = expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite", "size": "auto"}))
     assert generated["request"] == {"model": "fake-image", "prompt": "kite"}, generated
     print("Image edit uploads reach the runner as JSON")
+
+
+def client_gone(router):
+    speech(router)
+    conn = http.client.HTTPConnection("127.0.0.1", router.port, timeout=0.5)
+    with closing(conn):
+        conn.request("POST", SPEECH, json.dumps({"model": VOICE, "input": "slow"}),
+                     {"Content-Type": "application/json"})
+        try:
+            conn.getresponse()
+        except socket.timeout:
+            pass
+        else:
+            raise AssertionError("the runner answered before the client left")
+    try:
+        deadline = time.monotonic() + 3
+        while "status=499" not in router.log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        log = router.log.read_text()
+    finally:
+        (router.state / "release").touch()
+    assert "status=499" in log and "status=503" not in log, log
+    speech(router)
+    print("A client that left before the reply was logged as 499, not as a runner failure")
 
 
 def ws_frame(stream):
@@ -835,6 +929,117 @@ def websocket(router):
     print("WebSocket upgrade, model selection by query, and text/binary relay passed")
 
 
+@contextmanager
+def events(router):
+    """GET /v1/events as a function that waits for a download to reach a state."""
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("GET", "/v1/events")
+        response = conn.getresponse()
+        assert response.status == 200 and response.headers["Content-Type"] == "text/event-stream", response.headers
+
+        def wait(model, state, **fields):
+            wanted = {"type": "pull", "model": model, "state": state, **fields}
+            while True:
+                line = response.readline()
+                assert line, f"the event stream ended before {wanted}"
+                if line.startswith(b"data: "):
+                    event = json.loads(line[6:])
+                    if wanted.items() <= event.items():
+                        return event
+
+        yield wait
+
+
+def downloads(router):
+    pull, cancel, mirror = "/v1/models/pull", "/v1/models/pull/cancel", router.mirror
+    voice, whisper = f"{VOICE}:q8_0", "whisper:q8_0"
+    weights = router.files / Mirror.asset
+    partial = weights.with_name(weights.name + ".part")
+    pulled = lambda: {model["id"] for model in expect_ok(router.request("/v1/models"))["data"] if model["pulled"]}
+    size = len(Mirror.payload)
+
+    # Refused before anything starts: other pages, and anything that is not a catalog name.
+    port = {"Origin": "http://127.0.0.1:3000"}
+    for headers in (port, {"Origin": "http://localhost:%d" % router.port}, {"Sec-Fetch-Site": "same-site"},
+                    {"Sec-Fetch-Site": "cross-site"}):
+        for method, path, body in (("POST", pull, {"model": voice}), ("POST", cancel, {"model": voice}),
+                                   ("DELETE", f"/v1/models/{voice}", None), ("GET", "/v1/events", None)):
+            error = expect_error(router.send(method, path, body, headers), 403)
+            assert error["code"] == "forbidden_origin_or_host", (headers, path, error)
+    for name in ("unknown", "https://example.invalid/model.gguf", "../../layout-version.txt", f"{voice}/../x"):
+        assert router.send("POST", pull, {"model": name})[0] in (400, 404), name
+    expect_error(router.send("DELETE", "/v1/models/..%2F..%2Flayout-version.txt"), 404)
+    expect_error(router.send("POST", pull, {"model": f"{VOICE}:q1"}), 400)
+    assert not mirror.ranges, "a refused pull reached the network"
+
+    with events(router) as wait:
+        # This server's own page may start a download. A second request joins it, and another model waits its turn.
+        own = {"Origin": f"http://127.0.0.1:{router.port}", "Sec-Fetch-Site": "same-origin"}
+        status, started = router.send("POST", pull, {"model": VOICE}, own)
+        assert status == 202 and started == {"type": "pull", "model": voice, "attempt": 1, "state": "queued", "done": 0, "total": size}, started
+        wait(voice, "downloading", done=19, total=size)
+        assert router.send("POST", pull, {"model": voice})[1]["state"] == "downloading"
+        assert router.send("POST", pull, {"model": whisper})[1]["state"] == "queued"
+        assert expect_error(router.send("DELETE", f"/v1/models/{voice}"), 409)["code"] == "model_downloading"
+        # A page opened now sees both at once.
+        with events(router) as late:
+            late(voice, "downloading", done=19)
+            late(whisper, "queued")
+        status, stopped = router.send("POST", cancel, {"model": whisper})
+        assert status == 202 and stopped["state"] == "cancelled", stopped
+
+        # Cancelling a transfer that receives nothing does not wait for the network timeout, and keeps the part.
+        start = time.monotonic()
+        assert router.send("POST", cancel, {"model": voice})[1]["state"] == "cancelling"
+        wait(voice, "cancelled")
+        assert time.monotonic() - start < 3 and partial.read_bytes() == Mirror.payload[:19]
+        assert len(mirror.ranges) == 1, mirror.ranges
+        assert expect_error(router.send("POST", cancel, {"model": voice}), 404)["code"] == "download_not_found"
+
+        resumed = [router.send("POST", pull, {"model": voice})[1] for _ in range(2)]
+        assert resumed[0]["done"] == 19 and [job["attempt"] for job in resumed] == [2, 2], resumed
+        mirror.flow.set()
+        wait(voice, "done", done=size, total=size)
+        assert mirror.ranges == [None, "bytes=19-"] and weights.read_bytes() == Mirror.payload
+        assert VOICE in pulled()
+
+        # A loaded model is not deleted. Unloaded, it is, and the next request says it is not pulled.
+        speech(router)
+        assert expect_error(router.send("DELETE", f"/v1/models/{voice}"), 409)["code"] == "model_loaded"
+        expect_ok(router.request("/v1/models/unload", {"model": voice}))
+        # A name from an older release stands for this precision, and the record kept under it goes too.
+        record = weights.parent / ".refs" / f"{VOICE}-old--q8_0.json"
+        record.write_text(json.dumps([Mirror.asset]), encoding="utf-8")
+        deleted = expect_ok(router.send("DELETE", f"/v1/models/{VOICE}-old", headers=own))
+        assert deleted == {"id": voice, "object": "model", "deleted": True, "removed_files": 1}, deleted
+        assert not weights.exists() and not record.exists() and VOICE not in pulled()
+        assert expect_error(router.request(SPEECH, {"model": VOICE, "input": "hello"}), 503)["code"] == "model_not_pulled"
+
+        mirror.status = 404
+        router.send("POST", pull, {"model": whisper})
+        failed = wait(whisper, "failed")
+        assert "HTTP 404" in failed["error"]["message"]
+        # The same failure again is still reported.
+        router.send("POST", pull, {"model": whisper})
+        wait(whisper, "failed", attempt=failed["attempt"] + 1)
+        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 1
+
+        # Stopping the server ends a stalled download and the open event streams.
+        mirror.status = 200
+        mirror.flow.clear()
+        router.send("POST", pull, {"model": voice})
+        wait(voice, "downloading", done=19)
+        router.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        assert router.process.wait(timeout=4) == 130
+
+
+def downloads_network(router):
+    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
+                               ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None)):
+        assert expect_error(router.send(method, path, body), 403)["code"] == "management_disabled", path
+    assert (router.files / WEIGHTS[VOICE]).exists()
+
+
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     checks = {
@@ -843,6 +1048,8 @@ def main():
         "lru": (lru, ["--max-memory", "3GB"], {}),
         "budget": (budget, ["--max-memory", "2.5GB"], {}),
         "oversize": (oversize, ["--max-memory", "0.5GB"], {}),
+        "keep_alone": (lambda router: keep_loaded(router, "1"), ["--max-memory", "0.5GB"], {}),
+        "keep_shared": (lambda router: keep_loaded(router, "0"), ["--max-memory", "100GB"], {}),
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {}),
         "two_seats": (two_seats, [], {"seats": 2}),
@@ -859,9 +1066,15 @@ def main():
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "ps_other_server": (ps_other_server, [], {}),
+        "client_gone": (client_gone, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
+        "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
+        "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
     }
     check, args, options = checks[case]
+    if case == "ps_stop" and hasattr(os, "sched_setaffinity"):
+        # On one core the client often goes on before the router does, which shows what is still busy after an answer.
+        os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.
     with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:

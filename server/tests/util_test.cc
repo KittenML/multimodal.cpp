@@ -30,6 +30,7 @@ static int fails = 0;
 
 #ifdef MM_TEST_EDGE_MP4
 #include <edge-dit.h>
+#include <future>
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -37,7 +38,8 @@ extern "C" {
 }
 
 namespace vc {
-std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio);
+std::string encode_edge_mp4(ed_video_t video, int width, int height, int fps, bool include_audio,
+                            std::shared_future<ed_video_t> complete = {});
 }
 
 // Chrome guesses the colours unless all four tags are set, so the file must say BT.709 and hold BT.709 values.
@@ -84,6 +86,12 @@ static void edge_mp4_test() {
   ed_video_t video{&frame, 1, stereo, 48000 / fps, 2, 48000};
   for (const bool include_audio : {false, true}) {
     const auto encoded = vc::encode_edge_mp4(video, side, side, fps, include_audio);
+    // The sound arrives after the frames: the same file.
+    std::promise<ed_video_t> complete;
+    auto early = std::async(std::launch::async, vc::encode_edge_mp4, ed_video_t{&frame, 1}, side, side, fps, include_audio,
+                            complete.get_future().share());
+    complete.set_value(video);
+    CHECK(early.get() == encoded);
     std::vector<uint8_t> bytes(encoded.size());
     const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
     CHECK(size > 8);
@@ -470,11 +478,34 @@ static void png_test() {
 }
 #endif
 
+static void model_text_json_test() {
+  // Model text that is not UTF-8 must give an answer, not an exception.
+  const nlohmann::json cut = {{"text", "a\xe0\xa4"}}, fine = {{"text", " \xe0\xa4\x95 \"b\""}};
+  CHECK(nlohmann::json::parse(vc::dump_text(cut))["text"] == "a\xef\xbf\xbd");
+  CHECK(vc::dump_text(fine) == fine.dump());
+}
+
+static void joint_test() {
+  const auto join = [](const std::string& text, const std::string& next) { return text + vc::joint(text, next) + next; };
+  CHECK(join("One.", "Two") == "One. Two");
+  CHECK(join("One.", " Two") == "One. Two");
+  CHECK(join("", "a") == "a");
+  CHECK(join("\xe3\x81\xaf", "\xe4\xb8\x80") == "\xe3\x81\xaf\xe4\xb8\x80");  // kana, then a Chinese character
+  CHECK(join("ok", "\xe4\xb8\x80") == "ok\xe4\xb8\x80");
+  CHECK(join("\xe3\x80\x82", "2006") == "\xe3\x80\x82"
+                                        "2006");
+  CHECK(join("\xef\xbc\x8c", "a") == "\xef\xbc\x8c"
+                                     "a");                                          // full-width comma
+  CHECK(join("\xed\x95\x9c", "\xea\xb8\x80") == "\xed\x95\x9c \xea\xb8\x80");  // Korean keeps its spaces
+}
+
 int main() {
   ltx_weights_test();
 #ifdef MM_GGML_MEDIA
   png_test();
 #endif
+  model_text_json_test();
+  joint_test();
 #ifdef MM_TEST_EDGE_MP4
   edge_mp4_test();
   edge_mp4_colour_test();

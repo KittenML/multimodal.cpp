@@ -1,0 +1,49 @@
+diff --git a/src/dit_models/components/autoencoders/ltx_vae.hpp b/src/dit_models/components/autoencoders/ltx_vae.hpp
+index deba895..aaa5d41 100644
+--- a/src/dit_models/components/autoencoders/ltx_vae.hpp
++++ b/src/dit_models/components/autoencoders/ltx_vae.hpp
+@@ -12,6 +12,7 @@
+ #include "dit_models/models/ltxv.hpp"
+ #include "dit_models/components/autoencoders/vae.hpp"
+ #include "dit_models/models/wan.hpp"
++#include "backend/ggml/ed_ggml_conv3d_ext.hpp"
+ #include "core/runtime/model_loader.h"
+ 
+ namespace LTXVAE {
+@@ -155,6 +156,18 @@ namespace LTXVAE {
+     protected:
+         int time_kernel_size;
+ 
++        // The decoder (not causal) runs a convolution as one CUDA node (ed_cuda_conv3d.cu): im2col_3d writes out 27 values
++        // per input value. The encoder (causal) keeps im2col_3d: the node's F16 rounding moves the start image's latents.
++        static ggml_tensor* convolve(GGMLRunnerContext* ctx, Conv3d& conv, ggml_tensor* x, bool causal) {
++            if (!causal && !ctx->circular_x_enabled && !ctx->circular_y_enabled) {
++                if (auto y = edgedit::ggml_ext::causal_conv3d(ctx->ggml_ctx, ctx->backend, conv.weight_for_forward(ctx), x,
++                                                              conv.bias_for_forward(ctx), nullptr, 0, 0, x->ne[3])) {
++                    return y;
++                }
++            }
++            return conv.forward(ctx, x);
++        }
++
+     public:
+         CausalConv3d(int64_t in_channels,
+                      int64_t out_channels,
+@@ -214,7 +227,7 @@ namespace LTXVAE {
+                 x = ggml_concat(ctx->ggml_ctx, first_frame_pad, x, 2);
+                 x = ggml_concat(ctx->ggml_ctx, x, last_frame_pad, 2);
+             }
+-            return conv->forward(ctx, x);
++            return convolve(ctx, *conv, x, causal);
+         }
+ 
+         // Chunked forward: uses feat_map to carry temporal context across frames.
+@@ -273,7 +286,7 @@ namespace LTXVAE {
+                 x = ggml_concat(ctx->ggml_ctx, x, right_pad, 2);
+             }
+ 
+-            return conv->forward(ctx, x);
++            return convolve(ctx, *conv, x, causal);
+         }
+     };
+ 

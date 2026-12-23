@@ -41,6 +41,16 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o blend.wav
 ```
 
+### Pronunciation
+
+Say how a word sounds with `[word](/sounds/)`. The sounds can be in the notation of dictionaries and Wikipedia (IPA) or in [Kokoro's own](https://github.com/hexgrad/misaki/blob/main/EN_PHONES.md). This works in every language, on the page and over HTTP too.
+
+```sh
+multimodal run kokoro 'I met [Siobhan](/ʃɪˈvɔːn/) in [Worcester](/ˈwʊstər/).' -o names.wav
+```
+
+A sound that Kokoro does not know gets an error that names it. A Markdown link such as `[Docs](/docs/)` looks the same and is spoken as sounds, so take such links out of the text.
+
 ### Speed
 
 Set a speed from 0.5 to 2. Use 0.9 to slow the voice slightly.
@@ -58,7 +68,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ### Streaming
 
-Stream raw 24 kHz PCM as Kokoro generates it.
+Stream raw 24 kHz PCM as Kokoro generates it. On a CPU the sound starts when the first sentence is ready, or the first few if a long one follows, and the rest comes in pieces of whole sentences. The pauses between sentences can differ a little from the same text without `--stream`.
 
 ```sh
 multimodal run kokoro 'Hello there. How are you today?' --stream -o speech.pcm
@@ -70,6 +80,8 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
   -d '{"model":"kokoro","input":"Hello there. How are you today?","stream":true,"response_format":"pcm"}' \
   -o speech.pcm
 ```
+
+Kokoro returns only sound. It does not say when each word is spoken.
 
 ### Languages
 

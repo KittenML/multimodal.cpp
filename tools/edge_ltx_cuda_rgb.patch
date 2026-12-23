@@ -1,0 +1,297 @@
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.cu b/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.cu
+index 7d24589..2240be5 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.cu
++++ b/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.cu
+@@ -54,26 +54,41 @@ __global__ void sound_activation(const float * __restrict__ x, const float * __r
+     }
+ }
+ 
+-bool launched(const char * kernel) {
+-    const cudaError_t error = cudaGetLastError();
+-    if (error != cudaSuccess) {
+-        fprintf(stderr, "%s: %s\n", kernel, cudaGetErrorString(error));
++// One thread per latent column and output row: 12 values -> 4 RGB pixels, written as three 4-byte words.
++__global__ void rgb_frames(const float * __restrict__ x, uint32_t * __restrict__ dst, const int W, const int H, const int T) {
++    const int w = blockIdx.x*CHUNK + threadIdx.x;
++    if (w >= W) {
++        return;
+     }
+-    return error == cudaSuccess;
++    const int     row  = blockIdx.y;
++    const int     t    = blockIdx.z;
++    const int64_t from = (int64_t) (t*H + row/4)*W + w;
++    const int64_t step = (int64_t) W*H*T;
++    uint32_t word[3] = {0, 0, 0};
++#pragma unroll
++    for (int i = 0; i < 12; ++i) {  // byte i: colour i % 3 of pixel i / 3
++        // channels of x: colour, then column, then row of the 4x4 patch
++        const float v = fminf(fmaxf((x[from + ((i % 3*4 + i/3)*4 + row % 4)*step] + 1.0f)*0.5f, 0.0f), 1.0f);
++        // two roundings as on the CPU: a fused multiply-add would round once. (NaN becomes 0 here and 255 there.)
++        word[i/4] |= (uint32_t) (int) __fadd_rn(__fmul_rn(v, 255.0f), 0.5f) << 8*(i % 4);
++    }
++    uint32_t * out = dst + ((int64_t) (t*4*H + row)*W + w)*3;
++    out[0] = word[0];
++    out[1] = word[1];
++    out[2] = word[2];
+ }
+ 
+-} // namespace
+-
+-bool ed_cuda_ltx_decode_supported(const ggml_tensor * dst) {
++bool has_tag(const ggml_tensor * dst, const uintptr_t tag) {
+     struct { ggml_custom_op_t fun; int n_tasks; void * userdata; } op; // ggml_custom_op_params
+     static_assert(sizeof(op) <= GGML_MAX_OP_PARAMS, "custom op params do not fit");
+     if (dst == nullptr || dst->op != GGML_OP_CUSTOM) {
+         return false;
+     }
+     memcpy(&op, dst->op_params, sizeof(op));
+-    if (op.userdata != reinterpret_cast<void *>(edgedit::ggml_ext::kSoundActivationTag)) {
+-        return false;
+-    }
++    return op.userdata == reinterpret_cast<void *>(tag);
++}
++
++bool sound_activation_supported(const ggml_tensor * dst) {
+     const ggml_tensor * x = dst->src[0];
+     for (int i = 1; i < 5; ++i) {
+         const ggml_tensor * w = dst->src[i];
+@@ -86,11 +101,37 @@ bool ed_cuda_ltx_decode_supported(const ggml_tensor * dst) {
+            dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && ggml_are_same_shape(dst, x);
+ }
+ 
++bool rgb_frames_supported(const ggml_tensor * dst) {
++    const ggml_tensor * x = dst->src[0];
++    return x->type == GGML_TYPE_F32 && ggml_is_contiguous(x) && x->ne[3] == 48 && dst->type == GGML_TYPE_I8 && ggml_is_contiguous(dst) &&
++           dst->ne[0] == 3 && dst->ne[1] == 4*x->ne[0] && dst->ne[2] == 4*x->ne[1] && dst->ne[3] == x->ne[2] && x->ne[2] < 65536;
++}
++
++bool launched(const char * kernel) {
++    const cudaError_t error = cudaGetLastError();
++    if (error != cudaSuccess) {
++        fprintf(stderr, "%s: %s\n", kernel, cudaGetErrorString(error));
++    }
++    return error == cudaSuccess;
++}
++
++} // namespace
++
++bool ed_cuda_ltx_decode_supported(const ggml_tensor * dst) {
++    return (has_tag(dst, edgedit::ggml_ext::kSoundActivationTag) && sound_activation_supported(dst)) ||
++           (has_tag(dst, edgedit::ggml_ext::kRgbFramesTag) && rgb_frames_supported(dst));
++}
++
+ bool ed_cuda_ltx_decode_compute(ggml_tensor * dst, void * stream) {
+     if (!ed_cuda_ltx_decode_supported(dst)) {
+         return false;
+     }
+     const ggml_tensor * x = dst->src[0];
++    if (has_tag(dst, edgedit::ggml_ext::kRgbFramesTag)) {
++        const int W = (int) x->ne[0], H = (int) x->ne[1], T = (int) x->ne[2];
++        rgb_frames<<<dim3((W + CHUNK - 1)/CHUNK, 4*H, T), CHUNK, 0, (cudaStream_t) stream>>>((const float *) x->data, (uint32_t *) dst->data, W, H, T);
++        return launched("rgb_frames");
++    }
+     const int T = (int) x->ne[0];
+     const dim3 grid((T + CHUNK - 1)/CHUNK, (unsigned) x->ne[1]);
+     const auto run = [&](auto * down) {
+diff --git a/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.h b/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.h
+index f299e9a..2555b68 100644
+--- a/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.h
++++ b/src/core/backend/ggml/cuda/ed_cuda_ltx_decode.h
+@@ -2,6 +2,6 @@
+ 
+ #include "ggml.h"
+ 
+-// The nodes of (ed_ggml_ltx_decode_ext.hpp). stream: cudaStream_t.
++// The nodes of ed_ggml_ltx_decode_ext.hpp. stream: cudaStream_t.
+ bool ed_cuda_ltx_decode_supported(const ggml_tensor * dst);
+ bool ed_cuda_ltx_decode_compute(ggml_tensor * dst, void * stream);
+diff --git a/src/core/backend/ggml/ed_ggml_ltx_decode_ext.hpp b/src/core/backend/ggml/ed_ggml_ltx_decode_ext.hpp
+index d97a273..3fbb329 100644
+--- a/src/core/backend/ggml/ed_ggml_ltx_decode_ext.hpp
++++ b/src/core/backend/ggml/ed_ggml_ltx_decode_ext.hpp
+@@ -8,16 +8,22 @@
+ 
+ namespace edgedit::ggml_ext {
+ 
+-constexpr uintptr_t kSoundActivationTag = 0x4c545841u; // marks the GGML_OP_CUSTOM node for the CUDA backend
++// Mark the GGML_OP_CUSTOM nodes for the CUDA backend.
++constexpr uintptr_t kSoundActivationTag = 0x4c545841u;
++constexpr uintptr_t kRgbFramesTag       = 0x4c545852u;
++
++inline bool ltx_decode_on_cuda(ggml_backend_t backend) {
++    ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
++    const char * name      = dev != nullptr ? ggml_backend_dev_name(dev) : nullptr;
++    return name != nullptr && std::string(name).find("CUDA") != std::string::npos;
++}
+ 
+ // The activation of LTX's vocoders (Activation1d with SnakeBeta) as one node: 2x upsampling filter, x + sin^2(a x)/b,
+ // 2x downsampling filter (ed_cuda_ltx_decode.cu). Returns nullptr when the backend has no kernel for it.
+ //   x [T, C] F32, up [12] F32, log_alpha [C] F32, log_beta [C] F32, down [12] F32 or F16 -> [T, C]
+ inline ggml_tensor * sound_activation(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x, ggml_tensor * up,
+                                       ggml_tensor * log_alpha, ggml_tensor * log_beta, ggml_tensor * down) {
+-    ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
+-    const char * name      = dev != nullptr ? ggml_backend_dev_name(dev) : nullptr;
+-    if (name == nullptr || std::string(name).find("CUDA") == std::string::npos) {
++    if (!ltx_decode_on_cuda(backend)) {
+         return nullptr;
+     }
+     ggml_tensor * args[] = {x, up, log_alpha, log_beta, down};
+@@ -27,4 +33,16 @@ inline ggml_tensor * sound_activation(ggml_context * ctx, ggml_backend_t backend
+     return ggml_backend_supports_op(backend, y) ? y : nullptr;
+ }
+ 
++// The decoder's last step as one node: 4x4 depth-to-space, -1..1 to 0..255 with the rounding of the CPU path, RGB bytes.
++// Returns nullptr when the backend has no kernel for it.   x [W, H, T, 48] F32 -> [3, 4 W, 4 H, T] I8 (read as uint8)
++inline ggml_tensor * rgb_frames(ggml_context * ctx, ggml_backend_t backend, ggml_tensor * x) {
++    if (!ltx_decode_on_cuda(backend) || x->ne[3] != 48) {
++        return nullptr;
++    }
++    ggml_tensor * y = ggml_custom_4d(ctx, GGML_TYPE_I8, 3, 4*x->ne[0], 4*x->ne[1], x->ne[2], &x, 1,
++                                     [](ggml_tensor *, int, int, void *) { GGML_ABORT("rgb_frames runs on CUDA only"); },
++                                     1, reinterpret_cast<void *>(kRgbFramesTag));
++    return ggml_backend_supports_op(backend, y) ? y : nullptr;
++}
++
+ } // namespace edgedit::ggml_ext
+diff --git a/src/core/backend/ggml/tensor_ggml.hpp b/src/core/backend/ggml/tensor_ggml.hpp
+index 89c723a..e49e35f 100644
+--- a/src/core/backend/ggml/tensor_ggml.hpp
++++ b/src/core/backend/ggml/tensor_ggml.hpp
+@@ -27,6 +27,11 @@ namespace sd {
+         static constexpr ggml_type type = GGML_TYPE_F16;
+     };
+ 
++    template <>
++    struct GGMLTypeTraits<int8_t> {
++        static constexpr ggml_type type = GGML_TYPE_I8;
++    };
++
+     template <>
+     struct GGMLTypeTraits<int32_t> {
+         static constexpr ggml_type type = GGML_TYPE_I32;
+diff --git a/src/dit_models/components/autoencoders/ltx_vae.hpp b/src/dit_models/components/autoencoders/ltx_vae.hpp
+index 4777f29..c233741 100644
+--- a/src/dit_models/components/autoencoders/ltx_vae.hpp
++++ b/src/dit_models/components/autoencoders/ltx_vae.hpp
+@@ -13,6 +13,7 @@
+ #include "dit_models/components/autoencoders/vae.hpp"
+ #include "dit_models/models/wan.hpp"
+ #include "backend/ggml/ed_ggml_conv3d_ext.hpp"
++#include "backend/ggml/ed_ggml_ltx_decode_ext.hpp"
+ #include "core/runtime/model_loader.h"
+ 
+ namespace LTXVAE {
+@@ -1220,11 +1221,17 @@ namespace LTXVAE {
+ 
+         ggml_tensor* decode(GGMLRunnerContext* ctx,
+                             ggml_tensor* z,
+-                            ggml_tensor* timestep) {
++                            ggml_tensor* timestep,
++                            bool rgb = false) {
+             auto decoder   = std::dynamic_pointer_cast<Decoder>(blocks["decoder"]);
+             auto processor = std::dynamic_pointer_cast<PerChannelStatistics>(blocks["per_channel_statistics"]);
+             auto latents   = processor->un_normalize(ctx, z);
+             auto out       = decoder->forward(ctx, latents, timestep);
++            if (rgb) {
++                out = edgedit::ggml_ext::rgb_frames(ctx->ggml_ctx, ctx->backend, out);
++                GGML_ASSERT(out != nullptr);
++                return out;
++            }
+             out            = WAN::WanVAE::unpatchify(ctx->ggml_ctx, out, patch_size, 1);
+             return out;
+         }
+@@ -1456,7 +1463,17 @@ struct LTXVideoVAE : public VAE {
+         return "ltx_vae_temporal_feat:" + std::to_string(feat_idx);
+     }
+ 
+-    ggml_cgraph* build_graph(const sd::Tensor<float>& z_tensor, bool decode_graph) {
++    // The clip decoded in one piece as RGB bytes [3, W, H, T], converted on the GPU. Empty when that is not possible: use decode().
++    sd::Tensor<int8_t> decode_rgb(const int n_threads, const sd::Tensor<float>& z) {
++        if (!edgedit::ggml_ext::ltx_decode_on_cuda(runtime_backend) || patch_size != 4) {
++            return {};
++        }
++        auto rgb = take_or_empty(GGMLRunner::compute<int8_t>([&]() { return build_graph(z, true, true); }, n_threads, false, false));
++        free_compute_buffer();
++        return rgb;
++    }
++
++    ggml_cgraph* build_graph(const sd::Tensor<float>& z_tensor, bool decode_graph, bool rgb = false) {
+         ggml_cgraph* gf       = new_graph_custom(20480);
+         ggml_tensor* z        = make_input(z_tensor);
+         ggml_tensor* timestep = nullptr;
+@@ -1466,7 +1483,7 @@ struct LTXVideoVAE : public VAE {
+ 
+         auto runner_ctx = get_context();
+         ggml_tensor* out;
+-        out = decode_graph ? vae.decode(&runner_ctx, z, timestep) : vae.encode(&runner_ctx, z);
++        out = decode_graph ? vae.decode(&runner_ctx, z, timestep, rgb) : vae.encode(&runner_ctx, z);
+         ggml_build_forward_expand(gf, out);
+ 
+         return gf;
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 8b3962c..a5ab979 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -6,6 +6,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ #include <ctime>
+ #include <limits>
+ #include <map>
+@@ -1558,27 +1559,35 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+                                   runtime_->circular_x(),
+                                   runtime_->circular_y());
+     };
+-    sd::Tensor<float> video = decode_video();
+-    if (video.empty() && !tiling.enabled && runtime_->vae_tiling().enabled) {
++    // One piece on CUDA: the GPU turns the pictures into bytes, a quarter of the memory to copy.
++    sd::Tensor<int8_t> rgb;
++    if (!tiling.enabled && !runtime_->circular_x() && !runtime_->circular_y()) {
++        rgb = video_vae_->decode_rgb(runtime_->n_threads(), video_latent);
++    }
++    sd::Tensor<float> video;
++    if (rgb.empty()) {
++        video = decode_video();
++    }
++    if (rgb.empty() && video.empty() && !tiling.enabled && runtime_->vae_tiling().enabled) {
+         LOG_WARN("LTX video decode in one piece failed, trying tiles");
+         tiling = runtime_->vae_tiling();
+         video  = decode_video();
+     }
+-    if (video.empty() || video.dim() != 5) {
++    if (rgb.empty() && (video.empty() || video.dim() != 5)) {
+         set_error(error, "LTX-2.3 video VAE decode failed");
+         return ED_STATUS_GENERATION_FAILED;
+     }
+-    const int decoded_frames = static_cast<int>(video.shape()[2]);
++    const int width = static_cast<int>(rgb.empty() ? video.shape()[0] : rgb.shape()[1]);
++    const int height = static_cast<int>(rgb.empty() ? video.shape()[1] : rgb.shape()[2]);
++    const int channels = rgb.empty() ? static_cast<int>(video.shape()[3]) : 3;
++    const size_t pixels = static_cast<size_t>(width) * height;
++    const int decoded_frames = static_cast<int>((rgb.empty() ? video.numel() : rgb.numel()) / (pixels * channels));
+     const int frame_count = std::min(decoded_frames, requested_frames);
+     ed_image_t* frames = static_cast<ed_image_t*>(std::calloc(frame_count, sizeof(ed_image_t)));
+     if (frames == nullptr) {
+         set_error(error, "failed to allocate LTX-2.3 output frames");
+         return ED_STATUS_OUT_OF_MEMORY;
+     }
+-    const int width = static_cast<int>(video.shape()[0]);
+-    const int height = static_cast<int>(video.shape()[1]);
+-    const int channels = static_cast<int>(video.shape()[3]);
+-    const size_t pixels = static_cast<size_t>(width) * height;
+     for (int frame = 0; frame < frame_count; ++frame) {
+         frames[frame].width = width;
+         frames[frame].height = height;
+@@ -1590,6 +1599,10 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+             set_error(error, "failed to allocate LTX-2.3 frame pixels");
+             return ED_STATUS_OUT_OF_MEMORY;
+         }
++        if (!rgb.empty()) {
++            std::memcpy(frames[frame].data, rgb.data() + frame * pixels * channels, pixels * channels);
++            continue;
++        }
+         // video is [width, height, frames, channels, 1] with width fastest: one plane per (channel, frame).
+         // Direct plane reads replace a per-sample Tensor::index (one heap-allocated coordinate each).
+         for (int channel = 0; channel < channels; ++channel) {

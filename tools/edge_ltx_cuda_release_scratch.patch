@@ -1,0 +1,46 @@
+diff --git a/src/dit_models/components/autoencoders/ltx_vae.hpp b/src/dit_models/components/autoencoders/ltx_vae.hpp
+index c233741..6fdaacd 100644
+--- a/src/dit_models/components/autoencoders/ltx_vae.hpp
++++ b/src/dit_models/components/autoencoders/ltx_vae.hpp
+@@ -1386,6 +1386,7 @@ struct LTXVideoVAE : public VAE {
+           VAE(version, backend, offload_params_to_cpu) {
+         vae.init(params_ctx, tensor_storage_map, prefix);
+         decode_timestep_tensor.values()[0] = vae.decode_timestep;
++        reserve_scratch_memory = true;
+     }
+ 
+     std::string get_desc() override {
+@@ -1422,10 +1423,16 @@ struct LTXVideoVAE : public VAE {
+                                                      latent_height,
+                                                      latent_frames,
+                                                      128});
++        size_t scratch = 0;  // the convolution node's working buffer, from ggml's pool
+         auto get_graph = [&]() -> ggml_cgraph* {
+-            return build_graph(latent, true);
++            ggml_cgraph* graph = build_graph(latent, true);
++#if defined(ED_ENABLE_CUDA_CONV3D)
++            scratch = ggml_backend_cuda_scratch_bytes(runtime_backend, graph);
++#endif
++            return graph;
+         };
+-        return measure_compute_buffer(get_graph);
++        const size_t buffer = measure_compute_buffer(get_graph);
++        return buffer == 0 ? 0 : buffer + scratch;
+     }
+ 
+     struct TemporalTilePlan {
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index a5ab979..059eb27 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1526,6 +1526,10 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+                                  int target_latent_frames,
+                                  ed_video_t* out,
+                                  std::string* error) {
++    // The convolution node leaves its working buffer (0.9 GB at 768x448) in ggml's pool. The next clip's denoiser needs that
++    // memory, also after a clip that failed.
++    const std::unique_ptr<ggml_backend, decltype(&ggml_backend_cuda_release_scratch)> release(
++        runtime_->vae_backend(), ggml_backend_cuda_release_scratch);
+     sd::Tensor<float> video_latent = packed_latent.shape()[3] == kVideoChannels
+                                          ? packed_latent
+                                          : sd::ops::slice(packed_latent, 3, 0, kVideoChannels);

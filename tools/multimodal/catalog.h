@@ -28,6 +28,7 @@ struct Param {
 struct MemoryPeak {
   double gb;
   std::string source, scope;
+  double minimum_gb = 0;  // least free memory that a clip was made with, for a model that streams its weights; 0: gb
 };
 
 struct Precision {
@@ -84,6 +85,7 @@ unsigned cgroup_cpus(unsigned cpus, const std::filesystem::path& system_root);
 // Catalog budgets and device probes use GiB. Text and SI suffixes use decimal GB.
 inline constexpr double gib_in_gb = 1.073741824;
 double memory_gb(const Precision&, std::string_view backend);
+double minimum_memory_gb(const Precision&, std::string_view backend);
 std::string format_memory_gb(double gib);
 json runner_config(const Model&, const Precision&, std::string_view backend,
                    const std::filesystem::path& files_dir);
