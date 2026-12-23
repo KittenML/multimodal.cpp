@@ -107,6 +107,9 @@ class Runner(BaseHTTPRequestHandler):
         elif body["response_format"] == "pcm":
             with open("pieces.jsonl", "a", encoding="utf-8") as log:
                 log.write(json.dumps(body["input"]) + "\n")
+            # Like a model: Chinese alone in "\u738b\u82b3" cannot be said, and "[never]" never can.
+            if not body["input"].replace("\u738b\u82b3\u3002", "").strip() or "[never]" in body["input"]:
+                return self.json_reply({"error": {"message": "invalid waveform length"}}, 500)
             self.reply(PCM, "audio/pcm")
         else:
             assert body["input"] == "read this from café", body
@@ -295,6 +298,27 @@ def test(executable, root):
             assert audio.readframes(1000) == PCM * 2
         refused = subprocess.run(live, input=b"One. caf\xe9.", timeout=15, **options)
         assert refused.returncode == 1 and b"error: voice needs UTF-8 text\nhint: save" in refused.stderr, refused.stderr
+
+        # A sentence the model refuses goes with the next one; one that can never be said is left out, with a warning.
+        def mixed(text, code):
+            (root / "pieces.jsonl").unlink(missing_ok=True)
+            (root / "live.wav").unlink(missing_ok=True)
+            done = subprocess.run(live, input=text.encode(), timeout=15, **options)
+            assert done.returncode == code, (done.returncode, done.stderr)
+            log = (root / "pieces.jsonl").read_text(encoding="utf-8").splitlines()
+            return done.stderr.decode(), [json.loads(line) for line in log]
+
+        (players / "paplay").write_text("#!/bin/sh\n")
+        name = "\u738b\u82b3\u3002 "
+        warned, said = mixed(name + "She lives here.", 0)
+        assert said == [name, name + "She lives here."] and "warning" not in warned, (said, warned)
+        warned, said = mixed("One. " + name + "[never]. Two. " + name, 0)
+        assert said == ["One. ", name, name + "[never]. ", "[never]. ", name + "[never]. Two. ", "Two. ", name], said
+        assert warned.count("warning: could not speak, so left out: ") == 2 and "[never]" in warned, warned
+        with wave.open(str(root / "live.wav")) as audio:
+            assert audio.readframes(1000) == PCM * 2
+        failed, said = mixed(name, 5)
+        assert "error: invalid waveform length" in failed and not (root / "live.wav").exists(), failed
         env["PATH"] = path
         print("PASS --play, also with piped text")
     assert b"--play needs speech" in cli("whisper", "ref.wav", "--play", code=1).stderr

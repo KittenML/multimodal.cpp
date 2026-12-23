@@ -11,6 +11,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -568,7 +569,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     }
 
     if (speech) {
-        if (bytes == 0) throw std::runtime_error("runner returned no audio bytes");
+        if (bytes == 0) throw RunnerResponseError(status, "runner returned no audio bytes", "");
         if (stream_wav) {
             if (bytes > std::numeric_limits<uint32_t>::max() - 36 || bytes % 2 != 0)
                 throw std::runtime_error("PCM response cannot be saved as a WAV file");
@@ -675,12 +676,42 @@ GenerationResult speak_pieces(std::string first, const std::function<std::string
     Output all(output);
     GenerationResult result;
     std::uint32_t bytes = 0;
-    std::size_t chars = 0;
-    for (std::size_t piece = 0; !first.empty(); ++piece, first = next()) {
-        const auto raw = folder.path / (std::to_string(piece) + ".pcm");
-        const auto name = raw.u8string();
-        const auto made = speak(first, std::string(name.begin(), name.end()));
-        const auto pcm = read_input_file(std::string(name.begin(), name.end()), 4095);
+    std::size_t chars = 0, piece = 0;
+    const auto raw = folder.path / "piece.pcm";
+    const auto name = raw.u8string();
+    const std::string raw_file(name.begin(), name.end());
+    GenerationResult made;
+    // Sentences the runner refused, such as one in a script the model cannot read, and why.
+    std::string held, why;
+    std::exception_ptr refusal;
+    const auto say = [&](const std::string& text) {
+        try {
+            made = speak(text, raw_file);
+            return true;
+        } catch (const RunnerResponseError& error) {
+            why = error.what();
+            refusal = std::current_exception();
+            return false;
+        }
+    };
+    const auto leave_out = [&] {
+        for (char& c : held)
+            if (static_cast<unsigned char>(c) < 32) c = ' ';
+        held.erase(held.find_last_not_of(' ') + 1);
+        std::cerr << "warning: could not speak, so left out: " << held << " (" << why << ")\n";
+    };
+    for (; !first.empty(); first = next()) {
+        // A refused sentence goes in front of the next one. If the two are refused too and the new one alone is
+        // not, the old one is left out, so that it cannot silence all that follows.
+        if (!say(held + first)) {
+            if (held.empty() || !say(first)) {
+                held += first;
+                continue;
+            }
+            leave_out();
+        }
+        held.clear();
+        const auto pcm = read_input_file(raw_file, 4095);
         fs::remove(raw);
         if (piece == 0) {
             result = made;
@@ -702,8 +733,13 @@ GenerationResult speak_pieces(std::string first, const std::function<std::string
             player.files.push_back(wav);
         }
         player.changed.notify_all();
+        ++piece;
     }
     if (interrupted()) throw std::runtime_error("generation interrupted");
+    if (!held.empty()) {
+        if (piece == 0) std::rethrow_exception(refusal);
+        leave_out();
+    }
     all.wav_header(result.sample_rate, bytes);
     all.finish();
     player.close(false);

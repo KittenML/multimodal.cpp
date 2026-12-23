@@ -31,6 +31,8 @@ some-program | multimodal run kokoro --play -o answer.wav
 
 A sentence ends at `.`, `!`, `?` or `…` followed by a space or a new line, at `。` and the full stops of other scripts, or at an empty line. All sentences are saved in the one `.wav` file. A model that picks its own voice may change it from one sentence to the next, so name a voice where the model takes one.
 
+A sentence the model cannot speak on its own, such as one in a script it does not read, is spoken together with the next one. If it cannot be spoken at all, it is left out and a warning shows it.
+
 A single word that ends in an accepted file type, such as `notes.txt`, names a file. A missing one is an error. Text without spaces, as in Chinese or Japanese, counts as one word: pipe it if it ends this way.
 
 | Flag | Use |
