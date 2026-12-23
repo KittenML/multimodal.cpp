@@ -861,6 +861,17 @@ std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, st
     return describe_failure(runner.log_path, model, false, runner.process_->exit_detail, std::move(message));
 }
 
+bool runner_out_of_memory(const fs::path& path, std::uintmax_t from) {
+    std::ifstream log(path, std::ios::binary);
+    log.seekg(static_cast<std::streamoff>(from));
+    for (std::string line; std::getline(log, line);) {
+        const auto text = lower(line);
+        for (const std::string_view sign : {"out of memory", "failed to allocate", "cannot allocate memory", "bad_alloc"})
+            if (mentions(text, sign)) return true;
+    }
+    return false;
+}
+
 void stop_runner(RunnerHandle& runner) noexcept {
     if (runner.remote_) {
         runner.remote_->stop();

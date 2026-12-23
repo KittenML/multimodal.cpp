@@ -507,6 +507,22 @@ def streaming(router):
     listed(router, "the client left during the answer")
 
 
+def memory(router):
+    """A runner that got no more memory says so only in its log. The answer has to say it, and only for that request."""
+    for content in ("memory", "fail"):
+        error = expect_error(router.request(SPEECH, {"model": VOICE, "input": content}), 500)
+        assert error["message"] == "decode failed" + (": out of memory" if content == "memory" else ""), error
+        assert ("smaller precision" in error["hint"]) == (content == "memory"), error
+    (router.state / "release").touch()
+    with closing(router.stream("sse-memory")) as conn:
+        first, last, rest = conn.getresponse().read().decode().split("\n\n")
+    assert not rest, rest
+    event = json.loads(last.removeprefix("data: "))
+    assert first == "data: first" and event["type"] == "error", (first, event)
+    assert event["error"]["message"] == "decode failed: out of memory" and "smaller precision" in event["error"]["hint"], event
+    listed(router, "decode failed: out of memory")
+
+
 def queue(router):
     first = speech(router)
     with closing(router.stream("pcm")) as conn, ThreadPoolExecutor(max_workers=1) as executor:
@@ -1251,6 +1267,7 @@ def main():
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "ps_other_server": (ps_other_server, [], {}),
         "client_gone": (client_gone, [], {}),
+        "memory": (memory, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, [], {}),

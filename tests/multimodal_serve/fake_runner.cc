@@ -32,7 +32,9 @@ using Clock = std::chrono::steady_clock;
 void stream(tcp::socket& socket, const std::string& kind, const fs::path& state) {
   const bool sse = kind != "pcm";
   const std::string first = sse ? "data: first\n\n" : "first";
+  if (kind == "sse-memory") std::cerr << "cudaMalloc failed: out of memory\n";
   const std::string last = kind == "sse-error" ? "data: {\"error\":{\"message\":\"no memory left\"},\"type\":\"error\"}\n\n"
+                           : kind == "sse-memory" ? "data: {\"error\":{\"message\":\"decode failed\"},\"type\":\"error\"}\n\n"
                            : sse ? "data: last\n\n" : "last";
   http::response<http::empty_body> res{http::status::ok, 11};
   res.set(http::field::content_type, sse ? "text/event-stream" : "audio/pcm");
@@ -48,7 +50,13 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state)
     std::this_thread::sleep_for(10ms);
 
   if (kind == "sse-stop") return;
-  net::write(socket, http::make_chunk(net::buffer(last)));
+  // The blank line after the event may come in the next read.
+  const auto split = last.size() - (kind == "sse-memory");
+  net::write(socket, http::make_chunk(net::buffer(last.data(), split)));
+  if (split < last.size()) {
+    std::this_thread::sleep_for(100ms);
+    net::write(socket, http::make_chunk(net::buffer(last.data() + split, 1)));
+  }
   net::write(socket, http::make_chunk_last());
 }
 
@@ -96,6 +104,10 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     } else if (input == "reject") {
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
+    } else if (input == "fail" || input == "memory") {
+      if (input == "memory") std::cerr << "cudaMalloc failed: out of memory\n";
+      res.result(http::status::internal_server_error);
+      res.body() = R"({"error":{"message":"decode failed","code":"media_generation_failed"}})";
     } else {
       std::ofstream(state / ("request-" + id), std::ios::app) << target << '\t' << input << '\n';
       res.body() = json({
