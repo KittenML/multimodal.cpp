@@ -3,7 +3,7 @@
 ```text
 multimodal pull <model[:precision]>
 multimodal run <model[:precision]> ["prompt" | input-file] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
-multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b]
+multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui]
 multimodal list [--all]
 multimodal show <model>
 multimodal rm <model[:precision]>

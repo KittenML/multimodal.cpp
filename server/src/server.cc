@@ -1366,10 +1366,13 @@ void HttpSession::deliver_done(int status, json info) {
     if (asr_) {
       const std::string text = info.value("text", "");
       std::string body, ctype = "application/json";
+      json segs = info.contains("segments") ? info["segments"] : asr_segments_;
       if (sse_) {
         if (!headers_sent_) begin_stream("text/event-stream");
         json event = {{"type", "transcript.text.done"}, {"text", text}};
         if (info.contains("effective")) event["effective"] = info["effective"];
+        if (want_words_ || want_segments_) event["segments"] = std::move(segs);
+        if (want_words_ && info.contains("words")) event["words"] = std::move(info["words"]);
         enqueue(chunk("data: " + vc::dump_text(event) + "\n\n"));
         enqueue("0\r\n\r\n");
         finish_after_write_ = true;
@@ -1377,7 +1380,6 @@ void HttpSession::deliver_done(int status, json info) {
         write_next();
         return;
       }
-      json segs = info.contains("segments") ? info["segments"] : asr_segments_;
       if (asr_format_ == "text") {
         ctype = "text/plain; charset=utf-8";
         body = text + "\n";
