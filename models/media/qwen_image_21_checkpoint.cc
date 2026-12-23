@@ -178,7 +178,9 @@ struct QwenImage21Checkpoint::Storage {
   std::vector<bool> staged_blocks;
   std::unique_ptr<MiniMaxH3Weights> mapped;
   std::array<ggml_tensor*, 9> slot{};
+  std::array<bool, 9> slot_bfloat16{};  // which positions are F16 on the device and BF16 on the host
   QwenImage21BlockWeights staged{};
+  ggml_backend* backend{};
 };
 
 QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transformer,
@@ -287,7 +289,7 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     const auto* backend_name = backend ? ggml_backend_name(backend) : nullptr;
     narrow_streamed = gguf && !widen_cpu_weights && backend_name && std::string_view(backend_name).starts_with("ROCm");
   }
-  float16 = float16_blocks && !stream_blocks;
+  float16 = float16_blocks;
   blocks_.reserve(kBlocks);
   for (int index = 0; index < kBlocks; ++index) {
     const auto prefix = "transformer_blocks." + std::to_string(index) + '.';
@@ -309,7 +311,12 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
 
   if (stream_blocks) {
     auto& slot = storage_->slot;
-    for (size_t i = 0; i < slot.size(); ++i) slot[i] = ggml_dup_tensor(storage_->context.get(), locations[resident + i].tensor);
+    for (size_t i = 0; i < slot.size(); ++i) {
+      const auto& first = locations[resident + i];
+      slot[i] = ggml_dup_tensor(storage_->context.get(), first.tensor);
+      storage_->slot_bfloat16[i] = first.tensor->type == GGML_TYPE_F16 && first.stored == GGML_TYPE_BF16;
+    }
+    storage_->backend = backend;
     for (size_t i = resident; i < locations.size(); ++i) storage_->host_blocks.push_back(locations[i].tensor);
     storage_->staged = block_weights(slot);
     // Page-locked host memory lets each block upload run at full PCIe bandwidth and asynchronously.
@@ -346,7 +353,8 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
            (location.tensor->type == GGML_TYPE_F16 && location.stored == GGML_TYPE_BF16);
   };
   for (const auto& location : locations)
-    if (as_stored(location) && location.tensor->type != location.stored) bfloat16_bytes.push_back(location.tensor);
+    if (location.tensor->buffer == storage_->buffer.get() && as_stored(location) && location.tensor->type != location.stored)
+      bfloat16_bytes.push_back(location.tensor);
   auto* accelerator = ggml_backend_get_device(backend);
   if (gguf && WeightRing::available(accelerator)) {
     // Device weights kept at their stored type cross the bus from several reader threads; the loop below does the rest.
@@ -435,6 +443,13 @@ std::vector<ggml_tensor*> QwenImage21Checkpoint::staged_slot() const {
   return {storage_->slot.begin(), storage_->slot.end()};
 }
 
+std::vector<ggml_tensor*> QwenImage21Checkpoint::staged_bfloat16() const {
+  std::vector<ggml_tensor*> result;
+  for (size_t i = 0; i < storage_->slot.size(); ++i)
+    if (storage_->slot_bfloat16[i]) result.push_back(storage_->slot[i]);
+  return result;
+}
+
 std::vector<const void*> QwenImage21Checkpoint::block_sources(size_t index) const {
   std::vector<const void*> result;
   for (size_t i = 0; i < storage_->slot.size(); ++i) result.push_back(storage_->host_blocks.at(index * storage_->slot.size() + i)->data);
@@ -475,7 +490,13 @@ bool QwenImage21Checkpoint::stage_blocks(int count) {
     return false;
   }
   ggml_backend_buffer_set_usage(state.copies_buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  for (const auto& [copy, source] : uploads) ggml_backend_tensor_set(copy, source->data, 0, ggml_nbytes(copy));
+  std::vector<ggml_tensor*> bfloat16_bytes;
+  for (size_t i = 0; i < uploads.size(); ++i) {
+    const auto& [copy, source] = uploads[i];
+    ggml_backend_tensor_set(copy, source->data, 0, ggml_nbytes(copy));
+    if (state.slot_bfloat16[i % state.slot.size()]) bfloat16_bytes.push_back(copy);
+  }
+  bfloat16_to_float16_in_place(state.backend, bfloat16_bytes);
   return true;
 }
 

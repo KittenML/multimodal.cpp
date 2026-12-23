@@ -24,7 +24,8 @@ class QwenImage21Checkpoint {
   static constexpr bool spread(int index, int count, int total) { return (index + 1) * count / total > index * count / total; }
 
   // stream_blocks stages one block at a time from pinned host memory or from the mapped files on Metal.
-  // float16_blocks: keep the BF16 matrices of resident blocks as F16 (same size), for matmuls with F16 sums (fast_f16_sums.h).
+  // float16_blocks: keep the BF16 matrices of the blocks on the device as F16 (same size), for matmuls with F16 sums
+  // (fast_f16_sums.h). Pinned host copies stay BF16 and are converted on the device after each upload.
   // ring: uploads the weights while the model loads. Null makes one for that.
   QwenImage21Checkpoint(const std::filesystem::path& transformer, ggml_backend* backend, bool widen_cpu_weights,
                         bool stream_blocks = false, bool float16_blocks = false, WeightRing* ring = nullptr);
@@ -48,6 +49,8 @@ class QwenImage21Checkpoint {
   const QwenImage21BlockWeights& device_block(size_t index) const;
   // staged_block()'s device tensors, and the page-locked host bytes of block index in the same order (for an upload).
   std::vector<ggml_tensor*> staged_slot() const;
+  // Those of staged_slot() that an upload fills with BF16 bytes: bfloat16_to_float16_in_place() before the block runs.
+  std::vector<ggml_tensor*> staged_bfloat16() const;
   std::vector<const void*> block_sources(size_t index) const;
   bool uses_mapped_blocks() const;
   void upload_mapped_block(size_t index) const;

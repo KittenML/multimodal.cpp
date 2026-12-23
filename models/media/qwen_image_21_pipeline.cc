@@ -1156,6 +1156,18 @@ struct QwenImage21Pipeline::Model {
     std::vector<ggml_cgraph*> graphs{prefix.begin, image.begin, end};
     graphs.insert(graphs.end(), prefix.blocks.begin(), prefix.blocks.end());
     graphs.insert(graphs.end(), image.blocks.begin(), image.blocks.end());
+    // An upload fills the streamed block with the host's BF16; this turns it into the F16 that resident blocks hold.
+    ggml_cgraph* convert = nullptr;
+    if (!streamed.empty()) {
+      std::vector<ggml_tensor*> converted;
+      for (auto* weight : transformer.staged_bfloat16()) {
+        auto* bytes = ggml_new_tensor_1d(ctx, GGML_TYPE_BF16, ggml_nelements(weight));
+        if (ggml_backend_tensor_alloc(weight->buffer, bytes, weight->data) != GGML_STATUS_SUCCESS)
+          throw std::runtime_error("Qwen Image streamed weight conversion failed");
+        converted.push_back(ggml_cpy(ctx, bytes, weight));
+      }
+      if (!converted.empty()) graphs.push_back(convert = graph(converted, kBlockNodes));
+    }
     // The stream comes first, so the check for GGML's scratch counts its staging copy. On a nearly full card the blocks go
     // without that copy, which is only slower.
     std::unique_ptr<vc::GgmlWeightStream> stream;
@@ -1194,6 +1206,7 @@ struct QwenImage21Pipeline::Model {
       for (size_t block = 0; block < blocks; ++block) {
         if (transformer.staged(block)) {
           stream->take();
+          if (convert) submit(convert);
           // the next one to stream loads while this block and the resident ones after it compute
           if (++taken < streamed.size() * steps) stream->prefetch(transformer.block_sources(streamed[taken % streamed.size()]));
         }
