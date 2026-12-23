@@ -289,13 +289,20 @@ class MiniMaxH3Weights::Mapping {
     if (!shard || !shard->read(size_t(source - shard->data), to, bytes)) std::memcpy(to, source, bytes);
   }
 
+  // Whether a tensor is in the page cache, judged by three of its bytes. True where the system does not say.
+  bool cached(const MiniMaxH3Weight& weight) const {
+    const auto* shard = shard_of(weight.data);
+    if (!shard) return true;  // page-locked
+    const size_t offset = size_t(weight.data - shard->data);
+    return shard->cached(offset) && shard->cached(offset + weight.bytes / 2) && shard->cached(offset + weight.bytes - 1);
+  }
+
   // Brings a mapped tensor into the page cache with large reads. Faults of the mapping read 4 KiB at a time once the kernel
   // has given up reading ahead, which happens when the memory is too small for the whole model.
   void read_ahead(const MiniMaxH3Weight& weight) const {
+    if (cached(weight)) return;
     const auto* shard = shard_of(weight.data);
-    if (!shard) return;  // page-locked
     const size_t offset = size_t(weight.data - shard->data);
-    if (shard->cached(offset) && shard->cached(offset + weight.bytes / 2) && shard->cached(offset + weight.bytes - 1)) return;
     constexpr size_t kPart = size_t(16) << 20, kReaders = 4;
     const std::unique_ptr<uint8_t[]> unused(new uint8_t[std::min(kReaders * kPart, weight.bytes)]);
     parallel_chunks(kReaders, 1, [&](size_t reader, size_t) {
@@ -405,7 +412,10 @@ void MiniMaxH3Weights::discard(const MiniMaxH3Weight& source) const {
 #endif
 }
 
-void MiniMaxH3Weights::read_piece(const uint8_t* source, uint8_t* to, size_t bytes) const { mapping_->read_piece(source, to, bytes); }
+std::function<void(uint8_t*, const uint8_t*, size_t)> MiniMaxH3Weights::reader(std::span<const MiniMaxH3Weight* const> sources) const {
+  if (!std::ranges::all_of(sources, [&](const auto* source) { return mapping_->cached(*source); })) return {};
+  return [this](uint8_t* to, const uint8_t* source, size_t bytes) { mapping_->read_piece(source, to, bytes); };
+}
 
 void MiniMaxH3Weights::discard_piece(const uint8_t* data, size_t bytes) noexcept {
 #if defined(_WIN32)

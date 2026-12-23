@@ -99,7 +99,9 @@ class WeightRing {
     // On a quiet PC the small ring is about 1.4 times as fast, because it stays in the CPU's cache; a larger one is written to
     // memory and read back. When other programs keep the CPU busy it runs dry, and the large one is twice as fast. So a long
     // run times both in turn first.
-    const bool adapts = adapts_ && read;  // shortcut: MiniMax-H3 passes no read() and keeps the ring it was measured with
+    // Without read() the ring stays as it was: for weights that come from a disk, where few large copies are faster, and for
+    // MiniMax-H3. shortcut: the small ring is not measured there; pass read() when it is.
+    const bool adapts = adapts_ && read;
     if (adapts && total >= 16 * kTrial) {
       double lead = 0;
       part(1, kSmall);  // the first copies after a pause are slower

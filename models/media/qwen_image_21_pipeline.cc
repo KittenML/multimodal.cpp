@@ -756,9 +756,12 @@ class TextEncoder {
       set(deepstack[layer], values.data());
     }
     std::vector<std::vector<WeightRing::Copy>> groups(2 * layers_.size());
+    std::vector<const MiniMaxH3Weight*> sources;
     for (size_t layer = 0; layer < layers_.size(); ++layer)
-      for (size_t i = 0; i < kTextWeights.size(); ++i)
-        groups[2 * layer + (i >= kTextAttentionWeights)].push_back({staged.*kTextWeights[i], sources_[layer][i]->data});
+      for (size_t i = 0; i < kTextWeights.size(); ++i) {
+        sources.push_back(sources_[layer][i]);
+        groups[2 * layer + (i >= kTextAttentionWeights)].push_back({staged.*kTextWeights[i], sources.back()->data});
+      }
     const auto submit = [&](ggml_cgraph* work) {
       if (ggml_backend_graph_compute_async(queue, work) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("Qwen Image graph compute failed");
@@ -780,7 +783,7 @@ class TextEncoder {
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
     }, [&](const uint8_t* data, size_t bytes) {
       if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
-    }, [&](uint8_t* to, const uint8_t* source, size_t bytes) { weights_.read_piece(source, to, bytes); });
+    }, weights_.reader(sources));
     ggml_backend_synchronize(queue);
     memory.encoded(graphs);
     return read_prompt(inputs.hidden, tokens);
