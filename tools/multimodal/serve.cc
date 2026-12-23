@@ -66,6 +66,7 @@ using namespace std::chrono_literals;
 constexpr size_t max_request_body = max_request_mb << 20;
 constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
+constexpr double runner_extra_gib = 5;  // what a runner that is alone may hold beyond its estimate (FLUX: 26 text layers)
 constexpr size_t max_waiters = 512;
 constexpr auto disconnect_poll_interval = 50ms;
 constexpr auto event_interval = 250ms;
@@ -163,6 +164,8 @@ class RunnerPool {
     bool loading = false;
     bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
     bool phone = false;
+    std::string device;   // empty for a phone, which holds one runner
+    bool shared = false;  // whether the runner was told to keep to its estimate
   };
 
  public:
@@ -179,9 +182,10 @@ class RunnerPool {
     fs::path log_path;
   };
 
-  RunnerPool(RunOptions options, fs::path files_dir, double limit, Seconds keep_alive,
+  // `limited`: the user gave the limit. Then it also holds for what a runner keeps beyond its estimate.
+  RunnerPool(RunOptions options, fs::path files_dir, double limit, bool limited, Seconds keep_alive,
              std::string config_prefix)
-      : options_(std::move(options)), files_dir_(std::move(files_dir)), limit_(limit),
+      : options_(std::move(options)), files_dir_(std::move(files_dir)), limit_(limit), limited_(limited),
         keep_alive_(keep_alive), config_prefix_(std::move(config_prefix)) {
     options_.cancelled = [this] { return closing_.load(); };
   }
@@ -275,6 +279,9 @@ class RunnerPool {
       reserve(slot, !device.phone.empty() ? limit_
                                           : (estimate > 0 ? estimate : unestimated_runner_gib) + runner_context_gib,
               key, lock, !device.phone.empty());
+      slot.device = device.phone.empty() ? device.name : "";
+      slot.shared = false;
+      tell_shared(lock);
       lock.unlock();
       try {
         const auto dir = options_.home / "runners";
@@ -287,6 +294,13 @@ class RunnerPool {
         auto& entry = config["models"].at(0);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
+        // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
+        // would add "options": null, which runners refuse.
+        if (const auto settings = entry.find("options"); limited_ && entry.value("backend", "") == "minimax-h3-image" &&
+            settings != entry.end() && settings->value("offload", json()).is_string()) {
+          if (settings->at("offload") == "none") (*settings)["resident_denoising_layers"] = 50;
+          (*settings)["offload"] = {{"device_budget_mib", std::max<int64_t>(1, int64_t(limit_ * 1024))}};
+        }
         std::ofstream output(path);
         output << config.dump(2) << '\n';
         output.close();
@@ -319,6 +333,7 @@ class RunnerPool {
             lock.lock();
             slot.runner.emplace(std::move(runner));
             slot.phone = !device.phone.empty();
+            tell_shared(lock);
             break;
           } catch (const RunnerError& ex) {
             using LoadFailure = RunnerError::LoadFailure;
@@ -357,6 +372,7 @@ class RunnerPool {
         changed_.notify_all();
       }
     }
+    tell_shared(lock);
   }
 
   // The runners the router holds now, for `multimodal ps`.
@@ -434,6 +450,27 @@ class RunnerPool {
 
   static bool idle(const Slot& slot) {
     return slot.runner && !slot.busy && slot.waiters.empty();
+  }
+
+  // Tells the runners whether they must keep to their estimate: another model is, or is being loaded, on their device, or
+  // the user's --max-memory has no room for more. A runner that holds more gives it back before it answers here.
+  void tell_shared(std::unique_lock<std::mutex>& lock) {
+    for (auto& [key, slot] : slots_) {
+      const bool shared = !slot.device.empty() && ((limited_ && slot.memory_gb + runner_extra_gib > limit_) ||
+          std::any_of(slots_.begin(), slots_.end(), [&](const auto& entry) {
+            return &entry.second != &slot && entry.second.device == slot.device && entry.second.memory_gb > 0;
+          }));
+      if (closing_ || !slot.runner || slot.shared == shared) continue;
+      // shortcut: the runner counts as told before it answers, and is not told again when it does not. A model that loads at
+      // that moment may find the memory still taken, and then its load is tried once more. Wait here if that is not enough.
+      slot.shared = shared;
+      httplib::Client runner("127.0.0.1", slot.runner->port);
+      runner.set_connection_timeout(1s);
+      runner.set_read_timeout(10s);
+      lock.unlock();
+      runner.Post("/v1/device", json({{"shared", shared}}).dump(), "application/json");
+      lock.lock();
+    }
   }
 
   void unload(Slot& slot, std::unique_lock<std::mutex>& lock) {
@@ -540,6 +577,7 @@ class RunnerPool {
   RunOptions options_;
   fs::path files_dir_;
   double limit_;
+  bool limited_;
   Seconds keep_alive_;
   std::string config_prefix_;
   std::mutex mutex_;
@@ -2466,7 +2504,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   if (!args.device.empty()) select_device(args.device);
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
       {{"", 1}, {"MS", 0.001}, {"S", 1}, {"M", 60}, {"H", 3600}}, "5m"));
-  const double max_memory = quantity(args.max_memory, "--max-memory",
+  const double max_memory = quantity(args.max_memory.empty() ? "24GB" : args.max_memory, "--max-memory",
       {{"", 1}, {"GB", 1 / gib_in_gb}, {"GIB", 1}, {"MB", 0.001 / gib_in_gb}, {"MIB", 1.0 / 1024}}, "24GB");
   const auto allowed = allowed_models(catalog, args.models);
   const auto offload = offload_value(args.offload);
@@ -2478,7 +2516,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   options.home = home;
   options.threads = args.threads;
   options.verbose = args.verbose;
-  RunnerPool runners(std::move(options), files_dir, max_memory, idle_time, config_prefix);
+  RunnerPool runners(std::move(options), files_dir, max_memory, !args.max_memory.empty(), idle_time, config_prefix);
   PullQueue pulls(files_dir);
   ProxyServer server;
   server.set_payload_max_length(max_recording_mb << 20);
