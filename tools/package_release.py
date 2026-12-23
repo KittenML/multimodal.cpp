@@ -372,6 +372,10 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
         if platform.machine() == "aarch64" and library.is_file():
             check_arm_baseline(library)
         run([server, "--help"], runner_env, build_dir / f"{name}.log", runner_help=True)
+        if name.startswith("gguf-asr") and backend == "cpu":
+            library = next(server.parent.rglob("speech.dll" if os.name == "nt" else "libspeech.*"))
+            run([sys.executable, ROOT / "tools" / "check_speech_weight_types.py", library, *recipe["models"]],
+                runner_env, build_dir / f"{name}.log")
         print(f"  {name:<14} passed installed --help", flush=True)
 
 
