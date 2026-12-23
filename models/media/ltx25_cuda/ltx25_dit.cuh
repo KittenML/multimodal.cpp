@@ -140,12 +140,13 @@ struct Pool {
     size_t bytes = 0;
     char* arena = nullptr;
     size_t used = 0, cap = 0;
-    bool plan = false;  // plan: only add up sizes, so one exact arena can follow
+    bool plan = false;  // plan: only add up sizes, so one exact arena can follow; with an arena: also say where
+    cudaStream_t st = nullptr;            // what fills the memory runs here
     std::vector<Piece>* later = nullptr;  // matrices are not read now but listed here
     void* raw(size_t n) {
         n = (std::max<size_t>(n, 16) + 255) & ~size_t(255);
         bytes += n;
-        if (plan) return nullptr;
+        if (plan && !arena) return nullptr;
         if (arena) {
             if (used + n > cap) throw std::runtime_error("LTX-2.5: weight arena is too small");
             void* d = arena + used;
@@ -165,7 +166,7 @@ struct Pool {
     template <class T>
     T* get(size_t n) {
         T* d = (T*)raw(n * sizeof(T));
-        if (d) LTX_CK(cudaMemsetAsync(d, 0, n * sizeof(T)));
+        if (!plan) LTX_CK(cudaMemsetAsync(d, 0, n * sizeof(T), st));
         return d;
     }
     void clear() {
@@ -243,6 +244,7 @@ struct Uploader {
         cudaFree(scratch);
         scratch = nullptr;
         cap = 0;
+        held.clear();
     }
     char* tmp(size_t n) {
         if (n > cap) {
@@ -319,11 +321,14 @@ struct Uploader {
         add(dst, mem, n);
         run();
     }
-    // Reads all tensors in `want` into device scratch together: a block has 84, many of them tiny.
-    void fetch() {
+    size_t wanted() const {
         size_t n = 0;
         for (auto& t : want) n += (t.bytes + 255) & ~size_t(255);
-        char* d = tmp(n);
+        return n;
+    }
+    // Reads all tensors in `want` into device scratch together: a block has 84, many of them tiny.
+    void fetch(bool idle) {
+        char* d = tmp(wanted());
         held.clear();
         for (auto& t : want) {
             held[t.off] = d;
@@ -331,7 +336,7 @@ struct Uploader {
             d += (t.bytes + 255) & ~size_t(255);
         }
         want.clear();
-        run();
+        run(idle);
     }
     const char* get(const Src& t) {
         auto i = held.find(t.off);
@@ -366,10 +371,10 @@ inline float* load_f32(Pool& P, Uploader& U, std::initializer_list<Src> ts) {  /
     for (auto& t : ts) {
         const char* s = U.get(t);
         if (t.type == GGML_TYPE_F32) {
-            LTX_CK(cudaMemcpyAsync((char*)d + o, s, t.bytes, cudaMemcpyDeviceToDevice));
+            LTX_CK(cudaMemcpyAsync((char*)d + o, s, t.bytes, cudaMemcpyDeviceToDevice, P.st));
             o += t.bytes;
         } else {
-            ltx_widen<<<1024, 256>>>((const uint16_t*)s, d + o / 4, t.bytes / 2);
+            ltx_widen<<<1024, 256, 0, P.st>>>((const uint16_t*)s, d + o / 4, t.bytes / 2);
             o += t.bytes * 2;
         }
     }
@@ -416,10 +421,10 @@ inline Mat load_mat(Pool& P, Uploader& U, int type, std::initializer_list<Src> t
         const char* s = U.get(t);
 #ifndef __HIP__
         if (q8)
-            ltx_tile_rows<<<(int)t.ne[1], 64>>>((const uint16_t*)s, (WStage*)a.w, m, a.K);
+            ltx_tile_rows<<<(int)t.ne[1], 64, 0, P.st>>>((const uint16_t*)s, (WStage*)a.w, m, a.K);
         else
 #endif
-            LTX_CK(cudaMemcpyAsync((char*)a.w + o, s, t.bytes, cudaMemcpyDeviceToDevice));
+            LTX_CK(cudaMemcpyAsync((char*)a.w + o, s, t.bytes, cudaMemcpyDeviceToDevice, P.st));
         m += (int)t.ne[1];
         o += t.bytes;
     }
@@ -957,6 +962,7 @@ class Dit {
     std::vector<Block> b_{kBlocks};
     Uploader up_;
     size_t total_ = 0;  // bytes of all weights on the device
+    int ready_ = 0;     // so many blocks are on the device
     size_t limit_;      // of the caller, 0 for none
     int type_ = 0;      // of the first block's matrices: Q8_0, BF16, Q4_K or Q5_K
     // Q4_K and Q5_K, on HIP also Q8_0: when the weights do not fit, the matrices of kBlocks - streamed_ blocks are read
@@ -1043,6 +1049,7 @@ class Dit {
         for (cudaEvent_t& e : left_) LTX_CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming | cudaEventBlockingSync));
         LTX_CK(cublasSetStream(bl_, st));
 #ifndef __HIP__
+        weights.st = st;
         LTX_CK(cudaStreamCreate(&audio_st_));
         allow_shared_memory();
 #endif
@@ -1101,7 +1108,7 @@ class Dit {
         for (int k = 0; k < kBlocks - streamed_; ++k) n += bytes_[again(k)];
         return n;
     }
-    bool loaded() const { return weights.bytes > 0; }
+    bool loaded() const { return ready_ == kBlocks; }
     int type() const { return type_; }
     // The blocks' matrices stay as they are in the file, so they can be read straight into place.
     bool streams() const {
@@ -1113,25 +1120,52 @@ class Dit {
     }
     void make_room(size_t others) {
         drop_request();
-        if (!has_room(others + kMargin) || (limit_ && weights.bytes + others > limit_)) weights.clear();
+        if (!has_room(others + kMargin) || (limit_ && weights.bytes + others > limit_)) drop_all();
+    }
+    // Reads the weights that `part` asks for; they are in place when this returns. On CUDA the first step may be
+    // running: files are read and copied beside its kernels, and what sorts the weights waits for them in weights.st.
+    template <class F>
+    void load(F part) {
+        Pool list;
+        list.plan = true;
+        part(list);
+#ifdef __HIP__
+        up_.fetch(true);
+        weights.reserve(list.bytes);
+        part(weights);
+#else
+        up_.fetch(false);
+        part(weights);
+        LTX_CK(cudaStreamSynchronize(weights.st));
+#endif
     }
     // One allocation for all weights, filled block by block: each block's tensors are read together. On HIP one per
     // block (at most 465 MiB): under WSL, on one of five RX 9070 XT PCs, the driver hung on more than 512 MiB at once.
+    // On CUDA, when all weights fit, the blocks only get their memory here. The first step reads them. Not under WSL2:
+    // there another program can take memory meanwhile, and only begin() can still hand the clip to another engine.
     void load_weights() {
 #ifndef __HIP__
         weights.reserve(weight_bytes());
 #endif
-        const auto load = [&](auto part) {
-            Pool list;
-            list.plan = true;
-            part(list);
-            up_.fetch();
-#ifdef __HIP__
-            weights.reserve(list.bytes);
-#endif
-            part(weights);
-        };
         load([&](Pool& P) { load_outer(P); });
+#ifndef __HIP__
+        if (streamed_ == kBlocks && !kWsl) {
+            Pool place;
+            place.plan = true;
+            place.arena = weights.arena;
+            place.used = weights.used;
+            place.cap = weights.cap;
+            size_t most = 0;
+            for (int i = 0; i < kBlocks; ++i) {
+                up_.want.clear();
+                b_[i] = load_block(place, place, i);
+                most = std::max(most, up_.wanted());
+            }
+            up_.want.clear();
+            up_.tmp(most);
+            return;
+        }
+#endif
         Pool buffer[2];
         if (streamed_ < kBlocks)
             for (Pool& B : buffer) {
@@ -1156,8 +1190,8 @@ class Dit {
             });
             n += read;
         }
-        up_.held.clear();
         up_.release();
+        ready_ = kBlocks;
     }
     Block load_block(Pool& P, Pool& matrices, int i) {
         const std::string p = "transformer_blocks." + std::to_string(i) + ".";
@@ -1191,11 +1225,14 @@ class Dit {
 #endif
         clip.clear();
         v_lat = nullptr;
-    }
-    void drop_all() {
-        drop_request();
+        if (loaded()) return;
+        ready_ = 0;  // the first step did not run or did not end
         weights.clear();
         up_.release();
+    }
+    void drop_all() {
+        ready_ = 0;
+        drop_request();
     }
     // y[n][M] = W[M][K] x[n][K]
     void linear(const float* W, const float* x, float* y, int M, int K, int n) {
@@ -1378,7 +1415,7 @@ class Dit {
         up_.release();  // the read buffer: check_room() counts it again for the weights
     }
     template <class X>
-    void enqueue() {
+    void enqueue(bool first) {
         using State = std::conditional_t<std::is_same<X, bf16>::value, bf16, float>;
         State *vx = (State*)w.vx, *ax = (State*)w.ax;
         linear(vin_, v_lat, tmp_, kDV, 128, w.TV);
@@ -1386,6 +1423,9 @@ class Dit {
         linear(ain_, a_lat, tmp_, kDA, 128, w.TA);
         ltx_embed<<<w.B * w.TA, 128, 0, st>>>(tmp_, ainb_, nullptr, nullptr, ax, kDA, w.TA);
         for (int i = 0, n = 0; i < kBlocks; ++i) {
+            // The card runs block i - 1 meanwhile. One more than i, because the last norms read the next block's tables.
+            for (; first && ready_ < std::min(i + 2, kBlocks); ++ready_)
+                load([&](Pool& P) { b_[ready_] = load_block(P, P, ready_); });
             const bool read = n < kBlocks - streamed_ && i == again(n);
             if (read) {
                 if (!coming_.valid()) read_ahead(n);
@@ -1407,11 +1447,11 @@ class Dit {
         linear(aout_, a, a_vel, 128, kDA, w.B * w.TA);
         ltx_bias_silu<<<w.B * w.TA, 128, 0, st>>>(a_vel, aoutb_, 128, 0);
     }
-    void enqueue() {
+    void enqueue(bool first) {
 #ifdef __HIP__
-        enqueue<half>();
+        enqueue<half>(first);
 #else
-        bf16_weights() ? enqueue<bf16>() : enqueue<XStage>();
+        bf16_weights() ? enqueue<bf16>(first) : enqueue<XStage>(first);
 #endif
     }
     void select_step(int s) {
@@ -1424,7 +1464,7 @@ class Dit {
         if (exec_ || streamed_ < kBlocks) return;
         LTX_CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
         try {
-            enqueue();
+            enqueue(false);
             LTX_CK(cudaGetLastError());
         } catch (...) {
             cudaStreamEndCapture(st,
@@ -1433,19 +1473,34 @@ class Dit {
         }
         LTX_CK(cudaStreamEndCapture(st, &graph_));
         LTX_CK(cudaGraphInstantiate(&exec_, graph_, 0));
-        LTX_CK(
-            cudaGraphUpload(exec_, st));  // cuBLAS allocates 32 MB inside the graph: fail here, not in the first step
+        if (loaded()) upload();
+#endif
+    }
+    // cuBLAS allocates 32 MB inside the graph. Not beside the read buffer of the first step, which is larger.
+    void upload() {
+#ifndef __HIP__
+        LTX_CK(cudaGraphUpload(exec_, st));
 #endif
     }
     // Velocity of step s for v_lat and a_lat; asynchronous on st.
     void step(int s) {
         select_step(s);
         record();
-        if (exec_)
-            LTX_CK(cudaGraphLaunch(exec_, st));
-        else
-            enqueue();
-        LTX_CK(cudaGetLastError());
+        const bool first = !loaded();
+        try {
+            if (exec_ && !first)
+                LTX_CK(cudaGraphLaunch(exec_, st));
+            else
+                enqueue(first);
+            LTX_CK(cudaGetLastError());
+            if (first) {
+                up_.release();
+                upload();
+            }
+        } catch (...) {
+            if (first) drop_all();  // part of the weights may be missing
+            throw;
+        }
     }
 };
 }  // namespace ltx25
