@@ -23,7 +23,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -521,7 +520,7 @@ class TextEncoder {
     auto operations = tensor_context(16 << 20);
     const auto inputs = text_input(data.get(), count);
     if (ring_) {
-      const auto lock = own();
+      const auto lock = turn_.own();
       RequestMemory request(text_device_);
       return encode_on_accelerator(std::move(data), inputs, tokens, references, check_cancel, text_device_, memory_ ? *memory_ : request);
     }
@@ -600,9 +599,7 @@ class TextEncoder {
   std::vector<float> encode_ahead(const QwenImageTokens& tokens, const std::function<void()>& check_cancel) const {
     struct GivesWay {};
     while (ring_ && memory_) {
-      wanted_.wait(true);
-      std::lock_guard lock(mutex_);
-      if (wanted_) continue;
+      const auto lock = turn_.ahead();
       if (!ahead_) ahead_ = std::make_unique<Ahead>(ggml_backend_get_device(text_device_));
       if (!ahead_->memory.held() && memory_->available() < size_t(1) << 30) return {};
       try {
@@ -610,7 +607,7 @@ class TextEncoder {
         const auto inputs = text_input(data.get(), int64_t(tokens.ids.size()));
         return encode_on_accelerator(std::move(data), inputs, tokens, {}, [&] {
           check_cancel();
-          if (wanted_) throw GivesWay{};
+          if (turn_.wanted()) throw GivesWay{};
         }, ahead_->queue.get(), ahead_->memory);
       } catch (const GivesWay&) {
       }
@@ -619,11 +616,11 @@ class TextEncoder {
   }
 
   // Whether another thread is in encode_ahead.
-  bool encodes_ahead() const { return !std::unique_lock(mutex_, std::try_to_lock).owns_lock(); }
+  bool encodes_ahead() const { return turn_.busy(); }
 
   // Frees the memory of encode_ahead for a phase that finds too little. False when there is none.
   bool release_ahead() const {
-    const auto lock = own();
+    const auto lock = turn_.own();
     if (!ahead_ || !ahead_->memory.held()) return false;
     ahead_->memory.release();
     return true;
@@ -808,17 +805,7 @@ class TextEncoder {
     RequestMemory memory;
   };
 
-  // The lock on the ring and ahead_ for the request that has its turn: encode_ahead gives way.
-  std::unique_lock<std::recursive_mutex> own() const {
-    wanted_ = true;
-    std::unique_lock lock(mutex_);
-    wanted_ = false;
-    wanted_.notify_all();
-    return lock;
-  }
-
-  mutable std::recursive_mutex mutex_;  // recursive: encode() may need the memory that release_ahead() frees
-  mutable std::atomic<bool> wanted_{false};
+  Turn turn_;  // for the ring and ahead_
   std::unique_ptr<WeightRing> ring_;  // with text_device_
   mutable std::unique_ptr<Ahead> ahead_;
   bool direct_ = false;

@@ -8,9 +8,11 @@
 #include <ggml.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string_view>
 
@@ -116,6 +118,38 @@ class PhaseMemory {
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> tensors_{nullptr, &ggml_backend_buffer_free};
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> scratch_{nullptr, &ggml_gallocr_free};
   GpuScratch pool_;
+};
+
+// The lock on what the request that has its turn shares with a thread that works ahead for a later one and gives way.
+class Turn {
+ public:
+  using Lock = std::unique_lock<std::recursive_mutex>;
+
+  Lock own() const {
+    wanted_ = true;
+    Lock lock(mutex_);
+    wanted_ = false;
+    wanted_.notify_all();
+    return lock;
+  }
+
+  Lock ahead() const {
+    for (;;) {
+      wanted_.wait(true);
+      Lock lock(mutex_);
+      if (!wanted_) return lock;
+    }
+  }
+
+  // Whether the thread ahead has to give way.
+  bool wanted() const { return wanted_; }
+  // Whether another thread holds the lock.
+  bool busy() const { return !Lock(mutex_, std::try_to_lock).owns_lock(); }
+
+ private:
+  // Recursive: a phase that runs under own() may find too little memory, and PhaseMemory::give_back then takes it again.
+  mutable std::recursive_mutex mutex_;
+  mutable std::atomic<bool> wanted_{false};
 };
 
 }  // namespace vc::media
