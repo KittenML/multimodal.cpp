@@ -61,7 +61,16 @@ The first run downloads Kokoro. To use it from a browser or an API client, start
 multimodal serve
 ```
 
-Open http://127.0.0.1:8000 to download models, make speech, pictures and videos, and transcribe recordings on a local page, or request a WAV file from another terminal.
+Open http://127.0.0.1:8000 to download models, make speech, pictures and videos, and transcribe recordings on a local page.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/local-page-dark.png">
+    <img src="docs/local-page-light.png" alt="The local page with a text for several voices, the voices of Kokoro and three finished recordings" width="800">
+  </picture>
+</p>
+
+You can also request a WAV file from another terminal.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
