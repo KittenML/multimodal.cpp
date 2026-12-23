@@ -15,7 +15,7 @@ The HTTP examples use `jq` to extract MP4s.
 
 ### Text to video
 
-Describe a scene and its motion to generate a video. Without settings you get a clip at 768x448 with 20 steps of the UniPC sampler, guidance 5 and flow shift 5: 49 frames (2 seconds) on NVIDIA and AMD cards, 25 frames (1 second) on CPUs and Apple silicon. CPUs are slow: that second of video took 39 minutes on an 8-core Ryzen 7 5700X. Fewer steps or a smaller size are faster but look worse. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest. A few sentences about the scene, the light and the camera work better than one line: with short prompts, some bright outdoor clips came out over-bright or drawn like a cartoon in our tests.
+Describe a scene and its motion to generate a video. Without settings you get a clip at 768x448 with 20 steps of the UniPC sampler, guidance 5 and flow shift 5: 49 frames (2 seconds) on NVIDIA and AMD cards, 25 frames (1 second) on CPUs and Apple silicon. CPUs are slow: that second of video took 39 minutes on an 8-core Ryzen 7 5700X, and 9 minutes on the GPU of a 16 GB Apple M6. Fewer steps or a smaller size are faster but look worse. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest. A few sentences about the scene, the light and the camera work better than one line: with short prompts, some bright outdoor clips came out over-bright or drawn like a cartoon in our tests.
 
 ```sh
 multimodal run wan2.2-ti2v-5b 'A red paper kite with a long ribbon tail sways in a deep blue sky above a wide grassy field. Realistic documentary footage, natural colours, soft light.' --seed 42 -o kite.mp4
