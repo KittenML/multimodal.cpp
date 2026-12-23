@@ -1684,7 +1684,9 @@ void WsSession::start(http::request<http::string_body> req_in) {
     srv_.ws_live.insert(weak_from_this());
   }
   beast::get_lowest_layer(ws_).expires_never();
-  ws_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
+  auto limits = websocket::stream_base::timeout::suggested(beast::role_type::server);
+  limits.handshake_timeout = std::chrono::seconds(asr_ ? 5 : 30);  // also for the answer to a close, after audio that waits
+  ws_.set_option(limits);
   ws_.set_option(websocket::stream_base::decorator(
       [](websocket::response_type& r) { r.set(http::field::server, "multimodal"); }));
   ws_.read_message_max(1 << 20);
