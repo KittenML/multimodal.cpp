@@ -196,6 +196,8 @@ inline bool parse_multipart(std::string_view content_type, std::string_view body
 }
 
 // ------------------------------------------------------------------------------------ audio decoding
+constexpr size_t kMaxDecodeSeconds = 3600;
+inline constexpr char kTooLong[] = "the recording is longer than one hour; send it in parts";
 #if !defined(_WIN32)
 // Any container ffmpeg can read -> mono float32 at `rate`, in a child process with a time limit.
 inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int rate, std::vector<float>* out,
@@ -218,7 +220,7 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
   posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
   const std::string r = std::to_string(rate);
   const char* argv[] = {ffmpeg.c_str(), "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "f32le",
-                        "-ac", "1", "-ar", r.c_str(), "-t", "3600", "pipe:1", nullptr};
+                        "-ac", "1", "-ar", r.c_str(), "pipe:1", nullptr};
   pid_t pid;
   const int rc = spawn_with_pipes(&pid, ffmpeg.c_str(), &fa, const_cast<char* const*>(argv), environ);
   posix_spawn_file_actions_destroy(&fa);
@@ -255,15 +257,16 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
     ssize_t n = read(out_pipe[0], buf, sizeof(buf));
     if (n <= 0) break;
     raw.append(buf, size_t(n));
-    if (raw.size() > size_t(rate) * 4 * 3600) break;
+    if (raw.size() > kMaxDecodeSeconds * rate * 4) break;
   }
+  const bool too_long = raw.size() > kMaxDecodeSeconds * rate * 4;
   close(out_pipe[0]);
   if (timed_out) kill(pid, SIGKILL);
   int status = 0;
   waitpid(pid, &status, 0);
   writer.join();
-  if (timed_out) {
-    *err = "audio decoding timed out";
+  if (timed_out || too_long) {
+    *err = too_long ? kTooLong : "audio decoding timed out";
     return false;
   }
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || raw.size() < 4) {
@@ -279,7 +282,7 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
                           std::string* err, int timeout_ms = 30000) {
   win::Child child;
   if (!win::spawn({ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "f32le",
-                   "-ac", "1", "-ar", std::to_string(rate), "-t", "3600", "pipe:1"}, &child, err))
+                   "-ac", "1", "-ar", std::to_string(rate), "pipe:1"}, &child, err))
     return false;
   std::thread writer([pipe = std::move(child.input), input, timeout_ms] {
     size_t at = 0;
@@ -305,8 +308,9 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
     rc = win::transfer(child.output.get(), buf, sizeof(buf), false, remaining(), &got);
     if (rc != ERROR_SUCCESS || got == 0) break;
     raw.append(buf, got);
-    if (raw.size() > size_t(rate) * 4 * 3600) break;
+    if (raw.size() > kMaxDecodeSeconds * rate * 4) break;
   }
+  const bool too_long = raw.size() > kMaxDecodeSeconds * rate * 4;
   child.output.reset();
   bool timed_out = rc == ERROR_TIMEOUT;
   if (timed_out || WaitForSingleObject(child.process.get(), remaining()) != WAIT_OBJECT_0) {
@@ -317,8 +321,10 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
   writer.join();
   DWORD status = 1;
   GetExitCodeProcess(child.process.get(), &status);
-  if (timed_out || status != 0 || raw.size() < 4) {
-    *err = timed_out ? "audio decoding timed out" : "the file could not be decoded as audio";
+  if (too_long || timed_out || status != 0 || raw.size() < 4) {
+    *err = too_long    ? kTooLong
+           : timed_out ? "audio decoding timed out"
+                       : "the file could not be decoded as audio";
     return false;
   }
   out->resize(raw.size() / 4);
