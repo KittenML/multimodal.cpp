@@ -5,7 +5,7 @@ import {micOpen} from "./transcribe.js";
 
 export const PICTURES = {image: "Describe a picture and see it", video: "Describe a scene and watch it"};
 const SHAPES = [["Square", 1], ["Landscape", 4 / 3], ["Portrait", 3 / 4], ["Wide", 16 / 9], ["Tall", 9 / 16]];
-const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // every model takes sides in multiples of 32, and one frame plus a multiple of 8
+const STEP = 32, SECONDS = [1, 2, 3, 5, 10]; // the page's sides are multiples of 32, or of a model's larger step; lengths are one frame plus a multiple of 8
 const PIXELS = 160e6; // the most a video may have in all its frames
 const queue = [];
 let now = null; // the one the model is working on
@@ -16,7 +16,7 @@ const roles = m => Object.entries(m.inputs).filter(([, input]) => !input.main).s
 const isSound = input => input.types.includes("wav");
 function sizeFor(m, ratio, area = value(m, "width") * value(m, "height")) {
   const {width, height} = m.params, w = Math.sqrt(area * ratio), h = w / ratio, over = Math.max(1, w / width.max, h / height.max);
-  const side = (v, p) => Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / STEP) * STEP));
+  const side = (v, p) => { const step = Math.max(STEP, p.step ?? STEP); return Math.min(p.max, Math.max(p.min, 2 * STEP, Math.round(v / over / step) * step)); };
   return [side(w, width), side(h, height)];
 }
 const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXELS / (w * h) - 1) / 8) + 1);
