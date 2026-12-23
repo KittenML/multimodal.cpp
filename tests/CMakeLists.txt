@@ -63,7 +63,7 @@ endif()
 add_test(NAME mm_header_c_test COMMAND mm_header_c_test)
 set_tests_properties(mm_header_c_test PROPERTIES LABELS cpu)
 
-if(MM_BUILD_SERVER AND NOT WIN32)
+if(MM_BUILD_SERVER)
   find_package(nlohmann_json 3.10 REQUIRED)
   mm_add_test(mm_recording_length_test SOURCES recording_length_test.cc
     LIBS mm_core_iface nlohmann_json::nlohmann_json Threads::Threads LABELS cpu)
