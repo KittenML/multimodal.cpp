@@ -139,6 +139,9 @@ void stop_runner(RunnerHandle& runner) noexcept;
 std::filesystem::path frontend_binary();  // this program
 std::filesystem::path frontend_prefix();
 std::filesystem::path runner_binary(const std::string& runner, const std::string& backend = {});
+// Whether that runner is here: some packages lack some (packaging/runners.json). True for a phone (the app on it has its
+// own) and with no runners folder at all (a build of the CLI alone), where nothing is known.
+bool runner_installed(const std::string& runner, const std::string& backend, const std::string& phone = {});
 std::filesystem::path runner_ffmpeg_path();
 // ffmpeg arguments that encode s16le mono PCM at `rate` from stdin as `format` (mp3, opus, aac, flac) to `output`
 // ("pipe:1" for stdout); the same codec settings as the runner's own encoder.
