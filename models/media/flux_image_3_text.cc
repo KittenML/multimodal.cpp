@@ -172,7 +172,16 @@ struct FluxImage3Text::Model {
     }
     if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
     if (buffer) ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    for (const auto& [tensor, from] : uploads) weights.upload(tensor, *from, true);
+    // The CUDA driver reads a mapped file for one copy at a time and without reading ahead, so eight threads fetch the pages
+    // themselves. Copies to CUDA are safe from several threads; other devices keep one.
+    const bool cuda = is_cuda(ggml_backend_get_device(backend));
+    parallel_load(uploads.size(), cuda ? 8 : 1, [&] {
+      return [&](size_t i) {
+        const auto& [tensor, from] = uploads[i];
+        for (size_t at = 0; cuda && at < from->bytes; at += 4096) (void)*static_cast<const volatile uint8_t*>(from->data + at);
+        weights.upload(tensor, *from, true);
+      };
+    });
   }
 
   FluxImage3Prompt encode(std::string_view prompt, const std::function<void()>& check_cancel) const {
