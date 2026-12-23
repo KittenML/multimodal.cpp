@@ -77,7 +77,10 @@ def live(port, audio, step, last="input_audio.done", until_closed=False, **sessi
             events.append(json.loads(frame(stream)[1]))
         assert frame(stream)[0] == 8
         if until_closed:
-            assert stream.read() == b""
+            try:
+                assert stream.read() == b""
+            except ConnectionResetError:  # Windows drops a client that did not answer the close with a reset
+                assert sys.platform == "win32"
         return events
 
 
