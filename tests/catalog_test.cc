@@ -260,12 +260,16 @@ int main(int argc, char** argv) {
       }
     }
     const auto& qwen_image = find(catalog, "qwen-image-2.1");
-    // Quantized Qwen Image runs on CPU and on Metal (mapped transformer blocks, verified on a 16 GB Mac); the CUDA
-    // and ROCm quantized routes stay withdrawn.
-    const std::vector<std::string> cpu_metal{"cpu", "metal"};
-    require(qwen_image.precisions.at("q8_0").backends == cpu_metal &&
-                qwen_image.precisions.at("q4_k").backends == cpu_metal,
-            "Qwen Image Q8_0 and Q4_K should run on CPU and Metal only");
+    // Quantized Qwen Image: BF16 stays the default on CUDA and ROCm, and a card without room for all blocks streams some.
+    for (const char* tag : {"q8_0", "q4_k"}) {
+      const auto& precision = qwen_image.precisions.at(tag);
+      require(precision.backends == std::vector<std::string>{"cpu", "cuda", "rocm", "metal"}, "Qwen Image Q8_0 and Q4_K run on every backend");
+      for (const char* backend : {"cuda", "rocm"})
+        require(mm::runner_config(qwen_image, precision, backend, path).at("models").at(0).at("options").at("offload") == "auto",
+                "quantized Qwen Image streams what does not fit");
+    }
+    require(mm::default_precision(qwen_image, "cuda") == "bf16" && mm::default_precision(qwen_image, "rocm") == "bf16",
+            "Qwen Image should default to BF16 on CUDA and ROCm");
     require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
 #if defined(__linux__)
     // One thread per CPU core on Linux; accelerators keep four host threads.
