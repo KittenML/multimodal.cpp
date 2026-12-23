@@ -44,6 +44,9 @@ class GpuScratch {
     return enough;
   }
 
+  // The same for kernels that are launched without a graph, before their first launch.
+  bool fits_kernels() const { return !pooled_ || room(kKernels); }
+
   void ran(ggml_cgraph* graph) { ran({&graph, 1}); }
   void ran(std::span<ggml_cgraph* const> graphs) {
     const auto need = needed(graphs);

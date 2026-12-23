@@ -76,6 +76,7 @@ class MiniMaxH3Backend final : public Backend {
   std::string kind() const override { return "image"; }
   json info() const override { return {{"backend", "minimax-h3-image"}, {"task", "image"}, {"reference_image", true}, {"ordered_references", true}}; }
   json stats() override { return json::object(); }
+  void share_device(bool shared) override { runtime_.share_device(shared); }
 
   Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     auto settings = defaults_;

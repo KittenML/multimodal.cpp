@@ -32,6 +32,7 @@ struct MiniMaxH3ImageReference {
 class MiniMaxH3ImageRuntime {
  public:
   MiniMaxH3ImageRuntime(const std::filesystem::path& model, std::string backend, bool resident_activations = false,
+                        // 50 = all of them, and layers of the text encoder in what is left of the device's memory
                         size_t resident_denoising_layers = 0, bool release_weight_pages = false,
                         bool pin_denoising_weights = false, int threads = 0, size_t prompt_cache_entries = 4,
                         // >= 0: keep as many denoising layers resident as fit (0 = free memory, else this many MiB)
@@ -50,6 +51,8 @@ class MiniMaxH3ImageRuntime {
   void on_step(std::function<void(int done, int steps)> report);  // called after every denoising step
   void request_cancel() noexcept;
   void clear_cancel() noexcept;
+  // Whether another process has a model on the same device, or loads one: then no text layers stay there. From any thread.
+  void share_device(bool shared);
 
  private:
   class Impl;
