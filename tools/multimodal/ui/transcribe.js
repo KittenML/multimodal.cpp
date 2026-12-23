@@ -8,6 +8,7 @@ const LIMIT = 250e6, WHOLE = 750; // bytes one request may hold, and the seconds
 const wav = (parts, bytes) => new Blob([wavHeader(bytes, RATE), ...parts], {type: "audio/wav"});
 
 // One transcript, and the work on it
+let away = false; // the user opened another transcript while a batch ran, so the next file leaves the screen alone
 function begin(name, doing) {
   const at = S.transcription, m = S.manifests[at.model], id = Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), key = keyOf(m.id);
   const take = {kind: "transcription", tone: letters(name) % TONES, id, text: "", lines: [], key, device: S.runOn[m.id], model: m.id, name: m.name, voice: name, set: params(m), translate: !!S.values[m.id]?.translate && translates(m), format: name.split(".").pop(), seconds: 0, bars: [], done: false};
@@ -15,7 +16,7 @@ function begin(name, doing) {
   S.files = [];
   at.job = {take, doing, began: performance.now(), stop: new AbortController()};
   S.takes.push(take);
-  select(take);
+  if (!away) select(take);
   drawBox();
   tick();
   return take;
@@ -106,7 +107,7 @@ export async function useFiles(files) {
 async function useFile(file, mic) {
   const at = S.transcription;
   if (at.job) return note("Stop the other recording first, or wait for it.");
-  if (!ready(at.model)) { S.files = [file, ...more.splice(0)]; at.problem = null; return drawBox(); } // they start by themselves after the download
+  if (!ready(at.model)) { S.files = [file, ...more.splice(0)]; at.problem = null; away = false; return drawBox(); } // they start by themselves after the download
   const take = Object.assign(begin(file.name, "Transcribing"), {mic}), {signal} = at.job.stop;
   try {
     take.seconds = await lengthOf(file);
@@ -125,11 +126,13 @@ async function useFile(file, mic) {
       await post(take, file, "sound." + take.format);
     }
     await end(take, file);
+    away = more.length > 0 && at.on !== take.id;
     return take;
   } catch (error) { // the file is still where it was, so nothing is kept
     at.job = null;
-    drop(take);
     if (signal.aborted) more = []; // Stop ends them all
+    away = more.length > 0 && at.on !== take.id;
+    drop(take);
     if (error.name !== "AbortError" && !signal.aborted) at.problem = error.message ? error : {message: String(error), hint: ""};
     drawBox();
   }

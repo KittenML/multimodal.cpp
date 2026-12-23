@@ -9,7 +9,7 @@ let downloaded = true, sent = [], answer = () => ({text: "words"});
 Object.assign(globalThis, {
   S, TONES: 8, $: () => element, $$: () => [], esc: String, icon: () => "", clock: String, listed: () => [], note() {},
   letters: () => 0, keyOf: id => id, params: () => ({}), fields: () => ({}), translates: () => false, ready: () => downloaded,
-  select() {}, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => {},
+  select: take => { S.transcription.on = take?.id; }, tick() {}, isCold() {}, drop: take => S.takes.splice(S.takes.indexOf(take), 1), keep: async () => {},
   drawBox: () => drawDrop(), manifest: async () => S.manifests.asr, tagOf: () => "f32", textInPieces: () => false, transcriptOptions: () => ({}),
   api: async (_, {body, signal}) => { sent.push(body.get("file")); const reply = await answer(signal); return {json: async () => reply}; },
   // A file whose length the page cannot read is sent as it is.
@@ -29,6 +29,12 @@ answer = () => { if (sent.length === 2) throw {message: "That sound is broken."}
 await useFiles(files);
 assert.equal(S.takes.length, 2);
 assert.deepEqual(S.transcription.problem, {message: "1 of 3 files were not transcribed.", hint: "two.wav: That sound is broken."});
+
+// A transcript opened while the others are worked on stays on the screen.
+reset();
+answer = () => { if (sent.length === 2) S.transcription.on = S.takes[0].id; return {text: "words"}; };
+await useFiles(files);
+assert.equal(S.transcription.on, S.takes[0].id);
 
 // Stop ends them all.
 reset();
