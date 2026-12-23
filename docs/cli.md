@@ -214,7 +214,7 @@ multimodal run kokoro "[voice:af_bella] Did you hear that? [voice:am_michael] No
 
 ## Saved voices
 
-Models that copy a voice take the name of a saved one. Save it on the [local page](server.md), over [HTTP](server.md#save-a-voice), or by copying two files to `~/.multimodal/voices`: `anna.wav`, a mono 16-bit recording of 5 to 30 seconds, and `anna.txt` with its words.
+Models that copy a voice take the name of a saved one. Save it on the [local page](ui.md), over [HTTP](server.md#save-a-voice), or by copying two files to `~/.multimodal/voices`: `anna.wav`, a mono 16-bit recording of 5 to 30 seconds, and `anna.txt` with its words.
 
 ```sh
 multimodal run qwen3-tts-base "Hello" --voice anna -o hello.wav
