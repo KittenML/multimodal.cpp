@@ -91,7 +91,8 @@
         "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-f32.gguf",
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "f32",
-        "quant": "none"
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
       }
     },
     "bf16": {
@@ -122,7 +123,8 @@
         "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-bf16.gguf",
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "bf16",
-        "quant": "none"
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
       }
     },
     "f16": {
@@ -153,7 +155,8 @@
         "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-f16.gguf",
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "f16",
-        "quant": "none"
+        "quant": "none",
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
       }
     },
     "q8_0": {
@@ -184,7 +187,8 @@
         "pack": "$file:Moonshine-Streaming-GGUF/moonshine-streaming-small-q8_0.gguf",
         "revision": "2c036506f23a09c18df5a50057599ba6d9280999",
         "dtype": "q8_0",
-        "quant": "q8_0"
+        "quant": "q8_0",
+        "$backend": {"cuda": {"max_inflight": 16}, "rocm": {"max_inflight": 32}}
       }
     }
   },

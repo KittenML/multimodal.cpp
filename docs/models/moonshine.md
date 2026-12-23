@@ -53,6 +53,10 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F vad=true -F response_format=srt
 ```
 
+### Several requests at once
+
+`multimodal serve` transcribes up to 16 requests at the same time on an NVIDIA GPU and 32 on an AMD GPU, and lets further ones wait. Send them in parallel; there is nothing to set. Each transcript is the same as when the recording is sent alone. While several are open it takes more GPU memory than one request after another.
+
 ### Streaming
 
 Print the transcript while it is decoded. Over HTTP, text arrives as `transcript.text.delta` events, then the whole transcript in `transcript.text.done`.
