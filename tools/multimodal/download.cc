@@ -1002,6 +1002,10 @@ void download_url(const std::string& address, const fs::path& dest, const std::s
 DownloadError::DownloadError(std::string message, std::string hint, bool interrupted)
     : std::runtime_error(std::move(message)), hint(std::move(hint)), interrupted(interrupted) {}
 
+std::shared_ptr<void> lock_file(const fs::path& path, const DownloadOptions& options) {
+  return std::make_shared<CacheLock>(path, options);
+}
+
 fs::path multimodal_home() {
 #ifdef _WIN32
   if (const auto* custom = _wgetenv(L"MULTIMODAL_HOME"); custom && *custom) return fs::absolute(custom);

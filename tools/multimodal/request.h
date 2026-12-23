@@ -24,8 +24,20 @@ struct RunnerResponseError : std::runtime_error {
     std::string hint;
 };
 
+// A `multimodal serve` that takes a request in place of this command's own runner. It names the model as
+// model:precision, and is told which device to run it on.
+struct ServeTarget {
+    std::string model, device;
+};
+
+// The server did not take the request: it is gone, or cannot run it. Nothing was written.
+struct ServerRefused : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 struct GenerationResult {
     double first_output_s = 0;
+    double load_s = 0;  // what a server took to load the model for this request; 0 when it held it
     double audio_s = 0;
     int sample_rate = 0;
     std::size_t input_chars = 0;
@@ -45,6 +57,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           bool stream, bool json_output, bool verbose, bool progress,
                           const std::function<bool()>& interrupted,
                           // Speech only: each audio chunk as it arrives, with the sample rate (for raw PCM output).
-                          const std::function<bool(std::string_view, int)>& audio_tap = {});
+                          const std::function<bool(std::string_view, int)>& audio_tap = {},
+                          // Set when `port` is a `multimodal serve` and not a runner.
+                          const ServeTarget* server = nullptr);
 
 }  // namespace mm

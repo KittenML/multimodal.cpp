@@ -717,7 +717,7 @@ def interrupt(router):
     """Ctrl-C ends a command that waits for its runner, and a server that waits for the rest of a request."""
     stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
     router.mirror.flow.set()
-    command = [str(router.cli), "run", VOICE, "slow", "-o", str(router.state / "a.wav")]
+    command = [str(router.cli), "run", VOICE, "slow", "-o", str(router.state / "a.wav"), "--threads", "1"]
     with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, **router.start) as run:
         deadline = time.monotonic() + 8
         while not (router.state / "slow").exists():
@@ -730,6 +730,65 @@ def interrupt(router):
         time.sleep(0.3)
         router.process.send_signal(stop)
         assert router.process.wait(timeout=3) == 130
+
+
+def run_command(router, *args, env=None):
+    """`multimodal run whisper` on a recording: the port of the runner that answered, and what it wrote on stderr."""
+    audio, out = router.state / "a.wav", router.state / "out.json"
+    audio.write_bytes(b"RIFF")
+    command = [str(router.cli), "run", "whisper", str(audio), "-o", str(out), *args]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=15, env={**router.start["env"], **(env or {})})
+    assert result.returncode == 0, (args, result.returncode, result.stderr)
+    return json.loads(out.read_text())["port"], result.stderr
+
+
+def run_uses_server(router):
+    """`run` sends its work to this computer's server, which keeps the model loaded, and runs alone when it cannot."""
+    router.mirror.flow.set()
+    loads = lambda: len(router.starts("whisper"))
+    first, log = run_command(router)
+    again, again_log = run_command(router)
+    assert first == again == router.starts("whisper")[0] and loads() == 1, (first, again, router.starts("whisper"))
+    assert "using    multimodal serve" in log and "loaded " in log and "loaded " not in again_log, (log, again_log)
+    named, _ = run_command(router, "--device", "cpu")
+    assert named == first and loads() == 1, "the server's own device is the same copy of the model"
+    # Settings the server does not have, a graphics card list it does not have, and the model's own log: all run alone.
+    for args, env, why in ((["--threads", "1"], None, "started with other settings"),
+                           ([], {"CUDA_VISIBLE_DEVICES": "7"}, "started with other settings"),
+                           (["--verbose"], None, "")):
+        before = loads()
+        port, log = run_command(router, *args, env=env)
+        assert port != first and loads() == before + 1 and why in log and "using    multimodal serve" not in log, (args, env, log)
+
+    # Ctrl-C leaves the server and its model.
+    stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+    command = [str(router.cli), "run", VOICE, "slow", "-o", str(router.state / "b.wav")]
+    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, **router.start) as run:
+        deadline = time.monotonic() + 8
+        while not (router.state / "slow").exists():
+            assert run.poll() is None and time.monotonic() < deadline, run.stderr.read()
+            time.sleep(0.02)
+        run.send_signal(stop)
+        assert run.wait(timeout=3) == 130
+        log = run.stderr.read()
+    assert "using    multimodal serve" in log and "interrupted" in log, log
+    assert router.healthy(router.port) and router.healthy(router.starts(VOICE)[0]) and len(router.starts(VOICE)) == 1
+
+    # A server that was killed leaves its file, which names nobody.
+    router.process.kill()
+    router.process.wait()
+    assert list((router.home / "serve").glob("*.json")), "a killed server cannot remove its file"
+    before = loads()
+    _, log = run_command(router)
+    assert loads() == before + 1 and "multimodal serve" not in log, log
+    print("run used the server's loaded model, and ran by itself when the server could not or was gone")
+
+
+def run_refused(router):
+    router.mirror.flow.set()
+    port, log = run_command(router)
+    assert port == router.starts("whisper")[0] and "did not take it" in log and "unavailable on this router" in log, log
+    print("run loaded the model itself after the server refused it")
 
 
 def crash(router):
@@ -1462,6 +1521,8 @@ def main():
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "interrupt": (interrupt, [], {"mirror": True}),
+        "run": (run_uses_server, [], {"mirror": True}),
+        "run_refused": (run_refused, ["--models", VOICE], {"mirror": True}),
         "ps_other_server": (ps_other_server, [], {}),
         "client_gone": (client_gone, [], {}),
         "upload_pause": (upload_pause, [], {}),
