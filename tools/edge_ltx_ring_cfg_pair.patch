@@ -86,7 +86,7 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
          }
          return out;
      };
-@@ -1355,7 +1361,12 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+@@ -1355,11 +1361,23 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
                  return {};
              }
              prediction = gathered[0] + (gathered[1] - gathered[0]) * cfg;
@@ -99,4 +99,17 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
 +            }
              auto pair = predict([&] { return diffusion_->compute_cfg_pair(runtime_->n_threads(), diffusion_params, *uncond_context); });
              if (pair.first.empty() || pair.second.empty()) {
-                 set_error(error, "LTX-2.3 paired guidance diffusion compute failed");
+-                set_error(error, "LTX-2.3 paired guidance diffusion compute failed");
+-                return {};
++                if (cfg_pair_env != nullptr) {
++                    set_error(error, "LTX-2.3 paired guidance diffusion compute failed");
++                    return {};
++                }
++                // Another program can have taken memory since pair_fits was set, and one pass needs half as much.
++                LOG_WARN("LTX guidance passes do not fit in memory together; from step %d on each uploads the weights itself", step + 1);
++                pair_fits = false;
++                --step;  // this step again
++                continue;
+             }
+             prediction = pair.second + (pair.first - pair.second) * cfg;
+         } else {
