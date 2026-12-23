@@ -133,6 +133,16 @@ inline void* device_alloc(size_t n) {
     LTX_CK(cudaMalloc(&d, n));
     return d;
 }
+// Waits for the work of a stream. Not cudaDeviceSynchronize(): it fails while another model of this process records its
+// step, and spoils the recording. On HIP nothing is recorded, and part of the work runs on the default stream.
+inline cudaError_t finish([[maybe_unused]] cudaStream_t s) {
+#ifdef __HIP__
+    return cudaDeviceSynchronize();
+#else
+    return cudaStreamSynchronize(s);
+#endif
+}
+
 struct Pool {
     Pool() = default;
     Pool(const Pool&) = delete;
@@ -220,6 +230,7 @@ struct Uploader {
     char *pin = nullptr, *scratch = nullptr;
     size_t cap = 0;
     cudaStream_t st[kThreads];
+    cudaStream_t user = nullptr;  // what reads scratch and fills the targets runs here
     cudaEvent_t ev[kThreads][2];
     std::vector<Piece> todo;
     std::vector<Src> want;
@@ -240,7 +251,7 @@ struct Uploader {
         cudaFreeHost(pin);
     }
     void release() {
-        cudaDeviceSynchronize();
+        finish(user);
         cudaFree(scratch);
         scratch = nullptr;
         cap = 0;
@@ -260,7 +271,7 @@ struct Uploader {
                 {(char*)dst + o, mem ? (const char*)mem + o : nullptr, fd, off + o, std::min(kPiece, n - o)});
     }
     void run(bool idle = true) {  // returns when every added piece is on the device; idle: starts when the device is
-        if (idle) LTX_CK(cudaDeviceSynchronize());
+        if (idle) LTX_CK(finish(user));
         int gpu;
         LTX_CK(cudaGetDevice(&gpu));
         std::vector<size_t> first;  // piece of each copy
@@ -313,7 +324,7 @@ struct Uploader {
         todo.clear();
         for (auto& e : failed)
             if (e) {
-                cudaDeviceSynchronize();
+                for (cudaStream_t s : st) finish(s);
                 std::rethrow_exception(e);
             }
     }
@@ -1045,12 +1056,16 @@ class Dit {
         }
         ggml_free(gc);
         LTX_CK(cublasCreate(&bl_));
+#ifdef __HIP__
         LTX_CK(cudaStreamCreate(&st));
+#else
+        // While a stream without this flag is recorded, nothing in the process may use the default stream.
+        for (cudaStream_t* s : {&st, &audio_st_}) LTX_CK(cudaStreamCreateWithFlags(s, cudaStreamNonBlocking));
+        clip.st = weights.st = up_.user = st;  // nothing on the default stream: it does not wait for these two
+#endif
         for (cudaEvent_t& e : left_) LTX_CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming | cudaEventBlockingSync));
         LTX_CK(cublasSetStream(bl_, st));
 #ifndef __HIP__
-        weights.st = st;
-        LTX_CK(cudaStreamCreate(&audio_st_));
         allow_shared_memory();
 #endif
         type_ = find("transformer_blocks.0.attn1.to_q.weight").type;
@@ -1070,6 +1085,7 @@ class Dit {
     }
     ~Dit() {
         drop_request();
+        up_.user = nullptr;  // its destructor runs after the stream is gone
         if (bl_) cublasDestroy(bl_);
         for (cudaStream_t s : {st, audio_st_})
             if (s) cudaStreamDestroy(s);
@@ -1214,7 +1230,8 @@ class Dit {
     void drop_request() {  // also called by the destructor, so it must not throw
         if (coming_.valid()) coming_.wait();
         coming_ = {};
-        cudaDeviceSynchronize();
+        for (cudaStream_t s : {st, audio_st_})
+            if (s) finish(s);
         if (exec_) cudaGraphExecDestroy(exec_);
         if (graph_) cudaGraphDestroy(graph_);
         exec_ = nullptr;
@@ -1302,9 +1319,10 @@ class Dit {
             float *dv = (float*)T.raw(ev.size() * 4), *ds = (float*)T.raw(es.size() * 4);
             U.copy(dv, ev.data(), ev.size() * 4);
             U.copy(ds, es.data(), es.size() * 4);
-            LTX_CK(cudaDeviceSynchronize());
+            LTX_CK(finish(st));
             for (Net& n : nets) {
                 Pool Q;
+                Q.st = P.st;
                 const int k = n.own ? K : 1, N = S * k;
                 const std::string p = n.n;
                 auto f = [&](const char* s) { return load_f32(Q, U, {find(p + s)}); };
@@ -1315,7 +1333,7 @@ class Dit {
                       *b3 = f(".linear.bias");
                 float *h = Q.get<float>((size_t)N * n.D), *e = Q.get<float>((size_t)N * n.D),
                       *a = Q.get<float>((size_t)N * n.D), *o = Q.get<float>((size_t)N * n.P * n.D);
-                LTX_CK(cudaDeviceSynchronize());
+                LTX_CK(finish(st));
                 linear(w1, n.own ? dv : ds, h, n.D, 256, N);
                 ltx_bias_silu<<<N, 128, 0, st>>>(h, b1, n.D, 1);
                 linear(w2, h, e, n.D, n.D, N);
@@ -1411,7 +1429,7 @@ class Dit {
         v_vel = P.get<float>((size_t)B * r.tv * 128);
         a_vel = P.get<float>((size_t)B * r.ta * 128);
         tmp_ = P.get<float>((size_t)std::max(r.tv, r.ta) * kDV);
-        LTX_CK(cudaDeviceSynchronize());
+        LTX_CK(finish(st));
         up_.release();  // the read buffer: check_room() counts it again for the weights
     }
     template <class X>

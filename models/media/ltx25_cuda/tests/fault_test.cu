@@ -1,7 +1,8 @@
-// CUDA, cuBLAS and file calls that fail once, at chosen places of a clip, and uploads that take long. After each
-// failure the caller must find no error left behind, be able to allocate, and have all memory back; the next clip must
-// have the same bytes as before. Build and run: nvcc -O3 -std=c++17 -arch=native -I <ggml>/include fault_test.cu
-// <ggml>/libggml-base.a -lcublas -lcublasLt -lgomp -o fault_test
+// CUDA, cuBLAS and file calls that fail once, at chosen places of a clip, uploads that take long, and another model
+// beside the recording of a step. After each failure the caller must find no error left behind, be able to allocate, and
+// have all memory back; the next clip must have the same bytes as before.
+// Build and run: nvcc -O3 -std=c++17 -arch=native -I <ggml>/include fault_test.cu <ggml>/libggml-base.a -lcublas
+// -lcublasLt -lgomp -o fault_test
 // ./fault_test ltx-2.5-22b-dev-q8_0.gguf (or the bf16 file, on a card that can hold it)
 #include <cublasLt.h>
 #include <cublas_v2.h>
@@ -37,6 +38,19 @@ static void hold(cudaStream_t s, int every) {
     if (slow && turn++ % every == 0)
         cudaLaunchHostFunc(s, [](void*) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }, nullptr);
 }
+// Another model in this process: it uses the default stream while our step is recorded.
+static bool neighbour = false;
+static std::atomic<int> uses{0}, refused{0}, device_waits{0};
+static void other_model() {
+    void* p = nullptr;
+    ++uses;
+    if (cudaMalloc(&p, 1 << 20) || cudaMemset(p, 0, 1 << 20)) ++refused;
+    cudaFree(p);
+}
+static cudaError_t test_wait() {
+    ++device_waits;
+    return cudaDeviceSynchronize();
+}
 static cudaError_t test_memset(void* d, int v, size_t n, cudaStream_t s = nullptr) {
     if (s) hold(s, 16);
     return cudaMemsetAsync(d, v, n, s);
@@ -67,6 +81,7 @@ static cublasStatus_t test_gemm(cublasHandle_t h, cublasOperation_t a, cublasOpe
     cudaStream_t st;
     cublasGetStream(h, &st);
     const bool cap = capturing(st);
+    if (cap && neighbour) std::thread(other_model).join();
     if (now_fails(cap ? "cublasSgemm in capture" : "cublasSgemm")) return CUBLAS_STATUS_INTERNAL_ERROR;
     if (now_fails(cap ? "launch in capture" : "launch")) {  // no result, and only the last error tells
         nothing<<<1, 1 << 20, 0, st>>>();
@@ -81,6 +96,7 @@ static cublasStatus_t test_matmul(Args... args) {
 #define cudaMalloc test_malloc
 #define cudaMemcpyAsync test_copy
 #define cudaMemsetAsync test_memset
+#define cudaDeviceSynchronize test_wait
 #define pread test_pread
 #define cudaGraphLaunch test_launch
 #undef cublasCreate
@@ -241,6 +257,13 @@ int main(int argc, char** argv) {
     expect(clip(0, got) == 0 && got == want, "a clip with slow uploads is different");
     slow = false;
     printf("%d copies and fills, one in 64 and one in 16 held back\n", (int)turn);
+    printf("another model uses the default stream while the step is recorded\n");
+    ltx25_dit_release(e);
+    neighbour = true;
+    expect(clip(0, got) == 0 && got == want, "the clip is different");
+    neighbour = false;
+    expect(uses > 0 && refused == 0, "the other model's calls failed");
+    expect(device_waits == 0, "cudaDeviceSynchronize() would spoil the other model's recording");
     printf("weights kept between clips\n");
     fresh();
     ltx25_dit_make_room(e, 0);
