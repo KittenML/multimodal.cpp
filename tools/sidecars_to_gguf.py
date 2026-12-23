@@ -11,6 +11,7 @@ Files already in OUT_DIR/.files (same SHA-256) are not downloaded again.
 """
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -99,8 +100,8 @@ def pin(out, commit):
     release = json.loads(_PIN.read_text(encoding="utf-8"))
     for pack, names in PACKS.items():
         for name in names:
-            if embedded_file(out / pack, name) != (out / ".files" / name).read_bytes():
-                raise ValueError(f"{pack} does not hold {name}")
+            if hashlib.sha256(embedded_file(out / pack, name)).hexdigest() != release["sha256"][name]:
+                raise ValueError(f"{pack} does not hold the pinned {name}")
         release["sha256"][pack] = sha256(out / pack)
         release["sizes"][pack] = (out / pack).stat().st_size
         release["file_revisions"][pack] = commit
