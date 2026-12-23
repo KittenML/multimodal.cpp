@@ -31,6 +31,8 @@ struct QwenImage21Reference {
 
 // The edit model preserves the source aspect ratio at the requested reference area.
 QwenImage21Extent qwen_image_21_reference_extent(QwenImage21Extent source, int output_resolution);
+// The size of a picture that follows a reference: the same shape, no side above 1024, multiples of 32.
+QwenImage21Extent qwen_image_21_output_extent(QwenImage21Extent reference);
 
 // The device cannot hold what a request needs. Each denoising block that is streamed instead of kept there saves about 0.4 GB.
 class QwenImage21OutOfMemory : public std::runtime_error {
@@ -62,12 +64,13 @@ class QwenImage21Pipeline {
   // Streams all of them when the device has no room for that. Frees the memory kept from the last request. Returns the number.
   int stream_denoise_blocks(int count);
 
-  // sigmas, before the resolution shift, replace the even schedule of `steps` steps.
+  // sigmas, before the resolution shift, replace the even schedule of `steps` steps; empty keeps it. No setting has a
+  // default, so that a call that forgets a setting does not compile.
   QwenImage21Output generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
-                             const std::function<void()>& check_cancel, std::span<const float> noise = {},
-                             std::span<const QwenImage21Reference> references = {}, int output_resolution = 1024,
-                             std::optional<std::string_view> negative_prompt = {}, float guidance_scale = 1.0f,
-                             std::span<const float> sigmas = {}, const QwenImage21Prompt& prepared = {},
+                             const std::function<void()>& check_cancel, std::span<const float> noise,
+                             std::span<const QwenImage21Reference> references, int output_resolution,
+                             std::optional<std::string_view> negative_prompt, float guidance_scale,
+                             std::span<const float> sigmas, const QwenImage21Prompt& prepared,
                              const std::function<void(int)>& step_done = {}) const;
 
   // Encodes the prompts of a later request without references, from another thread while generate() runs. Returns an empty

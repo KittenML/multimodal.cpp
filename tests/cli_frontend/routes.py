@@ -157,6 +157,7 @@ class Runner(BaseHTTPRequestHandler):
                 assert "width" not in body and "output_resolution" not in body, body
             else:
                 assert ("width" in body) == (body["output_resolution"] == 1024), body
+            assert ("steps" in body) != ("sigmas" in body), body  # a schedule sets its own number of steps
             if self.path == "/v1/images/edits":
                 assert base64.b64decode(body["image"]) == PNG, body
             else:
@@ -206,6 +207,7 @@ def fixtures(root):
     manifest(catalog, "image", "image", "/v1/images/generations", ["t2i", "i2i"],
              {"prompt": text, "image": dict(image, tasks=["i2i"])},
              {"seed": dict(type="int", flag="--seed", default=42), "width": dict(type="int", default=512),
+              "steps": dict(type="int", flag="--steps", default=4), "sigmas": dict(type="array", server="sigmas"),
               "height": dict(type="int", default=512), "output_resolution": dict(type="int", default=1024),
               "size": dict(type="size", flag="--size", values=["auto"])}, ["png"])
     manifest(catalog, "video", "video", "/v1/clips", ["t2v", "i2v"],
@@ -362,11 +364,13 @@ def test(executable, root):
 
     result = cli("image", "a kite", "--seed", "-1", "-o", "random.png")
     assert b"\nseed     1234\n" in result.stderr, result.stderr
+    assert cli("image", "a kite", "--seed", "-1", "-q", "-o", "random.png").stderr == b"seed     1234\n"
     assert json.loads(cli("image", "a kite", "--seed", "-1", "--json", "-o", "random.png").stdout)["seed"] == 1234
+    cli("image", "a kite", "--set", "sigmas=[1,0.5]", "-o", "sigmas.png")
     result = cli("image", "a kite", "--json", "-o", "area.png", "--set", "output_resolution=256")
     assert "seed" not in json.loads(result.stdout), result.stdout
     cli("image", "a kite", "--size", "auto", "-o", "auto.png")
-    print("PASS random seed report, output area without a size and automatic size")
+    print("PASS random seed report, own noise schedule, output area without a size and automatic size")
     if os.name != "nt":
         import pty
         ours, theirs = pty.openpty()

@@ -139,6 +139,8 @@ def main(executable, published_catalog=None, backend="cpu"):
                  f"install the {unsupported} package or use --device cpu"),
                 (["run", "kokoro:q8_0", "Hello", "--device", "cpu"], 2, "kokoro:q8_0 is not available on CPU",
                  "available here: f32 (default), bf16, f16, f32-multilingual, q4_k"),
+                (["run", "ltx-2.5-distilled:q8_0", "a kite", "--device", "cpu"], 2,
+                 "ltx-2.5-distilled needs an NVIDIA GPU", "see: multimodal show ltx-2.5-distilled"),
             ])
             assert not (path / "models").exists(), "invalid input touched the model cache"
             # "-", /dev/stdin and a pipe with no text read standard input: blank input is refused, and text gets as far

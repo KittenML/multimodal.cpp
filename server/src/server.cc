@@ -735,12 +735,18 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       if (p.settings.contains("noise_seed")) p.settings.erase(seed);
       else *seed = int64_t(std::random_device{}());
     }
-    for (const auto& [key, max] : std::array<std::pair<const char*, double>, 3>{{{"guidance_scale", 100}, {"fps", 120}, {"flow_shift", 20}}}) {
+    for (const auto& [key, max] : std::array<std::pair<const char*, double>, 2>{{{"guidance_scale", 100}, {"fps", 120}}}) {
       if (!body.contains(key)) continue;
       const auto& value = body[key];
       if (!value.is_number() || !(value.get<double>() > 0 && value.get<double>() <= max))
         return send_error(invalid(key, "expected a supported positive number"));
       p.settings[key] = value.get<double>();
+    }
+    if (body.contains("flow_shift")) {  // below 0.01 every step moves to the end of the schedule, and the smallest divide by zero
+      const auto& value = body["flow_shift"];
+      if (!value.is_number() || !(value.get<double>() >= 0.01 && value.get<double>() <= 20))
+        return send_error(invalid("flow_shift", "expected a number from 0.01 to 20"));
+      p.settings["flow_shift"] = value.get<double>();
     }
     if (body.contains("strength")) {  // how closely a clip keeps its reference images
       const auto& value = body["strength"];
