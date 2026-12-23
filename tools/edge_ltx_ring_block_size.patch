@@ -1,0 +1,31 @@
+--- a/src/core/backend/ggml/ggml_extend.hpp
++++ b/src/core/backend/ggml/ggml_extend.hpp
+@@ -6513,12 +6513,18 @@
+         GGML_ASSERT(plan_out != nullptr);
+         GGML_ASSERT(gf != nullptr);
+ 
++        // A ring slot holds a segment's weights in one block of device memory, so no segment may outgrow such a block.
++        // Under WSL the Radeon driver never finishes work on a slot of several GB; elsewhere there is no limit.
++        size_t segment_budget = max_graph_vram_bytes;
++        if (async_offload_level() >= 1) {
++            segment_budget = std::min(segment_budget, ggml_backend_buft_get_max_size(ggml_backend_get_default_buffer_type(runtime_backend)));
++        }
+         const size_t cache_capacity = graph_cut_plan_cache_capacity_;
+         if (cache_capacity <= 1) {
+             *plan_out = sd::ggml_graph_cut::resolve_plan(runtime_backend,
+                                                          gf,
+                                                          &graph_cut_plan_cache_,
+-                                                         max_graph_vram_bytes,
++                                                         segment_budget,
+                                                          params_tensor_set_,
+                                                          get_desc().c_str());
+             return true;
+@@ -6542,7 +6548,7 @@
+         *plan_out = sd::ggml_graph_cut::resolve_plan(runtime_backend,
+                                                      gf,
+                                                      cache,
+-                                                     max_graph_vram_bytes,
++                                                     segment_budget,
+                                                      params_tensor_set_,
+                                                      get_desc().c_str());
+         return true;

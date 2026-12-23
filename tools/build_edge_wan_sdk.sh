@@ -353,6 +353,8 @@ if [[ $gpu == rocm && $ltx_compact == 1 ]]; then
               edge_ltx_low_vram_view_cuts.patch)
     # dit_segment_mb and streamed budgets turn the async ring on: a slot that cannot be allocated must not count as uploaded.
     patches+=(edge_ltx_hip_ring_slot_failure.patch edge_ltx_graph_cut_keep_compute.patch)
+    # Under WSL a slot of several GB hangs the driver: keep each segment within the block size limit set below.
+    patches+=(edge_ltx_ring_block_size.patch)
     # The runner also serves Wan: keep its output, the fused modulation kernels are for LTX only on HIP.
     patches+=(edge_ltx_hip_wan_modulation.patch)
     # A text encoder that runs out of GPU memory fails its request, not the server.
