@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -306,6 +308,17 @@ class KokoroCpu final : public vc::ModelInstance {
     sink_->publish(job->id, std::move(ev));
   }
 
+  Status phonemize_stream(const Job& job, std::vector<std::string>* chunks) {
+    std::vector<std::vector<std::string>> lines;
+    std::istringstream text(job.text);
+    for (std::string line; std::getline(text, line);) {
+      if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+      if (Status s = g2p_->phonemize(sentence_lines(line), job.lang, &lines.emplace_back()); !s.ok()) return s;
+    }
+    *chunks = stream_pieces(lines);
+    return Status::Ok();
+  }
+
   void g2p_loop() {
     for (;;) {
       std::shared_ptr<Job> job;
@@ -322,7 +335,9 @@ class KokoroCpu final : public vc::ModelInstance {
       }
       std::vector<std::string> chunks;
       const int64_t t0 = now_ns();
-      Status s = g2p_ ? g2p_->phonemize(job->text, job->lang, &chunks) : Status::Error(MM_ERR_CANCELLED, "stopping");
+      Status s = !g2p_ ? Status::Error(MM_ERR_CANCELLED, "stopping")
+                 : job->output == MM_OUTPUT_STREAM ? phonemize_stream(*job, &chunks)
+                                                   : g2p_->phonemize(job->text, job->lang, &chunks);
       const int64_t t1 = now_ns();
       if (!s.ok()) {
         finish(job, s.code, s.message.c_str());
@@ -454,7 +469,13 @@ class KokoroCpu final : public vc::ModelInstance {
         vck_free(a);
         break;
       }
-      publish_audio(job, int(i), a, n, i + 1 == job.segs.size());
+      // Every piece starts with 0.3 s of silence and ends with more, which is longer than Kokoro pauses between sentences.
+      // A later piece of a stream keeps 50 ms of it.
+      size_t quiet = 0;
+      constexpr size_t keep = kSampleRate / 20;
+      if (i && job.output == MM_OUTPUT_STREAM)
+        while (quiet + keep < n && std::abs(a[quiet + keep]) < 0.003f) ++quiet;
+      publish_audio(job, int(i), a + quiet, n - quiet, i + 1 == job.segs.size());
       vck_free(a);
     }
     vck_set_cancel_flag(m, nullptr);
