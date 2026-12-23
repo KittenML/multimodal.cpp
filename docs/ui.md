@@ -32,7 +32,7 @@ Describe what you want and press the arrow. The page shows each step while it wo
 
 - Add a picture to edit it or to use it as a reference, with models that support this.
 - A finished picture can start a video with **Make a video from it**.
-- A video can take a first and a last frame, and **Continue from the last frame** makes the next clip.
+- A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** makes the next clip.
 
 ## Models
 
