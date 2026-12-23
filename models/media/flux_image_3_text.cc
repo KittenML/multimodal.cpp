@@ -1,5 +1,6 @@
 #include "flux_image_3_text.h"
 
+#include "cpu_core_binding.h"
 #include "flux_image_3.h"
 #include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
@@ -79,6 +80,7 @@ struct FluxImage3Text::Model {
     // A GGUF whose layer matrices are already block-quantized (Q4_K, Q4_0, Q8_0, ...; vc-gguf-quantize) runs them at
     // their stored type: no widening or requantizing at load, so a mapped CPU stream reads the 4-bit blocks in place.
     prequantized = gguf(checkpoint) && ggml_is_quantized(weights.at("model.language_model.layers.0.mlp.up_proj.weight").type);
+    publisher_rounding = is_cpu_backend(stream_device ? stream_device : device) && !prequantized && !float32 && !q8 && !float32_compute;
     if (prequantized && (float32 || q8))
       throw std::invalid_argument("FLUX text GGUF " + checkpoint.filename().string() + " is already quantized (" +
                                   ggml_type_name(weights.at("model.language_model.layers.0.mlp.up_proj.weight").type) +
@@ -203,11 +205,11 @@ struct FluxImage3Text::Model {
         // Already placed: the graph allocator and the input buffer skip it; each layer swaps in its own pages.
         if (mapped_layers) (working_weights.*member)->data = (layers.front().*member)->data;
       }
-      features = qwen3_vl_text_layer(operations.get(), input, cosines, sines, mask, working_weights, float32_compute);
+      features = qwen3_vl_text_layer(operations.get(), input, cosines, sines, mask, working_weights, float32_compute, false, publisher_rounding);
     } else {
       ggml_tensor* hidden = input;
       for (size_t i = 0; i < layers.size(); ++i) {
-        hidden = qwen3_vl_text_layer(operations.get(), hidden, cosines, sines, mask, layers[i], float32_compute);
+        hidden = qwen3_vl_text_layer(operations.get(), hidden, cosines, sines, mask, layers[i], float32_compute, false, publisher_rounding);
         if ((i + 1) % 4 == 0) features = features ? ggml_concat(operations.get(), features, hidden, 0) : hidden;
       }
     }
@@ -224,6 +226,7 @@ struct FluxImage3Text::Model {
 
     fill_inputs(ids, real, input, cosines, sines, mask);
     const auto compute = [&] {
+      const CoreBinding binding(device);
       if (ggml_backend_graph_compute(device, graph) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("FLUX text graph execution failed");
       scratch.ran(graph);
@@ -261,14 +264,15 @@ struct FluxImage3Text::Model {
     const auto count = ids.size();
     std::vector<float> input_rows(count * kWidth), cos_rows(count * kRopeHalf), sin_rows(count * kRopeHalf), triangle(count * count);
     const auto* table = reinterpret_cast<const ggml_bf16_t*>(embedding.data);
+    const auto rotary = [&](float value) { return publisher_rounding ? ggml_bf16_to_fp32(ggml_fp32_to_bf16(value)) : value; };
     for (size_t row = 0; row < count; ++row) {
       if (ids[row] < 0 || ids[row] >= embedding.shape[1]) throw std::invalid_argument("FLUX text token outside the model vocabulary");
       ggml_bf16_to_fp32_row(table + size_t(ids[row]) * kWidth, input_rows.data() + row * kWidth, kWidth);
       const float position = row < real ? float(row) : 1.0f;
       for (int col = 0; col < kRopeHalf; ++col) {
         const float angle = position / std::pow(5000000.0f, float(col) / kRopeHalf);
-        cos_rows[row * kRopeHalf + col] = std::cos(angle);
-        sin_rows[row * kRopeHalf + col] = std::sin(angle);
+        cos_rows[row * kRopeHalf + col] = rotary(std::cos(angle));
+        sin_rows[row * kRopeHalf + col] = rotary(std::sin(angle));
       }
       const auto begin = row * count + std::min(row + 1, real);
       std::fill(triangle.begin() + begin, triangle.begin() + (row + 1) * count, -std::numeric_limits<float>::infinity());
@@ -368,6 +372,7 @@ struct FluxImage3Text::Model {
   mutable GpuScratch scratch;  // of the backend that runs the layers
   bool float32_compute;
   bool mapped_layers = false;
+  bool publisher_rounding = false;  // BF16 on a CPU: round RoPE and attention where the published encoder does
   bool prequantized = false;
   static constexpr std::array layer_fields{
       &Qwen3VLTextWeights::input_norm, &Qwen3VLTextWeights::query, &Qwen3VLTextWeights::key,

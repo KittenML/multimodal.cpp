@@ -9,6 +9,7 @@
 <meta name="theme-color" content="#141415">
 <link rel="preload" href="/ui/figtree.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/ui/style.css">
+<link rel="modulepreload" href="/ui/transcribe.js">
 <script type="module" blocking="render" src="/ui/app.js"></script>
 </head>
 <body>
@@ -23,13 +24,13 @@
 <section id="create" aria-label="Create">
 <form id="left">
 <h1>Create</h1>
-<div class="box"><textarea id="text" rows="3" aria-label="What should it say?" placeholder="What should it say?"></textarea><div id="bar"></div></div>
+<div class="box"><label class="ref" id="drop-file" data-for="transcription" hidden></label><textarea id="text" data-for="speech" rows="3" aria-label="What should it say?" placeholder="What should it say?"></textarea><div id="bar"></div></div>
 <div id="alert" role="alert"></div>
 <div id="voices"></div>
 </form>
 <div id="results" tabindex="-1" aria-label="Results">
-<ul id="takes"></ul>
-<button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button>
+<div data-for="speech"><ul id="takes"></ul><button type="button" class="chip" id="earlier" data-act="earlier" hidden>Show earlier</button></div>
+<article id="paper" data-for="transcription" hidden></article>
 <div id="empty" hidden><img class="cat" src="/ui/kitten.svg" alt=""><h2>Type something and hear it</h2><p>Everything runs on this computer.</p></div>
 </div>
 </section>

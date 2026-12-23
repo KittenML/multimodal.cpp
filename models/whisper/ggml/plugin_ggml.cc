@@ -451,6 +451,7 @@ class Instance final : public ModelInstance {
     output->caps = MM_CAP_ASR | MM_CAP_LANGUAGE_DETECT | MM_CAP_SEGMENT_TIMESTAMPS | MM_CAP_AUDIO_STREAM_IN;
     if (options_.word_timestamps || options_.words_on_demand) output->caps |= MM_CAP_WORD_TIMESTAMPS;
     output->sample_rate = kSampleRate;
+    output->max_audio_s = 1800;
   }
 
   Status asr_submit(const RequestHandle& handle, const mm_asr_params& request) override {

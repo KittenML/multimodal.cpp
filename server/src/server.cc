@@ -969,9 +969,10 @@ void HttpSession::transcriptions() {
   p.segment_timestamps = want_words_ || want_segments_ || asr_format_ == "verbose_json" || asr_format_ == "srt" ||
                          asr_format_ == "vtt";
   p.partial_text = asr_stream_;
-  const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
-  p.deadline_ns = deadline_ns;
   audio_s_ = double(p.pcm.size()) / p.sample_rate;
+  // A long recording gets at least its own length.
+  const int64_t deadline_ns = t0_ + int64_t(std::max<double>(srv_.opt.request_timeout_s, audio_s_) * 1e9);
+  p.deadline_ns = deadline_ns;
   asr_ = true;
   benchmark_rate_ = 0;
   sse_ = asr_stream_;
@@ -998,6 +999,8 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, std::vector<float>* p
   const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err);
   if (is_wav && !err.empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", err, "file");
   if (is_wav) *source_s = double(pcm->size()) / rate;
+  if (is_wav && *source_s > vc::kMaxDecodeSeconds)
+    return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", vc::kTooLong, "file");
   if (!is_wav || rate != 16000) {
     // Non-WAV containers and resampling go through ffmpeg in a child process (time-limited).
     std::vector<float> dec;
@@ -1040,7 +1043,7 @@ void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::
     }
     seconds += double(requests[i].pcm.size()) / 16000;
   }
-  const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
+  const int64_t deadline_ns = t0_ + int64_t(std::max<double>(srv_.opt.request_timeout_s, seconds) * 1e9);
   audio_s_ = seconds;
   asr_ = true;
   benchmark_rate_ = 0;

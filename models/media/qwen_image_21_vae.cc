@@ -55,7 +55,7 @@ class VaeGraph {
 
   ggml_tensor* decode_detail(ggml_tensor* hidden) const {
     hidden = decode_levels(hidden, kBaseLevels, kWidths.size() - 1);
-    hidden = ggml_silu(context_, normalize(hidden, "decoder.norm_out"));
+    hidden = normalize(hidden, "decoder.norm_out", true);
     return ggml_clamp(context_, convolution(hidden, "decoder.conv_out"), -1.0f, 1.0f);
   }
 
@@ -100,7 +100,7 @@ class VaeGraph {
     hidden = residual(hidden, "encoder.mid_block.resnets.0");
     hidden = attention(hidden, "encoder.mid_block.attentions.0");
     hidden = residual(hidden, "encoder.mid_block.resnets.1");
-    hidden = ggml_silu(context_, normalize(hidden, "encoder.norm_out"));
+    hidden = normalize(hidden, "encoder.norm_out", true);
     auto* stats = convolution(convolution(hidden, "encoder.conv_out"), "quant_conv");
     return ggml_view_3d(context_, stats, stats->ne[0], stats->ne[1], 64, stats->nb[1], stats->nb[2], 0);
   }
@@ -121,10 +121,12 @@ class VaeGraph {
     return spatial_first(context_, ggml_reshape_3d(context_, average, channels, width, height));
   }
 
-  ggml_tensor* normalize(ggml_tensor* input, const std::string& name) const {
-    auto* rows = channels_first(context_, input);
-    auto* normalized = ggml_rms_norm(context_, rows, 1e-24f);
-    return spatial_first(context_, ggml_mul(context_, normalized, weights_.at(name + ".gamma")));
+  ggml_tensor* normalize(ggml_tensor* input, const std::string& name, bool silu = false) const {
+    auto* scale = weights_.at(name + ".gamma");
+    if (cpu_gemm_reads(scale)) return cpu_pixel_norm(context_, input, scale, silu);
+    auto* normalized = ggml_rms_norm(context_, channels_first(context_, input), 1e-24f);
+    auto* result = spatial_first(context_, ggml_mul(context_, normalized, scale));
+    return silu ? ggml_silu(context_, result) : result;
   }
 
   // For inputs without a norm in front. They reach millions in the last levels, and FP16 ends at 65504: past it the pixels
@@ -154,8 +156,8 @@ class VaeGraph {
   }
 
   ggml_tensor* residual(ggml_tensor* input, const std::string& name) const {
-    auto* hidden = convolution(ggml_silu(context_, normalize(input, name + ".norm1")), name + ".conv1");
-    hidden = convolution(ggml_silu(context_, normalize(hidden, name + ".norm2")), name + ".conv2");
+    auto* hidden = convolution(normalize(input, name + ".norm1", true), name + ".conv1");
+    hidden = convolution(normalize(hidden, name + ".norm2", true), name + ".conv2");
     auto* skip = input->ne[2] == hidden->ne[2] ? input : wide_convolution(input, name + ".conv_shortcut");
     return ggml_add(context_, hidden, skip);
   }

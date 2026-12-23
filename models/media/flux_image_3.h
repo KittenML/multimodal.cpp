@@ -113,6 +113,16 @@ ggml_tensor* flux_image_3_denoiser(ggml_context* context,
                                  bool bfloat_compute = false, float spatial_rope_scale = 1.0f,
                                  bool fused = false, bool bfloat_conditioning = false);
 
+// The fused denoiser for x86 CPUs, on the kernels of cpu_gemm.h (cpu_gemm_kernel() must not be none). Takes the unfused
+// weights; `rows` (I32) holds for every token of text, target and references, in this order, the number of its stream among
+// those that are present. bfloat: BF16 arithmetic, rounded after every operation where the published pipeline rounds, for
+// BF16 and quantised weights; else FP32.
+ggml_tensor* flux_image_3_cpu_denoiser(ggml_context* context, const std::array<FluxImage3Stream, 3>& streams,
+                                       const FluxImage3Positions& positions, ggml_tensor* rows, ggml_tensor* reference_time,
+                                       const FluxImage3DenoiserWeights& weights, bool bfloat);
+// input x weight on the same kernels and in the same arithmetic.
+ggml_tensor* flux_image_3_cpu_projection(ggml_context* context, ggml_tensor* weight, ggml_tensor* input, bool bfloat);
+
 // Whether the backend can round to BF16 and back, which bfloat_conditioning needs.
 bool flux_image_3_bfloat_conditioning_supported(ggml_backend* backend);
 

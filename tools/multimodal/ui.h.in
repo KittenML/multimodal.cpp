@@ -7,6 +7,10 @@ inline constexpr unsigned char mm_ui_css[] = {
 @MM_UI_CSS@};
 inline constexpr unsigned char mm_ui_js[] = {
 @MM_UI_JS@};
+inline constexpr unsigned char mm_ui_transcribe[] = {
+@MM_UI_TRANSCRIBE@};
+inline constexpr unsigned char mm_ui_mic[] = {
+@MM_UI_MIC@};
 inline constexpr unsigned char mm_ui_font[] = {
 @MM_UI_FONT@};
 inline constexpr unsigned char mm_ui_kitten[] = {
