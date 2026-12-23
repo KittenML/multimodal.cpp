@@ -360,6 +360,8 @@ class Instance final : public vc::ModelInstance {
         for (const auto& job : jobs_) {
           const int64_t ready = ready_frames(*job);
           if (job->stream != live || ready < (job->closed ? 1 : job->chunk)) continue;
+          // The card had no memory for more places than this: wait until a request ends or the card has room again.
+          if (job->slot < 0 && places > 0 && places >= most_places_ && !model_.has_room()) continue;
           // Before the chunk check: a recording that cannot join this step keeps its place from younger ones.
           if (!live && job->slot < 0) {
             if (recordings > 0 && places >= batch_) continue;
@@ -459,7 +461,7 @@ class Instance final : public vc::ModelInstance {
 
   // Encodes and decodes one block of each request in the batch.
   void step(std::vector<Work>& batch, int chunk, int chunks) {
-    // A request that cannot get a cache slot fails alone: the others keep theirs.
+    // A request that cannot get a cache slot waits for one of the others', and fails only when nobody has one.
     std::erase_if(batch, [this](const Work& item) {
       Job& job = *item.job;
       if (job.slot >= 0) return false;
@@ -468,6 +470,9 @@ class Instance final : public vc::ModelInstance {
         return false;
       } catch (const std::exception& error) {
         std::lock_guard lock(mutex_);
+        most_places_ = static_cast<int>(
+            std::count_if(jobs_.begin(), jobs_.end(), [](const auto& other) { return other->slot >= 0; }));
+        if (most_places_ > 0) return true;
         jobs_.remove(item.job);
         done(job, Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what()));
         return true;
@@ -671,6 +676,7 @@ class Instance final : public vc::ModelInstance {
   mm_nemotron::Model model_;
   const int batch_;
   size_t widest_ = 1;  // most requests in one step so far; worker thread only
+  int most_places_ = std::numeric_limits<int>::max();  // places in the caches when the card had no memory for one more
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;
