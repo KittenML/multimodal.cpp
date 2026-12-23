@@ -1,0 +1,16 @@
+# Kokoro benchmarks
+
+[All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/kokoro.md)
+
+![Results of Kokoro on each device, for every engine](kokoro.png)
+
+## All results
+
+| Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
+|---|---|---|---|---|---|
+| Ryzen 5 3600 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **2.42 s**<br>6.58 s<br>5.52 s | **1.46 GiB**<br>2.00 GiB<br>3.75 GiB | **2+**<br>0<br>0 |
+| NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **64.0 ms**<br>560 ms<br>139 ms | **1.59 GiB**<br>2.70 GiB<br>1.92 GiB | **64+**<br>4<br>16 |
+| AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **102 ms**<br>942 ms<br>333 ms | **1.61 GiB**<br>2.50 GiB<br>1.93 GiB | **16+**<br>4<br>8 |
+| iPhone 17 Pro | 16-bit | Multimodal.cpp<br>audio.cpp | – | 769 MiB<br>**527 MiB** | – |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **802 ms**<br>1.32 s<br>940 ms | **1.63 GiB**<br>2.32 GiB<br>3.83 GiB | 1<br>0<br>1 |
+| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.13 s<br>1.02 s<br>**943 ms** | 1.12 GiB<br>**1.03 GiB**<br>5.27 GiB | – |
