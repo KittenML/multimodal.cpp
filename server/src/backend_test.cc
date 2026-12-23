@@ -216,7 +216,8 @@ class EchoAsrBackend final : public Backend {
 };
 
 #ifdef MM_GGML_MEDIA
-// "test-image" waits step_ms for each step and answers with the prompt's bytes. "fail N" fails after N steps, "big" gives 3 MiB.
+// "test-image" waits step_ms for each step and answers with the prompt's bytes, followed by the seed for each of several
+// images. "fail N" fails after N steps, "big" gives 3 MiB.
 class TestImageBackend final : public Backend {
  public:
   explicit TestImageBackend(const json& cfg) : step_(cfg.value("step_ms", 10)), queue_([this] { cancelled_ = true; }) {
@@ -228,16 +229,23 @@ class TestImageBackend final : public Backend {
   json stats() override { return json::object(); }
   Error start_media(MediaParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     const int steps = p.settings.value("steps", 4);
-    return queue_.submit(p.deadline_ns, std::move(sink), [this, steps, prompt = std::move(p.prompt)] {
-      cancelled_ = false;
-      queue_.interrupt_if_cancelled();
-      for (int step = 0; step < steps; ++step) {
-        if (prompt == "fail " + std::to_string(step)) throw std::runtime_error("the test image failed");
-        if (cancelled_) throw std::runtime_error("cancelled");
-        std::this_thread::sleep_for(step_);
-        queue_.progress(step + 1, steps);
-      }
-      return json{{"image_b64", base64(prompt == "big" ? std::string(3 << 20, 'x') : prompt)}, {"format", "png"}, {"effective", {{"steps_run", steps}}}};
+    json settings = {{"seed", p.settings.value("seed", int64_t{417})}};
+    return queue_.submit(p.deadline_ns, std::move(sink), [this, steps, count = p.count, settings, prompt = std::move(p.prompt)]() mutable {
+      return queue_.images(count, settings, [&] {
+        cancelled_ = false;
+        queue_.interrupt_if_cancelled();
+        for (int step = 0; step < steps; ++step) {
+          if (prompt == "fail " + std::to_string(step)) throw std::runtime_error("the test image failed");
+          if (cancelled_) throw std::runtime_error("cancelled");
+          std::this_thread::sleep_for(step_);
+          queue_.progress(step + 1, steps);
+        }
+        const auto picture = prompt == "big" ? std::string(3 << 20, 'x')
+                             : count > 1     ? prompt + " " + settings.at("seed").dump()
+                                             : prompt;
+        return json{{"image_b64", base64(picture)}, {"format", "png"},
+                    {"effective", {{"steps_run", steps}, {"seed", settings.at("seed")}}}};
+      });
     }, handle);
   }
   void cancel(uint64_t handle, int reason) override { queue_.cancel(handle, reason); }

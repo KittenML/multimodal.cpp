@@ -9,7 +9,7 @@ apt=("${elevate[@]}" apt-get)
 "${apt[@]}" install -y --no-install-recommends \
   build-essential cmake ninja-build git curl ca-certificates python3 pkg-config \
   bzip2 unzip xz-utils libboost-dev nlohmann-json3-dev libssl-dev libsoxr-dev \
-  libsentencepiece-dev libmp3lame-dev libopus-dev nasm \
+  libsentencepiece-dev libmp3lame-dev libopus-dev libpulse-dev libasound2-dev nasm \
   libopenblas-dev libpng-dev libicu-dev patchelf
 "${apt[@]}" clean
 if [[ $(uname -m) == aarch64 ]]; then

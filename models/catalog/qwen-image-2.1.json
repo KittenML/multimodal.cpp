@@ -19,6 +19,7 @@
     "height": {"type": "int", "server": "height", "default": 512, "min": 32, "max": 1024, "step": 32},
     "size": {"type": "size", "server": "size", "min": 32, "max": 1024, "step": 32, "values": ["auto"], "flag": "--size"},
     "steps": {"type": "int", "server": "steps", "default": 12, "min": 1, "max": 100, "flag": "--steps"},
+    "embed_settings": {"type": "bool", "server": "embed_settings", "default": true},
     "seed": {
       "type": "int",
       "server": "seed",
@@ -237,7 +238,7 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q8_0": {
-      "backends": ["cpu", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["metal"],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -248,6 +249,18 @@
       ],
       "memory_gb": 11.4,
       "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 14.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; with less free memory it streams a part of it from system memory",
+          "minimum_gb": 7.8
+        },
+        "rocm": {
+          "memory_gb": 15.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; with less free memory it streams a part of it from system memory",
+          "minimum_gb": 8.2
+        },
         "metal": {
           "memory_gb": 2.4648,
           "memory_gb_source": "measured",
@@ -276,6 +289,30 @@
               "direct_vae_convolution": true
             }
           },
+          "cuda": {
+            "max_inflight": 2,
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "offload": "auto",
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "float16_sums": true
+            }
+          },
+          "rocm": {
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "discard_text_pages": true,
+              "direct_vae_convolution": true,
+              "flash_attention": true
+            }
+          },
           "metal": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -294,7 +331,7 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q4_k": {
-      "backends": ["cpu", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -305,6 +342,18 @@
       ],
       "memory_gb": 7.8,
       "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 11.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; with less free memory it streams a part of it from system memory",
+          "minimum_gb": 7.8
+        },
+        "rocm": {
+          "memory_gb": 11.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; with less free memory it streams a part of it from system memory",
+          "minimum_gb": 8.2
+        },
         "metal": {
           "memory_gb": 2.3184,
           "memory_gb_source": "measured",
@@ -331,6 +380,30 @@
               "cache_edit_prefix": true,
               "transpose_attention_values": true,
               "direct_vae_convolution": true
+            }
+          },
+          "cuda": {
+            "max_inflight": 2,
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "offload": "auto",
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "float16_sums": true
+            }
+          },
+          "rocm": {
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "discard_text_pages": true,
+              "direct_vae_convolution": true,
+              "flash_attention": true
             }
           },
           "metal": {

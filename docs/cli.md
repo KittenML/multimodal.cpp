@@ -3,6 +3,8 @@
 ```text
 multimodal pull <model[:precision]>
 multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
+multimodal listen <model[:precision]> [--mic NAME] [--set key=value ...] [flags]
+multimodal listen --list-mics
 multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui]
 multimodal list [--all]
 multimodal show <model>
@@ -30,11 +32,13 @@ A single word that ends in an accepted file type, such as `notes.txt`, names a f
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
-| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it, also with `--quiet`. For images, `--size auto` leaves the size to the model. |
+| `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it, also with `--quiet`. For images, `--size auto` leaves the size to the model. A PNG keeps its model, prompt, seed and settings inside; `--set embed_settings=false` leaves them out. |
+| `-n N` | For images, make 1 to 10 at once, each with the next seed. `-o kite.png` writes `kite.png`, `kite-2.png`, `kite-3.png` and so on. |
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
 | `--play` | Play the speech when it is ready. The `.wav` file stays. |
+| `--mic NAME`, `--list-mics` | For `listen`: choose a microphone, or list them. |
 | `-o FILE\|-`, `--output FILE\|-` | Choose a file and format by extension, or use `-` for standard output. |
 | `-v`, `--verbose` | Show startup, request and log details on standard error. |
 | `-q`, `--quiet` | Show only the result, warnings, errors and a seed picked by `--seed -1`. |
@@ -91,6 +95,14 @@ multimodal run kokoro "Hello" -o hello.wav --json
 {"backend":"cpu","cache_hit":true,"device":"cpu","model":"kokoro","output_path":"hello.wav","precision":"f32","timings":{"first_output":0.184560558,"load":2.108292245,"pull":4.1743e-05,"total":2.420575768},"warnings":[]}
 ```
 
+## Several images
+
+`-n` makes several images of one prompt with one start of the model, to choose from. The seeds follow each other from `--seed`, or from the model's default seed, and are printed beside the files. To make one of them again, pass its seed without `-n`.
+
+```sh
+multimodal run flux "A red kite over a grassy field" -n 4 -o kite.png
+```
+
 ## Silence and noise in a recording
 
 A speech recognition model can write words where nobody speaks, such as "Thank you." for the hum of a fan. `--set vad=true` gives it only the parts with speech.
@@ -98,6 +110,21 @@ A speech recognition model can write words where nobody speaks, such as "Thank y
 ```sh
 multimodal run whisper-turbo meeting.m4a --set vad=true
 ```
+
+## Your microphone
+
+`multimodal listen` writes down what you say as you speak. It works on Linux and macOS; on Windows and Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
+
+```sh
+multimodal listen whisper-turbo
+multimodal listen whisper-turbo --language de > notes.txt
+```
+
+Each pause ends a line. In a terminal, models that write as you speak also show the words while you say them. With a redirect, the file gets the finished lines.
+
+The default microphone is used. `multimodal listen --list-mics` lists the others, and `--mic NAME` chooses one. Linux uses PulseAudio or PipeWire, and ALSA where neither runs (`--mic alsa:NAME`). If macOS asks, allow your terminal to use the microphone.
+
+`--set`, `--language` and `--device` work as with `run`. `--set vad=false` does not split at pauses and writes the text in long parts. `--json` prints every event of the [live transcription](server.md#websocket-speech-and-live-transcription) as a line of JSON, with the start and end of each turn.
 
 ## Several recordings
 
@@ -123,7 +150,7 @@ Errors come with a hint on standard error. If a model worker started, the CLI in
 | 2 | Unknown model, unsupported device or unavailable precision | Check `multimodal list --all` and choose a device and precision available in your package. |
 | 3 | Download or checksum failure | Retry the pull. If access is gated, accept the licence at the URL in the hint and set `HF_TOKEN`. |
 | 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload auto` where supported. |
-| 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. |
+| 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. A `qwen-image-2.1` edit needs memory for each picture: use fewer, or add `--set output_resolution=768`. |
 | 130 | Interrupted | Run the command again to retry. |
 
 An unknown model gets a suggestion when there is a close match.
@@ -169,17 +196,6 @@ multimodal run ltx-2.5:q8_0 "A red kite sways over a grassy field" --device cuda
 warning: ltx-2.5:q8_0 needs about 30 GB and this GPU has 26 GB free (try ltx-2.5:q4_k or --offload auto)
 ```
 
-If Hugging Face refuses access during this download, the hint points to the page where you can accept the licence.
-
-```sh
-multimodal pull ltx-2.5:q8_0
-```
-
-```text
-error: this model is gated on Hugging Face
-hint: accept the licence at https://huggingface.co/Lightricks/LTX-2.5, then set HF_TOKEN
-```
-
 ## Manage models
 
 ```sh
@@ -197,12 +213,27 @@ Remove a cached precision with `rm`. Files shared with other pulled models or pr
 multimodal rm kokoro:f32
 ```
 
-A running [`serve`](server.md) keeps a model loaded after a request. `ps` lists what it holds, with the memory counted for each, the main memory its process really uses and the time left before it unloads. `stop` unloads a model without restarting the server. A model that is answering a request stays loaded.
+A running [`serve`](server.md) keeps a model loaded after a request. `ps` lists what it holds, with the memory counted for each, the main memory its process really uses and the time left before it unloads. When a model has a copy on two devices, it also names each one's device. `stop` unloads a model without restarting the server. A model that is answering a request stays loaded.
 
 ```sh
 multimodal ps
 multimodal stop kokoro
 ```
+
+While `serve` runs on this computer, `run` sends its work to it, so a model is loaded once and stays loaded for the next command. The first command shows how long loading took; a later one has nothing to load.
+
+```sh
+multimodal serve
+```
+
+In a second terminal:
+
+```sh
+multimodal run kokoro "Hello" -o hello.wav
+multimodal run kokoro "Hello again" -o again.wav
+```
+
+`run` loads the model itself, as without a server, when the server cannot do exactly what you asked: it was started with another `--device`, `--offload` or `--threads`, it is another version, or its GPU settings such as `CUDA_VISIBLE_DEVICES` differ from your terminal's. The same goes for `--verbose`, `--device iphone` and a server that listens on a network address. If the server is busy with that model, `run` waits its turn. Ctrl-C cancels your command and leaves the server running.
 
 ## Pauses in speech
 
@@ -244,7 +275,7 @@ Claude Desktop, Cursor and others read a settings file.
 {"mcpServers": {"multimodal": {"command": "multimodal", "args": ["mcp"]}}}
 ```
 
-If the assistant does not find `multimodal`, write its full path. Then ask, for example, "Read notes.txt aloud with Kokoro". Results are new files in your Downloads folder, or where you ask for them. The tools never replace a file and never download a model. Each call loads its model and frees the memory afterwards, and a call that you cancel stops.
+If the assistant does not find `multimodal`, write its full path. Then ask, for example, "Read notes.txt aloud with Kokoro". Results are new files in your Downloads folder, or where you ask for them. The tools never replace a file and never download a model. Each call loads its model and frees the memory afterwards, unless `multimodal serve` is running, and a call that you cancel stops.
 
 ## Files and offline use
 

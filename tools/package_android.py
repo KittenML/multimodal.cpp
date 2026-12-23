@@ -264,7 +264,7 @@ def build_espeak(cache, run, env, log):
     return prefix
 
 
-def prepare_runtimes(cache, stage, run, env, log, toolchain):
+def prepare_runtimes(cache, stage, run, env, log, toolchain, with_espeak=True):
     """Stage eSpeak NG, FFmpeg, the C++ and OpenMP runtimes and the CA bundle; return the FFmpeg prefix."""
     ndk = Path(env["ANDROID_NDK"])
     ffmpeg = build_ffmpeg(cache, toolchain, run, env, log)
@@ -276,10 +276,11 @@ def prepare_runtimes(cache, stage, run, env, log, toolchain):
     for library in sorted((ffmpeg / "lib").glob("*")):
         if shared_library(library):
             copy_library(library, common)
-    copy_library(espeak / "lib" / "libespeak-ng.so", common)
-    if not (espeak / "espeak-ng-data" / "phontab").is_file():
-        raise ValueError("eSpeak NG phoneme data was not built")
-    shutil.copytree(espeak / "espeak-ng-data", common / "espeak-ng-data")
+    if with_espeak:
+        copy_library(espeak / "lib" / "libespeak-ng.so", common)
+        if not (espeak / "espeak-ng-data" / "phontab").is_file():
+            raise ValueError("eSpeak NG phoneme data was not built")
+        shutil.copytree(espeak / "espeak-ng-data", common / "espeak-ng-data")
     sysroot_lib = llvm(ndk) / "sysroot" / "usr" / "lib" / "aarch64-linux-android"
     shutil.copy2(sysroot_lib / "libc++_shared.so", common)
     openmp = sorted(llvm(ndk).glob("lib/clang/*/lib/linux/aarch64/libomp.so"))
@@ -287,7 +288,7 @@ def prepare_runtimes(cache, stage, run, env, log, toolchain):
         raise ValueError(f"the NDK at {ndk} has no arm64 libomp.so")
     shutil.copy2(openmp[-1], common)
     licenses = stage / "share" / "licenses"
-    for component in (ffmpeg, espeak):
+    for component in (ffmpeg, espeak) if with_espeak else (ffmpeg,):
         shutil.copytree(component / "share" / "licenses", licenses, dirs_exist_ok=True)
     llvm_notice = licenses / "llvm"
     llvm_notice.mkdir(parents=True, exist_ok=True)

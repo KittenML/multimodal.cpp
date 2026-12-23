@@ -181,30 +181,37 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       languages_[gguf_get_arr_str(gguf.p, names, i)] = prompt_ids[i];
     }
 
-    const auto tensor = [&](const std::string& name, int64_t n0, int64_t n1 = 1, int64_t n2 = 1, int64_t n3 = 1) {
+    // What a pack may store a tensor as: norms and biases F32, convolution kernels and the embedding also F16 (ggml
+    // has no other kernel for them), matrices multiplied with mul_mat also BF16 or Q8_0.
+    enum Kind { kPlain, kKernelWeight, kPointwise, kMatrix };
+    const auto tensor = [&](const std::string& name, Kind kind, int64_t n0, int64_t n1 = 1, int64_t n2 = 1,
+                            int64_t n3 = 1) {
       ggml_tensor* t = ggml_get_tensor(weights_context_, name.c_str());
-      if (!t || t->type != GGML_TYPE_F32 || t->ne[0] != n0 || t->ne[1] != n1 || t->ne[2] != n2 || t->ne[3] != n3) {
+      if (!t || t->ne[0] != n0 || t->ne[1] != n1 || t->ne[2] != n2 || t->ne[3] != n3 ||
+          !(t->type == GGML_TYPE_F32 || (kind != kPlain && t->type == GGML_TYPE_F16) ||
+            (kind >= kPointwise && t->type == GGML_TYPE_BF16) || (kind == kMatrix && t->type == GGML_TYPE_Q8_0))) {
         fail("tensor " + name + " is missing or has the wrong type or shape");
       }
       return t;
     };
     const auto linear = [&](const std::string& name, int64_t in, int64_t out) {
-      return Linear{tensor(name + ".weight", in, out), tensor(name + ".bias", out)};
+      return Linear{tensor(name + ".weight", kMatrix, in, out), tensor(name + ".bias", kPlain, out)};
     };
     const std::string sub = "encoder.subsampling.";
-    w_->conv_in = {tensor(sub + "conv_in.weight", 3, 3, 1, kChannels), tensor(sub + "conv_in.bias", kChannels)};
+    w_->conv_in = {tensor(sub + "conv_in.weight", kKernelWeight, 3, 3, 1, kChannels),
+                   tensor(sub + "conv_in.bias", kPlain, kChannels)};
     for (int i = 0; i < 2; ++i) {
       const std::string p = sub + "layers." + std::to_string(i) + ".";
-      w_->depth[i] = {tensor(p + "depthwise_conv.weight", 3, 3, 1, kChannels),
-                      tensor(p + "depthwise_conv.bias", kChannels)};
-      w_->point[i] = {tensor(p + "pointwise_conv.weight", 1, 1, kChannels, kChannels),
-                      tensor(p + "pointwise_conv.bias", kChannels)};
+      w_->depth[i] = {tensor(p + "depthwise_conv.weight", kKernelWeight, 3, 3, 1, kChannels),
+                      tensor(p + "depthwise_conv.bias", kPlain, kChannels)};
+      w_->point[i] = {tensor(p + "pointwise_conv.weight", kKernelWeight, 1, 1, kChannels, kChannels),
+                      tensor(p + "pointwise_conv.bias", kPlain, kChannels)};
     }
     w_->linear = linear(sub + "linear", 17 * kChannels, kDim);
     for (int i = 0; i < kLayers; ++i) {
       const std::string p = "encoder.layers." + std::to_string(i) + ".";
       const auto norm = [&](const char* name) {
-        return Norm{tensor(p + name + ".weight", kDim), tensor(p + name + ".bias", kDim)};
+        return Norm{tensor(p + name + ".weight", kPlain, kDim), tensor(p + name + ".bias", kPlain, kDim)};
       };
       auto& l = w_->layers[i];
       l.ffn1_norm = norm("norm_feed_forward1");
@@ -213,32 +220,32 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       l.ffn2_norm = norm("norm_feed_forward2");
       l.out_norm = norm("norm_out");
       l.depth_norm = norm("conv.norm");
-      l.ffn1_up = tensor(p + "feed_forward1.linear1.weight", kDim, kHidden);
-      l.ffn1_down = tensor(p + "feed_forward1.linear2.weight", kHidden, kDim);
-      l.ffn2_up = tensor(p + "feed_forward2.linear1.weight", kDim, kHidden);
-      l.ffn2_down = tensor(p + "feed_forward2.linear2.weight", kHidden, kDim);
-      l.q = tensor(p + "self_attn.q_proj.weight", kDim, kDim);
-      l.k = tensor(p + "self_attn.k_proj.weight", kDim, kDim);
-      l.v = tensor(p + "self_attn.v_proj.weight", kDim, kDim);
-      l.o = tensor(p + "self_attn.o_proj.weight", kDim, kDim);
-      l.relative = tensor(p + "self_attn.relative_k_proj.weight", kDim, kDim);
-      l.bias_u = tensor(p + "self_attn.bias_u", kHeadDim, kHeads);
-      l.bias_v = tensor(p + "self_attn.bias_v", kHeadDim, kHeads);
-      l.point1 = tensor(p + "conv.pointwise_conv1.weight", 1, kDim, 2 * kDim);
-      l.depth = tensor(p + "conv.depthwise_conv.weight", kKernel, 1, kDim);
-      l.point2 = tensor(p + "conv.pointwise_conv2.weight", 1, kDim, kDim);
+      l.ffn1_up = tensor(p + "feed_forward1.linear1.weight", kMatrix, kDim, kHidden);
+      l.ffn1_down = tensor(p + "feed_forward1.linear2.weight", kMatrix, kHidden, kDim);
+      l.ffn2_up = tensor(p + "feed_forward2.linear1.weight", kMatrix, kDim, kHidden);
+      l.ffn2_down = tensor(p + "feed_forward2.linear2.weight", kMatrix, kHidden, kDim);
+      l.q = tensor(p + "self_attn.q_proj.weight", kMatrix, kDim, kDim);
+      l.k = tensor(p + "self_attn.k_proj.weight", kMatrix, kDim, kDim);
+      l.v = tensor(p + "self_attn.v_proj.weight", kMatrix, kDim, kDim);
+      l.o = tensor(p + "self_attn.o_proj.weight", kMatrix, kDim, kDim);
+      l.relative = tensor(p + "self_attn.relative_k_proj.weight", kMatrix, kDim, kDim);
+      l.bias_u = tensor(p + "self_attn.bias_u", kPlain, kHeadDim, kHeads);
+      l.bias_v = tensor(p + "self_attn.bias_v", kPlain, kHeadDim, kHeads);
+      l.point1 = tensor(p + "conv.pointwise_conv1.weight", kPointwise, 1, kDim, 2 * kDim);
+      l.depth = tensor(p + "conv.depthwise_conv.weight", kKernelWeight, kKernel, 1, kDim);
+      l.point2 = tensor(p + "conv.pointwise_conv2.weight", kPointwise, 1, kDim, kDim);
     }
-    const auto* prompt1 = tensor("prompt_projector.linear_1.weight", kDim + kPrompts, kPromptHidden);
-    const auto* bias1 = tensor("prompt_projector.linear_1.bias", kPromptHidden);
+    const auto* prompt1 = tensor("prompt_projector.linear_1.weight", kMatrix, kDim + kPrompts, kPromptHidden);
+    const auto* bias1 = tensor("prompt_projector.linear_1.bias", kPlain, kPromptHidden);
     w_->prompt2 = linear("prompt_projector.linear_2", kPromptHidden, kDim);
     w_->projector = linear("encoder_projector", kDim, kState);
-    w_->embedding = tensor("decoder.embedding.weight", kState, kVocab);
+    w_->embedding = tensor("decoder.embedding.weight", kKernelWeight, kState, kVocab);
     for (int i = 0; i < 2; ++i) {
       const std::string n = std::to_string(i);
-      w_->input[i] = tensor("decoder.lstm.weight_ih_l" + n, kState, 4 * kState);
-      w_->hidden[i] = tensor("decoder.lstm.weight_hh_l" + n, kState, 4 * kState);
-      w_->input_bias[i] = tensor("decoder.lstm.bias_ih_l" + n, 4 * kState);
-      w_->hidden_bias[i] = tensor("decoder.lstm.bias_hh_l" + n, 4 * kState);
+      w_->input[i] = tensor("decoder.lstm.weight_ih_l" + n, kMatrix, kState, 4 * kState);
+      w_->hidden[i] = tensor("decoder.lstm.weight_hh_l" + n, kMatrix, kState, 4 * kState);
+      w_->input_bias[i] = tensor("decoder.lstm.bias_ih_l" + n, kPlain, 4 * kState);
+      w_->hidden_bias[i] = tensor("decoder.lstm.bias_hh_l" + n, kPlain, 4 * kState);
     }
     w_->output = linear("decoder.decoder_projector", kState, kState);
     w_->head = linear("joint.head", kState, kVocab);
@@ -262,12 +269,18 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       }
       fail("tensor data is missing");
     };
-    const auto* matrix = reinterpret_cast<const float*>(mapping_->data + offset_of(prompt1));
+    std::vector<float> matrix(static_cast<size_t>(ggml_nelements(prompt1)));
+    if (prompt1->type == GGML_TYPE_F32) {
+      std::memcpy(matrix.data(), mapping_->data + offset_of(prompt1), ggml_nbytes(prompt1));
+    } else {
+      ggml_get_type_traits(prompt1->type)
+          ->to_float(mapping_->data + offset_of(prompt1), matrix.data(), ggml_nelements(prompt1));
+    }
     const auto* constant = reinterpret_cast<const float*>(mapping_->data + offset_of(bias1));
     prompt_bias_.resize(static_cast<size_t>(kPrompts) * kPromptHidden);
     std::vector<float> states(static_cast<size_t>(kDim) * kPromptHidden);
     for (int o = 0; o < kPromptHidden; ++o) {
-      const float* row = matrix + static_cast<size_t>(o) * (kDim + kPrompts);
+      const float* row = matrix.data() + static_cast<size_t>(o) * (kDim + kPrompts);
       std::copy_n(row, kDim, states.data() + static_cast<size_t>(o) * kDim);
       for (int p = 0; p < kPrompts; ++p) {
         prompt_bias_[static_cast<size_t>(p) * kPromptHidden + o] = row[kDim + p] + constant[o];
@@ -305,10 +318,16 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
     ggml_backend_buffer_set_usage(weights_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
 
     derived_.context = new_context(1);
-    w_->prompt1 = ggml_new_tensor_2d(derived_.context, GGML_TYPE_F32, kDim, kPromptHidden);
+    w_->prompt1 = ggml_new_tensor_2d(derived_.context, prompt1->type, kDim, kPromptHidden);
     derived_.buffer = ggml_backend_alloc_ctx_tensors(derived_.context, backend_);
     if (!derived_.buffer) throw std::bad_alloc();
-    ggml_backend_tensor_set(w_->prompt1, states.data(), 0, ggml_nbytes(w_->prompt1));
+    std::vector<uint8_t> typed(ggml_nbytes(w_->prompt1));  // the pack's type, as the other matrices
+    if (prompt1->type == GGML_TYPE_F32) {
+      std::memcpy(typed.data(), states.data(), typed.size());
+    } else {
+      ggml_quantize_chunk(prompt1->type, states.data(), typed.data(), 0, kPromptHidden, kDim, nullptr);
+    }
+    ggml_backend_tensor_set(w_->prompt1, typed.data(), 0, typed.size());
 
     encoder_alloc_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
     decoder_alloc_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
@@ -481,7 +500,9 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
   auto* columns = ggml_im2col(c, w_->conv_in.w, e->mel, 2, 2, 2, 0, 1, 1, true, GGML_TYPE_F32);
   // The columns go on the left of the multiply, which gives [frequency, time, channels, streams] directly. These are
   // the encoder's largest tensors, so reordering the other product would hold two of them at once.
-  auto* kernel = ggml_reshape_3d(c, w_->conv_in.w, 9, kChannels, 1);
+  // mul_mat takes an F32 right operand, so an F16 kernel is widened here.
+  auto* weights = w_->conv_in.w->type == GGML_TYPE_F32 ? w_->conv_in.w : ggml_cast(c, w_->conv_in.w, GGML_TYPE_F32);
+  auto* kernel = ggml_reshape_3d(c, weights, 9, kChannels, 1);
   auto* y = times(ggml_reshape_3d(c, columns, 9, columns->ne[1] * columns->ne[2], streams),
                   ggml_repeat_4d(c, kernel, 9, kChannels, streams, 1));
   y = ggml_reshape_4d(c, y, columns->ne[1], columns->ne[2], kChannels, streams);

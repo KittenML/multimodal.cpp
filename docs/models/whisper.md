@@ -101,7 +101,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Translation
 
-Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language.
+Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation.
 
 ```sh
 multimodal run whisper-large-v3-turbo spanish.wav --language es --task translate

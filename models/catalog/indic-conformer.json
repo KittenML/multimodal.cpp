@@ -111,5 +111,5 @@
       }
     }
   },
-  "features": {"transcription": "now", "language": "partial", "ctc": "now", "rnnt": "partial", "timestamps": "partial"}
+  "features": {"live_microphone": "planned", "transcription": "now", "language": "partial", "ctc": "now", "rnnt": "partial", "timestamps": "partial"}
 }

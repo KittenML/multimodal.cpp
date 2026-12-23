@@ -63,7 +63,7 @@ endif()
 add_test(NAME mm_header_c_test COMMAND mm_header_c_test)
 set_tests_properties(mm_header_c_test PROPERTIES LABELS cpu)
 
-if(MM_BUILD_SERVER AND NOT WIN32)
+if(MM_BUILD_SERVER)
   find_package(nlohmann_json 3.10 REQUIRED)
   mm_add_test(mm_recording_length_test SOURCES recording_length_test.cc
     LIBS mm_core_iface nlohmann_json::nlohmann_json Threads::Threads LABELS cpu)
@@ -86,6 +86,9 @@ if(Python3_Interpreter_FOUND)
       "${CMAKE_CURRENT_SOURCE_DIR}/test_safetensors_to_gguf_cli.py")
     set_tests_properties(mm_cohere_converter_cli PROPERTIES LABELS cpu TIMEOUT 30)
   endif()
+  add_test(NAME mm_nemotron_converter COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_convert_nemotron_asr_gguf.py")
+  set_tests_properties(mm_nemotron_converter PROPERTIES LABELS cpu TIMEOUT 30)
   add_test(NAME mm_cohere_text_tables COMMAND Python3::Interpreter -I
     "${PROJECT_SOURCE_DIR}/tools/gen_cohere_text_tables.py" --check)
   set_tests_properties(mm_cohere_text_tables PROPERTIES LABELS cpu SKIP_RETURN_CODE 77)
@@ -117,6 +120,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)
+  add_test(NAME mm_package_release COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_package_release.py")
+  set_tests_properties(mm_package_release PROPERTIES LABELS cpu)
   if(UNIX)
     add_test(NAME mm_install_script COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/test_install_sh.py")
@@ -128,6 +134,11 @@ if(Python3_Interpreter_FOUND)
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>"
       "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
     set_tests_properties(multimodal_runner_lifetime PROPERTIES LABELS cpu TIMEOUT 30)
+    if(TARGET mm_model_stub)
+      add_test(NAME multimodal_listen COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/listen.py"
+        "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:multimodal-server>")
+      set_tests_properties(multimodal_listen PROPERTIES LABELS cpu TIMEOUT 60)
+    endif()
   endif()
   if(TARGET multimodal-server AND TARGET mm_model_stub AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME mm_asr_text COMMAND Python3::Interpreter

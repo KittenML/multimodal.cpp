@@ -72,6 +72,11 @@
       "max": 100,
       "flag": "--steps"
     },
+    "embed_settings": {
+      "type": "bool",
+      "server": "embed_settings",
+      "default": true
+    },
     "seed": {
       "type": "int",
       "server": "seed",

@@ -123,11 +123,13 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     res.keep_alive(false);
     if (target == "/health") {
       res.body() = R"({"status":"ok"})";
+    } else if (target == "/v1/device") {
+      std::ofstream(state / ("device-" + id), std::ios::app) << req.body() << '\n';
     } else if (input == "reject") {
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
-    } else if (input == "fail" || input == "memory") {
-      if (input == "memory") std::cerr << "cudaMalloc failed: out of memory\n";
+    } else if (input == "fail" || input == "memory" || (body.is_object() && body.value("prompt", json()) == "memory")) {
+      if (input != "fail") std::cerr << "cudaMalloc failed: out of memory\n";
       res.result(http::status::internal_server_error);
       res.body() = R"({"error":{"message":"decode failed","code":"media_generation_failed"}})";
     } else {
@@ -178,12 +180,15 @@ int main(int argc, char** argv) {
         throw std::runtime_error("unexpected argument " + arg);
     }
     std::ifstream file(config);
-    const std::string id = json::parse(file).at("models").at(0).at("name").get<std::string>();
+    const auto model = json::parse(file).at("models").at(0);
+    if (model.contains("options") && !model["options"].is_object()) throw std::runtime_error("options is not a JSON object");  // as in runners
+    const std::string id = model.at("name").get<std::string>();
     const char* dir = std::getenv("MM_SERVE_TEST_STATE");
     if (!dir) throw std::runtime_error("missing MM_SERVE_TEST_STATE");
     const fs::path state(dir);
     std::ofstream(state / ("start-" + id), std::ios::app) << port << '\n';
     if (const char* keep = std::getenv("ED_LTX_KEEP_LOADED")) std::ofstream(state / "keep-loaded") << keep;
+    if (const char* visible = std::getenv("CUDA_VISIBLE_DEVICES")) std::ofstream(state / ("visible-" + id), std::ios::app) << visible << '\n';
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const char* crash = std::getenv("MM_SERVE_TEST_CRASH");
