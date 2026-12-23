@@ -723,6 +723,30 @@ def image_form(router):
     print("Image edit uploads reach the runner as JSON")
 
 
+def client_gone(router):
+    speech(router)
+    conn = http.client.HTTPConnection("127.0.0.1", router.port, timeout=0.5)
+    with closing(conn):
+        conn.request("POST", SPEECH, json.dumps({"model": VOICE, "input": "slow"}),
+                     {"Content-Type": "application/json"})
+        try:
+            conn.getresponse()
+        except socket.timeout:
+            pass
+        else:
+            raise AssertionError("the runner answered before the client left")
+    try:
+        deadline = time.monotonic() + 3
+        while "status=499" not in router.log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        log = router.log.read_text()
+    finally:
+        (router.state / "release").touch()
+    assert "status=499" in log and "status=503" not in log, log
+    speech(router)
+    print("A client that left before the reply was logged as 499, not as a runner failure")
+
+
 def ws_frame(stream):
     head = stream.read(2)
     assert len(head) == 2, f"short WebSocket frame header {head!r}"
@@ -824,6 +848,7 @@ def main():
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "ps_other_server": (ps_other_server, [], {}),
+        "client_gone": (client_gone, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
     }
     check, args, options = checks[case]
