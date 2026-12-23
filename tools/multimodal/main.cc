@@ -97,7 +97,7 @@ constexpr std::string_view help =
     "  --stream            -o FILE|-\n\n"
     "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
-    "  --max-memory 24GB   --models a,b\n\n"
+    "  --max-memory 24GB   --models a,b       --no-ui\n\n"
     "Output options: --json  -v, --verbose  -q, --quiet\n"
     "Other: -h, --help  --version\n";
 

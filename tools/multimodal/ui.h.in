@@ -1,0 +1,13 @@
+#pragma once
+
+// The page of `multimodal serve` (tools/multimodal/ui).
+inline constexpr unsigned char mm_ui_html[] = {
+@MM_UI_HTML@};
+inline constexpr unsigned char mm_ui_css[] = {
+@MM_UI_CSS@};
+inline constexpr unsigned char mm_ui_js[] = {
+@MM_UI_JS@};
+inline constexpr unsigned char mm_ui_font[] = {
+@MM_UI_FONT@};
+inline constexpr unsigned char mm_ui_kitten[] = {
+@MM_UI_KITTEN@};

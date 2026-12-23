@@ -1,0 +1,711 @@
+// The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
+const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
+const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const KIND = {speech: "Speech", transcription: "Transcription", image: "Image", video: "Video"};
+const ICON = {
+  speech: "M4 12h2m3-5v10m3-13v16m3-12v8m3-4h2", transcription: "M5 7h14M5 12h14M5 17h9", image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4", video: "M4 6h11v12H4zM15 10l5-3v10l-5-3z",
+  models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9", down: "M7 10l5 5 5-5", settings: "M4 8h9m4 0h3M4 16h3m4 0h9M15 5.5v5M9 13.5v5", record: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4",
+  send: "M12 19V5M6 11l6-6 6 6", again: "M4 12a8 8 0 1 0 3-6.2M4 4v5h5", edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", save: "M12 4v11m-5-4l5 5 5-5M5 20h14", code: "M8 7l-5 5 5 5M16 7l5 5-5 5", bin: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
+  play: "M8 5l11 7-11 7z", pause: "M7 5h4v14H7zM13 5h4v14h-4z", stop: "M7 7h10v10H7z",
+};
+const icon = (name, full = ["play", "pause", "stop"].includes(name)) => `<svg class="i ${full ? "full" : ""}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[name]}"/></svg>`;
+const store = {get: key => { try { return localStorage.getItem(key); } catch { return null; } }, set: (key, value) => { try { localStorage.setItem(key, value); } catch { /* private window */ } }};
+// Every voice has a colour and a small wave of its own. Its results wear the same colour.
+const TONES = 8;
+const letters = name => [...name].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7);
+const glyph = name => { let n = letters(name); const bars = Array.from({length: 7}, (_, i) => { n = (n * 1103515245 + 12345) >>> 0; const h = 2 + (n >>> 16) % 8 * (i % 6 ? 1 : .5); return `M${i * 5 + 3} ${12 - h}v${2 * h}`; }); return `<svg class="glyph" viewBox="0 0 36 24" aria-hidden="true">${bars.map(d => `<path d="${d}"/>`).join("")}</svg>`; };
+const title = text => text[0].toUpperCase() + text.slice(1);
+
+const S = {
+  page: "create", models: new Map(), manifests: {}, pulls: {}, loaded: null, picked: {}, values: {}, model: store.get("speech-model"), format: "wav", ref: null, refText: "",
+  takes: [], shown: 50, on: null, job: null, after: null, problem: null, asking: null, find: "", filter: "all", view: "Command", menu: null,
+};
+const KEEP = 500; // results kept in this browser
+
+async function api(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(path, options.body ? {...options, method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(options.body)} : options);
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+    throw {message: "The server is not answering.", hint: "Start it again with multimodal serve."};
+  }
+  if (response.ok) return response;
+  const {error} = await response.json().catch(() => ({}));
+  throw error ?? {message: `The server answered HTTP ${response.status}.`, hint: ""};
+}
+
+// Models and precisions
+const list = kind => [...S.models.values()].filter(m => m.kind === kind);
+const has = (id, tag) => S.models.get(id).pulled_precisions.includes(tag);
+const usable = m => m.precisions.filter(p => p.available && !p.needs_conversion);
+function tagOf(id) {
+  const m = S.models.get(id), first = m.default_precision, picked = m.precisions.find(p => p.id === S.picked[id])?.id;
+  return picked ?? (!first || has(id, first) ? first : m.pulled_precisions.find(tag => m.precisions.some(p => p.id === tag && p.available)) ?? first) ?? m.precisions[0].id;
+}
+const keyOf = id => `${id}:${tagOf(id)}`;
+const precisionOf = id => S.models.get(id).precisions.find(p => p.id === tagOf(id));
+const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(bytes / 1e6)) + " MB";
+const load = p => p.download_bytes ? `Download ${size(p.download_bytes)}` : "Download";
+const manifest = async id => S.manifests[id] ??= await (await api("/v1/models/" + encodeURIComponent(id))).json();
+let refreshing = null;
+const refresh = () => refreshing ??= (async () => {
+  try {
+    const {data} = await (await api("/v1/models")).json();
+    S.models = new Map(data.map(m => [m.id, m]));
+    if (S.models.get(S.model)?.kind !== "speech") S.model = (list("speech").find(m => m.pulled) ?? S.models.get("kokoro") ?? list("speech")[0])?.id;
+    if (S.model) await manifest(S.model);
+    $("#offline").hidden = true;
+  } catch { $("#offline").hidden = false; }
+  refreshing = null;
+})();
+async function choose(id) {
+  S.problem = null;
+  try { await manifest(id); } catch (error) { S.problem = error; return; }
+  S.model = id;
+  store.set("speech-model", id);
+}
+
+// Downloads and loaded models belong to the server. This only follows them, so a reload or a second tab shows the same.
+let events = null;
+function follow() {
+  events?.close();
+  events = new EventSource("/v1/events");
+  let lost = false;
+  events.onopen = async () => {
+    const {model} = S;
+    S.pulls = {}; // the server sends its downloads next, and a restarted one has none
+    if (lost) S.after = null;
+    lost = false;
+    await refresh();
+    if (S.model !== model || !$("#voices").firstChild) drawVoices();
+    drawPulls();
+  };
+  events.onerror = () => { lost = true; $("#offline").hidden = false; };
+  events.onmessage = async ({data}) => {
+    const event = JSON.parse(data);
+    if (event.type === "loaded") { S.loaded = event; return drawMemory(); }
+    if (event.type !== "pull") return;
+    const before = S.pulls[event.model];
+    S.pulls[event.model] = event;
+    if (before?.state === event.state) return progress(event);
+    if (event.state === "done") await refresh();
+    drawPulls();
+    if (event.model !== S.after || active(event)) return;
+    S.after = null;
+    if (event.state === "done" && !S.job && keyOf(S.model) === event.model) speak();
+  };
+}
+const active = pull => pull && ["queued", "downloading", "cancelling"].includes(pull.state);
+const share = pull => pull.total ? pull.done / pull.total : 0;
+const got = pull => pull.state === "queued" ? "Waiting" : pull.state === "cancelling" ? "Stopping" : !pull.total ? size(pull.done) : pull.done >= pull.total ? "Checking" : `${size(pull.done)} of ${size(pull.total)}`;
+const pulling = (key, job) => `<progress data-pull-of="${esc(key)}" value="${share(job)}" aria-label="Download"></progress><span data-pull-of="${esc(key)}">${got(job)}</span>`;
+function progress(pull) {
+  for (const el of $$("[data-pull-of]")) {
+    if (el.dataset.pullOf !== pull.model) continue;
+    if (el.tagName === "PROGRESS") el.value = share(pull); else el.textContent = got(pull);
+  }
+}
+async function pull(key, cancel) {
+  try {
+    const reply = await (await api("/v1/models/pull" + (cancel ? "/cancel" : ""), {body: {model: key}})).json(), now = S.pulls[key];
+    // The event stream may already have reported something newer than this reply.
+    if (cancel ? active(now) : !(now?.attempt >= reply.attempt)) S.pulls[key] = reply;
+  } catch (error) {
+    if (cancel) return; // it had just ended
+    S.pulls[key] = {model: key, state: "failed", error};
+  }
+  drawPulls();
+}
+async function unload(key) {
+  const {busy} = await (await api("/v1/models/unload", {body: {model: key}})).json();
+  if (busy.length) throw {message: "This model is still working.", hint: "Stop it or wait, then try again."};
+}
+async function remove(key) {
+  const path = "/v1/models/" + encodeURIComponent(key);
+  try {
+    await api(path, {method: "DELETE"}).catch(async error => {
+      if (error.code !== "model_loaded") throw error;
+      await unload(key);
+      await api(path, {method: "DELETE"});
+    });
+    delete S.pulls[key];
+    note(`Deleted ${key}.`);
+  } catch (error) { S.pulls[key] = {model: key, state: "failed", error}; }
+  S.asking = null;
+  await refresh();
+  drawPulls();
+  if (document.activeElement === document.body) document.getElementById("b-" + key)?.focus({preventScroll: true});
+}
+const problem = error => `<p class="problem"><b>${esc(error.message)}</b>${esc(error.hint ?? "")}</p>`;
+
+// Settings of the chosen model
+const LABEL = {cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", duration_sec: "Length in seconds"};
+const FIRST = ["language", "speed", "instructions"];
+const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
+const label = name => LABEL[name] ?? title(name).replaceAll("_", " ");
+const voiceName = voice => { const m = /^([a-z])([fm])_(.+)$/.exec(voice); return m && REGION[m[1]] ? [title(m[3]), REGION[m[1]]] : [title(voice), ""]; };
+// Some models name no default voice: the first one is chosen, and its card shows it.
+const value = (m, name) => S.values[m.id]?.[name] ?? m.params[name].default ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
+const isRefText = param => param.server === "reference_text";
+const refRole = m => Object.keys(m.inputs).find(role => m.inputs[role].server === "reference_audio_b64");
+const refRequired = m => !m.tasks.includes("tts");
+// Qwen3-TTS needs the words spoken in the recording, or this setting, which copies the sound of the voice alone.
+const SOUND_ONLY = "x_vector_only";
+const soundOnly = m => SOUND_ONLY in m.params && S.ref && !S.refText;
+const streams = m => m.precisions[tagOf(m.id)]?.stream ?? m.outputs.stream;
+const voices = m => m.params.voice?.values?.length > 1 ? m.params.voice.values : [];
+function field(m, name) {
+  const p = m.params[name], v = value(m, name), at = `id="f-${name}" data-param="${name}"`;
+  if (p.values?.length === 1) return "";
+  if (p.type === "bool") return `<label class="check"><input type="checkbox" ${at} ${v ? "checked" : ""}> ${esc(label(name))}</label>`;
+  if (p.values) return `<label>${esc(label(name))}<select ${at}>${p.values.map(x => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>`;
+  if (p.type === "float" && p.default != null && p.min != null && p.max <= 10) return `<label><span>${esc(label(name))} <output>${v}</output></span><input type="range" ${at} min="${p.min}" max="${p.max}" step="0.05" value="${v}"></label>`;
+  if (p.type === "int" || p.type === "float") return `<label>${esc(label(name))}<input type="number" ${at} step="${p.type === "int" ? 1 : "any"}" min="${p.min ?? ""}" max="${p.max > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : p.max ?? ""}" value="${v}" placeholder="Automatic"></label>`;
+  return `<label>${esc(label(name))}<input type="text" ${at} value="${esc(v)}" placeholder="${name === "language" ? "Automatic" : "Optional"}"></label>`;
+}
+const formats = m => m.outputs.formats.filter(f => f !== "pcm");
+const formatOf = m => formats(m).includes(S.format) ? S.format : formats(m)[0];
+// What the user set, by parameter name. With `all`, the catalog defaults too, as `multimodal run` sends them.
+function params(m, all) {
+  const out = {};
+  for (const [name, p] of Object.entries(m.params)) {
+    const v = isRefText(p) ? S.ref && S.refText : value(m, name);
+    if (v === "" || v == null || v === false && !p.default || (!all && v === p.default)) continue;
+    out[name] = p.type === "int" || p.type === "float" ? Number(v) : v;
+  }
+  if (soundOnly(m)) out[SOUND_ONLY] = true;
+  return out;
+}
+// The request of a result, for a terminal or a program
+const quote = text => /^[\w.:/+-]+$/.test(text) ? text : !/['\n]/.test(text) && !navigator.userAgent.includes("Windows") ? `'${text}'` : `"${String(text).replace(/["\\$`]/g, "\\$&")}"`;
+function command(take, m) {
+  if (S.view === "Command") {
+    const options = Object.entries(take.set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
+    if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
+    return ["multimodal run", take.key, quote(take.text), ...options, "-o", "speech." + take.format].join(" ");
+  }
+  const body = {model: take.key, input: take.text, response_format: take.format};
+  for (const [name, v] of Object.entries(take.set)) {
+    const path = (m.params[name]?.server || name).split(".");
+    if (path.length > 1) (body.control ??= {})[path[1]] = v; else body[path[0]] = v;
+  }
+  if (take.ref) body.reference_audio_b64 = "...";
+  return `curl ${location.origin}/v1/audio/speech -H 'Content-Type: application/json' -d '${JSON.stringify(body).replaceAll("'", "'\\''")}' -o speech.${take.format}`;
+}
+
+// Results stay in this browser, on disk: the list holds text and wave heights, and a sound is read when it is played.
+const disk = new Promise(done => {
+  try {
+    const open = indexedDB.open("multimodal", 1);
+    open.onupgradeneeded = () => { open.result.createObjectStore("takes", {keyPath: "id"}); open.result.createObjectStore("sounds"); };
+    open.onsuccess = () => done(open.result);
+    open.onerror = open.onblocked = () => done(null);
+  } catch { done(null); }
+});
+const unsaved = new Map(); // sounds the browser would not keep
+async function records(mode, work) {
+  const db = await disk;
+  if (!db) throw Error("no storage");
+  return new Promise((done, fail) => {
+    const change = db.transaction(["takes", "sounds"], mode), result = work(change.objectStore("takes"), change.objectStore("sounds"));
+    change.oncomplete = () => done(result?.result);
+    change.onerror = change.onabort = () => fail(change.error);
+  });
+}
+async function keep(take, sound) {
+  const old = S.takes.filter(t => t.done).slice(0, -KEEP);
+  S.takes = S.takes.filter(t => !old.includes(t));
+  for (const t of old) row(t)?.remove();
+  try {
+    await records("readwrite", (takes, sounds) => { for (const t of old) { takes.delete(t.id); sounds.delete(t.id); } takes.put(take); sounds.put(sound, take.id); });
+  } catch { unsaved.set(take.id, sound); note("The browser could not keep this result. Save it if you need it."); }
+}
+const soundOf = async take => unsaved.get(take.id) ?? await records("readonly", (_, sounds) => sounds.get(take.id));
+
+// Sound. A stream is scheduled piece by piece as it arrives. Afterwards one player reads the stored file.
+const RATE = 24000; // for recordings; speech models take 24 kHz references
+const audio = new Audio();
+const live = {ctx: null, nodes: new Set(), take: null, next: 0, start: 0};
+const now = {take: null, url: ""};
+function openLive(rate) {
+  if (live.ctx?.sampleRate !== rate) { live.ctx?.close(); live.ctx = new AudioContext({sampleRate: rate}); }
+  live.ctx.resume();
+}
+function endLive() {
+  const {take} = live;
+  for (const node of live.nodes) { node.onended = null; node.stop(); }
+  live.nodes.clear();
+  live.take = null;
+  live.ctx?.suspend();
+  if (take) mark(take);
+}
+function hear(take, samples, at) { // `at`: seconds already received
+  if (live.take !== take) return; // the user plays something else now; this one plays from its file when it is done
+  const {ctx} = live, buffer = ctx.createBuffer(1, samples.length, take.rate), node = ctx.createBufferSource();
+  buffer.copyToChannel(samples, 0);
+  node.buffer = buffer;
+  node.connect(ctx.destination);
+  const when = Math.max(ctx.currentTime + .04, live.next);
+  node.start(when);
+  live.next = when + samples.length / take.rate;
+  live.start = when - at;
+  live.nodes.add(node);
+  node.onended = () => { live.nodes.delete(node); if (!live.nodes.size && take.done) endLive(); };
+}
+const position = take => live.take === take ? Math.min(take.seconds, Math.max(0, live.ctx.currentTime - live.start)) : now.take === take ? audio.currentTime : 0;
+const playing = take => live.take === take ? live.ctx.state === "running" : now.take === take && !audio.paused;
+async function play(take, at = 0) {
+  endLive();
+  if (now.take !== take) {
+    const last = now.take, sound = await soundOf(take).catch(() => null);
+    if (!sound) return note("This sound is no longer in the browser.");
+    audio.pause();
+    URL.revokeObjectURL(now.url);
+    now.take = take;
+    audio.src = now.url = URL.createObjectURL(sound);
+    if (last) mark(last);
+  }
+  if (at !== audio.currentTime) audio.currentTime = at;
+  audio.play().catch(error => { if (error.name === "NotSupportedError") note(`This browser cannot play ${take.format.toUpperCase()}. Save the file instead.`); });
+}
+function toggle(take) {
+  if (live.take === take) { if (playing(take)) live.ctx.suspend().then(() => mark(take)); else live.ctx.resume().then(() => mark(take)); }
+  else if (playing(take)) audio.pause();
+  else if (take.done) play(take, now.take === take && !audio.ended ? audio.currentTime : 0);
+  else note("It can play again when it is finished.");
+}
+audio.onplay = audio.onpause = audio.onended = () => { if (now.take) mark(now.take); };
+
+const wavHeader = (bytes, rate) => {
+  const view = new DataView(new ArrayBuffer(44)), text = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); view.setUint32(4, 36 + bytes, true); text(8, "WAVEfmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, bytes, true);
+  return view.buffer;
+};
+function measure(meter, samples) { // one height for every 20 ms
+  for (const s of samples) {
+    meter.peak = Math.max(meter.peak, Math.abs(s));
+    if (++meter.count % meter.every === 0) { meter.heights.push(meter.peak); meter.peak = 0; }
+  }
+}
+const BARS = 160;
+function squeeze(heights) { // grows from the left until the player is full, then each bar covers more sound
+  const n = Math.min(BARS, heights.length), per = heights.length / n;
+  return Array.from({length: n}, (_, i) => +Math.max(...heights.slice(Math.floor(i * per), Math.max(Math.floor((i + 1) * per), Math.floor(i * per) + 1))).toFixed(2));
+}
+
+async function speak(text = $("#text").value.trim()) {
+  if (S.job || !S.model) return;
+  const m = await manifest(S.model), key = keyOf(m.id), role = refRole(m), format = formatOf(m);
+  if (!text) return $("#text").focus();
+  S.problem = role && refRequired(m) && !S.ref ? {message: "This model copies a voice.", hint: "Choose a recording of the voice first."} : null;
+  if (S.problem) return drawDock();
+  const stream = format === "wav" && streams(m), rate = m.outputs.sample_rate, stop = new AbortController(), began = performance.now();
+  const body = {model: key, prompt: text, params: {...params(m, true), ...(stream ? {stream: true, response_format: "pcm"} : {response_format: format})}};
+  if (S.ref && role) {
+    body.inputs = {[role]: S.ref.base64};
+    const textRole = Object.keys(m.inputs).find(name => isRefText(m.inputs[name]));
+    if (S.refText && textRole && !Object.values(m.params).some(isRefText)) body.inputs[textRole] = base64(new TextEncoder().encode(S.refText));
+  }
+  const voice = voices(m).length ? voiceName(value(m, "voice"))[0] : role && S.ref ? `Voice from ${S.ref.name}` : "";
+  const tone = (voices(m).length ? voices(m).indexOf(value(m, "voice")) : letters(role && S.ref ? S.ref.name : m.id)) % TONES;
+  const take = {tone, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), text, key, model: m.id, name: m.name, voice, set: params(m), values: {...S.values[m.id]}, ref: role && S.ref ? S.ref.name : "", format, rate, seconds: 0, bars: [], done: false};
+  const meter = {heights: [], peak: 0, count: 0, every: Math.round(rate / 50)}, parts = [];
+  audio.pause();
+  endLive();
+  openLive(rate);
+  if (stream) { live.take = take; live.next = 0; }
+  S.job = {stop, began, take, cold: false};
+  S.takes.push(take);
+  $("#text").value = "";
+  grow();
+  addTake(take);
+  drawDock();
+  api("/v1/models/loaded").then(r => r.json()).then(({data}) => { if (S.job?.take === take) S.job.cold = take.cold = !data.some(x => x.id === key && x.state !== "loading"); }, () => {});
+  try {
+    const response = await api("/v1/generate", {body, signal: stop.signal});
+    let sound;
+    if (stream) {
+      let odd = new Uint8Array(0);
+      for (const reader = response.body.getReader();;) {
+        const {value: bytes, done} = await reader.read();
+        if (done) break;
+        const all = new Uint8Array(odd.length + bytes.length);
+        all.set(odd); all.set(bytes, odd.length);
+        const pcm = new Int16Array(all.buffer.slice(0, all.length & ~1)), samples = Float32Array.from(pcm, s => s / 32768);
+        odd = all.slice(all.length & ~1);
+        if (!pcm.length) continue;
+        take.first ??= performance.now() - began;
+        hear(take, samples, meter.count / rate);
+        parts.push(pcm);
+        measure(meter, samples);
+        take.seconds = meter.count / rate;
+        take.bars = squeeze(meter.heights);
+        if (parts.length === 1) select(take); else if (S.on === take.id) wave(take);
+      }
+      sound = new Blob([wavHeader(meter.count * 2, rate), ...parts], {type: "audio/wav"});
+    } else {
+      sound = await response.blob();
+      try {
+        const heard = await live.ctx.decodeAudioData(await sound.arrayBuffer());
+        meter.every = Math.round(heard.sampleRate / 50);
+        measure(meter, heard.getChannelData(0));
+        take.seconds = heard.duration;
+        take.bars = squeeze(meter.heights);
+      } catch { take.bars = [0]; } // a file type this browser cannot open can still be saved
+    }
+    if (!sound.size || stream && !meter.count) throw {message: "The model returned no sound.", hint: "Try a longer text."};
+    take.took = performance.now() - began;
+    take.done = true;
+    await keep(take, sound);
+    if (!stream) { select(take); play(take); } else if (!live.nodes.size) endLive();
+  } catch (error) {
+    endLive();
+    drop(take);
+    if (!$("#text").value) { $("#text").value = text; grow(); }
+    if (error.name !== "AbortError") S.problem = error.message ? error : {message: String(error), hint: ""};
+  }
+  S.job = null;
+  if (take.done) { drawTake(take); if (S.on === take.id) drawPlayer(); }
+  drawDock();
+}
+const base64 = bytes => { let text = ""; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(text); };
+async function useRecording(file) {
+  S.problem = null;
+  try {
+    // Any format the browser can play becomes the 16-bit mono WAV that the models take.
+    const sound = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await file.arrayBuffer());
+    if (sound.duration > 90) throw {message: "That recording is too long.", hint: "Use 5 to 30 seconds of one person speaking."};
+    const channels = Array.from({length: sound.numberOfChannels}, (_, c) => sound.getChannelData(c));
+    const pcm = Int16Array.from({length: sound.length}, (_, i) => Math.max(-32768, Math.min(32767, Math.round(channels.reduce((sum, c) => sum + c[i], 0) / channels.length * 32768))));
+    S.ref = {name: file.name, seconds: sound.duration, base64: base64(new Uint8Array(await new Blob([wavHeader(pcm.length * 2, RATE), pcm]).arrayBuffer()))};
+  } catch (error) { S.problem = error.hint ? error : {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; }
+  drawDock();
+  drawVoices();
+}
+
+// Results: a list, and one player for the chosen one
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const path = bars => bars.map((v, i) => { const h = Math.max(.5, Math.min(1, v * 1.25) * 18); return `M${i * 4 + 2} ${20 - h}V${20 + h}`; }).join("");
+const facts = take => [take.first && `first sound ${(take.first / 1000).toFixed(1)} s`, take.took && `made in ${(take.took / 1000).toFixed(1)} s`].filter(Boolean).join(", ");
+const who = take => [take.voice, take.name].filter(Boolean).join(", ");
+const row = take => document.getElementById("t-" + take.id);
+const current = () => S.takes.find(t => t.id === S.on);
+const face = take => take.bars.length ? icon(playing(take) ? "pause" : "play") : glyph(who(take));
+const takeHTML = take => `<button type="button" class="round" data-tool="play" aria-label="Play" ${take.bars.length ? "" : "disabled"}>${face(take)}</button><button type="button" class="pick" data-tool="select"><span>${esc(take.text)}</span><small>${esc(who(take))}</small></button><time>${take.done ? clock(take.seconds) : ""}</time>`;
+const element = take => { const el = document.createElement("li"); el.className = "take" + (take.bars.length ? "" : " wait"); el.id = "t-" + take.id; el.dataset.tone = take.tone; el.innerHTML = takeHTML(take); if (take.id === S.on) el.setAttribute("aria-current", "true"); return el; };
+function drawTake(take) {
+  const el = row(take), focus = el?.contains(document.activeElement) && document.activeElement.dataset.tool;
+  if (!el) return;
+  el.classList.toggle("wait", !take.bars.length);
+  el.innerHTML = takeHTML(take);
+  if (focus) $(`[data-tool="${focus}"]`, el)?.focus({preventScroll: true});
+}
+function addTake(take) {
+  $("#takes").prepend(element(take));
+  $("#results").scrollTop = 0;
+  drawEmpty();
+  tick();
+}
+function drawTakes() {
+  const shown = S.takes.slice(-S.shown).reverse();
+  $("#takes").replaceChildren(...shown.map(element));
+  $("#earlier").hidden = shown.length === S.takes.length;
+  drawEmpty();
+}
+function drawEmpty() { $("#empty").hidden = S.takes.length > 0; }
+function drop(take) {
+  S.takes = S.takes.filter(t => t !== take);
+  row(take)?.remove();
+  if (S.on === take.id) select(S.takes.at(-1));
+  drawEmpty();
+}
+function select(take) {
+  S.on = take?.id;
+  S.asking = null;
+  for (const el of $$(".take[aria-current]")) el.removeAttribute("aria-current");
+  if (take) { row(take)?.setAttribute("aria-current", "true"); drawTake(take); }
+  drawPlayer();
+}
+const tool = (name, text, more = "") => `<button type="button" id="tool-${name}" data-tool="${name}" title="${text}" aria-label="${text}" ${more}>${icon(name)}</button>`;
+function drawPlayer() {
+  const take = current(), el = $("#player");
+  el.hidden = !take?.bars.length;
+  if (el.hidden) return;
+  el.dataset.tone = take.tone;
+  const line = `<svg viewBox="0 0 ${(take.done ? take.bars.length : BARS) * 4} 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="${path(take.bars)}"/></svg>`;
+  swap(el, `<button type="button" class="round" id="tool-play" data-tool="play"></button><div class="wave" id="seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="${take.seconds.toFixed(1)}">${line}${line}</div><time></time>`
+    + (!take.done ? `<div class="tools"></div>` : S.asking === take.id ? `<div class="tools"><span>Delete it?</span><button type="button" class="chip danger" data-tool="delete">Delete</button><button type="button" class="chip" id="tool-keep" data-tool="keep">Keep</button></div>`
+      : `<div class="tools">${tool("again", "Say it again")}${tool("edit", "Edit the text")}${tool("save", `Save ${take.format.toUpperCase()}`)}${tool("code", "Command and API request", `data-menu="code" aria-haspopup="dialog" aria-expanded="${S.menu === "code"}"`)}${tool("bin", "Delete")}</div>`)
+    + `<p>${esc(who(take))}<span>${facts(take) && ", " + facts(take)}</span></p>`);
+  mark(take);
+}
+function mark(take) { // the parts that change when it starts or stops
+  const small = row(take)?.querySelector(".round");
+  if (small) { small.innerHTML = face(take); small.setAttribute("aria-label", playing(take) ? "Pause" : "Play"); }
+  if (S.on === take.id && !$("#player").hidden) { const big = $("#tool-play"); big.innerHTML = face(take); big.setAttribute("aria-label", playing(take) ? "Pause" : "Play"); place(take); }
+  tick();
+}
+function place(take) {
+  const bar = $("#seek"), time = $("#player time"), at = position(take), text = `${clock(at)} / ${clock(take.seconds)}`;
+  if (S.on !== take.id || !bar) return;
+  // While a stream grows, its bars fill only part of the player.
+  bar.style.setProperty("--at", (take.seconds ? at / take.seconds * (take.done ? 100 : take.bars.length / BARS * 100) : 0) + "%");
+  if (time.textContent !== text) { time.textContent = text; bar.setAttribute("aria-valuenow", at.toFixed(1)); bar.setAttribute("aria-valuetext", text); }
+}
+const wave = take => { for (const p of $$("#seek path")) p.setAttribute("d", path(take.bars)); };
+let frame = 0;
+const tick = () => { frame ||= requestAnimationFrame(step); };
+function step() {
+  frame = 0;
+  const {job} = S, wait = job && !job.take.bars.length && row(job.take)?.querySelector("small");
+  if (wait) { const text = `${job.cold ? "Loading the model" : "Making speech"}, ${Math.floor((performance.now() - job.began) / 1000)} s`; if (wait.textContent !== text) wait.textContent = text; }
+  const take = live.take ?? now.take;
+  if (take) place(take);
+  if (wait || take && playing(take)) tick();
+}
+
+// The box
+const box = $("#text");
+function grow() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 320) + "px"; }
+const chip = (menu, inner, text) => `<button type="button" class="chip" id="c-${menu}" data-menu="${menu}" aria-haspopup="dialog" aria-expanded="${S.menu === menu}" ${text ? `aria-label="${text}" title="${text}"` : ""}>${inner}</button>`;
+function drawDock() {
+  const m = S.manifests[S.model];
+  if (!m) { $("#alert").innerHTML = S.problem ? problem(S.problem) : ""; return; }
+  const key = keyOf(m.id), p = precisionOf(m.id), job = S.pulls[key], bar = $("#bar"), inside = bar.contains(document.activeElement);
+  swap(bar, chip("model", `<span>${esc(m.name)}</span>${icon("down")}`) + chip("settings", icon("settings"), "Settings")
+    + (S.job ? `<button type="button" class="round end" id="go" data-act="stop" aria-label="Stop" title="Stop">${icon("stop")}</button>`
+      : active(job) ? `<div class="load end">${pulling(key, job)}<button type="button" class="chip" id="go" data-cancel="${esc(key)}">Cancel</button></div>`
+      : has(m.id, tagOf(m.id)) ? `<button type="button" class="round end" id="go" data-act="speak" aria-label="Speak" title="Speak">${icon("send")}</button>`
+      : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-speak">${icon("save")}${load(p)}</button>` : ""));
+  if (inside && document.activeElement === document.body) $("#go")?.focus({preventScroll: true});
+  const failed = S.problem ?? (job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint: `See: multimodal show ${m.id}`} : null);
+  $("#alert").innerHTML = failed ? problem(failed) : "";
+}
+function drawVoices() {
+  const m = S.manifests[S.model], all = m ? voices(m) : [], words = m && [...Object.values(m.params), ...Object.values(m.inputs)].some(isRefText);
+  const copy = m && refRole(m) ? `<h2>Voice to copy${refRequired(m) ? "" : ", if you want one"}</h2>${S.ref
+    ? `<div class="ref">${icon("record")}<span>${esc(S.ref.name)}, ${S.ref.seconds.toFixed(1)} s</span><button type="button" class="chip" data-act="unref">Remove</button></div>`
+    : `<label class="ref" id="drop">${icon("record")}<span>Drop a recording here, or choose a file. 5 to 30 seconds of one person works best.</span><input type="file" id="ref" accept="audio/*"></label>`}${S.ref && words ? `<label class="words">Words spoken in it<input type="text" id="ref-text" value="${esc(S.refText)}" placeholder="Optional. Makes the copy closer"></label>` : ""}` : "";
+  swap($("#voices"), copy + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div>` : ""));
+}
+const drawBox = () => { drawDock(); drawVoices(); };
+const menu = $("#menu");
+const MENU = {
+  model() {
+    const all = list("speech").filter(m => m.pulled || usable(m).length), item = m => `<button type="button" data-pick="${esc(m.id)}" aria-pressed="${m.id === S.model}"><b>${esc(m.name)}</b><small>${m.pulled ? "" : size(precisionOf(m.id).download_bytes ?? 0)}</small></button>`;
+    const part = (name, models) => models.length ? `<h2>${name}</h2>${models.map(item).join("")}` : "";
+    return part("On this computer", all.filter(m => m.pulled)) + part("Download first", all.filter(m => !m.pulled));
+  },
+  code() {
+    const take = current(), m = S.manifests[take.model];
+    return `<div class="cmd"><div>${["Command", "API"].map(view => `<button type="button" data-view="${view}" aria-pressed="${view === S.view}">${view}</button>`).join("")}<button type="button" data-act="copy">Copy</button></div><pre tabindex="0">${esc(command(take, m))}</pre></div>`;
+  },
+  memory() {
+    const {models} = S.loaded;
+    return `<div class="fields">${models.length ? `<h2>Main memory in use</h2>${models.map(x => `<p>${esc(S.models.get(x.id.split(":")[0])?.name ?? x.id)}<small>${x.ram_gb ? size(x.ram_gb * 1e9) : esc(x.state)}</small></p>`).join("")}<p class="dim">A graphics card's own memory is not counted. A model you stop using unloads by itself.</p>` : "<p>No model is loaded. One loads when you use it.</p>"}${models.some(x => x.state === "idle") ? `<button type="button" class="chip" data-act="unload">Unload${models.length > 1 ? " idle models" : ""}</button>` : ""}</div>`;
+  },
+  settings() {
+    const m = S.manifests[S.model], entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !(name in m.inputs));
+    return `<div class="fields">${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name))].map(name => field(m, name)).join("")}<label>Precision${precisions(entry)}</label><label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label></div>`;
+  },
+};
+const ram = models => models.reduce((sum, m) => sum + (m.ram_gb ?? 0), 0) * 1e9;
+const opener = kind => $(`[data-menu="${kind}"]`);
+function openMenu(kind) {
+  S.menu = kind;
+  menu.innerHTML = MENU[kind]();
+  menu.className = kind;
+  menu.setAttribute("aria-label", {model: "Choose a model", settings: "Settings", memory: "Memory", code: "Command and API request"}[kind]);
+  if (!menu.matches(":popover-open")) menu.showPopover();
+  const from = opener(kind).getBoundingClientRect(), low = from.top > innerHeight / 2;
+  menu.style.left = Math.max(12, Math.min(from.left, innerWidth - menu.offsetWidth - 12)) + "px";
+  menu.style.top = low ? "auto" : from.bottom + 8 + "px";
+  menu.style.bottom = low ? innerHeight - from.top + 8 + "px" : "auto";
+  menu.style.maxHeight = (low ? from.top : innerHeight - from.bottom) - 20 + "px";
+  for (const el of $$("[data-menu]")) el.setAttribute("aria-expanded", el.dataset.menu === kind);
+  menu.scrollTop = 0;
+  $('[aria-pressed="true"]', menu)?.scrollIntoView({block: "nearest"});
+  // On a touch screen, a focused field would open the keyboard over the menu.
+  if (matchMedia("(pointer:fine)").matches) ($("input,select", menu) ?? $('[aria-pressed="true"]', menu) ?? $("button", menu))?.focus({preventScroll: true});
+}
+function closeMenu(focus) {
+  if (!S.menu) return;
+  const from = opener(S.menu);
+  S.menu = null;
+  menu.hidePopover();
+  from?.setAttribute("aria-expanded", "false");
+  if (focus) from?.focus();
+}
+
+// Models
+const precisions = m => usable(m).length ? `<select id="p-${esc(m.id)}" data-precision="${esc(m.id)}" aria-label="Precision of ${esc(m.name)}">${usable(m).map(p => `<option value="${esc(p.id)}" ${p.id === tagOf(m.id) ? "selected" : ""}>${esc(p.id)}${p.download_bytes ? ", " + size(p.download_bytes) : ""}</option>`).join("")}</select>` : "<span></span>";
+function modelRow(m) {
+  const tag = tagOf(m.id), key = keyOf(m.id), p = precisionOf(m.id), job = S.pulls[key], k = esc(key);
+  const acts = active(job) ? `${pulling(key, job)}<button type="button" id="b-${k}" data-cancel="${k}">Cancel</button>`
+    : S.asking === key ? `Delete ${p.download_bytes ? size(p.download_bytes) : esc(tag)}? <button type="button" id="b-${k}" class="danger" data-delete="${k}">Delete</button><button type="button" data-act="keep">Keep</button>`
+    : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">Delete</button>${m.kind === "speech" ? `<button type="button" data-open="${esc(m.id)}">Use</button>` : ""}`
+    : p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${k}">Download</button>`
+    : `<span>${usable(m).length || !p.needs_conversion ? "Not for this device" : "Converted from a terminal"}</span>`;
+  const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
+  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about)}</span></div>${precisions(m)}<div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
+}
+function rows() {
+  const find = S.find.toLowerCase(), shown = [...S.models.values()].filter(m => (S.filter === "all" || m.kind === S.filter) && [m.name, m.id, m.license, KIND[m.kind]].join(" ").toLowerCase().includes(find));
+  const mine = shown.filter(m => m.pulled || active(S.pulls[keyOf(m.id)])), rest = shown.filter(m => !mine.includes(m));
+  const part = (name, models) => models.length ? `<h2>${name}</h2><ul class="rows">${models.map(modelRow).join("")}</ul>` : "";
+  return part("On this computer", mine) + part("Available", rest) || `<h2>No model matches "${esc(S.find)}".</h2>`;
+}
+const swap = (el, html) => { const id = document.activeElement?.id; el.innerHTML = html; if (id) document.getElementById(id)?.focus({preventScroll: true}); };
+const drawRows = () => { if ($("#rows")) swap($("#rows"), rows()); };
+function drawModels() {
+  if ($("#rows")) return drawRows();
+  $("#models").innerHTML = `<h1>Models</h1><div class="find"><input type="search" id="find" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div>`;
+}
+
+// The frame around it
+const PAGES = {create: ["Create", "speech"], models: ["Models", "models"]};
+function drawTabs() {
+  const n = Object.values(S.pulls).filter(active).length;
+  swap($("#tabs"), Object.entries(PAGES).map(([page, [name, symbol]]) => `<a href="#${page}" id="to-${page}" ${page === S.page ? 'aria-current="page"' : ""}>${icon(symbol)}${name}${page === "models" && n ? `<small aria-label="${n} downloading">${n}</small>` : ""}</a>`).join(""));
+}
+function drawMemory() {
+  const {models} = S.loaded, used = ram(models);
+  $("#memory b").textContent = used ? size(used) : models.some(m => m.state === "loading") ? "Loading" : models.length ? "In use" : "0 MB";
+  if (S.menu === "memory") openMenu("memory");
+}
+function theme(flip) {
+  const dark = matchMedia("(prefers-color-scheme:dark)").matches, own = store.get("theme"), now = own || (dark ? "dark" : "light"), next = flip ? now === "dark" ? "light" : "dark" : now;
+  if (flip) store.set("theme", next === (dark ? "dark" : "light") ? "" : next); // the computer's own setting needs no memory
+  document.documentElement.dataset.theme = next;
+  $("#theme").setAttribute("aria-label", next === "dark" ? "Switch to light" : "Switch to dark");
+  $("#theme").title = $("#theme").getAttribute("aria-label");
+  $("meta[name=theme-color]").content = getComputedStyle($("nav")).backgroundColor;
+}
+function drawPulls() { drawTabs(); drawRows(); drawDock(); }
+function route() {
+  const page = location.hash.slice(1);
+  S.page = page in PAGES ? page : "create";
+  S.asking = null;
+  closeMenu();
+  document.title = `${PAGES[S.page][0]} | Multimodal.cpp`;
+  $("#create").hidden = S.page !== "create";
+  $("#models").hidden = S.page !== "models";
+  if (S.page === "models") drawModels(); else grow();
+  drawTabs();
+}
+const note = text => { const el = $("#note"); el.textContent = text; clearTimeout(note.timer); note.timer = setTimeout(() => el.textContent = "", 3000); };
+const only = (query, button) => { for (const el of $$(query)) el.setAttribute("aria-pressed", el === button); };
+async function restore(take) { // the model and settings a result was made with
+  if (!S.models.has(take.model)) return note("That model is not in this version.");
+  S.picked[take.model] = take.key.slice(take.model.length + 1);
+  S.values[take.model] = {...take.values};
+  S.format = take.format;
+  await choose(take.model);
+  drawBox();
+  return true;
+}
+async function useTool(take, tool) {
+  if (tool === "play") { if (S.on !== take.id) select(take); toggle(take); }
+  else if (tool === "select") select(take);
+  else if (tool === "again") { if (!S.job && await restore(take)) { if (has(S.model, tagOf(S.model))) speak(take.text); else { box.value = take.text; grow(); $("#go")?.focus(); } } }
+  else if (tool === "edit") { if (await restore(take)) { location.hash = "create"; box.value = take.text; grow(); box.focus(); } }
+  else if (tool === "save") {
+    const sound = await soundOf(take).catch(() => null);
+    if (!sound) return note("This sound is no longer in the browser.");
+    const a = document.createElement("a"), url = a.href = URL.createObjectURL(sound);
+    a.download = `${take.text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").slice(0, 40).replace(/^-|-$/g, "") || "speech"}.${take.format}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  else if (tool === "code") { if (S.menu === "code") return closeMenu("code"); try { await manifest(take.model); openMenu("code"); } catch (error) { note(error.message); } }
+  else if (tool === "bin" || tool === "keep") { S.asking = tool === "bin" ? take.id : null; drawPlayer(); $(tool === "bin" ? "#tool-keep" : "#tool-bin").focus(); }
+  else if (tool === "delete") {
+    if (now.take === take) { audio.pause(); audio.removeAttribute("src"); URL.revokeObjectURL(now.url); now.take = null; }
+    if (live.take === take) endLive();
+    unsaved.delete(take.id);
+    drop(take);
+    records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); }).catch(() => {});
+  }
+}
+
+document.addEventListener("click", async event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  const d = button.dataset, el = button.closest(".take"), take = el ? S.takes.find(t => "t-" + t.id === el.id) : d.tool && current();
+  if (take) useTool(take, d.tool);
+  else if (d.view) { S.view = d.view; openMenu("code"); }
+  else if (d.menu) { if (S.menu === d.menu) closeMenu(d.menu); else if (d.menu !== "memory" || S.loaded) openMenu(d.menu); }
+  else if (d.voice) { (S.values[S.model] ??= {}).voice = d.voice; only("[data-voice]", button); }
+  else if (d.pick) { await choose(d.pick); closeMenu(); drawBox(); $("#c-model").focus(); }
+  else if (d.open) { await choose(d.open); drawBox(); location.hash = "create"; box.focus(); }
+  else if (d.filter) { S.filter = d.filter; only("[data-filter]", button); drawRows(); }
+  else if (d.pull) pull(d.pull);
+  else if (d.cancel) { S.after = null; pull(d.cancel, true); }
+  else if (d.ask) { S.asking = d.ask; drawRows(); document.getElementById("b-" + d.ask).focus(); }
+  else if (d.delete) { button.disabled = true; remove(d.delete); }
+  else if (d.act === "keep") { const key = S.asking; S.asking = null; drawRows(); document.getElementById("b-" + key)?.focus(); }
+  else if (d.act === "speak") speak();
+  else if (d.act === "stop") S.job?.stop.abort();
+  else if (d.act === "pull-speak") { S.problem = null; S.after = keyOf(S.model); openLive(S.manifests[S.model].outputs.sample_rate); pull(S.after); }
+  else if (d.act === "unref") { S.ref = null; S.refText = ""; drawVoices(); $("#ref").focus(); }
+  else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
+  else if (d.act === "theme") theme(true);
+  else if (d.act === "earlier") { S.shown += 50; drawTakes(); }
+  else if (d.act === "copy") navigator.clipboard.writeText($("pre", menu).textContent).then(() => note("Copied."), () => note("Select the text to copy it."));
+});
+document.addEventListener("input", ({target: el}) => {
+  const name = el.dataset.param;
+  if (el === box) grow();
+  else if (el.id === "find") { S.find = el.value; drawRows(); }
+  else if (el.id === "voice-find") { const find = el.value.toLowerCase(); for (const b of $$("[data-voice]")) b.hidden = !(b.dataset.voice + b.textContent).toLowerCase().includes(find); }
+  else if (el.id === "ref-text") S.refText = el.value;
+  else if (name) {
+    (S.values[S.model] ??= {})[name] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
+    const shown = $("output", el.parentNode);
+    if (shown) shown.textContent = el.value;
+  }
+});
+document.addEventListener("change", ({target: el}) => {
+  if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
+  else if (el.id === "format") S.format = el.value;
+  else if (el.dataset.precision) { S.picked[el.dataset.precision] = el.value; drawPulls(); }
+});
+document.addEventListener("submit", event => event.preventDefault());
+document.addEventListener("pointerdown", event => { if (S.menu && !menu.contains(event.target) && !event.target.closest("[data-menu]")) closeMenu(); });
+document.addEventListener("pointerup", event => {
+  const el = event.target.closest(".wave"), take = el && current();
+  if (!take?.done) return;
+  const {left, width} = el.getBoundingClientRect();
+  play(take, Math.max(0, Math.min(.999, (event.clientX - left) / width)) * take.seconds);
+});
+document.addEventListener("keydown", event => {
+  const slider = event.target.closest?.(".wave"), by = {ArrowLeft: -2, ArrowRight: 2}[event.key];
+  if (event.key === "Escape" && S.menu) closeMenu(S.menu);
+  else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
+  // Enter sends and Shift+Enter starts a line. A phone keyboard has no Shift+Enter, so there Enter starts a line.
+  else if (event.target === box && event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(pointer:fine)").matches) { event.preventDefault(); const go = $("#go"); if (!S.job && !go?.dataset.cancel) go?.click(); }
+});
+// A recording can be dropped anywhere. Any other drop is ignored, so that the browser does not leave the page to open it.
+for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(type, event => {
+  const m = S.manifests[S.model], file = event.dataTransfer.types.includes("Files");
+  if (file) event.preventDefault();
+  $("#left").classList.toggle("over", type === "dragover" && file);
+  if (type === "drop" && event.dataTransfer.files[0] && m && refRole(m)) useRecording(event.dataTransfer.files[0]);
+});
+addEventListener("resize", () => { if (S.menu) closeMenu(); grow(); });
+addEventListener("hashchange", route);
+// A browser allows six connections to one server. A tab nobody looks at gives its event stream back.
+document.addEventListener("visibilitychange", () => { if (document.hidden) { events?.close(); events = null; } else follow(); });
+
+theme();
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => theme());
+const [, kept] = await Promise.all([refresh(), records("readonly", takes => takes.getAll()).catch(() => [])]);
+S.takes = kept;
+if (!kept.length) box.value = "The kettle is on. Come sit down, and tell me about your trip.";
+route();
+drawTakes();
+drawBox();
+select(kept.at(-1));
+follow();

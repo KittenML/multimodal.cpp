@@ -5,6 +5,7 @@
 #include "download.h"
 #include "iphone.h"
 #include "runner.h"
+#include "ui.h"
 
 #include <httplib.h>
 
@@ -2197,6 +2198,11 @@ int router_command(const CliOptions& args) {
   }
 }
 
+template <std::size_t N>
+std::string_view embedded(const unsigned char (&bytes)[N]) {
+  return {reinterpret_cast<const char*>(bytes), N};
+}
+
 int serve_main(const CliOptions& args, const Catalog& catalog) {
   if (!args.device.empty()) select_device(args.device);
   const Seconds idle_time(quantity(args.keep_alive, "--keep-alive",
@@ -2303,6 +2309,29 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
   });
 
+  // The page has no more rights than any other client: it uses the routes below. Without a loopback address there is
+  // no page, because the router has no authentication.
+  const auto page = [&](std::string_view bytes, const char* type) {
+    return [&, bytes, type](const httplib::Request&, httplib::Response& res) {
+      if (!local_only) {
+        res.status = 404;
+        return;
+      }
+      res.set_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; "
+                                                "form-action 'none'; frame-ancestors 'none'");
+      res.set_header("X-Content-Type-Options", "nosniff");
+      res.set_header("Cross-Origin-Resource-Policy", "same-origin");
+      res.set_header("Cache-Control", "no-cache");
+      res.set_content(bytes.data(), bytes.size(), type);
+    };
+  };
+  if (!args.no_ui) {
+    server.Get("/", page(embedded(mm_ui_html), "text/html; charset=utf-8"));
+    server.Get("/ui/style.css", page(embedded(mm_ui_css), "text/css; charset=utf-8"));
+    server.Get("/ui/app.js", page(embedded(mm_ui_js), "text/javascript; charset=utf-8"));
+    server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
+    server.Get("/ui/kitten.svg", page(embedded(mm_ui_kitten), "image/svg+xml"));
+  }
   server.Get("/health", [](const auto&, auto& res) {
     json_response(res, 200, {{"status", "ok"}});
   });
@@ -2318,9 +2347,27 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     json listing = json::array();
     for (const auto* model : catalog.all()) {
       auto pulled = pulled_precisions(*model);
-      listing.push_back({{"id", model->id}, {"object", "model"}, {"kind", model->kind},
-                         {"name", model->name}, {"pulled", !pulled.empty()},
-                         {"pulled_precisions", std::move(pulled)}});
+      const auto device = select_device(args.device, model);
+      json precisions = json::array();
+      for (const auto& [tag, precision] : model->precisions) {
+        json entry = {{"id", tag}, {"available", std::find(precision.backends.begin(), precision.backends.end(),
+                                                           device.backend) != precision.backends.end()}};
+        if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
+        else if (const auto bytes = download_size(precision.files)) entry["download_bytes"] = bytes;
+        if (const auto memory = memory_gb(precision, device.backend); memory > 0)
+          entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
+        precisions.push_back(std::move(entry));
+      }
+      json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
+                    {"name", model->name}, {"pulled", !pulled.empty()},
+                    {"pulled_precisions", std::move(pulled)}, {"precisions", std::move(precisions)},
+                    {"license", model->license}, {"gated", model->gated}};
+      try {
+        entry["default_precision"] = select_precision(*model, "", device).tag;
+      } catch (const CliError&) {
+        // No precision of this model runs on this device.
+      }
+      listing.push_back(std::move(entry));
     }
     json_response(res, 200, {{"object", "list"}, {"data", std::move(listing)}});
   });
@@ -2554,7 +2601,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       json_response(res, 200, {{"id", key}, {"object", "model"}, {"deleted", true}, {"removed_files", removed}});
     });
   });
-  // What the server is doing, as server-sent events. A new stream starts with the current state of every download.
+  // What the server is doing, as server-sent events. A new stream starts with the loaded models and every download.
   std::atomic<int> streams{0};
   server.Get("/v1/events", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
@@ -2572,12 +2619,19 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
           if (!std::exchange(first, false)) std::this_thread::sleep_for(event_interval);
           if (!wire::is_socket_alive(socket)) return false;
           std::string events;
-          for (auto& job : pulls.status()) {
-            auto& last = sent[job.at("model").template get<std::string>()];
-            if (last == job) continue;
-            events += "data: " + json_text(job) + "\n\n";
-            last = std::move(job);
+          const auto send = [&](const std::string& key, json event) {
+            auto& last = sent[key];
+            if (last == event) return;
+            events += "data: " + json_text(event) + "\n\n";
+            last = std::move(event);
+          };
+          json loaded = runners.loaded();
+          for (auto& model : loaded) {  // leave out what changes all the time
+            model.erase("expires_in");
+            if (model.contains("ram_gb")) model["ram_gb"] = std::ceil(model["ram_gb"].template get<double>() * 100) / 100;
           }
+          send("", {{"type", "loaded"}, {"models", std::move(loaded)}});
+          for (auto& job : pulls.status()) send(job.at("model").template get<std::string>(), job);
           return events.empty() || sink.write(events.data(), events.size());
         });
       };
@@ -2607,6 +2661,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   if (!args.quiet) {
     std::cerr << "serving  " << args.host << ':' << args.port << "   idle " << args.keep_alive
               << "   runner memory " << format_memory_gb(max_memory) << '\n';
+    if (!args.no_ui && local_only) std::cerr << "open     http://" << bound_authority << '\n';
   }
   StopThread watcher([&](StopToken stop) {
     while (!server.is_running() && !stop.stop_requested()) std::this_thread::sleep_for(2ms);

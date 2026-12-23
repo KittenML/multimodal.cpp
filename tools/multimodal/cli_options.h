@@ -27,7 +27,7 @@ struct CliOptions {
   int port = 8000;
   std::string keep_alive = "5m", max_memory = "24GB", models;
   int threads = 0;
-  bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false;
+  bool help = false, json = false, quiet = false, verbose = false, all = false, stream = false, no_ui = false;
   std::vector<Assignment> params, inputs;
 };
 
