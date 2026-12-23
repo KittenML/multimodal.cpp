@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -152,21 +153,30 @@ TEST(cpu_kernels_match_ggml) {
   const auto path = std::filesystem::temp_directory_path() / "mm_wespeaker_test.gguf";
   write_pack(path);
   {
-    mm_wespeaker::Model native(path, nullptr, 3), reference(path, ggml, 1);
+    mm_wespeaker::Model native(path, nullptr, 3);
+    // A GPU has its own convolution kernel, so check it too where there is one.
+    std::vector<std::unique_ptr<mm_wespeaker::Model>> references;
+    references.push_back(std::make_unique<mm_wespeaker::Model>(path, ggml, 1));
+    if (ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
+      references.push_back(std::make_unique<mm_wespeaker::Model>(path, ggml_backend_dev_init(gpu, nullptr), 1));
+    }
     Random random;
     for (const int frames : {9, 10, 17, 31, 98, 200}) {  // odd widths and both ends of the row tiles
       std::vector<float> features(static_cast<size_t>(frames) * mm_wespeaker::kMels);
       for (auto& v : features) v = 3 * random();
-      const auto a = native.embed(features), b = reference.embed(features);
-      double dot = 0, aa = 0, bb = 0;
-      for (size_t i = 0; i < a.size(); ++i) {
-        dot += static_cast<double>(a[i]) * b[i];
-        aa += static_cast<double>(a[i]) * a[i];
-        bb += static_cast<double>(b[i]) * b[i];
+      const auto a = native.embed(features);
+      for (const auto& reference : references) {
+        const auto b = reference->embed(features);
+        double dot = 0, aa = 0, bb = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+          dot += static_cast<double>(a[i]) * b[i];
+          aa += static_cast<double>(a[i]) * a[i];
+          bb += static_cast<double>(b[i]) * b[i];
+        }
+        CHECK(a.size() == mm_wespeaker::kEmbedding);
+        CHECK(dot / std::sqrt(aa * bb) > 0.99999);
+        CHECK(std::fabs(std::sqrt(aa) - std::sqrt(bb)) < 1e-3 * std::sqrt(bb));
       }
-      CHECK(a.size() == mm_wespeaker::kEmbedding);
-      CHECK(dot / std::sqrt(aa * bb) > 0.99999);
-      CHECK(std::fabs(std::sqrt(aa) - std::sqrt(bb)) < 1e-3 * std::sqrt(bb));
     }
   }
   std::filesystem::remove(path);

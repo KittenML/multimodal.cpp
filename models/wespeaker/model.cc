@@ -438,6 +438,10 @@ struct Model::Net {
     const auto apply = [&](const Layer& l, ggml_tensor* x) {
       const int pad = l.k / 2;
       ggml_tensor* y = ggml_conv_2d_direct(c, l.w, x, l.stride, l.stride, pad, pad, 1, 1);
+      // FP32, as the publisher computes: CUDA otherwise multiplies in FP16. Read by tools/ggml_cuda_conv2d_f32.patch,
+      // which the CUDA packages apply; the CPU is FP32 either way.
+      // shortcut: a ggml built without the patch ignores this and runs FP16 (same EER, cosine 0.999998).
+      y->op_params[7] = 1;
       return ggml_add(c, y, l.b);
     };
     ggml_tensor* x = ggml_relu(c, apply(stem, input));

@@ -1,0 +1,145 @@
+diff --git a/src/ggml-cuda/conv2d.cu b/src/ggml-cuda/conv2d.cu
+index ea586eb..5696d20 100644
+--- a/src/ggml-cuda/conv2d.cu
++++ b/src/ggml-cuda/conv2d.cu
+@@ -292,6 +292,106 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
+     }
+ }
+ 
++// F32 implicit GEMM (SIMT, F32 FMA, no tensor cores so no TF32): C[OC, OW*OH] = W[OC, IC*KH*KW] x im2col(X), with the
++// patches expanded only in shared memory. A block computes BM output channels x BN positions, each of its 128 threads
++// a 16x4 piece of that, from 16 reduction steps at a time. BM = 32 where OC is 32.
++template <int BM>
++static __global__ void conv2d_implicit_gemm_f32(const float * __restrict__ input,
++                                                const float * __restrict__ weight,
++                                                float * __restrict__ output,
++                                                const conv_params P,
++                                                const int         split_k) {
++    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
++    constexpr int nthreads  = 4 * warp_size;
++    constexpr int RM = 16, RN = 4, BK = 16;
++    constexpr int BN = nthreads * RM * RN / BM, NS = BN / nthreads;
++    __shared__ __align__(16) float a_s[BK][BM];  // weight tile
++    __shared__ __align__(16) float b_s[BK][BN];  // patch tile
++
++    const int tid = threadIdx.y * warp_size + threadIdx.x;
++    const int iw = int(P.IW), ih = int(P.IH), ow = int(P.OW), oh = int(P.OH);
++    const int kw = int(P.KW), kh = int(P.KH);
++    const int ic = int(P.IC), oc = int(P.OC);
++    const int sx = int(P.ST_X), sy = int(P.ST_Y);
++    const int px = int(P.PD_X), py = int(P.PD_Y);
++    const int dx = int(P.DL_X), dy = int(P.DL_Y);
++    const int n = blockIdx.z / split_k, split = blockIdx.z % split_k;
++    const int m0 = blockIdx.y * BM, n0 = blockIdx.x * BN;
++    const int k_total = ic * kw * kh, spatial_total = ow * oh;
++
++    const int simt_m = tid / (BN / RN) * RM, simt_n = tid % (BN / RN) * RN;
++    float     c[RM][RN] = {};
++
++    // the positions whose patches this thread loads: the same for every reduction step
++    int y0[NS], x0[NS];
++    for (int j = 0; j < NS; ++j) {
++        const int sp = n0 + tid + j * nthreads;
++        y0[j] = sp < spatial_total ? sp / ow * sy - py : -ih - kh * dy;  // out of range: stays zero
++        x0[j] = sp % ow * sx - px;
++    }
++
++    const int tiles = (k_total + BK - 1) / BK;
++    const int begin = int(int64_t(tiles) * split / split_k) * BK;
++    const int end   = int(int64_t(tiles) * (split + 1) / split_k) * BK;
++    for (int k0 = begin; k0 < end; k0 += BK) {
++        for (int i = tid; i < BM * BK; i += nthreads) {
++            const int row = i / BK, col = i % BK;
++            a_s[col][row] = m0 + row < oc && k0 + col < k_total ? weight[int64_t(m0 + row) * k_total + k0 + col] : 0.0f;
++        }
++        int ci = k0 / (kw * kh), ky = k0 % (kw * kh) / kw, kx = k0 % kw;
++#pragma unroll
++        for (int k = 0; k < BK; ++k) {
++            const float * plane = input + (int64_t(n) * ic + ci) * ih * iw;
++#pragma unroll
++            for (int j = 0; j < NS; ++j) {
++                const int y = y0[j] + ky * dy, x = x0[j] + kx * dx;
++                b_s[k][tid + j * nthreads] =
++                    ci < ic && unsigned(y) < unsigned(ih) && unsigned(x) < unsigned(iw) ? plane[y * iw + x] : 0.0f;
++            }
++            if (++kx == kw) {
++                kx = 0;
++                if (++ky == kh) {
++                    ky = 0;
++                    ++ci;
++                }
++            }
++        }
++        __syncthreads();
++#pragma unroll
++        for (int k = 0; k < BK; ++k) {
++            float a[RM], b[RN];
++#pragma unroll
++            for (int i = 0; i < RM; i += 4) {
++                const float4 v = *(const float4 *) &a_s[k][simt_m + i];
++                a[i] = v.x, a[i + 1] = v.y, a[i + 2] = v.z, a[i + 3] = v.w;
++            }
++#pragma unroll
++            for (int j = 0; j < RN; j += 4) {
++                const float4 v = *(const float4 *) &b_s[k][simt_n + j];
++                b[j] = v.x, b[j + 1] = v.y, b[j + 2] = v.z, b[j + 3] = v.w;
++            }
++#pragma unroll
++            for (int i = 0; i < RM; ++i) {
++#pragma unroll
++                for (int j = 0; j < RN; ++j) {
++                    c[i][j] = fmaf(a[i], b[j], c[i][j]);
++                }
++            }
++        }
++        __syncthreads();
++    }
++#pragma unroll
++    for (int i = 0; i < RM; ++i) {
++#pragma unroll
++        for (int j = 0; j < RN; ++j) {
++            const int co = m0 + simt_m + i, pos = n0 + simt_n + j;
++            if (co < oc && pos < spatial_total) {
++                output[(int64_t(blockIdx.z) * oc + co) * spatial_total + pos] = c[i][j];
++            }
++        }
++    }
++}
++
+ static __global__ void conv2d_reduce_split_k(const float * __restrict__ partial,
+                                              float * __restrict__ output,
+                                              const int total,
+@@ -396,6 +496,33 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const int64_t padded_w = IW + 2 * int64_t(PD_X), padded_h = IH + 2 * int64_t(PD_Y);
+     const bool    padded_fits = padded_w > 0 && padded_w <= limit && padded_h > 0 && padded_h <= limit &&
+                              padded_w * padded_h <= limit && IC * B <= limit / (padded_w * padded_h);
++    // A caller that sets op parameter 7 wants F32: without it, F32 inputs and kernels are multiplied in F16 below.
++    if (p[7] != 0 && kernel->type == GGML_TYPE_F32 && device.warp_size == 32) {
++        GGML_ASSERT(PD_X >= 0 && PD_Y >= 0 && ST_X > 0 && ST_Y > 0 && DL_X > 0 && DL_Y > 0);
++        const int     BM     = OC % 64 == 0 ? 64 : 32;
++        const int     BN     = 128 * 64 / BM;
++        const int64_t spans  = (OW * OH + BN - 1) / BN, channels = (OC + BM - 1) / BM;
++        const int64_t blocks = spans * channels * B;
++        // Split long reductions so small spatial maps still occupy the GPU.
++        const int split_k = int(std::min({ int64_t(32), int64_t(65535) / B, std::max(int64_t(1), (IC * KW * KH + 15) / 64),
++                                           std::max(int64_t(1), (2 * device.nsm + blocks - 1) / blocks) }));
++        GGML_ASSERT(spans <= INT_MAX && channels <= 65535 && B * split_k <= 65535);
++        ggml_cuda_pool_alloc<float> partial(ctx.pool());
++        float *    result = split_k == 1 ? Y_D : partial.alloc(total * split_k);
++        const dim3 block(device.warp_size, 4);
++        const dim3 grid(unsigned(spans), unsigned(channels), unsigned(B * split_k));
++        if (BM == 64) {
++            conv2d_implicit_gemm_f32<64><<<grid, block, 0, st>>>(X_D, K_D, result, params, split_k);
++        } else {
++            conv2d_implicit_gemm_f32<32><<<grid, block, 0, st>>>(X_D, K_D, result, params, split_k);
++        }
++        if (split_k > 1) {
++            conv2d_reduce_split_k<<<(total + 255) / 256, 256, 0, st>>>(result, Y_D, int(total), int(OC * OW * OH),
++                                                                       split_k);
++        }
++        return;
++    }
++
+     const bool kernel_ok = kernel->type == GGML_TYPE_F16 || kernel->type == GGML_TYPE_F32;
+     if (kernel_ok && (use_mma || use_blas || use_simt) && (use_blas || !small_conv) &&
+         ggml_nelements(input) <= limit && ggml_nelements(kernel) <= limit && total <= limit && padded_fits &&
