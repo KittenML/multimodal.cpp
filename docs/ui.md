@@ -24,7 +24,7 @@ Pick a model and a voice, type the text and press the arrow. With models that ca
 
 ![The Transcribe screen with the file area, the model and the Record button](ui/transcribe.png)
 
-Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. Download the result as text, subtitles (SRT or WebVTT) or JSON with times.
+Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON.
 
 ## Images and video
 
