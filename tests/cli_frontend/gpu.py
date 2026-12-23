@@ -74,7 +74,8 @@ esac
 
         def check(args, code, message, hint=None, warning=None):
             started = time.monotonic()
-            result = subprocess.run([binary, *args], env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([binary, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=10)
             elapsed = time.monotonic() - started
             assert result.returncode == code, (args, result)
             assert f"error: {message}" in result.stderr, (args, result)

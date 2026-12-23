@@ -82,7 +82,7 @@ bool check_cuda_runtime() {
 constexpr std::string_view help =
     "Usage: multimodal <command> [options]\n\n"
     "  pull  <model[:precision]>               Download model weights\n"
-    "  run   <model[:precision]> [prompt|file] Run inference\n"
+    "  run   <model[:precision]> [text|file|-] Run inference\n"
     "  serve                                  Start the model router\n"
     "  ps                                     Models a running serve holds\n"
     "  stop  <model[:precision]>               Unload a model from serve\n"
@@ -90,6 +90,7 @@ constexpr std::string_view help =
     "  show  <model>                           Show model capabilities\n"
     "  rm    <model[:precision]>               Remove cached weights\n\n"
     "Run options:\n"
+    "  -                   read the text or prompt from standard input\n"
     "  --in role=file      --set key=value    --task name\n"
     "  --device cpu|cuda:N|rocm:N|metal|iphone[:UDID]\n"
     "  --offload auto|none|SIZE\n"
@@ -364,6 +365,12 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       }
       if (prompt.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
         throw CliError(1, model->id + " needs text to speak", "pass nonblank text or a text file after the model name");
+      // Otherwise the model is downloaded and loaded first, and the request then fails as invalid JSON.
+      try {
+        static_cast<void>(json(prompt).dump());
+      } catch (const json::exception&) {
+        throw CliError(1, model->id + " needs UTF-8 text", "save or convert the text as UTF-8");
+      }
     }
     if (options.json && options.output == "-" && model->kind != "transcription") {
       throw CliError(1, "binary stdout cannot be combined with --json", "pass -o FILE to save the output");
