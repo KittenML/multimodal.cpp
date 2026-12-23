@@ -1094,8 +1094,11 @@ class Dit {
         }
     }
     size_t weight_bytes() const {
-        size_t n = total_ + (streamed_ < kBlocks ? 2 * block_ : 0);
-        for (int k = 0; k < kBlocks - streamed_; ++k) n -= bytes_[again(k)];
+        return total_ + (streamed_ < kBlocks ? 2 * block_ : 0) - read_bytes();
+    }
+    size_t read_bytes() const {  // of the blocks that are read again in every pass
+        size_t n = 0;
+        for (int k = 0; k < kBlocks - streamed_; ++k) n += bytes_[again(k)];
         return n;
     }
     bool loaded() const { return weights.bytes > 0; }

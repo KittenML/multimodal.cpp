@@ -196,11 +196,12 @@ int ltx25_dit_velocity(ltx25_dit* d, int step, const float* x, float g, float* o
             for (int t = 0; t < tv; ++t) d->v[(size_t)t * 128 + c] = x[(size_t)c * tv + t];
         for (int c = 0; c < 8; ++c)
             for (int t = 0; t < ta; ++t) memcpy(&d->a[(size_t)t * 128 + c * 16], xa + ((size_t)c * ta + t) * 16, 64);
+        // A program that only computes makes a step three to four times slower; that is not stuck, and neither is a
+        // pause of a second in a short clip. The first step: an RTX 4090 needs 0.3 s for 1,000 video tokens, slower
+        // cards and longer clips more. Blocks that are read from disk: at least 100 MB/s.
+        const Limit limit(m.read_bytes() / 1e8 + (d->fastest > 0 ? std::max(3., 10 * d->fastest) : 5 + tv / 250.));
         LTX_CK(cudaMemcpyAsync(m.v_lat, d->v.data(), d->v.size() * 4, cudaMemcpyHostToDevice, m.st));
         LTX_CK(cudaMemcpyAsync(m.a_lat, d->a.data(), d->a.size() * 4, cudaMemcpyHostToDevice, m.st));
-        // A program that only computes makes a step three to four times slower; that is not stuck. The first step: an
-        // RTX 4090 needs 0.3 s for 1,000 video tokens, slower cards and longer clips more.
-        const Limit limit(d->fastest > 0 ? std::max(1., 10 * d->fastest) : 5 + tv / 250.);
         const double t0 = now();
         m.step(step);
         LTX_CK(cudaMemcpyAsync(d->vv.data(), m.v_vel, d->vv.size() * 4, cudaMemcpyDeviceToHost, m.st));
