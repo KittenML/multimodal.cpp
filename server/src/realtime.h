@@ -38,7 +38,7 @@ class Realtime {
     if (vad_) turns = {{"type", "server_vad"}, {"silence_duration_ms", silence_ms_}};
     return {{"type", "transcription"}, {"object", "realtime.transcription_session"}, {"id", "sess_" + id_},
             {"audio", {{"input", {{"format", {{"type", "audio/pcm"}, {"rate", kRate}}},
-                                  {"transcription", transcription}, {"turn_detection", turns}}}}}}};
+                                  {"transcription", transcription}, {"turn_detection", turns}}}}}};
   }
 
   // Takes the `session` of a session.update. Settings that are left out stay; nothing changes if one is wrong.
