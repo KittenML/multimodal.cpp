@@ -28,19 +28,37 @@ docker run --rm --init -v "$PWD:/src" -w /src -e MULTIMODAL_BACKEND=cpu \
   bash tools/release_gpu_container.sh local linux-x64 cpu dist --glibc-floor 2.36
 ```
 
-## Kitten models only
+## Smaller builds
 
-Add `--kitten` to a package command to build a smaller package with Kitten TTS and Kitten ASR and no other model. It leaves out the other runners and eSpeak NG, and its archive name ends in `-kitten`. On Linux x86-64:
+Name the runners you want. The package holds only those and their models.
 
 ```sh
-bash tools/package_release.sh local linux-x64 cpu dist --kitten
-mkdir kitten
-tar -xJf dist/multimodal-local-linux-x64-cpu-kitten.tar.xz -C kitten
-kitten/bin/multimodal run kitten-tts 'Hello from Kitten TTS.' -o hello.wav
-kitten/bin/multimodal run kitten-asr-tiny hello.wav
+bash tools/package_release.sh local linux-arm64 cpu dist --only kokoro
 ```
 
-The package has Kitten TTS 0.8 (nano, micro, mini), Kitten TTS 2 (mini, nano, pico) and Kitten ASR (tiny, small, medium). The Linux CUDA and ROCm packages also have `kitten-tts-2-gguf:ternary`.
+| Runner | Models |
+|---|---|
+| `kitten-tts` | Kitten TTS 0.8, Kitten TTS 2 (mini, nano, pico) |
+| `kitten-asr` | Kitten ASR |
+| `kokoro` | Kokoro |
+| `whisper` | Whisper large-v3 turbo |
+| `cohere-asr` | Cohere Transcribe 2.0 and Nano, Nemotron 3.5 ASR, AST AudioSet |
+| `gguf-asr` | Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3 |
+| `ggml-tts` | OmniVoice, BreezeTTS 2, Drama3 Small, Kitten TTS 2 GGUF (`q8_0`) |
+| `image` | Qwen Image 2.1, FLUX.3 Image Klein, MiniMax-H3-Image |
+| `indic` | IndicConformer 600M |
+| `kitten2` | Kitten TTS 2 GGUF (`ternary`), Linux CUDA and ROCm only |
+| `kyutai` | Kyutai TTS 1.6B |
+| `mithi` | Mithi |
+| `qwen-tts` | Qwen3-TTS |
+| `sano` | Sano |
+| `turbo` | Chatterbox Turbo. On Windows, name `ggml-tts` too |
+| `video` | Wan2.2 TI2V-5B, LTX-2.5 |
+| `vieneu` | VieNeu |
+
+Add `--only` to any desktop or Android package command. Put several names in quotes, such as `--only "kokoro,whisper"`. Not every platform has every runner: for a name it lacks, the command stops and lists the ones it has. eSpeak NG is left out unless you name `kokoro` or `sano`. The archive name ends in the runner names, such as `-kokoro`.
+
+`--kitten` picks the same runners as `--only "kitten-tts,kitten-asr"`, plus `kitten2` on Linux CUDA and ROCm. Its archive name ends in `-kitten`.
 
 ## CUDA
 

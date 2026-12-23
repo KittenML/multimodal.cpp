@@ -29,6 +29,8 @@ KITTEN_ENGINES = {
 }
 # The runners of the KittenML models, the only ones in a --kitten package.
 KITTEN_RUNNERS = ("kitten-tts", "kitten-asr", "kitten2")
+# The runners that load eSpeak NG from the package. Kitten TTS brings its own pronunciation data and loads no library.
+ESPEAK_RUNNERS = ("kokoro", "sano")
 KILLED = re.compile(r"\bKilled\b|\bsignal\s*:?\s*9\b|\bSIGKILL\b", re.IGNORECASE)
 
 
@@ -288,6 +290,36 @@ def prune_catalog(stage, runners):
         elif len(kept) < len(model["precisions"]):
             model["precisions"] = kept
             path.write_text(json.dumps(model, indent=1) + "\n", encoding="utf-8")
+
+
+def only_runners(runners, only, key):
+    """The runners named by --only, each with its CPU fallback."""
+    wanted = {name for name in only.split(",") if name}
+    choices = dict.fromkeys(name.removesuffix("-cpu") for name, _, _ in runners)
+    unknown = sorted(wanted - choices.keys())
+    if not wanted or unknown:
+        raise ValueError(f"unknown runner {', '.join(unknown) or '(none)'} for {key}\n"
+                         f"hint: choose from {', '.join(choices)}")
+    chosen = [runner for runner in runners if runner[0].removesuffix("-cpu") in wanted]
+    for name, recipe, _ in chosen:
+        # A recipe with ${downloads}/../../NAME/sdk (turbo on Windows) uses an SDK that only NAME's build makes.
+        missing = set(re.findall(r"\.\./\.\./([a-z0-9-]+)/sdk", json.dumps(recipe))) - wanted
+        if missing:
+            raise ValueError(f"{name.removesuffix('-cpu')} on {key} builds with the SDK of {', '.join(sorted(missing))}\n"
+                             f"hint: pass --only {','.join(sorted(wanted | missing))}")
+    return chosen
+
+
+def needs_espeak(runners):
+    return any(name.removesuffix("-cpu") in ESPEAK_RUNNERS for name, _, _ in runners)
+
+
+def archive_basename(version, key, runners, kitten, only):
+    """A smaller package never takes the full package's name."""
+    ending = "-kitten" if kitten else ""
+    if only is not None:
+        ending = "-" + "+".join(sorted({name.removesuffix("-cpu") for name, _, _ in runners}))
+    return f"multimodal-{version}-{key}{ending}"
 
 
 def check_cli(stage, env, log):
@@ -589,6 +621,8 @@ def package(args):
         raise ValueError("android-arm64 packages are CPU only\nhint: pass cpu as the backend")
     if android and (args.runners is not None or args.assemble or args.export_runners):
         raise ValueError("android-arm64 is built as one package\nhint: drop --runners, --assemble and --export-runners")
+    if args.only is not None and args.assemble:
+        raise ValueError("--only cannot be used with --assemble\nhint: drop one of them")
     # Android has one package per ABI, named without a backend: multimodal-VERSION-android-arm64.tar.gz.
     key = args.platform if android else f"{args.platform}-{args.backend}"
     manifest = json.loads((ROOT / "packaging/runners.json").read_text())
@@ -650,6 +684,8 @@ def package(args):
             runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
     if args.kitten:
         runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
+    if args.only is not None:
+        runners = only_runners(runners, args.only, key)
     to_build = runners
     if args.assemble:
         to_build = []
@@ -691,7 +727,7 @@ def package(args):
             env["MM_PACKAGE_STRIP"] = str(package_android.llvm(Path(env["ANDROID_NDK"])) / "bin" / "llvm-strip")
             print("  runtimes       preparing eSpeak NG and LGPL FFmpeg for arm64", flush=True)
             ffmpeg = package_android.prepare_runtimes(cache / "android", stage, run, env, log, toolchain,
-                                                      with_espeak=not args.kitten)
+                                                      with_espeak=needs_espeak(runners))
         elif args.runners is not None:
             # Runner parts carry only what the runners install; FFmpeg is built here only to link the video runner.
             ffmpeg = None
@@ -701,7 +737,7 @@ def package(args):
                 shutil.rmtree(stage / ".runtime")
         else:
             print("  runtimes       preparing eSpeak NG and LGPL FFmpeg", flush=True)
-            ffmpeg = prepare_runtimes(runtime_sources, stage, run, env, log, with_espeak=not args.kitten)
+            ffmpeg = prepare_runtimes(runtime_sources, stage, run, env, log, with_espeak=needs_espeak(runners))
         before_runners = stage_paths(stage)
         clean_env = dict(env)
         clean_env.pop("LD_LIBRARY_PATH", None)
@@ -753,7 +789,7 @@ def package(args):
                 return
         if os.name != "nt":
             build_cli(args, profiles[key], build_dir, stage, env)
-        if args.kitten:
+        if args.kitten or args.only is not None:
             prune_catalog(stage, runners)
         print("  runtimes       staging shared libraries and checking installed binaries", flush=True)
         if android:
@@ -801,7 +837,7 @@ def package(args):
         if args.glibc_floor:
             count = check_glibc_floor(stage, args.glibc_floor)
             print(f"  glibc {args.glibc_floor:<8} {count} ELF files need nothing newer", flush=True)
-        basename = f"multimodal-{args.version}-{key}" + ("-kitten" if args.kitten else "")
+        basename = archive_basename(args.version, key, runners, args.kitten, args.only)
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
             archives = [(basename, stage)]
@@ -830,8 +866,11 @@ if __name__ == "__main__":
     parser.add_argument("backend")
     parser.add_argument("output", type=Path)
     parser.add_argument("--preview", action="store_true", help="allow a branch with only the runner sources")
-    parser.add_argument("--kitten", action="store_true",
-                        help="package only Kitten TTS and Kitten ASR: their runners and models, without eSpeak NG")
+    smaller = parser.add_mutually_exclusive_group()
+    smaller.add_argument("--kitten", action="store_true",
+                         help="package only Kitten TTS and Kitten ASR: their runners and models, without eSpeak NG")
+    smaller.add_argument("--only", metavar="NAME,NAME",
+                         help="package only these runners, their CPU fallbacks and their models (see docs/build.md)")
     parser.add_argument("--glibc-floor", metavar="VERSION",
                         help="fail if a Linux file needs a newer glibc, or a library the package does not bundle")
     parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")
