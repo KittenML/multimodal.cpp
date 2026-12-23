@@ -1,0 +1,48 @@
+# Local page
+
+`multimodal serve` has a web page for speech, transcription, images and video. It runs on your computer and works offline.
+
+![The Speech screen with one finished recording and the player](ui/speech.png)
+
+## Open it
+
+```sh
+multimodal serve
+```
+
+Open http://127.0.0.1:8000. A new install has no models: each screen offers one to download, and **Models** lists the rest.
+
+## Speech
+
+Pick a model and a voice, type the text and press the arrow. With models that can stream, speech starts to play while it is made.
+
+- Start lines with a voice name, such as `Bella: Hello.`, to read a text with several voices. `[pause:2s]` makes a pause.
+- Models that clone voices take 5 to 30 seconds of one person speaking, from a file or the microphone.
+- Play, download, edit, repeat or keep each result as a favourite. **Command and API request** shows how to make the same result without the page.
+
+## Transcribe
+
+![The Transcribe screen with the file area, the model and the Record button](ui/transcribe.png)
+
+Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. Download the result as text, subtitles (SRT or WebVTT) or JSON with times.
+
+## Images and video
+
+Describe what you want and press the arrow. The page shows each step while it works.
+
+- Add a picture to edit it or to use it as a reference, with models that support this.
+- A finished picture can start a video with **Make a video from it**.
+- A video can take a first and a last frame, and **Continue from the last frame** makes the next clip.
+
+## Models
+
+![The Models screen with downloaded models, their sizes and licences](ui/models.png)
+
+Download and delete models, choose a precision, and see the memory and disk they use and the device they run on.
+
+## Good to know
+
+- Press the search button to jump to a screen, a model, a voice or saved settings.
+- Your results stay in the browser: the last 500, and favourites until you delete them.
+- The page is served only to this computer. Turn it off with `multimodal serve --no-ui`.
+- A GPU install runs models on the GPU when the model supports it. Use `--device cpu` to run them on the processor.
