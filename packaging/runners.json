@@ -101,12 +101,9 @@
       },
       "indic": {
         "models": ["indic-conformer", "indic-conformer-nemo-hi"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_INDIC_ORT_ROOT=${sdk}/onnxruntime-linux-x64-1.20.1"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["bash", "models/indic/cpu/tools/fetch_ort.sh", "${sdk}"]
-        ],
-        "sdk_dirs": ["${ggml}", "${sdk}/onnxruntime-linux-x64-1.20.1"],
+        "sdk_dirs": ["${ggml}"],
         "shared_ggml": true
       },
       "turbo": {
@@ -1220,13 +1217,9 @@
       },
       "indic": {
         "models": ["indic-conformer", "indic-conformer-nemo-hi"],
-        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_INDIC_ORT_ROOT=${sdk}/onnxruntime-android-1.23.2"],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;indic", "-DMM_INDIC_GGML=ON", "-DMM_INDIC_PHONE=ON", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
-        "sdk": [
-          ["curl", "-fL", "--retry", "3", "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.23.2/onnxruntime-android-1.23.2.aar", "-o", "${downloads}/ort-1.23.2.aar"],
-          ["bash", "-euo", "pipefail", "-c", "echo '82048d1f462218adae4ba76477089ab0ba76093d84f733540066db1a8ba6b827  ${downloads}/ort-1.23.2.aar' | sha256sum -c -\nunzip -oq \"${downloads}/ort-1.23.2.aar\" -d \"${downloads}/ort-aar\"\nmkdir -p \"${sdk}/onnxruntime-android-1.23.2/include\" \"${sdk}/onnxruntime-android-1.23.2/lib\" \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime\"\ncp \"${downloads}/ort-aar/headers/\"*.h \"${sdk}/onnxruntime-android-1.23.2/include/\"\ncp \"${downloads}/ort-aar/jni/arm64-v8a/libonnxruntime.so\" \"${sdk}/onnxruntime-android-1.23.2/lib/\"\ncurl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/LICENSE -o \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime/LICENSE\"\ncurl -fsSL --retry 3 https://raw.githubusercontent.com/microsoft/onnxruntime/v1.23.2/ThirdPartyNotices.txt -o \"${sdk}/onnxruntime-android-1.23.2/share/licenses/onnxruntime/ThirdPartyNotices.txt\""]
-        ],
-        "sdk_dirs": ["${ggml}", "${sdk}/onnxruntime-android-1.23.2"],
+        "sdk_dirs": ["${ggml}"],
         "shared_ggml": true
       },
       "image": {
