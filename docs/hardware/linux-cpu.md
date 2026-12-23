@@ -62,6 +62,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Cohere Transcribe 2.0 Nano | Ryzen 9 7950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **614 ms**<br>951 ms<br>861 ms |
 | AST AudioSet | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms |
 | WeSpeaker ResNet34-LM | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **65.4 ms**<br>799 ms<br>124 ms<br>819 ms |
+| WeSpeaker ResNet34-LM | EPYC 9V74 CPU | 16-bit | Multimodal.cpp<br>PyTorch | **47.7 ms**<br>451 ms |
 | MiniMax-H3-Image | EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>PyTorch | **186 s**<br>830 s |
 | Qwen Image 2.1 | Xeon 8573C CPU, 4 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **12.3 s**<br>113 s<br>16.2 s |
 | Qwen Image 2.1 | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **17.0 s**<br>41.1 s<br>17.4 s |
