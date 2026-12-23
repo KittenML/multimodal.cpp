@@ -291,6 +291,11 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
   auto* image = ggml_mul_mat(c, w.image_in, in.references ? ggml_concat(c, in.noise, in.references, 1) : in.noise);
   auto* text = in.text;
   const int64_t text_tokens = text->ne[1], image_tokens = image->ne[1], tokens = text_tokens + image_tokens;
+  const int64_t noise_tokens = in.noise->ne[1];  // the image tokens being denoised; the velocity is read from these alone
+  // Rows [first, first + count) of a matrix or of a [width, tokens] map.
+  const auto rows = [&](ggml_tensor* t, int64_t first, int64_t count) {
+    return ggml_view_2d(c, t, t->ne[0], count, t->nb[1], first * t->nb[1]);
+  };
   int sections[4] = {16, 16, 16, 16};  // T, H, W, L: 32 channels each
   const auto rotate = [&](ggml_tensor* heads) {
     return ggml_rope_multi(c, heads, in.positions.axes[0], in.positions.factors, kHeadWidth, sections, GGML_ROPE_TYPE_MROPE,
@@ -326,14 +331,15 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     return ggml_view_3d(c, packed, kHeadWidth, kHeads, packed->ne[1], kHeadWidth * packed->nb[0], packed->nb[1],
                         i * kWidth * packed->nb[0]);
   };
-  // Query or key of one or two streams as [128, tokens of both, heads]: RMS norm, its weight and the rotation.
-  const auto rotated = [&](std::vector<ggml_tensor*> views, std::vector<ggml_tensor*> norms) {
+  // Query or key of one or two streams as [128, tokens of both, heads]: RMS norm, its weight and the rotation of the
+  // tokens from `first` on.
+  const auto rotated = [&](std::vector<ggml_tensor*> views, std::vector<ggml_tensor*> norms, int64_t first = 0) {
     const int64_t count = views.front()->ne[2] + (views.size() > 1 ? views.back()->ne[2] : 0);
     const int streams = int(views.size());
     views.insert(views.end(), norms.begin(), norms.end());
     views.push_back(in.rope);
     return dit_op(c, "ggml_internal_dit_qk", GGML_TYPE_F16, {kHeadWidth, count, kHeads}, views,
-                  {dit_bits(kEpsilon), 0, streams, 1});
+                  {dit_bits(kEpsilon), int32_t(first), streams, 1});
   };
   const auto swiglu = [&](ggml_tensor* x) {
     return dit_op(c, "ggml_internal_dit_swiglu", activation, {x->ne[0] / 2, x->ne[1], 1}, {x});
@@ -346,12 +352,14 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
   // A BF16 or F16 block matrix multiplies on tensor cores of its type, one from the publisher's FP8 file on FP8 ones.
   // Quantised ones, NVFP4 included, use ggml's quantised matmul (8-bit activations), which writes FP32.
   const auto matmul = [&](ggml_tensor* weight, ggml_tensor* x) {
+    // FP8 and NVFP4 scales belong to the stored matrix; a row view of it shares them.
+    const auto* stored = weight->view_src ? weight->view_src : weight;
     if (weight->type == GGML_TYPE_F8_E4M3)
       return dit_op(c, "ggml_internal_dit_fp8_mul_mat", GGML_TYPE_BF16, {weight->ne[1], x->ne[1], 1},
-                    {weight, x, w.matrix_scales.at(weight)});
+                    {weight, x, w.matrix_scales.at(stored)});
     if (!ggml_is_quantized(weight->type)) return mul_mat_16bit(c, weight, x);
     auto* product = weight->type == GGML_TYPE_NVFP4
-                        ? ggml_mul_mat_ext(c, weight, x, w.matrix_scales.at(weight), nullptr)
+                        ? ggml_mul_mat_ext(c, weight, x, w.matrix_scales.at(stored), nullptr)
                         : ggml_mul_mat(c, weight, x);
     return ggml_cast(c, product, GGML_TYPE_BF16);
   };
@@ -385,14 +393,29 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     auto* hidden = ggml_concat(c, txt, img, 1);
     auto *shift = part(single_mod, 0), *scale = gain(part(single_mod, 1)), *gate = part(single_mod, 2);
     for (const auto& block : w.singles) {
-      auto* packed = matmul(block.fused_in, modnorm(hidden, shift, scale));
-      auto* attended = attend(rotated({part_view(packed, 0)}, {block.query_norm}),
-                              rotated({part_view(packed, 1)}, {block.key_norm}), {part_view(packed, 2)});
-      auto* mlp = swiglu(ggml_view_2d(c, packed, 2 * kMlp, tokens, packed->nb[1], 3 * kWidth * packed->nb[0]));
+      auto* normed = modnorm(hidden, shift, scale);
+      ggml_tensor *query, *key, *value, *mlp;
+      // Nothing reads the last block's text and reference rows: only the noise rows get a query and an MLP there, over
+      // keys and values of every token.
+      const bool last = &block == &w.singles.back();
+      if (!last) {
+        auto* packed = matmul(block.fused_in, normed);
+        query = part_view(packed, 0), key = part_view(packed, 1), value = part_view(packed, 2);
+        mlp = ggml_view_2d(c, packed, 2 * kMlp, tokens, packed->nb[1], 3 * kWidth * packed->nb[0]);
+      } else {
+        auto* keys_values = matmul(rows(block.fused_in, kWidth, 2 * kWidth), normed);
+        auto* noise = rows(normed, text_tokens, noise_tokens);
+        query = part_view(matmul(rows(block.fused_in, 0, kWidth), noise), 0);
+        key = part_view(keys_values, 0), value = part_view(keys_values, 1);
+        mlp = matmul(rows(block.fused_in, 3 * kWidth, 2 * kMlp), noise);
+        hidden = rows(hidden, text_tokens, noise_tokens);
+      }
+      auto* attended = attend(rotated({query}, {block.query_norm}, last ? text_tokens : 0), rotated({key}, {block.key_norm}),
+                              {value});
       hidden = residual(hidden, gate, matmul(block.attention_out, attended),
-                        matmul(block.mlp_out, mlp));
+                        matmul(block.mlp_out, swiglu(mlp)));
     }
-    return ggml_cast(c, hidden, GGML_TYPE_F32);  // the final layer is plain ggml ops
+    return ggml_cast(c, hidden, GGML_TYPE_F32);  // the noise rows; the final layer is plain ggml ops
   };
 
   const auto plain_blocks = [&] {
@@ -416,12 +439,9 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     for (const auto& block : w.singles)
       hidden = flux_image_3_fused_block(c, hidden, {&segment, 1}, part(single_mod, 2), in.positions, block);
 
-    return hidden;
+    return rows(hidden, text_tokens, noise_tokens);
   };
-  auto* hidden = in.rope ? fused_blocks() : plain_blocks();
-
-  const int64_t noise_tokens = in.noise->ne[1];
-  auto* output = ggml_view_2d(c, hidden, kWidth, noise_tokens, hidden->nb[1], text_tokens * hidden->nb[1]);
+  auto* output = in.rope ? fused_blocks() : plain_blocks();
   auto* velocity = ggml_mul_mat(c, w.final_projection, modulate(c, output, part(final_mod, 0), gain(part(final_mod, 1))));
   return ggml_add(c, in.noise, ggml_mul(c, velocity, in.delta));
 }
@@ -443,7 +463,7 @@ class Graph {
         // BF16 and F16 weights run on 16-bit tensor cores like the publisher's 16-bit pipelines (ggml's default for
         // F16); everything else computes in FP32.
         const auto* weight = node->src[0];
-        const bool stored = gpu && weight->op == GGML_OP_NONE;
+        const bool stored = gpu && (weight->view_src ? weight->view_src : weight)->op == GGML_OP_NONE;  // or rows of one
         // The VAE's attention asks for BF16 products of its activations itself.
         const bool asked = !stored && ggml_prec_get_acc(node) == GGML_PREC_BF16 && node->src[1]->type == GGML_TYPE_BF16;
         if (!asked && !(stored && weight->type == GGML_TYPE_F16))
