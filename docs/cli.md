@@ -113,7 +113,7 @@ multimodal run whisper-turbo meeting.m4a --set vad=true
 
 ## Your microphone
 
-`multimodal listen` writes down what you say as you speak. It works on Linux and macOS; on Windows the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
+`multimodal listen` writes down what you say as you speak. It works on Linux and macOS; on Windows and Android the microphone is not supported yet, and the command says so and stops. Press Ctrl-C to stop: the last words are still written, and a second Ctrl-C stops at once. Use a model for which `multimodal show` lists `live_microphone` as `now` or `partial`.
 
 ```sh
 multimodal listen whisper-turbo
