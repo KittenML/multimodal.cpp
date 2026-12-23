@@ -283,6 +283,16 @@ extract_archive "$archive"
 [ -x "$installed/bin/multimodal" ] && [ -d "$installed/libexec/multimodal" ] ||
     die "incomplete release archive $archive" 'choose an archive containing the CLI and its runners' 3
 
+# The program must start before it replaces a working install. --help, because v0.1.0 and v0.1.1 have no --version.
+if ! "$installed/bin/multimodal" --help >/dev/null </dev/null; then
+    case "$platform" in
+        linux-*) needs='Linux packages need a 64-bit system with glibc 2.38 or newer: Raspberry Pi OS 13, Debian 13, Ubuntu 24.04' ;;
+        macos-*) needs='macOS packages need macOS 15 or later' ;;
+        *) needs='Android packages need Android 10 or newer' ;;
+    esac
+    die "multimodal $tag does not start on this system" "$needs" 2
+fi
+
 cuda_manifest="$installed/libexec/multimodal/runtime/cuda-libraries.txt"
 cuda_runners_ready() {
     runners="$installed/libexec/multimodal"
