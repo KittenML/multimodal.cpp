@@ -23,6 +23,7 @@ struct Flux2KleinOptions {
   bool text_float32 = false;
   bool direct_vae_decode = true;  // convolutions without the im2col copy
   bool direct_vae_encode = true;
+  bool float16_sums = true;  // denoiser attention with short F16 tensor-core sums where faster (fast_f16_sums.h)
   std::vector<int> text_layers{9, 18, 27};  // the publisher's text_encoder_out_layers
 };
 

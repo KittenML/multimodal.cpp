@@ -1,5 +1,6 @@
 #include "flux2_klein.h"
 
+#include "fast_f16_sums.h"
 #include "flux_image_3.h"
 #include "flux_image_3_text.h"
 #include "flux_image_3_vae.h"
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -75,7 +77,9 @@ struct Slice {
 // ggml's four-axis RoPE. Query and key move alike, so their products stay the same.
 int64_t half_split(int64_t i) { return i / kHeadWidth * kHeadWidth + i % kHeadWidth / 2 + i % 2 * (kHeadWidth / 2); }
 
-void upload(const MiniMaxH3Weights& weights, const Slice& slice) {
+constexpr size_t kStaging = size_t(32) << 20;  // rows are staged this many bytes at a time
+
+void upload(const MiniMaxH3Weights& weights, const Slice& slice, std::span<uint8_t> staging) {
   const auto& source = *slice.source;
   weights.read_ahead(source);
   if (source.dimensions == 1) {  // norm scales: FP32, which ggml's elementwise multiply takes
@@ -90,14 +94,15 @@ void upload(const MiniMaxH3Weights& weights, const Slice& slice) {
   const size_t stride = ggml_row_size(source.type, source.shape[0]);
   const size_t offset = ggml_row_size(source.type, slice.column);
   const int64_t count = slice.target->ne[1];
-  if (!slice.rotary && unit == stride) {
-    ggml_backend_tensor_set(slice.target, source.data, 0, ggml_nbytes(slice.target));
-    return;
+  // Whole heads at a time: half_split moves rows only within their head.
+  const int64_t batch = std::max<int64_t>(kHeadWidth, int64_t(staging.size() / unit) / kHeadWidth * kHeadWidth);
+  if (size_t(std::min(batch, count)) * unit > staging.size()) throw std::runtime_error("FLUX.2 staging buffer is too small");
+  for (int64_t first = 0; first < count; first += batch) {
+    const int64_t rows = std::min(batch, count - first);
+    for (int64_t i = first; i < first + rows; ++i)
+      std::memcpy(staging.data() + size_t((i < slice.rotary ? half_split(i) : i) - first) * unit, source.data + i * stride + offset, unit);
+    ggml_backend_tensor_set(slice.target, staging.data(), size_t(first) * unit, size_t(rows) * unit);
   }
-  std::vector<uint8_t> staged(ggml_nbytes(slice.target));
-  for (int64_t i = 0; i < count; ++i)
-    std::memcpy(staged.data() + (i < slice.rotary ? half_split(i) : i) * unit, source.data + i * stride + offset, unit);
-  ggml_backend_tensor_set(slice.target, staged.data(), 0, staged.size());
 }
 
 struct Checkpoint {
@@ -152,9 +157,18 @@ struct Checkpoint {
     buffer.reset(ggml_backend_alloc_ctx_tensors(tensors.get(), backend));
     if (!buffer) throw std::runtime_error("FLUX.2 weights do not fit on the selected backend");
     ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight.
-    parallel_load(slices.size(), is_cuda(ggml_backend_get_device(backend)) ? 8 : 1,
-                  [&] { return [&](size_t i) { upload(weights, slices[i]); }; });
+    // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight, each with
+    // page-locked staging: the driver's own staging of pageable memory reaches only a few GB/s.
+    auto* device = ggml_backend_get_device(backend);
+    auto* pinned = is_cuda(device) ? ggml_backend_dev_host_buffer_type(device) : nullptr;
+    parallel_load(slices.size(), is_cuda(device) ? 8 : 1, [&] {
+      Buffer locked(pinned ? ggml_backend_buft_alloc_buffer(pinned, kStaging) : nullptr, &ggml_backend_buffer_free);
+      std::vector<uint8_t> plain(locked ? 0 : kStaging);
+      auto* data = locked ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(locked.get())) : plain.data();
+      return [&, data, plain = std::move(plain), locked = std::move(locked)](size_t i) {
+        upload(weights, slices[i], {data, kStaging});
+      };
+    });
   }
 
   Context tensors = context(512 * ggml_tensor_overhead());
@@ -257,7 +271,7 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
 class Graph {
  public:
   Graph(ggml_context* operations, ggml_context* data, ggml_tensor* output, ggml_backend* backend, GpuScratch& scratch,
-        ggml_cgraph* graph = nullptr)
+        ggml_cgraph* graph = nullptr, bool float16_sums = false)
       : backend_(backend), scratch_(scratch), graph_(graph ? graph : ggml_new_graph_custom(operations, 8192, false)),
         inputs_(ggml_backend_alloc_ctx_tensors(data, backend), &ggml_backend_buffer_free),
         workspace_(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free) {
@@ -266,10 +280,13 @@ class Graph {
     const bool gpu = !is_cpu_backend(backend);
     for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
       auto* node = ggml_graph_node(graph_, i);
-      if (node->op != GGML_OP_MUL_MAT) continue;
-      // BF16 weights run on BF16 tensor cores like the publisher's BF16 pipeline; everything else computes in FP32.
-      const bool bfloat = gpu && node->src[0]->type == GGML_TYPE_BF16 && node->src[0]->op == GGML_OP_NONE;
-      ggml_prec_set_acc(node, bfloat ? GGML_PREC_BF16 : GGML_PREC_F32);
+      if (node->op == GGML_OP_MUL_MAT) {
+        // BF16 weights run on BF16 tensor cores like the publisher's BF16 pipeline; everything else computes in FP32.
+        const bool bfloat = gpu && node->src[0]->type == GGML_TYPE_BF16 && node->src[0]->op == GGML_OP_NONE;
+        ggml_prec_set_acc(node, bfloat ? GGML_PREC_BF16 : GGML_PREC_F32);
+      }
+      // Attention only: the F16-sum matmul kernel was slower than the stock one on an L4.
+      if (float16_sums && node->op == GGML_OP_FLASH_ATTN_EXT) allow_float16_sums(node);
     }
     if (!inputs_ || !workspace_ || !ggml_gallocr_alloc_graph(workspace_.get(), graph_))
       throw std::runtime_error("FLUX.2 graph buffer allocation failed (the image or the references are too large for this device)");
@@ -292,7 +309,7 @@ class Graph {
 
 FluxImage3TextShape text_shape(const std::vector<int>& layers) {
   if (layers.size() != 3) throw std::invalid_argument("FLUX.2 Klein conditions on exactly three text layers");
-  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n"};
+  return {layers, 1000000.0f, false, 512, 512, "model.", "<|im_start|>assistant\n<think>\n\n</think>\n\n", true};
 }
 
 // VAE statistics of the 128 patched channels (publisher: the VAE's bn layer).
@@ -372,10 +389,12 @@ struct Flux2Klein::Model {
   Model(const std::filesystem::path& diffusion, const std::filesystem::path& text_path, const std::filesystem::path& vae_path,
         ggml_backend* device, ggml_backend* text_device, const Flux2KleinOptions& options)
       : backend(device),
+        loading(std::async(std::launch::async, [&] { return Checkpoint(diffusion, device); })),
         text(text_path, text_device, options.text_float32, options.stream_text ? device : nullptr, false,
              options.pin_text_weights, false, false, text_shape(options.text_layers)),
-        denoiser(diffusion, device), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode),
+        denoiser(loading.get()), vae(vae_path, device, options.direct_vae_decode, options.direct_vae_encode),
         scratch(device),
+        float16_sums(options.float16_sums && has_fast_f16_sums(device)),
         bfloat16_conditioning(denoiser.time_in->type == GGML_TYPE_BF16 && flux_image_3_bfloat_conditioning_supported(device)) {
     const MiniMaxH3Weights stats(vae_path);
     mean = channel_stats(stats, "bn.running_mean");
@@ -444,7 +463,7 @@ struct Flux2Klein::Model {
     in.positions.axes[0] = ggml_new_tensor_1d(data.get(), GGML_TYPE_I32, 4 * tokens);
     in.positions.factors = ggml_new_tensor_1d(data.get(), GGML_TYPE_F32, kHeadWidth / 2);
     auto* next = denoise_step(operations.get(), denoiser, in, bfloat16_conditioning);
-    Graph execution(operations.get(), data.get(), next, backend, scratch);
+    Graph execution(operations.get(), data.get(), next, backend, scratch, nullptr, float16_sums);
     set(in.noise, noise.data());
     if (in.references) set(in.references, references.data());
     set(in.text, text.data());
@@ -497,10 +516,12 @@ struct Flux2Klein::Model {
   }
 
   ggml_backend* backend;
+  std::future<Checkpoint> loading;  // the denoiser loads beside the text encoder: both mostly wait for disk and PCIe
   FluxImage3Text text;
   Checkpoint denoiser;
   FluxImage3Vae vae;
   mutable GpuScratch scratch;  // one request runs at a time
+  bool float16_sums;
   bool bfloat16_conditioning;
   std::array<float, kChannels> mean, deviation;
 };

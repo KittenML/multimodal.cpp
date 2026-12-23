@@ -122,6 +122,7 @@
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
         "max_inflight": 1,
+        "queue_timeout_ms": 600000,
         "identity": {
           "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
           "dtype": "fp32",
@@ -138,7 +139,6 @@
         },
         "$backend": {
           "cpu": {
-            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
@@ -165,6 +165,7 @@
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
         "max_inflight": 1,
+        "queue_timeout_ms": 600000,
         "identity": {
           "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
           "dtype": "bf16",
@@ -181,7 +182,6 @@
         },
         "$backend": {
           "cpu": {
-            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
@@ -206,6 +206,7 @@
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
         "max_inflight": 1,
+        "queue_timeout_ms": 600000,
         "identity": {
           "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
           "dtype": "fp16",
@@ -222,7 +223,6 @@
         },
         "$backend": {
           "cpu": {
-            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
@@ -249,6 +249,7 @@
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
         "max_inflight": 1,
+        "queue_timeout_ms": 600000,
         "identity": {
           "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
           "dtype": "fp32",
@@ -265,7 +266,6 @@
         },
         "$backend": {
           "cpu": {
-            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"
@@ -290,6 +290,7 @@
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
         "max_inflight": 1,
+        "queue_timeout_ms": 600000,
         "identity": {
           "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
           "dtype": "fp32",
@@ -306,7 +307,6 @@
         },
         "$backend": {
           "cpu": {
-            "queue_timeout_ms": 600000,
             "options": {
               "device": "CPU",
               "threads": "$cpu_limit:half-hardware-16"

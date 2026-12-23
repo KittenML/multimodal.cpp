@@ -26,6 +26,7 @@ struct FluxImage3TextShape {
   size_t max_tokens = 4096;
   std::string prefix = "model.language_model.";
   std::string generation_prompt = "<|im_start|>assistant\n";
+  bool ring_upload = false;  // copy resident weights to a CUDA device through a page-locked ring (weight_ring.h)
 };
 
 class FluxImage3Text {

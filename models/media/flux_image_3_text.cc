@@ -7,6 +7,7 @@
 #include "qwen3_vl_text.h"
 #include "qwen_image_tokenizer.h"
 #include "registered_memory.h"
+#include "weight_ring.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -173,6 +174,16 @@ struct FluxImage3Text::Model {
     }
     if (!uploads.empty()) buffer = allocate(parameters.get(), backend);
     if (buffer) ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    auto* gpu = ggml_backend_get_device(backend);
+    if (shape.ring_upload && buffer && is_cuda(gpu) && WeightRing::available(gpu) &&
+        std::all_of(uploads.begin(), uploads.end(), [](const auto& upload) { return upload.first->type == upload.second->type; })) {
+      // Driver copies of pageable memory reach a few GB/s; the ring keeps the PCIe link busy.
+      std::vector<std::vector<WeightRing::Copy>> groups(1);
+      for (const auto& [tensor, from] : uploads) groups[0].push_back({tensor, from->data});
+      WeightRing(gpu).run(groups, [](size_t) {}, [](size_t) {},
+                             [&](const uint8_t* data, size_t bytes) { weights.discard_piece(data, bytes); });
+      return;
+    }
     for (const auto& [tensor, from] : uploads) weights.upload(tensor, *from, true);
   }
 
