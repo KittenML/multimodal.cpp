@@ -2317,7 +2317,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         res.status = 404;
         return;
       }
-      res.set_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; "
+      res.set_header("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; "
                                                 "form-action 'none'; frame-ancestors 'none'");
       res.set_header("X-Content-Type-Options", "nosniff");
       res.set_header("Cross-Origin-Resource-Policy", "same-origin");
@@ -2329,6 +2329,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/", page(embedded(mm_ui_html), "text/html; charset=utf-8"));
     server.Get("/ui/style.css", page(embedded(mm_ui_css), "text/css; charset=utf-8"));
     server.Get("/ui/app.js", page(embedded(mm_ui_js), "text/javascript; charset=utf-8"));
+    server.Get("/ui/transcribe.js", page(embedded(mm_ui_transcribe), "text/javascript; charset=utf-8"));
+    server.Get("/ui/mic.js", page(embedded(mm_ui_mic), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
     server.Get("/ui/kitten.svg", page(embedded(mm_ui_kitten), "image/svg+xml"));
   }

@@ -1,0 +1,266 @@
+// The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
+import {$, $$, S, TONES, api, clock, current, decode, download, drawBox, drawDock, drop, esc, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader} from "./app.js";
+
+const RATE = 16000, EVERY = 640; // what the models listen to, and how many samples one bar of the wave covers
+const LIMIT = 24e6, WHOLE = LIMIT / 2 / RATE; // bytes one request may hold, and the seconds of sound that fit in them
+const meterOf = () => ({heights: [], peak: 0, count: 0, every: EVERY});
+const wav = (parts, bytes) => new Blob([wavHeader(bytes, RATE), ...parts], {type: "audio/wav"});
+
+// One transcript, and the work on it
+function begin(name, doing) {
+  const at = S.transcription, m = S.manifests[at.model], id = Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), key = keyOf(m.id);
+  const take = {kind: "transcription", tone: letters(name) % TONES, id, text: "", lines: [], key, model: m.id, name: m.name, voice: name, set: params(m), translate: !!S.values[m.id]?.translate, format: name.split(".").pop(), seconds: 0, bars: [], done: false};
+  at.problem = S.file = null;
+  at.job = {take, doing, began: performance.now(), stop: new AbortController()};
+  S.takes.push(take);
+  select(take);
+  drawBox();
+  tick();
+  return take;
+}
+async function end(take, sound, error) {
+  const at = S.transcription;
+  if (error?.name === "AbortError") error = {message: "It was stopped before the text was ready.", hint: ""};
+  take.failed = error && {message: error.message ?? String(error), hint: error.hint ?? ""};
+  take.took = performance.now() - at.job.began;
+  take.done = true;
+  if (take.mic && take.text) take.voice = take.text.length > 48 ? take.text.slice(0, 48).replace(/\s+\S*$/, "") + "…" : take.text; // a recording is known by its first words
+  at.job = null;
+  await keep(take, sound);
+  if (at.on === take.id) select(take);
+  drawBox();
+}
+
+const form = (m, take) => Object.entries(fields(m, take.set)).map(([name, v]) => [name, typeof v === "object" ? JSON.stringify(v) : v]);
+async function post(take, sound, name) {
+  const body = new FormData(), {job} = S.transcription, m = await manifest(take.model);
+  for (const [name, v] of [["model", take.key], ["stream", "true"], ...form(m, take)]) body.append(name, v);
+  body.append("file", sound, name);
+  isCold(job);
+  const response = await api(`/v1/audio/${take.translate ? "translations" : "transcriptions"}`, {body, signal: job.stop.signal});
+  let rest = "", last;
+  for (const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    const lines = (rest + value).split("\n");
+    rest = lines.pop();
+    for (const line of lines) if (line.startsWith("data:")) last = hear(take, JSON.parse(line.slice(5)));
+  }
+  if (!last) throw {message: "The model stopped before the end.", hint: "Try again, or choose another model."};
+}
+// Returns true for the last event of a transcript.
+function hear(take, event) {
+  if (event.error) throw event.error;
+  if (event.type === "transcript.text.delta") take.text += event.delta;
+  else if (event.type === "transcript.text.snapshot") take.text = event.text;
+  else if (event.type === "transcript.text.done") { take.text = event.text.trim(); take.lines = lines(event); return true; }
+  const draft = $("#draft");
+  if (draft && S.on === take.id && draft.textContent !== take.text) {
+    const box = $("#results"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    draft.textContent = take.text;
+    if (low) box.scrollTop = box.scrollHeight;
+  }
+}
+// Lines with their times. A line is cut into its words only where every word is found in it, so that no text is lost.
+function lines({text, segments = [], words = []}) {
+  let next = 0;
+  const all = segments.map((segment, i) => {
+    const line = {start: segment.start, end: segment.end, text: segment.text.trim()}, until = segments[i + 1]?.start ?? Infinity, cuts = [];
+    for (let from = 0, whole = true; next < words.length && words[next].start < until; next++) {
+      const word = words[next].word.trim(), at = line.text.indexOf(word, from);
+      whole &&= at >= 0;
+      if (whole) { cuts.push([words[next].start, words[next].end, at]); from = at + word.length; }
+      else cuts.length = 0;
+    }
+    if (cuts.length) line.words = cuts.map(([start, end, at], n) => [start, end, line.text.slice(n && at, cuts[n + 1]?.[2])]);
+    return line;
+  }).filter(line => line.text);
+  return all.length ? all : text.trim() ? [{text: text.trim()}] : [];
+}
+
+const lengthOf = file => new Promise(done => {
+  const probe = new Audio(), url = URL.createObjectURL(file), end = seconds => { URL.revokeObjectURL(url); done(seconds); };
+  probe.onloadedmetadata = probe.ondurationchange = () => {
+    if (probe.duration !== Infinity) return end(probe.duration);
+    probe.currentTime = 1e9; // a recording of a browser has no length in it: a jump to its end finds it
+    setTimeout(end, 3000, 0);
+  };
+  probe.onerror = () => end(0);
+  probe.src = url;
+});
+export async function useFile(file, mic) {
+  const at = S.transcription;
+  if (at.job) return note("Stop the other recording first, or wait for it.");
+  if (!ready(at.model)) { S.file = file; at.problem = null; return drawBox(); } // it starts by itself after the download
+  const take = Object.assign(begin(file.name, "Transcribing"), {mic}), {signal} = at.job.stop;
+  try {
+    take.seconds = await lengthOf(file);
+    // Small sound is all a model needs. A long file is sent as it is, because opening it here would need too much memory.
+    const small = take.seconds && take.seconds < WHOLE && await decode(file, RATE).catch(() => null);
+    signal.throwIfAborted();
+    if (small) {
+      const meter = meterOf();
+      measure(meter, Float32Array.from(small.pcm, s => s / 32768));
+      take.seconds = small.seconds;
+      take.bars = squeeze(meter.heights);
+      await post(take, wav([small.pcm], small.pcm.length * 2), "sound.wav");
+    } else {
+      if (file.size > LIMIT) throw {message: "This file is too large.", hint: "Use a file under 24 MB, for example an MP3."};
+      take.bars = [0];
+      await post(take, file, "sound." + take.format);
+    }
+    await end(take, file);
+    return take;
+  } catch (error) { // the file is still where it was, so nothing is kept
+    at.job = null;
+    drop(take);
+    if (error.name !== "AbortError" && !signal.aborted) at.problem = error.message ? error : {message: String(error), hint: ""};
+    drawBox();
+  }
+}
+export async function again(take) {
+  const sound = await soundOf(take).catch(() => null);
+  if (!sound) return note("This sound is no longer in the browser.");
+  const made = await useFile(new File([sound], take.mic ? "Recording.wav" : take.voice), take.mic);
+  if (made?.lines.length && !take.lines.length) forget(take);
+}
+const forget = take => { drop(take); records("readwrite", (takes, sounds) => { takes.delete(take.id); sounds.delete(take.id); }).catch(() => {}); drawBox(); };
+
+// Words while the microphone is on. Where that does not work, the connection closes and the recording is sent after Stop.
+function listen(take, m) {
+  const socket = new WebSocket(location.origin.replace("http", "ws") + "/v1/audio/transcriptions/stream"), early = [];
+  const {"timestamp_granularities[]": times, ...rest} = fields(m, take.set);
+  const last = new Promise(done => {
+    socket.onmessage = ({data}) => { const event = JSON.parse(data); try { if (hear(take, event)) done(true); } catch { socket.close(); } };
+    socket.onclose = () => done(false);
+  });
+  socket.onopen = () => { for (const piece of [JSON.stringify({type: "session.config", session: {model: take.key, ...rest, ...times && {timestamp_granularities: [times]}}}), ...early]) socket.send(piece); };
+  const send = piece => { if (socket.readyState === 1) socket.send(piece); else if (!socket.readyState) early.push(piece); };
+  return {send, async finish(signal) {
+    signal.addEventListener("abort", () => socket.close());
+    send(JSON.stringify({type: "input_audio.done"}));
+    const whole = await last;
+    signal.throwIfAborted();
+    return whole;
+  }};
+}
+// `heard` gets every tenth of a second, `lost` is called when the microphone is unplugged. Returns what closes it,
+// or nothing while it is already open.
+let open = false;
+export async function openMic(rate, heard, lost) {
+  if (open) return;
+  open = true;
+  let mic, ctx;
+  const close = () => { open = false; mic?.getTracks().forEach(track => track.stop()); ctx?.close(); };
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({audio: true});
+    ctx = new AudioContext({sampleRate: rate});
+    await ctx.audioWorklet.addModule("/ui/mic.js");
+    const node = new AudioWorkletNode(ctx, "mic");
+    node.port.onmessage = ({data}) => heard(data);
+    mic.getTracks()[0].onended = lost;
+    ctx.createMediaStreamSource(mic).connect(node);
+  } catch (error) {
+    close();
+    throw {message: "The microphone cannot be used.", hint: error.name === "NotAllowedError" ? "Allow it for this page next to the address bar, then try again." : error.message};
+  }
+  return close;
+}
+export async function record() {
+  const at = S.transcription, m = S.manifests[at.model], early = [];
+  if (at.job) return;
+  let close, stop, heard = data => early.push(data);
+  const stopped = new Promise(done => { stop = done; });
+  hush();
+  try { close = await openMic(RATE, data => heard(data), stop); } catch (error) { at.problem = error; return drawDock(); }
+  if (!close) return;
+  if (at.job) return close(); // a file was dropped before the microphone opened
+  const take = begin("Recording", "Listening"), {job} = at, parts = [], meter = meterOf(), live = take.translate ? null : listen(take, m);
+  job.stop = {abort: stop};
+  heard = data => {
+    parts.push(Int16Array.from(data, s => Math.max(-1, Math.min(1, s)) * 32767));
+    measure(meter, data);
+    live?.send(data);
+    $("#meter path")?.setAttribute("d", path(meter.heights.slice(-100)));
+  };
+  early.forEach(heard);
+  await stopped;
+  heard = () => {};
+  close();
+  Object.assign(job, {stop: new AbortController(), doing: "Finishing", began: performance.now()});
+  take.seconds = meter.count / RATE;
+  take.bars = squeeze(meter.heights);
+  Object.assign(take, {format: "wav", mic: true});
+  drawBox();
+  const sound = wav(parts, meter.count * 2);
+  try {
+    if (!(await live?.finish(job.stop.signal))) { take.text = ""; await post(take, sound, "sound.wav"); }
+    await end(take, sound);
+  } catch (error) { await end(take, sound, error); } // a recording is never thrown away
+}
+
+// What is on the screen
+export const drawDrop = () => {
+  const {job} = S.transcription, busy = job?.doing === "Listening";
+  $("#drop-file").innerHTML = busy ? `<svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>`
+    : `${icon("transcription")}<span>${S.file ? `${esc(S.file.name)} starts when the model is here.` : "Drop a sound or video file here, or choose one."}</span><input type="file" id="file" accept="audio/*,video/*" ${job ? "disabled" : ""}>`;
+};
+export const history = () => {
+  const all = S.takes.filter(t => t.kind === "transcription").reverse();
+  return all.length ? `<div class="head"><h2>${all.length === 1 ? "1 transcript" : all.length + " transcripts"}</h2></div><div class="cards wide">${all.map(take => `<button type="button" id="t-${take.id}" data-tool="select" data-tone="${take.tone}" ${take.id === S.on ? 'aria-current="true"' : ""}><span><b>${esc(take.voice)}</b><small>${take.seconds ? clock(take.seconds) + ", " : ""}${new Date(take.id).toLocaleString([], {dateStyle: "medium", timeStyle: "short"})}</small></span></button>`).join("")}</div>` : "";
+};
+export function drawPaper() {
+  const take = current(), el = $("#paper"), timed = take?.lines[0]?.start !== undefined, edit = S.editing === take?.id;
+  marked = [];
+  if (!take) return el.replaceChildren();
+  el.dataset.tone = take.tone;
+  el.innerHTML = `<h2>${esc(take.voice)}</h2>` + (!take.done ? `<p id="draft">${esc(take.text)}</p><p id="status" role="status"></p>`
+    : take.failed ? `${problem(take.failed)}<button type="button" class="chip" data-tool="again">${icon("again")}Transcribe again</button>`
+    : !take.lines.length ? "<p>No speech was found in this recording.</p>"
+    : `<ol class="${timed ? "timed" : ""}">${take.lines.map((line, i) => `<li>${timed ? `<button type="button" data-at="${line.start}" aria-label="Play from ${clock(line.start)}">${clock(line.start)}</button>` : ""}<p data-line="${i}" ${edit ? `contenteditable="plaintext-only" role="textbox" aria-label="Line ${i + 1}"` : timed ? `data-at="${line.start}"` : ""}>${line.words && !edit ? line.words.map(([start, , text]) => `<span data-at="${start}">${esc(text.trimEnd())}</span>${/\s$/.test(text) ? " " : ""}`).join("") : esc(line.text)}</p></li>`).join("")}</ol>`);
+}
+// Marks the line and the word that are being spoken.
+let marked = [];
+export function followText(take, at) {
+  if (S.on !== take.id || S.editing === take.id || !take.done) return;
+  const i = at ? take.lines.findLastIndex(line => line.start <= at + .05) : -1, n = take.lines[i]?.words?.findLastIndex(([start]) => start <= at + .05) ?? -1;
+  if (marked[0] === i && marked[1] === n) return;
+  const p = $$("#paper [data-line]")[i];
+  for (const el of $$("#paper .now")) el.classList.remove("now");
+  p?.classList.add("now");
+  p?.children[n]?.classList.add("now");
+  if (marked[0] !== i) p?.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth"});
+  marked = [i, n];
+}
+let saving = 0;
+export function correct(el) {
+  const take = current(), line = take.lines[el.dataset.line];
+  line.text = el.textContent.replace(/\s+/g, " ").trim(); // an empty line would end a subtitle
+  delete line.words; // their times belong to the old text
+  take.text = take.lines.map(l => l.text).filter(Boolean).join(/\s/.test(take.text) ? " " : ""); // Chinese and Japanese have no spaces
+  clearTimeout(saving);
+  saving = setTimeout(() => records("readwrite", takes => takes.put(take)).catch(() => note("The browser could not keep this change.")), 400);
+}
+
+// Copies for other programs
+const stamp = (seconds, point) => new Date(Math.round(seconds * 1000)).toISOString().slice(11, 23).replace(".", point);
+const FILES = {
+  txt: take => take.lines.map(line => line.text).join("\n") + "\n",
+  srt: take => take.lines.map((line, i) => `${i + 1}\n${stamp(line.start, ",")} --> ${stamp(line.end, ",")}\n${line.text}\n`).join("\n"),
+  vtt: take => "WEBVTT\n\n" + take.lines.map(line => `${stamp(line.start, ".")} --> ${stamp(line.end, ".")}\n${line.text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}\n`).join("\n"),
+  json: take => JSON.stringify({text: take.text, segments: take.lines.map(({words, ...line}) => ({...line, ...words && {words: words.map(([start, end, word]) => ({start, end, word: word.trim()}))}}))}, null, 1) + "\n",
+};
+export function saveMenu() {
+  const take = current(), timed = take.lines[0]?.start !== undefined;
+  return [...take.lines.length ? [["txt", "Text"], ...timed ? [["srt", "Subtitles"], ["vtt", "Subtitles for the web"], ["json", "Everything, with times"]] : []] : [], ["sound", "The sound"]].map(([kind, name]) => `<button type="button" data-save="${kind}"><b>${name}</b><small>${(kind === "sound" ? take.format : kind).toUpperCase()}</small></button>`).join("");
+}
+export async function save(take, kind) {
+  const sound = kind === "sound" ? await soundOf(take).catch(() => null) : new Blob([FILES[kind](take)], {type: "text/plain"});
+  if (!sound) return note("This sound is no longer in the browser.");
+  download(sound, take.voice.replace(/\.[^.]*$/, ""), kind === "sound" ? take.format : kind);
+}
+export function transcriptCommand(take, m, view) {
+  const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;
+  if (view === "Command") return ["multimodal run", take.key, quote(file), ...take.translate ? ["--task translate"] : [], ...Object.entries(take.set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")].join(" ");
+  return [`curl ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, `-F file=@${quote(file)}`, ...form(m, take).map(([name, v]) => `-F ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
+}
