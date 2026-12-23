@@ -1843,7 +1843,16 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
     if (cancelled && cancelled()) throw std::runtime_error("Cohere transcription cancelled");
   };
   const int count = static_cast<int>(chunks.size());
+  // ggml's CUDA and ROCm backend ends the process when a running graph finds no memory for its scratch space or its
+  // recorded commands. On an RTX 4090 the first chunk took up to 90 MiB and the rest of a group up to 76 MiB.
+  const auto check_spare = [&] {
+    if (count == 1 || !direct_cuda_) return;
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(accelerator_.get()), &free, &total);
+    if (total > 0 && free < size_t{96} << 20) throw OutOfMemory("too little device memory for a group of Cohere chunks");
+  };
   place_chunks(frames, 1);
+  check_spare();
   auto& group = *group_;
 
   std::vector<std::vector<int32_t>> ids(count, prompt);
@@ -1898,6 +1907,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
   check_cancelled();
   take(predict(group.first, prompt, 0), 0);
   if (count > 1) {
+    check_spare();
     auto following = features(chunks[1]);
     for (int chunk = 1; chunk < count; ++chunk) {
       check_cancelled();
