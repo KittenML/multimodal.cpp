@@ -126,7 +126,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio. A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address.
 
-`vad=true` finds the parts of the recording with speech and gives the model only those, so that it makes up fewer words for silence and noise. Times still count from the start of the recording, and one without speech gets an empty text. Pauses of less than two seconds stay in. It works with every speech recognition model on this route, not over WebSocket.
+`vad=true` finds the parts of the recording with speech and gives the model only those, so that it makes up fewer words for silence and noise. Times still count from the start of the recording, and one without speech gets an empty text. Pauses of less than two seconds stay in. It works with every speech recognition model. Models that take live audio can also use it [turn by turn](#websocket-speech-and-live-transcription).
 
 To transcribe up to 16 recordings in one request, repeat `file`. The response lists one transcript per file in upload order: `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`. Other formats, `stream` and timestamps take one file.
 
@@ -181,6 +181,16 @@ Use a WebSocket client and wait for `session.created` before sending input.
 - `GET /v1/audio/transcriptions/stream`. Use a model whose guide lists live audio to get text while you speak. Send `{"type":"session.config","session":{"model":"MODEL"}}` with its ID. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta`, `transcript.text.snapshot` (replacement text), and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
 
 A live transcription can go on for hours. If the model takes a limited length of audio at once, such as 60 seconds, the server moves on to the next part at a quiet moment and returns one text. A model that writes only at the end of a part gets parts of at most 20 seconds, so its words appear sooner. You can send audio faster than it was spoken, up to 10 minutes ahead of the model.
+
+For a voice assistant, add `"vad":true` to the session. The server then finds the turns in the audio, and the model hears nothing in between, so it makes up fewer words for silence and noise. A turn ends after a pause of 0.7 seconds, and its text comes right away. Set another pause with `silence_ms`, from 200 to 5000. The session gets three more events, with times from the start of the session:
+
+```text
+{"type":"input_audio.speech_started","audio_start_ms":2608}
+{"type":"input_audio.speech_stopped","audio_end_ms":5456}
+{"type":"transcript.text.turn","start":2.608,"end":5.456,"text":"What is the weather like today?"}
+```
+
+`input_audio.speech_started` is the moment to stop an answer that is playing. A short pause makes answers faster but splits sentences, and a model writes less exactly when it hears only a part of a sentence.
 
 ## Errors
 

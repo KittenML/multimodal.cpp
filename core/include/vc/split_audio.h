@@ -54,10 +54,11 @@ inline std::vector<AudioPiece> split_audio(std::span<const float> pcm, size_t li
 // ends as soon as 0.3 seconds are quiet next to the rest of it. What counts as quiet grows up to the limit.
 class LiveCut {
  public:
-  // The next audio of the piece. Returns how much of it the piece takes when it ends there.
+  // The next audio of the piece. Returns how much of it the piece takes when it ends there. No limit is 0.
   std::optional<size_t> feed(std::span<const float> pcm, size_t limit) {
     constexpr size_t kTenth = 1600;
     const size_t search = std::min<size_t>(limit / 2, 150 * kTenth);
+    if (!limit) taken_ += pcm.size();
     for (size_t i = 0; limit && i < pcm.size(); ++i) {
       energy_ += double(pcm[i]) * pcm[i];
       if (++taken_ % kTenth) continue;

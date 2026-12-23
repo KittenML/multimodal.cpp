@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -30,6 +31,7 @@
 #include "util.h"
 #include "vc/split_audio.h"
 #include "vc/voice_alias.h"
+#include "voice_detector.h"
 
 namespace vc {
 namespace {
@@ -389,9 +391,13 @@ class VcBackend final : public Backend {
     if (!req) return Error::make(MM_ERR_INVALID_HANDLE, 404, "session_not_found", "the session is not open");
     std::lock_guard<std::mutex> turn(req->submitting);
     const auto* samples = static_cast<const float*>(pcm);
-    req->waiting.insert(req->waiting.end(), samples, samples + bytes / sizeof(float));
+    auto& arrived = req->finder ? req->unheard : req->waiting;
+    arrived.insert(arrived.end(), samples, samples + bytes / sizeof(float));
     req->bytes_in += bytes;
-    if (req->waiting.size() > kMaxAhead)
+    if (req->finder) find_turns(*req);
+    size_t ahead = req->waiting.size() + req->unheard.size();
+    for (const Turn& later : req->turns) ahead += later.pcm.size();
+    if (ahead > kMaxAhead)
       return Error::make(MM_ERR_AUDIO_TOO_LONG, 400, "audio_too_long",
                          "the audio is more than 10 minutes ahead of the model; send it more slowly", "audio");
     return feed_part(*req);
@@ -402,8 +408,10 @@ class VcBackend final : public Backend {
     if (!req) return Error::make(MM_ERR_INVALID_HANDLE, 404, "session_not_found", "the session is not open");
     std::lock_guard<std::mutex> turn(req->submitting);
     req->ended = true;
+    if (req->finder) find_turns(*req);
     if (req->open) return feed_part(*req);
-    if (req->waiting.size() <= kOverlap) req->cut = false;  // nothing came after the part that is ending
+    // Nothing came after the part that is ending.
+    if (req->turns.empty() && (req->turn_done || req->waiting.size() <= kOverlap)) req->cut = false;
     return {};
   }
 
@@ -416,8 +424,6 @@ class VcBackend final : public Backend {
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", "beam_size");
     const bool speech_only = p.vad.value_or(false);
-    if (speech_only && stream)
-      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter", "vad needs a finished recording", "vad");
     // Whisper can also look for speech itself, with the load option vad_model.
     if (p.vad && !speech_only && plugin_ == "whisper-turbo") p.control["vad"] = false;
     auto req = std::make_shared<Req>();
@@ -426,13 +432,14 @@ class VcBackend final : public Backend {
     req->tts = false;
     req->asr_stream = req->open = stream;
     req->input_samples = p.pcm.size();
+    if (p.detector) req->finder.emplace(*p.detector, p.pause);
     // KittenASR cuts a recording itself when max_chunk_sec says how.
     const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(info_.max_audio_s) * 16000;
     const bool too_long = limit && p.sample_rate == 16000 && p.pcm.size() > limit;
     if ((too_long || speech_only) && p.control.contains("align_text"))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "align_text needs the whole recording at once, without vad", "align_text");
-    if (too_long || speech_only) {
+    if (too_long || (speech_only && !stream)) {
       std::vector<AudioPiece> stretches{{0, p.pcm.size()}};
       if (speech_only) stretches = std::move(p.speech);
       for (const auto& [from, to] : stretches)
@@ -561,6 +568,13 @@ class VcBackend final : public Backend {
   }
 
  private:
+  // What one person says in a live session until they pause.
+  struct Turn {
+    size_t start = 0;        // the sample at which it begins
+    std::vector<float> pcm;  // what no part has taken yet
+    bool over = false;
+  };
+
   struct Req {
     VcBackend* self = nullptr;
     std::shared_ptr<Sink> sink;
@@ -605,6 +619,18 @@ class VcBackend final : public Backend {
     bool ended = false;                // no more audio comes
     std::atomic<bool> cut{false};      // another part follows
     std::atomic<bool> early{false};    // the model shows text before a part ends
+    // With vad, the model hears only the turns, and each one ends a part.
+    std::optional<SpeechFinder> finder;
+    std::vector<float> unheard;        // audio that is not in a turn, or not yet
+    size_t looked = 0;                 // the sample up to which the finder knows it
+    size_t unheard_at = 0;             // the sample at which it begins
+    std::deque<Turn> turns;            // the first is the running part's, if that one has not taken all of it
+    bool in_turn = false;              // the running part has audio of a turn
+    bool turn_over = false;            // and that turn has no more
+    std::atomic<bool> turn_done{false};  // the running part is the last one of its turn
+    std::atomic<bool> unused{false};   // nobody spoke any more: the open part was cancelled without audio
+    size_t turn_text = 0;              // where the text of the turn begins
+    double turn_start = 0;             // in seconds
   };
   static constexpr size_t kOverlap = 3200;               // a part starts in the quiet that ended the one before it
   static constexpr int32_t kLatePart = 20;               // seconds of a part while the model shows no text before its end
@@ -617,19 +643,78 @@ class VcBackend final : public Backend {
     return nullptr;
   }
 
+  // Moves the speech out of the new audio, and tells the client where somebody begins and stops to speak.
+  static void find_turns(Req& r) {
+    constexpr size_t kWindow = VoiceDetector::kWindow;
+    const size_t keep = r.asr.pause + 2 * 16000;  // a turn can begin with a short word before a pause
+    if (r.ended) r.unheard.resize((r.unheard_at + r.unheard.size() + kWindow - 1) / kWindow * kWindow - r.unheard_at);
+    const auto told = [&](const char* type, const char* key, size_t sample) {
+      r.sink->on_event(json{{"type", type}, {key, sample / 16}});
+    };
+    const auto take = [&](size_t end) {  // up to this sample
+      Turn& turn = r.turns.back();
+      const size_t from = r.unheard_at, to = std::max(from, std::min(end, r.bytes_in / sizeof(float)));
+      turn.pcm.insert(turn.pcm.end(), r.unheard.begin(), r.unheard.begin() + ptrdiff_t(to - from));
+      r.unheard.erase(r.unheard.begin(), r.unheard.begin() + ptrdiff_t(to - from));
+      r.unheard_at = to;
+    };
+    for (; r.looked + kWindow <= r.unheard_at + r.unheard.size(); r.looked += kWindow) {
+      const auto window = std::span<const float>(r.unheard).subspan(r.looked - r.unheard_at).first<kWindow>();
+      const auto change = r.finder->next(window);
+      if (change == SpeechFinder::Change::kBegan) {
+        const size_t start = std::max(r.finder->begin(), r.unheard_at);
+        r.unheard.erase(r.unheard.begin(), r.unheard.begin() + ptrdiff_t(start - r.unheard_at));
+        r.unheard_at = start;
+        r.turns.push_back({start, {}, false});
+        told("input_audio.speech_started", "audio_start_ms", start);
+      } else if (change == SpeechFinder::Change::kEnded) {
+        take(r.finder->end());
+        r.turns.back().over = true;
+        told("input_audio.speech_stopped", "audio_end_ms", r.unheard_at);
+      }
+    }
+    if (r.finder->speaking()) {
+      take(r.finder->end());
+      if ((r.turns.back().over = r.ended)) told("input_audio.speech_stopped", "audio_end_ms", r.unheard_at);
+    } else if (r.looked > r.unheard_at + keep) {
+      r.unheard.erase(r.unheard.begin(), r.unheard.begin() + ptrdiff_t(r.looked - keep - r.unheard_at));
+      r.unheard_at = r.looked - keep;
+    }
+  }
+
   // Gives the running part the audio that waits. Near the end of what the model takes at once, it ends the part at a
   // quiet moment.
   Error feed_part(Req& r) {
     if (!r.open) return {};
+    if (r.finder && !r.turn_over && !r.turns.empty()) {
+      Turn& turn = r.turns.front();
+      if (!std::exchange(r.in_turn, true)) {
+        r.start = turn.start;
+        r.turn_start = r.offset_s = double(r.start) / 16000;
+        r.turn_text = r.text.size();
+      }
+      r.waiting.insert(r.waiting.end(), turn.pcm.begin(), turn.pcm.end());
+      turn.pcm.clear();
+      if ((r.turn_over = turn.over)) r.turns.pop_front();
+    }
+    if (r.finder && !r.in_turn) {
+      if (!r.ended) return {};
+      r.open = r.cut = false;
+      r.unused = true;
+      mm_cancel(engine_->e, r.id, MM_CANCEL_REQUEST);
+      return {};
+    }
     const auto fresh = std::span<const float>(r.waiting).subspan(r.fed);
     const int32_t seconds = r.early ? info_.max_audio_s : std::min(info_.max_audio_s, kLatePart);
     const auto cut = r.live.feed(fresh, size_t(seconds) * 16000);
     const size_t take = cut.value_or(fresh.size());
     mm_error e{};
     int32_t st = take ? mm_asr_stream_feed(engine_->e, r.id, fresh.data(), take * sizeof(float), &e) : MM_OK;
-    if (st == MM_OK && (cut || r.ended)) {
+    const bool all = take == fresh.size();
+    if (st == MM_OK && (cut || (r.finder ? r.turn_over && all : r.ended))) {
       r.open = false;
-      r.cut = cut && !(r.ended && take == fresh.size());
+      r.turn_done = r.turn_over && all;
+      r.cut = r.turn_done ? !(r.ended && r.turns.empty()) : cut && !(r.ended && all);
       st = mm_asr_stream_finalize(engine_->e, r.id, &e);
     }
     r.fed += take;
@@ -643,13 +728,19 @@ class VcBackend final : public Backend {
     Req& r = *req;
     std::lock_guard<std::mutex> turn(r.submitting);
     r.cut = false;
-    r.start += r.live.taken() - kOverlap;
+    r.start += r.live.taken();
     r.live = {};
+    r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", r.text}, {"audio_end_ms", r.start / 16}});
+    if (r.turn_done.exchange(false)) {
+      r.in_turn = r.turn_over = false;
+      r.waiting.clear();
+      r.fed = 0;
+    } else {
+      r.start -= kOverlap;
+    }
     r.offset_s = double(r.start) / 16000;
     r.before = r.text;
     r.piece_text = false;
-    r.sink->on_event(json{{"type", "transcript.text.snapshot"}, {"text", r.text},
-                          {"audio_end_ms", int64_t(r.start + kOverlap) / 16}});
     if (Error e = submit_audio(req, {}, handle)) return e;
     r.open = true;
     return feed_part(r);
@@ -762,12 +853,13 @@ class VcBackend final : public Backend {
 
   void continue_long(const std::shared_ptr<Req>& req) {
     uint64_t id = 0;
-    const Error e = stopping_ ? Error::make(MM_ERR_CANCELLED, 503, "shutdown", "server shutting down")
-                    : req->asr_stream ? next_part(req, &id)
-                                      : submit_piece(req, &id);
+    Error e = stopping_ ? Error::make(MM_ERR_CANCELLED, 503, "shutdown", "server shutting down")
+              : req->asr_stream ? next_part(req, &id)
+                                : submit_piece(req, &id);
     std::optional<int32_t> cancelled;
     {
       std::lock_guard<std::mutex> lk(mu_);
+      if (id && req->cancelled) e = {};  // cancelled while the part started: its last event says so
       if (e && id) {
         req->cancelled = MM_CANCEL_REQUEST;  // the engine has this piece, and its last event removes the request
       } else if (e) {
@@ -884,16 +976,25 @@ class VcBackend final : public Backend {
         last.status = *keep->cancelled == MM_CANCEL_DEADLINE ? MM_ERR_DEADLINE_EXCEEDED : MM_ERR_CANCELLED;
         more = false;
       }
+      if (ev->kind == MM_EVENT_DONE && keep->unused && !keep->cancelled) last.status = MM_OK;
       if (ev->kind == MM_EVENT_DONE && !more) {
         keep->finished = true;  // under mu_: submit() must not register a finished id
         b->live_.erase(it);
         b->by_id_.erase(ev->id);
       }
     }
+    if (last.kind == MM_EVENT_DONE && last.status == MM_OK && keep->turn_done) tell_turn(*keep);
     if (more) b->continue_long(keep);
     else b->route(*keep, last);
     if (ev->kind == MM_EVENT_DONE) mm_release(b->engine_->e, ev->id);
     return 0;
+  }
+
+  // The text of what somebody said until they paused.
+  static void tell_turn(Req& r) {
+    const size_t begin = r.text.find_first_not_of(' ', r.turn_text);
+    r.sink->on_event(json{{"type", "transcript.text.turn"}, {"text", begin == std::string::npos ? "" : r.text.substr(begin)},
+                          {"start", r.turn_start}, {"end", std::round(double(r.start + r.live.taken()) / 16) / 1000}});
   }
 
   static json parse_or_null(const char* s) {
