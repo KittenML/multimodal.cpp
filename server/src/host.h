@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "multimodal.h"  // the core C ABI (core/include): status codes shared with every plugin
+#include "vc/split_audio.h"
 
 namespace vc {
 
@@ -67,12 +68,23 @@ struct TtsParams {
   static Error parse(const json& body, TtsParams* out, size_t max_input_chars);
 };
 
+// Cuts a text at its "[pause:1.5s]" and "[voice:af_bella]" marks: the parts with words in them, the seconds of silence
+// before each part and after the last, and the voice of each part, which is `voice` before the first voice mark. All stay
+// empty for a text without a mark.
+Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
+                  std::vector<std::string>* voices);
+
+class VoiceDetector;
+
 struct AsrParams {
   std::string model, language, prompt, request_id;
   double temperature = 0.0;
   double source_duration_s = 0.0;
   int beam_size = 0;
   std::optional<bool> vad;
+  std::vector<AudioPiece> speech;  // with vad: the parts of the recording that the model hears
+  std::shared_ptr<const VoiceDetector> detector;  // with vad in a live session: finds them while the audio comes
+  size_t pause = 0;                               // and how many samples without speech end one
   bool word_timestamps = false;
   // Segment times are needed only for verbose_json/srt/vtt or timestamp_granularities=segment; plain json/text ask
   // the model for no timestamps (Whisper then decodes without timestamp tokens: faster, the OpenAI-reference contract).

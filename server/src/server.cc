@@ -61,6 +61,8 @@
 #include "photo_input.h"
 #endif
 #include "util.h"
+#include "subtitles.h"
+#include "voice_detector.h"
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -72,9 +74,9 @@ using vc::json;
 namespace {
 
 #ifdef MM_GGML_MEDIA
-bool decode_media_reference(std::string_view input, std::string& output) {
+bool decode_media_reference(std::string_view input, std::string& output, size_t most = 18u << 20) {
   constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  if (input.empty() || input.size() % 4 || input.size() > (18u << 20)) return false;
+  if (input.empty() || input.size() % 4 || input.size() > most) return false;
   output.reserve(input.size() / 4 * 3);
   for (size_t at = 0; at < input.size(); at += 4) {
     const auto a = alphabet.find(input[at]), b = alphabet.find(input[at + 1]);
@@ -108,6 +110,7 @@ struct Options {
   bool check_config = false;      // load every model, print /v1/models, exit (0 = the config is deployable)
   bool exit_on_device_lost = true;  // sticky device error -> unhealthy, drain, exit 75 (the supervisor restarts us)
   std::string lanes_json;           // default lanes.json for engines without one; "auto" = next to the binary
+  std::string voice_detector;       // the packaged weights for vad
 };
 
 struct Metrics {
@@ -151,7 +154,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   void speech();
   void transcriptions();
   void transcribe_files(vc::AsrParams p, const std::vector<const vc::Part*>& files);
-  vc::Error decode_upload(const vc::Part& file, std::vector<float>* pcm, double* source_s);
+  vc::Error decode_upload(const vc::Part& file, vc::AsrParams* p);
   void cancel_backend(int reason);
 #ifdef MM_GGML_MEDIA
   void generate_media(std::string_view task, bool requires_reference);
@@ -187,6 +190,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   int benchmark_rate_ = 0;
   std::string asr_format_;
   json asr_segments_ = json::array();
+  std::vector<vc::AudioPiece> asr_pauses_;  // for srt and vtt
   bool want_words_ = false, want_segments_ = false;
   // A transcription request with several files runs one backend request per file.
   struct FileRequest {
@@ -215,7 +219,6 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   std::optional<net::posix::stream_descriptor> enc_in_, enc_out_;
 #endif
   std::deque<std::string> enc_q_;
-  size_t enc_q_bytes_ = 0;
   bool enc_writing_ = false, enc_input_done_ = false, enc_have_done_ = false;
   json enc_done_info_;
   std::array<char, 16384> enc_buf_{};
@@ -283,6 +286,7 @@ class WsSession : public std::enable_shared_from_this<WsSession> {
   void do_read();
   void on_message();
   void on_audio_frame();
+  void await_audio();
   void send_text(const json& j);
   void push(std::string data, bool text);
   void write_next();
@@ -643,10 +647,10 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (p.prompt.empty() || p.prompt.size() > srv_.opt.max_input_chars || p.prompt.find('\0') != std::string::npos)
       return send_error(invalid("prompt", "expected nonempty text within the prompt limit"));
     // The engines decode PNG.
-    // shortcut: converts on the request thread (at worst about 1 s for each 4096x4096 image); move it to the worker
+    // shortcut: converts on the request thread (seconds for a 64 megapixel image); move it to the worker
     // if the runner ever faces untrusted clients.
     const auto picture = [](const std::string& text, std::string& out) {
-      return decode_media_reference(text, out) && vc::jpeg_to_png(out);
+      return decode_media_reference(text, out, 34u << 20) && vc::photo_to_png(out);  // 25 MiB, all a request may hold
     };
     if (const auto ref = body.find("image"); ref != body.end()) {
       if (task == "image" && ref->is_array()) {
@@ -654,16 +658,16 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
         for (const auto& item : *ref) {
           std::string image;
           if (!item.is_string() || !picture(item.get_ref<const std::string&>(), image))
-            return send_error(invalid("image", "expected base64-encoded PNG or JPEG images in request order"));
+            return send_error(invalid("image", "expected base64-encoded PNG or JPEG images of at most 25 MiB and 64 megapixels, in request order"));
           p.image_references.push_back(std::move(image));
         }
       } else if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.reference)) {
-        return send_error(invalid("image", "expected a base64-encoded PNG or JPEG image of at most 4096 pixels a side"));
+        return send_error(invalid("image", "expected a base64-encoded PNG or JPEG image of at most 25 MiB and 64 megapixels"));
       }
     }
     if (const auto ref = body.find("end_image"); task == "video" && ref != body.end()) {
       if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.end_reference)) {
-        return send_error(invalid("end_image", "expected a base64-encoded PNG or JPEG end image for a video request"));
+        return send_error(invalid("end_image", "expected a base64-encoded PNG or JPEG end image of at most 25 MiB and 64 megapixels for a video request"));
       }
     }
     if (const auto ref = body.find("audio_reference"); task == "video" && ref != body.end()) {
@@ -732,12 +736,18 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       if (p.settings.contains("noise_seed")) p.settings.erase(seed);
       else *seed = int64_t(std::random_device{}());
     }
-    for (const auto& [key, max] : std::array<std::pair<const char*, double>, 3>{{{"guidance_scale", 100}, {"fps", 120}, {"flow_shift", 20}}}) {
+    for (const auto& [key, max] : std::array<std::pair<const char*, double>, 2>{{{"guidance_scale", 100}, {"fps", 120}}}) {
       if (!body.contains(key)) continue;
       const auto& value = body[key];
       if (!value.is_number() || !(value.get<double>() > 0 && value.get<double>() <= max))
         return send_error(invalid(key, "expected a supported positive number"));
       p.settings[key] = value.get<double>();
+    }
+    if (body.contains("flow_shift")) {  // below 0.01 every step moves to the end of the schedule, and the smallest divide by zero
+      const auto& value = body["flow_shift"];
+      if (!value.is_number() || !(value.get<double>() >= 0.01 && value.get<double>() <= 20))
+        return send_error(invalid("flow_shift", "expected a number from 0.01 to 20"));
+      p.settings["flow_shift"] = value.get<double>();
     }
     if (body.contains("strength")) {  // how closely a clip keeps its reference images
       const auto& value = body["strength"];
@@ -911,6 +921,7 @@ void HttpSession::transcriptions() {
   std::vector<const vc::Part*> files;
   files_.clear();
   asr_format_ = "json";
+  asr_pauses_.clear();
   asr_stream_ = false;
   want_words_ = false;
   want_segments_ = false;
@@ -968,7 +979,7 @@ void HttpSession::transcriptions() {
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
   if (files.size() > 1) return transcribe_files(std::move(p), files);
-  if (vc::Error e = decode_upload(*files.front(), &p.pcm, &p.source_duration_s)) return send_error(e);
+  if (vc::Error e = decode_upload(*files.front(), &p)) return send_error(e);
   p.sample_rate = 16000;
   p.request_id = rid_;
   p.word_timestamps = want_words_;
@@ -998,8 +1009,23 @@ void HttpSession::transcriptions() {
   start_deadline(deadline_ns);
 }
 
-// Decodes an uploaded file to 16 kHz mono samples. source_s is the upload's own duration.
-vc::Error HttpSession::decode_upload(const vc::Part& file, std::vector<float>* pcm, double* source_s) {
+const std::shared_ptr<const vc::VoiceDetector>& voice_detector(const Options& opt) {
+  static const auto detector = vc::VoiceDetector::load(opt.voice_detector);
+  return detector;
+}
+
+vc::Error need_detector(const Options& opt, vc::AsrParams* p) {
+  if (!voice_detector(opt))
+    return vc::Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                           "vad needs share/multimodal/silero_vad_16k.safetensors, which is missing or damaged", "vad");
+  p->detector = voice_detector(opt);
+  return {};
+}
+
+// Decodes an uploaded file to 16 kHz mono samples. Finds the speech in it for vad, and the pauses for subtitles.
+vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
+  auto* pcm = &p->pcm;
+  auto* source_s = &p->source_duration_s;  // the upload's own duration
   int rate = 0;
   std::string err;
   const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err);
@@ -1021,6 +1047,12 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, std::vector<float>* p
   }
   if (pcm->empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no audio samples", "file");
   if (!is_wav) *source_s = double(pcm->size()) / 16000;
+  if (p->vad.value_or(false)) {
+    if (vc::Error e = need_detector(srv_.opt, p)) return e;
+    p->speech = p->detector->speech(*pcm, &asr_pauses_);  // 2 ms for each second of audio
+  } else if (const auto& detector = voice_detector(srv_.opt); detector && !asr_stream_ && (asr_format_ == "srt" || asr_format_ == "vtt")) {
+    detector->speech(*pcm, &asr_pauses_);
+  }
   return {};
 }
 
@@ -1041,7 +1073,7 @@ void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::
   std::vector<vc::AsrParams> requests(files.size(), p);
   double seconds = 0;
   for (size_t i = 0; i < files.size(); ++i) {
-    if (vc::Error e = decode_upload(*files[i], &requests[i].pcm, &requests[i].source_duration_s)) {
+    if (vc::Error e = decode_upload(*files[i], &requests[i])) {
       // Names the upload that failed, so a client can tell which of its files to fix.
       const std::string name = files[i]->filename.empty() ? "" : " (" + files[i]->filename + ")";
       e.message = "file " + std::to_string(i + 1) + name + ": " + e.message;
@@ -1211,7 +1243,6 @@ bool HttpSession::start_encoder(const json& h) {
   enc_rate_ = h.value("sample_rate", 24000);
   wav_pcm_.clear();
   enc_q_.clear();
-  enc_q_bytes_ = 0;
   enc_writing_ = enc_input_done_ = enc_have_done_ = false;
   if (encode_ == "wav") return true;
   std::string err;
@@ -1229,6 +1260,7 @@ void HttpSession::enc_read() {
   enc_out_->async_read_some(net::buffer(enc_buf_), [self = shared_from_this()](beast::error_code ec, size_t n) {
     if (!self->enc_out_) return;
     if (n > 0 && !self->closed_) self->emit_audio(std::string(self->enc_buf_.data(), n));
+    if (!self->enc_out_) return;  // a client that reads too slowly was dropped
     if (!ec) return self->enc_read();
     // EOF (or a pipe error): the encoder is finished.
     bool eof = ec == net::error::eof;
@@ -1258,7 +1290,6 @@ void HttpSession::enc_write_next() {
   net::async_write(*enc_in_, net::buffer(enc_q_.front()), [self = shared_from_this()](beast::error_code ec, size_t) {
     self->enc_writing_ = false;
     if (ec) return;  // the read side reports the failure
-    self->enc_q_bytes_ -= self->enc_q_.front().size();
     self->enc_q_.pop_front();
     self->enc_write_next();
   });
@@ -1282,16 +1313,7 @@ void HttpSession::deliver_audio(std::string&& b, bool) {
     return;
   }
   if (!encode_.empty()) {
-    enc_q_bytes_ += b.size();
-    enc_q_.push_back(std::move(b));
-    if (enc_q_bytes_ > srv_.opt.max_buffered) {  // the encoder stopped reading: same rule as a slow client
-      srv_.m.cancels.at(vc::lbl({{"reason", "slow_encoder"}})).fetch_add(1);
-      cancel_backend(0);
-      log_done(500, "slow_encoder");
-      done_ = true;
-      stop_encoder(true);
-      return abort_connection();
-    }
+    enc_q_.push_back(std::move(b));  // no limit: a fast model can be done before FFmpeg is, as with WAV above
     return enc_write_next();
   }
   emit_audio(std::move(b));
@@ -1304,6 +1326,14 @@ void HttpSession::emit_audio(std::string&& b) {
     return deliver_done(MM_ERR_INTERNAL, vc::Error::make(MM_ERR_INTERNAL, 500, "invalid_pcm",
                                                          "backend PCM framing is invalid").to_json());
   }
+  // A slow reader: stop the engine work, drop the connection. `b` does not count, because one answer can be larger.
+  if (outq_bytes_ > srv_.opt.max_buffered) {
+    srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
+    cancel_backend(0);
+    log_done(499, "slow_reader");
+    done_ = true;
+    return abort_connection();
+  }
   if (!headers_sent_) begin_stream(sse_ ? "text/event-stream" : ctype_.empty() ? "application/octet-stream" : ctype_);
   if (!t_first_) {
     t_first_ = vc::now_ns();
@@ -1314,15 +1344,8 @@ void HttpSession::emit_audio(std::string&& b) {
     enqueue(chunk(json{{"type", "audio"}, {"pcm_b64", vc::base64(b)}}.dump() + "\n"));
   else if (sse_)
     enqueue(chunk("data: " + json{{"type", "speech.audio.delta"}, {"audio", vc::base64(b)}}.dump() + "\n\n"));
-  else
-    enqueue(chunk(b));
-  if (outq_bytes_ > srv_.opt.max_buffered) {  // slow reader: stop the engine work, drop the connection
-    srv_.m.cancels.at(vc::lbl({{"reason", "slow_reader"}})).fetch_add(1);
-    cancel_backend(0);
-    log_done(499, "slow_reader");
-    done_ = true;
-    abort_connection();
-  }
+  else  // one write may take write_stall_s, so a slow reader gets a large answer in pieces
+    for (size_t at = 0; at < b.size(); at += 1 << 20) enqueue(chunk(b.substr(at, 1 << 20)));
 }
 
 void HttpSession::deliver_event(const json& ev) {
@@ -1426,10 +1449,9 @@ void HttpSession::deliver_done(int status, json info) {
         const bool vtt = asr_format_ == "vtt";
         if (vtt) body = "WEBVTT\n\n";
         int i = 1;
-        for (auto& s : segs) {
+        for (const auto& line : vc::subtitle_lines(segs, asr_pauses_)) {
           if (!vtt) body += std::to_string(i++) + "\n";
-          body += vc::fmt_ts(s.value("start", 0.0), vtt ? '.' : ',') + " --> " +
-                  vc::fmt_ts(s.value("end", 0.0), vtt ? '.' : ',') + "\n" + s.value("text", "") + "\n\n";
+          body += vc::fmt_ts(line.start, vtt ? '.' : ',') + " --> " + vc::fmt_ts(line.end, vtt ? '.' : ',') + "\n" + line.text + "\n\n";
         }
       } else {
         json out = {{"text", text}};
@@ -1671,7 +1693,9 @@ void WsSession::start(http::request<http::string_body> req_in) {
     srv_.ws_live.insert(weak_from_this());
   }
   beast::get_lowest_layer(ws_).expires_never();
-  ws_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
+  auto limits = websocket::stream_base::timeout::suggested(beast::role_type::server);
+  limits.handshake_timeout = std::chrono::seconds(asr_ ? 5 : 30);  // also for the answer to a close, after audio that waits
+  ws_.set_option(limits);
   ws_.set_option(websocket::stream_base::decorator(
       [](websocket::response_type& r) { r.set(http::field::server, "multimodal"); }));
   ws_.read_message_max(1 << 20);
@@ -1709,6 +1733,7 @@ bool WsSession::apply_config(const json& j, std::string* why) {
 }
 
 void WsSession::on_message() {
+  if (pending_close_ || closing_) return in_.consume(in_.size());  // the session is over
   if (!ws_.got_text()) {
     if (asr_) return on_audio_frame();
     in_.consume(in_.size());
@@ -1752,7 +1777,8 @@ void WsSession::on_message() {
                                   "send audio frames followed by one input_audio.done"),
                   websocket::close_code::policy_error);
     input_done_ = true;
-    if (vc::Error e = srv_.host->finalize_asr_stream(id_)) return fail(e, websocket::close_code::policy_error);
+    if (vc::Error e = srv_.host->finalize_asr_stream(id_); e && e.code != "session_not_found")
+      return fail(e, websocket::close_code::policy_error);
     return;
   }
   if (type == "speech.create") {  // one-shot: the HTTP body, streamed back as binary frames
@@ -1855,27 +1881,47 @@ void WsSession::on_audio_frame() {
                     websocket::close_code::bad_payload);
       p.control = *control;
     }
+    if (const auto vad = cfg_.find("vad"); vad != cfg_.end()) {
+      if (!vad->is_boolean())
+        return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_vad", "vad must be true or false", "vad"),
+                    websocket::close_code::bad_payload);
+      p.vad = vad->get<bool>();
+    }
+    if (p.vad.value_or(false)) {
+      const auto silence = cfg_.value("silence_ms", json(700));
+      if (!silence.is_number_integer() || silence < 200 || silence > 5000)
+        return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_silence_ms",
+                                    "silence_ms must be a whole number from 200 to 5000", "silence_ms"),
+                    websocket::close_code::bad_payload);
+      p.pause = silence.get<size_t>() * 16;
+      if (vc::Error e = need_detector(srv_.opt, &p)) return fail(e, websocket::close_code::policy_error);
+    }
     p.request_id = rid_;
     t0_ = vc::now_ns();
-    const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
-    p.deadline_ns = deadline_ns;
+    p.deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
     auto sink = std::make_shared<WsSink>(weak_from_this(), ws_.get_executor());
     if (vc::Error e = srv_.host->submit_asr(std::move(p), sink, &id_, true))
       return fail(e, e.http == 429 || e.http == 503 ? websocket::close_code::try_again_later
                                                    : websocket::close_code::policy_error);
     session_open_ = true;
-    asr_deadline_.expires_after(std::chrono::nanoseconds(std::max<int64_t>(0, deadline_ns - vc::now_ns())));
-    asr_deadline_.async_wait([w = weak_from_this()](beast::error_code ec) {
-      if (ec) return;
-      auto self = w.lock();
-      if (!self || self->closed_ || self->finished_) return;
-      self->srv_.host->cancel(self->id_, MM_CANCEL_DEADLINE);
-      const auto error = vc::Error::make(MM_ERR_DEADLINE_EXCEEDED, 504, "deadline_exceeded", "request deadline exceeded");
-      self->deliver_done(error.status, error.to_json());
-    });
   }
-  if (vc::Error e = srv_.host->feed_asr_stream(id_, pcm.data(), pcm.size()))
+  await_audio();
+  // A session that ended by itself is not found any more. What ended it is on its way to the client.
+  if (vc::Error e = srv_.host->feed_asr_stream(id_, pcm.data(), pcm.size()); e && e.code != "session_not_found")
     fail(e, websocket::close_code::policy_error);
+}
+
+// The request timeout of a live session starts again with every audio frame.
+void WsSession::await_audio() {
+  asr_deadline_.expires_after(std::chrono::seconds(srv_.opt.request_timeout_s));
+  asr_deadline_.async_wait([w = weak_from_this()](beast::error_code ec) {
+    if (ec) return;
+    auto self = w.lock();
+    if (!self || self->closed_ || self->finished_) return;
+    self->srv_.host->cancel(self->id_, MM_CANCEL_DEADLINE);
+    const auto error = vc::Error::make(MM_ERR_DEADLINE_EXCEEDED, 504, "deadline_exceeded", "request deadline exceeded");
+    self->deliver_done(error.status, error.to_json());
+  });
 }
 
 void WsSession::deliver_audio(std::string&& b) {
@@ -2149,7 +2195,8 @@ int main(int argc, char** argv) {
     std::cerr << "config: " << e.what() << "\n";
     return 2;
   }
-  if (o.lanes_json.empty()) {  // auto: an installed or source-tree lanes.json next to the binary
+  // A file of the package, or of the source tree, next to the binary.
+  const auto packaged = [](const std::string& name) -> std::string {
     std::error_code fec;
 #if defined(_WIN32)
     const auto exe = vc::win::executable_path();
@@ -2172,23 +2219,21 @@ int main(int argc, char** argv) {
 #endif
 #endif
     if (!fec && !exe.empty())
-      for (const char* rel : {
+      for (const char* folder : {
 #if defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
-               // The runner app embeds this resource beside its executable.
-               "lanes.json",
+               // The runner app embeds these files beside its executable.
+               ".",
 #endif
-               "../share/multimodal/lanes.json", "../../../config/lanes.json", "../../config/lanes.json",
-               "../../../../config/lanes.json"}) {
-        const auto p = exe.parent_path() / rel;
-        if (std::filesystem::exists(p, fec)) {
-          o.lanes_json = std::filesystem::weakly_canonical(p, fec).string();
-          break;
-        }
+               "../share/multimodal", "../../../config", "../../config", "../../../../config"}) {
+        const auto p = exe.parent_path() / folder / name;
+        if (std::filesystem::exists(p, fec)) return std::filesystem::weakly_canonical(p, fec).string();
       }
-  } else if (o.lanes_json == "none") {
-    o.lanes_json.clear();
-  }
+    return {};
+  };
+  if (o.lanes_json.empty()) o.lanes_json = packaged("lanes.json");
+  else if (o.lanes_json == "none") o.lanes_json.clear();
   vc::set_default_lanes_json(o.lanes_json);
+  o.voice_detector = packaged("silero_vad_16k.safetensors");
   vc::log_json({{"event", "starting"}, {"models", cfg.value("models", json::array()).size()}, {"host", o.host},
                 {"lanes_json", o.lanes_json.empty() ? std::string("builtin") : o.lanes_json},
                 {"port", o.port}, {"auth", !o.api_keys.empty()}});

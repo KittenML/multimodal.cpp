@@ -15,7 +15,9 @@
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "prompt": {"type": "string", "server": "prompt"},
     "timestamps": {"type": "enum", "values": ["segment"], "server": "timestamp_granularities[]"},
-    "max_chunk_sec": {"type": "float", "min": 10, "max": 300, "server": "control.max_chunk_sec"}
+    "max_chunk_sec": {"type": "float", "min": 10, "max": 300, "server": "control.max_chunk_sec"},
+    "parallel_chunks": {"type": "int", "min": 1, "max": 16, "server": "control.parallel_chunks"},
+    "vad": {"type": "bool", "default": false, "server": "vad"}
   },
   "outputs": {"formats": ["txt", "json", "verbose_json", "srt", "vtt"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",

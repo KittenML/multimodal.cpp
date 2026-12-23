@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ### Image editing
 
-Use a text prompt and an existing PNG or JPEG. The CUDA build accepts up to ten ordered references.
+Use a text prompt and an existing PNG or JPEG. The CUDA build accepts up to ten ordered references. One over 1024 pixels a side is scaled down, and its edges are cut to multiples of 16.
 
 ```sh
 multimodal run flux 'Make the kite blue' --size 128x128 --steps 4 --in image=kite.png -o blue-kite.png
@@ -72,7 +72,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `size`, or `width` and `height` | 64 to 1024, multiples of 16; `auto` leaves the size to the model | 512x512 |
 | `steps` | 1 to 100 | 16 |
 | `seed` | 0 or more; -1 picks one and reports it | 417 |
-| `flow_shift` | above 0, up to 20. Higher values spend more of the steps on the layout, lower values on detail | 16 |
+| `flow_shift` | 0.01 to 20. Higher values spend more of the steps on the layout, lower values on detail | 16 |
 | `boxes` | a list of [layout boxes](#layout-boxes) | none |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 

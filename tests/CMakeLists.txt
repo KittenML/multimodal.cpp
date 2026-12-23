@@ -134,6 +134,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)
+    add_test(NAME mm_speech_pauses COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/speech_pauses.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_speech_pauses PROPERTIES LABELS cpu TIMEOUT 60)
   endif()
   find_package(PNG QUIET)
   if(TARGET multimodal-server AND PNG_FOUND AND NOT CMAKE_CROSSCOMPILING)

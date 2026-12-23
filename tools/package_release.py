@@ -736,6 +736,9 @@ def package(args):
         font = stage / "share" / "licenses" / "figtree"
         font.mkdir(parents=True)
         shutil.copy2(ROOT / "tools" / "multimodal" / "ui" / "OFL.txt", font)
+        silero = stage / "share" / "licenses" / "silero-vad"
+        silero.mkdir(parents=True)
+        shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
         if any(name.removesuffix("-cpu") == "sano" for name, _, _ in runners):
             sano = stage / "share" / "licenses" / "sano"
             sano.mkdir(parents=True)

@@ -13,7 +13,8 @@
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
   "params": {
     "language": {"type": "string", "flag": "--language", "server": "language"},
-    "prompt": {"type": "string", "server": "prompt"}
+    "prompt": {"type": "string", "server": "prompt"},
+    "vad": {"type": "bool", "default": false, "server": "vad"}
   },
   "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",

@@ -38,7 +38,11 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 - Runs on x86-64 and ARM64 CPUs, NVIDIA CUDA, AMD ROCm and Apple Metal, on Linux, macOS and Windows, and on Android and iPhone.
 - Many models offer `f32`, `bf16`, `f16`, `q8_0` and `q4_k` weights. Pick one with `model:precision`.
 - Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket.
-- Voice cloning from a reference clip with Qwen3-TTS Base, OmniVoice, BreezeTTS 2 and Chatterbox Turbo, and preset voices for Kokoro, Qwen3-TTS CustomVoice, Chatterbox Turbo and Sano.
+- Voice cloning from a reference clip with Qwen3-TTS Base, OmniVoice, BreezeTTS 2 and Chatterbox Turbo; save a voice once and use it by name. Preset voices for KittenTTS, Kokoro, Qwen3-TTS CustomVoice, VieNeu and others.
+- Use several of a model's own voices in one text with `[voice:NAME]`, add silence with `[pause:1s]`, and hear the result with `--play`.
+- Transcribe long recordings, or several files in one command, with SRT or WebVTT subtitles from models that give times.
+- [A web page](docs/ui.md) for speech, transcription, images and video, served by `multimodal serve`.
+- `multimodal mcp` lets assistants such as Claude and Cursor [use the downloaded models as tools](docs/cli.md#use-from-an-assistant).
 - `multimodal pull` downloads weights once, resumes interrupted downloads, checks SHA-256 and caches them for offline use.
 - No Python at run time, except Mithi's text frontend. Each download bundles its runtimes, eSpeak NG and FFmpeg.
 
@@ -46,21 +50,31 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 
 On Linux or macOS, install and generate `hello.wav`. For Windows, see the [Windows guide](docs/hardware/windows.md).
 
-The installer needs `curl`.
+The installer needs `curl`. The Linux downloads need glibc 2.38 or newer, for example Ubuntu 24.04; on older systems, [build from source](docs/build.md).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh
 export PATH="${MULTIMODAL_PREFIX:-$HOME/.local}/bin:$PATH"
 multimodal run kokoro "Hello" -o hello.wav
+multimodal run whisper-turbo hello.wav
 ```
 
-The first run downloads Kokoro. To use it from a browser or an API client, start the server.
+The last command writes the speech back as text. Each model is downloaded on its first run. To use them from a browser or an API client, start the server.
 
 ```sh
 multimodal serve
 ```
 
-Open http://127.0.0.1:8000 to download models, make speech, pictures and videos, and transcribe recordings on a local page, or request a WAV file from another terminal.
+Open http://127.0.0.1:8000 to download models, make speech, pictures and videos, and transcribe recordings. See [Local page](docs/ui.md).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/local-page-dark.png">
+    <img src="docs/local-page-light.png" alt="The local page with a text for several voices, the voices of Kokoro and three finished recordings" width="800">
+  </picture>
+</p>
+
+You can also request a WAV file from another terminal.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -79,19 +93,15 @@ Each guide lists what you need, the install command, an example run, the models 
 | NVIDIA (CUDA) | [NVIDIA](docs/hardware/nvidia.md) | Driver for CUDA 12.8 on Linux. Turing (sm_75) to Blackwell (sm_120) |
 | AMD (ROCm) | [AMD](docs/hardware/amd.md) | AMDGPU driver and `/dev/kfd` access. RDNA2 to RDNA4, Instinct MI300 and MI350 |
 | Apple Silicon (Mac) | [Mac](docs/hardware/mac.md) | macOS 15 or later |
-| Windows | [Windows](docs/hardware/windows.md) | x64 Windows and PowerShell. For NVIDIA, a driver for CUDA 13.0 |
+| Windows | [Windows](docs/hardware/windows.md) | x64 Windows and PowerShell. For NVIDIA, a driver for CUDA 13.0. The GPU download is built for RTX 40 series and L4 |
 | Android | [Android](docs/hardware/android.md) | arm64 phone with Android 10 or later and an ARMv8.2-A CPU. Termux, or adb on a computer |
-| iPhone | [iPhone](docs/hardware/iphone.md) | Mac with Xcode. iPhone with iOS 17 or later |
+| iPhone | [iPhone](docs/hardware/iphone.md) | iPhone with iOS 17.4 or later, a USB cable, an Apple ID, and a Linux, Windows or Apple silicon Mac computer |
 
 ## Benchmarks
 
-![Single-user latency against audio.cpp or stable-diffusion.cpp and the publisher reference on each device](docs/benchmark-latency.png)
+![How many times faster Multimodal.cpp finishes one request than other engines and the original PyTorch code, for each model and device](docs/benchmark-latency.png)
 
-The chart shows warm single-user latency, measured as buffered p95 at concurrency 1 (C1) on the same device for each pair, with the median used for LTX-2.5 on EPYC.
-
-NVIDIA and AMD columns: for each model and other engine, the card with our best result, fair like-for-like setups first. Results on all other cards are in the [tables](docs/benchmarks.md).
-
-See also the [memory chart](docs/benchmark-memory.png), the [sustained load chart](docs/benchmark-load.png) and the [full results](docs/benchmarks.md) with exact devices, settings and quality checks.
+[All benchmark results](docs/benchmarks.md)
 
 ## Models
 
@@ -134,7 +144,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Image | [`flux2`](docs/models/flux2.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA |
 | Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
-| Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
+| Video | [`ltx-2.5`](docs/models/ltx.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Video | [`ltx-2.5-distilled`](docs/models/ltx.md#fast-version-distilled) | bf16, q8_0 | CUDA |
 | Video | [`wan2.2-ti2v-5b`](docs/models/wan.md) | mixed, bf16, f16, f32, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 
@@ -192,7 +202,7 @@ Video:
 multimodal pull wan2.2-ti2v-5b
 curl -fsS http://127.0.0.1:8000/v1/clips \
   -H 'Content-Type: application/json' \
-  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","seed":42}' \
+  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red paper kite with a long ribbon tail sways in a deep blue sky above a wide grassy field. Realistic documentary footage, natural colours, soft light.","seed":42}' \
   | jq -r .video_b64 | base64 -d > kite.mp4
 ```
 
@@ -200,13 +210,13 @@ See the [HTTP API reference](docs/server.md) for every route, field and streamin
 
 ## Documentation
 
-[Install](docs/install.md) · [Hardware guides](#run-on-your-hardware) · [CLI reference](docs/cli.md) · [HTTP API](docs/server.md) · [Build from source](docs/build.md) · [Benchmarks](docs/benchmarks.md) · [Licences](docs/licences.md) · [Third-party notices](NOTICE) · [Contributing](CONTRIBUTING.md)
+[Install](docs/install.md) · [Hardware guides](#run-on-your-hardware) · [CLI reference](docs/cli.md) · [HTTP API](docs/server.md) · [Local page](docs/ui.md) · [Build from source](docs/build.md) · [Benchmarks](docs/benchmarks.md) · [Licences](docs/licences.md) · [Third-party notices](NOTICE) · [Contributing](CONTRIBUTING.md)
 
 ## Roadmap
 
-- NPU and GPU acceleration on phones
+- NPU acceleration on phones and GPU acceleration on Android
 - Vulkan and OpenCL backends
-- Voice activity detection and speaker diarization
+- Speaker diarization
 - Video editing
 - Faster, smaller builds of the current models
 - More model families
