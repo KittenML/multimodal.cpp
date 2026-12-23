@@ -209,6 +209,54 @@ For a voice assistant, add `"vad":true` to the session. The server then finds th
 
 `input_audio.speech_started` is the moment to stop an answer that is playing. A short pause makes answers faster but splits sentences, and a model writes less exactly when it hears only a part of a sentence.
 
+### OpenAI Realtime transcription
+
+`GET /v1/realtime` is an OpenAI Realtime API transcription session, so a client written for it, such as the OpenAI SDK, only needs another address and a model with live audio. With `multimodal serve` running and Whisper pulled (`multimodal pull whisper-turbo`), turn a recording into the audio the API takes, and run the script:
+
+```sh
+python3 -m pip install "openai[realtime]"
+ffmpeg -i speech.wav -f s16le -ac 1 -ar 24000 speech.pcm
+python3 transcribe.py
+```
+
+```python
+# transcribe.py
+import base64
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="none")
+with client.realtime.connect(extra_query={"intent": "transcription"}) as connection:
+    connection.session.update(session={
+        "type": "transcription",
+        "audio": {"input": {"transcription": {"model": "whisper-1"}, "turn_detection": None}},
+    })
+    with open("speech.pcm", "rb") as audio:
+        while chunk := audio.read(48000):  # one second
+            connection.input_audio_buffer.append(audio=base64.b64encode(chunk).decode())
+    connection.input_audio_buffer.commit()
+    for event in connection:
+        if event.type == "conversation.item.input_audio_transcription.completed":
+            print(event.transcript)
+            break
+        if event.type == "error":
+            raise SystemExit(event.error.message)
+```
+
+`"turn_detection": None` means that the client ends each turn with a commit. Leave it out for server VAD, the default: the server ends a turn at a pause and sends its text, so a client that streams a microphone only reads events.
+
+The server takes these events:
+
+| Event | What you can set |
+|---|---|
+| `session.update` | `session.type` `"transcription"`. In `audio.input`: `transcription` with `model`, `language` and `prompt`; `turn_detection` `server_vad` with `silence_duration_ms` from 200 to 5000 (default 500), or `null`; `format` `audio/pcm` at 24000 Hz. Send it before audio, or after a commit. |
+| `input_audio_buffer.append` | `audio`: 16-bit mono PCM at 24 kHz in base64, at most 8 MiB in one event |
+| `input_audio_buffer.commit` | ends the turn |
+| `input_audio_buffer.clear` | drops the audio of the turn |
+
+It sends `session.created`, `session.updated`, `input_audio_buffer.speech_started`, `speech_stopped`, `committed` and `cleared`, `conversation.item.input_audio_transcription.delta`, `completed` and `failed`, and `error`. Text comes in `delta` events while a model writes it; Whisper writes a turn's text when the turn ends. A delta cannot take a word back, so if a model changes one, the transcript in `completed` is the right one.
+
+Any other event, such as `response.create`, gets an `error` with the code `unsupported_event`, and the session goes on. There are no conversation sessions, `semantic_vad`, G.711 audio or log probabilities. `noise_reduction`, `threshold`, `prefix_padding_ms` and `include` are accepted and change nothing.
+
 ## Errors
 
 HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. Invalid requests return 400, unknown model IDs return 404, and models that need to be pulled or cannot load return 503. An upload that stands still for 60 seconds returns 408 with the code `upload_timeout`.
