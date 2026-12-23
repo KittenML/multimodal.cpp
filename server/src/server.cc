@@ -1005,6 +1005,15 @@ void HttpSession::transcriptions() {
   start_deadline(deadline_ns);
 }
 
+vc::Error need_detector(const Options& opt, vc::AsrParams* p) {
+  static const auto detector = vc::VoiceDetector::load(opt.voice_detector);
+  if (!detector)
+    return vc::Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                           "vad needs share/multimodal/silero_vad_16k.safetensors, which is missing or damaged", "vad");
+  p->detector = detector;
+  return {};
+}
+
 // Decodes an uploaded file to 16 kHz mono samples and, with vad, finds the speech in it.
 vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   auto* pcm = &p->pcm;
@@ -1031,11 +1040,8 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
   if (pcm->empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no audio samples", "file");
   if (!is_wav) *source_s = double(pcm->size()) / 16000;
   if (p->vad.value_or(false)) {
-    static const auto detector = vc::VoiceDetector::load(srv_.opt.voice_detector);
-    if (!detector)
-      return vc::Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
-                             "vad needs share/multimodal/silero_vad_16k.safetensors, which is missing or damaged", "vad");
-    p->speech = detector->speech(*pcm);  // 2 ms for each second of audio
+    if (vc::Error e = need_detector(srv_.opt, p)) return e;
+    p->speech = p->detector->speech(*pcm);  // 2 ms for each second of audio
   }
   return {};
 }
@@ -1716,6 +1722,7 @@ bool WsSession::apply_config(const json& j, std::string* why) {
 }
 
 void WsSession::on_message() {
+  if (pending_close_ || closing_) return in_.consume(in_.size());  // the session is over
   if (!ws_.got_text()) {
     if (asr_) return on_audio_frame();
     in_.consume(in_.size());
@@ -1840,7 +1847,6 @@ void WsSession::on_audio_frame() {
                   websocket::close_code::policy_error);
     p.language = cfg_.value("language", "");
     p.prompt = cfg_.value("prompt", "");
-    if (cfg_.value("vad", json(false)) == true) p.vad = true;
     p.segment_timestamps = false;
     if (auto timestamps = cfg_.find("timestamp_granularities"); timestamps != cfg_.end()) {
       if (!timestamps->is_array())
@@ -1863,6 +1869,21 @@ void WsSession::on_audio_frame() {
                                     "control must be a JSON object of at most " + std::to_string(limit) + " bytes", "control"),
                     websocket::close_code::bad_payload);
       p.control = *control;
+    }
+    if (const auto vad = cfg_.find("vad"); vad != cfg_.end()) {
+      if (!vad->is_boolean())
+        return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_vad", "vad must be true or false", "vad"),
+                    websocket::close_code::bad_payload);
+      p.vad = vad->get<bool>();
+    }
+    if (p.vad.value_or(false)) {
+      const auto silence = cfg_.value("silence_ms", json(700));
+      if (!silence.is_number_integer() || silence < 200 || silence > 5000)
+        return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_silence_ms",
+                                    "silence_ms must be a whole number from 200 to 5000", "silence_ms"),
+                    websocket::close_code::bad_payload);
+      p.pause = silence.get<size_t>() * 16;
+      if (vc::Error e = need_detector(srv_.opt, &p)) return fail(e, websocket::close_code::policy_error);
     }
     p.request_id = rid_;
     t0_ = vc::now_ns();

@@ -74,6 +74,8 @@ struct TtsParams {
 Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
                   std::vector<std::string>* voices);
 
+class VoiceDetector;
+
 struct AsrParams {
   std::string model, language, prompt, request_id;
   double temperature = 0.0;
@@ -81,6 +83,8 @@ struct AsrParams {
   int beam_size = 0;
   std::optional<bool> vad;
   std::vector<AudioPiece> speech;  // with vad: the parts of the recording that the model hears
+  std::shared_ptr<const VoiceDetector> detector;  // with vad in a live session: finds them while the audio comes
+  size_t pause = 0;                               // and how many samples without speech end one
   bool word_timestamps = false;
   // Segment times are needed only for verbose_json/srt/vtt or timestamp_granularities=segment; plain json/text ask
   // the model for no timestamps (Whisper then decodes without timestamp tokens: faster, the OpenAI-reference contract).
