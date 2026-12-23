@@ -455,9 +455,9 @@ class VcBackend final : public Backend {
     req->tts = false;
     req->asr_stream = stream;
     req->input_samples = p.pcm.size();
-    // Cohere and KittenASR copy PCM in asr_submit. Other plugins may read it asynchronously.
+    // Cohere, KittenASR and Nemotron copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
-    const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-");
+    const bool copies_pcm = cohere || plugin_.starts_with("kitten-asr-") || plugin_.starts_with("nemotron-");
     if (copies_pcm) submitted_pcm.swap(p.pcm);
     req->asr = std::move(p);
     req->want_words = req->asr.word_timestamps;
@@ -768,8 +768,10 @@ class VcBackend final : public Backend {
               seg[k] = v;
             }
         }
+        // Chinese and Japanese write no space after a full-width stop.
         if (!r.text.empty() && !t.empty() && !std::isspace(static_cast<unsigned char>(t.front())) &&
-            !std::isspace(static_cast<unsigned char>(r.text.back())))
+            !std::isspace(static_cast<unsigned char>(r.text.back())) && !r.text.ends_with("。") &&
+            !r.text.ends_with("？") && !r.text.ends_with("！"))
           r.text += ' ';
         r.text += t;
         r.segments.push_back(seg);

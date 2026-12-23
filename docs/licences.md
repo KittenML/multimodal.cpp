@@ -13,6 +13,7 @@ Multimodal.cpp code is Apache-2.0. Sano is an optional GPL-3.0 build with `MM_GP
 | AST AudioSet | [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593/tree/f826b80d28226b62986cc218e5cec390b1096902) | Open download |
 | Cohere Transcribe 2.0 | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201) | Open download |
 | Cohere Transcribe 2.0 Nano | [Apache-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0) | Open download |
+| Nemotron 3.5 ASR | [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e) | Open download |
 | Whisper large-v3-turbo | [MIT](https://huggingface.co/openai/whisper-large-v3-turbo/tree/41f01f3fe87f28c78e2fbf8b568835947dd65ed9) | Open download |
 | IndicConformer 600M | [MIT](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual/tree/2a77d305038dfc502fd9464e7d028b90381976cb) | Default ONNX pack is gated and requires Hugging Face approval and login. [Public NeMo Hindi CPU pack](models/indicconformer.md) is openly available. |
 | KittenTTS | [Publisher weights and licences](https://github.com/KittenML/KittenTTS#available-models) | Open download |
