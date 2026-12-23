@@ -29,7 +29,7 @@ The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/b
 | Linux ARM64 | CPU with NEON. |
 | Apple silicon | Metal and CPU in one download. |
 
-Linux packages need glibc 2.38 or newer, for example Ubuntu 24.04; on older systems [build from source](build.md). macOS packages need macOS 15 or later.
+Linux packages need a 64-bit system with glibc 2.38 or newer, such as Raspberry Pi OS 13, Debian 13 or Ubuntu 24.04; on older systems [build from source](build.md). macOS packages need macOS 15 or later.
 
 On Linux x86-64, pass `--backend cpu`, `--backend cuda` or `--backend rocm` to override detection. This command installs the CPU build.
 
@@ -47,22 +47,6 @@ Run in PowerShell on x64 Windows.
 
 The installer picks CUDA when `nvidia-smi -L` finds a GPU and CPU otherwise. It checks SHA-256, installs under `%LOCALAPPDATA%\Programs\Multimodal.cpp` and adds its `bin` directory to your user PATH. See the [Windows guide](hardware/windows.md) for GPU requirements and models.
 
-## Kitten models only
-
-Add `--kitten` for a smaller download with Kitten TTS and Kitten ASR and no other model. It works with releases that have the Kitten package.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.sh | sh -s -- --kitten
-```
-
-On Windows, pass `-Kitten`.
-
-```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/KittenML/multimodal.cpp/main/install.ps1'))) -Kitten
-```
-
-Run `multimodal list --all` to see its models. To build the package yourself, see [Build from source](build.md#kitten-models-only).
-
 ## Android and iPhone
 
 On Android, run the Linux installer in Termux, or copy the Android archive over adb. See the [Android guide](hardware/android.md).
@@ -71,7 +55,7 @@ For iPhone, install Multimodal.cpp on your computer and run with `--device iphon
 
 ## What's included
 
-Each download includes the CLI, model runtimes, eSpeak NG with its data (not in the Kitten package) and LGPL FFmpeg. OpenMP libraries are included where needed. CUDA and ROCm packages also include CPU support. The CUDA installer downloads a separate runtime when compatible CUDA libraries are missing. The ROCm archive includes its GPU libraries. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
+Each download includes the CLI, model runtimes, eSpeak NG with its data and LGPL FFmpeg. OpenMP libraries are included where needed. CUDA and ROCm packages also include CPU support. The CUDA installer downloads a separate runtime when compatible CUDA libraries are missing. The ROCm archive includes its GPU libraries. Model files download on first use or with `multimodal pull`. See [runtime licences](licences.md#bundled-runtimes).
 
 x86-64 downloads require AVX2. For an older CPU, see [Build from source](build.md#cpu). CPU and Metal need no separate driver. For GPU drivers, WSL2 setup and supported GPU generations, see [NVIDIA](hardware/nvidia.md#what-you-need) and [AMD](hardware/amd.md#what-you-need).
 

@@ -1,4 +1,4 @@
-"""Check that a --kitten package offers the KittenML models its runners can run, and no other model."""
+"""Check that a --kitten package offers the KittenML models and precisions its runners can run, and no others."""
 
 import json
 from pathlib import Path
@@ -19,5 +19,7 @@ for platform, absent in (("linux-x64-cpu", {"kitten-tts-2-gguf"}), ("linux-x64-c
         catalog = Path(tmp) / "share/multimodal/catalog"
         shutil.copytree(ROOT / "models/catalog", catalog)
         prune_catalog(Path(tmp), runners)
-        kept = {path.stem for path in catalog.glob("*.json")}
-    assert kept == kitten - absent, (platform, sorted(kept))
+        kept = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in catalog.glob("*.json")}
+    assert set(kept) == kitten - absent, (platform, sorted(kept))
+    if "kitten-tts-2-gguf" in kept:  # q8_0 needs the runner that serves other models; only ternary is packaged
+        assert list(kept["kitten-tts-2-gguf"]["precisions"]) == ["ternary"]

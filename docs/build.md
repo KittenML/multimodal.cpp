@@ -32,7 +32,7 @@ kitten/bin/multimodal run kitten-tts 'Hello from Kitten TTS.' -o hello.wav
 kitten/bin/multimodal run kitten-asr-tiny hello.wav
 ```
 
-The package has Kitten TTS 0.8 (nano, micro, mini), Kitten TTS 2 (mini, nano, pico) and Kitten ASR (tiny, small, medium). CUDA and ROCm packages also have `kitten-tts-2-gguf:ternary`.
+The package has Kitten TTS 0.8 (nano, micro, mini), Kitten TTS 2 (mini, nano, pico) and Kitten ASR (tiny, small, medium). The Linux CUDA and ROCm packages also have `kitten-tts-2-gguf:ternary`.
 
 ## CUDA
 

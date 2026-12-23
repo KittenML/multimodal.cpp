@@ -276,12 +276,17 @@ def build_cli(args, recipes, build_dir, stage, env):
 
 
 def prune_catalog(stage, runners):
-    """Leave out the models that no packaged runner can run, so that the package offers only what it holds."""
+    """Leave out the precisions and models that no packaged runner can run: the package offers only what it holds."""
     packaged = {name.removesuffix("-cpu") for name, _, _ in runners}
     for path in (stage / "share" / "multimodal" / "catalog").glob("*.json"):
         model = json.loads(path.read_text(encoding="utf-8"))
-        if not any(entry.get("runner", model["runner"]) in packaged for entry in model["precisions"].values()):
+        kept = {tag: entry for tag, entry in model["precisions"].items()
+                if entry.get("runner", model["runner"]) in packaged}
+        if not kept:
             path.unlink()
+        elif len(kept) < len(model["precisions"]):
+            model["precisions"] = kept
+            path.write_text(json.dumps(model, indent=1) + "\n", encoding="utf-8")
 
 
 def check_cli(stage, env, log):
