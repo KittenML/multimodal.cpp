@@ -194,7 +194,7 @@ For a voice assistant, add `"vad":true` to the session. The server then finds th
 
 ## Errors
 
-HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. Invalid requests return 400, unknown model IDs return 404, and models that need to be pulled or cannot load return 503.
+HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. Invalid requests return 400, unknown model IDs return 404, and models that need to be pulled or cannot load return 503. An upload that stands still for 60 seconds returns 408 with the code `upload_timeout`.
 
 ```sh
 curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8000/v1/models/unknown

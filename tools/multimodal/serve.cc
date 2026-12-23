@@ -85,6 +85,15 @@ size_t queue_limit() {
   return max_waiters;
 }
 
+// How long an upload may stand still. cpp-httplib's 5 s, which still covers the headers, loses a large file on a
+// connection that only pauses.
+time_t upload_pause_limit() {
+#ifdef MM_TEST_QUEUE_LIMIT
+  if (const char* value = std::getenv("MULTIMODAL_TEST_UPLOAD_PAUSE")) return std::atoi(value);
+#endif
+  return 60;
+}
+
 struct ServeError {
   int status;
   std::string message, hint, code;
@@ -1477,12 +1486,16 @@ public:
     void begin_http_request() {
         read_budget_ = 256u << 10;
         close_after_response = false;
+        upload_pause = 0;
+        upload_stalled = false;
     }
     void allow_http_body(size_t limit) { read_budget_ += limit; }
     void allow_stream() { read_budget_ = std::numeric_limits<size_t>::max(); }
     bool exceeded_budget() const { return read_budget_ == 0; }
     bool close_after_response = false;
     bool unread_body = false;  // the request was rejected before its body was read
+    time_t upload_pause = 0;  // set while an upload is read; 0 keeps cpp-httplib's read timeout
+    bool upload_stalled = false;
     httplib::Server::Handler deferred;
     bool listening() const { return listener_ != INVALID_SOCKET; }
     const std::atomic<socket_t>& listener() const { return listener_; }
@@ -1518,7 +1531,13 @@ public:
 private:
     ssize_t read_buffered(char* data, size_t size) {
         if (!pending()) {
-            if (!is_readable()) return -1;
+            if (upload_pause) {
+                const auto ready = wire::select_read(socket(), upload_pause, 0);
+                upload_stalled = ready == 0;
+                if (ready <= 0) return -1;
+            } else if (!is_readable()) {
+                return -1;
+            }
             if (size >= buffer_.size()) return socket_.read(data, size);
             const auto n = socket_.read(buffer_.data(), buffer_.size());
             if (n <= 0) return n;
@@ -2467,6 +2486,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       return httplib::Server::HandlerResponse::Handled;
     }
     downstream_stream->allow_http_body(limit);
+    if (req.method == "POST") downstream_stream->upload_pause = upload_pause_limit();
     return httplib::Server::HandlerResponse::Unhandled;
   });
   server.set_logger(log_request);
@@ -2480,6 +2500,11 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     if (downstream_stream->exceeded_budget()) {
       error_response(response, 413, "request exceeds the router's size limit",
                      "send a smaller request", "request_too_large");
+    } else if (downstream_stream->upload_stalled) {
+      error_response(response, 408,
+                     "the upload stopped: no data arrived for " +
+                         std::to_string(downstream_stream->upload_pause) + " seconds",
+                     "send the request again without long pauses in the upload", "upload_timeout");
     } else if (response.status == 404) {
       error_response(response, 404, "unknown route " + req.path,
                      "see GET /v1/models or POST /v1/generate", "route_not_found");

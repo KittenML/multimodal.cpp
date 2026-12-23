@@ -906,6 +906,34 @@ def image_form(router):
     print("Image edit uploads reach the runner as JSON")
 
 
+def upload_pause(router):
+    # The limit is 8 s here. Both pauses pass cpp-httplib's own 5 s, which used to end an upload with a bare 400.
+    body = (b'--serve-test\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper\r\n'
+            b'--serve-test\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n'
+            + bytes(65536) + b"\r\n--serve-test--\r\n")
+    head = (f"POST {ASR} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary=serve-test\r\n"
+            f"Content-Length: {len(body)}\r\n").encode()
+
+    def answer(conn):
+        response = http.client.HTTPResponse(conn)
+        response.begin()
+        return response.status, json.loads(response.read())
+
+    connect = lambda: socket.create_connection(("127.0.0.1", router.port), timeout=10)
+    with connect() as slow, connect() as gone, connect() as silent:
+        for conn in (slow, gone):
+            conn.sendall(head + b"\r\n" + body[:1000])
+        silent.sendall(head)  # headers that never end keep the short limit
+        time.sleep(6)
+        slow.sendall(body[1000:])
+        assert expect_ok(answer(slow))["multipart"]
+        silent.settimeout(1)
+        assert answer(silent)[0] == 400
+        error = expect_error(answer(gone), 408)
+        assert error["code"] == "upload_timeout" and "8 seconds" in error["message"], error
+    print("An upload that paused was answered, and one that stopped was told why")
+
+
 def client_gone(router):
     speech(router)
     conn = http.client.HTTPConnection("127.0.0.1", router.port, timeout=0.5)
@@ -1321,6 +1349,7 @@ def main():
         "interrupt": (interrupt, [], {"mirror": True}),
         "ps_other_server": (ps_other_server, [], {}),
         "client_gone": (client_gone, [], {}),
+        "upload_pause": (upload_pause, [], {}),
         "memory": (memory, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
@@ -1333,6 +1362,8 @@ def main():
     if case == "ps_stop" and hasattr(os, "sched_setaffinity"):
         # On one core the client often goes on before the router does, which shows what is still busy after an answer.
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
+    if case == "upload_pause":
+        os.environ["MULTIMODAL_TEST_UPLOAD_PAUSE"] = "8"
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.
     with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:
