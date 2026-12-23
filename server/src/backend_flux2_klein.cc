@@ -1,5 +1,6 @@
 #include "buffered_media_queue.h"
 #include "flux2_klein.h"
+#include "offload_option.h"
 #include "png_encode.h"
 #include "util.h"
 
@@ -44,10 +45,20 @@ Error invalid(std::string field, std::string detail) {
   return Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_flux2_request", std::move(detail), std::move(field));
 }
 
-media::Flux2KleinOptions klein_options(const json& options) {
+// "offload": automatic keeps the text encoder in host memory and streams it, "none" keeps every weight on the device.
+json flux2_options(json options) {
+  if (const auto offload = parse_offload(options); offload.streams()) options["stream_text"] = true;
+  else if (offload.mode == Offload::Mode::none)
+    options.update({{"stream_text", false}, {"pin_text_weights", false}, {"text_device", options.value("device", "CUDA0")}});
+  return options;
+}
+
+media::Flux2KleinOptions klein_options(const json& options, ggml_backend* image_backend) {
   media::Flux2KleinOptions result;
   result.stream_text = options.value("stream_text", result.stream_text);
-  result.pin_text_weights = options.value("pin_text_weights", result.pin_text_weights);
+  result.pin_text_weights = parse_offload(options).streams()
+                                ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(image_backend)) != nullptr
+                                : options.value("pin_text_weights", result.pin_text_weights);
   result.text_float32 = options.value("text_float32", result.text_float32);
   result.direct_vae_decode = options.value("direct_vae_decode", result.direct_vae_decode);
   result.direct_vae_encode = options.value("direct_vae_encode", result.direct_vae_encode);
@@ -60,13 +71,13 @@ media::Flux2KleinOptions klein_options(const json& options) {
 class Flux2KleinBackend final : public Backend {
  public:
   Flux2KleinBackend(const std::string& name, const json& config)
-      : name_(name), identity_(config.value("identity", json::object())), options_(config.value("options", json::object())),
+      : name_(name), identity_(config.value("identity", json::object())), options_(flux2_options(config.value("options", json::object()))),
         device_(options_.value("device", "CUDA0")), image_backend_(open_device(device_, options_.value("threads", 6))),
         text_backend_(open_device(options_.value("stream_text", false) ? std::string("CPU") : options_.value("text_device", device_),
                                   options_.value("threads", 6))),
         runtime_(config.at("assets").at("diffusion").get<std::string>(), config.at("assets").at("text").get<std::string>(),
                  config.at("assets").at("vae").get<std::string>(), image_backend_.get(), text_backend_.get(),
-                 klein_options(options_)),
+                 klein_options(options_, image_backend_.get())),
         queue_([this] { cancelled_.store(true); }) {
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = validate(defaults_)) throw std::invalid_argument(error.message);
@@ -96,7 +107,11 @@ class Flux2KleinBackend final : public Backend {
     if (request.image_references.size() > 10) return invalid("image", "FLUX.2 Klein accepts up to ten references");
     std::vector<media::QwenImage21Reference> references;
     try {
-      for (const auto& bytes : request.image_references) references.push_back(read_png(bytes));
+      for (const auto& bytes : request.image_references) {
+        references.push_back(read_png(bytes));
+        const auto [width, height] = references.back().extent;
+        if (!media::flux2_klein_reference_size_ok(width, height)) return invalid("image", media::kFlux2KleinReferenceRule);
+      }
     } catch (const std::exception& error) {
       return invalid("image", error.what());
     }

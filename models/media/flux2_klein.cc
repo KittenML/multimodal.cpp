@@ -524,11 +524,21 @@ std::vector<float> flux2_klein_sigmas(std::span<const float> custom, int steps, 
   return sigmas;
 }
 
+bool flux2_klein_reference_size_ok(int width, int height) {
+  return width >= 64 && height >= 64 && std::max(width, height) <= 8 * std::min(width, height);
+}
+
+QwenImage21Extent flux2_klein_default_size(QwenImage21Extent reference) {
+  const int longer = std::max(reference.width, reference.height);
+  if (longer <= 2048) return reference;
+  const auto fit = [&](int side) { return int(int64_t(side) * 2048 / longer) / 16 * 16; };
+  return {fit(reference.width), fit(reference.height)};
+}
+
 QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image) {
   auto [width, height] = image.extent;
-  if (width < 64 || height < 64 || std::max(width, height) > 8 * std::min(width, height) ||
-      image.rgba.size() != size_t(width) * height * 4)
-    throw std::invalid_argument("a FLUX.2 reference needs sides of at least 64 and an aspect ratio of at most 8");
+  if (!flux2_klein_reference_size_ok(width, height) || image.rgba.size() != size_t(width) * height * 4)
+    throw std::invalid_argument(kFlux2KleinReferenceRule);
   QwenImage21Reference resized = image;
   constexpr int64_t kArea = 1024 * 1024;
   if (int64_t(width) * height > kArea) {
@@ -717,8 +727,9 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
     throw std::invalid_argument("invalid FLUX.2 steps, sigmas, sequence length or reference count");
   std::vector<QwenImage21Reference> references;
   for (const auto& image : request.references) references.push_back(flux2_klein_reference(image));
-  const int width = request.width ? request.width : references.empty() ? 1024 : references[0].extent.width;
-  const int height = request.height ? request.height : references.empty() ? 1024 : references[0].extent.height;
+  const auto derived = references.empty() ? QwenImage21Extent{1024, 1024} : flux2_klein_default_size(references[0].extent);
+  const int width = request.width ? request.width : derived.width;
+  const int height = request.height ? request.height : derived.height;
   const auto valid = [](int side) { return side >= 64 && side <= 2048 && side % 16 == 0; };
   if (!valid(width) || !valid(height))
     throw std::invalid_argument("FLUX.2 image sides must be from 64 to 2048 and divisible by 16");

@@ -49,6 +49,11 @@ struct Flux2KleinOutput {
 std::vector<float> flux2_klein_sigmas(std::span<const float> custom, int steps, int64_t image_tokens);
 // The publisher's reference preprocessing: Lanczos down to 1 MP when larger, then a centre crop to multiples of 16.
 QwenImage21Reference flux2_klein_reference(const QwenImage21Reference& image);
+// Whether a reference of this size is taken: sides of at least 64, an aspect ratio of at most 8.
+bool flux2_klein_reference_size_ok(int width, int height);
+constexpr const char* kFlux2KleinReferenceRule = "a FLUX.2 reference needs sides of at least 64 and an aspect ratio of at most 8";
+// The output size when none is given: the preprocessed first reference's, scaled down to at most 2048 a side.
+QwenImage21Extent flux2_klein_default_size(QwenImage21Extent reference);
 
 class Flux2Klein {
  public:

@@ -54,5 +54,10 @@ int main() {
     } catch (const std::invalid_argument&) {
     }
   }
+  // Without a size the output is the first reference's, scaled down to 2048 a side (a 3000x500 one becomes 2048 wide).
+  const auto wide = vc::media::flux2_klein_default_size(vc::media::flux2_klein_reference(image(3000, 500)).extent);
+  check(wide.width == 2048 && wide.height % 16 == 0 && wide.height >= 64 && wide.height <= 2048, "wide default size");
+  const auto kept = vc::media::flux2_klein_default_size({1360, 768});
+  check(kept.width == 1360 && kept.height == 768, "default size within the limit");
   return failures ? 1 : 0;
 }

@@ -191,9 +191,19 @@ class VaeGraph {
       if (fused_) ggml_prec_set_acc(result, GGML_PREC_BF16);
       return result;
     };
-    auto* scores = product(key, query);
-    auto* probabilities = ggml_soft_max_ext(context_, scores, nullptr, 1.0f / std::sqrt(float(channels)), 0.0f);
-    auto* attended = product(ggml_cont(context_, ggml_transpose(context_, value)), probabilities);
+    // Queries go in parts of at most 2^28 scores (1 GiB): a 2048 picture has 65536 of them and of the keys, 16 GiB in
+    // one matrix. Up to 16384 it is one product, as before.
+    const auto count = query->ne[1];
+    const auto part = std::min(count, (int64_t{1} << 28) / count);
+    auto* values = ggml_cont(context_, ggml_transpose(context_, value));
+    ggml_tensor* attended = nullptr;
+    for (int64_t start = 0; start < count; start += part) {
+      auto* queries = part == count ? query
+          : ggml_view_2d(context_, query, query->ne[0], std::min(part, count - start), query->nb[1], start * query->nb[1]);
+      auto* probabilities = ggml_soft_max_ext(context_, product(key, queries), nullptr, 1.0f / std::sqrt(float(channels)), 0.0f);
+      auto* result = product(values, probabilities);
+      attended = attended ? ggml_concat(context_, attended, result, 1) : result;
+    }
     auto* projected = projection(attended, name + ".to_out.0");
     auto* maps = ggml_reshape_3d(context_, projected, channels, width, height);
     if (!fused_) return ggml_add(context_, input, spatial_first(maps));
