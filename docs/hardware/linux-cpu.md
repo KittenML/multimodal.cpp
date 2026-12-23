@@ -2,7 +2,8 @@
 
 ## What you need
 
-- Linux on x86-64 with AVX2, or on ARM64 (NEON). Packages are built on Ubuntu 24.04.
+- 64-bit Linux on x86-64 with AVX2, or on ARM64 (NEON).
+- glibc 2.38 or newer: Raspberry Pi OS 13, Debian 13, Ubuntu 24.04 or later.
 - `curl`.
 
 No driver is needed. For an x86-64 CPU without AVX2, see [Build from source](../build.md#cpu).
@@ -33,6 +34,8 @@ The first run downloads Kokoro. Set threads with `--threads N`. See the [CLI ref
 ## Models
 
 On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), the NeMo Hindi IndicConformer (`indic-conformer-nemo-hi`), Kyutai TTS, Nemotron 3.5 ASR, Parakeet, Qwen3-ASR, VieNeu V3 Turbo, AST AudioSet (`ast-audioset`) and WeSpeaker (`wespeaker-resnet34-lm`).
+
+A Raspberry Pi 4 (Armv8.0) runs Kokoro, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico. KittenTTS 2 (GGUF), Chatterbox Turbo, OmniVoice, BreezeTTS 2 and Drama3 need a Raspberry Pi 5 or another Armv8.2 CPU with dot-product and FP16.
 
 | Kind | Models |
 |---|---|
