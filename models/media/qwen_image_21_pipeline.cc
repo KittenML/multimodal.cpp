@@ -235,6 +235,12 @@ Backend cpu_backend(int threads) {
   return backend;
 }
 
+Backend accelerator_backend(std::string_view device) {
+  Backend backend(device == "CPU" ? nullptr : ggml_backend_init_by_name(std::string(device).c_str(), nullptr), &ggml_backend_free);
+  if (backend && !create_queue(backend.get())) throw std::runtime_error("the GPU has no memory left for Qwen Image");
+  return backend;
+}
+
 Backend cpu_blas_backend(bool enabled, int threads, std::string_view device) {
   Backend blas(nullptr, &ggml_backend_free);
   if (!enabled) return blas;
@@ -367,7 +373,10 @@ class TextEncoder {
         discard_converted_pages_(discard_converted_pages), stream_device_(stream_device), vision_device_(vision_device),
         stream_weights_(stream_weights || text_device), text_device_(text_device), memory_(memory) {
     if (stream_device_ == backend_) throw std::invalid_argument("Qwen Image edit text streaming requires an accelerator");
-    if (text_device_) ring_ = std::make_unique<WeightRing>(ggml_backend_get_device(text_device_));
+    if (text_device_) {
+      ring_ = std::make_unique<WeightRing>(ggml_backend_get_device(text_device_));
+      ring_->open();
+    }
     direct_ = stream_weights_ && !text_device_ && !stream_device_ && is_cpu_backend(backend_) && qwen_image_21_cpu_gemm_available();
     if (embedding_.type != GGML_TYPE_BF16 || embedding_.shape[0] != 4096)
       throw std::runtime_error("unexpected Qwen Image text embedding weights");
@@ -583,6 +592,8 @@ class TextEncoder {
 
   // The ring's queue, for other uploads between requests. Null without accelerator text.
   ggml_backend_t copy_queue() const { return ring_ ? ring_->queue() : nullptr; }
+  // The ring itself, to load the transformer through it. Null without accelerator text.
+  WeightRing* ring() const { return ring_.get(); }
 
  private:
   struct TextInput {
@@ -771,8 +782,7 @@ struct QwenImage21Pipeline::Model {
         bool transpose_attention_values, bool direct_vae_convolution, bool bf16_denoise_gemm, bool flash_attention,
         bool accelerator_text, bool fast_float16_sums)
       : text_backend(cpu_backend(threads)),
-        accelerator(device == "CPU" ? nullptr : ggml_backend_init_by_name(std::string(device).c_str(), nullptr),
-                    &ggml_backend_free),
+        accelerator(accelerator_backend(device)),
         blas(cpu_blas_backend(cpu_blas, threads, device)),
         backend(device == "CPU" ? text_backend.get() : accelerator.get()),
         memory(flash_attention && accelerator ? std::make_unique<RequestMemory>(backend) : nullptr),
@@ -783,7 +793,7 @@ struct QwenImage21Pipeline::Model {
              stream_text_weights, accelerator_text ? compute_device() : nullptr, memory.get()),
         float16_sums(fast_float16_sums && flash_attention && accelerator && has_fast_f16_sums(backend)),
         transformer(weights_file(checkpoint, "transformer.gguf", "transformer"), compute_device(),
-                    device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks, float16_sums),
+                    device == "CPU" && !qwen_image_21_cpu_gemm_available(), stream_denoise_blocks, float16_sums, text.ring()),
         // With the AVX2 GEMM, im2col convolutions beat the direct ones (VAE decode 256x256 ~1.7 s vs ~2.6 s).
         // On accelerators ggml's direct convolution builds each patch inside the kernel, so no im2col buffer exists.
         vae(weights_file(shared_checkpoint, "vae.gguf", "vae/diffusion_pytorch_model.safetensors"), compute_device(),
