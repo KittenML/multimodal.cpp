@@ -544,7 +544,7 @@ new file mode 100644
 index 0000000..b2c5ff4
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cu
-@@ -0,0 +1,1380 @@
+@@ -0,0 +1,1386 @@
 +#include "mmh.cuh"
 +#include "f16-sums.cuh"
 +#include "fattn-h.cuh"
@@ -1669,7 +1669,7 @@ index 0000000..b2c5ff4
 +        }
 +#pragma unroll
 +        for (int i = 0; i < 8; ++i) {
-+            peaks[n] = fmaxf(peaks[n], fabsf(v[n][i]));
++            peaks[n] = isfinite(v[n][i]) ? fmaxf(peaks[n], fabsf(v[n][i])) : INFINITY; // fmaxf drops a NaN
 +        }
 +        peak = fmaxf(peak, peaks[n]);
 +    }
@@ -1877,6 +1877,12 @@ index 0000000..b2c5ff4
 +static void mmh_block_run(ggml_backend_t backend, const ggml_cuda_block * block) {
 +    ggml_backend_cuda_context & ctx = *(ggml_backend_cuda_context *) backend->context;
 +    ggml_cuda_set_device(ctx.device);
++    const ggml_tensor * query = block->query;
++    GGML_ASSERT(query->type == GGML_TYPE_Q8_0 || query->type == GGML_TYPE_BF16 || query->type == GGML_TYPE_F16);
++    GGML_ASSERT(query->ne[1] % 128 == 0 && ggml_are_same_shape(query, block->key) && ggml_are_same_shape(query, block->value));
++    for (const ggml_tensor * matrix : {query, block->key, block->value, block->output, block->up, block->down}) {
++        GGML_ASSERT(matrix->type == query->type && matrix->ne[0] % 256 == 0 && matrix->ne[0] <= MMH_ROW_PASSES*2048);
++    }
 +    GGML_ASSERT(ggml_nbytes(block->scratch) >= mmh_block::bytes(*block, block->hidden->ne[1]));
 +    const mmh_block run{ctx, *block};
 +    if (block->query->type == GGML_TYPE_Q8_0) {

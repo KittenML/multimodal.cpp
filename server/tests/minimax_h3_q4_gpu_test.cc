@@ -1,5 +1,5 @@
-// A MiniMax-H3 block on the GPU against the CPU: as a graph with Q4_K weights, and in the block kernels with Q8_0 and BF16
-// weights. The gated activations are so large that the sum of 32 of them passes the largest FP16 value, 65504, as it does in
+// A MiniMax-H3 block on the GPU against the CPU: as a graph with Q4_K weights, and in the block kernels with Q8_0, BF16
+// and F16 weights. The gated activations are so large that the sum of 32 of them passes the largest FP16 value, 65504, as it does in
 // some text rows of real requests.
 #include "gpu_block.h"
 #include "minimax_h3_image.h"
@@ -20,7 +20,7 @@ namespace {
 constexpr int64_t kHidden = 5376, kHeads = 56, kHeadWidth = 128, kGated = 14336, kTokens = 165, kRows = 1021;
 
 std::vector<float> run(ggml_backend_t backend, ggml_type type, bool fused, const vc::media::GpuBlockFunctions* kernels = nullptr,
-                       ggml_type norm = GGML_TYPE_F32) {
+                       ggml_type norm = GGML_TYPE_F32, bool broken = false) {
   ggml_context* ctx = ggml_init({size_t(8) << 20, nullptr, true});
   std::mt19937 rng(7);
   std::normal_distribution<float> normal(0.f, 1.f);
@@ -97,6 +97,10 @@ std::vector<float> run(ggml_backend_t backend, ggml_type type, bool fused, const
   std::vector<float> result;
   if (auto* buffer = ggml_backend_alloc_ctx_tensors(ctx, backend)) {
     for (const auto& [tensor, bytes] : data) ggml_backend_tensor_set(tensor, bytes.data(), 0, bytes.size());
+    if (broken) {
+      const float value = NAN;
+      ggml_backend_tensor_set(hidden, &value, (5 * kHidden + 700) * sizeof(value), sizeof(value));
+    }
     if (kernels) {
       for (const auto* matrix : {weights.query, weights.key, weights.value, weights.attention_output, weights.feed_forward_input,
                                  weights.feed_forward_output})
@@ -151,6 +155,14 @@ int main() {
     for (const auto norm : {GGML_TYPE_F32, GGML_TYPE_BF16})
       check(norm == GGML_TYPE_F32 ? "BF16, block kernels" : "BF16 with BF16 norms, block kernels",
             run(cpu, GGML_TYPE_BF16, false, nullptr, norm), run(gpu, GGML_TYPE_BF16, true, kernels, norm), 0.01);
+    check("F16, block kernels", run(cpu, GGML_TYPE_F16, false), run(gpu, GGML_TYPE_F16, true, kernels), 0.01);
+    for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_BF16, GGML_TYPE_F16}) {  // one NaN must not turn into a finite, wrong picture
+      const auto got = run(gpu, type, true, kernels, GGML_TYPE_F32, true);
+      const auto finite = std::count_if(got.begin(), got.end(), [](float value) { return std::isfinite(value); });
+      const bool pass = !got.empty() && finite == 0;
+      std::printf("%s %s, one NaN in: %zu of %zu values finite\n", pass ? "PASS" : "FAIL", ggml_type_name(type), size_t(finite), got.size());
+      ok &= pass;
+    }
   } else {
     const std::string card = ggml_backend_dev_description(ggml_backend_get_device(gpu));
     for (const char* series : {"GeForce RTX 30", "GeForce RTX 40", "GeForce RTX 50"})
