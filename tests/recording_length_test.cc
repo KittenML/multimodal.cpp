@@ -16,6 +16,35 @@ void check(bool ok, const std::string& what) {
 
 }  // namespace
 
+#if defined(_WIN32)
+// The program is its own stand-in for ffmpeg: the first attempt fails, and the second leaves a file under TMP and one in
+// its current folder, where FFmpeg builds put their cache, and then hangs until it is stopped.
+int main(int argc, char** argv) {
+  namespace fs = std::filesystem;
+  if (argc > 1) {
+    for (int i = 1; i < argc; ++i) {
+      if (std::string_view(argv[i]) != "cache:pipe:0") continue;
+      std::ofstream(fs::path(_wgetenv(L"TMP")) / "cache-in-tmp") << "x";
+      std::ofstream("cache-in-folder") << "x";
+      Sleep(60000);
+    }
+    return 1;
+  }
+  const auto temp = fs::temp_directory_path() / ("mm-stand-in-" + std::to_string(GetCurrentProcessId()));
+  fs::create_directories(temp);
+  SetEnvironmentVariableW(L"TMP", temp.c_str());
+  fs::current_path(temp);
+  const auto self = vc::win::executable_path().u8string();
+  std::vector<float> pcm;
+  std::string error;
+  const bool ok = vc::ffmpeg_decode(std::string(self.begin(), self.end()), "x", 1, &pcm, &error, 5000);
+  check(!ok && error == "audio decoding timed out", "a stuck second attempt is stopped: " + error);
+  check(fs::is_empty(temp), "and leaves no file behind");
+  fs::current_path(temp.parent_path());
+  fs::remove_all(temp);
+  return failures ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+#else
 int main() {
   const auto script = std::filesystem::temp_directory_path() / ("mm-stand-in-" + std::to_string(getpid()));
   // At one sample a second, an hour is 14,400 bytes. The input is the length in seconds, or "slow" or "stuck".
@@ -49,3 +78,4 @@ head -c $((length * 4)) /dev/zero
   std::filesystem::remove(script);
   return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
+#endif

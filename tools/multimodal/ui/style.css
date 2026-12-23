@@ -227,6 +227,7 @@ input[type=range]{width:100%;height:24px;margin:0;accent-color:var(--tone)}
 .acts button.quiet{background:none;color:var(--dim);font-weight:550}
 .acts button.quiet:hover{color:var(--ink)}
 .acts progress{width:100px}
+.acts:has(code){grid-column:2/-1;grid-row:auto;justify-content:start} /* a command is too long for the narrow column beside the name */
 .rows .problem{grid-column:2/-1}
 #library{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:1080px;margin:0 auto 12px}
 #library input{flex:1 1 180px;width:auto;height:42px}

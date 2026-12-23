@@ -231,7 +231,7 @@ void write_cache_file(const fs::path& path, const std::string& data) {
 }
 
 std::string verification_stamp(const fs::path& path, const std::string& hash) {
-  // shortcut: an edit that preserves size and mtime needs a full recheck, which explicit pull performs.
+  // shortcut: an edit that preserves size and mtime needs a full recheck, which `multimodal pull` performs.
   return hash + ' ' + std::to_string(fs::file_size(path)) + ' ' +
          std::to_string(static_cast<long long>(
              std::chrono::duration_cast<std::chrono::nanoseconds>(fs::last_write_time(path).time_since_epoch()).count())) + '\n';
@@ -1001,6 +1001,10 @@ void download_url(const std::string& address, const fs::path& dest, const std::s
 
 DownloadError::DownloadError(std::string message, std::string hint, bool interrupted)
     : std::runtime_error(std::move(message)), hint(std::move(hint)), interrupted(interrupted) {}
+
+std::shared_ptr<void> lock_file(const fs::path& path, const DownloadOptions& options) {
+  return std::make_shared<CacheLock>(path, options);
+}
 
 fs::path multimodal_home() {
 #ifdef _WIN32

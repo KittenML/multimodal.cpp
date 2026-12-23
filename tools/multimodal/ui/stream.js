@@ -3,6 +3,8 @@ export const made = (m, tag) => m.precisions[tag]?.stream ?? m.outputs.stream; /
 export const canStream = (m, tag) => made(m, tag) || ["now", "partial"].includes(m.features.live_microphone);
 // A model without a switch works as it did before there was one.
 export const watching = (m, tag, on) => on || !canStream(m, tag);
+// A transcript comes in pieces only from a model with the switch: AST AudioSet, which has none, refuses pieces.
+export const textInPieces = (m, tag, on) => on && canStream(m, tag);
 // Speech in another file type than WAV is never played while it is made.
 export const switchShown = (m, tag, format) => canStream(m, tag) && (m.kind !== "speech" || format === "wav");
 export const speechOptions = (m, tag, on, format) => on && format === "wav" && made(m, tag) ? {stream: true, response_format: "pcm"} : {response_format: format};

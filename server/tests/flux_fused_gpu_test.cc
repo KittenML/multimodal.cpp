@@ -1,5 +1,6 @@
 // FLUX fused block on the GPU: its matmul and attention kernels must give the CPU's FP32 result for every weight type of the
-// packs, and with F16 sums where the GPU has them. The token counts leave partly filled tiles in every kernel.
+// packs, and with F16 sums where the GPU has them. The token counts leave partly filled tiles in every kernel; the larger one
+// has two segments and a gate per token, as the joint blocks do.
 #include "fast_f16_sums.h"
 #include "flux_image_3.h"
 
@@ -44,17 +45,25 @@ std::vector<float> run(ggml_backend_t backend, const Inputs& in, ggml_type type,
   weights.query_norm = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, kHead, 1);
   weights.key_norm = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, kHead, 1);
   auto* hidden = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, kHidden, in.tokens);
-  auto* modulation = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, kHidden, 3);
+  auto* modulation = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, kHidden, 5);
   vc::media::FluxImage3Positions positions;
   positions.axes[0] = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4 * in.tokens);
   positions.factors = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, kHead / 2);
   const auto row = [&](int i) { return ggml_view_2d(ctx, modulation, kHidden, 1, modulation->nb[1], i * modulation->nb[1]); };
-  const std::array segments{vc::media::FluxImage3Segment{in.tokens, row(0), row(1)}};
-  auto* output = vc::media::flux_image_3_fused_block(ctx, hidden, segments, row(2), positions, weights);
+  const bool joint = in.tokens > 256;
+  const int64_t first = joint ? in.tokens / 3 : in.tokens;
+  std::vector segments{vc::media::FluxImage3Segment{first, row(0), row(1)}};
+  if (joint) segments.push_back({in.tokens - first, row(3), row(4)});
+  const auto gates = [&](int i, int64_t tokens) { return ggml_repeat_4d(ctx, row(i), kHidden, tokens, 1, 1); };
+  auto* gate = joint ? ggml_concat(ctx, gates(2, first), gates(4, in.tokens - first), 1) : row(2);
+  auto* output = vc::media::flux_image_3_fused_block(ctx, hidden, segments, gate, positions, weights);
   vc::media::flux_image_3_bfloat16_matmuls(ctx, output);
   if (reads_float16_activations(backend)) vc::media::flux_image_3_float16_activations(ctx, output);
   if (float16_sums) vc::media::flux_image_3_float16_sums(ctx, output);
   auto* graph = ggml_new_graph(ctx);
+  // As in every block but the first, the modulation is ready before the block: GGML only joins operations that follow each other.
+  for (const auto& segment : segments) ggml_build_forward_expand(graph, segment.shift), ggml_build_forward_expand(graph, segment.gain);
+  ggml_build_forward_expand(graph, gate);
   ggml_build_forward_expand(graph, output);
   auto* buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
   std::vector<float> result;
@@ -106,7 +115,7 @@ int main() {
   for (const auto type : {GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K}) {
     for (const int64_t tokens : {67, 333}) {
       Inputs in{tokens, {}, {random(kHead, 0.2f, 1.f), random(kHead, 0.2f, 1.f)}, random(kHidden * tokens, 1.f, 0.f),
-                random(3 * kHidden, 0.3f, 0.5f), std::vector<int32_t>(4 * tokens)};
+                random(5 * kHidden, 0.3f, 0.5f), std::vector<int32_t>(4 * tokens)};
       for (auto& position : in.positions) position = int32_t(rng() % 60);
       for (size_t i = 0; i < 3; ++i) {
         const auto count = matrices[i].size();

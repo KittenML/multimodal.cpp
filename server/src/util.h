@@ -296,8 +296,29 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
 #else
 inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int rate, std::vector<float>* out,
                           std::string* err, int timeout_ms = 30000, bool cached = false) {
+  // FFmpeg's cache makes a temporary file that a stopped FFmpeg cannot delete on Windows. The second attempt therefore
+  // runs in a folder of its own, under TMP or the current folder as the FFmpeg build prefers, and the folder is removed.
+  struct Scratch {
+    std::filesystem::path path;
+    ~Scratch() {
+      std::error_code ignored;
+      if (!path.empty()) std::filesystem::remove_all(path, ignored);
+    }
+  } scratch;
+  std::vector<std::string> environment;
+  if (cached) {
+    std::error_code failed;
+    const auto folder = std::filesystem::temp_directory_path(failed) /
+                        ("mm-decode-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetCurrentThreadId()));
+    if (!failed) std::filesystem::create_directory(folder, failed);
+    if (!failed) {
+      scratch.path = folder;
+      const auto name = folder.u8string();
+      environment.push_back("TMP=" + std::string(name.begin(), name.end()));
+    }
+  }
   win::Child child;
-  if (!win::spawn(ffmpeg_decode_args(ffmpeg, rate, cached), &child, err))
+  if (!win::spawn(ffmpeg_decode_args(ffmpeg, rate, cached), &child, err, environment, scratch.path))
     return false;
   std::thread writer([pipe = std::move(child.input), input, timeout_ms] {
     size_t at = 0;

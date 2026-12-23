@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
             "Whisper accepted an unsupported timestamp granularity");
     require(mm::validate_request(whisper, {{"language", "fr"}}, {{"audio", "talk.wav"}}, "translate").empty(),
             "Whisper rejected the documented translation request");
+    require(whisper.features.value("translation", "") != "now", "the page would offer a translation that turbo does not make");
     require(mm::validate_request(whisper, {}, {{"mic", "default"}}, "transcribe").find("planned") !=
                 std::string::npos,
             "Whisper should report that live microphone input is planned");
@@ -261,12 +262,16 @@ int main(int argc, char** argv) {
       }
     }
     const auto& qwen_image = find(catalog, "qwen-image-2.1");
-    // Quantized Qwen Image runs on CPU and on Metal (mapped transformer blocks, verified on a 16 GB Mac); the CUDA
-    // and ROCm quantized routes stay withdrawn.
-    const std::vector<std::string> cpu_metal{"cpu", "metal"};
-    require(qwen_image.precisions.at("q8_0").backends == cpu_metal &&
-                qwen_image.precisions.at("q4_k").backends == cpu_metal,
-            "Qwen Image Q8_0 and Q4_K should run on CPU and Metal only");
+    // Quantized Qwen Image: BF16 stays the default on CUDA and ROCm, and a card without room for all blocks streams some.
+    for (const char* tag : {"q8_0", "q4_k"}) {
+      const auto& precision = qwen_image.precisions.at(tag);
+      require(precision.backends == std::vector<std::string>{"cpu", "cuda", "rocm", "metal"}, "Qwen Image Q8_0 and Q4_K run on every backend");
+      for (const char* backend : {"cuda", "rocm"})
+        require(mm::runner_config(qwen_image, precision, backend, path).at("models").at(0).at("options").at("offload") == "auto",
+                "quantized Qwen Image streams what does not fit");
+    }
+    require(mm::default_precision(qwen_image, "cuda") == "bf16" && mm::default_precision(qwen_image, "rocm") == "bf16",
+            "Qwen Image should default to BF16 on CUDA and ROCm");
     require(mm::default_precision(qwen_image, "metal") == "q8_0", "Qwen Image should default to Q8_0 on Metal");
 #if defined(__linux__)
     // One thread per CPU core on Linux; accelerators keep four host threads.
@@ -482,6 +487,11 @@ int main(int argc, char** argv) {
             "OpenAI model names should resolve");
     require(mm::render_list(catalog, {"kokoro"}).find("kokoro") != std::string::npos,
             "pulled Kokoro missing from list");
+    const auto only_bf16 = [](const mm::Precision& precision) { return precision.tag == "bf16"; };
+    require(mm::render_list(catalog, {"kokoro:bf16"}, false, only_bf16).find("cannot run here") == std::string::npos &&
+                mm::render_list(catalog, {"kokoro:f32"}, false, only_bf16).find("pulled, cannot run here") !=
+                    std::string::npos,
+            "a pulled precision without a runner should say that it cannot run");
     const auto list = mm::render_list(catalog, {}, true);
     const auto show = mm::render_show(ltx);
     require(list.find(ltx.id) != std::string::npos, "LTX missing from list --all");

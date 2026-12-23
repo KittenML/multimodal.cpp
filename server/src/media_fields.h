@@ -20,7 +20,7 @@ inline std::optional<std::pair<std::string, std::string>> refused_media_field(co
   static const Names image{
       "model", "prompt", "image", "size", "width", "height", "steps", "seed", "guidance_scale", "negative_prompt",
       "output_resolution", "min_generation_area", "boxes", "prompt_upsampling", "flow_shift", "sigmas", "task",
-      "n", "response_format", "model_revision", "dtype", "quant"};
+      "n", "response_format", "model_revision", "dtype", "quant", "embed_settings"};
   static const Names video{
       "model", "prompt", "task", "image", "end_image", "audio_reference", "audio_start_time", "size", "width", "height",
       "num_frames", "fps", "steps", "seed", "noise_seed", "guidance_scale", "flow_shift", "sampler", "strength", "negative_prompt",

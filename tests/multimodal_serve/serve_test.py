@@ -61,6 +61,7 @@ def write_manifests(catalog):
             params["audio"] = {"type": "bool", "server": "audio"}
         if kind == "image":
             inputs["image"] = {"types": ["png"], "tasks": ["i2i"], "required_on": ["i2i"]}
+            params["output_resolution"] = {"type": "int", "server": "output_resolution"}
         manifest = {
             "schema": "multimodal.model.v1",
             "id": model,
@@ -534,6 +535,11 @@ def memory(router):
         error = expect_error(router.request(SPEECH, {"model": VOICE, "input": content}), 500)
         assert error["message"] == "decode failed" + (": out of memory" if content == "memory" else ""), error
         assert ("smaller precision" in error["hint"]) == (content == "memory"), error
+    # A model that resizes each picture of an edit needs memory for them, not for the size asked for.
+    picture = base64.b64encode(b"\x89PNG one").decode()
+    edit = expect_error(router.request("/v1/generate", {"model": "flux", "prompt": "memory", "inputs": {"image": picture}}), 500)
+    assert "fewer pictures" in edit["hint"] and "output_resolution" in edit["hint"], edit
+    assert "smaller precision" in expect_error(router.request(IMAGES, {"model": "flux", "prompt": "memory"}), 500)["hint"]
     (router.state / "release").touch()
     with closing(router.stream("sse-memory")) as conn:
         first, last, rest = conn.getresponse().read().decode().split("\n\n")
@@ -718,7 +724,7 @@ def interrupt(router):
     """Ctrl-C ends a command that waits for its runner, and a server that waits for the rest of a request."""
     stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
     router.mirror.flow.set()
-    command = [str(router.cli), "run", VOICE, "slow", "-o", str(router.state / "a.wav")]
+    command = [str(router.cli), "run", VOICE, "slow", "-o", str(router.state / "a.wav"), "--threads", "1"]
     with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, **router.start) as run:
         deadline = time.monotonic() + 8
         while not (router.state / "slow").exists():
@@ -731,6 +737,65 @@ def interrupt(router):
         time.sleep(0.3)
         router.process.send_signal(stop)
         assert router.process.wait(timeout=3) == 130
+
+
+def run_command(router, *args, env=None):
+    """`multimodal run whisper` on a recording: the port of the runner that answered, and what it wrote on stderr."""
+    audio, out = router.state / "a.wav", router.state / "out.json"
+    audio.write_bytes(b"RIFF")
+    command = [str(router.cli), "run", "whisper", str(audio), "-o", str(out), *args]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=15, env={**router.start["env"], **(env or {})})
+    assert result.returncode == 0, (args, result.returncode, result.stderr)
+    return json.loads(out.read_text())["port"], result.stderr
+
+
+def run_uses_server(router):
+    """`run` sends its work to this computer's server, which keeps the model loaded, and runs alone when it cannot."""
+    router.mirror.flow.set()
+    loads = lambda: len(router.starts("whisper"))
+    first, log = run_command(router)
+    again, again_log = run_command(router)
+    assert first == again == router.starts("whisper")[0] and loads() == 1, (first, again, router.starts("whisper"))
+    assert "using    multimodal serve" in log and "loaded " in log and "loaded " not in again_log, (log, again_log)
+    named, _ = run_command(router, "--device", "cpu")
+    assert named == first and loads() == 1, "the server's own device is the same copy of the model"
+    # Settings the server does not have, a graphics card list it does not have, and the model's own log: all run alone.
+    for args, env, why in ((["--threads", "1"], None, "started with other settings"),
+                           ([], {"CUDA_VISIBLE_DEVICES": "7"}, "started with other settings"),
+                           (["--verbose"], None, "")):
+        before = loads()
+        port, log = run_command(router, *args, env=env)
+        assert port != first and loads() == before + 1 and why in log and "using    multimodal serve" not in log, (args, env, log)
+
+    # Ctrl-C leaves the server and its model.
+    stop = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+    command = [str(router.cli), "run", VOICE, "slow", "-o", str(router.state / "b.wav")]
+    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True, **router.start) as run:
+        deadline = time.monotonic() + 8
+        while not (router.state / "slow").exists():
+            assert run.poll() is None and time.monotonic() < deadline, run.stderr.read()
+            time.sleep(0.02)
+        run.send_signal(stop)
+        assert run.wait(timeout=3) == 130
+        log = run.stderr.read()
+    assert "using    multimodal serve" in log and "interrupted" in log, log
+    assert router.healthy(router.port) and router.healthy(router.starts(VOICE)[0]) and len(router.starts(VOICE)) == 1
+
+    # A server that was killed leaves its file, which names nobody.
+    router.process.kill()
+    router.process.wait()
+    assert list((router.home / "serve").glob("*.json")), "a killed server cannot remove its file"
+    before = loads()
+    _, log = run_command(router)
+    assert loads() == before + 1 and "multimodal serve" not in log, log
+    print("run used the server's loaded model, and ran by itself when the server could not or was gone")
+
+
+def run_refused(router):
+    router.mirror.flow.set()
+    port, log = run_command(router)
+    assert port == router.starts("whisper")[0] and "did not take it" in log and "unavailable on this router" in log, log
+    print("run loaded the model itself after the server refused it")
 
 
 def crash(router):
@@ -831,7 +896,8 @@ def stuck(router):
     manifest = json.loads(path.read_text())
     manifest["precisions"]["q8_0"]["files"] = []
     path.write_text(json.dumps(manifest))
-    run = subprocess.run([str(router.cli), "run", "ltx", "stuck once", "-o", str(router.state / "a.mp4")],
+    # --threads: a run with the server's own settings would send the clip to the server.
+    run = subprocess.run([str(router.cli), "run", "ltx", "stuck once", "-o", str(router.state / "a.mp4"), "--threads", "1"],
                          stderr=subprocess.PIPE, text=True, timeout=20, **router.start)
     assert "got stuck" in run.stderr and sent().count("stuck once") == runs + 2, run.stderr
     # Ctrl-C during a repeat ends the server as usual.
@@ -1173,7 +1239,22 @@ def websocket_deferred(router):
         refused = json.loads(ws_frame(stream)[1])["error"]
         assert refused["code"] == "model_not_found", refused
     listed(router, refused["message"], 101)
-    print("WebSocket requests selected models from a speech request and a nested ASR session")
+    # An OpenAI Realtime client names the model deep in its session settings, and its message goes on unchanged.
+    update = {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
+        "transcription": {"model": "whisper"}}}}}
+    for target, message in (("/v1/realtime?intent=transcription", update),
+                            ("/v1/realtime?model=whisper", {"type": "input_audio_buffer.commit"})):
+        with ws_connect(router, target) as (conn, stream):
+            created = json.loads(ws_frame(stream)[1])
+            assert (created["type"], created["session"]["type"]) == ("session.created", "transcription"), created
+            ws_send(conn, 1, json.dumps(message).encode())
+            assert json.loads(ws_frame(stream)[1]) == message
+    with ws_connect(router, "/v1/realtime") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "session.update", "session": {"type": "transcription"}}).encode())
+        refused = json.loads(ws_frame(stream)[1])["error"]
+        assert (refused["code"], refused["type"]) == ("invalid_websocket_model", "invalid_request_error"), refused
+    print("WebSocket requests selected models from a speech request, a nested ASR session and a Realtime session")
 
 
 def websocket(router):
@@ -1263,6 +1344,14 @@ def downloads(router):
         assert mirror.ranges == [None, "bytes=19-"] and weights.read_bytes() == Mirror.payload
         assert VOICE in pulled()
 
+        # Files that were verified count at once: they are not read again, so a change that keeps size and time goes unseen.
+        stamp = weights.stat()
+        weights.write_bytes(Mirror.payload[::-1])
+        os.utime(weights, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        router.send("POST", pull, {"model": voice})
+        wait(voice, "done", attempt=3, done=size, total=size)
+        assert len(mirror.ranges) == 2, mirror.ranges
+
         # A loaded model is not deleted. Unloaded, it is, and the next request says it is not pulled.
         speech(router)
         assert expect_error(router.send("DELETE", f"/v1/models/{voice}"), 409)["code"] == "model_loaded"
@@ -1282,7 +1371,7 @@ def downloads(router):
         # The same failure again is still reported.
         router.send("POST", pull, {"model": whisper})
         wait(whisper, "failed", attempt=failed["attempt"] + 1)
-        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 1
+        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 2
 
         # Stopping the server ends a stalled download and the open event streams.
         mirror.status = 200
@@ -1604,6 +1693,8 @@ def main():
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "interrupt": (interrupt, [], {"mirror": True}),
+        "run": (run_uses_server, [], {"mirror": True}),
+        "run_refused": (run_refused, ["--models", VOICE], {"mirror": True}),
         "ps_other_server": (ps_other_server, [], {}),
         "client_gone": (client_gone, [], {}),
         "upload_pause": (upload_pause, [], {}),
