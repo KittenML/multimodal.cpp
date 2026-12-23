@@ -248,6 +248,18 @@
       ],
       "memory_gb": 11.4,
       "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 14.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; with less free memory it streams a part of it from system memory",
+          "minimum_gb": 7.8
+        },
+        "rocm": {
+          "memory_gb": 15.2,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; with less free memory it streams a part of it from system memory",
+          "minimum_gb": 7.8
+        },
         "metal": {
           "memory_gb": 2.4648,
           "memory_gb_source": "measured",
@@ -329,6 +341,18 @@
       ],
       "memory_gb": 7.8,
       "memory_by_backend": {
+        "cuda": {
+          "memory_gb": 11.5,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; with less free memory it streams a part of it from system memory",
+          "minimum_gb": 7.8
+        },
+        "rocm": {
+          "memory_gb": 11.8,
+          "memory_gb_source": "measured",
+          "memory_gb_scope": "device peak of a 1024x1024 edit with the whole transformer on the GPU; with less free memory it streams a part of it from system memory",
+          "minimum_gb": 7.8
+        },
         "metal": {
           "memory_gb": 2.3184,
           "memory_gb_source": "measured",
