@@ -2,8 +2,10 @@
 // Finds where somebody speaks in 16 kHz mono audio, so that a model does not write words for silence, music or noise.
 // The network is Silero VAD (https://github.com/snakers4/silero-vad, MIT), with the publisher's weights.
 
+#include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -27,7 +29,7 @@ class VoiceDetector {
   // How likely it is that somebody speaks in the next window.
   float probability(State& state, std::span<const float, kWindow> window) const;
 
-  // The stretches with speech, each with a margin. A pause has to last two seconds to end one.
+  // The stretches of a recording with speech, each with a margin. A pause has to last two seconds to end one.
   std::vector<AudioPiece> speech(std::span<const float> pcm) const;
 
  private:
@@ -35,6 +37,29 @@ class VoiceDetector {
     std::vector<float> weight, bias;  // the weights of one input for all outputs are next to each other
   };
   Layer basis_, convs_[4], input_, hidden_, output_;
+};
+
+// Follows a recording or live session, window by window, and says where a stretch of speech begins and ends.
+class SpeechFinder {
+ public:
+  static constexpr size_t kMargin = 6400;  // of the sound before and after a stretch, which belongs to it
+
+  // `pause` is how many samples without speech end a stretch.
+  SpeechFinder(const VoiceDetector& detector, size_t pause) : detector_(&detector), pause_(pause) {}
+
+  enum class Change { kNone, kBegan, kEnded };
+  Change next(std::span<const float, VoiceDetector::kWindow> window);
+  bool speaking() const { return speaking_; }
+  size_t begin() const { return begin_ - std::min(begin_, kMargin); }
+  // Up to where the sound belongs to the stretch, as far as is known now.
+  size_t end() const { return quiet_ ? std::min(at_, *quiet_ + std::min(pause_, kMargin)) : at_; }
+
+ private:
+  const VoiceDetector* detector_;
+  VoiceDetector::State state_;
+  size_t pause_, at_ = 0, begin_ = 0;
+  std::optional<size_t> quiet_;  // where the speech may have ended
+  bool heard_ = false, speaking_ = false;
 };
 
 }  // namespace vc

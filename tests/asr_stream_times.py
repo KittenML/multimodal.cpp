@@ -107,7 +107,8 @@ def check_live(port):
     assert live(port, rising(25), 1600)[-1]["text"] == " ".join(parts(320000, 83200)), "no quiet moment"
     done = live(port, silence, 1600, prompt="silence")[-1]
     assert (done["text"], done["segments"]) == ("", []), done
-    assert live(port, silence, 1600, last="cancel")[-1]["type"] == "transcript.cancelled"
+    for _ in range(40):  # some of them come while the next part starts
+        assert live(port, silence, 1600, last="cancel")[-1]["type"] == "transcript.cancelled"
     for step in (1600, 3700, 250000):  # the client still sends when the second part is refused
         refused = live(port, silence, step, prompt="busy")[-1]
         assert refused["type"] == "error" and refused["error"]["message"] == "too many requests", refused
@@ -118,16 +119,17 @@ def check_live(port):
     assert shown[-1]["text"] == " ".join(parts(400000, 323200)), shown
 
 
-def voice(seconds):
-    """A buzz through two resonances that open and close four times a second, which the detector takes for speech."""
+def voice(seconds, wander=0):
+    """A buzz through two resonances that open and close four times a second, which the detector takes for speech. For
+    more than a few seconds of it, everything has to wander."""
     phase, sound, ringing = 0, [], [(0, 0), (0, 0)]
     for i in range(seconds * 16000):
         t = i / 16000
-        phase += (120 + 20 * math.sin(3 * math.pi * t)) / 16000
+        phase += (120 + 20 * math.sin(3 * math.pi * t) + wander * 40 * math.sin(0.74 * math.pi * t)) / 16000
         pulse = int(phase)
         phase -= pulse
-        mouth = 0.5 - 0.5 * math.cos(8 * math.pi * t)
-        for n, pitch in enumerate((300 + 500 * mouth, 2200 - 900 * mouth)):
+        mouth, drift = 0.5 - 0.5 * math.cos(8 * math.pi * t), wander * math.sin(1.22 * math.pi * t)
+        for n, pitch in enumerate((300 + 500 * mouth + 120 * drift, 2200 - 900 * mouth + 300 * drift)):
             ring, (last, older) = math.exp(-90 * math.pi / 16000), ringing[n]
             ringing[n] = pulse + 2 * ring * math.cos(math.pi * pitch / 8000) * last - ring * ring * older, last
         sound.append(round(1966 * mouth * (ringing[0][0] + ringing[1][0])))
@@ -160,6 +162,46 @@ def check_speech_only(port):
     # A text to align belongs to the whole recording.
     refused = json.loads(post(port, [recording], vad="true", control='{"align_text": "Hello."}', status=400))
     assert refused["error"]["param"] == "align_text", refused
+
+
+def check_turns(port):
+    """With vad, live audio is written down turn by turn, and the model hears nothing in between."""
+    speech = [sample / 32768 for sample in voice(2)]
+    audio = array("f", [0] * 48000 + speech + [0] * 80000 + speech + [0] * 32000)
+    texts = [f"stub transcript: {n} samples at 16000 Hz" for n in (45568, 45056)]
+    audio[100], audio[90000] = float("nan"), 1e30  # broken samples change nothing
+    for step in (1600, 3700, 250000):
+        events = live(port, audio, step, vad=True)
+        told = [(e["type"].split(".")[1], e.get("audio_start_ms", e.get("audio_end_ms"))) for e in events
+                if e["type"].startswith("input_audio.")]
+        assert told == [("speech_started", 2608), ("speech_stopped", 5456),
+                        ("speech_started", 9616), ("speech_stopped", 12432)], events
+        turns = [(e["start"], e["end"], e["text"]) for e in events if e["type"] == "transcript.text.turn"]
+        assert turns == [(2.608, 5.456, texts[0]), (9.616, 12.432, texts[1])], events
+        done = events[-1]
+        assert (done["text"], done["effective"]["audio_duration_s"]) == (" ".join(texts), 14), done
+        assert [(s["start"], s["end"]) for s in done["segments"]] == [(2.608, 5.456), (9.616, 12.432)], done
+    # The client stops in the middle of a word, or before anybody spoke, or gives up.
+    cut = live(port, audio[:64000], 1600, vad=True)
+    assert [e["type"] for e in cut if "speech_" in e["type"]] == ["input_audio.speech_started", "input_audio.speech_stopped"], cut
+    assert [(e["start"], e["end"]) for e in cut if e["type"] == "transcript.text.turn"] == [(2.608, 4)], cut
+    nobody = live(port, array("f", bytes(4 * 48000)), 1600, vad=True)
+    assert [e["type"] for e in nobody if e["type"] != "session.updated" and e["type"] != "session.created"] == ["transcript.text.done"], nobody
+    assert (nobody[-1]["text"], nobody[-1]["segments"]) == ("", []), nobody
+    # A shorter pause ends no turn, unless the client asks for that. A long turn still comes in parts, as one turn.
+    pause = array("f", speech + [0] * 9600 + speech + [0] * 32000)
+    turns = lambda events: sum(e["type"] == "transcript.text.turn" for e in events)
+    assert (turns(live(port, pause, 1600, vad=True)), turns(live(port, pause, 1600, vad=True, silence_ms=300))) == (1, 2)
+    long = live(port, array("f", [sample / 32768 for sample in voice(18, 1)] + [0] * 96000 + speech), 1600, vad=True,
+                silence_ms=5000)
+    assert (turns(long), len(long[-1]["segments"])) == (2, 3), long
+    # A turn that begins with a short word before a pause has that word, however the audio comes.
+    word = array("f", [0] * 48000 + speech[:3040] + [0] * 48000 + speech + [0] * 32000)
+    begins = [[e["start"] for e in live(port, word, step, vad=True, silence_ms=5000) if e["type"] == "transcript.text.turn"]
+              for step in (1600, 16000, len(word))]
+    assert begins == [begins[-1]] * 3 and begins[0][0] < 3.2, begins
+    for wrong in ({"vad": "yes"}, {"vad": True, "silence_ms": 5}) * 10:  # one error, whatever the client still sends
+        assert live(port, audio[:16000], 160, **wrong)[-1]["error"]["code"].startswith("invalid_"), wrong
 
 
 def check_memory(port, process):
@@ -210,6 +252,7 @@ def main(server):
             assert [file["text"] for file in both] == [whole["text"], timed["text"]], both
             check_live(port)
             check_speech_only(port)
+            check_turns(port)
             check_memory(port, process)
             # 100 samples a second make a small file of a very long recording.
             assert "longer than 4 hours" in post(port, [1440100], rate=100, status=400)
