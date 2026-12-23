@@ -1,46 +1,71 @@
 diff --git a/src/whisper.cpp b/src/whisper.cpp
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
-@@ -7751,6 +7751,43 @@ int whisper_full_with_state(
+@@ -6814,6 +6814,59 @@ static void whisper_sequence_score(
+     }
+ }
+ 
++// Some scripts need several tokens per letter: a window can reach the token limit without a time mark in its second half.
++// Unless the text repeats, keep it up to the last time mark and go on from there. Without any time mark, stop at the last
++// token with a clear time (pt is the share of the best time mark among all time marks, not the chance that one is written),
++// so that the rest of the window is not skipped.
++// Not inlined: whisper_full_with_state is very long and only a window at the token limit needs this.
++#ifdef _MSC_VER
++__declspec(noinline)
++#else
++__attribute__((noinline))
++#endif
++static void whisper_keep_full_window(
++              struct whisper_context * ctx,
++    const struct whisper_full_params & params,
++                     whisper_decoder & decoder) {
++    if (!decoder.failed || params.no_timestamps ||
++        (int) decoder.sequence.tokens.size() != whisper_n_text_ctx(ctx)/2 - 4) {
++        return;
++    }
++
++    whisper_sequence sequence = decoder.sequence;
++    sequence.result_len = sequence.tokens.size();
++    whisper_sequence_score(params, sequence);
++
++    if (sequence.entropy < params.entropy_thold) {
++        return;
++    }
++
++    // a mark on the first token has no text before it
++    if (decoder.sequence.result_len > 1) {
++        sequence.result_len = decoder.sequence.result_len;
++        // a single mark at the end would skip the rest of the window (see single_timestamp_ending)
++        if (sequence.result_len == (int) sequence.tokens.size() &&
++            sequence.tokens[sequence.result_len - 2].id < whisper_token_beg(ctx)) {
++            sequence.result_len--;
++        }
++    } else {
++        decoder.seek_delta = 100*WHISPER_CHUNK_SIZE;
++        for (int i = sequence.result_len - 1; i > 0; --i) {
++            const whisper_token_data & token = sequence.tokens[i];
++            if (token.pt > 0.1f && token.tid > whisper_token_beg(ctx)) {
++                sequence.result_len = i;
++                decoder.seek_delta  = 2*(token.tid - whisper_token_beg(ctx));
++                break;
++            }
++        }
++    }
++
++    sequence.tokens.resize(sequence.result_len);
++    whisper_sequence_score(params, sequence);
++    decoder.sequence = sequence;
++    decoder.failed   = false;
++}
++
+ static void whisper_state_clear_vad(struct whisper_state * state) {
+     state->vad_segments.clear();
+     state->vad_mapping_table.clear();
+@@ -7763,6 +7816,8 @@ int whisper_full_with_state(
                  WHISPER_LOG_DEBUG("%s: best decoder = %d\n", __func__, best_decoder_id);
              }
  
-+            // Some scripts need several tokens per letter: a window can reach the token limit without a time mark in its second
-+            // half. Unless the text repeats, keep it up to the last time mark and go on from there. Without any time mark, stop
-+            // at the last place where the model was close to writing one, so that the rest of the window is not skipped.
-+            if (auto & decoder = state->decoders[best_decoder_id]; decoder.failed && !params.no_timestamps &&
-+                (int) decoder.sequence.tokens.size() == whisper_n_text_ctx(ctx)/2 - 4) {
-+                auto sequence = decoder.sequence;
-+                sequence.result_len = sequence.tokens.size();
-+                whisper_sequence_score(params, sequence);
-+
-+                if (sequence.entropy >= params.entropy_thold) {
-+                    // a mark on the first token has no text before it
-+                    if (decoder.sequence.result_len > 1) {
-+                        sequence.result_len = decoder.sequence.result_len;
-+                        // a single mark at the end would skip the rest of the window (see single_timestamp_ending)
-+                        if (sequence.result_len == (int) sequence.tokens.size() &&
-+                            sequence.tokens[sequence.result_len - 2].id < whisper_token_beg(ctx)) {
-+                            sequence.result_len--;
-+                        }
-+                    } else {
-+                        decoder.seek_delta = 100*WHISPER_CHUNK_SIZE;
-+                        for (int i = sequence.result_len - 1; i > 0; --i) {
-+                            const auto & token = sequence.tokens[i];
-+                            if (token.pt > 0.1f && token.tid > whisper_token_beg(ctx)) {
-+                                sequence.result_len = i;
-+                                decoder.seek_delta  = 2*(token.tid - whisper_token_beg(ctx));
-+                                break;
-+                            }
-+                        }
-+                    }
-+
-+                    sequence.tokens.resize(sequence.result_len);
-+                    whisper_sequence_score(params, sequence);
-+                    decoder.sequence = sequence;
-+                    decoder.failed   = false;
-+                }
-+            }
++            whisper_keep_full_window(ctx, params, state->decoders[best_decoder_id]);
 +
              bool success = true;
  
