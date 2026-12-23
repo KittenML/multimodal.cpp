@@ -190,7 +190,7 @@ std::string feed(LiveSocket& socket, const std::vector<std::vector<std::string>>
       // Ctrl-C in a terminal reaches FFmpeg too, but not on Windows, and not a signal sent to this program alone.
       if (interrupted() && !std::exchange(stopping, true)) ffmpeg.write("q");  // it hands over the rest, then ends
     }
-    if (ffmpeg.finish() != 0 && !interrupted()) why = last_line(log);
+    why = ffmpeg.finish() != 0 && !interrupted() ? "FFmpeg: " + last_line(log) : std::string();
     if (heard) {
       socket.send(1, R"({"type":"input_audio.done"})");
       return why;
