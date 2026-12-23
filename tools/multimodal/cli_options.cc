@@ -479,6 +479,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && run && arg == "--task") options.task = next();
     else if (!literal && run && arg == "--stream") options.stream = true;
     else if (!literal && run && arg == "--play") options.play = true;
+    else if (!literal && run && arg == "-n") options.count = number(next(), arg, 1, 10);
     else if (!literal && (run || serve) && arg == "--threads") {
       options.threads = number(next(), arg, 1, std::numeric_limits<int>::max());
     } else if (!literal && run && arg == "--in") options.inputs.push_back(assignment(next(), arg));

@@ -23,6 +23,7 @@ Leave off `:precision` to use the selected device's default for the model. An ex
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
 | `--seed N`, `--steps N`, `--size WxH` | Set the random seed, generation steps or output dimensions. For images and videos, `--seed -1` picks a seed and prints it, also with `--quiet`. For images, `--size auto` leaves the size to the model. |
+| `-n N` | For images, make 1 to 10 at once, each with the next seed. `-o kite.png` writes `kite.png`, `kite-2.png`, `kite-3.png` and so on. |
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
@@ -81,6 +82,14 @@ multimodal run kokoro "Hello" -o hello.wav --json
 
 ```json
 {"backend":"cpu","cache_hit":true,"device":"cpu","model":"kokoro","output_path":"hello.wav","precision":"f32","timings":{"first_output":0.184560558,"load":2.108292245,"pull":4.1743e-05,"total":2.420575768},"warnings":[]}
+```
+
+## Several images
+
+`-n` makes several images of one prompt with one start of the model, to choose from. The seeds follow each other from `--seed`, or from the model's default seed, and are printed beside the files. To make one of them again, pass its seed without `-n`.
+
+```sh
+multimodal run flux "A red kite over a grassy field" -n 4 -o kite.png
 ```
 
 ## Silence and noise in a recording

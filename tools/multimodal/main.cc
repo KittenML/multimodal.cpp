@@ -97,7 +97,7 @@ constexpr std::string_view help =
     "  --offload auto|none|SIZE\n"
     "  --seed N   --steps N   --size WxH      --threads N\n"
     "  --voice NAME        --language CODE    --instructions TEXT    --speed N\n"
-    "  --stream            --play             -o FILE|-\n\n"
+    "  --stream            --play             -o FILE|-          -n IMAGES\n\n"
     "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
     "  --max-memory 24GB   --models a,b       --no-ui\n\n"
@@ -400,10 +400,14 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       throw CliError(1, ex.what(), "see: multimodal show " + model->id);
     }
     if (output.empty() && model->kind != "transcription") output = model->id + "." + format;
+    if (options.count > 1 && model->kind != "image")
+      throw CliError(1, "-n makes several images, and " + model->id + " is not an image model", "leave out -n");
+    if (options.count > 1 && output == "-")
+      throw CliError(1, "several images cannot go to standard output", "pass -o FILE, and each image gets a number");
     if (options.play && (model->kind != "speech" || format != "wav" || output == "-"))
       throw CliError(1, "--play needs speech in a .wav file", "leave out --stream, and use -o with a name that ends in .wav");
     try {
-      probe_output(output);
+      for (int index = 0; index < options.count; ++index) probe_output(numbered_output(output, index));
     } catch (const std::exception& ex) {
       throw CliError(1, ex.what(), "choose a writable path with -o");
     }
@@ -607,7 +611,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   try {
     result = generate(*model, precision, runner.port, params, inputs, prompt, task, output, options.stream,
-                      options.json, options.verbose, progress, interrupted, audio_tap);
+                      options.json, options.verbose, progress, interrupted, audio_tap, options.count);
     if (!phone_encoded.empty()) {
       const int code = encoder ? encoder->finish() : -1;
       std::error_code ignored;
@@ -677,7 +681,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
   // Also with --quiet: without its seed, a result made with --seed -1 cannot be made again.
   if (result.random_seed && !options.json) std::cerr << "seed     " << *result.random_seed << '\n';
-  if (show_stages && !result.output_path.empty() && result.output_path != "-") {
+  for (const auto& [file, seed] : result.images)
+    if (show_stages) std::cerr << "wrote    " << file << "   seed " << seed << '\n';
+  if (show_stages && result.images.empty() && !result.output_path.empty() && result.output_path != "-") {
     std::cerr << "wrote    " << result.output_path;
     if (!result.summary.empty()) std::cerr << "   " << result.summary;
     std::cerr << '\n';
@@ -690,9 +696,13 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     json_result["cache_hit"] = !pull.downloaded;
     if (result.sample_rate > 0) json_result["sample_rate"] = result.sample_rate;
     if (result.random_seed) json_result["seed"] = *result.random_seed;
+    for (const auto& [file, seed] : result.images) json_result["images"].push_back({{"output_path", file}, {"seed", seed}});
     if (!result.text.empty()) json_result["text"] = result.text;
     if (kept) json_result["input"] = options.positional;
     std::cout << json_result.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
+  } else if (!result.images.empty()) {
+    for (const auto& image : result.images) std::cout << image.first << '\n';
+    std::cout << std::flush;
   } else if (!result.output_path.empty() && result.output_path != "-") {
     std::cout << result.output_path << '\n' << std::flush;
   } else if (!result.text.empty()) {

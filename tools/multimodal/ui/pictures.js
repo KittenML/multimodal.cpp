@@ -21,6 +21,7 @@ function sizeFor(m, ratio, area = value(m, "width") * value(m, "height")) {
 }
 const longest = (m, w, h) => Math.min(m.params.frames.max, 8 * Math.floor((PIXELS / (w * h) - 1) / 8) + 1);
 const set = (m, more) => Object.assign(S.values[m.id] ??= {}, more);
+const howMany = m => S.values[m.id]?.count ?? 1; // pictures from one press
 export function drawShapes(m) {
   const {width, height, frames} = m.params, w = value(m, "width"), h = value(m, "height"), fps = frames && value(m, "fps"), now = frames && Math.min(value(m, "frames"), longest(m, w, h));
   if (frames && now !== Number(value(m, "frames"))) set(m, {frames: now});
@@ -29,10 +30,11 @@ export function drawShapes(m) {
   const lengths = frames && [...new Set([now, frames.default, ...SECONDS.map(s => 8 * Math.round(fps * s / 8) + 1)])].filter(n => n <= longest(m, w, h)).sort((a, b) => a - b);
   const shape = ratio => { const [a, b] = ratio > 1 ? [20, 20 / ratio] : [20 * ratio, 20]; return `<svg class="shape" viewBox="0 0 24 24" aria-hidden="true"><rect x="${12 - a / 2}" y="${12 - b / 2}" width="${a}" height="${b}" rx="2.5"/></svg>`; };
   return `<h2>Shape</h2><div class="cards shapes">${SHAPES.map(([name, ratio]) => `<button type="button" id="s-${name}" data-shape="${ratio}" aria-pressed="${Math.abs(Math.log(w / h / ratio)) < .1}">${shape(ratio)}<b>${name}</b></button>`).join("")}</div>
-    <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : ""}</div>`;
+    <div class="pair"><label>Size<select id="size">${sizes.map(size => `<option ${size === `${w} x ${h}` ? "selected" : ""}>${size}</option>`).join("")}</select></label>${lengths ? `<label>Length<select id="frames">${lengths.map(n => `<option value="${n}" ${n === Number(now) ? "selected" : ""}>${(n / fps).toFixed(1)} seconds</option>`).join("")}</select></label>` : `<label>How many<select id="count">${Array.from({length: 10}, (_, i) => `<option ${i + 1 === howMany(m) ? "selected" : ""}>${i + 1}</option>`).join("")}</select></label>`}</div>`;
 }
-export function pickSize(m, {shape, size, frames}) {
+export function pickSize(m, {shape, size, frames, count}) {
   if (frames) return set(m, {frames: Number(frames)});
+  if (count) return set(m, {count: Number(count)});
   const [width, height] = size ? size.split(" x ").map(Number) : sizeFor(m, Number(shape));
   set(m, {width, height});
   drawBox();
@@ -100,13 +102,15 @@ export async function create() {
   if (!text) return $("#text").focus();
   at.problem = null;
   const all = params(m, true), refs = {};
-  all.seed ??= chance();
+  if (!(all.seed >= 0)) all.seed = chance(); // none, or -1
+  const count = kind === "image" ? howMany(m) : 1;
   $("#text").value = ""; // before the pictures are ready, so that a second press does not ask twice
   grow();
   try {
     for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
-  add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), device: S.runOn[m.id], model: m.id, name: m.name, set: all, values: {...S.values[m.id]}, refs, format: m.outputs.default, width: all.width, height: all.height});
+  for (let i = 0; i < count; i++) // each picture is a result of its own, with the next seed
+    add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), device: S.runOn[m.id], model: m.id, name: m.name, set: {...all, seed: all.seed + i}, values: {...S.values[m.id]}, refs, format: m.outputs.default, width: all.width, height: all.height});
 }
 function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};

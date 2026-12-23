@@ -38,6 +38,7 @@ Drop a sound or video file of up to 250 MB, or press **Record** and speak. With 
 
 Describe what you want and press the arrow. The page shows each step while it works.
 
+- **How many**, in **Shape** on the Images screen, makes up to 10 pictures at once, with seeds that follow each other.
 - Add a picture to edit it or to use it as a reference, with models that support this.
 - A finished picture can start a video with **Make a video from it**.
 - A video can start from a first frame, and LTX-2.5 also takes a last frame. **Continue from the last frame** makes the next clip.

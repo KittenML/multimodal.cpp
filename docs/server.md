@@ -153,11 +153,11 @@ Send the same multipart fields to translate speech into English with a model tha
 
 ## Image and video
 
-All three routes take a JSON `prompt` and `model`. Optional fields include `size` as `WIDTHxHEIGHT` or `width` and `height`, `steps`, `seed`, `guidance_scale` and `negative_prompt`. You can request one buffered result with `n:1` and `response_format:"b64_json"`. See the model guides for the settings of each model and their limits.
+All three routes take a JSON `prompt` and `model`. Optional fields include `size` as `WIDTHxHEIGHT` or `width` and `height`, `steps`, `seed`, `guidance_scale` and `negative_prompt`. `response_format` is `b64_json`. The image routes make 1 to 10 images with `n`; a video request makes one. See the model guides for the settings of each model and their limits.
 
-`seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. A field that the route does not use gets a 400 that names it and lists the accepted ones.
+`seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. With `n`, each image gets the next seed: `data` lists every image as `b64_json` with its `seed`, and `image_b64` is the first. To make one of them again, send its `seed` without `n`. A field that the route does not use gets a 400 that names it and lists the accepted ones.
 
-Add `stream:true` to follow the steps. The answer is then a list of server-sent events, one after each step and one with the result in `b64_json`. Video steps shorter than 0.1 s can share one event:
+Add `stream:true` to follow the steps. The answer is then a list of server-sent events, one after each step and one with the result in `b64_json`, or one for each image of `n`, with its `seed`. The steps count over all the images. Video steps shorter than 0.1 s can share one event:
 
 ```text
 data: {"step":3,"steps":16,"type":"image_generation.progress"}

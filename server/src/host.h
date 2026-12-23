@@ -105,6 +105,7 @@ struct MediaParams {
   double audio_start_time = 0;
   std::vector<std::string> image_references;
   json settings;
+  int count = 1;  // the images of one request ("n")
   int64_t deadline_ns = 0;
 };
 #endif

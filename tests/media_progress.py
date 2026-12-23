@@ -1,4 +1,4 @@
-"""An image request with "stream": true reports every step and then the same image as a request without it."""
+"""An image request with "stream": true reports every step and then the same images as a request without it."""
 
 import base64
 import http.client
@@ -52,6 +52,21 @@ def main(server):
                 assert steps == [{"type": name + ".progress", "step": n, "steps": 3} for n in (1, 2, 3)], steps
                 assert last["type"] == name + ".completed" and last["b64_json"] == whole["image_b64"], last
                 assert last["effective"] == whole["effective"] and "image_b64" not in last, last
+
+            # "n" images come with consecutive seeds, and their steps count as one run.
+            status, _, response = post(port, IMAGES, prompt="a kite", steps=2, n=3, seed=7)
+            several = json.loads(response.read())
+            assert status == 200, several
+            pictures = [(base64.b64decode(item["b64_json"]), item["seed"]) for item in several["data"]]
+            assert pictures == [(b"a kite 7", 7), (b"a kite 8", 8), (b"a kite 9", 9)], several
+            assert several["image_b64"] == several["data"][0]["b64_json"] and several["effective"]["seed"] == 7, several
+            received = events(port, IMAGES, prompt="a kite", steps=2, n=3, seed=7)
+            assert [(event["step"], event["steps"]) for event in received[:6]] == [(n, 6) for n in range(1, 7)], received
+            assert [(event["b64_json"], event["seed"], event["effective"]["seed"]) for event in received[6:]] == [
+                (item["b64_json"], item["seed"], item["seed"]) for item in several["data"]], received
+            for body in ({"n": 0}, {"n": 11}, {"n": 1.5}, {"n": "2"}):
+                status, _, response = post(port, IMAGES, prompt="x", **body)
+                assert status == 400 and json.loads(response.read())["error"]["param"] == "n", (body, status)
 
             # A picture may use all that a request may hold.
             status, _, response = post(port, EDITS, prompt="x", steps=1, image=base64.b64encode(bytes(18 << 20)).decode())
