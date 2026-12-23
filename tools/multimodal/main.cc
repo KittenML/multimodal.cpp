@@ -732,7 +732,7 @@ int run_recordings(const Catalog& catalog, CliOptions options, const fs::path& h
     auto target = (output.has_parent_path() ? output.parent_path() : source.parent_path()) / source.stem();
     target += output.filename();
     outputs.push_back(utf8(target));
-    auto place = utf8(fs::absolute(target).lexically_normal());
+    auto place = utf8(fs::weakly_canonical(fs::absolute(target)));  // one file, however a linked folder is spelled
 #if defined(_WIN32) || defined(__APPLE__)  // Talk.txt and talk.txt are one file
     std::transform(place.begin(), place.end(), place.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 #endif
