@@ -123,6 +123,8 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     res.keep_alive(false);
     if (target == "/health") {
       res.body() = R"({"status":"ok"})";
+    } else if (target == "/v1/device") {
+      std::ofstream(state / ("device-" + id), std::ios::app) << req.body() << '\n';
     } else if (input == "reject") {
       res.result(http::status::unprocessable_entity);
       res.body() = R"({"error":{"message":"fake runner rejected input","code":"fake_rejection","param":"input"}})";
@@ -178,7 +180,9 @@ int main(int argc, char** argv) {
         throw std::runtime_error("unexpected argument " + arg);
     }
     std::ifstream file(config);
-    const std::string id = json::parse(file).at("models").at(0).at("name").get<std::string>();
+    const auto model = json::parse(file).at("models").at(0);
+    if (model.contains("options") && !model["options"].is_object()) throw std::runtime_error("options is not a JSON object");  // as in runners
+    const std::string id = model.at("name").get<std::string>();
     const char* dir = std::getenv("MM_SERVE_TEST_STATE");
     if (!dir) throw std::runtime_error("missing MM_SERVE_TEST_STATE");
     const fs::path state(dir);
