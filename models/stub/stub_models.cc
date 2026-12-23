@@ -329,6 +329,7 @@ class StubTts final : public vc::ModelInstance {
 // ---------------------------------------------------------------- stub-asr
 struct AsrJob {
   bool chinese = false;  // the prompt "chinese" gives two Chinese segments, the second one cut inside a character
+  bool silent = false;  // the prompt "silence" stands for a recording without speech
   uint64_t id = 0;
   int32_t input = 0;
   int32_t rate = 16000;
@@ -346,6 +347,7 @@ class StubAsr final : public vc::ModelInstance {
     out->task = MM_TASK_ASR;
     out->caps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_SEGMENT_TIMESTAMPS | MM_CAP_BATCH_INVARIANT;
     out->sample_rate = 16000;
+    out->max_audio_s = 20;
   }
 
   Status asr_submit(const vc::RequestHandle& h, const mm_asr_params& p) override {
@@ -415,6 +417,7 @@ class StubAsr final : public vc::ModelInstance {
     job->input = p.input;
     job->rate = p.input == MM_AUDIO_IN_ENCODED ? 16000 : p.sample_rate;
     job->chinese = p.prompt && std::string_view(p.prompt) == "chinese";
+    job->silent = p.prompt && std::string_view(p.prompt) == "silence";
     std::lock_guard<std::mutex> lk(mu_);
     jobs_[h.id] = job;
     return job;
@@ -435,7 +438,7 @@ class StubAsr final : public vc::ModelInstance {
     t.kind = MM_EVENT_TRANSCRIPT;
     t.is_final = 1;
     t.segment_index = 0;
-    t.text = "stub transcript: " + std::to_string(samples) + " samples at " + std::to_string(job->rate) + " Hz";
+    if (!job->silent) t.text = "stub transcript: " + std::to_string(samples) + " samples at " + std::to_string(job->rate) + " Hz";
     t.t0_ms = 0;
     t.t1_ms = job->rate > 0 ? int64_t(samples * 1000 / uint64_t(job->rate)) : -1;
     if (job->chinese) {

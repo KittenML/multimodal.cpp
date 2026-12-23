@@ -270,7 +270,7 @@ typedef struct mm_model_info {
   uint32_t caps;           /* mm_model_caps */
   int32_t sample_rate;     /* TTS output / ASR input rate in Hz */
   int32_t precision_tier;  /* mm_precision_tier of the chosen backend */
-  int32_t reserved0;
+  int32_t max_audio_s;     /* ASR: the longest recording mm_asr_submit takes, in seconds; 0 = no limit given */
   char name[64];
   char revision[64];
   char sha256[65];

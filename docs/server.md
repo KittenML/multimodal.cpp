@@ -12,7 +12,10 @@ This run uses a cached Kokoro model.
 ```text
 kokoro:f32 already up to date
 serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
+open     http://127.0.0.1:8000
 ```
+
+Open that address in a browser to download and delete models, make speech, and turn recordings, videos or your microphone into text. The page works offline, shows the command and API request behind each result, and keeps the last 500 results in that browser. It is served only on a loopback address. Turn it off with `--no-ui`.
 
 The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
 
@@ -40,7 +43,7 @@ curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 
 `GET /v1/models/loaded` lists the models the server holds: `id` (`model:precision`), `memory_gb` as counted against `--max-memory`, `ram_gb` as the main memory its process uses now (left out while unknown, such as during a load), `state` (`loading`, `idle`, `busy`, `unloading` or `exited`) and, when idle, `expires_in` seconds. `POST /v1/models/unload` with `{"model":"kokoro"}` or `{"model":"kokoro:f32"}` unloads the idle ones and answers `{"unloaded":["kokoro:f32"],"busy":[]}`; a busy model stays loaded and is named in `busy`. `multimodal ps` and `multimodal stop` call these routes.
 
-`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `default_precision` is the one used on this device when a request names none. Each entry in `precisions` has an `id`, `available` on this device, `download_bytes` (or `needs_conversion`), and `memory_gb` when known. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
 
 ### Download and delete models
 
@@ -52,13 +55,14 @@ curl -fsS -X DELETE http://127.0.0.1:8000/v1/models/kokoro:f32
 
 `POST /v1/models/pull` starts a download, or joins one that is already running, and answers at once. Downloads keep going when the client disconnects and run one after another. `POST /v1/models/pull/cancel` with the same body stops one and keeps the part already downloaded, so the next pull resumes.
 
-`GET /v1/events` streams progress as server-sent events, starting with the current state of every download:
+`GET /v1/events` streams changes as server-sent events, starting with the loaded models and the current state of every download:
 
 ```text
+data: {"models":[{"id":"kokoro:f32","memory_gb":1.8,"object":"model","ram_gb":0.9,"state":"idle"}],"type":"loaded"}
 data: {"attempt":1,"done":116391936,"model":"kokoro:f32","state":"downloading","total":365758240,"type":"pull"}
 ```
 
-`state` is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`, and a failed download has an `error` with a `message` and a `hint`. `done` and `total` are bytes, and `total` is 0 when unknown. `attempt` goes up each time the download is queued again.
+For a `pull`, `state` is `queued`, `downloading`, `cancelling`, `cancelled`, `done` or `failed`, and a failed download has an `error` with a `message` and a `hint`. `done` and `total` are bytes, and `total` is 0 when unknown. `attempt` goes up each time the download is queued again.
 
 `DELETE /v1/models/{model:precision}` deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409.
 
@@ -90,7 +94,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## POST /v1/audio/transcriptions
 
-Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio.
+Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio. A recording can be up to 4 hours long.
 
 To transcribe up to 16 recordings in one request, repeat `file`. The response lists one transcript per file in upload order: `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`. Other formats, `stream` and timestamps take one file.
 
@@ -118,7 +122,7 @@ Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them
 
 ## Streaming
 
-With a model that supports live output, the server forwards chunks as the model produces them. For speech, set `stream:true` and `response_format:"pcm"` for chunked audio. Add `stream_format:"sse"` for server-sent events containing audio deltas and a done event. For uploaded transcription, set the multipart field `stream=true` for server-sent events.
+With a model that supports live output, the server forwards chunks as the model produces them. For speech, set `stream:true` and `response_format:"pcm"` for chunked audio. Add `stream_format:"sse"` for server-sent events containing audio deltas and a done event. For uploaded transcription, set the multipart field `stream=true` for server-sent events. With `timestamp_granularities[]`, the final `transcript.text.done` event also has `segments`, and `words` if you asked for words.
 
 ```sh
 curl -fsSN http://127.0.0.1:8000/v1/audio/speech \

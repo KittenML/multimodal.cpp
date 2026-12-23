@@ -33,7 +33,9 @@ namespace {
 constexpr char kPacked = 0;
 }  // namespace
 
-bool cpu_gemm_packed_weight(const ggml_tensor* weight) { return weight->extra == &kPacked; }
+bool cpu_gemm_packed_weight(const ggml_tensor* weight) {
+  return (weight->view_src ? weight->view_src : weight)->extra == &kPacked;
+}
 
 #ifdef MM_CPU_GEMM
 namespace {
@@ -45,12 +47,12 @@ namespace {
 
 constexpr int kPanel = 16;        // outputs per weight panel, rows per AMX tile
 constexpr int kTileDepth = 32;    // depth per AMX tile
-constexpr std::array<int, 3> kRotaryWidths{16, 56, 56};  // of a 128-wide head: frame, height, width
 constexpr int kTileBytes = 1024;  // 16 rows of 64 bytes
 
 struct Mode {
   CpuGemm kernel;
-  bool rounded;  // activations rounded to BF16
+  bool rounded;         // activations rounded to BF16, and read as BF16
+  bool bfloat = false;  // the same rounding, for kernels that read F32
   // Activations are read from BF16 tiles instead of the F32 input.
   bool tiles() const { return rounded || kernel == CpuGemm::amx; }
   int terms() const { return rounded ? 1 : 2; }
@@ -67,10 +69,18 @@ struct Blocking {
 
 constexpr int kMaxTileDepth = 2048;
 
-void* userdata_of(Mode mode) { return reinterpret_cast<void*>(uintptr_t(mode.kernel) | uintptr_t(mode.rounded) << 8); }
+// A product in BF16 arithmetic, with the kernel's own BF16 mode if it has one.
+Mode bfloat_mode(CpuGemm kernel, bool bfloat) {
+  const bool rounded = bfloat && cpu_gemm_rounds(kernel);
+  return {kernel, rounded, bfloat && !rounded};
+}
+
+void* userdata_of(Mode mode) {
+  return reinterpret_cast<void*>(uintptr_t(mode.kernel) | uintptr_t(mode.rounded) << 8 | uintptr_t(mode.bfloat) << 9);
+}
 Mode mode_of(void* userdata) {
   const auto bits = reinterpret_cast<uintptr_t>(userdata);
-  return {CpuGemm(bits & 0xff), (bits >> 8) != 0};
+  return {CpuGemm(bits & 0xff), (bits >> 8 & 1) != 0, (bits >> 9 & 1) != 0};
 }
 
 Blocking blocking(Mode mode) {
@@ -88,7 +98,7 @@ Blocking blocking(Mode mode) {
 struct InputLayout {
   int64_t depth, tokens, batch;
   int block_depth, rows, column_depth, column_bytes;
-  InputLayout(const ggml_tensor* input, Mode mode) : depth(input->ne[0]), tokens(input->ne[1]), batch(input->ne[2]) {
+  InputLayout(int64_t depth, int64_t tokens, int64_t batch, Mode mode) : depth(depth), tokens(tokens), batch(batch) {
     const auto size = blocking(mode);
     block_depth = size.depth;
     rows = mode.tiles() ? kPanel : size.rows;
@@ -137,6 +147,43 @@ MM_AVX2 inline __m256 load8(const ggml_fp16_t* x) { return _mm256_cvtph_ps(_mm_l
 inline float widen(float value) { return value; }
 inline float widen(ggml_bf16_t value) { return ggml_bf16_to_fp32(value); }
 inline float widen(ggml_fp16_t value) { return ggml_fp16_to_fp32(value); }
+
+// Rounds FP32 values to BF16 (to nearest, ties to even); they stay FP32.
+MM_AVX2 inline __m256 round_bf16(__m256 x) {
+  const __m256i bits = _mm256_castps_si256(x);
+  const __m256i odd = _mm256_and_si256(_mm256_srli_epi32(bits, 16), _mm256_set1_epi32(1));
+  const __m256i sum = _mm256_add_epi32(_mm256_add_epi32(bits, _mm256_set1_epi32(0x7fff)), odd);
+  return _mm256_castsi256_ps(_mm256_and_si256(sum, _mm256_set1_epi32(int(0xffff0000u))));
+}
+MM_AVX2 void round_values(float* x, int64_t count) {
+  int64_t i = 0;
+  for (; i + 8 <= count; i += 8) _mm256_storeu_ps(x + i, round_bf16(_mm256_loadu_ps(x + i)));
+  for (; i < count; ++i) x[i] = ggml_bf16_to_fp32(ggml_fp32_to_bf16(x[i]));
+}
+
+// Quantised weights are read as bytes; one cache block of them at a time becomes F32: `rows` rows, from column k0 on.
+struct Q8Block {  // GGUF Q8_0 block: FP16 scale, 32 signed bytes
+  uint16_t scale;
+  int8_t values[32];
+};
+MM_AVX2 void expand_rows(ggml_type type, const uint8_t* w, size_t stride, int64_t k0, int rows, int depth, float* y) {
+  w += ggml_row_size(type, k0);
+  if (type != GGML_TYPE_Q8_0) {
+    const auto to_float = ggml_get_type_traits(type)->to_float;
+    for (int row = 0; row < rows; ++row) to_float(w + row * stride, y + row * depth, depth);
+    return;
+  }
+  for (int row = 0; row < rows; ++row) {
+    const auto* block = reinterpret_cast<const Q8Block*>(w + row * stride);
+    for (int k = 0; k < depth; k += 32, ++block, y += 32) {
+      const __m256 scale = _mm256_set1_ps(_cvtsh_ss(block->scale));
+      for (int i = 0; i < 32; i += 8) {
+        const __m256i q = _mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(block->values + i)));
+        _mm256_storeu_ps(y + i, _mm256_mul_ps(_mm256_cvtepi32_ps(q), scale));
+      }
+    }
+  }
+}
 
 // panel[k][j] = w[j][k] for `rows` (<= 16) weight rows and `depth` columns; BF16 and F16 widen exactly to F32. Missing rows
 // are zero; the vector path covers full panels in steps of 8 columns and scalars cover the tails.
@@ -359,6 +406,22 @@ MM_BF16 void bf16_tile(const char* x, const char* const w[2], int columns, float
 #undef MM_STORE
 }
 
+// One F32 weight panel rounded to BF16, in the pair order of pack_pairs.
+MM_BF16 void pack_rounded_pairs(const float* w, size_t stride, int outputs, int depth, char* pairs) {
+  for (int k = 0; k < depth; k += kTileDepth) {
+    const auto mask = first_columns(depth - k);
+    __m512i rows[16];
+    for (int i = 0; i < 16; ++i) {
+      const float* x = w + i * stride + k;
+      rows[i] = i < outputs ? (__m512i)_mm512_cvtne2ps_pbh(_mm512_maskz_loadu_ps(__mmask16(mask >> 16), x + 16),
+                                                           _mm512_maskz_loadu_ps(__mmask16(mask), x))
+                            : _mm512_setzero_si512();
+    }
+    transpose16(rows);
+    for (int i = 0; i < 16; ++i) _mm512_storeu_si512(pairs + k * 32 + i * 64, rows[i]);
+  }
+}
+
 // One F32 or F16 weight panel as tiles of rounded values and tiles of remainders, in the pair order of pack_pairs.
 template <typename Weight>
 MM_BF16 void pack_split_pairs(const Weight* w, size_t stride, int outputs, int depth, char* rounded, char* remainder) {
@@ -447,7 +510,7 @@ void pack_group(const float* x, size_t stride, int rows, int group_rows, int dep
 void pack_input_op(ggml_tensor* output, int thread, int threads, void* userdata) {
   const auto mode = mode_of(userdata);
   const auto* input = output->src[0];
-  const InputLayout layout(input, mode);
+  const InputLayout layout(input->ne[0], input->ne[1], input->ne[2], mode);
   const size_t stride = input->nb[1] / sizeof(float);
   const int64_t items = layout.batch * layout.blocks() * layout.groups();
   for (int64_t item = items * thread / threads; item < items * (thread + 1) / threads; ++item) {
@@ -465,6 +528,7 @@ void pack_input_op(ggml_tensor* output, int thread, int threads, void* userdata)
     }
 #endif
     pack_group(x, stride, rows, layout.rows, depth, reinterpret_cast<float*>(target));
+    if (mode.bfloat) round_values(reinterpret_cast<float*>(target), int64_t(layout.rows) * depth);
   }
 }
 
@@ -472,8 +536,8 @@ void pack_input_op(ggml_tensor* output, int thread, int threads, void* userdata)
 float* scratch(int slot, size_t count) {
   static constexpr std::align_val_t kAlignment{64};
   struct Free { void operator()(void* data) const { ::operator delete(data, kAlignment); } };
-  static thread_local std::unique_ptr<void, Free> buffers[5];
-  static thread_local size_t sizes[5]{};
+  static thread_local std::unique_ptr<void, Free> buffers[6];
+  static thread_local size_t sizes[6]{};
   if (sizes[slot] < count) {
     buffers[slot].reset();
     buffers[slot].reset(::operator new(count * sizeof(float), kAlignment));
@@ -497,6 +561,7 @@ struct Weights {
   int64_t outputs;
   bool packed;
   const char* remainder = nullptr;
+  ggml_type type = GGML_TYPE_COUNT;  // of quantised weights, whose Weight is a byte
 };
 
 // One token block x one depth block starting at k0: y[row][m] (+)= sum_k x[row][k] * w[m][k0 + k], for the output tiles
@@ -525,6 +590,24 @@ void gemm_block(Mode mode, const Weights<Weight>& weights, int64_t k0, int depth
       }
       rounded[j] = panels.tiles[j][0];
       remainder[j] = panels.tiles[j][1];
+      if constexpr (std::is_same_v<Weight, uint8_t>) {
+        float* values = scratch(5, size_t(kPanel) * kMaxTileDepth);
+        const auto* rows_at = weights.data + (c * size.outputs + j * kPanel) * weights.stride;
+        expand_rows(weights.type, rows_at, weights.stride, k0, count, depth, values);
+#ifdef MM_CPU_GEMM_BF16
+        if (mode.rounded) {
+          pack_rounded_pairs(values, depth, count, depth, panels.tiles[j][0]);
+          continue;
+        }
+        if (mode.tiles()) {
+          pack_split_pairs(values, depth, count, depth, panels.tiles[j][0], panels.tiles[j][1]);
+          continue;
+        }
+#endif
+        if (mode.bfloat) round_values(values, int64_t(count) * depth);
+        pack_panel(values, depth, depth, count, panels.floats[j]);
+        continue;
+      } else {
 #ifdef MM_CPU_GEMM_BF16
       if (mode.tiles()) {
         if constexpr (std::is_same_v<Weight, ggml_bf16_t>) pack_pairs(w + k0, weights.stride, count, depth, panels.tiles[j][0]);
@@ -533,6 +616,7 @@ void gemm_block(Mode mode, const Weights<Weight>& weights, int64_t k0, int depth
       }
 #endif
       pack_panel(w + k0, weights.stride, depth, count, panels.floats[j]);
+      }
     }
     for (int64_t n = 0; n < rows; n += size.rows) {
       const int height = int(std::min<int64_t>(size.rows, rows - n));
@@ -549,19 +633,22 @@ void gemm_block(Mode mode, const Weights<Weight>& weights, int64_t k0, int depth
         const size_t group_bytes = size_t(columns) * mode.terms() * kTileBytes;
         const auto* x0 = tiles + n / kPanel * group_bytes;
         constexpr bool split = !std::is_same_v<Weight, ggml_bf16_t>;
+        constexpr bool split_rounded = split && !std::is_same_v<Weight, uint8_t>;
         if (mode.kernel != CpuGemm::amx)
           for (int half = 0; half < kPanel; half += 8) bf16_tile(x0 + half * 64, rounded, columns, out + half * stride, stride, accumulate);
         else if (mode.rounded)
-          (height > kPanel ? amx_tile<true, 1, split> : amx_tile<false, 1, split>)(x0, x0 + group_bytes, rounded, remainder, columns, out, stride, accumulate);
+          (height > kPanel ? amx_tile<true, 1, split_rounded> : amx_tile<false, 1, split_rounded>)(
+              x0, x0 + group_bytes, rounded, remainder, columns, out, stride, accumulate);
         else
-          (height > kPanel ? amx_tile<true, 2, split> : amx_tile<false, 2, split>)(x0, x0 + group_bytes, rounded, remainder, columns, out, stride, accumulate);
+          (height > kPanel ? amx_tile<true, 2, split> : amx_tile<false, 2, split>)(
+              x0, x0 + group_bytes, rounded, remainder, columns, out, stride, accumulate);
 #endif
-      } else if (mode.kernel == CpuGemm::avx512) {
-        if (weights.packed) avx512_rows(height, xn, direct[0], direct[1], depth, out, stride, accumulate);
-        else avx512_rows(height, xn, panels.floats[0], panels.floats[1], depth, out, stride, accumulate);
-      } else {
-        if (weights.packed) avx2_rows(height, xn, direct[0], depth, out, stride, accumulate);
+      } else if (!weights.packed) {
+        if (mode.kernel == CpuGemm::avx512) avx512_rows(height, xn, panels.floats[0], panels.floats[1], depth, out, stride, accumulate);
         else avx2_rows(height, xn, panels.floats[0], depth, out, stride, accumulate);
+      } else if constexpr (!std::is_same_v<Weight, uint8_t>) {
+        if (mode.kernel == CpuGemm::avx512) avx512_rows(height, xn, direct[0], direct[1], depth, out, stride, accumulate);
+        else avx2_rows(height, xn, direct[0], depth, out, stride, accumulate);
       }
       if (!whole)
         for (int r = 0; r < height; ++r) std::memcpy(target + r * y_stride, edge + r * kEdge, width * sizeof(float));
@@ -580,10 +667,9 @@ template <typename Weight>
 void gemm(ggml_tensor* output, Mode mode, int thread, int threads) {
   const auto* weight = output->src[0];
   const auto* source = output->src[1];
-  const auto* input = source->src[0];
   const auto size = blocking(mode);
-  const InputLayout layout(input, mode);
-  const int64_t depth = input->ne[0], tokens = input->ne[1], batch = input->ne[2], outputs = weight->ne[1];
+  const int64_t depth = weight->ne[0], tokens = output->ne[1], batch = output->ne[2], outputs = weight->ne[1];
+  const InputLayout layout(depth, tokens, batch, mode);
   const size_t y_stride = output->nb[1] / sizeof(float);
   // Work items are (batch, token block, output tile), output tiles innermost: each thread takes a contiguous range, so
   // it reuses one token block across its panels.
@@ -593,7 +679,7 @@ void gemm(ggml_tensor* output, Mode mode, int thread, int threads) {
   for (int64_t group = first / columns; group * columns < last; ++group) {
     const int64_t b = group / blocks, n0 = group % blocks * step, n1 = std::min(tokens, n0 + step);
     const Weights<Weight> weights{reinterpret_cast<const Weight*>(static_cast<const char*>(weight->data) + b * weight->nb[2]),
-                                  weight->nb[1] / sizeof(Weight), outputs, cpu_gemm_packed_weight(weight)};
+                                  weight->nb[1] / sizeof(Weight), outputs, cpu_gemm_packed_weight(weight), nullptr, weight->type};
     auto* y = reinterpret_cast<float*>(static_cast<char*>(output->data) + b * output->nb[2]) + n0 * y_stride;
     // Depth blocks outside output tiles: one depth slice of the token block is reused across this thread's panels.
     for (int64_t k0 = 0; k0 < depth; k0 += size.depth) {
@@ -622,18 +708,25 @@ struct TileScope {
   const bool amx;
 };
 
+// Calls `run` with a value of the C++ type that holds the elements of a weight.
+template <typename Run>
+void with_weight_type(ggml_type type, Run run) {
+  if (type == GGML_TYPE_BF16) run(ggml_bf16_t{});
+  else if (type == GGML_TYPE_F16) run(ggml_fp16_t{});
+  else if (type == GGML_TYPE_F32) run(float{});
+  else run(uint8_t{});
+}
+
 void gemm_op(ggml_tensor* output, int thread, int threads, void* userdata) {
   const auto mode = mode_of(userdata);
   const TileScope scope(mode.kernel);
-  const auto type = output->src[0]->type;
-  if (type == GGML_TYPE_BF16) gemm<ggml_bf16_t>(output, mode, thread, threads);
-  else if (type == GGML_TYPE_F16) gemm<ggml_fp16_t>(output, mode, thread, threads);
-  else gemm<float>(output, mode, thread, threads);
+  with_weight_type(output->src[0]->type, [&](auto element) { gemm<decltype(element)>(output, mode, thread, threads); });
 }
 
 // gemm_block for activations that only this thread reads. Adjacent rows (x.row == 1) are copied into one sliver per
 // register tile, so that the FMA kernels read them in order.
-void gemm_rows(Mode mode, const Weights<float>& weights, int64_t k0, int depth, Rows2D x, int64_t rows, int64_t first,
+template <typename Weight>
+void gemm_rows(Mode mode, const Weights<Weight>& weights, int64_t k0, int depth, Rows2D x, int64_t rows, int64_t first,
                int64_t last, float* y, size_t y_stride) {
   const char* tiles = nullptr;
   if (!mode.tiles() && x.column != 1) {
@@ -655,14 +748,15 @@ void gemm_rows(Mode mode, const Weights<float>& weights, int64_t k0, int depth, 
 }
 
 // Cosine and sine of position * base^(-2i / width) for every pair of head elements, axis after axis.
-void rotary_table_op(ggml_tensor* output, int thread, int threads, void*) {
+void rotary_table_op(ggml_tensor* output, int thread, int threads, void* userdata) {
   constexpr double kBase = 10000;
+  const auto& axes = *static_cast<const CpuRotaryAxes*>(userdata);
   const int64_t rows = output->ne[1];
   for (int64_t n = rows * thread / threads; n < rows * (thread + 1) / threads; ++n) {
     auto* y = static_cast<float*>(output->data) + n * output->ne[0];
-    for (size_t axis = 0; axis < kRotaryWidths.size(); ++axis) {
-      const int width = kRotaryWidths[axis];
-      const double position = static_cast<const int32_t*>(output->src[axis]->data)[n];
+    for (size_t axis = 0; axis < axes.widths.size() && axes.widths[axis]; ++axis) {
+      const int width = axes.widths[axis];
+      const double position = static_cast<const int32_t*>(output->src[axis]->data)[n] * double(axes.scales[axis]);
       for (int i = 0; i < width; i += 2, y += 2) {
         const double angle = position * std::pow(kBase, -double(i) / width);
         y[0] = float(std::cos(angle));
@@ -673,7 +767,9 @@ void rotary_table_op(ggml_tensor* output, int thread, int threads, void*) {
 }
 
 // RMS norm of every head, times its learned scale, then the rotation of its element pairs.
-MM_AVX2 void rotary_heads_op(ggml_tensor* output, int thread, int threads, void*) {
+MM_AVX2 void rotary_heads_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  const auto rounding = CpuHeadRounding(reinterpret_cast<uintptr_t>(userdata));
+  const bool bfloat = rounding != CpuHeadRounding::none, steps = rounding == CpuHeadRounding::steps;
   const auto *input = output->src[0], *scale = output->src[1], *table = output->src[2];
   const int64_t width = output->ne[0], heads = output->ne[1], rows = output->ne[2];
   const auto* w = static_cast<const float*>(scale->data);
@@ -682,6 +778,10 @@ MM_AVX2 void rotary_heads_op(ggml_tensor* output, int thread, int threads, void*
     for (int64_t head = 0; head < heads; ++head) {
       const float* x = static_cast<const float*>(input->data) + (n * heads + head) * width;
       float* y = static_cast<float*>(output->data) + (n * heads + head) * width;
+      if (bfloat) {
+        for (int64_t i = 0; i < width; i += 8) _mm256_storeu_ps(y + i, round_bf16(_mm256_loadu_ps(x + i)));
+        x = y;
+      }
       __m256 squares = _mm256_setzero_ps();
       for (int64_t i = 0; i < width; i += 8) {
         const __m256 value = _mm256_loadu_ps(x + i);
@@ -693,17 +793,21 @@ MM_AVX2 void rotary_heads_op(ggml_tensor* output, int thread, int threads, void*
       for (const float lane : lanes) sum += lane;
       const __m256 inverse = _mm256_set1_ps(1.0f / std::sqrt(sum / float(width) + 1e-6f));
       for (int64_t i = 0; i < width; i += 8) {
-        const __m256 value = _mm256_mul_ps(_mm256_mul_ps(_mm256_loadu_ps(x + i), inverse), _mm256_loadu_ps(w + i));
+        __m256 value = _mm256_mul_ps(_mm256_loadu_ps(x + i), inverse);
+        if (steps) value = round_bf16(value);
+        value = _mm256_mul_ps(value, _mm256_loadu_ps(w + i));
+        if (steps) value = round_bf16(value);
         const __m256 angle = _mm256_loadu_ps(angles + i);
         const __m256 crossed = _mm256_mul_ps(_mm256_permute_ps(value, 0xB1), _mm256_movehdup_ps(angle));
-        _mm256_storeu_ps(y + i, _mm256_fmaddsub_ps(value, _mm256_moveldup_ps(angle), crossed));
+        const __m256 rotated = _mm256_fmaddsub_ps(value, _mm256_moveldup_ps(angle), crossed);
+        _mm256_storeu_ps(y + i, bfloat ? round_bf16(rotated) : rotated);
       }
     }
   }
 }
 
 // Flags of an attention operation, above the kernel in its userdata.
-constexpr uintptr_t kAttentionPrefix = 1 << 8, kAttentionMask = 1 << 9;
+constexpr uintptr_t kAttentionPrefix = 1 << 8, kAttentionMask = 1 << 9, kAttentionBfloat = 1 << 10;
 
 struct ConvolutionParams {
   uint32_t kernel : 8, stride : 8, padding : 8;
@@ -711,10 +815,8 @@ struct ConvolutionParams {
 
 // Patches are gathered one cache block at a time, [k][pixel] in the kernel's depth order (channel, y, x), so no im2col
 // buffer of (kernel area x channels) values per pixel is ever written to memory.
-void convolution_op(ggml_tensor* output, int thread, int threads, void* userdata) {
-  ConvolutionParams params;
-  const auto bits = uint32_t(reinterpret_cast<uintptr_t>(userdata));
-  std::memcpy(&params, &bits, sizeof(params));
+template <typename Weight>
+void convolution(ggml_tensor* output, const ConvolutionParams& params, int thread, int threads) {
   const Mode mode{CpuGemm(params.kernel), false};
   const TileScope scope(mode.kernel);
   const auto *weight = output->src[0], *bias = output->src[1], *input = output->src[2];
@@ -725,7 +827,7 @@ void convolution_op(ggml_tensor* output, int thread, int threads, void* userdata
   const auto* x = static_cast<const float*>(input->data);
   const auto* b = static_cast<const float*>(bias->data);
   auto* y = static_cast<float*>(output->data);
-  const Weights<float> weights{static_cast<const float*>(weight->data), size_t(depth), outputs, false};
+  const Weights<Weight> weights{static_cast<const Weight*>(weight->data), size_t(depth), outputs, false};
   // As in gemm(): small images with many channels are one pixel block, so threads also share out its output tiles.
   const int64_t blocks = (pixels + size.tokens - 1) / size.tokens, columns = (outputs + size.outputs - 1) / size.outputs;
   const int64_t items = blocks * columns, first = items * thread / threads, last = items * (thread + 1) / threads;
@@ -768,6 +870,16 @@ void convolution_op(ggml_tensor* output, int thread, int threads, void* userdata
   }
 }
 
+void convolution_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  ConvolutionParams params;
+  const auto bits = uint32_t(reinterpret_cast<uintptr_t>(userdata));
+  std::memcpy(&params, &bits, sizeof(params));
+  const auto type = output->src[0]->type;
+  if (type == GGML_TYPE_BF16) convolution<ggml_bf16_t>(output, params, thread, threads);
+  else if (type == GGML_TYPE_F16) convolution<ggml_fp16_t>(output, params, thread, threads);
+  else convolution<float>(output, params, thread, threads);
+}
+
 // 16 weight rows in place: [row][k] -> [k][row] for AVX2, with rows 4-7 and 8-11 swapped so that unpacking within 128-bit
 // lanes gives rows 0-7 and 8-15, or the pairs of pack_pairs.
 void pack_rows(CpuGemm kernel, ggml_bf16_t* rows, int64_t depth, std::vector<ggml_bf16_t>& copy) {
@@ -780,9 +892,26 @@ void pack_rows(CpuGemm kernel, ggml_bf16_t* rows, int64_t depth, std::vector<ggm
       for (int64_t k = k0; k < std::min(depth, k0 + kBlock); ++k) rows[k * kPanel + kLaneOrder[row]] = copy[row * depth + k];
 }
 
-// The soft maximum of a row of `count` scores (a multiple of 8), scaled and masked. exp(x) = 2^n * exp(r) with
-// |r| <= ln(2) / 2 and a Taylor polynomial of degree 7 for exp(r), which is exact to FP32 rounding there.
-MM_AVX2 void soft_max(float* scores, int64_t count, float scale, const float* mask) {
+// `count` is a multiple of 8.
+MM_AVX2 void scale_row(float* row, int64_t count, float factor) {
+  for (int64_t k = 0; k < count; k += 8) _mm256_storeu_ps(row + k, _mm256_mul_ps(_mm256_loadu_ps(row + k), _mm256_set1_ps(factor)));
+}
+
+// exp(x) for |x| <= 87: 2^n * exp(r) with |r| <= ln(2) / 2 and a Taylor polynomial of degree 7 for exp(r), which is exact
+// to FP32 rounding there.
+MM_AVX2 inline __m256 exponential(__m256 x) {
+  const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  __m256 reduced = _mm256_fnmadd_ps(n, _mm256_set1_ps(0.693145752f), x);  // ln(2) in two parts
+  reduced = _mm256_fnmadd_ps(n, _mm256_set1_ps(1.42860677e-6f), reduced);
+  __m256 value = _mm256_set1_ps(1.0f / 5040);
+  for (const float term : {1.0f / 720, 1.0f / 120, 1.0f / 24, 1.0f / 6, 0.5f, 1.0f, 1.0f})
+    value = _mm256_fmadd_ps(value, reduced, _mm256_set1_ps(term));
+  const __m256i exponent = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127)), 23);
+  return _mm256_mul_ps(value, _mm256_castsi256_ps(exponent));
+}
+
+// Scales and masks a row of `count` scores (a multiple of 8) and returns the highest.
+MM_AVX2 float scale_scores(float* scores, int64_t count, float scale, const float* mask) {
   __m256 top = _mm256_set1_ps(-INFINITY);
   for (int64_t k = 0; k < count; k += 8) {
     __m256 x = _mm256_mul_ps(_mm256_loadu_ps(scores + k), _mm256_set1_ps(scale));
@@ -792,38 +921,63 @@ MM_AVX2 void soft_max(float* scores, int64_t count, float scale, const float* ma
   }
   alignas(32) float lanes[8];
   _mm256_store_ps(lanes, top);
-  top = _mm256_set1_ps(*std::max_element(lanes, lanes + 8));
-  const __m256 lowest = _mm256_set1_ps(-87.0f);
+  return *std::max_element(lanes, lanes + 8);
+}
+
+// exp(score - highest) in place, rounded to BF16 if asked; returns the sum of the unrounded values.
+MM_AVX2 float exponentials(float* scores, int64_t count, float highest, bool rounded) {
+  const __m256 top = _mm256_set1_ps(highest), lowest = _mm256_set1_ps(-87.0f);
   __m256 sum = _mm256_setzero_ps();
   for (int64_t k = 0; k < count; k += 8) {
     const __m256 raw = _mm256_sub_ps(_mm256_loadu_ps(scores + k), top), x = _mm256_max_ps(raw, lowest);
-    const __m256 n = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504f)), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    __m256 reduced = _mm256_fnmadd_ps(n, _mm256_set1_ps(0.693145752f), x);  // ln(2) in two parts
-    reduced = _mm256_fnmadd_ps(n, _mm256_set1_ps(1.42860677e-6f), reduced);
-    __m256 value = _mm256_set1_ps(1.0f / 5040);
-    for (const float term : {1.0f / 720, 1.0f / 120, 1.0f / 24, 1.0f / 6, 0.5f, 1.0f, 1.0f})
-      value = _mm256_fmadd_ps(value, reduced, _mm256_set1_ps(term));
-    const __m256i exponent = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127)), 23);
-    value = _mm256_mul_ps(value, _mm256_castsi256_ps(exponent));
-    value = _mm256_and_ps(value, _mm256_cmp_ps(raw, lowest, _CMP_GE_OQ));  // below e^-87, and masked scores
-    _mm256_storeu_ps(scores + k, value);
+    const __m256 value = _mm256_and_ps(exponential(x), _mm256_cmp_ps(raw, lowest, _CMP_GE_OQ));  // below e^-87, and masked scores
+    _mm256_storeu_ps(scores + k, rounded ? round_bf16(value) : value);
     sum = _mm256_add_ps(sum, value);
   }
+  alignas(32) float lanes[8];
   _mm256_store_ps(lanes, sum);
   float total = 0;
   for (const float lane : lanes) total += lane;
-  const __m256 inverse = _mm256_set1_ps(1.0f / total);
-  for (int64_t k = 0; k < count; k += 8) _mm256_storeu_ps(scores + k, _mm256_mul_ps(_mm256_loadu_ps(scores + k), inverse));
+  return total;
+}
+
+void soft_max(float* scores, int64_t count, float scale, const float* mask) {
+  const float highest = scale_scores(scores, count, scale, mask);
+  scale_row(scores, count, 1.0f / exponentials(scores, count, highest, false));
+}
+
+// The soft maximum as PyTorch's BF16 attention takes it on a CPU: in slices of keys, each as rounded exponentials against the
+// highest score so far. factors[i] scales the sum of products over the slices before slice i, the last factor all of them.
+constexpr int64_t kSoftMaxSlice = 512;
+
+void rounded_soft_max(float* scores, int64_t count, float scale, const float* mask, float* factors) {
+  float highest = -INFINITY, total = 0;
+  for (int64_t k = 0; k < count; k += kSoftMaxSlice) {
+    const int64_t slice = std::min(kSoftMaxSlice, count - k);
+    const float top = std::max(highest, scale_scores(scores + k, slice, scale, mask ? mask + k : nullptr));
+    const float factor = highest == top ? 1.0f : std::exp(highest - top);  // 0 for the first slice
+    if (top == -INFINITY) std::fill(scores + k, scores + k + slice, 0.0f);
+    else total = total * factor + exponentials(scores + k, slice, top, true);
+    *factors++ = factor;
+    highest = top;
+  }
+  *factors = 1.0f / total;
 }
 
 // Panels of a whole F32 weight matrix [outputs][depth] in the mode's order, for products that share them. `depth` is a
 // multiple of 32, and `panels` has room for whole register tiles.
-Weights<float> pack_matrix([[maybe_unused]] Mode mode, const float* w, int64_t depth, int64_t outputs, float* panels) {
+// BF16 panels are for the kernel's BF16 mode.
+template <typename Panel>
+Weights<Panel> pack_matrix([[maybe_unused]] Mode mode, const float* w, int64_t depth, int64_t outputs, float* panels) {
   const int64_t whole = (outputs + 2 * kPanel - 1) / (2 * kPanel) * (2 * kPanel);
   auto* remainder = reinterpret_cast<char*>(panels) + whole * depth * sizeof(ggml_bf16_t);
   for (int64_t m = 0; m < whole; m += kPanel) {
     const int count = int(std::clamp<int64_t>(outputs - m, 0, kPanel));
 #ifdef MM_CPU_GEMM_BF16
+    if constexpr (std::is_same_v<Panel, ggml_bf16_t>) {
+      pack_rounded_pairs(w + m * depth, depth, count, int(depth), reinterpret_cast<char*>(panels) + m * depth * sizeof(ggml_bf16_t));
+      continue;
+    }
     if (mode.tiles()) {
       const size_t offset = m * depth * sizeof(ggml_bf16_t);
       pack_split_pairs(w + m * depth, depth, count, int(depth), reinterpret_cast<char*>(panels) + offset, remainder + offset);
@@ -832,14 +986,13 @@ Weights<float> pack_matrix([[maybe_unused]] Mode mode, const float* w, int64_t d
 #endif
     pack_panel(w + m * depth, depth, int(depth), count, panels + m * depth);
   }
-  return {panels, size_t(depth), outputs, true, remainder};
+  return {reinterpret_cast<const Panel*>(panels), size_t(depth), outputs, true, remainder};
 }
 
 // softmax(query x key^T) x value for one head and one block of queries at a time, so the scores never leave the cache.
 // A thread packs the keys and values of a head once for all of its query blocks.
-void attention_op(ggml_tensor* output, int thread, int threads, void* userdata) {
-  const auto bits = reinterpret_cast<uintptr_t>(userdata);
-  const Mode mode{CpuGemm(bits & 0xff), false};
+template <typename Panel>
+void attention(ggml_tensor* output, Mode mode, uintptr_t bits, int thread, int threads) {
   const TileScope scope(mode.kernel);
   const auto *query = output->src[0], *key = output->src[1], *value = output->src[2];
   const bool prefixed = bits & kAttentionPrefix;
@@ -853,12 +1006,14 @@ void attention_op(ggml_tensor* output, int thread, int threads, void* userdata) 
   const int64_t step = std::clamp<int64_t>((256 << 10) / keys / kStep * kStep, kStep, 3 * kStep);
   const int64_t stride = (keys + 31) / 32 * 32, blocks = (queries + step - 1) / step, items = heads * blocks;
   const float scale = 1.0f / std::sqrt(float(width));
+  const bool rounded = bits & kAttentionBfloat;
+  const int64_t slices = (stride + kSoftMaxSlice - 1) / kSoftMaxSlice;
   const auto at = [](const ggml_tensor* tensor, int64_t i1, int64_t i2) {
     return reinterpret_cast<const float*>(static_cast<const char*>(tensor->data) + i1 * tensor->nb[1] + i2 * tensor->nb[2]);
   };
   float* packed_keys = scratch(2, 2 * (width + 32) * stride);
   float* packed_values = packed_keys + width * stride;
-  Weights<float> key_panels{}, value_panels{};
+  Weights<Panel> key_panels{}, value_panels{};
   for (int64_t item = items * thread / threads, packed = -1; item < items * (thread + 1) / threads; ++item) {
     const int64_t head = item / blocks, n0 = item % blocks * step, count = std::min(step, queries - n0);
     if (packed != head) {
@@ -873,11 +1028,12 @@ void attention_op(ggml_tensor* output, int thread, int threads, void* userdata) 
       for (int64_t k0 = prefix; k0 < keys; k0 += kBlock)
         for (int64_t d = 0; d < width; ++d)
           for (int64_t k = k0; k < std::min(keys, k0 + kBlock); ++k) columns[d * stride + k] = at(value, head, k - prefix)[d];
-      key_panels = pack_matrix(mode, rows, width, keys, packed_keys);
-      value_panels = pack_matrix(mode, columns, stride, width, packed_values);
+      if (mode.bfloat) round_values(rows, 2 * width * stride);
+      key_panels = pack_matrix<Panel>(mode, rows, width, keys, packed_keys);
+      value_panels = pack_matrix<Panel>(mode, columns, stride, width, packed_values);
     }
-    float* scores = scratch(1, (step + 1) * stride);
-    float* mask_row = scores + step * stride;
+    float* scores = scratch(1, (step + 1) * stride + step * (slices + 1));
+    float *mask_row = scores + step * stride, *factors = mask_row + stride;  // of rounded_soft_max, for every query
     const size_t q_stride = query->nb[2] / sizeof(float);
     gemm_rows(mode, key_panels, 0, int(width), {at(query, head, n0), q_stride, 1, q_stride}, count, 0, tiles(keys), scores, size_t(stride));
     for (int64_t n = 0; n < count; ++n) {
@@ -888,14 +1044,304 @@ void attention_op(ggml_tensor* output, int thread, int threads, void* userdata) 
         else std::memcpy(mask_row, row, keys * sizeof(float));
         std::fill(mask_row + keys, mask_row + stride, 0.0f);
       }
-      soft_max(scores + n * stride, stride, scale, mask ? mask_row : nullptr);
+      const auto* masked = mask ? mask_row : nullptr;
+      if (rounded) rounded_soft_max(scores + n * stride, stride, scale, masked, factors + n * (slices + 1));
+      else soft_max(scores + n * stride, stride, scale, masked);
     }
     float* y = static_cast<float*>(output->data) + n0 * width * heads + head * width;
-    for (int64_t k0 = 0; k0 < stride; k0 += size.depth)
-      gemm_rows(mode, value_panels, k0, int(std::min<int64_t>(size.depth, stride - k0)), {scores + k0, size_t(stride), 1, size_t(stride)},
-                count, 0, tiles(width), y, size_t(width * heads));
+    const auto rescale = [&](int64_t slice) {
+      for (int64_t n = 0; n < count; ++n)
+        if (const float factor = factors[n * (slices + 1) + slice]; factor != 1.0f) scale_row(y + n * width * heads, width, factor);
+    };
+    const int64_t depth = rounded ? std::min<int64_t>(size.depth, kSoftMaxSlice) : size.depth;
+    for (int64_t k0 = 0; k0 < stride; k0 += depth) {
+      if (rounded && k0 && k0 % kSoftMaxSlice == 0) rescale(k0 / kSoftMaxSlice);
+      gemm_rows(mode, value_panels, k0, int(std::min(depth, stride - k0)), {scores + k0, size_t(stride), 1, size_t(stride)}, count, 0,
+                tiles(width), y, size_t(width * heads));
+    }
+    if (rounded) rescale(slices);
   }
 }
+
+void attention_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  const auto bits = reinterpret_cast<uintptr_t>(userdata);
+  const auto mode = bfloat_mode(CpuGemm(bits & 0xff), bits & kAttentionBfloat);
+  if (mode.rounded) attention<ggml_bf16_t>(output, mode, bits, thread, threads);
+  else attention<float>(output, mode, bits, thread, threads);
+}
+
+// Stores `rows` x `columns` values as the depths k.. of one token group of a packed input. `group` is where the depth block
+// of k starts; tiles take whole columns of 32.
+void store_columns(Mode mode, int group_rows, const float* values, size_t stride, int rows, int k, int columns, char* group) {
+#ifdef MM_CPU_GEMM_BF16
+  if (mode.tiles())
+    return pack_activations({values, stride, 1, 0}, rows, columns, mode.terms(), group + k / kTileDepth * mode.terms() * kTileBytes);
+#endif
+  auto* target = reinterpret_cast<float*>(group) + k * group_rows;
+  pack_group(values, stride, rows, group_rows, columns, target);
+  if (mode.bfloat) round_values(target, int64_t(columns) * group_rows);
+}
+
+MM_AVX2 inline __m256 silu(__m256 x) {
+  const __m256 sign = _mm256_set1_ps(-0.0f), limit = _mm256_set1_ps(87.0f);
+  const __m256 negative = _mm256_max_ps(_mm256_min_ps(_mm256_xor_ps(x, sign), limit), _mm256_xor_ps(limit, sign));
+  return _mm256_div_ps(x, _mm256_add_ps(_mm256_set1_ps(1.0f), exponential(negative)));
+}
+
+// y = silu(gate) * up, `count` a multiple of 8. The result is rounded where it is stored.
+MM_AVX2 void gated_row(const float* gate, const float* up, int count, bool bfloat, float* y) {
+  for (int i = 0; i < count; i += 8) {
+    __m256 g = _mm256_loadu_ps(gate + i), u = _mm256_loadu_ps(up + i);
+    if (bfloat) g = round_bf16(g), u = round_bf16(u);
+    __m256 active = silu(g);
+    if (bfloat) active = round_bf16(active);
+    _mm256_storeu_ps(y + i, _mm256_mul_ps(active, u));
+  }
+}
+
+// Two products of one packed input, silu(input x gate) * (input x up), stored as the packed input of the next product. A few
+// output tiles are finished at a time, so the products themselves (four times the size of the result) stay in the cache.
+template <typename Weight>
+void gated_gemm(ggml_tensor* output, Mode mode, bool bfloat, int thread, int threads) {
+  constexpr int64_t kTiles = 2;
+  const ggml_tensor* factors[] = {output->src[0], output->src[1]};
+  const auto* source = output->src[2];
+  const int64_t depth = factors[0]->ne[0], outputs = factors[0]->ne[1], tokens = output->src[3]->ne[1];
+  const auto size = blocking(mode);
+  const InputLayout layout(depth, tokens, 1, mode), result(outputs, tokens, 1, mode);
+  const int64_t step = token_step(size, tokens), blocks = (tokens + step - 1) / step, columns = outputs / size.outputs;
+  const size_t stride = kTiles * size.outputs;
+  float* products = scratch(1, 2 * step * stride);
+  const int64_t last = blocks * columns * (thread + 1) / threads;
+  for (int64_t item = blocks * columns * thread / threads, tiles; item < last; item += tiles) {
+    const int64_t c = item % columns, n0 = item / columns * step, rows = std::min(step, tokens - n0);
+    tiles = std::min({kTiles, last - item, columns - c});
+    for (int half = 0; half < 2; ++half) {
+      const auto* weight = factors[half];
+      const Weights<Weight> weights{
+          reinterpret_cast<const Weight*>(static_cast<const char*>(weight->data) + c * size.outputs * weight->nb[1]),
+          weight->nb[1] / sizeof(Weight), tiles * size.outputs, cpu_gemm_packed_weight(weight), nullptr, weight->type};
+      for (int64_t k0 = 0; k0 < depth; k0 += size.depth) {
+        const auto* packed = static_cast<const char*>(source->data) + layout.offset(0, k0 / size.depth, n0 / layout.rows);
+        const int block_depth = int(std::min<int64_t>(size.depth, depth - k0));
+        const Rows2D slivers{reinterpret_cast<const float*>(packed), 1, size_t(size.rows), size_t(block_depth)};
+        gemm_block(mode, weights, k0, block_depth, slivers, packed, rows, 0, tiles, products + half * step * stride, stride);
+      }
+    }
+    alignas(64) float values[kPanel * 2 * kPanel];
+    for (int64_t tile = 0; tile < tiles; ++tile) {
+      const int64_t k = (c + tile) * size.outputs, block = k / result.block_depth;
+      for (int64_t n = 0; n < rows; n += result.rows) {
+        const int count = int(std::min<int64_t>(result.rows, rows - n));
+        for (int row = 0; row < count; ++row) {
+          const float* gate = products + (n + row) * stride + tile * size.outputs;
+          gated_row(gate, gate + step * stride, size.outputs, bfloat, values + row * size.outputs);
+        }
+        store_columns(mode, result.rows, values, size.outputs, count, int(k % result.block_depth), size.outputs,
+                      static_cast<char*>(output->data) + result.offset(0, block, (n0 + n) / result.rows));
+      }
+    }
+  }
+}
+
+void gated_gemm_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  const auto bits = reinterpret_cast<uintptr_t>(userdata);
+  const bool bfloat = bits & kAttentionBfloat;
+  const auto mode = bfloat_mode(CpuGemm(bits & 0xff), bfloat);
+  const TileScope scope(mode.kernel);
+  with_weight_type(output->src[0]->type, [&](auto element) { gated_gemm<decltype(element)>(output, mode, bfloat, thread, threads); });
+}
+
+// The modulation of a token: rows of `width` shift, scale and gate values, one row per timestep.
+const float* modulation_row(const ggml_tensor* table, const ggml_tensor* rows, int64_t token) {
+  const int32_t row = rows ? static_cast<const int32_t*>(rows->data)[token] : 0;
+  return reinterpret_cast<const float*>(static_cast<const char*>(table->data) + row * table->nb[1]);
+}
+
+MM_AVX2 double sum_of(__m256 values) {
+  alignas(32) float lanes[8];
+  _mm256_store_ps(lanes, values);
+  double sum = 0;
+  for (const float lane : lanes) sum += lane;
+  return sum;
+}
+
+// y = norm(x) * (1 + scale) + shift, where norm gives a row of `width` values (a multiple of 8) mean 0 and variance 1.
+MM_AVX2 void modulated_row(const float* x, const float* shift, const float* scale, int64_t width, bool bfloat, float* y) {
+  __m256 sum = _mm256_setzero_ps();
+  for (int64_t i = 0; i < width; i += 8) sum = _mm256_add_ps(sum, _mm256_loadu_ps(x + i));
+  const __m256 mean = _mm256_set1_ps(float(sum_of(sum) / double(width)));
+  __m256 squares = _mm256_setzero_ps();
+  for (int64_t i = 0; i < width; i += 8) {
+    const __m256 centred = _mm256_sub_ps(_mm256_loadu_ps(x + i), mean);
+    squares = _mm256_fmadd_ps(centred, centred, squares);
+  }
+  const __m256 inverse = _mm256_set1_ps(float(1.0 / std::sqrt(sum_of(squares) / double(width) + 1e-6)));
+  const __m256 one = _mm256_set1_ps(1.0f);
+  for (int64_t i = 0; i < width; i += 8) {
+    __m256 value = _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i), mean), inverse);
+    __m256 gain = _mm256_add_ps(_mm256_loadu_ps(scale + i), one);
+    if (bfloat) value = round_bf16(value), gain = round_bf16(gain);
+    value = _mm256_mul_ps(value, gain);
+    if (bfloat) value = round_bf16(value);
+    _mm256_storeu_ps(y + i, _mm256_add_ps(value, _mm256_loadu_ps(shift + i)));  // rounded where it is stored
+  }
+}
+
+void pack_modulated_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  const auto bits = reinterpret_cast<uintptr_t>(userdata);
+  const bool bfloat = bits & kAttentionBfloat;
+  const auto mode = bfloat_mode(CpuGemm(bits & 0xff), bfloat);
+  const auto *hidden = output->src[0], *table = output->src[1], *rows = output->src[2];
+  const int64_t width = hidden->ne[0], tokens = hidden->ne[1];
+  const InputLayout layout(width, tokens, 1, mode);
+  float* values = scratch(1, layout.rows * width);
+  for (int64_t group = layout.groups() * thread / threads; group < layout.groups() * (thread + 1) / threads; ++group) {
+    const int64_t first = group * layout.rows;
+    const int count = int(std::min<int64_t>(layout.rows, tokens - first));
+    for (int row = 0; row < count; ++row) {
+      const float* modulation = modulation_row(table, rows, first + row);
+      const auto* x = reinterpret_cast<const float*>(static_cast<const char*>(hidden->data) + (first + row) * hidden->nb[1]);
+      modulated_row(x, modulation, modulation + width, width, bfloat, values + row * width);
+    }
+    for (int64_t block = 0; block < layout.blocks(); ++block) {
+      const int64_t k = block * layout.block_depth;
+      store_columns(mode, layout.rows, values + k, width, count, 0, int(std::min<int64_t>(layout.block_depth, width - k)),
+                    static_cast<char*>(output->data) + layout.offset(0, block, group));
+    }
+  }
+}
+
+// hidden + gate * (first + second)
+MM_AVX2 void gated_sum_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  const bool bfloat = userdata != nullptr;
+  const auto *table = output->src[3], *rows = output->src[4];
+  const int64_t width = output->ne[0], tokens = output->ne[1];
+  const auto row_of = [](const ggml_tensor* tensor, int64_t n) {
+    return reinterpret_cast<float*>(static_cast<char*>(tensor->data) + n * tensor->nb[1]);
+  };
+  for (int64_t n = tokens * thread / threads; n < tokens * (thread + 1) / threads; ++n) {
+    const float *hidden = row_of(output->src[0], n), *first = row_of(output->src[1], n);
+    const float* second = output->src[2] ? row_of(output->src[2], n) : nullptr;
+    const float* gate = modulation_row(table, rows, n) + 2 * width;
+    float* y = row_of(output, n);
+    for (int64_t i = 0; i < width; i += 8) {
+      const __m256 x = _mm256_loadu_ps(hidden + i), g = _mm256_loadu_ps(gate + i);
+      __m256 update = _mm256_loadu_ps(first + i);
+      if (bfloat) update = round_bf16(update);
+      if (second) {
+        const __m256 value = _mm256_loadu_ps(second + i);
+        update = _mm256_add_ps(update, bfloat ? round_bf16(value) : value);
+        if (bfloat) update = round_bf16(update);
+      }
+      update = _mm256_mul_ps(g, update);
+      if (bfloat) update = round_bf16(update);
+      const __m256 sum = _mm256_add_ps(x, update);
+      _mm256_storeu_ps(y + i, bfloat ? round_bf16(sum) : sum);
+    }
+  }
+}
+
+// Selects the first `left` of eight lanes, all of them from eight on.
+MM_AVX2 inline __m256i first_lanes(int64_t left) {
+  return _mm256_cmpgt_epi32(_mm256_set1_epi32(int(std::min<int64_t>(left, 8))), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+}
+
+// Root mean square norm of every pixel of [width, height, channels] over its channels, then the scale of every channel and, if
+// asked, silu. The threads share out blocks of pixels that keep a channel's part in the cache.
+MM_AVX2 void pixel_norm_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  constexpr int64_t kBlock = 1024;
+  const int64_t pixels = output->ne[0] * output->ne[1], channels = output->ne[2], blocks = (pixels + kBlock - 1) / kBlock;
+  const auto* scales = static_cast<const float*>(output->src[1]->data);
+  const auto* source = static_cast<const float*>(output->src[0]->data);
+  auto* target = static_cast<float*>(output->data);
+  alignas(32) float inverse[kBlock];
+  for (int64_t block = blocks * thread / threads; block < blocks * (thread + 1) / threads; ++block) {
+    const int64_t first = block * kBlock, count = std::min(kBlock, pixels - first);
+    std::fill(inverse, inverse + kBlock, 0.0f);
+    for (int64_t channel = 0; channel < channels; ++channel) {
+      const float* x = source + channel * pixels + first;
+      for (int64_t i = 0; i < count; i += 8) {
+        const __m256 value = _mm256_maskload_ps(x + i, first_lanes(count - i));
+        _mm256_store_ps(inverse + i, _mm256_fmadd_ps(value, value, _mm256_load_ps(inverse + i)));
+      }
+    }
+    for (int64_t i = 0; i < count; i += 8) {
+      const __m256 mean = _mm256_div_ps(_mm256_load_ps(inverse + i), _mm256_set1_ps(float(channels)));
+      _mm256_store_ps(inverse + i, _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_sqrt_ps(_mm256_add_ps(mean, _mm256_set1_ps(1e-24f)))));
+    }
+    for (int64_t channel = 0; channel < channels; ++channel) {
+      const float* x = source + channel * pixels + first;
+      float* y = target + channel * pixels + first;
+      for (int64_t i = 0; i < count; i += 8) {
+        const __m256i mask = first_lanes(count - i);
+        const __m256 normalized = _mm256_mul_ps(_mm256_maskload_ps(x + i, mask), _mm256_load_ps(inverse + i));
+        const __m256 result = _mm256_mul_ps(normalized, _mm256_set1_ps(scales[channel]));
+        _mm256_maskstore_ps(y + i, mask, userdata ? silu(result) : result);
+      }
+    }
+  }
+}
+
+// Group norm of [width, height, channels], then the scale and shift of every channel and, if asked, silu. The threads share
+// out the groups.
+MM_AVX2 void group_norm_op(ggml_tensor* output, int thread, int threads, void* userdata) {
+  constexpr int64_t kRun = 4096;  // values summed in FP32 before they join the FP64 sum
+  const auto bits = reinterpret_cast<uintptr_t>(userdata);
+  const int64_t groups = bits >> 1, pixels = output->ne[0] * output->ne[1], channels = output->ne[2] / groups;
+  const auto* weight = static_cast<const float*>(output->src[1]->data);
+  const auto* bias = static_cast<const float*>(output->src[2]->data);
+  for (int64_t group = groups * thread / threads; group < groups * (thread + 1) / threads; ++group) {
+    const float* x = static_cast<const float*>(output->src[0]->data) + group * channels * pixels;
+    float* y = static_cast<float*>(output->data) + group * channels * pixels;
+    const int64_t count = channels * pixels;
+    double sum = 0, squares = 0;
+    for (int64_t start = 0; start < count; start += kRun) {
+      __m256 part = _mm256_setzero_ps();
+      for (int64_t i = start; i < std::min(count, start + kRun); i += 8)
+        part = _mm256_add_ps(part, _mm256_maskload_ps(x + i, first_lanes(count - i)));
+      sum += sum_of(part);
+    }
+    const __m256 mean = _mm256_set1_ps(float(sum / double(count)));
+    for (int64_t start = 0; start < count; start += kRun) {
+      __m256 part = _mm256_setzero_ps();
+      for (int64_t i = start; i < std::min(count, start + kRun); i += 8) {
+        const __m256i mask = first_lanes(count - i);
+        const __m256 centred = _mm256_and_ps(_mm256_sub_ps(_mm256_maskload_ps(x + i, mask), mean), _mm256_castsi256_ps(mask));
+        part = _mm256_fmadd_ps(centred, centred, part);
+      }
+      squares += sum_of(part);
+    }
+    const __m256 inverse = _mm256_set1_ps(float(1.0 / std::sqrt(squares / double(count) + 1e-6)));
+    for (int64_t channel = 0; channel < channels; ++channel, x += pixels, y += pixels) {
+      const __m256 scale = _mm256_set1_ps(weight[group * channels + channel]), shift = _mm256_set1_ps(bias[group * channels + channel]);
+      for (int64_t i = 0; i < pixels; i += 8) {
+        const __m256i mask = first_lanes(pixels - i);
+        const __m256 value = _mm256_mul_ps(_mm256_sub_ps(_mm256_maskload_ps(x + i, mask), mean), inverse);
+        const __m256 result = _mm256_fmadd_ps(value, scale, shift);
+        _mm256_maskstore_ps(y + i, mask, bits & 1 ? silu(result) : result);
+      }
+    }
+  }
+}
+
+void* arithmetic_of(CpuGemm kernel, bool bfloat) {
+  return reinterpret_cast<void*>(uintptr_t(kernel) | (bfloat ? kAttentionBfloat : 0));
+}
+
+// The I8 tensor of a packed input: [bytes per term, terms]. GGML's custom operation leaves the last parameter free: it tells
+// a product that the values were rounded to BF16.
+constexpr size_t kBfloatParam = GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1;
+ggml_tensor* packed_tensor(ggml_context* context, int64_t depth, int64_t tokens, int64_t batch, Mode mode, ggml_tensor** args,
+                           int count, ggml_custom_op_t operation, void* userdata) {
+  auto* packed = ggml_custom_4d(context, GGML_TYPE_I8, InputLayout(depth, tokens, batch, mode).bytes() / mode.terms(), mode.terms(),
+                                1, 1, args, count, operation, GGML_N_TASKS_MAX, userdata);
+  packed->op_params[kBfloatParam] = mode.rounded || mode.bfloat;
+  return packed;
+}
+
+// The tensor whose rows are the tokens of a packed input: the last source of a product, the first of the others.
+ggml_tensor* token_rows(ggml_tensor* packed) { return packed->src[3] ? packed->src[3] : packed->src[0]; }
 
 }  // namespace
 #endif
@@ -951,9 +1397,29 @@ bool cpu_gemm_packed_input(const ggml_tensor* input) { return input->op == GGML_
 
 #ifdef MM_CPU_GEMM
 ggml_tensor* cpu_gemm_pack_input(ggml_context* context, CpuGemm kernel, ggml_tensor* input, bool rounded) {
-  const Mode mode{kernel, rounded && cpu_gemm_rounds(kernel)};
-  return ggml_custom_4d(context, GGML_TYPE_I8, InputLayout(input, mode).bytes() / mode.terms(), mode.terms(), 1, 1, &input, 1,
-                        pack_input_op, GGML_N_TASKS_MAX, userdata_of(mode));
+  const auto mode = bfloat_mode(kernel, rounded);
+  return packed_tensor(context, input->ne[0], input->ne[1], input->ne[2], mode, &input, 1, pack_input_op, userdata_of(mode));
+}
+
+ggml_tensor* cpu_gemm_pack_modulated(ggml_context* context, CpuGemm kernel, ggml_tensor* hidden, ggml_tensor* modulation,
+                                     ggml_tensor* rows, bool rounded) {
+  ggml_tensor* args[] = {hidden, modulation, rows};
+  return packed_tensor(context, hidden->ne[0], hidden->ne[1], 1, bfloat_mode(kernel, rounded), args, rows ? 3 : 2, pack_modulated_op,
+                       arithmetic_of(kernel, rounded));
+}
+
+ggml_tensor* cpu_gemm_gated(ggml_context* context, CpuGemm kernel, ggml_tensor* gate, ggml_tensor* up, ggml_tensor* input,
+                            bool rounded) {
+  ggml_tensor* args[] = {gate, up, input, token_rows(input)};
+  return packed_tensor(context, gate->ne[1], args[3]->ne[1], 1, bfloat_mode(kernel, rounded), args, 4, gated_gemm_op,
+                       arithmetic_of(kernel, rounded));
+}
+
+ggml_tensor* cpu_gated_sum(ggml_context* context, ggml_tensor* hidden, ggml_tensor* first, ggml_tensor* second,
+                           ggml_tensor* modulation, ggml_tensor* rows, bool rounded) {
+  ggml_tensor* args[] = {hidden, first, second, modulation, rows};
+  return ggml_custom_4d(context, GGML_TYPE_F32, hidden->ne[0], hidden->ne[1], 1, 1, args, rows ? 5 : 4, gated_sum_op,
+                        GGML_N_TASKS_MAX, reinterpret_cast<void*>(uintptr_t(rounded)));
 }
 
 void cpu_gemm_pack_weight(CpuGemm kernel, ggml_tensor* weight) {
@@ -978,32 +1444,46 @@ ggml_tensor* cpu_conv_2d(ggml_context* context, CpuGemm kernel, ggml_tensor* wei
                         GGML_N_TASKS_MAX, reinterpret_cast<void*>(uintptr_t(bits)));
 }
 
+ggml_tensor* cpu_pixel_norm(ggml_context* context, ggml_tensor* input, ggml_tensor* weight, bool silu) {
+  ggml_tensor* args[] = {input, weight};
+  return ggml_custom_4d(context, GGML_TYPE_F32, input->ne[0], input->ne[1], input->ne[2], 1, args, 2, pixel_norm_op,
+                        GGML_N_TASKS_MAX, reinterpret_cast<void*>(uintptr_t(silu)));
+}
+
+ggml_tensor* cpu_group_norm(ggml_context* context, ggml_tensor* input, int groups, ggml_tensor* weight, ggml_tensor* bias, bool silu) {
+  ggml_tensor* args[] = {input, weight, bias};
+  return ggml_custom_4d(context, GGML_TYPE_F32, input->ne[0], input->ne[1], input->ne[2], 1, args, 3, group_norm_op,
+                        GGML_N_TASKS_MAX, reinterpret_cast<void*>(uintptr_t(groups) << 1 | uintptr_t(silu)));
+}
+
 ggml_tensor* cpu_gemm(ggml_context* context, CpuGemm kernel, ggml_tensor* weight, ggml_tensor* input) {
   if (!cpu_gemm_packed_input(input)) input = cpu_gemm_pack_input(context, kernel, input);
-  const auto* rows = input->src[0];
+  const auto* rows = token_rows(input);
   ggml_tensor* args[] = {weight, input};
   return ggml_custom_4d(context, GGML_TYPE_F32, weight->ne[1], rows->ne[1], weight->ne[2], 1, args, 2, gemm_op,
-                        GGML_N_TASKS_MAX, userdata_of({kernel, input->ne[1] == 1}));
+                        GGML_N_TASKS_MAX, userdata_of(bfloat_mode(kernel, input->op_params[kBfloatParam] != 0)));
 }
 
-ggml_tensor* cpu_rotary_table(ggml_context* context, const std::array<ggml_tensor*, 3>& positions) {
-  auto args = positions;
+ggml_tensor* cpu_rotary_table(ggml_context* context, std::span<ggml_tensor* const> positions, const CpuRotaryAxes& axes) {
+  std::vector<ggml_tensor*> args(positions.begin(), positions.end());
   return ggml_custom_4d(context, GGML_TYPE_F32, 128, positions[0]->ne[0], 1, 1, args.data(), int(args.size()), rotary_table_op,
-                        GGML_N_TASKS_MAX, nullptr);
+                        GGML_N_TASKS_MAX, const_cast<CpuRotaryAxes*>(&axes));
 }
 
-ggml_tensor* cpu_rotary_heads(ggml_context* context, ggml_tensor* input, ggml_tensor* scale, ggml_tensor* table) {
+ggml_tensor* cpu_rotary_heads(ggml_context* context, ggml_tensor* input, ggml_tensor* scale, ggml_tensor* table,
+                              CpuHeadRounding rounding) {
   ggml_tensor* args[] = {input, scale, table};
   return ggml_custom_4d(context, GGML_TYPE_F32, scale->ne[0], input->ne[0] / scale->ne[0], input->ne[1], 1, args, 3,
-                        rotary_heads_op, GGML_N_TASKS_MAX, nullptr);
+                        rotary_heads_op, GGML_N_TASKS_MAX, reinterpret_cast<void*>(uintptr_t(rounding)));
 }
 
 ggml_tensor* cpu_attention(ggml_context* context, CpuGemm kernel, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value,
-                           ggml_tensor* prefix_keys, ggml_tensor* prefix_values, ggml_tensor* mask) {
+                           ggml_tensor* prefix_keys, ggml_tensor* prefix_values, ggml_tensor* mask, bool rounded) {
   std::vector<ggml_tensor*> args{query, key, value};
   if (prefix_keys) args.insert(args.end(), {prefix_keys, prefix_values});
   if (mask) args.push_back(mask);
-  const auto bits = uintptr_t(kernel) | (prefix_keys ? kAttentionPrefix : 0) | (mask ? kAttentionMask : 0);
+  const auto bits = uintptr_t(kernel) | (prefix_keys ? kAttentionPrefix : 0) | (mask ? kAttentionMask : 0) |
+                    (rounded ? kAttentionBfloat : 0);
   return ggml_custom_4d(context, GGML_TYPE_F32, query->ne[0] * query->ne[1], query->ne[2], 1, 1, args.data(), int(args.size()),
                         attention_op, GGML_N_TASKS_MAX, reinterpret_cast<void*>(bits));
 }
@@ -1012,12 +1492,17 @@ ggml_tensor* cpu_attention(ggml_context* context, CpuGemm kernel, ggml_tensor* q
 ggml_tensor* cpu_gemm_pack_input(ggml_context*, CpuGemm, ggml_tensor*, bool) { return nullptr; }
 void cpu_gemm_pack_weight(CpuGemm, ggml_tensor*) {}
 ggml_tensor* cpu_conv_2d(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, int, int) { return nullptr; }
+ggml_tensor* cpu_pixel_norm(ggml_context*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
+ggml_tensor* cpu_group_norm(ggml_context*, ggml_tensor*, int, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
 ggml_tensor* cpu_gemm(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*) { return nullptr; }
-ggml_tensor* cpu_rotary_table(ggml_context*, const std::array<ggml_tensor*, 3>&) { return nullptr; }
-ggml_tensor* cpu_rotary_heads(ggml_context*, ggml_tensor*, ggml_tensor*, ggml_tensor*) { return nullptr; }
-ggml_tensor* cpu_attention(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*) {
+ggml_tensor* cpu_rotary_table(ggml_context*, std::span<ggml_tensor* const>, const CpuRotaryAxes&) { return nullptr; }
+ggml_tensor* cpu_rotary_heads(ggml_context*, ggml_tensor*, ggml_tensor*, ggml_tensor*, CpuHeadRounding) { return nullptr; }
+ggml_tensor* cpu_attention(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) {
   return nullptr;
 }
+ggml_tensor* cpu_gemm_pack_modulated(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
+ggml_tensor* cpu_gemm_gated(ggml_context*, CpuGemm, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
+ggml_tensor* cpu_gated_sum(ggml_context*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, ggml_tensor*, bool) { return nullptr; }
 #endif
 
 }  // namespace vc::media

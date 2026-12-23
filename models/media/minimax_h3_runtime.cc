@@ -382,7 +382,7 @@ class DenoisingLayers {
     if (const Event event(ggml_backend_event_new(device)); event) copy_.reset(ggml_backend_dev_init(device, nullptr));
   }
   ~DenoisingLayers() {
-    if (copy_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
+    if (uploading_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
   }
   DenoisingLayers(const DenoisingLayers&) = delete;
   DenoisingLayers& operator=(const DenoisingLayers&) = delete;
@@ -403,7 +403,7 @@ class DenoisingLayers {
 
   // Ends a request. The kept layers stay on the device for the next one.
   void finish() {
-    if (copy_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
+    if (uploading_) ggml_backend_synchronize(copy_.get());  // no upload may outlive its place
     for (auto& place : streamed_) place = {};
   }
 
@@ -485,6 +485,11 @@ class DenoisingLayers {
 
   void load(Place& place, size_t layer) const {
     if (place.layer == layer) return;
+    // The first upload creates the queue, and GGML ends the process when a full card has no memory for it.
+    if (copy_ && !uploading_) {
+      if (!create_queue(copy_.get())) throw std::runtime_error("the GPU has no memory left to stream weights");
+      uploading_ = true;
+    }
     place.layer = kLayerCount;  // until every part is there or on its way
     for (size_t part = 0; part < place.tensors.size(); ++part) {
       const auto& source = model_.at(kImagePrefix + std::to_string(layer) + "." + kImageKeys[part]);
@@ -505,6 +510,7 @@ class DenoisingLayers {
   std::vector<Place> resident_;
   LayerTensors<kImageKeys.size()> graph_;
   std::unique_ptr<ggml_backend, BackendFree> copy_;  // a second queue of the device; destroyed before the places
+  mutable bool uploading_ = false;                   // copy_'s queue exists
 };
 
 std::span<const float> embedding_row(const MiniMaxH3Weight& embedding, int32_t token, std::span<float> result) {
