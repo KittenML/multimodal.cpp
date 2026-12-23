@@ -1,0 +1,156 @@
+diff --git a/src/core/runtime/mapped_uploader.hpp b/src/core/runtime/mapped_uploader.hpp
+index 96cc47d..1d986df 100644
+--- a/src/core/runtime/mapped_uploader.hpp
++++ b/src/core/runtime/mapped_uploader.hpp
+@@ -3,11 +3,12 @@
+ 
+ // Background H2D uploader for weights bound to the read-only GGUF mapping (ED_MAPPED_WEIGHTS=1).
+ // A pageable cudaMemcpy blocks the calling thread and runs at about half the pinned rate, and the
+-// whole-file pinned copy is what made host RSS 40 GiB. This thread copies mapped bytes through a
+-// small pinned ring (ED_MAPPED_RING_MB, default 4 x 64 MiB) on its own copy stream, so uploads run
+-// at pinned speed, overlap compute on the async-offload path, and RSS stays at the ring size.
++// whole-file pinned copy is what made host RSS 40 GiB. This thread and three helpers copy mapped bytes
++// through small pinned buffers on one copy stream, so uploads run at pinned speed, overlap compute on the
++// async-offload path, and RSS stays small.
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <condition_variable>
+ #include <cstdlib>
+ #include <cstring>
+@@ -99,6 +100,13 @@ public:
+     }
+ 
+ private:
++    struct Piece {
++        char* dst;
++        const char* src;
++        size_t n;
++        const File* file;
++    };
++
+     Uploader() = default;
+ 
+     bool init(ggml_backend_t backend) {
+@@ -107,18 +115,13 @@ private:
+         if (host == nullptr) {
+             return false;
+         }
+-        const char* mb = std::getenv("ED_MAPPED_RING_MB");
+-        const size_t ring_bytes = static_cast<size_t>(mb != nullptr && std::atoi(mb) >= 8 ? std::atoi(mb) : 256) << 20;
+-        const char* th = std::getenv("ED_MAPPED_COPY_THREADS");
+-        threads_ = th != nullptr && std::atoi(th) > 0 ? std::atoi(th) : 4;
+-        chunk_ = ring_bytes / kSlots;
+-        ring_ = ggml_backend_buft_alloc_buffer(host, ring_bytes);
++        ring_ = ggml_backend_buft_alloc_buffer(host, kThreads * kBuffers * kPiece);
+         if (ring_ == nullptr) {
+             return false;
+         }
+         auto* base = static_cast<char*>(ggml_backend_buffer_get_base(ring_));
+-        for (int i = 0; i < kSlots; ++i) {
+-            slot_[i] = base + static_cast<size_t>(i) * chunk_;
++        for (int i = 0; i < kThreads * kBuffers; ++i) {
++            slot_[i] = base + static_cast<size_t>(i) * kPiece;
+             slot_event_[i] = ed_async_offload_event_create();
+         }
+         // shortcut: device 0 (single-GPU rentals); pass the runtime device ordinal for multi-GPU hosts.
+@@ -157,25 +160,22 @@ private:
+         release_range(src, n);  // drop the faulted pages now: a 1 GB table must not sit in RSS
+     }
+ 
+-    // Split one chunk across threads_ (DRAM-bound; one core reaches ~1/3 of it).
+-    void parallel_copy(char* dst, const File* f, const char* src, size_t n) {
+-        const int t = n < (8u << 20) ? 1 : threads_;
+-        if (t <= 1) {
+-            read_part(dst, f, src, n);
+-            return;
+-        }
+-        const size_t part = (n / t + 4095) & ~static_cast<size_t>(4095);
+-        std::vector<std::thread> helpers;
+-        for (int i = 1; i < t; ++i) {
+-            const size_t off = part * i;
+-            if (off >= n) {
+-                break;
++    // Each thread reads a piece into its own pinned buffer and sends it while it reads the next one. Pieces this small stay in
++    // the CPU cache, and small tensors use all threads too.
++    void copy_pieces(const std::vector<Piece>& pieces, std::atomic<size_t>& next, int thread) {
++        for (int b = 0;; b = (b + 1) % kBuffers) {
++            const size_t i = next++;
++            if (i >= pieces.size()) {
++                return;
+             }
+-            helpers.emplace_back([=] { read_part(dst + off, f, src + off, std::min(part, n - off)); });
+-        }
+-        read_part(dst, f, src, std::min(part, n));
+-        for (auto& h : helpers) {
+-            h.join();
++            const int slot = thread * kBuffers + b;
++            if (slot_used_[slot]) {
++                ed_async_offload_event_synchronize(slot_event_[slot]);
++            }
++            read_part(slot_[slot], pieces[i].file, pieces[i].src, pieces[i].n);
++            ed_async_offload_h2d(pieces[i].dst, slot_[slot], pieces[i].n, stream_);
++            ed_async_offload_event_record(slot_event_[slot], stream_);
++            slot_used_[slot] = true;
+         }
+     }
+ 
+@@ -191,24 +191,26 @@ private:
+                 job = jobs_.front();
+                 jobs_.pop_front();
+             }
++            std::vector<Piece> pieces;
+             for (const Copy& c : job->copies) {
+                 const File* f = find_file(c.src, c.n);
+                 if (f == nullptr) {
+                     ed_async_offload_h2d(c.dst, c.src, c.n, stream_);
+                     continue;
+                 }
+-                for (size_t off = 0; off < c.n; off += chunk_) {
+-                    const size_t len = std::min(chunk_, c.n - off);
+-                    if (slot_used_[next_]) {
+-                        ed_async_offload_event_synchronize(slot_event_[next_]);
+-                    }
+-                    parallel_copy(slot_[next_], f, static_cast<const char*>(c.src) + off, len);
+-                    ed_async_offload_h2d(static_cast<char*>(c.dst) + off, slot_[next_], len, stream_);
+-                    ed_async_offload_event_record(slot_event_[next_], stream_);
+-                    slot_used_[next_] = true;
+-                    next_ = (next_ + 1) % kSlots;
++                for (size_t off = 0; off < c.n; off += kPiece) {
++                    pieces.push_back({static_cast<char*>(c.dst) + off, static_cast<const char*>(c.src) + off,
++                                      std::min(kPiece, c.n - off), f});
+                 }
+-                release_range(c.src, c.n);  // pages straddling chunk edges (memcpy fallback)
++            }
++            std::atomic<size_t> next{0};
++            std::vector<std::thread> helpers;
++            for (int i = 1; i < kThreads && static_cast<size_t>(i) < pieces.size(); ++i) {
++                helpers.emplace_back([&, i] { copy_pieces(pieces, next, i); });
++            }
++            copy_pieces(pieces, next, 0);
++            for (auto& h : helpers) {
++                h.join();
+             }
+             ed_async_offload_event_record(job->done_event, stream_);
+             {
+@@ -219,14 +221,13 @@ private:
+         }
+     }
+ 
+-    static constexpr int kSlots = 4;
++    static constexpr int kThreads  = 4;  // more threads read the page cache no faster
++    static constexpr int kBuffers  = 2;  // one is sent while the other is filled
++    static constexpr size_t kPiece = 2u << 20;
+     ggml_backend_buffer_t ring_ = nullptr;  // pinned; freed with the process
+-    char* slot_[kSlots] = {};
+-    ed_copy_event_t slot_event_[kSlots] = {};
+-    bool slot_used_[kSlots] = {};
+-    int next_ = 0;
+-    size_t chunk_ = 0;
+-    int threads_ = 4;
++    char* slot_[kThreads * kBuffers] = {};
++    ed_copy_event_t slot_event_[kThreads * kBuffers] = {};
++    bool slot_used_[kThreads * kBuffers] = {};
+     ed_copy_stream_t stream_ = nullptr;
+     std::thread worker_;
+     std::mutex mutex_;

@@ -139,7 +139,7 @@ Model load_model(const std::filesystem::path& path) {
       for (const auto& [backend, peak] : peaks->items())
         precision.memory_by_backend.emplace(backend, MemoryPeak{
             peak.at("memory_gb").get<double>(), peak.at("memory_gb_source").get<std::string>(),
-            peak.value("memory_gb_scope", "")});
+            peak.value("memory_gb_scope", ""), peak.value("minimum_gb", 0.0)});
     }
     precision.server_config = entry.value("server_config", json::object());
     if (!precision.server_config.is_object())
@@ -562,6 +562,12 @@ std::string default_precision(const Model& model, std::string_view backend) {
 double memory_gb(const Precision& precision, std::string_view backend) {
   const auto peak = precision.memory_by_backend.find(backend);
   return peak == precision.memory_by_backend.end() ? precision.memory_gb : peak->second.gb;
+}
+
+double minimum_memory_gb(const Precision& precision, std::string_view backend) {
+  const auto peak = precision.memory_by_backend.find(backend);
+  return peak != precision.memory_by_backend.end() && peak->second.minimum_gb > 0 ? peak->second.minimum_gb
+                                                                                  : memory_gb(precision, backend);
 }
 
 std::string format_memory_gb(double gib) {
