@@ -722,6 +722,7 @@ struct RequestLog {
   fs::path runner_log;
   std::uintmax_t runner_log_start = 0;  // where the lines of this request begin
   std::string cut;  // why an answer that began with status 200 is not whole
+  bool resizes_pictures = false;  // an edit by a model that gives every picture the side `output_resolution`
 };
 thread_local RequestLog request_log;
 
@@ -1957,7 +1958,10 @@ bool explain_memory(json& answer) {
         !runner_out_of_memory(request_log.runner_log, request_log.runner_log_start)) return false;
     auto message = error["message"].get<std::string>();
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
-    error["hint"] = "Free memory, or choose a smaller precision, size or length.";
+    // Neither the size asked for nor the length changes what resized pictures need.
+    error["hint"] = request_log.resizes_pictures
+        ? "Use fewer pictures, or set output_resolution (Side of an edited picture) to 768 or less."
+        : "Free memory, or choose a smaller precision, size or length.";
     return true;
 }
 
@@ -2933,6 +2937,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     if (!asked.empty()) check_architecture(*model, precision, device, model->id);
     request_log.model = model->id + ":" + precision.tag;
     auto forward = map_request(req, *model, precision, !device.phone.empty());
+    request_log.resizes_pictures = model->params.contains("output_resolution") && forward.target.starts_with("/v1/images/edits");
     if (!device.phone.empty()) encode_on_host(forward, *model, req);
     auto lease = runners.admit(*model, precision, device, downstream_stream->socket(), std::move(session));
     return {model, &precision, std::move(device), std::move(forward), std::move(lease)};

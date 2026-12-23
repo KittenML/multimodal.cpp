@@ -732,7 +732,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       std::string message = ex.what();
       if (!invalid_input && runner_out_of_memory(runner.log_path)) {
         if (message.find("memory") == std::string::npos) message += ": out of memory";
-        hint = "free memory, or choose a smaller precision, size or length";
+        hint = model->params.contains("output_resolution") && inputs.contains("image")
+                 ? "use fewer pictures, or add --set output_resolution=768"
+                 : "free memory, or choose a smaller precision, size or length";
       }
       // A rejected request is not a runner failure: keep its error and hint last on stderr, without the log tail.
       diagnostic(message, hint, invalid_input ? fs::path{} : runner.log_path);
