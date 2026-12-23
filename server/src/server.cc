@@ -752,7 +752,7 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       if (!body.at("prompt_upsampling").is_boolean()) return send_error(invalid("prompt_upsampling", "expected true or false"));
       p.settings["prompt_upsampling"] = body.at("prompt_upsampling");
     }
-    for (const char* field : {"negative_prompt", "model_revision", "dtype", "quant"}) {
+    for (const char* field : {"negative_prompt", "sampler", "model_revision", "dtype", "quant"}) {
       if (!body.contains(field)) continue;
       auto value = body.at(field).get<std::string>();
       if (value.find('\0') != std::string::npos || value.size() > srv_.opt.max_input_chars)
