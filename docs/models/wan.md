@@ -15,7 +15,7 @@ The HTTP examples use `jq` to extract MP4s.
 
 ### Text to video
 
-Describe a scene and its motion to generate a video. Without settings you get 49 frames (2 seconds) at 768x448 with 20 steps, guidance 5 and flow shift 5 on NVIDIA and AMD cards. On CPUs and Apple silicon, which are far slower, you get 9 frames at 512x320. Fewer steps or a smaller size are faster but look worse. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest.
+Describe a scene and its motion to generate a video. Without settings you get 49 frames (2 seconds) at 768x448 with 20 steps of the UniPC sampler, guidance 5 and flow shift 5 on NVIDIA and AMD cards. On CPUs and Apple silicon, which are far slower, you get 9 frames at 512x320. Fewer steps or a smaller size are faster but look worse. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest. A few sentences about the scene, the light and the camera work better than one line: with short prompts, some bright outdoor clips came out over-bright or drawn like a cartoon in our tests.
 
 ```sh
 multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --seed 42 -o kite.mp4
@@ -59,6 +59,21 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
   | jq -er .video_b64 | base64 -d > flow-shift.mp4
 ```
 
+### Sampler
+
+Wan denoises with UniPC, the sampler of the model's published pipeline. `sampler=euler` takes Euler steps instead; both take the same time per step. At 20 steps Euler's clips of bright outdoor scenes came out washed out, in neon colours, in our tests; UniPC keeps more colour and detail there.
+
+```sh
+multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --seed 42 --set sampler=euler -o euler.mp4
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/clips \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"wan2.2-ti2v-5b","prompt":"A red kite sways over a grassy field","seed":42,"sampler":"euler"}' \
+  | jq -er .video_b64 | base64 -d > euler.mp4
+```
+
 ### Generation settings
 
 Set any of these with `--set name=value`, or under the same name in the HTTP request. `size`, `steps` and `seed` also have flags of their own.
@@ -72,6 +87,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `seed` | 0 or more; -1 picks one and reports it | 84037 |
 | `guidance_scale` | above 0, up to 100 | 5 |
 | `flow_shift` | above 0, up to 20 | 5 |
+| `sampler` | `unipc`, `euler` | `unipc` |
 | `negative_prompt` | text | `text, subtitles, distorted shapes, frozen motion, clipping` |
 
 ```sh

@@ -23,6 +23,8 @@ mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/co
 mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
+mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
+target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
   ../models/nemotron_diar/turns.cc LABELS cpu)
 if(WIN32)

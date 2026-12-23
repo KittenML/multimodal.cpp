@@ -277,8 +277,8 @@ class EdgeVideoBackend final : public Backend {
     defaults_ = {{"width", ltx_ ? 768 : 512}, {"height", ltx_ ? 448 : 320}, {"num_frames", ltx_ ? 49 : 9},
                  {"fps", 24}, {"steps", ltx_ ? 20 : 6},
                  {"seed", 84037}, {"guidance_scale", ltx_ ? 3.0 : 6.0}, {"audio", ltx_}, {"negative_prompt", ""}};
-    // Publisher Wan exposes the flow shift (sample_shift). Edge-dit's Wan pipeline is Euler-only, so no solver choice.
-    if (!ltx_) defaults_.update({{"flow_shift", 3.0}});
+    // Publisher Wan exposes the flow shift (sample_shift) and the solver (sample_solver), UniPC by default.
+    if (!ltx_) defaults_.update({{"flow_shift", 3.0}, {"sampler", "unipc"}});
     else defaults_.update({{"strength", 0.75}});  // how firmly the first and last frame are held
     defaults_.update(cfg.value("defaults", json::object()));
     const auto options = cfg.value("options", json::object());
@@ -481,6 +481,8 @@ class EdgeVideoBackend final : public Backend {
     }
     const auto shift = settings.at("flow_shift").get<double>();
     if (!(shift > 0 && shift <= 20)) return invalid_setting("flow_shift", "Wan flow_shift must be above 0 and at most 20");
+    if (settings.at("sampler") != "unipc" && settings.at("sampler") != "euler")
+      return invalid_setting("sampler", "Wan samplers are unipc and euler");
     return {};
   }
 
@@ -500,7 +502,9 @@ class EdgeVideoBackend final : public Backend {
     // The publisher's distilled recipe: 8 fixed ancestral steps (edge_ltx_distilled.patch), at half size when the x2
     // latent upscaler is there, and then these 3 at full size.
     static constexpr std::array<float, 4> kFullSizeSigmas = {0.909375f, 0.725f, 0.421875f, 0.f};
-    params.sample.sampler = distilled_ ? ED_SAMPLER_EULER_A : ED_SAMPLER_EULER;
+    params.sample.sampler = distilled_                                   ? ED_SAMPLER_EULER_A
+                            : !ltx_ && settings.at("sampler") == "unipc" ? ED_SAMPLER_UNIPC
+                                                                         : ED_SAMPLER_EULER;
     if (two_stages_) {
       params.width /= 2;
       params.height /= 2;

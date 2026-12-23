@@ -38,7 +38,8 @@
       "server": "negative_prompt",
       "default": "text, subtitles, distorted shapes, frozen motion, clipping"
     },
-    "flow_shift": {"type": "float", "server": "flow_shift", "default": 5, "min": 0.01, "max": 20}
+    "flow_shift": {"type": "float", "server": "flow_shift", "default": 5, "min": 0.01, "max": 20},
+    "sampler": {"type": "enum", "values": ["unipc", "euler"], "default": "unipc", "server": "sampler"}
   },
   "outputs": {"formats": ["mp4"], "default": "mp4", "stream": false},
   "route": "/v1/clips",

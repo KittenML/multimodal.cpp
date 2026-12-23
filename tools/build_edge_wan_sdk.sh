@@ -425,6 +425,9 @@ fi
 if [[ ($gpu == cuda || $gpu == rocm) && $ltx_compact == 1 ]]; then
     cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
 fi
+# Wan runs the publisher's solver, UniPC (Euler stays a choice): tools/edge_wan_unipc.hpp, wired in by the patch.
+cp "$tools/edge_wan_unipc.hpp" "$source_dir/src/dit_models/components/scheduler/wan_unipc.hpp"
+patches+=(edge_wan_unipc.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"
