@@ -49,7 +49,8 @@
         "revision": "bbb155ad3bc52af15d9b27fc89ed9065878d52d3",
         "dtype": "bf16",
         "quant": "none",
-        "options": {"runtime": "native"}
+        "options": {"runtime": "native"},
+        "$backend": {"cuda": {"max_inflight": 8}}
       }
     },
     "int4": {

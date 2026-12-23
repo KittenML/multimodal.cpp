@@ -31,7 +31,7 @@ endforeach()
 set_tests_properties(mm_serve_page PROPERTIES TIMEOUT 90)  # it starts a browser, and waits up to a minute for it
 
 if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a script
-  foreach(case devices devices_card devices_cpu)
+  foreach(case devices devices_seats devices_card devices_cpu)
     add_test(NAME mm_serve_${case}
       COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
         "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
@@ -39,11 +39,13 @@ if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a script
     set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
   endforeach()
 endif()
-add_test(NAME mm_serve_stuck
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" stuck
-    "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
-    "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
-set_tests_properties(mm_serve_stuck PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
+foreach(case stuck recording_seats)
+  add_test(NAME mm_serve_${case}
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
+      "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
+      "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
+  set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
+endforeach()
 
 find_program(MM_NODE node)
 if(MM_NODE)

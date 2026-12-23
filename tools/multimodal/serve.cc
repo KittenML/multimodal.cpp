@@ -295,6 +295,11 @@ class RunnerPool {
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
+        // A GPU runner that takes several requests computes them together, or encodes the next prompt while it computes an
+        // image. On a CPU a speech model works on one request at a time.
+        slot.seats = model.kind == "image" || device.backend != "cpu" ? entry.value("max_inflight", 1) : 1;
+        // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
+        if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
         // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
@@ -312,6 +317,8 @@ class RunnerPool {
         options.backend = device.backend;
         options.model = model.id;
         options.environment = runner_environment(precision, device.backend, files);
+        // A network thread of the runner waits while ffmpeg decodes an upload. Live sessions need one that is free.
+        if (slot.seats > 1) options.threads = std::max(options.threads, slot.seats + 4);
         // On a large card LTX keeps every part loaded, far more than memory_gb says. That is for a model that runs alone:
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
@@ -322,8 +329,6 @@ class RunnerPool {
         options.files_dir = files_dir_;
         options.files = precision.files;
         const auto backend = entry.value("backend", "");
-        // An image runner that takes two requests encodes the next prompt while it computes an image.
-        slot.seats = model.kind == "image" ? entry.value("max_inflight", 1) : 1;
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
               ? "ROCm" + std::to_string(index) : device.backend;

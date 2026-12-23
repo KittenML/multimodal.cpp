@@ -83,6 +83,10 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
 
 Kokoro returns only sound. It does not say when each word is spoken.
 
+### Several requests at once
+
+On NVIDIA and AMD GPUs, `multimodal serve` speaks up to 16 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. It takes no more GPU memory than one request after another, and each answer is the same as when it is spoken alone.
+
 ### Languages
 
 Choose a voice for the language you want. Spanish works on Linux CPU with the `ef_dora` voice.

@@ -63,11 +63,13 @@
         "native_formats": ["wav", "pcm"],
         "$backend": {
           "cuda": {
+            "max_inflight": 8,
             "plugin": null,
             "native_formats": null,
             "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
           },
           "rocm": {
+            "max_inflight": 1,
             "plugin": null,
             "native_formats": null,
             "options": {
@@ -114,6 +116,7 @@
             "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
           },
           "rocm": {
+            "max_inflight": 1,
             "plugin": null,
             "native_formats": null,
             "options": {
@@ -155,11 +158,13 @@
         "native_formats": ["wav", "pcm"],
         "$backend": {
           "cuda": {
+            "max_inflight": 8,
             "plugin": null,
             "native_formats": null,
             "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
           },
           "rocm": {
+            "max_inflight": 1,
             "plugin": null,
             "native_formats": null,
             "options": {
@@ -202,11 +207,13 @@
         "native_formats": ["wav", "pcm"],
         "$backend": {
           "cuda": {
+            "max_inflight": 8,
             "plugin": null,
             "native_formats": null,
             "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
           },
           "rocm": {
+            "max_inflight": 1,
             "plugin": null,
             "native_formats": null,
             "options": {
@@ -253,6 +260,7 @@
             "options": {"threads": null, "sample_rate": null, "kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": true}
           },
           "rocm": {
+            "max_inflight": 1,
             "plugin": null,
             "native_formats": null,
             "options": {
