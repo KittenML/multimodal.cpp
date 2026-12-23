@@ -16,7 +16,9 @@ typedef struct {
     const float* token_scale;    // [tokens] timestep factor of each video token (image conditioning), or null for 1
 } ltx25_request;
 // All return 0 on success, 1 on error (see ltx25_dit_message), 2 when this request is not supported or does not fit:
-// use another engine.
+// use another engine. 3 is like 2, WSL2 only: a program that computes holds the memory, so do not load all weights.
+// WSL2: while another program keeps the card busy and its memory is full, a step can stop making progress for as long as
+// that program goes on. If the environment variable ED_LTX_STUCK_EXIT is set, the process then ends with that exit code.
 // memory_limit: most device memory the weights and buffers may use, 0 for no limit.
 ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, char* error, size_t error_size);
 int ltx25_dit_begin(ltx25_dit*, const ltx25_request*);

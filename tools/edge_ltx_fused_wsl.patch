@@ -1,0 +1,82 @@
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -982,7 +982,8 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+ // components that stay on the card (resident_bytes) leave of the memory limit.
+ void LTX2Pipeline::open_fused_dit(const ed_context_params_t& params, const ModelRuntime& runtime, size_t resident_bytes) {
+     const char* setting = std::getenv("ED_LTX_FUSED_DIT");
+-    const bool automatic = setting != nullptr && std::string_view(setting) == "auto";
++    fused_from_next_clip_ = setting != nullptr && std::string_view(setting) == "next";
++    const bool automatic  = setting != nullptr && (std::string_view(setting) == "auto" || fused_from_next_clip_);
+     if (setting == nullptr || (!automatic && std::atoi(setting) <= 0)) {
+         return;
+     }
+@@ -1058,7 +1059,10 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+         return context.shape().size() >= 2 && context.shape()[0] == 6144 && context.shape()[1] >= 1024;
+     };
+     const char* reason = nullptr;
+-    if (audio_length <= 0) {
++    crowded_ = fused_from_next_clip_;
++    if (crowded_) {
++        reason = "this clip got stuck on it";
++    } else if (audio_length <= 0) {
+         reason = "no audio";
+     } else if (frozen_audio_) {
+         reason = "audio conditioning";
+@@ -1089,7 +1093,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+         request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
+         // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
+         int status = ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
+-        if (status == 2) {
++        if (status == 2 || status == 3) {
+             // It may not fit because of what earlier clips left allocated (see the residency check in sample()).
+             diffusion_->ltx.free_cache_ctx_and_buffer();
+             diffusion_->free_compute_buffer();
+@@ -1102,6 +1106,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+         if (status == 2 && release_kept_parts()) {
+             status = ltx25_dit_begin(fused_dit_.get(), &request);
+         }
++        crowded_ = status == 3;
+         reason = ltx25_dit_message(fused_dit_.get());
+         if (status == 0) {
+             LOG_INFO("LTX fused denoiser: %s", reason);
+@@ -1200,6 +1205,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+     const bool fused = begin_fused_dit(init_latent, denoise_mask, video_positions, audio_length, frame_rate, sigmas,
+                                        *cond_context, *uncond_context);
+     const bool another_pass = params.hires_enabled && std::string_view(phase) == "base";
++    fused_from_next_clip_   = fused_from_next_clip_ && another_pass;
+     if (fused) {
+         diffusion_->release_params_after_phase();
+     }
+@@ -1244,7 +1250,9 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         const bool kept       = diffusion_->phase_params_staged();
+         size_t budget         = runtime_->phase_staging_budget_bytes() + (kept ? params_bytes : 0);
+         const size_t headroom = runtime_->phase_staging_headroom_bytes(measured_compute);
+-        const auto fits       = [&](size_t bytes) { return params_bytes <= bytes && headroom <= bytes - params_bytes; };
++        const auto fits       = [&](size_t bytes) {
++            return !crowded_ && params_bytes <= bytes && headroom <= bytes - params_bytes;
++        };
+         if (!fits(budget)) {
+             diffusion_->release_params_after_phase();
+             // Earlier clips can leave graph-cut tensors (streamed), a compute buffer (cancelled) and the audio VAE's
+@@ -1299,7 +1307,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+                          phase != nullptr ? phase : "base");
+                 ring = stream_through_ring(*diffusion_, phase_guard);
+             }
+-        } else {
++        } else if (!crowded_) {
+             LOG_INFO("LTX-2.3 %s phase staging skipped: weights %.2f GB + reserve %.2f GB exceed %.2f GB budget "
+                      "(compute %.2f GB)",
+                      phase != nullptr ? phase : "base",
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -102,6 +102,8 @@ private:
+     std::shared_ptr<LTXAVModel> diffusion_;
+     // The fused denoiser (ED_LTX_FUSED_DIT). Requests it does not support, or that do not fit, use diffusion_.
+     std::unique_ptr<ltx25_dit, decltype(&ltx25_dit_close)> fused_dit_{nullptr, ltx25_dit_close};
++    bool fused_from_next_clip_ = false;  // ED_LTX_FUSED_DIT=next: this process repeats a clip that got stuck on it
++    bool crowded_ = false;  // another program fills the card during this clip, so stream at once instead of staging first
+     std::shared_ptr<LTXVideoVAE> video_vae_;
+     std::shared_ptr<LTXV::LTXAudioVAERunner> audio_vae_;
+     std::shared_ptr<LTXVUpsampler::LatentUpsamplerRunner> latent_upscaler_;

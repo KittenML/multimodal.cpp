@@ -208,7 +208,7 @@ class RunnerPool {
   }
 
   void acquire(Lease& lease, const Model& model, const Precision& precision, const Device& device,
-               const json& offload, socket_t client, std::string_view& start) {
+               const json& offload, socket_t client, std::string_view& start, bool stuck = false) {
     const std::string key = model.id + ":" + precision.tag;
     std::unique_lock lock(mutex_);
     Slot& slot = *lease.slot;
@@ -280,6 +280,7 @@ class RunnerPool {
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
           options.environment["ED_LTX_KEEP_LOADED"] = "0";
+        if (stuck) options.environment["ED_LTX_FUSED_DIT"] = "next";
         // --device iphone: the runner runs in the phone's runner app (one model at a time); this router forwards to it.
         options.phone = device.phone;
         options.files_dir = files_dir_;
@@ -1832,9 +1833,13 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
                    lookup("code", "runner_error"), param);
 }
 
+// Sends the request once more, to a new runner, if the last one ended because the GPU got stuck. Otherwise returns null.
+using OpenAgain = std::function<std::shared_ptr<RunnerConnection>(httplib::Response&)>;
+
 void proxy_http(const httplib::Request& request, httplib::Response& response, const ForwardRequest& forward,
-                int port, std::shared_ptr<void> lease) {
+                int port, std::shared_ptr<void> lease, const OpenAgain& again = {}) {
     auto runner = open_runner(request, forward, port, response, false);
+    if (!runner && again) runner = again(response);
     if (!runner) return;
     // The client may ask for the next thing as soon as it has the last byte, so the lease ends before that byte is sent.
     runner->lease = std::move(lease);
@@ -1896,12 +1901,20 @@ void proxy_http(const httplib::Request& request, httplib::Response& response, co
 
     const auto type = upstream.get_header_value("Content-Type", "application/octet-stream");
     response.headers.erase("Content-Type");
-    auto deliver = [runner, size = chunked ? 0 : length](httplib::DataSink& sink) {
+    auto deliver = [runner, again, type, size = chunked ? 0 : length](httplib::DataSink& sink) {
         uint64_t passed = 0;
-        const bool whole = read_runner_body(*runner, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
-            if ((passed += n) == size) runner->lease.reset();
-            return sink.write(bytes, n);
-        });
+        const auto pass = [&](RunnerConnection& from) {
+            return read_runner_body(from, [&](const char* bytes, size_t n, uint64_t, uint64_t) {
+                if ((passed += n) == size) runner->lease.reset();
+                return sink.write(bytes, n);
+            });
+        };
+        bool whole = pass(*runner);
+        if (!whole && again && type.starts_with("text/event-stream")) {  // so far the client only has the steps of a video
+            httplib::Response failed;
+            const auto next = again(failed);
+            whole = next && next->response.status == 200 && pass(*next);
+        }
         if (whole) runner->lease.reset();
         return whole;
     };
@@ -2626,9 +2639,25 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       }
       downstream_stream->deferred = [&, pending = select(req, model), websocket](const auto& request, auto& response) mutable {
         respond(response, [&] {
-          auto upstream = acquire(pending);
-          if (websocket) proxy_websocket(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
-          else proxy_http(request, response, upstream.forward, upstream.port, std::move(upstream.lease));
+          auto* lease = pending.lease.get();  // acquire moves the pointer; the lease lasts until the last byte
+          const auto upstream = std::make_shared<SelectedRequest>(acquire(pending));
+          if (websocket) {
+            return proxy_websocket(request, response, upstream->forward, upstream->port, std::move(upstream->lease));
+          }
+          OpenAgain again;
+          if (pending.model->kind == "video") {
+            again = [&, lease, upstream](httplib::Response& failed) -> std::shared_ptr<RunnerConnection> {
+              const auto client = downstream_stream->socket();
+              if (!wire::is_socket_alive(client) || !lease->slot->runner || !runner_stuck(*lease->slot->runner)) return {};
+              std::cerr << runner_stuck_warning;
+              failed = httplib::Response{};
+              runners.acquire(*lease, *pending.model, *pending.precision, pending.device, offload, client,
+                              request_log.start, true);
+              request_log.runner_log = lease->log_path;
+              return open_runner(request, upstream->forward, lease->port, failed, false);
+            };
+          }
+          proxy_http(request, response, upstream->forward, upstream->port, std::move(upstream->lease), again);
         });
       };
     });
