@@ -283,10 +283,13 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       if (error) throw CliError(3, "could not remove " + dir.string(), error.message());
       if (fs::is_empty(dir.parent_path(), error) && !error) fs::remove(dir.parent_path(), error);
     } else {
+      DownloadOptions waiting;
+      waiting.progress = progress;
+      waiting.interrupted = interrupted;
       // An older release recorded this precision under its own model name; drop that record too.
       for (const auto& old : model->manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
-        remove_files(files_dir, {}, {}, old + "--" + precision.tag);
-      removed = remove_files(files_dir, precision.files, {}, key);
+        remove_files(files_dir, {}, {}, old + "--" + precision.tag, waiting);
+      removed = remove_files(files_dir, precision.files, {}, key, waiting);
     }
     if (options.json) {
       auto result = run_report(*model, precision, device, timings, nullptr);
@@ -370,8 +373,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       const auto ffmpeg = runner_ffmpeg_path();
       if (!ffmpeg_available(ffmpeg)) {
         throw CliError(5, "ffmpeg was not found at " + ffmpeg.string(),
-                       "restore the bundled executable at " + bundled_ffmpeg_path().string() +
-                       " or set MULTIMODAL_FFMPEG to an executable path");
+                       "install FFmpeg or set MULTIMODAL_FFMPEG to an executable path");
       }
     }
     if (!device.phone.empty()) {

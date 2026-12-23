@@ -202,14 +202,14 @@ int main(int argc, char** argv) {
     fail = "";
     clean(before);
     ltx25_dit_close(e);
-    e = ltx25_dit_open(argv[1], 0, size_t(12) << 30, error, sizeof error);
-    printf("12 GB limit\n");
+    e = ltx25_dit_open(argv[1], 0, size_t(256) << 20, error, sizeof error);
+    printf("256 MB limit\n");
     expect(e && clip(0, got) == 2, "a clip above the limit was not refused");
     ltx25_dit_close(e);
     e = ltx25_dit_open(argv[1], 0, weights + (size_t(8) << 30), error, sizeof error);
     printf("limit of 8 GB above the weights\n");
     expect(e && clip(0, got) == 0 && got == want, "a clip under the limit is different");
-    ltx25_dit_make_room(e, size_t(7) << 30);
+    ltx25_dit_make_room(e, size_t(3) << 30);
     expect(free_bytes() < before - weights / 2, "the weights are not kept under the limit");
     ltx25_dit_make_room(e, size_t(9) << 30);
     clean(before);

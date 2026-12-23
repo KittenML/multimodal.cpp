@@ -57,6 +57,9 @@
 #include "host.h"
 #include "media_fields.h"
 #include "metrics.h"
+#ifdef MM_GGML_MEDIA
+#include "photo_input.h"
+#endif
 #include "util.h"
 
 namespace beast = boost::beast;
@@ -637,22 +640,28 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
     if (p.prompt.empty() || p.prompt.size() > srv_.opt.max_input_chars || p.prompt.find('\0') != std::string::npos)
       return send_error(invalid("prompt", "expected nonempty text within the prompt limit"));
+    // The engines decode PNG.
+    // shortcut: converts on the request thread (at worst about 1 s for each 4096x4096 image); move it to the worker
+    // if the runner ever faces untrusted clients.
+    const auto picture = [](const std::string& text, std::string& out) {
+      return decode_media_reference(text, out) && vc::jpeg_to_png(out);
+    };
     if (const auto ref = body.find("image"); ref != body.end()) {
       if (task == "image" && ref->is_array()) {
+        if (ref->size() > 10) return send_error(invalid("image", "at most 10 reference images"));
         for (const auto& item : *ref) {
           std::string image;
-          if (!item.is_string() || !decode_media_reference(item.get_ref<const std::string&>(), image))
-            return send_error(invalid("image", "expected base64-encoded reference images in request order"));
+          if (!item.is_string() || !picture(item.get_ref<const std::string&>(), image))
+            return send_error(invalid("image", "expected base64-encoded PNG or JPEG images in request order"));
           p.image_references.push_back(std::move(image));
         }
-      } else if (!ref->is_string() || !decode_media_reference(ref->get_ref<const std::string&>(), p.reference)) {
-        return send_error(invalid("image", "expected a base64-encoded reference image"));
+      } else if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.reference)) {
+        return send_error(invalid("image", "expected a base64-encoded PNG or JPEG image of at most 4096 pixels a side"));
       }
     }
     if (const auto ref = body.find("end_image"); task == "video" && ref != body.end()) {
-      if (!ref->is_string() ||
-          !decode_media_reference(ref->get_ref<const std::string&>(), p.end_reference)) {
-        return send_error(invalid("end_image", "expected a base64-encoded end image for a video request"));
+      if (!ref->is_string() || !picture(ref->get_ref<const std::string&>(), p.end_reference)) {
+        return send_error(invalid("end_image", "expected a base64-encoded PNG or JPEG end image for a video request"));
       }
     }
     if (const auto ref = body.find("audio_reference"); task == "video" && ref != body.end()) {
@@ -1222,7 +1231,7 @@ void HttpSession::deliver_headers(const json& h) {
     active_ = false;
     log_done(500, "error", json{{"code", "encoder_unavailable"}});
     return send_error(vc::Error::make(MM_ERR_INTERNAL, 500, "encoder_unavailable",
-                                      "response_format " + format_ + " needs the server's encoder (ffmpeg), which failed"),
+                                      "response_format " + format_ + " needs FFmpeg, which failed; install it on the server or use wav"),
                       false);
   }
   begin_stream(ctype_);
@@ -1842,6 +1851,14 @@ void WsSession::on_audio_frame() {
                       websocket::close_code::bad_payload);
         p.segment_timestamps = true;
       }
+    }
+    if (auto control = cfg_.find("control"); control != cfg_.end() && !control->is_null()) {
+      const size_t limit = std::max<size_t>(4096, srv_.opt.max_input_chars);
+      if (!control->is_object() || control->dump().size() > limit)
+        return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_message",
+                                    "control must be a JSON object of at most " + std::to_string(limit) + " bytes", "control"),
+                    websocket::close_code::bad_payload);
+      p.control = *control;
     }
     p.request_id = rid_;
     t0_ = vc::now_ns();

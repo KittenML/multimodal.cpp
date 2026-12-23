@@ -1,0 +1,153 @@
+diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
+index cbc9a86..c802bc3 100644
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -143,6 +143,7 @@ public:
+     // global offload flag or the VAE-specific flag is set.
+     bool vae_offload_params_to_cpu() const { return offload_params_to_cpu_ || vae_offload_; }
+     void keep_text_encoder_and_vae_loaded() { text_encoder_offload_ = vae_offload_ = false; }
++    void count_resident_bytes(size_t bytes) { resident_bytes_total_ += bytes; }
+     bool auto_allocate() const { return auto_allocate_; }
+     bool auto_fit() const { return auto_fit_; }
+     bool free_params_immediately() const { return free_params_immediately_; }
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 8e431e2..af7b974 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -11,6 +11,7 @@
+ #include <limits>
+ #include <map>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ #include <unistd.h>
+@@ -509,13 +510,20 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+     const char* fused_setting = std::getenv("ED_LTX_FUSED_DIT");
+     if (fused_setting != nullptr && std::string_view(fused_setting) == "auto" && access("/dev/dxg", F_OK) != 0 &&
+         runtime.dit_offload_params_to_cpu() && runtime.auto_allocate()) {
+-        size_t needed = size_t{7} << 30;
++        size_t needed = size_t{7} << 30, kept = 0;
+         for (const char* part : {"model.diffusion_model", "text_encoders.llm", "first_stage_model", "audio_vae"}) {
+             if (has_prefix(loader, part)) {
+-                needed += estimate_ltx_materialized_component_bytes(runtime.backend(), loader, {part});
++                const size_t bytes = estimate_ltx_materialized_component_bytes(runtime.backend(), loader, {part});
++                needed += bytes;
++                kept += std::string_view(part) == "model.diffusion_model" ? 0 : bytes;
+             }
+         }
+-        if (needed <= budget) {
++        if (needed <= budget && ed_mapped_weights::enabled()) {
++            // The first clip uploads them from the mapped files, which is about five times faster than loading them here.
++            stage_and_keep_ = true;
++            remaining -= kept;
++            runtime.count_resident_bytes(kept);
++        } else if (needed <= budget) {
+             runtime.keep_text_encoder_and_vae_loaded();
+         }
+         LOG_INFO("LTX text encoder and VAEs %s: with the denoiser and a clip %.2f GB, budget %.2f GB",
+@@ -523,19 +531,19 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+                  needed / (1024.0 * 1024.0 * 1024.0),
+                  budget / (1024.0 * 1024.0 * 1024.0));
+     }
+-    const bool text_offload = runtime.clip_offload_params_to_cpu() ||
++    const bool text_offload = stage_and_keep_ || runtime.clip_offload_params_to_cpu() ||
+         runtime.plan_component_offload(loader,
+                                        std::vector<std::string>{"text_encoders.llm",
+                                                                 "text_embedding_projection"},
+                                        remaining);
+-    const bool video_vae_offload = runtime.vae_offload_params_to_cpu() ||
++    const bool video_vae_offload = stage_and_keep_ || runtime.vae_offload_params_to_cpu() ||
+         runtime.plan_component_offload(loader, "first_stage_model", remaining);
+-    const bool audio_vae_offload = runtime.vae_offload_params_to_cpu() ||
++    const bool audio_vae_offload = stage_and_keep_ || runtime.vae_offload_params_to_cpu() ||
+         (has_audio_vae_ && runtime.plan_component_offload(loader,
+                                                           std::vector<std::string>{"audio_vae",
+                                                                                    "vocoder"},
+                                                           remaining));
+-    const bool latent_upscaler_offload = runtime.vae_offload_params_to_cpu() ||
++    const bool latent_upscaler_offload = (!stage_and_keep_ && runtime.vae_offload_params_to_cpu()) ||
+         (latent_upscaler_loader &&
+          runtime.plan_component_offload(*latent_upscaler_loader, "", remaining));
+     diffusion_offload_ = diffusion_offload;
+@@ -1006,6 +1014,22 @@ void LTX2Pipeline::make_room_beside_fused_dit(const ed_video_generation_params_t
+     ltx25_dit_make_room(fused_dit_.get(), std::max(text, decode) + (size_t{1} << 30));
+ }
+ 
++// Another program has taken memory, or a clip needs more than usual: the parts that were to stay leave the card and are
++// loaded for each clip from now on.
++bool LTX2Pipeline::release_kept_parts() {
++    if (!std::exchange(parts_kept_, false)) {
++        return false;
++    }
++    LOG_WARN("LTX text encoder and VAEs do not fit beside this clip and other programs, they are loaded per clip from now on");
++    text_offload_ = true;
++    conditioner_->release_params_after_phase();
++    video_vae_->release_params_after_phase();
++    if (audio_vae_) {
++        audio_vae_->release_params_after_phase();
++    }
++    return true;
++}
++
+ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+                                    const sd::Tensor<float>& denoise_mask,
+                                    const sd::Tensor<float>& video_positions,
+@@ -1063,6 +1087,9 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+             conditioner_->llm->free_cache_ctx_and_buffer();
+             status = ltx25_dit_begin(fused_dit_.get(), &request);
+         }
++        if (status == 2 && release_kept_parts()) {
++            status = ltx25_dit_begin(fused_dit_.get(), &request);
++        }
+         reason = ltx25_dit_message(fused_dit_.get());
+         if (status == 0) {
+             LOG_INFO("LTX fused denoiser: %s", reason);
+@@ -1216,6 +1243,7 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+             // The text encoder also keeps its graph-cut chunks (per-layer hidden states, about 600 MiB) for the next
+             // prompt. compute() has already copied its result to the host, so nothing in this request reads them.
+             conditioner_->llm->free_cache_ctx_and_buffer();
++            release_kept_parts();
+             budget = runtime_->phase_staging_budget_bytes();
+         }
+         // The segments were planned for the memory that was free when the model was opened, and another program can have
+@@ -1745,7 +1773,18 @@ ed_status_t LTX2Pipeline::generate_video(const ed_video_generation_params_t* par
+     }
+     // A clip that fails or is cancelled takes the fused denoiser's weights off the card.
+     std::unique_ptr<ltx25_dit, decltype(&ltx25_dit_release)> drop_on_failure(fused_dit_.get(), ltx25_dit_release);
++    if (std::exchange(stage_and_keep_, false)) {
++        text_offload_ = false;
++        parts_kept_   = true;
++        if (!(conditioner_->stage_params_for_phase() && video_vae_->stage_params_for_phase() &&
++              (audio_vae_ == nullptr || audio_vae_->stage_params_for_phase()))) {
++            release_kept_parts();
++        }
++    }
+     make_room_beside_fused_dit(*params);
++    if (runtime_->live_free_bytes() < runtime_->phase_staging_headroom_bytes()) {
++        release_kept_parts();
++    }
+     const int64_t seed = resolve_seed(params->seed);
+     rng_->manual_seed(seed);
+     Latents latents;
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index 104a0b0..65f9621 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -85,6 +85,8 @@ private:
+     bool has_video_vae_encoder_ = false;
+     bool diffusion_offload_ = false;
+     bool text_offload_ = false;
++    bool stage_and_keep_ = false;  // the first clip stages the text encoder and the VAEs, and they stay
++    bool parts_kept_ = false;      // they are on the card
+     // The compute buffer measured for the last clip, and all it depends on: building the graph to measure it takes 0.25 s.
+     struct MeasuredCompute {
+         std::vector<int64_t> latent;
+@@ -132,6 +134,7 @@ private:
+                          std::string* error);
+     void open_fused_dit(const ed_context_params_t& params, const ModelRuntime& runtime, size_t resident_bytes);
+     void make_room_beside_fused_dit(const ed_video_generation_params_t& params);
++    bool release_kept_parts();
+     size_t between_passes_bytes(const sd::Tensor<float>& latent, size_t compute_bytes);
+     bool begin_fused_dit(const sd::Tensor<float>& init_latent,
+                          const sd::Tensor<float>& denoise_mask,

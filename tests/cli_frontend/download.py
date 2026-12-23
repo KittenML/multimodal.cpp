@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -69,6 +70,9 @@ def main(executable):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if mode == "hold" and not release_held.is_set():
+                held.set()
+                release_held.wait(20)
             if self.path != resolve or mode == "missing":
                 status = 404
             elif mode == "gate header":
@@ -83,10 +87,6 @@ def main(executable):
                 status = 401
             elif authorization not in (None, "Bearer loopback-test-token"):
                 status, body = 403, b"Permission denied for wrong-loopback-token"
-            elif mode == "hold" and not release_held.is_set():
-                held.set()
-                release_held.wait(20)
-                status, body = 200, payload
             elif mode == "bad checksum":
                 status, body = 200, b"bad"
             elif mode == "resume" and byte_range == "bytes=19-":
@@ -248,6 +248,33 @@ def main(executable):
                     pulling.kill()
                     pulling.wait()
                 assert pulling.returncode == 0 and dest.read_bytes() == payload, error
+
+                # `run` of a model that is ready does not wait for that download either.
+                held.clear()
+                release_held.clear()
+                pulling = subprocess.Popen([executable, "pull", "fixture-other"], env={**env, "HF_TOKEN": token},
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    assert held.wait(10), "the pull did not start"
+                    assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", code=4, timeout=8).stderr
+                    dest.write_bytes(payload)  # A new time: the file is checked again, so this one waits.
+                    waiting = subprocess.Popen([executable, "run", "fixture-one", "Hello"], env={**env, "HF_TOKEN": token},
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    try:
+                        waiting.wait(2)
+                        raise AssertionError("a changed file was not checked")
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if os.name != "nt":  # Ctrl-C ends an `rm` that waits for the download of its own model.
+                        removing = subprocess.Popen([executable, "rm", "fixture-other"], env=env, stderr=subprocess.PIPE, text=True)
+                        time.sleep(1)
+                        assert removing.poll() is None, "rm did not wait for the download"
+                        removing.send_signal(signal.SIGINT)
+                        assert "waiting for another download" in removing.communicate(timeout=5)[1] and removing.returncode == 130
+                finally:
+                    release_held.set()
+                    pulling.wait(20)
+                assert waiting.wait(20) == 4 and pulling.returncode == 3
 
                 # A pull that fails gives up its claim, and keeps the reference of an earlier pull of the same model.
                 cli("pull", "fixture-two")

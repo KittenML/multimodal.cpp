@@ -38,6 +38,11 @@ int main(int argc, char** argv) {
       for (const auto& alias : model->aliases) {
         require(catalog.find(alias) == model, "alias lookup failed for " + alias);
       }
+      for (const auto& [role, input] : model->inputs.items()) {
+        const auto types = input.value("types", json::array()).dump();
+        require(types.find("png") == std::string::npos || types.find("jpeg") != std::string::npos,
+                model->id + " refuses a photo as '" + role + "'");
+      }
     }
     require(!catalog.find("no-such-model"), "unknown model lookup succeeded");
     require(!find(catalog, "kokoro").precisions.contains("q8_0"),
@@ -154,9 +159,12 @@ int main(int argc, char** argv) {
         {"ED_LTX_COMPACT_MODULATION", "1"},
         {"ED_LTX_FUSED_DIT", "auto"},
     });
-    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+    require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
+            "LTX CUDA runner environment should keep the denoiser on the GPU between steps and use the fused one");
+    cuda_env.insert({"ED_LTX_KEEP_LOADED", "1"});
+    for (const auto* tag : {"q8_0", "bf16"})
       require(mm::runner_environment(ltx.precisions.at(tag), "cuda", path) == cuda_env,
-              "LTX CUDA runner environment should keep the denoiser on the GPU between steps and use the fused one");
+              "LTX Q8_0 and BF16 should also keep every part loaded on a card that can hold them");
 #ifndef _WIN32
     setenv("ED_LTX_FUSED_DIT", "0", 1);
     require(mm::runner_environment(ltx_q8, "cuda", path).at("ED_LTX_FUSED_DIT") == "0",
@@ -181,6 +189,9 @@ int main(int argc, char** argv) {
     require(mm::runner_config(ltx, ltx_bf16, "cuda", path).at("models").at(0).at("options") == cuda_bf16_options,
             "LTX CUDA BF16 should budget all free VRAM, not a fixed 23.3 GB");
     require(mm::memory_gb(ltx_bf16, "cuda") == 37.8193359375, "LTX CUDA BF16 memory should be the measured peak");
+    require(mm::memory_gb(ltx_q4, "cuda") == 13.63 && mm::minimum_memory_gb(ltx_q4, "cuda") == 6.75,
+            "LTX Q4_K streams on CUDA, so it runs with less free memory than its peak");
+    require(mm::minimum_memory_gb(ltx_bf16, "cuda") == mm::memory_gb(ltx_bf16, "cuda"), "without a minimum the peak counts");
     const json metal_options{{"threads", 6}, {"max_vram_gb", 6.0}, {"dit_offload", true},
                              {"vae_offload", true}, {"text_encoder_offload", true},
                              {"mapped_weights", true}, {"dit_segment_mb", 600}};

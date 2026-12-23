@@ -26,6 +26,7 @@ static int fails = 0;
 
 #ifdef MM_TEST_EDGE_MP4
 #include <edge-dit.h>
+#include <future>
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -33,7 +34,8 @@ extern "C" {
 }
 
 namespace vc {
-std::string encode_edge_mp4(const ed_video_t& video, int width, int height, int fps, bool include_audio);
+std::string encode_edge_mp4(ed_video_t video, int width, int height, int fps, bool include_audio,
+                            std::shared_future<ed_video_t> complete = {});
 }
 
 // Chrome guesses the colours unless all four tags are set, so the file must say BT.709 and hold BT.709 values.
@@ -80,6 +82,12 @@ static void edge_mp4_test() {
   ed_video_t video{&frame, 1, stereo, 48000 / fps, 2, 48000};
   for (const bool include_audio : {false, true}) {
     const auto encoded = vc::encode_edge_mp4(video, side, side, fps, include_audio);
+    // The sound arrives after the frames: the same file.
+    std::promise<ed_video_t> complete;
+    auto early = std::async(std::launch::async, vc::encode_edge_mp4, ed_video_t{&frame, 1}, side, side, fps, include_audio,
+                            complete.get_future().share());
+    complete.set_value(video);
+    CHECK(early.get() == encoded);
     std::vector<uint8_t> bytes(encoded.size());
     const int size = av_base64_decode(bytes.data(), encoded.c_str(), static_cast<int>(bytes.size()));
     CHECK(size > 8);

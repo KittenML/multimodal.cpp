@@ -7,6 +7,7 @@
 // helper pool (GPL-isolated). Changes only through the layout file's log.
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -65,6 +66,89 @@ inline std::string request_language(std::string name, const std::string& default
     if (name == tag || name == primary || (name.size() == 1 && name.front() == prefix)) return std::string(1, prefix);
   }
   return {};
+}
+
+// The line with every sentence on a line of its own, which the phonemizer reads one by one. A dot that may belong to an
+// abbreviation ("St. Louis", "5 p.m. The", "J. Smith") ends no sentence.
+inline std::string sentence_lines(std::string_view line) {
+  constexpr std::string_view marks[] = {".", "!", "?", "\u2026", "\u3002", "\uff01", "\uff1f", "\u0964"};
+  constexpr std::string_view closers[] = {"\"", "'", ")", "]", "\u201d", "\u2019", "\u00bb", "\u300d", "\u300f"};
+  const auto match = [](const auto& list, std::string_view text) {
+    for (const std::string_view entry : list)
+      if (text.starts_with(entry)) return entry.size();
+    return size_t(0);
+  };
+  const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c & 0x80); };
+  std::string out;
+  size_t word = 0;
+  for (size_t i = 0; i < line.size();) {
+    const size_t mark = match(marks, line.substr(i));
+    if (!mark) {
+      if (line[i] == ' ') word = i + 1;
+      out += line[i++];
+      continue;
+    }
+    const auto before = line.substr(word, i - word);
+    size_t end = i + mark;
+    for (size_t more; (more = match(marks, line.substr(end))) || (more = match(closers, line.substr(end)));) end += more;
+    const bool dot = line.substr(i, end - i).find_first_not_of(".\"')]") == std::string_view::npos;
+    const bool wide = mark == 3 && line.substr(i, mark) != "\u2026";  // these need no space after them
+    const auto next = line.find_first_not_of(' ', end);
+    out += line.substr(i, end - i);
+    i = end;
+    if (next == std::string_view::npos || (!wide && next == end) || (line[next] >= 'a' && line[next] <= 'z')) continue;
+    if (dot && line[next] >= '0' && line[next] <= '9') continue;
+    if (dot && std::any_of(before.begin(), before.end(), letter)) {
+      const auto first = before.find_first_not_of("\"'([");
+      const auto name = first == std::string_view::npos ? before : before.substr(first);
+      const bool capital = name[0] >= 'A' && name[0] <= 'Z';
+      if ((name.size() == 1 && name != "I") || (capital && name.size() > 1 && name.size() <= 4) ||
+          name.find('.') != std::string_view::npos ||
+          (name.find_first_of("aeiouyAEIOUY") == std::string_view::npos &&
+           std::none_of(name.begin(), name.end(), [](char c) { return c & 0x80; })))
+        continue;
+    }
+    out += '\n';
+    word = i = next;
+  }
+  return out;
+}
+
+// The pieces of a live stream, which plays while it is made, from the sentences of each line of the text. The first piece
+// is the first sentence, or as many as it takes for every later piece to be ready before the ones made so far have
+// played, wherever speech is made at least twice as fast as it plays: size / 2 <= made - (made - first) / 2. Kokoro is
+// weak on very short pieces, so they have 40 phonemes or more, and the last one of a line 20.
+inline std::vector<std::string> stream_pieces(std::vector<std::vector<std::string>> lines) {
+  std::erase_if(lines, [](const auto& line) { return line.empty(); });  // "---" has nothing to say
+  const auto phonemes = [](std::string_view text) {
+    return size_t(std::count_if(text.begin(), text.end(), [](char c) { return (c & 0xC0) != 0x80; }));
+  };
+  std::vector<std::string> pieces;
+  const size_t starts = lines.empty() ? 0 : lines.front().size();
+  for (size_t start = 1; start <= starts; ++start) {
+    bool in_time = true;
+    size_t first = 0, made = 0;
+    pieces.clear();
+    for (const auto& line : lines) {
+      for (size_t i = 0; i < line.size();) {
+        std::string piece = line[i++];
+        size_t size = phonemes(piece), taken = 1;
+        for (; i < line.size(); ++taken) {
+          const size_t joined = size + 1 + phonemes(line[i]);
+          const bool needed = size < 40 || (!first && taken < start) || (i + 1 == line.size() && phonemes(line[i]) < 20);
+          if (joined > 510 || (!needed && (!first || joined > made + first))) break;
+          piece += ' ' + line[i++];
+          size = joined;
+        }
+        in_time = in_time && (!first || size <= made + first);
+        made += size;
+        if (!first) first = size;
+        pieces.push_back(std::move(piece));
+      }
+    }
+    if (in_time) break;
+  }
+  return pieces;
 }
 
 // KModel semantics: ids = [0] + [vocab[p] for p in phonemes if p in vocab] + [0]; style row = len(phonemes) - 1

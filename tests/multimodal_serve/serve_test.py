@@ -96,6 +96,8 @@ def write_manifests(catalog):
         if model == "whisper":
             for field in ("memory_gb", "memory_by_backend"):
                 del manifest["precisions"]["q8_0"][field]
+        if model == "ltx":
+            manifest["precisions"]["q8_0"]["runner_env"] = {"ED_LTX_KEEP_LOADED": "1"}
         (catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
@@ -391,6 +393,12 @@ def oversize(router):
     print("models above a 0.5 GB budget load alone instead of failing with memory_limit")
 
 
+def keep_loaded(router, value):
+    expect_ok(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}))
+    assert (router.state / "keep-loaded").read_text() == value
+    print(f"the runner started with ED_LTX_KEEP_LOADED={value}")
+
+
 def streaming(router):
     speech(router)
     for content, mime, first, last in (
@@ -646,17 +654,10 @@ def ps_stop(router):
     cli = lambda *args, **kwargs: router_cli(router, *args, **kwargs)
     loaded = lambda: expect_ok(router.request("/v1/models/loaded"))["data"]
 
-    def settled():
-        # A request's lease is released just after its last byte reaches the client.
-        deadline = time.monotonic() + 3
-        while loaded()[0]["state"] != "idle" and time.monotonic() < deadline:
-            time.sleep(0.02)
-        return loaded()
-
     key = VOICE + ":q8_0"
     assert loaded() == [] and cli("ps") == "No models loaded.\n"
     first = speech(router)
-    [model] = settled()
+    [model] = loaded()
     assert model["id"] == key and model["state"] == "idle", model
     assert model["memory_gb"] > 0 and 0 < model["expires_in"] <= 300, model
     assert key in cli("ps") and json.loads(cli("ps", "--json"))["data"][0]["id"] == key
@@ -672,7 +673,13 @@ def ps_stop(router):
             (router.state / "release").touch()
         assert response.read() == b"last", "stop interrupted a request"
 
-    settled()
+    # A model is idle as soon as a client has the whole answer, of a known length or in chunks.
+    for _ in range(200):
+        speech(router)
+        assert loaded()[0]["state"] == "idle", "a finished request kept the model busy"
+        with closing(router.stream("pcm")) as conn:
+            assert conn.getresponse().read() == b"firstlast"
+        assert loaded()[0]["state"] == "idle", "a finished stream kept the model busy"
     assert cli("stop", "test-voice:q8_0") == f"Stopped {key}.\n"  # an alias names the same model
     assert loaded() == [] and not router.healthy(first["port"]), "stop left the runner running"
     assert cli("stop", VOICE) == f"{VOICE} is not loaded.\n"
@@ -722,6 +729,30 @@ def image_form(router):
     generated = expect_ok(router.request(IMAGES, {"model": "flux", "prompt": "kite", "size": "auto"}))
     assert generated["request"] == {"model": "fake-image", "prompt": "kite"}, generated
     print("Image edit uploads reach the runner as JSON")
+
+
+def client_gone(router):
+    speech(router)
+    conn = http.client.HTTPConnection("127.0.0.1", router.port, timeout=0.5)
+    with closing(conn):
+        conn.request("POST", SPEECH, json.dumps({"model": VOICE, "input": "slow"}),
+                     {"Content-Type": "application/json"})
+        try:
+            conn.getresponse()
+        except socket.timeout:
+            pass
+        else:
+            raise AssertionError("the runner answered before the client left")
+    try:
+        deadline = time.monotonic() + 3
+        while "status=499" not in router.log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        log = router.log.read_text()
+    finally:
+        (router.state / "release").touch()
+    assert "status=499" in log and "status=503" not in log, log
+    speech(router)
+    print("A client that left before the reply was logged as 499, not as a runner failure")
 
 
 def ws_frame(stream):
@@ -810,6 +841,8 @@ def main():
         "lru": (lru, ["--max-memory", "3GB"], {}),
         "budget": (budget, ["--max-memory", "2.5GB"], {}),
         "oversize": (oversize, ["--max-memory", "0.5GB"], {}),
+        "keep_alone": (lambda router: keep_loaded(router, "1"), ["--max-memory", "0.5GB"], {}),
+        "keep_shared": (lambda router: keep_loaded(router, "0"), ["--max-memory", "100GB"], {}),
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {}),
         "overload": (overload, [], {"queue_limit": 24}),
@@ -825,9 +858,13 @@ def main():
         "ps_stop_zero": (ps_stop_zero, ["--keep-alive", "0"], {}),
         "ps_stop_loading": (ps_stop_loading, [], {}),
         "ps_other_server": (ps_other_server, [], {}),
+        "client_gone": (client_gone, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
     }
     check, args, options = checks[case]
+    if case == "ps_stop" and hasattr(os, "sched_setaffinity"):
+        # On one core the client often goes on before the router does, which shows what is still busy after an answer.
+        os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     release = json.loads(Path(release_file).read_text())
     # Keep the nested cache fixture paths within the Windows path limit.
     with tempfile.TemporaryDirectory(prefix="mm-serve-") as temp:

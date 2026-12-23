@@ -670,7 +670,7 @@ void set_offload(json& entry, const json& offload, const Device& device) {
 
 void warn_low_memory(const Model& model, const Precision& precision, const Device& device, const std::string& offload,
                      std::string_view display_id) {
-  const auto required = memory_gb(precision, device.backend);
+  const auto required = minimum_memory_gb(precision, device.backend);
   if ((!offload.empty() && offload != "none") || required <= 0) return;
   const auto free = device.backend == "cuda" ? cuda_memory(device.index)
                   : device.backend == "rocm" ? rocm_memory(device.index) : std::nullopt;
@@ -679,7 +679,7 @@ void warn_low_memory(const Model& model, const Precision& precision, const Devic
   const auto preferred = default_precision(model, device.backend);
   std::vector<std::string> alternatives;
   for (const auto& [tag, candidate] : model.precisions) {
-    const auto estimate = memory_gb(candidate, device.backend);
+    const auto estimate = minimum_memory_gb(candidate, device.backend);
     if (estimate > 0 && estimate <= *free && contains(candidate.backends, device.backend)) {
       if (tag == preferred) alternatives.insert(alternatives.begin(), id + ":" + tag + " (default)");
       else alternatives.push_back(id + ":" + tag);
