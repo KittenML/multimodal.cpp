@@ -68,7 +68,11 @@
     "VieNeu-TTS-v3-Turbo-GGUF/rocm/NOTICE.md": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
     "VieNeu-TTS-v3-Turbo-GGUF/rocm/tokenizer.json": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
     "VieNeu-TTS-v3-Turbo-GGUF/rocm/vieneu-hip.gguf": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
-    "VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin": "e8bb203b28c6eb2880fa68faf66046eccc781eb1"
+    "VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
+    "WeSpeaker-ResNet34-LM-GGUF/LICENSE": "564e10216a156fa3ca6b8b033b25e5a7690c2a66",
+    "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-bf16.gguf": "564e10216a156fa3ca6b8b033b25e5a7690c2a66",
+    "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f16.gguf": "564e10216a156fa3ca6b8b033b25e5a7690c2a66",
+    "WeSpeaker-ResNet34-LM-GGUF/wespeaker-resnet34-lm-f32.gguf": "564e10216a156fa3ca6b8b033b25e5a7690c2a66"
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
