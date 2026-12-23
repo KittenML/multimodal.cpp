@@ -395,7 +395,9 @@ class Graph {
         // F16); everything else computes in FP32.
         const auto* weight = node->src[0];
         const bool stored = gpu && weight->op == GGML_OP_NONE;
-        if (!(stored && weight->type == GGML_TYPE_F16))
+        // The VAE's attention asks for BF16 products of its activations itself.
+        const bool asked = !stored && ggml_prec_get_acc(node) == GGML_PREC_BF16 && node->src[1]->type == GGML_TYPE_BF16;
+        if (!asked && !(stored && weight->type == GGML_TYPE_F16))
           ggml_prec_set_acc(node, stored && weight->type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
       }
       // Attention only: the F16-sum matmul kernel was slower than the stock one on an L4.

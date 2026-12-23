@@ -166,9 +166,17 @@ class VaeGraph {
     auto* query = projection(rows, name + ".to_q");
     auto* key = projection(rows, name + ".to_k");
     auto* value = projection(rows, name + ".to_v");
-    auto* scores = ggml_mul_mat(context_, key, query);
+    // Fused: the two N x N products run on 16-bit tensor cores with FP32 sums, as the publisher's attention does; N is
+    // 16384 for a 1024 picture, so they are most of the block.
+    const auto operand = [&](ggml_tensor* t) { return fused_ ? ggml_cast(context_, t, GGML_TYPE_BF16) : t; };
+    const auto product = [&](ggml_tensor* a, ggml_tensor* b) {
+      auto* result = ggml_mul_mat(context_, operand(a), operand(b));
+      if (fused_) ggml_prec_set_acc(result, GGML_PREC_BF16);
+      return result;
+    };
+    auto* scores = product(key, query);
     auto* probabilities = ggml_soft_max_ext(context_, scores, nullptr, 1.0f / std::sqrt(float(channels)), 0.0f);
-    auto* attended = ggml_mul_mat(context_, ggml_cont(context_, ggml_transpose(context_, value)), probabilities);
+    auto* attended = product(ggml_cont(context_, ggml_transpose(context_, value)), probabilities);
     auto* projected = projection(attended, name + ".to_out.0");
     auto* maps = ggml_reshape_3d(context_, projected, channels, width, height);
     if (!fused_) return ggml_add(context_, input, spatial_first(maps));
