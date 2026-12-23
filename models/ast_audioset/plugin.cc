@@ -8,6 +8,7 @@
 #include "../../core/src/registry/json_lite.h"
 #include "vc/model.h"
 #include "vc/platform.h"
+#include "vc/platform/cpu_features.h"
 #include "vc/registry.h"
 
 #include <algorithm>
@@ -20,11 +21,39 @@
 #include <new>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
+#ifdef __linux__
+#include <sched.h>
+#endif
+
 namespace {
+
+// One thread per physical core this process may run on, up to 16. Many cloud and ARM CPUs have one thread per core,
+// where half the logical count would leave half of them idle. shortcut: a cgroup CPU quota without a CPU set is not
+// read; set the threads option there.
+int default_threads() {
+  int threads = static_cast<int>(std::thread::hardware_concurrency() / 2);
+#ifdef __linux__
+  cpu_set_t cpus;
+  if (sched_getaffinity(0, sizeof(cpus), &cpus) == 0) {
+    const std::vector<int>& core_of = vc::platform::cpu_topology().core_of;
+    std::set<int> cores;
+    int listed = 0;
+    for (int cpu = 0; cpu < static_cast<int>(core_of.size()); ++cpu) {
+      if (!CPU_ISSET(cpu, &cpus)) continue;
+      cores.insert(core_of[cpu]);
+      ++listed;
+    }
+    // A container that reports its own CPU count can allow CPUs the topology does not list.
+    threads = listed == CPU_COUNT(&cpus) ? static_cast<int>(cores.size()) : std::min(threads, CPU_COUNT(&cpus));
+  }
+#endif
+  return std::clamp(threads, 1, 16);
+}
 
 using vc::Status;
 using mm_ast::kSampleRate;
@@ -270,7 +299,7 @@ class Plugin final : public vc::ModelPlugin {
     if (!vc::json::parse(ctx.options_json, &options, &error) || !options.is_object()) {
       return Status::Error(MM_ERR_INVALID_ARGUMENT, "AST options must be a JSON object", "options");
     }
-    int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 16u));
+    int threads = default_threads();
     const auto* count = options.get("threads");
     const auto* attention = options.get("attention");
     if (options.obj.size() != static_cast<size_t>((count != nullptr) + (attention != nullptr))) {
