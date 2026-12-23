@@ -63,7 +63,20 @@ The same seed gives a different picture than diffusers or stable-diffusion.cpp: 
 
 ## Precision
 
-`f32`, `bf16`, `f16`, `q8_0` and `q4_k` change the image transformer; the text encoder and VAE stay BF16. CUDA defaults to BF16, the publisher's precision. On a GPU, `q8_0` stays as close to the publisher's pictures as BF16 at about the same speed with 4 GiB less device memory; `q4_k` changes pictures visibly.
+Every precision changes the image transformer only; the text encoder and VAE stay BF16. `bf16`, the publisher's precision, is the default.
+
+| `--precision` | On an NVIDIA L4 |
+| --- | --- |
+| `bf16`, `f16` | About the publisher's pictures. |
+| `f32` | Needs more than a 24 GB card unless the text encoder is streamed, which the catalog does; several times slower. |
+| `fp8` | The publisher's FP8 file. The fastest choice, with about 3.5 GiB less device memory. |
+| `nvfp4` | The publisher's NVFP4 file. About 6 GiB less device memory, but slower than BF16 without FP4 tensor cores, and pictures change more. |
+| `q8_0` | As close to the publisher's pictures as `bf16`, about 4 GiB less device memory, a little slower. |
+| `q6_k`, `q5_k`, `q5_1`, `q5_0` | Pictures change somewhat. |
+| `q4_k`, `q4_1`, `q4_0`, `q3_k` | Pictures change visibly. |
+| `q2_k` | Broken: distorted faces and misspelt text. |
+
+ROCm is supported for `bf16` on gfx1100 cards such as the Radeon RX 7900 XTX.
 
 ## Conversion
 

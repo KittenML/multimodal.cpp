@@ -110,7 +110,6 @@
   "precisions": {
     "f32": {
       "backends": [
-        "cpu",
         "cuda"
       ],
       "default_on": [],
@@ -119,7 +118,7 @@
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 17.8,
+      "memory_gb": 16.5,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -140,12 +139,6 @@
           "threads": 6
         },
         "$backend": {
-          "cpu": {
-            "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:half-hardware-16"
-            }
-          },
           "cuda": {
             "options": {
               "stream_text": true,
@@ -159,18 +152,19 @@
     },
     "bf16": {
       "backends": [
-        "cpu",
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 16.4,
+      "memory_gb": 15.5,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -191,20 +185,21 @@
           "threads": 6
         },
         "$backend": {
-          "cpu": {
+          "rocm": {
             "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:half-hardware-16"
+              "device": "ROCm0"
             }
           }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ]
     },
     "f16": {
       "backends": [
-        "cpu",
         "cuda"
       ],
       "default_on": [],
@@ -213,7 +208,7 @@
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 16.4,
+      "memory_gb": 14.4,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -232,14 +227,74 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "fp8": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-fp8.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 12.1,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "bf16",
+          "quant": "fp8"
         },
-        "$backend": {
-          "cpu": {
-            "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:half-hardware-16"
-            }
-          }
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-fp8.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "nvfp4": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-nvfp4.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 9.5,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "bf16",
+          "quant": "nvfp4"
+        },
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-nvfp4.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
         }
       },
       "memory_gb_source": "measured",
@@ -247,18 +302,15 @@
     },
     "q8_0": {
       "backends": [
-        "cpu",
         "cuda"
       ],
-      "default_on": [
-        "cpu"
-      ],
+      "default_on": [],
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q8_0.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 12.5,
+      "memory_gb": 11.2,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -277,14 +329,142 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "q6_k": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q6_k.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 10.2,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "fp32",
+          "quant": "q6_k"
         },
-        "$backend": {
-          "cpu": {
-            "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:half-hardware-16"
-            }
-          }
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q6_k.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "q5_k": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_k.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 9.7,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "fp32",
+          "quant": "q5_k"
+        },
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_k.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "q5_1": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_1.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 9.9,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "fp32",
+          "quant": "q5_1"
+        },
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_1.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "q5_0": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_0.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 10.8,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "fp32",
+          "quant": "q5_0"
+        },
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_0.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
         }
       },
       "memory_gb_source": "measured",
@@ -292,7 +472,6 @@
     },
     "q4_k": {
       "backends": [
-        "cpu",
         "cuda"
       ],
       "default_on": [],
@@ -301,7 +480,7 @@
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
       ],
-      "memory_gb": 10.8,
+      "memory_gb": 9.5,
       "server_config": {
         "name": "flux-2-klein-4b",
         "backend": "flux2-klein",
@@ -320,14 +499,142 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "q4_1": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_1.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 10.6,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "fp32",
+          "quant": "q4_1"
         },
-        "$backend": {
-          "cpu": {
-            "options": {
-              "device": "CPU",
-              "threads": "$cpu_limit:half-hardware-16"
-            }
-          }
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_1.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "q4_0": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_0.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 9.2,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "fp32",
+          "quant": "q4_0"
+        },
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_0.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "q3_k": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q3_k.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 9.9,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "fp32",
+          "quant": "q3_k"
+        },
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q3_k.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
+        }
+      },
+      "memory_gb_source": "measured",
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+    },
+    "q2_k": {
+      "backends": [
+        "cuda"
+      ],
+      "default_on": [],
+      "files": [
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q2_k.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+        "FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+      ],
+      "memory_gb": 8.4,
+      "server_config": {
+        "name": "flux-2-klein-4b",
+        "backend": "flux2-klein",
+        "max_inflight": 1,
+        "queue_timeout_ms": 600000,
+        "identity": {
+          "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+          "dtype": "fp32",
+          "quant": "q2_k"
+        },
+        "assets": {
+          "diffusion": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q2_k.gguf",
+          "text": "$file:FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
+          "vae": "$file:FLUX.2-Klein-4B-GGUF/flux2-vae.gguf"
+        },
+        "options": {
+          "device": "CUDA0",
+          "threads": 6
         }
       },
       "memory_gb_source": "measured",
