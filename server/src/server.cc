@@ -61,6 +61,7 @@
 #include "photo_input.h"
 #endif
 #include "util.h"
+#include "voice_detector.h"
 
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -108,6 +109,7 @@ struct Options {
   bool check_config = false;      // load every model, print /v1/models, exit (0 = the config is deployable)
   bool exit_on_device_lost = true;  // sticky device error -> unhealthy, drain, exit 75 (the supervisor restarts us)
   std::string lanes_json;           // default lanes.json for engines without one; "auto" = next to the binary
+  std::string voice_detector;       // the packaged weights for vad
 };
 
 struct Metrics {
@@ -151,7 +153,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   void speech();
   void transcriptions();
   void transcribe_files(vc::AsrParams p, const std::vector<const vc::Part*>& files);
-  vc::Error decode_upload(const vc::Part& file, std::vector<float>* pcm, double* source_s);
+  vc::Error decode_upload(const vc::Part& file, vc::AsrParams* p);
   void cancel_backend(int reason);
 #ifdef MM_GGML_MEDIA
   void generate_media(std::string_view task, bool requires_reference);
@@ -967,7 +969,7 @@ void HttpSession::transcriptions() {
   if (!srv_.host->has_model(p.model))
     return send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "model_not_found", "model " + p.model + " is not served here", "model"));
   if (files.size() > 1) return transcribe_files(std::move(p), files);
-  if (vc::Error e = decode_upload(*files.front(), &p.pcm, &p.source_duration_s)) return send_error(e);
+  if (vc::Error e = decode_upload(*files.front(), &p)) return send_error(e);
   p.sample_rate = 16000;
   p.request_id = rid_;
   p.word_timestamps = want_words_;
@@ -997,8 +999,10 @@ void HttpSession::transcriptions() {
   start_deadline(deadline_ns);
 }
 
-// Decodes an uploaded file to 16 kHz mono samples. source_s is the upload's own duration.
-vc::Error HttpSession::decode_upload(const vc::Part& file, std::vector<float>* pcm, double* source_s) {
+// Decodes an uploaded file to 16 kHz mono samples and, with vad, finds the speech in it.
+vc::Error HttpSession::decode_upload(const vc::Part& file, vc::AsrParams* p) {
+  auto* pcm = &p->pcm;
+  auto* source_s = &p->source_duration_s;  // the upload's own duration
   int rate = 0;
   std::string err;
   const bool is_wav = vc::decode_wav(file.data, pcm, &rate, &err);
@@ -1020,6 +1024,13 @@ vc::Error HttpSession::decode_upload(const vc::Part& file, std::vector<float>* p
   }
   if (pcm->empty()) return vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_audio", "no audio samples", "file");
   if (!is_wav) *source_s = double(pcm->size()) / 16000;
+  if (p->vad.value_or(false)) {
+    static const auto detector = vc::VoiceDetector::load(srv_.opt.voice_detector);
+    if (!detector)
+      return vc::Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                             "vad needs share/multimodal/silero_vad_16k.safetensors, which is missing or damaged", "vad");
+    p->speech = detector->speech(*pcm);  // 2 ms for each second of audio
+  }
   return {};
 }
 
@@ -1040,7 +1051,7 @@ void HttpSession::transcribe_files(vc::AsrParams p, const std::vector<const vc::
   std::vector<vc::AsrParams> requests(files.size(), p);
   double seconds = 0;
   for (size_t i = 0; i < files.size(); ++i) {
-    if (vc::Error e = decode_upload(*files[i], &requests[i].pcm, &requests[i].source_duration_s)) {
+    if (vc::Error e = decode_upload(*files[i], &requests[i])) {
       // Names the upload that failed, so a client can tell which of its files to fix.
       const std::string name = files[i]->filename.empty() ? "" : " (" + files[i]->filename + ")";
       e.message = "file " + std::to_string(i + 1) + name + ": " + e.message;
@@ -1823,6 +1834,7 @@ void WsSession::on_audio_frame() {
                   websocket::close_code::policy_error);
     p.language = cfg_.value("language", "");
     p.prompt = cfg_.value("prompt", "");
+    if (cfg_.value("vad", json(false)) == true) p.vad = true;
     p.segment_timestamps = false;
     if (auto timestamps = cfg_.find("timestamp_granularities"); timestamps != cfg_.end()) {
       if (!timestamps->is_array())
@@ -2145,7 +2157,8 @@ int main(int argc, char** argv) {
     std::cerr << "config: " << e.what() << "\n";
     return 2;
   }
-  if (o.lanes_json.empty()) {  // auto: an installed or source-tree lanes.json next to the binary
+  // A file of the package, or of the source tree, next to the binary.
+  const auto packaged = [](const std::string& name) -> std::string {
     std::error_code fec;
 #if defined(_WIN32)
     const auto exe = vc::win::executable_path();
@@ -2168,23 +2181,21 @@ int main(int argc, char** argv) {
 #endif
 #endif
     if (!fec && !exe.empty())
-      for (const char* rel : {
+      for (const char* folder : {
 #if defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
-               // The runner app embeds this resource beside its executable.
-               "lanes.json",
+               // The runner app embeds these files beside its executable.
+               ".",
 #endif
-               "../share/multimodal/lanes.json", "../../../config/lanes.json", "../../config/lanes.json",
-               "../../../../config/lanes.json"}) {
-        const auto p = exe.parent_path() / rel;
-        if (std::filesystem::exists(p, fec)) {
-          o.lanes_json = std::filesystem::weakly_canonical(p, fec).string();
-          break;
-        }
+               "../share/multimodal", "../../../config", "../../config", "../../../../config"}) {
+        const auto p = exe.parent_path() / folder / name;
+        if (std::filesystem::exists(p, fec)) return std::filesystem::weakly_canonical(p, fec).string();
       }
-  } else if (o.lanes_json == "none") {
-    o.lanes_json.clear();
-  }
+    return {};
+  };
+  if (o.lanes_json.empty()) o.lanes_json = packaged("lanes.json");
+  else if (o.lanes_json == "none") o.lanes_json.clear();
   vc::set_default_lanes_json(o.lanes_json);
+  o.voice_detector = packaged("silero_vad_16k.safetensors");
   vc::log_json({{"event", "starting"}, {"models", cfg.value("models", json::array()).size()}, {"host", o.host},
                 {"lanes_json", o.lanes_json.empty() ? std::string("builtin") : o.lanes_json},
                 {"port", o.port}, {"auth", !o.api_keys.empty()}});

@@ -409,13 +409,17 @@ class VcBackend final : public Backend {
 
   Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
     if (stopping_) return unavailable_error("model is shutting down");
-    // Whisper and Cohere Transcribe decode with a beam; only Whisper filters speech with VAD.
+    // Whisper and Cohere Transcribe decode with a beam.
     const bool cohere = plugin_.starts_with("cohere-transcribe-");
     const bool beam = plugin_ == "whisper-turbo" || cohere;
-    if ((plugin_ != "whisper-turbo" && p.vad) || (!beam && p.beam_size != 0))
+    if (!beam && p.beam_size != 0)
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
-                         "this model does not support the Whisper decoding options", p.vad ? "vad" : "beam_size");
-    if (p.vad) p.control["vad"] = *p.vad;
+                         "this model does not support the Whisper decoding options", "beam_size");
+    const bool speech_only = p.vad.value_or(false);
+    if (speech_only && stream)
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter", "vad needs a finished recording", "vad");
+    // Whisper can also look for speech itself, with the load option vad_model.
+    if (p.vad && !speech_only && plugin_ == "whisper-turbo") p.control["vad"] = false;
     auto req = std::make_shared<Req>();
     req->self = this;
     req->sink = std::move(sink);
@@ -424,11 +428,25 @@ class VcBackend final : public Backend {
     req->input_samples = p.pcm.size();
     // KittenASR cuts a recording itself when max_chunk_sec says how.
     const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(info_.max_audio_s) * 16000;
-    if (limit && p.sample_rate == 16000 && p.pcm.size() > limit) {
-      req->pieces = split_audio(p.pcm, limit, std::min<size_t>(limit / 2, 10 * 16000));
+    const bool too_long = limit && p.sample_rate == 16000 && p.pcm.size() > limit;
+    if ((too_long || speech_only) && p.control.contains("align_text"))
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
+                         "align_text needs the whole recording at once, without vad", "align_text");
+    if (too_long || speech_only) {
+      std::vector<AudioPiece> stretches{{0, p.pcm.size()}};
+      if (speech_only) stretches = std::move(p.speech);
+      for (const auto& [from, to] : stretches)
+        for (const auto& [begin, end] : split_audio(std::span<const float>(p.pcm).subspan(from, to - from),
+                                                    limit ? limit : to - from, std::min<size_t>(limit / 2, 10 * 16000)))
+          req->pieces.push_back({from + begin, from + end});
       req->asr = std::move(p);
       req->want_words = req->asr.word_timestamps;
-      return submit_piece(req, handle);
+      if (!req->pieces.empty()) return submit_piece(req, handle);
+      mm_event silent{};  // nobody speaks: an empty text, without asking the model
+      silent.kind = MM_EVENT_DONE;
+      silent.status = MM_OK;
+      route(*req, silent);
+      return {};
     }
     // Cohere, KittenASR and Nemotron copy PCM in asr_submit. Other plugins may read it asynchronously.
     std::vector<float> submitted_pcm;
