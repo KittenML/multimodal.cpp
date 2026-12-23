@@ -109,7 +109,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several at once
 
-On an NVIDIA GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at once with `f32`, and one after another with `f16` and `bf16`. More wait in line. A live session holds its place until it ends. On a CPU it takes one request after another. On the GPU, one recording takes about 3.1 GB, and many at once take up to about 5.3 GB.
+On an NVIDIA GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at once with `f32`, and one after another with `f16` and `bf16`. More wait in line. A live session holds its place until it ends. On a CPU it takes one request after another. With `f32` on the GPU, one recording takes about 3.1 GB, and many at once take up to about 5.3 GB. Decoded audio waits in main memory, about 230 MB for each hour.
 
 A long recording can differ in a few words when others run beside it.
 

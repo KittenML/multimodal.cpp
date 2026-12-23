@@ -394,7 +394,7 @@ class Instance final : public vc::ModelInstance {
         });
         int64_t open = std::numeric_limits<int64_t>::max(), closed = 0;  // chunks the step may or must cover
         size_t taken = 0;
-        // More requests at once than ever before need more of the card. Without that room they run as many as before.
+        // More requests in one step than ever before need more of the card. Without that room the step stays as wide as the widest so far.
         const size_t most = batch.size() > widest_ && !model_.has_room() ? widest_ : static_cast<size_t>(batch_);
         for (; taken < std::min(batch.size(), most); ++taken) {
           const Job& job = *batch[taken].job;
