@@ -41,12 +41,14 @@ struct MiniMaxH3VaeRotary {
 MiniMaxH3VaeRotary minimax_h3_vae_rotary(size_t latent_height, size_t latent_width);
 
 // The FP32 decoder operates on latent tiles of one size, [channels, patches, tiles]. The returned tensor contains 16 × 16 RGB patches.
+// short_sums: for GPUs with has_fast_f16_sums() the blocks multiply FP16 factors and compute attention in one kernel.
 ggml_tensor* minimax_h3_vae_decode(ggml_context* context,
                                   ggml_tensor* latent,
                                   ggml_tensor* zero_token,
                                   ggml_tensor* cosine,
                                   ggml_tensor* sine,
-                                  const MiniMaxH3VaeDecoderWeights& weights);
+                                  const MiniMaxH3VaeDecoderWeights& weights,
+                                  bool short_sums = false);
 
 // Decode RGB patches to three contiguous planes at sixteen times the latent width and height.
 void minimax_h3_vae_unpack(std::span<const float> patches, size_t latent_height, size_t latent_width,
