@@ -845,7 +845,7 @@ int main(int argc, char** argv) {
       else render_catalog(catalog, home, files, options);
       return 0;
     }
-    if (options.command == "run" && (!options.more.empty() || only_ending(utf8_path(options.output))))
+    if (options.command == "run" && !options.positional.empty() && (!options.more.empty() || only_ending(utf8_path(options.output))))
       return run_recordings(catalog, options, home, files);
     return run_model(catalog, options, home, files);
   } catch (const CliError& ex) {

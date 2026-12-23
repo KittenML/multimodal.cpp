@@ -335,6 +335,8 @@ def test(executable, root):
         (root / "linked").symlink_to(root, target_is_directory=True)
         assert b"two recordings would be written to" in cli("whisper", "ref.wav", "linked/ref.wav", "-o", ".text", code=1).stderr
         (root / "linked").unlink()
+    # One recording given by --in is not a list of several, which would look for a positional file.
+    assert b"output needs an extension" in cli("whisper", "--in", "audio=ref.wav", "-o", ".text", code=1).stderr
     with (root / "huge.wav").open("wb") as huge:
         huge.truncate(257 << 20)
     for args, said in ((["whisper", *talks, "-o", "all.srt"], b"cannot share the output 'all.srt'"),
