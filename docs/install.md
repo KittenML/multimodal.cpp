@@ -29,7 +29,7 @@ The installer checks the download's SHA-256 and puts `multimodal` in `~/.local/b
 | Linux ARM64 | CPU with NEON. |
 | Apple silicon | Metal and CPU in one download. |
 
-Linux packages need glibc 2.38 or newer, for example Ubuntu 24.04; on older systems [build from source](build.md). macOS packages need macOS 15 or later.
+Linux packages need a 64-bit system with glibc 2.38 or newer, such as Raspberry Pi OS 13, Debian 13 or Ubuntu 24.04; on older systems [build from source](build.md). macOS packages need macOS 15 or later.
 
 On Linux x86-64, pass `--backend cpu`, `--backend cuda` or `--backend rocm` to override detection. This command installs the CPU build.
 

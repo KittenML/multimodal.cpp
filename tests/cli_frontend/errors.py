@@ -6,15 +6,18 @@ import os
 if os.name != "nt":
     import pty
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
 
 
-def check_errors(executable, env, cases):
+def check_errors(executable, env, cases, piped=None):
     for args, code, error, hint in cases:
         result = subprocess.run(
             [str(executable), *args],
+            # No piped text means no stdin at all: a speech run with no text reads a pipe.
+            **({"stdin": subprocess.DEVNULL} if piped is None else {"input": piped}),
             env=env,
             cwd=env["MULTIMODAL_HOME"],
             capture_output=True,
@@ -30,6 +33,25 @@ def check_errors(executable, env, cases):
                 f"Got exit {result.returncode}, stdout {result.stdout!r} and stderr:\n{result.stderr}"
             )
         print(f"PASS (exit {code}) multimodal {' '.join(args)}")
+
+
+def check_signals(executable, env, args):
+    """Ctrl-C and SIGTERM end a run that is still waiting for its text on an open pipe."""
+    for number in (signal.SIGINT, signal.SIGTERM):
+        with subprocess.Popen([str(executable), *args], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=env, cwd=env["MULTIMODAL_HOME"]) as process:
+            try:
+                # Sent more than once: one that arrives before the read starts only sets the interrupt flag.
+                for _ in range(10):
+                    try:
+                        process.wait(timeout=1)
+                        break
+                    except subprocess.TimeoutExpired:
+                        process.send_signal(number)
+                assert process.poll() == -number, f"multimodal {' '.join(args)}: {number.name} gave {process.poll()}"
+            finally:
+                process.kill()
+        print(f"PASS ({number.name}) multimodal {' '.join(args)}")
 
 
 def main(executable, published_catalog=None, backend="cpu"):
@@ -86,6 +108,7 @@ def main(executable, published_catalog=None, backend="cpu"):
         check_errors(executable, env, cases)
         if published_catalog:
             (path / "blank.txt").write_text(" \t\n", encoding="utf-8")
+            (path / "latin1.txt").write_bytes(b"caf\xe9 is open\n")
             (path / "wrong.png").touch()
             output = path / "missing" / "audio.wav"
             directory = path / "dir.wav"
@@ -98,6 +121,7 @@ def main(executable, published_catalog=None, backend="cpu"):
             check_errors(executable, env, [
                 (run + [" \t"], 1, *blank),
                 (run + ["blank.txt"], 1, *blank),
+                (run + ["latin1.txt"], 1, "kokoro needs UTF-8 text", "save or convert the text as UTF-8"),
                 (run + ["Hello", "--voice", "af_heart+missing"], 1, "unknown voice 'missing' for kokoro",
                  "see voices in multimodal show kokoro"),
                 (run + ["Hello", "-o", str(output)], 1, f"could not open output '{output}'",
@@ -118,6 +142,41 @@ def main(executable, published_catalog=None, backend="cpu"):
                 (["run", "ltx-2.5-distilled:q8_0", "a kite", "--device", "cpu"], 2,
                  "ltx-2.5-distilled needs an NVIDIA GPU", "see: multimodal show ltx-2.5-distilled"),
             ])
+            assert not (path / "models").exists(), "invalid input touched the model cache"
+            # "-", /dev/stdin and a pipe with no text read standard input: blank input is refused, and text gets as far
+            # as the output path. A single word ending in an accepted file type is a file name, not text.
+            unwritable = (1, f"could not open output '{output}'", "choose a writable path with -o")
+            no_output = ["-o", str(output)]
+            for args in (run + ["-"], run + ["/dev/stdin"], run):
+                check_errors(executable, env, [(args, 1, *blank)], piped=" \n")
+                check_errors(executable, env, [(args + no_output, *unwritable)], piped="Hello\n")
+            check_errors(executable, env, [
+                (run + no_output, 1, *blank),
+                (run + ["read notes.txt aloud"] + no_output, *unwritable),
+                (run + ["nosuchfile.txt"], 1, "cannot read input file 'nosuchfile.txt'", "provide an existing file for text"),
+                (run + ["NOSUCHFILE.TXT"], 1, "cannot read input file 'NOSUCHFILE.TXT'", "provide an existing file for text"),
+                (["run", "parakeet", "-"], 1, "cannot read input file '-'", "provide an existing audio file"),
+                (["pull", "kokoro", "-"], 1, "unknown option '-' for pull", "see: multimodal --help"),
+            ])
+            check_errors(executable, env, [
+                (run + ["-", "--in", "text=blank.txt"], 1, "input role 'text' already has a file",
+                 "valid input roles: text"),
+            ], piped="Hello\n")
+            with (path / "blank.txt").open("rb") as redirected:
+                result = subprocess.run([executable, *run, "/dev/stdin"], stdin=redirected, capture_output=True,
+                                        env=env, cwd=path, text=True, timeout=15)
+                assert result.stderr == f"error: {blank[0]}\nhint: {blank[1]}\n", result
+            picture = ["run", "qwen-image-2.1", "-"]
+            check_errors(executable, env, [(picture, 1, "qwen-image-2.1 needs a prompt", "pipe nonblank text")],
+                         piped=" \n")
+            with (path / "latin1.txt").open("rb") as redirected:
+                result = subprocess.run([executable, *picture], stdin=redirected, capture_output=True,
+                                        env=env, cwd=path, text=True, timeout=15)
+                assert result.stderr == ("error: qwen-image-2.1 needs UTF-8 text\n"
+                                         "hint: save or convert the text as UTF-8\n"), result
+            if os.name != "nt":
+                for args in (run + ["-"], run):
+                    check_signals(executable, env, args)
             assert not (path / "models").exists(), "invalid input touched the model cache"
             # A runner that this package does not build is refused before any download, as Kyutai and Mithi are in
             # the Android package (cpu_platforms). The copy names a platform no host reports.

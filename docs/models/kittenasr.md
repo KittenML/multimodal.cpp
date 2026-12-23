@@ -46,7 +46,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Prompting
 
-On Linux CPU, provide context such as a name mentioned in the recording.
+On Linux CPU, provide context such as a name mentioned in the recording. With Medium Enhanced, a prompt can make the model leave out much of the text. Check the result, or use Tiny.
 
 ```sh
 multimodal run kitten-asr-tiny speech.wav --set prompt=Kennedy
@@ -60,7 +60,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Timestamps and subtitles
 
-Save the transcript as `.srt` or `.vtt` for subtitles. The model does not time its words: the lines are timed by the pauses in the recording and can be off by about a second. With `.verbose_json` and `response_format=verbose_json` the transcript has one segment for each part of up to 60 seconds.
+Save the transcript as `.srt` or `.vtt` for subtitles. The model does not time its words: the lines are timed by the pauses in the recording and can be off by about a second. With `.verbose_json` and `response_format=verbose_json` the transcript has one segment for a recording of up to 60 seconds, and one for every chunk of a [longer one](#long-recordings).
 
 ```sh
 multimodal run kitten-asr-small-enhanced speech.wav --set timestamps=segment -o speech.srt
@@ -74,16 +74,27 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Long recordings
 
-A recording over 60 seconds is cut at quiet moments and comes back as one transcript. On Linux CPU you can instead set the chunk length, 10–300 seconds, for a recording up to 600 seconds. Long chunks can lose repeated phrases.
+A recording over 60 seconds is cut at quiet moments into chunks of about 30 seconds and comes back as one transcript. With Metal and with `stream=true`, chunks have up to 60 seconds.
 
 ```sh
-multimodal run kitten-asr-small-enhanced long.wav --set max_chunk_sec=16
+multimodal run kitten-asr-small-enhanced long.wav
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
+  -F model=kitten-asr-small-enhanced -F file=@long.wav -F response_format=text
+```
+
+Set the chunk length with `max_chunk_sec` (10–300) for a recording of up to 600 seconds. Long chunks can lose repeated phrases. Four chunks are decoded together (one with Metal), which takes 0.6 GB (NVIDIA) to 0.8 GB (AMD) more GPU memory with Medium Enhanced until the transcript is done. Change that with `parallel_chunks` (1–16); more than 4 only helps together with `max_chunk_sec`. When the GPU memory is short, or with `stream=true`, chunks are decoded one at a time. With `vad=true`, every stretch of speech is transcribed by itself, and only one of over 60 seconds is cut into chunks.
+
+```sh
+multimodal run kitten-asr-small-enhanced long.wav --set max_chunk_sec=16 --set parallel_chunks=8
 ```
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=kitten-asr-small-enhanced -F file=@long.wav \
-  -F 'control={"max_chunk_sec":16}' -F response_format=text
+  -F 'control={"max_chunk_sec":16,"parallel_chunks":8}' -F response_format=text
 ```
 
 ### Annotations

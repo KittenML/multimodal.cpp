@@ -2,7 +2,7 @@
 
 ```text
 multimodal pull <model[:precision]>
-multimodal run <model[:precision]> ["prompt" | input-file ...] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
+multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
 multimodal listen <model[:precision]> [--mic NAME] [--set key=value ...] [flags]
 multimodal listen --list-mics
 multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui]
@@ -16,6 +16,14 @@ multimodal --version
 ```
 
 Leave off `:precision` to use the selected device's default for the model. An existing file after the model name fills its main input role, such as an audio file for transcription or a text file for speech. Use `--in` for named inputs. The CLI checks roles, parameter names and values before it loads the model. See [`serve` options](server.md).
+
+For speech, image and video models, `-` or `/dev/stdin` reads the text from standard input. Speech models also read piped input when no text is given.
+
+```sh
+echo "Hello" | multimodal run kokoro -o hello.wav
+```
+
+A single word that ends in an accepted file type, such as `notes.txt`, names a file. A missing one is an error. Text without spaces, as in Chinese or Japanese, counts as one word: pipe it if it ends this way.
 
 | Flag | Use |
 | --- | --- |

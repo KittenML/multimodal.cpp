@@ -50,6 +50,7 @@ void stream(tcp::socket& socket, const std::string& kind, const fs::path& state)
   http::response_serializer<http::empty_body> headers(res);
   http::write_header(socket, headers);
   net::write(socket, http::make_chunk(net::buffer(first)));
+  if (kind == "sse-stuck") return;
 
   wait_for_release(state);
 
@@ -86,10 +87,25 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     }
 
     json body = json::parse(req.body(), nullptr, false);
-    const auto input = body.is_object() && body.contains("input") && body["input"].is_string()
-        ? body["input"].get<std::string>() : "";
-    if (input == "pcm" || input.starts_with("sse")) {
-      stream(socket, input, state);
+    const auto text = [&](const char* key) {
+      return body.is_object() && body.contains(key) && body[key].is_string() ? body[key].get<std::string>() : std::string();
+    };
+    const auto input = text("input").empty() ? text("prompt") : text("input");
+    const char* denoiser = std::getenv("ED_LTX_FUSED_DIT");
+    const bool repeats = denoiser && std::string_view(denoiser) == "next";
+    if (input.starts_with("stuck") && !(repeats && (input == "stuck once" || input == "stuck stream"))) {
+      std::ofstream(state / ("request-" + id), std::ios::app) << target << '\t' << input << '\n';
+      if (input == "stuck later")
+        while (!fs::exists(state / "release")) std::this_thread::sleep_for(10ms);
+      if (input == "stuck stream") stream(socket, "sse-stuck", state);
+      if (input == "stuck once" || input == "stuck stream") {
+        socket.close();  // like a runner with 20 GB of GPU memory: its connections end seconds before it does
+        std::this_thread::sleep_for(1500ms);
+      }
+      std::_Exit(input == "stuck otherwise" ? 42 : std::atoi(std::getenv("ED_LTX_STUCK_EXIT")));
+    }
+    if (input == "pcm" || input.starts_with("sse") || input == "stuck stream") {
+      stream(socket, input == "stuck stream" ? "sse" : input, state);
       return;
     }
     if (body.is_object() && body.value("prompt", json()) == "hold") wait_for_release(state);
