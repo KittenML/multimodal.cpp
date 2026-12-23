@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import struct
 from ssl import SSLCertVerificationError
 import subprocess
 import sys
@@ -22,6 +23,7 @@ _RELEASE_PATH = Path(__file__).with_name("gguf-release.json")
 _RELEASE = json.loads(_RELEASE_PATH.read_text(encoding="utf-8")) if _RELEASE_PATH.is_file() else {}
 _RELEASE_HASHES = _RELEASE.get("sha256", {})
 _RELEASE_PATHS_BY_HASH = {digest: name for name, digest in _RELEASE_HASHES.items()}
+_RELEASE_PACKED = _RELEASE.get("packed", {})  # file -> the pinned GGUF that carries it
 # Old-layout paths (revision "from_revision") -> where their bytes live in the pinned revision.
 _LAYOUT_PATH = Path(__file__).with_name("gguf-layout-map.json")
 _LAYOUT = json.loads(_LAYOUT_PATH.read_text(encoding="utf-8")).get("files", {}) if _LAYOUT_PATH.is_file() else {}
@@ -107,7 +109,8 @@ def release_revision(filename):
 
 def fetch_gguf(repository, revision, filename, destination, checksum):
     """Stream a pinned file and verify its SHA-256 before exposing it to the engine."""
-    if repository != _RELEASE.get("repository") and (mirrored := _RELEASE_PATHS_BY_HASH.get(checksum)):
+    if (repository != _RELEASE.get("repository") and (mirrored := _RELEASE_PATHS_BY_HASH.get(checksum))
+            and mirrored not in _RELEASE_PACKED):
         repository, revision, filename = _RELEASE["repository"], release_revision(mirrored), mirrored
     terminal = sys.stderr.isatty()
     if terminal:
@@ -119,29 +122,85 @@ def fetch_gguf(repository, revision, filename, destination, checksum):
             print(file=sys.stderr)
 
 
+def embedded_file(pack, name):
+    """The bytes of `name` in a GGUF with audio.cpp's audiocpp.embedded_files.* metadata."""
+    widths = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    with open(pack, "rb") as stream:
+        def number(form):
+            return struct.unpack("<" + form, stream.read(struct.calcsize(form)))[0]
+
+        def text():
+            return stream.read(number("Q")).decode()
+
+        if stream.read(4) != b"GGUF" or number("I") not in (2, 3):
+            raise ValueError(f"{pack}: not a GGUF file")
+        number("Q")  # tensor count: the files are metadata
+        names, offsets, data = [], [], None
+        for _ in range(number("Q")):
+            key, kind = text(), number("I")
+            if kind == 8:
+                text()
+            elif kind != 9:
+                stream.seek(widths[kind], 1)
+            else:
+                item, count = number("I"), number("Q")
+                if item == 8:
+                    values = [text() for _ in range(count)]
+                    if key == "audiocpp.embedded_files.names":
+                        names = values
+                elif key == "audiocpp.embedded_files.offsets":
+                    offsets = [number("Q") for _ in range(count)]
+                else:
+                    if key == "audiocpp.embedded_files.data":
+                        data = stream.tell()
+                    stream.seek(count * widths[item], 1)
+        if data is None or name not in names or len(offsets) != len(names) + 1:
+            raise ValueError(f"{pack}: no embedded file {name!r}")
+        index = names.index(name)
+        stream.seek(data + offsets[index])
+        value = stream.read(offsets[index + 1] - offsets[index])
+        if len(value) != offsets[index + 1] - offsets[index]:
+            raise ValueError(f"{pack}: truncated GGUF")
+        return value
+
+
 def ready_pack_available(filenames):
     return all(release_source(name) for name in filenames)
+
+
+def _fetch_release_file(name, target, scratch, packs):
+    """One pinned file: downloaded, or copied out of the GGUF that carries it (same SHA-256 either way)."""
+    pack = _RELEASE_PACKED.get(name)
+    if pack is None:
+        fetch_gguf(_RELEASE["repository"], release_revision(name), name, target, _RELEASE_HASHES[name])
+        return
+    if pack not in packs:
+        packs[pack] = scratch / f"{len(packs)}.gguf"
+        fetch_gguf(_RELEASE["repository"], release_revision(pack), pack, packs[pack], _RELEASE_HASHES[pack])
+    target.write_bytes(embedded_file(packs[pack], name))
+    if sha256(target) != _RELEASE_HASHES[name]:
+        target.unlink()
+        raise ValueError(f"SHA256 mismatch for {name}")
 
 
 def fetch_ready_pack(files):
     """Download a complete staged pack, or return False if it is unavailable."""
     if not files or not ready_pack_available(files):
         return False
-    archives = {}
+    archives, packs = {}, {}
     with tempfile.TemporaryDirectory(prefix=".ready-pack-") as scratch:
         for name, target in files.items():
             target.parent.mkdir(parents=True, exist_ok=True)
             source = release_source(name)
             if source[0] == "file":
-                fetch_gguf(_RELEASE["repository"], release_revision(source[1]), source[1], target, _RELEASE_HASHES[source[1]])
+                _fetch_release_file(source[1], target, Path(scratch), packs)
             elif source[0] == "sidecar":
                 target.write_text(_RELEASE_HASHES[source[1]] + "\n", encoding="utf-8")
             else:
                 archive = source[1]
                 if archive not in archives:
                     archives[archive] = Path(scratch) / f"{len(archives)}.tar"
-                    fetch_gguf(_RELEASE["repository"], release_revision(archive), archive, archives[archive],
-                               _RELEASE_HASHES[archive])
+                    _fetch_release_file(archive, archives[archive], Path(scratch), packs)
                 with tarfile.open(archives[archive]) as tar:
                     member = tar.getmember(source[2])
                     if not member.isfile():
