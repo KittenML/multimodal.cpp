@@ -38,9 +38,10 @@ struct QwenImage21Sequence {
 QwenImage21Sequence qwen_image_21_sequence(std::span<const uint8_t> image_slots,
                                           std::span<const QwenImage21ImageShape> shapes);
 
-// The standard Qwen Image 2.1 FlowMatch Euler schedule, including terminal zero.
+// The Qwen Image 2.1 FlowMatch Euler schedule, including terminal zero. shift: move the sigmas with the picture size and
+// stretch them to end at 0.02. The Turbo checkpoint's scheduler does neither, so its sigmas are used as given.
 std::vector<float> qwen_image_21_sigmas(int64_t target_tokens, int steps,
-                                     std::span<const float> configured_sigmas = {});
+                                     std::span<const float> configured_sigmas = {}, bool shift = true);
 
 ggml_tensor* qwen_image_21_euler_step(ggml_context* context,
                                     ggml_tensor* latents,

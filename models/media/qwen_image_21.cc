@@ -173,7 +173,8 @@ QwenImage21Sequence qwen_image_21_sequence(std::span<const uint8_t> image_slots,
   return result;
 }
 
-std::vector<float> qwen_image_21_sigmas(int64_t target_tokens, int steps, std::span<const float> configured_sigmas) {
+std::vector<float> qwen_image_21_sigmas(int64_t target_tokens, int steps, std::span<const float> configured_sigmas,
+                                     bool shift) {
   if (target_tokens <= 0 || (configured_sigmas.empty() && steps <= 0))
     throw std::invalid_argument("Qwen Image 2.1 requires positive token and step counts");
   std::vector<float> schedule(configured_sigmas.begin(), configured_sigmas.end());
@@ -182,15 +183,15 @@ std::vector<float> qwen_image_21_sigmas(int64_t target_tokens, int steps, std::s
     for (int step = 0; step < steps; ++step) schedule.push_back(float(steps - step) / steps);
   }
   const float mu = 0.5f + 0.4f * (target_tokens - 256) / (8192 - 256);
-  const float shift = std::exp(mu);
+  const float factor = std::exp(mu);
   float previous = 1.0f;
   for (auto& sigma : schedule) {
     if (!std::isfinite(sigma) || sigma <= 0 || sigma > previous)
       throw std::invalid_argument("Qwen Image 2.1 sigmas must be positive and nonincreasing");
     previous = sigma;
-    sigma = shift / (shift + (1.0f / sigma - 1.0f));
+    if (shift) sigma = factor / (factor + (1.0f / sigma - 1.0f));
   }
-  if (schedule.back() < 1.0f) {
+  if (shift && schedule.back() < 1.0f) {
     const float scale = 0.98f / (1.0f - schedule.back());
     for (auto& sigma : schedule) sigma = 1.0f - (1.0f - sigma) * scale;
   }

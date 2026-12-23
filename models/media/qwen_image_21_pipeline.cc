@@ -1448,7 +1448,7 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   std::optional<DenoiseCondition> negative;
   if (negative_tokens) negative = condition(*negative_tokens, prepared.negative);
   phase("text");
-  const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas);
+  const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas, shift_sigmas);
   auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel, step_done);
   phase("denoise");
   check_cancel();
