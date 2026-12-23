@@ -759,11 +759,11 @@ function modelRow(m) {
     : S.asking === key ? `Delete ${p.download_bytes ? size(p.download_bytes) : esc(tag)}? <button type="button" id="b-${k}" class="danger" data-delete="${k}">Delete</button><button type="button" data-act="keep">Keep</button>`
     : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">Delete</button>${m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}">Use</button>` : ""}`
     : p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${k}">Download</button>`
-    : `<span>${usable(m).length || !p.needs_conversion ? "Not for this device" : "Converted from a terminal"}</span>`;
+    : `<span>${usable(m).length || !p.needs_conversion ? "Not for this device" : `Converted from a terminal<br>See: multimodal show ${esc(m.id)}`}</span>`;
   const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.minimum_memory_gb ? p.minimum_memory_gb.toFixed(1) + " to " : ""}${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
   const warn = usable(m).length ? advice(m) : "", elsewhere = m.device === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
   const loaded = placesOf(m);
-  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${runOn(m, "Run on: ")}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
+  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${loaded ? `<span>Loaded: ${esc(loaded)}</span>` : ""}${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div><div class="picks">${precisions(m)}${usable(m).length ? runOn(m, "Run on: ") : ""}</div><div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
 }
 function rows() {
   const find = S.find.toLowerCase(), shown = [...S.models.values()].filter(m => (S.filter === "all" || m.kind === S.filter) && [m.name, m.id, m.license, KIND[m.kind]].join(" ").toLowerCase().includes(find));
