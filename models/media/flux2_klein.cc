@@ -735,15 +735,17 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
     throw std::invalid_argument("FLUX.2 image sides must be from 64 to 2048 and divisible by 16");
 
   const size_t noise_count = size_t(width / 16) * (height / 16) * kChannels;
-  std::vector<float> noise(request.noise.begin(), request.noise.end());
-  if (noise.empty()) {
+  if (!request.noise.empty() && request.noise.size() != noise_count)
+    throw std::invalid_argument("wrong FLUX.2 noise dimensions");
+  // Drawn beside the text and reference encoders: about 11 ms at 1024 that the GPU would wait for.
+  auto noise = std::async(std::launch::async, [&] {
+    if (!request.noise.empty()) return std::vector<float>(request.noise.begin(), request.noise.end());
     std::mt19937_64 random(request.seed);
     std::normal_distribution<float> normal;
-    noise.resize(noise_count);
-    for (auto& value : noise) value = to_bfloat16(normal(random));
-  } else if (noise.size() != noise_count) {
-    throw std::invalid_argument("wrong FLUX.2 noise dimensions");
-  }
+    std::vector<float> drawn(noise_count);
+    for (auto& value : drawn) value = to_bfloat16(normal(random));
+    return drawn;
+  });
 
   Phases phases;
   std::array<std::vector<int32_t>, 4> positions;  // T, H, W, L of the text, then the noise, then each reference
@@ -768,7 +770,7 @@ Flux2KleinOutput Flux2Klein::generate(const Flux2KleinRequest& request, const st
   }
   phases.lap("references");
   const auto sigmas = flux2_klein_sigmas(request.sigmas, steps, int64_t(noise_count) / kChannels);
-  auto latents = model_->sample(model_->project_text(prompt.hidden_states), noise, conditioning, positions, sigmas, check_cancel);
+  auto latents = model_->sample(model_->project_text(prompt.hidden_states), noise.get(), conditioning, positions, sigmas, check_cancel);
   phases.lap("denoise");
   if (check_cancel) check_cancel();
   auto rgb = model_->decode(latents, width, height);
