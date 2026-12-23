@@ -54,7 +54,7 @@ class VaeGraph {
         hidden = residual(hidden, block + ".resnets." + std::to_string(layer));
       const auto up = block + ".upsamplers.0.conv";
       if (level < 3)
-        hidden = fused_ ? fused_convolution(stage(hidden, "", false, GGML_TYPE_F16, 1, 1, 2), up)
+        hidden = fused_ ? upsampling_convolution(hidden, up)
                         : convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), up);
     }
     return output(hidden, "decoder", true);
@@ -73,10 +73,10 @@ class VaeGraph {
     return ggml_cont(context_, ggml_permute(context_, tensor, 2, 0, 1, 3));
   }
 
-  // One pass over a [channels, width, height] map (dit_ops.h): group norm unless the name is empty, SiLU, 2x nearest
-  // upsampling and a zero border. F16 output is what the fused convolution reads; FP32 has no border or upsampling.
-  ggml_tensor* stage(ggml_tensor* input, const std::string& norm, bool silu, ggml_type type, int before = 0, int after = 0,
-                     int up = 1) const {
+  // One pass over a [channels, width, height] map (dit_ops.h): group norm unless the name is empty, SiLU and a zero
+  // border. F16 output is what the fused convolution reads; FP32 has no border.
+  ggml_tensor* stage(ggml_tensor* input, const std::string& norm, bool silu, ggml_type type, int before = 0,
+                     int after = 0) const {
     std::vector<ggml_tensor*> inputs{input};
     if (!norm.empty()) {
       const int64_t parts = (input->ne[1] * input->ne[2] + 511) / 512;  // the kernel's chunks of 512 pixels
@@ -84,8 +84,8 @@ class VaeGraph {
       inputs.insert(inputs.end(), {weights_.at(norm + ".weight"), weights_.at(norm + ".bias"), stats});
     }
     return dit_op(context_, "ggml_internal_dit_stage", type,
-                  {input->ne[0], input->ne[1] * up + before + after, input->ne[2] * up + before + after}, inputs,
-                  {before, after, up, silu});
+                  {input->ne[0], input->ne[1] + before + after, input->ne[2] + before + after}, inputs,
+                  {before, after, 1, silu});
   }
 
   // Implicit GEMM convolution of a staged input on tensor cores; the bias and a shortcut are added as it writes BF16
@@ -103,6 +103,17 @@ class VaeGraph {
                                                 : std::array<int64_t, 3>{outputs, width, height};
     return dit_op(context_, "ggml_internal_dit_conv", planar ? GGML_TYPE_F32 : GGML_TYPE_BF16, shape, inputs,
                   {int(size), stride, planar});
+  }
+
+  // The publisher's upsampler, a 3x3 convolution of the 2x nearest upsampled map, as four 2x2 convolutions of the map
+  // itself (dit_ops.h): 16 products for each pair of channels and output pixel instead of 36, the same sums.
+  ggml_tensor* upsampling_convolution(ggml_tensor* input, const std::string& name) const {
+    auto* weight = weights_.at(name + ".weight");
+    const int64_t channels = weight->ne[2], outputs = weight->ne[3];
+    auto* places = dit_op(context_, "ggml_internal_dit_conv_weights", GGML_TYPE_F16, {4 * channels, 4 * outputs, 1},
+                          {weight}, {1});
+    return dit_op(context_, "ggml_internal_dit_conv", GGML_TYPE_BF16, {outputs, 2 * input->ne[1], 2 * input->ne[2]},
+                  {places, stage(input, "", false, GGML_TYPE_F16, 1, 1), weights_.at(name + ".bias")}, {2, 1, 0, 1});
   }
 
   ggml_tensor* activated(ggml_tensor* input, const std::string& name) const {

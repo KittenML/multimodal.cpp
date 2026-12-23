@@ -1,9 +1,9 @@
 diff --git a/src/ggml-cuda/dit-ops.cu b/src/ggml-cuda/dit-ops.cu
 new file mode 100644
-index 0000000..38dc20e
+index 0000000..e15c92d
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cu
-@@ -0,0 +1,1248 @@
+@@ -0,0 +1,1306 @@
 +#include "dit-ops.cuh"
 +#include "convert.cuh"
 +
@@ -370,6 +370,28 @@ index 0000000..38dc20e
 +    dst[i] = ggml_cuda_cast<half>(ggml_cuda_cast<float>(w[((oc * ic + ci) * kh + ky) * kw + kx]));
 +}
 +
++// A 3x3 convolution of a 2x nearest upsampled map is four 2x2 convolutions of the map itself, one for each place a pixel
++// of the 2x2 block it becomes: [3, 3, IC, OC] to F16 [4 * OC][ky][kx][IC], places first. Along one axis, place p reads two
++// pixels of the map (with its zero border): the first stands for the taps 0..p, the second for the taps p + 1..2.
++template <typename T>
++static __global__ void dit_conv_places_kernel(const T * __restrict__ w, half * __restrict__ dst, const int ic, const int oc,
++        const int64_t total) {
++    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
++    if (i >= total) {
++        return;
++    }
++    const int     k = i % (4 * ic), ci = k % ic, kx = k / ic % 2, ky = k / ic / 2;
++    const int     co = i / (4 * ic), py = co / oc / 2, px = co / oc % 2;
++    const T *     taps = w + (int64_t) (co % oc * ic + ci) * 9;
++    float sum = 0.0f;
++    for (int y = ky ? py + 1 : 0; y <= (ky ? 2 : py); ++y) {
++        for (int x = kx ? px + 1 : 0; x <= (kx ? 2 : px); ++x) {
++            sum += ggml_cuda_cast<float>(taps[y * 3 + x]);
++        }
++    }
++    dst[i] = ggml_cuda_cast<half>(sum);
++}
++
 +#define DIT_CONV_BK 64  // k values of a step: 128 bytes a row
 +
 +static __device__ __forceinline__ uint32_t dit_shared(const void * p) {
@@ -428,6 +450,7 @@ index 0000000..38dc20e
 +    bool add_bf16;
 +    int ic, oc, kw, width, height, in_width, stride;  // width x height: of the result
 +    bool planar;         // result FP32 [OC][H][W] instead of BF16 [H][W][OC]
++    int place_oc;        // of the four places of an upsampling convolution (dit_conv_places_kernel), or 0
 +};
 +
 +// A block computes 64 output channels x 64 output pixels as A B with A [channel][k] from the weights and B [pixel][k]
@@ -549,7 +572,16 @@ index 0000000..38dc20e
 +        if (pixel >= pixels || co >= a.oc) {
 +            continue;
 +        }
-+        const int64_t at = (int64_t) pixel * a.oc + co;
++        int64_t at = (int64_t) pixel * a.oc + co;
++        int channel = co;
++        if (a.place_oc != 0) {  // co is (place, channel): the pixel goes to its place in the 2x2 block of the 2x map
++            const int place = co / a.place_oc, x = pixel % a.width - place % 2, y = pixel / a.width - place / 2;
++            if (x < 0 || y < 0 || x >= a.width - 1 || y >= a.height - 1) {
++                continue;
++            }
++            channel = co % a.place_oc;
++            at = ((int64_t) (2 * y + place / 2) * 2 * (a.width - 1) + 2 * x + place % 2) * a.place_oc + channel;
++        }
 +        __align__(16) float v[16], more[16];
 +        dit_load16(products + t / 4 * 64 + t % 4 * 16, v);
 +        if (a.add != nullptr) {
@@ -562,7 +594,7 @@ index 0000000..38dc20e
 +        __align__(16) nv_bfloat16 out[16];
 +#pragma unroll
 +        for (int k = 0; k < 16; ++k) {
-+            out[k] = ggml_cuda_cast<nv_bfloat16>(v[k] + a.bias[co + k] + (a.add != nullptr ? more[k] : 0.0f));
++            out[k] = ggml_cuda_cast<nv_bfloat16>(v[k] + a.bias[channel + k] + (a.add != nullptr ? more[k] : 0.0f));
 +        }
 +        ggml_cuda_memcpy_1<16>((nv_bfloat16 *) dst + at, out);
 +        ggml_cuda_memcpy_1<16>((nv_bfloat16 *) dst + at + 8, out + 8);
@@ -917,9 +949,11 @@ index 0000000..38dc20e
 +            op->ne[2] == x->ne[2] * up + pad + end && op->ne[3] == 1;
 +    }
 +    if (strcmp(id, "ggml_internal_dit_conv_weights") == 0) {  // [KW, KH, IC, OC] -> F16 [KW * KH * IC, OC]
++        const bool places = op->op_params[GGML_INTERNAL_OP_PARAMS] != 0;  // [3, 3, IC, OC] -> F16 [4 * IC, 4 * OC]
 +        return (x->type == GGML_TYPE_BF16 || x->type == GGML_TYPE_F16 || x->type == GGML_TYPE_F32) && ggml_is_contiguous(x) &&
-+            x->ne[0] == x->ne[1] && op->type == GGML_TYPE_F16 && op->ne[0] == x->ne[0] * x->ne[1] * x->ne[2] &&
-+            op->ne[1] == x->ne[3] && ggml_nelements(x) < INT32_MAX;
++            x->ne[0] == x->ne[1] && (!places || x->ne[0] == 3) && op->type == GGML_TYPE_F16 &&
++            op->ne[0] == (places ? 4 : x->ne[0] * x->ne[1]) * x->ne[2] && op->ne[1] == (places ? 4 : 1) * x->ne[3] &&
++            4 * ggml_nelements(x) < INT32_MAX;
 +    }
 +    // q, k F16 [128, tokens, heads], v BF16 [128, heads, tokens] (in one or two streams) -> [128 * heads, query tokens]
 +    if (strcmp(id, "ggml_internal_dit_attn") == 0) {
@@ -939,15 +973,22 @@ index 0000000..38dc20e
 +        const ggml_tensor * in = op->src[1], * bias = op->src[2], * add = op->src[3];
 +        const int kw = op->op_params[GGML_INTERNAL_OP_PARAMS], stride = op->op_params[GGML_INTERNAL_OP_PARAMS + 1];
 +        const bool planar = op->op_params[GGML_INTERNAL_OP_PARAMS + 2] != 0;
++        const bool places = op->op_params[GGML_INTERNAL_OP_PARAMS + 3] != 0;  // result [OC / 4, 2W, 2H]
++        if (places && (kw != 2 || stride != 1 || planar || add || x->ne[1] % 64 != 0)) {
++            return false;
++        }
 +        if (x->type != GGML_TYPE_F16 || !ggml_is_contiguous(x) || !in || in->type != GGML_TYPE_F16 || !ggml_is_contiguous(in) ||
 +            in->ne[0] % 8 != 0 || kw <= 0 || stride <= 0 || x->ne[0] != (int64_t) kw * kw * in->ne[0] || !bias ||
-+            !dit_vector(bias, x->ne[1]) || op->type != (planar ? GGML_TYPE_F32 : GGML_TYPE_BF16) || op->ne[3] != 1 ||
++            !dit_vector(bias, x->ne[1] / (places ? 4 : 1)) || op->type != (planar ? GGML_TYPE_F32 : GGML_TYPE_BF16) || op->ne[3] != 1 ||
 +            (!planar && x->ne[1] % 16 != 0) ||
 +            (add && ((add->type != GGML_TYPE_F32 && add->type != GGML_TYPE_BF16) || !ggml_is_contiguous(add) ||
 +                     !ggml_are_same_shape(add, op)))) {
 +            return false;
 +        }
 +        const int64_t width = (in->ne[1] - kw) / stride + 1, height = (in->ne[2] - kw) / stride + 1, oc = x->ne[1];
++        if (places) {
++            return width * height < INT32_MAX && op->ne[0] == oc / 4 && op->ne[1] == 2 * (width - 1) && op->ne[2] == 2 * (height - 1);
++        }
 +        return width * height < INT32_MAX &&
 +            (planar ? op->ne[0] == width && op->ne[1] == height && op->ne[2] == oc
 +                    : op->ne[0] == oc && op->ne[1] == width && op->ne[2] == height);
@@ -1170,6 +1211,22 @@ index 0000000..38dc20e
 +#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 +    const ggml_tensor * w = dst->src[0];
 +    const int64_t total = ggml_nelements(w);
++    if (dst->op_params[GGML_INTERNAL_OP_PARAMS] != 0) {  // the four places of an upsampling convolution
++        const int ic = w->ne[2], oc = w->ne[3];
++        const int64_t values = ggml_nelements(dst);
++        const int places_blocks = (values + 255) / 256;
++        if (w->type == GGML_TYPE_BF16) {
++            dit_conv_places_kernel<<<places_blocks, 256, 0, ctx.stream()>>>((const nv_bfloat16 *) w->data, (half *) dst->data, ic,
++                oc, values);
++        } else if (w->type == GGML_TYPE_F16) {
++            dit_conv_places_kernel<<<places_blocks, 256, 0, ctx.stream()>>>((const half *) w->data, (half *) dst->data, ic, oc,
++                values);
++        } else {
++            dit_conv_places_kernel<<<places_blocks, 256, 0, ctx.stream()>>>((const float *) w->data, (half *) dst->data, ic, oc,
++                values);
++        }
++        return;
++    }
 +    const int blocks = (total + 255) / 256;
 +    if (w->type == GGML_TYPE_BF16) {
 +        dit_conv_weights_kernel<<<blocks, 256, 0, ctx.stream()>>>((const nv_bfloat16 *) w->data, (half *) dst->data, w->ne[0],
@@ -1201,8 +1258,9 @@ index 0000000..38dc20e
 +    a.kw       = dst->op_params[GGML_INTERNAL_OP_PARAMS];
 +    a.stride   = dst->op_params[GGML_INTERNAL_OP_PARAMS + 1];
 +    a.planar   = dst->op_params[GGML_INTERNAL_OP_PARAMS + 2] != 0;
-+    a.width    = a.planar ? dst->ne[0] : dst->ne[1];
-+    a.height   = a.planar ? dst->ne[1] : dst->ne[2];
++    a.place_oc = dst->op_params[GGML_INTERNAL_OP_PARAMS + 3] != 0 ? a.oc / 4 : 0;
++    a.width    = (in->ne[1] - a.kw) / a.stride + 1;  // of the convolution: half the result's, plus one, with places
++    a.height   = (in->ne[2] - a.kw) / a.stride + 1;
 +    a.in_width = in->ne[1];
 +    const dim3 grid((a.width * a.height + 63) / 64, (a.oc + 63) / 64);
 +    dit_conv_kernel<<<grid, 128, 0, ctx.stream()>>>(a, dst->data);

@@ -1,5 +1,5 @@
 // The fused denoiser and text-encoder kernels of tools/ggml_cuda_dit_ops.patch against the same formulas in FP32 on the
-// host. Sizes leave partly filled blocks and tiles. The VAE kernels are covered by the end-to-end checks only.
+// host. Sizes leave partly filled blocks and tiles. Of the VAE kernels, only the upsampling convolution is checked here.
 #include "dit_ops.h"
 
 #include <ggml-alloc.h>
@@ -290,6 +290,37 @@ int main() {
         want[r * kOut + n] = float(sum * scale[0]);
       }
     ok &= check("nvfp4 matmul", g.run(gpu, out), want, 3e-2);  // ggml quantises the activations to 8 bits
+  }
+
+  {  // the four 2x2 convolutions of a map against the 3x3 convolution of the map upsampled 2x, both with a zero border
+    Graph g;
+    constexpr int64_t kIn = 16, kOut = 64, kW = 11, kH = 7;
+    Values w = random(9 * kIn * kOut), x = random(kIn * (kW + 2) * (kH + 2)), bias = random(kOut),
+           want(kOut * 4 * kW * kH);
+    for (int64_t i = 0; i < int64_t(x.size()); ++i) {  // the zero border of the staged map
+      const int64_t col = i / kIn % (kW + 2), row = i / kIn / (kW + 2);
+      if (col == 0 || row == 0 || col == kW + 1 || row == kH + 1) x[i] = 0;
+    }
+    auto* weight = g.input(GGML_TYPE_BF16, {9 * kIn, kOut, 1}, w);
+    auto* shaped = ggml_reshape_4d(g.ctx, weight, 3, 3, kIn, kOut);
+    auto* map = g.input(GGML_TYPE_F16, {kIn, kW + 2, kH + 2}, x);
+    auto* places = dit_op(g.ctx, "ggml_internal_dit_conv_weights", GGML_TYPE_F16, {4 * kIn, 4 * kOut, 1}, {shaped}, {1});
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_conv", GGML_TYPE_BF16, {kOut, 2 * kW, 2 * kH},
+                       {places, map, g.input(GGML_TYPE_F32, {kOut, 1, 1}, bias)}, {2, 1, 0, 1});
+    for (int64_t y = 0; y < 2 * kH; ++y)
+      for (int64_t col = 0; col < 2 * kW; ++col)
+        for (int64_t o = 0; o < kOut; ++o) {
+          double sum = bias[o];
+          for (int64_t dy = 0; dy < 3; ++dy)
+            for (int64_t dx = 0; dx < 3; ++dx) {
+              const int64_t v = y + dy - 1, u = col + dx - 1;  // in the upsampled map, zero outside it
+              if (v < 0 || u < 0 || v >= 2 * kH || u >= 2 * kW) continue;
+              for (int64_t c = 0; c < kIn; ++c)
+                sum += double(w[((o * kIn + c) * 3 + dy) * 3 + dx]) * x[((v / 2 + 1) * (kW + 2) + u / 2 + 1) * kIn + c];
+            }
+          want[(y * 2 * kW + col) * kOut + o] = float(sum);
+        }
+    ok &= check("upsampling convolution", g.run(gpu, out), want, 5e-3);
   }
   ggml_backend_free(gpu);
   return ok ? 0 : 1;
