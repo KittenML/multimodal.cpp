@@ -1,7 +1,9 @@
 # Vendored audio.cpp Kokoro text front end (Apache-2.0)
 
 Source: audio.cpp @ b913f2e4cfc731eb97712af5545d80f3dbd68cad, the SDK pin used for the `kokoro-ggml` route and the
-audio.cpp baseline, so every engine phonemizes alike. Files are unchanged; `UPSTREAM.sha256` records their hashes.
+audio.cpp baseline, so every engine phonemizes alike. `UPSTREAM.sha256` records
+the hashes of the original files. One pattern in `g2p_multilingual.cpp` differs: eSpeak writes its language marks with
+ties, `(^e^n-^u^s)`, so the pattern that takes them out has a `^` too.
 
 | file here | upstream path |
 |---|---|
