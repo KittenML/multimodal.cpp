@@ -659,7 +659,7 @@ function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); swap($("#voices"), history()); return showTools(); }
   const m = S.manifests[S.model], all = m ? voices(m) : [];
   if (S.kind in PICTURES) { if (m) { drawRefs(m); swap($("#voices"), drawShapes(m)); } return; }
-  swap($("#voices"), (m ? drawCopy(m) : "") + (m && names(m).size > 1 ? `<p class="words" id="cast"></p>` : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div>` : ""));
+  swap($("#voices"), (m ? drawCopy(m) : "") + (m && names(m).size > 1 ? `<p class="words" id="cast"></p>` : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div><p class="dim" id="voice-none" hidden>No voice matches.</p>` : ""));
   drawCast();
 }
 function drawCast() { // who will read the text
@@ -945,7 +945,7 @@ document.addEventListener("input", ({target: el}) => {
   else if (el.id === "look") search(el.value);
   else if (el.id === "find") { S.find = el.value; drawRows(); }
   else if (el.id === "go-to") { $("#places").innerHTML = drawPlaces(el.value); markPlace(0); }
-  else if (el.id === "voice-find") { const find = el.value.toLowerCase(); for (const b of $$("[data-voice]")) b.hidden = !(b.dataset.voice + b.textContent).toLowerCase().includes(find); }
+  else if (el.id === "voice-find") { const find = el.value.toLowerCase(); for (const b of $$("[data-voice]")) b.hidden = !(b.dataset.voice + b.textContent).toLowerCase().includes(find); $("#voice-none").hidden = $$("[data-voice]").some(b => !b.hidden); }
   else if (el.id === "ref-text") S.refText = el.value;
   else if (el.id === "voice-name") S.ref.title = el.value;
   else if (name) {
