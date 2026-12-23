@@ -219,17 +219,22 @@ static void cpu_gemm_packed_weight_test(vc::media::CpuGemm kernel) {
 }
 
 // The cache-blocked convolution against ggml's im2col followed by the same GEMM.
-static void cpu_conv_test(vc::media::CpuGemm kernel, int side, int stride, int padding) {
+static void cpu_conv_test(vc::media::CpuGemm kernel, ggml_type type, int side, int stride, int padding) {
   const int64_t width = 37, height = 21, channels = 40, outputs = 35;
   ggml_backend_t cpu = ggml_backend_cpu_init();
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
-  auto* w = ggml_new_tensor_4d(inputs, GGML_TYPE_F32, side, side, channels, outputs);
+  auto* w = ggml_new_tensor_4d(inputs, type, side, side, channels, outputs);
   auto* b = ggml_new_tensor_1d(inputs, GGML_TYPE_F32, outputs);
   auto* x = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, height, channels);
   auto* buffer = ggml_backend_alloc_ctx_tensors(inputs, cpu);
   int seed = 0;
-  for (auto* tensor : {w, b, x})
+  for (auto* tensor : {b, x})
     for (int64_t i = 0; i < ggml_nelements(tensor); ++i) static_cast<float*>(tensor->data)[i] = std::sin(0.37f * float(++seed));
+  std::vector<float> wv(ggml_nelements(w));
+  for (auto& value : wv) value = std::sin(0.37f * float(++seed));
+  if (type == GGML_TYPE_BF16) ggml_fp32_to_bf16_row(wv.data(), static_cast<ggml_bf16_t*>(w->data), int64_t(wv.size()));
+  else if (type == GGML_TYPE_F16) ggml_fp32_to_fp16_row(wv.data(), static_cast<ggml_fp16_t*>(w->data), int64_t(wv.size()));
+  else std::memcpy(w->data, wv.data(), ggml_nbytes(w));
   ggml_context* ops = ggml_init({16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
   auto* y = vc::media::cpu_conv_2d(ops, kernel, w, b, x, stride, padding);
   auto* columns = ggml_im2col(ops, w, x, stride, stride, padding, padding, 1, 1, true, GGML_TYPE_F32);
@@ -290,8 +295,11 @@ static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, int64_t tokens) {
   ggml_backend_free(cpu);
 }
 
-// Attention against a double reference, with an optional cached prefix and an additive mask.
-static void cpu_attention_test(vc::media::CpuGemm kernel, int64_t queries, int64_t prefix, ggml_type mask_type) {
+static double as_bf16(double value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16(float(value))); }
+
+// Attention against a double reference, with an optional cached prefix and an additive mask. In BF16 arithmetic the inputs
+// and the probabilities are rounded; a probability next to a rounding boundary can go either way.
+static void cpu_attention_test(vc::media::CpuGemm kernel, int64_t queries, int64_t prefix, ggml_type mask_type, bool bfloat) {
   const int64_t width = 128, heads = 3, keys = prefix + queries;
   ggml_backend_t cpu = ggml_backend_cpu_init();
   ggml_context* inputs = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
@@ -306,6 +314,8 @@ static void cpu_attention_test(vc::media::CpuGemm kernel, int64_t queries, int64
   for (auto* tensor : {q, k, v, prefix_k, prefix_v})
     for (int64_t i = 0; tensor && i < ggml_nelements(tensor); ++i)
       static_cast<float*>(tensor->data)[i] = 2 * std::sin(0.37f * float(++seed));
+  for (int64_t i = 0; bfloat && i < ggml_nelements(q); ++i)
+    static_cast<float*>(q->data)[i] = float(as_bf16(static_cast<float*>(q->data)[i]));
   const auto blocked = [&](int64_t n, int64_t key) { return mask && key > n + 2; };
   std::vector<float> mask_row(keys);
   for (int64_t n = 0; mask && n < queries; ++n) {
@@ -315,14 +325,15 @@ static void cpu_attention_test(vc::media::CpuGemm kernel, int64_t queries, int64
     else std::memcpy(row, mask_row.data(), keys * sizeof(float));
   }
   ggml_context* ops = ggml_init({8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
-  auto* y = vc::media::cpu_attention(ops, kernel, q, k, v, prefix_k, prefix_v, mask);
+  auto* y = vc::media::cpu_attention(ops, kernel, q, k, v, prefix_k, prefix_v, mask, bfloat);
   auto* graph = ggml_new_graph(ops);
   ggml_build_forward_expand(graph, y);
   auto* workspace = ggml_gallocr_new(ggml_backend_get_default_buffer_type(cpu));
   CHECK(y->ne[0] == width * heads && y->ne[1] == queries);
   CHECK(ggml_gallocr_alloc_graph(workspace, graph) && ggml_backend_graph_compute(cpu, graph) == GGML_STATUS_SUCCESS);
-  const auto element = [](const ggml_tensor* tensor, int64_t i0, int64_t i1, int64_t i2) {
-    return double(static_cast<const float*>(tensor->data)[(i2 * tensor->ne[1] + i1) * tensor->ne[0] + i0]);
+  const auto element = [&](const ggml_tensor* tensor, int64_t i0, int64_t i1, int64_t i2) {
+    const double value = static_cast<const float*>(tensor->data)[(i2 * tensor->ne[1] + i1) * tensor->ne[0] + i0];
+    return bfloat ? as_bf16(value) : value;
   };
   std::vector<double> weights(keys);
   double worst = 0;
@@ -337,15 +348,23 @@ static void cpu_attention_test(vc::media::CpuGemm kernel, int64_t queries, int64
         top = std::max(top, weights[key]);
       }
       for (auto& weight : weights) total += weight = std::exp(weight - top);
+      // PyTorch rounds exponentials against the highest score up to the end of each slice of 512 keys.
+      double highest = -INFINITY;
+      for (int64_t key = 0; key < keys; ++key) {
+        if (key % 512 == 0)
+          for (int64_t i = key; i < std::min(keys, key + 512); ++i) highest = std::max(highest, std::log(weights[i]));
+        if (bfloat && weights[key] > 0) weights[key] = as_bf16(weights[key] / std::exp(highest)) * std::exp(highest);
+        weights[key] /= total;
+      }
       for (int64_t d = 0; d < width; ++d) {
         double expected = 0;
         for (int64_t key = 0; key < keys; ++key)
-          expected += weights[key] / total * (key < prefix ? element(prefix_v, key, d, h) : element(v, d, h, key - prefix));
+          expected += weights[key] * (key < prefix ? element(prefix_v, key, d, h) : element(v, d, h, key - prefix));
         worst = std::max(worst, std::fabs(expected - double(static_cast<const float*>(y->data)[(n * heads + h) * width + d])));
       }
     }
   }
-  CHECK(worst < 1e-4);
+  CHECK(worst < (bfloat ? 5e-3 : 1e-4));  // an exponential next to a rounding boundary can go either way
   ggml_gallocr_free(workspace);
   ggml_free(ops);
   ggml_backend_buffer_free(buffer);
@@ -354,8 +373,10 @@ static void cpu_attention_test(vc::media::CpuGemm kernel, int64_t queries, int64
 }
 
 // The fused norm and rotary embedding against the same steps in ggml.
-static void cpu_rotary_test() {
+static void cpu_rotary_test(vc::media::CpuHeadRounding rounding) {
+  using vc::media::CpuHeadRounding;
   const int64_t width = 128, heads = 3, tokens = 11;
+  static constexpr vc::media::CpuRotaryAxes axes{{16, 56, 56}};
   ggml_backend_t cpu = ggml_backend_cpu_init();
   ggml_context* inputs = ggml_init({8 * ggml_tensor_overhead(), nullptr, true});
   auto* x = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, width * heads, tokens);
@@ -369,8 +390,13 @@ static void cpu_rotary_test() {
   for (int axis = 0; axis < 3; ++axis)
     for (int n = 0; n < tokens; ++n) static_cast<int32_t*>(positions[axis]->data)[n] = axis * 20 - n * 7;
   ggml_context* ops = ggml_init({64 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
-  auto* y = vc::media::cpu_rotary_heads(ops, x, scale, vc::media::cpu_rotary_table(ops, positions));
-  auto* normalized = ggml_mul(ops, ggml_rms_norm(ops, ggml_reshape_3d(ops, x, width, heads, tokens), 1e-6f), scale);
+  auto* y = vc::media::cpu_rotary_heads(ops, x, scale, vc::media::cpu_rotary_table(ops, positions, axes), rounding);
+  const auto round = [&](ggml_tensor* value, bool on) {
+    return on ? ggml_cast(ops, ggml_cast(ops, value, GGML_TYPE_BF16), GGML_TYPE_F32) : value;
+  };
+  const bool ends = rounding != CpuHeadRounding::none, steps = rounding == CpuHeadRounding::steps;
+  auto* normalized = round(ggml_rms_norm(ops, ggml_reshape_3d(ops, round(x, ends), width, heads, tokens), 1e-6f), steps);
+  normalized = round(ggml_mul(ops, normalized, scale), steps);
   ggml_tensor* expected = nullptr;
   int64_t offset = 0;
   for (size_t axis = 0; axis < 3; ++axis) {
@@ -380,6 +406,136 @@ static void cpu_rotary_test() {
     expected = expected ? ggml_concat(ops, expected, part, 0) : part;
     offset += size;
   }
+  expected = round(expected, ends);
+  auto* graph = ggml_new_graph(ops);
+  ggml_build_forward_expand(graph, y);
+  ggml_build_forward_expand(graph, expected);
+  auto* workspace = ggml_gallocr_new(ggml_backend_get_default_buffer_type(cpu));
+  CHECK(ggml_gallocr_alloc_graph(workspace, graph) && ggml_backend_graph_compute(cpu, graph) == GGML_STATUS_SUCCESS);
+  float worst = 0;
+  int64_t apart = 0;  // values next to a rounding boundary can go either way
+  for (int64_t i = 0; i < ggml_nelements(y); ++i) {
+    const float error = std::fabs(static_cast<const float*>(y->data)[i] - static_cast<const float*>(expected->data)[i]);
+    worst = std::max(worst, error);
+    apart += error > 1e-4f;
+  }
+  CHECK(worst < (ends ? 0.07f : 1e-4f) && apart <= ggml_nelements(y) / 50);
+  ggml_gallocr_free(workspace);
+  ggml_free(ops);
+  ggml_backend_buffer_free(buffer);
+  ggml_free(inputs);
+  ggml_backend_free(cpu);
+}
+
+// A transformer block's fused operations against the same block in double precision: the modulated norm, a product with
+// quantised or float weights, a SwiGLU layer and the gated residual. BF16 arithmetic takes BF16 and quantised weights.
+static void cpu_fused_test(vc::media::CpuGemm kernel, ggml_type type, bool bfloat) {
+  const int64_t width = 768, inner = 320, tokens = 45;
+  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_context* inputs = ggml_init({12 * ggml_tensor_overhead(), nullptr, true});
+  auto* hidden = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, width, tokens);
+  auto* table = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, 3 * width, 2);
+  auto* rows = ggml_new_tensor_1d(inputs, GGML_TYPE_I32, tokens);
+  auto* halves = ggml_new_tensor_2d(inputs, type, width, 2 * inner);
+  auto* square = ggml_new_tensor_2d(inputs, type, width, width);
+  auto* down = ggml_new_tensor_2d(inputs, bfloat ? GGML_TYPE_BF16 : GGML_TYPE_F32, inner, width);
+  auto* buffer = ggml_backend_alloc_ctx_tensors(inputs, cpu);
+  uint32_t state = 1;
+  const auto noise = [&](ggml_tensor* tensor, float size) {
+    std::vector<float> values(ggml_nelements(tensor));
+    for (auto& value : values) value = size * (float((state = state * 1664525u + 1013904223u) >> 8) / float(1 << 23) - 1.0f);
+    if (tensor->type == GGML_TYPE_F32) {
+      std::memcpy(tensor->data, values.data(), ggml_nbytes(tensor));
+    } else {
+      ggml_quantize_chunk(tensor->type, values.data(), tensor->data, 0, tensor->ne[1], tensor->ne[0], nullptr);
+      ggml_get_type_traits(tensor->type)->to_float(tensor->data, values.data(), int64_t(values.size()));
+    }
+    // Quantised weights are rounded too in BF16 arithmetic.
+    if (bfloat && tensor != table) for (auto& value : values) value = float(as_bf16(value));
+    return values;
+  };
+  auto h = noise(hidden, 1.0f), t = noise(table, 0.4f);
+  if (bfloat) std::memcpy(hidden->data, h.data(), ggml_nbytes(hidden));
+  if (bfloat) for (int64_t i = 0; i < ggml_nelements(table); ++i) static_cast<float*>(table->data)[i] = t[i] = float(as_bf16(t[i]));
+  const auto up_gate = noise(halves, 0.06f), a = noise(square, 0.06f), d = noise(down, 0.06f);
+  for (int64_t n = 0; n < tokens; ++n) static_cast<int32_t*>(rows->data)[n] = n >= 20;
+  ggml_context* ops = ggml_init({24 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
+  auto* features = vc::media::cpu_gemm_pack_modulated(ops, kernel, hidden, table, rows, bfloat);
+  const auto half = [&](int64_t part) {
+    return ggml_view_2d(ops, halves, width, inner, halves->nb[1], part * inner * halves->nb[1]);
+  };
+  auto* first = vc::media::cpu_gemm(ops, kernel, square, features);
+  auto* second = vc::media::cpu_gemm(ops, kernel, down, vc::media::cpu_gemm_gated(ops, kernel, half(0), half(1), features, bfloat));
+  auto* both = vc::media::cpu_gated_sum(ops, hidden, first, second, table, rows, bfloat);
+  auto* only = vc::media::cpu_gated_sum(ops, hidden, first, nullptr, table, rows, bfloat);
+  auto* graph = ggml_new_graph(ops);
+  ggml_build_forward_expand(graph, both);
+  ggml_build_forward_expand(graph, only);
+  auto* workspace = ggml_gallocr_new(ggml_backend_get_default_buffer_type(cpu));
+  CHECK(ggml_gallocr_alloc_graph(workspace, graph) && ggml_backend_graph_compute(cpu, graph) == GGML_STATUS_SUCCESS);
+  const auto round = [&](double value) { return bfloat ? as_bf16(value) : value; };
+  const auto product = [&](const float* weight, const std::vector<double>& x) {
+    double sum = 0;
+    for (size_t k = 0; k < x.size(); ++k) sum += weight[k] * x[k];
+    return round(sum);
+  };
+  double worst = 0;
+  int64_t apart = 0;
+  std::vector<double> x(width), z(inner);
+  for (int64_t n = 0; n < tokens; ++n) {
+    const float *row = h.data() + n * width, *shift = t.data() + (n >= 20) * 3 * width, *scale = shift + width, *gate = scale + width;
+    double mean = 0, variance = 0;
+    for (int64_t k = 0; k < width; ++k) mean += row[k] / double(width);
+    for (int64_t k = 0; k < width; ++k) variance += (row[k] - mean) * (row[k] - mean) / double(width);
+    for (int64_t k = 0; k < width; ++k)
+      x[k] = round(round(round((row[k] - mean) / std::sqrt(variance + 1e-6)) * round(1.0 + scale[k])) + shift[k]);
+    for (int64_t m = 0; m < inner; ++m) {
+      const double g = product(up_gate.data() + m * width, x);
+      z[m] = round(round(g / (1 + std::exp(-g))) * product(up_gate.data() + (inner + m) * width, x));
+    }
+    for (int64_t k = 0; k < width; ++k) {
+      const double one = product(a.data() + k * width, x), two = product(d.data() + k * inner, z);
+      const auto at = [&](const ggml_tensor* tensor) { return double(static_cast<const float*>(tensor->data)[n * width + k]); };
+      const auto compare = [&](double expected, double actual) {
+        const double error = std::fabs(expected - actual) / std::max(1.0, std::fabs(expected));
+        worst = std::max(worst, error);
+        apart += error > 1e-4;
+      };
+      compare(round(row[k] + round(gate[k] * round(one + two))), at(both));
+      compare(round(row[k] + round(gate[k] * one)), at(only));
+    }
+  }
+  // A value next to a rounding boundary can go either way.
+  if (bfloat) CHECK(worst < 0.1 && apart <= tokens * width / 500);
+  else CHECK(worst < 1e-4);
+  ggml_gallocr_free(workspace);
+  ggml_free(ops);
+  ggml_backend_buffer_free(buffer);
+  ggml_free(inputs);
+  ggml_backend_free(cpu);
+}
+
+// The fused group norm against the same steps in ggml, for a pixel count that is not a whole number of vectors.
+// The fused norms of the image decoders against ggml's operations.
+static void cpu_image_norm_test(bool group, bool silu) {
+  const int64_t width = 45, height = 27, channels = 64;
+  ggml_backend_t cpu = ggml_backend_cpu_init();
+  ggml_backend_cpu_set_n_threads(cpu, 3);
+  ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
+  auto* x = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, width, height, channels);
+  auto* w = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, 1, 1, channels);
+  auto* b = ggml_new_tensor_3d(inputs, GGML_TYPE_F32, 1, 1, channels);
+  auto* buffer = ggml_backend_alloc_ctx_tensors(inputs, cpu);
+  int seed = 0;
+  for (auto* tensor : {x, w, b})
+    for (int64_t i = 0; i < ggml_nelements(tensor); ++i) static_cast<float*>(tensor->data)[i] = 0.5f + std::sin(0.37f * float(++seed));
+  ggml_context* ops = ggml_init({16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true});
+  auto* y = group ? vc::media::cpu_group_norm(ops, x, 32, w, b, silu) : vc::media::cpu_pixel_norm(ops, x, w, silu);
+  auto* pixels = ggml_rms_norm(ops, ggml_cont(ops, ggml_permute(ops, x, 1, 2, 0, 3)), 1e-24f);
+  auto* expected = group ? ggml_add(ops, ggml_mul(ops, ggml_group_norm(ops, x, 32, 1e-6f), w), b)
+                         : ggml_mul(ops, ggml_cont(ops, ggml_permute(ops, pixels, 2, 0, 1, 3)), w);
+  if (silu) expected = ggml_silu(ops, expected);
   auto* graph = ggml_new_graph(ops);
   ggml_build_forward_expand(graph, y);
   ggml_build_forward_expand(graph, expected);
@@ -388,7 +544,7 @@ static void cpu_rotary_test() {
   float worst = 0;
   for (int64_t i = 0; i < ggml_nelements(y); ++i)
     worst = std::max(worst, std::fabs(static_cast<const float*>(y->data)[i] - static_cast<const float*>(expected->data)[i]));
-  CHECK(worst < 1e-4f);
+  CHECK(worst < 1e-5f);
   ggml_gallocr_free(workspace);
   ggml_free(ops);
   ggml_backend_buffer_free(buffer);
@@ -397,19 +553,28 @@ static void cpu_rotary_test() {
 }
 
 static void cpu_gemm_tests() {
-  if (!vc::media::cpu_gemm_kernels().empty()) cpu_rotary_test();
+  using vc::media::CpuHeadRounding;
+  if (vc::media::cpu_gemm_kernels().empty()) return;
+  for (const bool group : {false, true})
+    for (const bool silu : {false, true}) cpu_image_norm_test(group, silu);
+  for (const auto rounding : {CpuHeadRounding::none, CpuHeadRounding::ends, CpuHeadRounding::steps}) cpu_rotary_test(rounding);
   for (const auto kernel : vc::media::cpu_gemm_kernels()) {
     for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16})
       for (const int64_t tokens : {2, 13, 45}) cpu_gemm_test(kernel, type, tokens);
     cpu_gemm_packed_weight_test(kernel);
-    cpu_conv_test(kernel, 3, 1, 1);
-    cpu_conv_test(kernel, 3, 2, 0);
-    cpu_conv_test(kernel, 1, 1, 0);
-    cpu_attention_test(kernel, 301, 23, GGML_TYPE_COUNT);
-    cpu_attention_test(kernel, 45, 1100, GGML_TYPE_F32);
-    cpu_attention_test(kernel, 101, 0, GGML_TYPE_F16);
-    if (vc::media::cpu_gemm_rounds(kernel))
-      for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, tokens);
+    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16}) {
+      cpu_conv_test(kernel, type, 3, 1, 1);
+      cpu_conv_test(kernel, type, 3, 2, 0);
+      cpu_conv_test(kernel, type, 1, 1, 0);
+    }
+    for (const bool bfloat : {false, true}) {
+      cpu_attention_test(kernel, 301, 23, GGML_TYPE_COUNT, bfloat);
+      cpu_attention_test(kernel, 45, 1100, GGML_TYPE_F32, bfloat);
+      cpu_attention_test(kernel, 101, 0, GGML_TYPE_F16, bfloat);
+      for (const auto type : {GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K}) cpu_fused_test(kernel, type, bfloat);
+    }
+    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_F16}) cpu_fused_test(kernel, type, false);
+    for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, tokens);
   }
 }
 #endif
