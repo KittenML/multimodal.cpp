@@ -33,8 +33,10 @@ def main(server):
         port = probe.getsockname()[1]
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
-        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second")},
+        config.write_text(json.dumps({"engines": {name: {"device_kind": "cpu"} for name in ("default", "second", "third")},
                                       "models": [{"name": "stub-tts", "backend": "multimodal", "max_inflight": 1},
+                                                 {"name": "brief", "plugin": "stub-tts", "backend": "multimodal",
+                                                  "engine": "third", "max_chunk_chars": 12},
                                                  {"name": "slow", "plugin": "stub-tts", "backend": "multimodal",
                                                   "engine": "second", "options": {"chunk_delay_ms": 1200}}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port),
@@ -76,6 +78,16 @@ def main(server):
             for text in ("Hello [pause] there", "Hello [pause:x] there", "Hello [pause:-1s] there", "[1] Hello", "[pause:1" + " " * 300):
                 assert len(post(port, text)) == len(text) * RATE // 20 * 2, "text without a pause changed: " + text
             assert b"no words" in post(port, "[pause:2s] ...", status=400)
+            # A model that reads only so much at once gets a long text in pieces: at a sentence, else a comma or a space.
+            for text, pieces in {
+                "Hello. Bye now.": ["Hello.", "Bye now."],
+                " One, two. Three, four five six ": ["One, two.", "Three,", "four five", "six"],
+                "abcdefghijklmnop": ["abcdefghijkl", "mnop"],
+                "Hello. [pause:1s]Bye now. Hello. ...": ["Hello.", None, "Bye now.", "Hello. ..."],
+            }.items():
+                sound = b"".join(silence(1) if piece is None else post(port, piece) for piece in pieces)
+                assert post(port, text, model="brief", stream=False) == sound, text
+            assert post(port, "Hello.", model="brief") == hello
             assert post(port, "Hello. [voice:alpha] Bye now.", voice="beta") == post(port, "Hello.", voice="beta") + bye
             assert b"unknown voice 'nobody'" in post(port, "Hello. [voice:nobody] Bye now.", status=400)
             assert b"deadline" in post(port, "a[pause:1s]b", status=504, model="slow", stream=False), "the second part takes too long"
