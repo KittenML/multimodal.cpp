@@ -17,7 +17,7 @@ Leave off `:precision` to use the selected device's default for the model. An ex
 | Flag | Use |
 | --- | --- |
 | `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
-| `--offload auto\|none\|SIZE` | Set offloading for models that support it. A size such as `12GB` sets the device memory budget. |
+| `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |

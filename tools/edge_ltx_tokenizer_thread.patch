@@ -1,0 +1,62 @@
+diff --git a/src/dit_models/components/text_encoders/conditioner.hpp b/src/dit_models/components/text_encoders/conditioner.hpp
+--- a/src/dit_models/components/text_encoders/conditioner.hpp
++++ b/src/dit_models/components/text_encoders/conditioner.hpp
+@@ -9,2 +9,3 @@
+ #include <cstring>
++#include <future>
+ #include <fstream>
+@@ -1986,2 +1987,3 @@ struct LTXAVEmbedder : public Conditioner {
+     std::shared_ptr<BPETokenizer> tokenizer;
++    std::future<std::shared_ptr<BPETokenizer>> tokenizer_build;  // its destructor waits for the thread
+     bool gemma4;
+@@ -2005,14 +2007,22 @@ struct LTXAVEmbedder : public Conditioner {
+                                                                  "text_embedding_projection")),
+-          dual_projection(tensor_storage_map.find("text_embedding_projection.video_aggregate_embed.weight") != tensor_storage_map.end()) {
+-        if (gemma4) {
+-            const char* path = std::getenv("ED_LTX_GEMMA_TOKENIZER");
+-            if (path == nullptr || *path == '\0') {
+-                throw std::runtime_error("ED_LTX_GEMMA_TOKENIZER must point to the publisher tokenizer JSON");
+-            }
+-            tokenizer = std::make_shared<Gemma4Tokenizer>(path);
+-        } else {
+-            tokenizer = std::make_shared<GemmaTokenizer>();
+-        }
++          dual_projection(tensor_storage_map.find("text_embedding_projection.video_aggregate_embed.weight") != tensor_storage_map.end()) {}
++
++    // Building the tokenizer takes one to three seconds on one CPU core: do it beside the loading of the weights.
++    void start_tokenizer() {
++        const char* env = std::getenv("ED_LTX_GEMMA_TOKENIZER");
++        const std::string path = env != nullptr ? env : "";
++        if (gemma4 && path.empty()) {
++            throw std::runtime_error("ED_LTX_GEMMA_TOKENIZER must point to the publisher tokenizer JSON");
++        }
++        tokenizer_build = std::async(std::launch::async, [gemma4 = gemma4, path]() -> std::shared_ptr<BPETokenizer> {
++            if (gemma4) {
++                return std::make_shared<Gemma4Tokenizer>(path);
++            }
++            return std::make_shared<GemmaTokenizer>();
++        });
+     }
+ 
++    // Before the first prompt. Throws what building it threw.
++    void finish_tokenizer() { tokenizer = tokenizer_build.get(); }
++
+     void get_param_tensors(std::map<std::string, ggml_tensor*>& tensors) override {
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -544,2 +544,3 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+     conditioner_ = std::make_shared<LTXAVEmbedder>(runtime.clip_backend(), text_offload, storage);
++    conditioner_->start_tokenizer();
+     diffusion_ = std::make_shared<LTXAVModel>(runtime.backend(), diffusion_offload, storage);
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -35,3 +35,6 @@ public:
+                              std::string* error) override;
+-    void mark_ready() override { ready_ = true; }
++    void mark_ready() override {
++        conditioner_->finish_tokenizer();
++        ready_ = true;
++    }
+ 
