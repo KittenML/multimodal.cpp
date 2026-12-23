@@ -94,7 +94,7 @@
         "revision": "f826b80d28226b62986cc218e5cec390b1096902",
         "dtype": "f32",
         "quant": "none",
-        "$backend": {"cuda": {"max_inflight": 4}}
+        "$backend": {"cuda": {"max_inflight": 3}}
       }
     }
   },
