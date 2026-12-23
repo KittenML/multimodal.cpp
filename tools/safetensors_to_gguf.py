@@ -13,8 +13,10 @@ import struct
 from pathlib import Path
 
 ALIGN = 32
-TYPES = {"F32": 0, "BF16": 30, "I64": 27}  # I64: bookkeeping tensors such as bn.num_batches_tracked
-SIZES = {"F32": 4, "BF16": 2, "I64": 8}  # bytes per element
+# I64: bookkeeping tensors such as bn.num_batches_tracked. NVFP4 is no safetensors type: it marks tensors already in
+# ggml's block layout (64 values in 36 bytes), which the FLUX.2 converter writes.
+TYPES = {"F32": 0, "BF16": 30, "I64": 27, "F8_E4M3": 43, "NVFP4": 40}
+SIZES = {"F32": 4, "BF16": 2, "I64": 8, "F8_E4M3": 1, "NVFP4": 36 / 64}  # bytes per element
 
 
 def string(value):

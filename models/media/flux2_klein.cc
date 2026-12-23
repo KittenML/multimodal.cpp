@@ -27,6 +27,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 namespace vc::media {
 namespace {
@@ -57,6 +58,15 @@ std::vector<float> read(ggml_tensor* tensor, size_t count) {
 float to_bfloat16(float value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16(value)); }
 
 // ----- the fused kernels (dit_ops.h) -----
+
+bool has_fp8_ops(ggml_backend* backend) {
+  auto c = context(1 << 16);
+  auto* weight = ggml_new_tensor_2d(c.get(), GGML_TYPE_F8_E4M3, 16, 16);
+  auto* row = ggml_new_tensor_2d(c.get(), GGML_TYPE_BF16, 16, 1);
+  auto* scales = ggml_new_tensor_1d(c.get(), GGML_TYPE_F32, 2);
+  return ggml_backend_supports_op(
+      backend, dit_op(c.get(), "ggml_internal_dit_fp8_mul_mat", GGML_TYPE_BF16, {16, 1, 1}, {weight, row, scales}));
+}
 
 bool has_dit_ops(ggml_backend* backend) {
   auto c = context(1 << 16);
@@ -149,6 +159,9 @@ struct Checkpoint {
     if (file.extension() != ".gguf") throw std::invalid_argument("FLUX.2 Klein needs the GGUF transformer");
     const MiniMaxH3Weights weights(file);
     std::vector<Slice> slices;
+    // The publisher's FP8 and NVFP4 files scale each block matrix. FP8: one scale for the weights and one, calibrated,
+    // for the activations they multiply. NVFP4: one for the weights (its block scales are inside the ggml blocks).
+    std::vector<std::pair<ggml_tensor*, std::string>> scaled;
     const auto load = [&](const std::string& name, int64_t columns, int64_t rows, int64_t rotary = 0, int64_t column = 0,
                           int64_t stored_columns = 0) {
       const auto& source = weights.at(name);
@@ -158,6 +171,11 @@ struct Checkpoint {
                                : ggml_new_tensor_2d(tensors.get(), source.type, columns, rows);
       ggml_set_name(tensor, name.c_str());
       slices.push_back({tensor, &source, column, rotary});
+      if (tensor->type == GGML_TYPE_F8_E4M3 || tensor->type == GGML_TYPE_NVFP4) {
+        auto* scales = ggml_new_tensor_1d(tensors.get(), GGML_TYPE_F32, tensor->type == GGML_TYPE_NVFP4 ? 1 : 2);
+        matrix_scales.emplace(tensor, scales);
+        scaled.emplace_back(scales, name);
+      }
       return tensor;
     };
     for (int i = 0; i < kDouble; ++i) {
@@ -196,6 +214,21 @@ struct Checkpoint {
     buffer.reset(ggml_backend_alloc_ctx_tensors(tensors.get(), backend));
     if (!buffer) throw std::runtime_error("FLUX.2 weights do not fit on the selected backend");
     ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    for (const auto& [scales, name] : scaled) {
+      const auto value = [&](const std::string& suffix) {
+        const auto& source = weights.at(name.substr(0, name.rfind('.')) + suffix);
+        if (source.type != GGML_TYPE_F32 || source.bytes != sizeof(float))
+          throw std::runtime_error("unexpected FLUX.2 matrix scale of " + name);
+        float result;
+        std::memcpy(&result, source.data, sizeof(result));
+        return result;
+      };
+      // ggml's 4-bit code table is twice E2M1 and its block-scale decode returns half, so the tensor scale is the file's.
+      const std::array<float, 2> values = scales->ne[0] == 1
+          ? std::array<float, 2>{value(".weight_scale_2"), 0.f}
+          : std::array<float, 2>{value(".weight_scale"), value(".input_scale")};
+      set(scales, values.data());
+    }
     // One reader leaves an NVMe disk mostly idle. CUDA copies are safe from several threads, so it gets eight, each with
     // page-locked staging: the driver's own staging of pageable memory reaches only a few GB/s.
     auto* device = ggml_backend_get_device(backend);
@@ -214,6 +247,7 @@ struct Checkpoint {
   Buffer buffer{nullptr, &ggml_backend_buffer_free};
   std::vector<Double> doubles;
   std::vector<FluxImage3BlockWeights> singles;
+  std::unordered_map<const ggml_tensor*, ggml_tensor*> matrix_scales;  // empty unless the file is FP8 or NVFP4
   ggml_tensor *image_in, *text_in, *time_in, *time_out, *image_modulation, *text_modulation, *single_modulation,
       *final_modulation, *final_projection;
 };
@@ -281,10 +315,11 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     auto* mlp = ggml_swiglu(c, ggml_mul_mat(c, s.mlp_in, modulate(c, hidden, m.mlp_shift, m.mlp_gain)));
     return ggml_add(c, hidden, ggml_mul(c, ggml_mul_mat(c, s.mlp_out, mlp), m.mlp_gate));
   };
-  // The same blocks with fused kernels: activations between the matmuls are BF16, as in the publisher's pipeline, and
-  // each element-wise step between two matmuls reads and writes its tensor once.
+  // The same blocks with fused kernels: activations between the matmuls are BF16, as in the publisher's pipeline, or
+  // F16 for F16 weights, and each element-wise step between two matmuls reads and writes its tensor once.
+  const ggml_type activation = w.singles.front().fused_in->type == GGML_TYPE_F16 ? GGML_TYPE_F16 : GGML_TYPE_BF16;
   const auto modnorm = [&](ggml_tensor* x, ggml_tensor* shift, ggml_tensor* scale) {
-    return dit_op(c, "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {x->ne[0], x->ne[1], 1}, {x, shift, scale}, {dit_bits(kEpsilon)});
+    return dit_op(c, "ggml_internal_dit_modnorm", activation, {x->ne[0], x->ne[1], 1}, {x, shift, scale}, {dit_bits(kEpsilon)});
   };
   // Part i (query, key, value) of each token's row in a packed matmul output, [128, heads, tokens].
   const auto part_view = [&](ggml_tensor* packed, int i) {
@@ -301,25 +336,37 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
                   {dit_bits(kEpsilon), 0, streams, 1});
   };
   const auto swiglu = [&](ggml_tensor* x) {
-    return dit_op(c, "ggml_internal_dit_swiglu", GGML_TYPE_BF16, {x->ne[0] / 2, x->ne[1], 1}, {x});
+    return dit_op(c, "ggml_internal_dit_swiglu", activation, {x->ne[0] / 2, x->ne[1], 1}, {x});
   };
   const auto residual = [&](ggml_tensor* x, ggml_tensor* gate, ggml_tensor* a, ggml_tensor* b = nullptr) {
     std::vector<ggml_tensor*> inputs{x, gate, a};
     if (b) inputs.push_back(b);
-    return dit_op(c, "ggml_internal_dit_residual", GGML_TYPE_BF16, {x->ne[0], x->ne[1], 1}, inputs);
+    return dit_op(c, "ggml_internal_dit_residual", activation, {x->ne[0], x->ne[1], 1}, inputs);
+  };
+  // A BF16 or F16 block matrix multiplies on tensor cores of its type, one from the publisher's FP8 file on FP8 ones.
+  // Quantised ones, NVFP4 included, use ggml's quantised matmul (8-bit activations), which writes FP32.
+  const auto matmul = [&](ggml_tensor* weight, ggml_tensor* x) {
+    if (weight->type == GGML_TYPE_F8_E4M3)
+      return dit_op(c, "ggml_internal_dit_fp8_mul_mat", GGML_TYPE_BF16, {weight->ne[1], x->ne[1], 1},
+                    {weight, x, w.matrix_scales.at(weight)});
+    if (!ggml_is_quantized(weight->type)) return mul_mat_16bit(c, weight, x);
+    auto* product = weight->type == GGML_TYPE_NVFP4
+                        ? ggml_mul_mat_ext(c, weight, x, w.matrix_scales.at(weight), nullptr)
+                        : ggml_mul_mat(c, weight, x);
+    return ggml_cast(c, product, GGML_TYPE_BF16);
   };
   // The values stay where the matmul left them; a second stream's follow the first's.
   const auto attend = [&](ggml_tensor* query, ggml_tensor* key, std::vector<ggml_tensor*> values) {
     values.insert(values.begin(), {query, key});
-    return dit_op(c, "ggml_internal_dit_attn", GGML_TYPE_BF16, {kWidth, query->ne[1], 1}, values,
+    return dit_op(c, "ggml_internal_dit_attn", activation, {kWidth, query->ne[1], 1}, values,
                   {dit_bits(1.0f / std::sqrt(float(kHeadWidth)))});
   };
   const auto fused_blocks = [&] {
-    auto* txt = ggml_cast(c, text, GGML_TYPE_BF16);
-    auto* img = ggml_cast(c, image, GGML_TYPE_BF16);
+    auto* txt = ggml_cast(c, text, activation);
+    auto* img = ggml_cast(c, image, activation);
     for (const auto& block : w.doubles) {
       const auto packed = [&](const Stream& s, ggml_tensor* hidden, const Modulation& m) {
-        return bfloat16_mul_mat(c, s.qkv, modnorm(hidden, m.shift, m.gain));
+        return matmul(s.qkv, modnorm(hidden, m.shift, m.gain));
       };
       auto *t = packed(block.text, txt, text_six), *i = packed(block.image, img, image_six);
       auto* attended = attend(
@@ -328,9 +375,9 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
           {part_view(t, 2), part_view(i, 2)});
       const auto finish = [&](const Stream& s, ggml_tensor* hidden, int64_t count, int64_t first, const Modulation& m) {
         auto* part = ggml_view_2d(c, attended, kWidth, count, attended->nb[1], first * attended->nb[1]);
-        hidden = residual(hidden, m.gate, bfloat16_mul_mat(c, s.out, part));
-        auto* mlp = swiglu(bfloat16_mul_mat(c, s.mlp_in, modnorm(hidden, m.mlp_shift, m.mlp_gain)));
-        return residual(hidden, m.mlp_gate, bfloat16_mul_mat(c, s.mlp_out, mlp));
+        hidden = residual(hidden, m.gate, matmul(s.out, part));
+        auto* mlp = swiglu(matmul(s.mlp_in, modnorm(hidden, m.mlp_shift, m.mlp_gain)));
+        return residual(hidden, m.mlp_gate, matmul(s.mlp_out, mlp));
       };
       txt = finish(block.text, txt, text_tokens, 0, text_six);
       img = finish(block.image, img, image_tokens, text_tokens, image_six);
@@ -338,12 +385,12 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     auto* hidden = ggml_concat(c, txt, img, 1);
     auto *shift = part(single_mod, 0), *scale = gain(part(single_mod, 1)), *gate = part(single_mod, 2);
     for (const auto& block : w.singles) {
-      auto* packed = bfloat16_mul_mat(c, block.fused_in, modnorm(hidden, shift, scale));
+      auto* packed = matmul(block.fused_in, modnorm(hidden, shift, scale));
       auto* attended = attend(rotated({part_view(packed, 0)}, {block.query_norm}),
                               rotated({part_view(packed, 1)}, {block.key_norm}), {part_view(packed, 2)});
       auto* mlp = swiglu(ggml_view_2d(c, packed, 2 * kMlp, tokens, packed->nb[1], 3 * kWidth * packed->nb[0]));
-      hidden = residual(hidden, gate, bfloat16_mul_mat(c, block.attention_out, attended),
-                        bfloat16_mul_mat(c, block.mlp_out, mlp));
+      hidden = residual(hidden, gate, matmul(block.attention_out, attended),
+                        matmul(block.mlp_out, mlp));
     }
     return ggml_cast(c, hidden, GGML_TYPE_F32);  // the final layer is plain ggml ops
   };
@@ -514,7 +561,14 @@ struct Flux2Klein::Model {
         scratch(device),
         float16_sums(options.float16_sums && has_fast_f16_sums(device)),
         bfloat16_conditioning(denoiser.time_in->type == GGML_TYPE_BF16 && flux_image_3_bfloat_conditioning_supported(device)),
-        fused_kernels(options.fused_kernels && denoiser.image_in->type == GGML_TYPE_BF16 && has_dit_ops(device)) {
+        // FP32 weights keep FP32 activations, on the plain ops.
+        fused_kernels(options.fused_kernels && denoiser.singles.front().fused_in->type != GGML_TYPE_F32 &&
+                      has_dit_ops(device)) {
+    const ggml_type matrices = denoiser.singles.front().fused_in->type;
+    if (matrices == GGML_TYPE_F8_E4M3 && !(fused_kernels && has_fp8_ops(device)))
+      throw std::runtime_error("FLUX.2 FP8 weights need fused_kernels on an NVIDIA GPU with FP8 tensor cores (Ada or newer)");
+    if (matrices == GGML_TYPE_NVFP4 && !fused_kernels)
+      throw std::runtime_error("FLUX.2 NVFP4 weights need fused_kernels on an NVIDIA GPU");
     const MiniMaxH3Weights stats(vae_path);
     mean = channel_stats(stats, "bn.running_mean");
     deviation = channel_stats(stats, "bn.running_var");

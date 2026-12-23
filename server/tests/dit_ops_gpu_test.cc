@@ -5,6 +5,7 @@
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -40,6 +41,7 @@ struct Graph {
     for (const auto& [tensor, values] : inputs) {
       std::vector<char> packed(ggml_nbytes(tensor));
       if (tensor->type == GGML_TYPE_F32) std::memcpy(packed.data(), values.data(), packed.size());
+      else if (tensor->type == GGML_TYPE_F8_E4M3 || tensor->type == GGML_TYPE_NVFP4) std::transform(values.begin(), values.end(), packed.begin(), [](float v) { return char(int(v)); });
       else ggml_quantize_chunk(tensor->type, values.data(), packed.data(), 0, 1, int64_t(values.size()), nullptr);
       ggml_backend_tensor_set(tensor, packed.data(), 0, packed.size());
     }
@@ -59,6 +61,21 @@ struct Graph {
     return result;
   }
 };
+
+// E4M3: the nearest of the 8-bit floats with 3 mantissa bits, saturating at 448; and its byte.
+float fp8_round(float v) {
+  v = std::clamp(v, -448.f, 448.f);
+  if (v == 0) return v;
+  const float step = std::ldexp(1.f, std::max(std::ilogb(v), -6) - 3);
+  return std::nearbyint(v / step) * step;
+}
+
+int fp8_byte(float v) {
+  const float a = std::fabs(v);
+  const int e = a < std::ldexp(1.f, -6) ? -7 : std::ilogb(a);
+  const int code = e < -6 ? int(std::ldexp(a, 9)) : (e + 7) << 3 | (int(std::ldexp(a, 3 - e)) - 8);
+  return (std::signbit(v) ? 128 : 0) | code;
+}
 
 bool check(const char* name, const Values& got, const Values& want, double limit) {
   double error = 0, norm = 0;
@@ -99,13 +116,15 @@ int main() {
   };
   bool ok = true;
 
+  for (const ggml_type type : {GGML_TYPE_BF16, GGML_TYPE_F16}) {  // the two types of the publisher's activations
+  std::printf("-- %s\n", ggml_type_name(type));
   for (const bool rms : {false, true}) {  // LayerNorm and modulation, or RMSNorm with a weight
     Graph g;
     Values x = random(kWide * kRows), shift = random(kWide), gain = random(kWide), want(x.size());
-    std::vector<ggml_tensor*> in{g.input(GGML_TYPE_BF16, {kWide, kRows, 1}, x)};
+    std::vector<ggml_tensor*> in{g.input(type, {kWide, kRows, 1}, x)};
     if (!rms) in.push_back(g.input(GGML_TYPE_F32, {kWide, 1, 1}, shift));
     in.push_back(g.input(GGML_TYPE_F32, {kWide, 1, 1}, gain));
-    auto* out = dit_op(g.ctx, "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {kWide, kRows, 1}, in, {dit_bits(kEps)});
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_modnorm", type, {kWide, kRows, 1}, in, {dit_bits(kEps)});
     for (int64_t r = 0; r < kRows; ++r) {
       double mean = 0, square = 0;
       for (int64_t i = 0; i < kWide; ++i) mean += x[r * kWide + i], square += double(x[r * kWide + i]) * x[r * kWide + i];
@@ -120,8 +139,8 @@ int main() {
   {  // silu(first half) * second half
     Graph g;
     Values x = random(2 * kWide * kRows), want(kWide * kRows);
-    auto* out = dit_op(g.ctx, "ggml_internal_dit_swiglu", GGML_TYPE_BF16, {kWide, kRows, 1},
-                       {g.input(GGML_TYPE_BF16, {2 * kWide, kRows, 1}, x)});
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_swiglu", type, {kWide, kRows, 1},
+                       {g.input(type, {2 * kWide, kRows, 1}, x)});
     for (size_t i = 0; i < want.size(); ++i) {
       const float a = x[i / kWide * 2 * kWide + i % kWide], b = x[i / kWide * 2 * kWide + kWide + i % kWide];
       want[i] = a / (1 + std::exp(-a)) * b;
@@ -132,11 +151,11 @@ int main() {
   {  // x + gate * (a + b)
     Graph g;
     Values x = random(kWide * kRows), a = random(x.size()), b = random(x.size()), gate = random(kWide), want(x.size());
-    const auto rows = [&](Values& v) { return g.input(GGML_TYPE_BF16, {kWide, kRows, 1}, v); };
+    const auto rows = [&](Values& v) { return g.input(type, {kWide, kRows, 1}, v); };
     auto* in = rows(x);
     auto* scale = g.input(GGML_TYPE_F32, {kWide, 1, 1}, gate);
     auto* first = rows(a);
-    auto* out = dit_op(g.ctx, "ggml_internal_dit_residual", GGML_TYPE_BF16, {kWide, kRows, 1}, {in, scale, first, rows(b)});
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_residual", type, {kWide, kRows, 1}, {in, scale, first, rows(b)});
     for (size_t i = 0; i < want.size(); ++i) want[i] = x[i] + gate[i % kWide] * (a[i] + b[i]);
     ok &= check("gated residual", g.run(gpu, out), want, 5e-3);
   }
@@ -145,7 +164,7 @@ int main() {
     Graph g;
     Values x = random(kHead * kHeads * kTokens), weight = random(kHead), table = random(kHead * kTokens),
            want(x.size());
-    auto* in = g.input(GGML_TYPE_BF16, {kHead, kHeads, kTokens}, x);
+    auto* in = g.input(type, {kHead, kHeads, kTokens}, x);
     auto* norm = g.input(GGML_TYPE_F32, {kHead, 1, 1}, weight);
     auto* out = dit_op(g.ctx, "ggml_internal_dit_qk", GGML_TYPE_F16, {kHead, kTokens, kHeads},
                        {in, norm, g.input(GGML_TYPE_F32, {kHead, kTokens, 1}, table)}, {dit_bits(kEps), 0, 1, 1});
@@ -168,6 +187,7 @@ int main() {
 
   // grouped key heads; with causal, row r sees keys [0, min(causal, r + 1)); V in one stream or split in two
   for (const auto [causal, split] : {std::pair<int, int64_t>{0, 0}, {0, 67}, {150, 0}}) {
+    if (causal && type != GGML_TYPE_BF16) continue;  // the text encoder is BF16
     Graph g;
     Values q = random(kHead * kTokens * kHeads), k = random(kHead * kTokens * kKvHeads), v = random(k.size()),
            want(q.size());
@@ -178,11 +198,11 @@ int main() {
     for (const auto [first, count] : {std::pair<int64_t, int64_t>{0, split ? split : kTokens}, {split, split ? kTokens - split : 0}}) {
       if (!count) continue;
       Values part(v.begin() + first * kKvHeads * kHead, v.begin() + (first + count) * kKvHeads * kHead);
-      in.push_back(g.input(GGML_TYPE_BF16, {kHead, kKvHeads, count}, part));
+      in.push_back(g.input(type, {kHead, kKvHeads, count}, part));
       std::copy(part.begin(), part.end(), v.begin() + first * kKvHeads * kHead);
     }
     const float scale = 1 / std::sqrt(float(kHead));
-    auto* out = dit_op(g.ctx, "ggml_internal_dit_attn", GGML_TYPE_BF16, {kHead * kHeads, kTokens, 1}, in, {dit_bits(scale), causal});
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_attn", type, {kHead * kHeads, kTokens, 1}, in, {dit_bits(scale), causal});
     for (int64_t h = 0; h < kHeads; ++h)
       for (int64_t r = 0; r < kTokens; ++r) {
         const int64_t kv = h / (kHeads / kKvHeads), keys = causal ? std::min<int64_t>(causal, r + 1) : kTokens;
@@ -200,8 +220,76 @@ int main() {
           want[(r * kHeads + h) * kHead + i] = float(sum / total);
         }
       }
-    // probabilities are BF16 in the kernel
+    // probabilities are in V's 16-bit type in the kernel
     ok &= check(causal ? "causal attention" : split ? "two-stream attention" : "attention", g.run(gpu, out), want, 1e-2);
+  }
+
+  {  // a matmul that writes its weights' 16-bit type
+    constexpr int64_t kIn = 480, kOut = 48, kRowsGemm = 201;
+    Graph g;
+    Values w = random(kIn * kOut), x = random(kIn * kRowsGemm), want(kOut * kRowsGemm);
+    auto* weight = g.input(type, {kIn, kOut, 1}, w);
+    auto* out = vc::media::mul_mat_16bit(g.ctx, weight, g.input(type, {kIn, kRowsGemm, 1}, x));
+    for (int64_t r = 0; r < kRowsGemm; ++r)
+      for (int64_t n = 0; n < kOut; ++n) {
+        double sum = 0;
+        for (int64_t k = 0; k < kIn; ++k) sum += double(w[n * kIn + k]) * x[r * kIn + k];
+        want[r * kOut + n] = float(sum);
+      }
+    ok &= check("matmul", g.run(gpu, out), want, 5e-3);
+  }
+  }
+
+  {  // F16 activations are held at F16's largest value instead of becoming infinite
+    Graph g;
+    Values x(64, 60000.f), a(64, 10000.f), gate(64, 1.f), want(64, 65504.f);
+    auto* in = g.input(GGML_TYPE_F16, {64, 1, 1}, x);
+    auto* scale = g.input(GGML_TYPE_F32, {64, 1, 1}, gate);
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_residual", GGML_TYPE_F16, {64, 1, 1}, {in, scale, g.input(GGML_TYPE_F16, {64, 1, 1}, a)});
+    ok &= check("F16 saturation", g.run(gpu, out), want, 1e-6);
+  }
+
+  {  // FP8 weight and activation: scales * sum of the E4M3 products (FP8 tensor cores start with Ada)
+    constexpr int64_t kIn = 480, kOut = 48, kRowsFp8 = 201;
+    constexpr float kWeightScale = 0.013f, kInputScale = 0.021f;
+    Graph g;
+    Values w = random(kIn * kOut), x = random(kIn * kRowsFp8), bytes(w.size()), scales{kWeightScale, kInputScale},
+           want(kOut * kRowsFp8);
+    for (size_t i = 0; i < w.size(); ++i) {
+      w[i] = fp8_round(w[i] * 90);  // some past 448 would saturate; most cover several binades
+      bytes[i] = float(fp8_byte(w[i]));
+    }
+    auto* weight = g.input(GGML_TYPE_F8_E4M3, {kIn, kOut, 1}, bytes);
+    auto* activation = g.input(GGML_TYPE_BF16, {kIn, kRowsFp8, 1}, x);
+    auto* out = dit_op(g.ctx, "ggml_internal_dit_fp8_mul_mat", GGML_TYPE_BF16, {kOut, kRowsFp8, 1},
+                       {weight, activation, g.input(GGML_TYPE_F32, {2, 1, 1}, scales)});
+    for (int64_t r = 0; r < kRowsFp8; ++r)
+      for (int64_t n = 0; n < kOut; ++n) {
+        double sum = 0;
+        for (int64_t k = 0; k < kIn; ++k) sum += double(w[n * kIn + k]) * fp8_round(x[r * kIn + k] / kInputScale);
+        want[r * kOut + n] = float(sum * kWeightScale * kInputScale);
+      }
+    if (ggml_backend_supports_op(gpu, out)) ok &= check("fp8 matmul", g.run(gpu, out), want, 5e-3);
+    else std::puts("SKIP fp8 matmul: no FP8 tensor cores"), ggml_free(g.ctx);
+  }
+  for (const int64_t rows : {1, 300}) {  // ggml's NVFP4 matmul as the denoiser calls it: the vector and matrix paths
+    constexpr int64_t kIn = 192, kOut = 70, kBlock = 36;  // 64 values: four UE4M3 scales, then 32 bytes of codes
+    Graph g;
+    Values bytes(kIn / 64 * kBlock * kOut), x = random(kIn * rows), scale{0.0131f}, want(kOut * rows);
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = float(i % kBlock < 4 ? 32 + rng() % 40 : rng() % 256);
+    std::vector<uint8_t> packed(bytes.begin(), bytes.end());
+    Values w(kIn * kOut);
+    ggml_get_type_traits(GGML_TYPE_NVFP4)->to_float(packed.data(), w.data(), int64_t(w.size()));
+    auto* weight = g.input(GGML_TYPE_NVFP4, {kIn, kOut, 1}, bytes);
+    auto* activation = g.input(GGML_TYPE_BF16, {kIn, rows, 1}, x);
+    auto* out = ggml_mul_mat_ext(g.ctx, weight, activation, g.input(GGML_TYPE_F32, {1, 1, 1}, scale), nullptr);
+    for (int64_t r = 0; r < rows; ++r)
+      for (int64_t n = 0; n < kOut; ++n) {
+        double sum = 0;
+        for (int64_t k = 0; k < kIn; ++k) sum += double(w[n * kIn + k]) * x[r * kIn + k];
+        want[r * kOut + n] = float(sum * scale[0]);
+      }
+    ok &= check("nvfp4 matmul", g.run(gpu, out), want, 3e-2);  // ggml quantises the activations to 8 bits
   }
   ggml_backend_free(gpu);
   return ok ? 0 : 1;

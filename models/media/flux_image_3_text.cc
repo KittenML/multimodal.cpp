@@ -70,7 +70,7 @@ ggml_tensor* fused_text_layer(ggml_context* c, ggml_tensor* hidden, ggml_tensor*
   };
   auto* input = norm(hidden, w.input_norm);
   const auto heads = [&](ggml_tensor* weight) {
-    auto* packed = bfloat16_mul_mat(c, weight, input);
+    auto* packed = mul_mat_16bit(c, weight, input);
     return ggml_view_3d(c, packed, kHead, packed->ne[0] / kHead, tokens, kHead * packed->nb[0], packed->nb[1], 0);
   };
   const auto rotated = [&](ggml_tensor* weight, ggml_tensor* scale) {
@@ -85,12 +85,12 @@ ggml_tensor* fused_text_layer(ggml_context* c, ggml_tensor* hidden, ggml_tensor*
   const auto add = [&](ggml_tensor* x, ggml_tensor* y) {
     return dit_op(c, "ggml_internal_dit_residual", GGML_TYPE_BF16, {width, tokens, 1}, {x, y});
   };
-  auto* residual = add(hidden, bfloat16_mul_mat(c, w.projection, attended));
+  auto* residual = add(hidden, mul_mat_16bit(c, w.projection, attended));
   auto* normalized = norm(residual, w.output_norm);
-  auto* gate = bfloat16_mul_mat(c, w.gate, normalized);
+  auto* gate = mul_mat_16bit(c, w.gate, normalized);
   auto* gated = dit_op(c, "ggml_internal_dit_swiglu", GGML_TYPE_BF16, {gate->ne[0], tokens, 1},
-                       {gate, bfloat16_mul_mat(c, w.up, normalized)});
-  return add(residual, bfloat16_mul_mat(c, w.down, gated));
+                       {gate, mul_mat_16bit(c, w.up, normalized)});
+  return add(residual, mul_mat_16bit(c, w.down, gated));
 }
 
 // A GGUF pack file holds the weights and tokenizer; otherwise the publisher's safetensors directory.

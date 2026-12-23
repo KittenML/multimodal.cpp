@@ -29,10 +29,11 @@ inline int32_t dit_bits(float value) {
   return bits;
 }
 
-// A matmul that writes BF16, the publisher's activation type, instead of FP32 (the same patch: CUDA, BF16 weights).
-inline ggml_tensor* bfloat16_mul_mat(ggml_context* c, ggml_tensor* weight, ggml_tensor* input) {
+// A matmul that writes 16-bit results instead of FP32: F16 for F16 weights, else BF16, the publisher's activation type
+// (the same patch: CUDA, weights of that type).
+inline ggml_tensor* mul_mat_16bit(ggml_context* c, ggml_tensor* weight, ggml_tensor* input) {
   auto* node = ggml_mul_mat(c, weight, input);
-  node->type = GGML_TYPE_BF16;
+  node->type = weight->type == GGML_TYPE_F16 ? GGML_TYPE_F16 : GGML_TYPE_BF16;
   node->nb[0] = ggml_type_size(node->type);
   for (int d = 1; d < GGML_MAX_DIMS; ++d) node->nb[d] = node->nb[d - 1] * node->ne[d - 1];
   return node;
