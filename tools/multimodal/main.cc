@@ -730,6 +730,9 @@ int main(int argc, char** argv) {
     }
     std::signal(SIGINT, on_interrupt);
     std::signal(SIGTERM, on_interrupt);
+#ifdef SIGBREAK
+    std::signal(SIGBREAK, on_interrupt);
+#endif
 #ifdef SIGHUP
     std::signal(SIGHUP, [](int) { std::_Exit(130); });
 #endif

@@ -5,7 +5,7 @@
 #include "stop_thread.h"
 #include "../../models/vieneu/cpu/sha256.h"
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
-#include <httplib.h>
+#include "end_wait.h"
 #endif
 #include <nlohmann/json.hpp>
 
@@ -497,14 +497,7 @@ Transfer fetch_http(const std::string& address, const fs::path& partial, const s
     if (options.interrupted) {
       watch = StopThread([&](StopToken done) {
         while (!done.sleep_for(100ms))
-          if (interrupted(options)) {
-            client.stop();
-#ifdef _WIN32
-            // On Windows a read keeps waiting after its own side has shut the connection down.
-            if (const auto socket = client.socket(); socket != INVALID_SOCKET)
-              CancelIoEx(reinterpret_cast<HANDLE>(socket), nullptr);
-#endif
-          }
+          if (interrupted(options)) end_wait(client);
       });
     }
     auto result = client.Get(url.path, headers, [&](const httplib::Response& response) {

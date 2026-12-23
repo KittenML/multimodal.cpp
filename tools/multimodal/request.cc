@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "end_wait.h"
 #include "stop_thread.h"
 
 #ifdef _WIN32
@@ -424,7 +425,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     StopThread watcher([&](StopToken stop) {
         unsigned tick = 0;
         while (!stop.stop_requested()) {
-            if (interrupted && interrupted()) client.stop();
+            if (interrupted && interrupted()) end_wait(client);
             if (progress && ++tick >= 10 && tick % 4 == 2) {
                 std::string bar(16, '-');
                 const int done = step, all = steps;
