@@ -21,7 +21,7 @@ if(WIN32)
 endif()
 mm_target(mm_serve_fake_runner)
 
-foreach(case routing idle lru budget oversize keep_alone keep_shared streaming queue two_seats recording_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server image_form client_gone upload_pause downloads downloads_network page page_off saved_voices memory interrupt)
+foreach(case routing idle lru budget oversize keep_alone keep_shared streaming queue two_seats overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled share_device share_device_budget h3_budget h3_budget_given h3_budget_all ps_stop ps_stop_zero ps_stop_loading ps_other_server image_form client_gone upload_pause downloads downloads_network page page_off saved_voices memory interrupt)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
@@ -39,11 +39,13 @@ if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a script
     set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
   endforeach()
 endif()
-add_test(NAME mm_serve_stuck
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" stuck
-    "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
-    "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
-set_tests_properties(mm_serve_stuck PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
+foreach(case stuck recording_seats)
+  add_test(NAME mm_serve_${case}
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
+      "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
+      "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
+  set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
+endforeach()
 
 find_program(MM_NODE node)
 if(MM_NODE)

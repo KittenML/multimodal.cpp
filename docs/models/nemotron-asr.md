@@ -109,12 +109,12 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several at once
 
-On an NVIDIA GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at once. More wait in line. A live session holds its place until it ends. On a CPU it takes one request after another.
+On an NVIDIA GPU, `multimodal serve` transcribes up to 32 uploads and live sessions at once. More wait in line. A live session holds its place until it ends. On a CPU it takes one request after another. On the GPU, one recording takes about 3.1 GB and 32 at once up to 4.4 GB with the default lookahead.
 
 A long recording can differ in a few words when others run beside it.
 
 ## Precisions and memory
 
-`nemotron-3.5-asr-streaming` is `f32` and downloads about 2.6 GB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA it takes about 3.1 GB for one recording and up to 4.4 GB for 32 at once with the default lookahead. On CUDA, matrix maths uses the card's TF32 mode, which can move a word time by 80 ms or change a close word. `NVIDIA_TF32_OVERRIDE=0` turns it off in NVIDIA's libraries, but not in all of ggml's own kernels. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
+`nemotron-3.5-asr-streaming` is `f32` and downloads about 2.6 GB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, matrix maths uses the card's TF32 mode, which can move a word time by 80 ms or change a close word. `NVIDIA_TF32_OVERRIDE=0` turns it off in NVIDIA's libraries, but not in all of ggml's own kernels. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
 
 [Build from source](../build.md)
