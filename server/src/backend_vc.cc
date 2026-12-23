@@ -581,8 +581,10 @@ class VcBackend final : public Backend {
     bool open = false;                 // it takes more audio
     bool ended = false;                // no more audio comes
     std::atomic<bool> cut{false};      // another part follows
+    std::atomic<bool> early{false};    // the model shows text before a part ends
   };
   static constexpr size_t kOverlap = 3200;               // a part starts in the quiet that ended the one before it
+  static constexpr int32_t kLatePart = 20;               // seconds of a part while the model shows no text before its end
   static constexpr size_t kMaxAhead = 10 * 60 * 16000;   // audio may come faster than it was spoken
 
   std::shared_ptr<Req> live_request(uint64_t handle) {
@@ -597,7 +599,8 @@ class VcBackend final : public Backend {
   Error feed_part(Req& r) {
     if (!r.open) return {};
     const auto fresh = std::span<const float>(r.waiting).subspan(r.fed);
-    const auto cut = r.live.feed(fresh, size_t(info_.max_audio_s) * 16000);
+    const int32_t seconds = r.early ? info_.max_audio_s : std::min(info_.max_audio_s, kLatePart);
+    const auto cut = r.live.feed(fresh, size_t(seconds) * 16000);
     const size_t take = cut.value_or(fresh.size());
     mm_error e{};
     int32_t st = take ? mm_asr_stream_feed(engine_->e, r.id, fresh.data(), take * sizeof(float), &e) : MM_OK;
@@ -918,6 +921,7 @@ class VcBackend final : public Backend {
         break;
       case MM_EVENT_TRANSCRIPT: {
         if (!ev.is_final) {
+          r.early = true;
           if (r.asr_stream || r.asr.partial_text) {
             auto fields = parse_or_null(ev.fields_json);
             if (fields.is_object()) {
