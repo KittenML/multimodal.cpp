@@ -245,6 +245,24 @@ def test(executable, root):
     assert (root / "spoken.wav").read_bytes() == wav_bytes()
     print("PASS speech clone, text file input, WAV output")
 
+    if os.name == "posix":  # Windows plays with its own SoundPlayer
+        players = root / "players"
+        players.mkdir()
+        env["PATH"], path = f"{players}:/usr/bin:/bin", env["PATH"]
+        for name, script in (("afplay", "exit 1"), ("pw-play", "exit 1"), ("paplay", 'cp "$1" "$(dirname "$0")/heard.wav"'), ("aplay", "exit 1")):
+            (players / name).write_text("#!/bin/sh\n" + script + "\n")
+            (players / name).chmod(0o755)
+        speak = ("voice", "input.txt", "--task", "clone", "--in", "ref_audio=ref.wav", "--in", "ref_text=ref.txt",
+                 "--voice", "calm", "--set", "speed=0.85", "--play", "-o")
+        cli(*speak, "it's loud.wav")
+        assert (players / "heard.wav").read_bytes() == (root / "it's loud.wav").read_bytes()
+        (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
+        failed = cli(*speak, "quiet.wav", code=1)
+        assert b"cannot play quiet.wav" in failed.stderr and (root / "quiet.wav").is_file(), failed.stderr
+        env["PATH"] = path
+        print("PASS --play")
+    assert b"--play needs speech" in cli("whisper", "ref.wav", "--play", code=1).stderr
+
     missing = cli("copy", "her words", "--voice", "anna", code=1).stderr
     assert b"no saved voice 'anna'" in missing and b"NAME.wav" in missing and b"voices" in missing, missing
     (root / "cache" / "voices").mkdir(parents=True)
