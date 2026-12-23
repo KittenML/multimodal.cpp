@@ -61,6 +61,10 @@ class MiniMaxH3Weights {
   // Copies parts of these mapped tensors by reading the file: no page of the mapping is touched, which takes less time. Any
   // thread may call it. Empty when one of them is not in the page cache: the mapping reads ahead better from a disk.
   std::function<void(uint8_t* to, const uint8_t* source, size_t bytes)> reader(std::span<const MiniMaxH3Weight* const> sources) const;
+  // Reads the tensors that `selected` names into page-locked memory, like the constructor. Before their data is used.
+  void pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected);
+  // Whether the tensor's bytes are those of the mapped file, not a page-locked copy.
+  bool mapped(const MiniMaxH3Weight& source) const;
   bool release_after_upload() const noexcept { return release_pages_; }
   void release(const MiniMaxH3Weight& source) const { discard(source); }
   // Reads a mapped tensor that is not in the page cache from the file now, faster than faulting it in later.
