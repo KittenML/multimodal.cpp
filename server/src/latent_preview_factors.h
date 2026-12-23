@@ -1,6 +1,6 @@
 #pragma once
 
-// Fitted by least squares from a model's own latents to its VAE decoder's pixels (see the pull request for how).
+// Fitted by least squares from a model's own latents to its VAE decoder's pixels.
 
 namespace vc {
 

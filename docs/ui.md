@@ -36,7 +36,7 @@ Drop a sound or video file of up to 250 MB, or press **Record** and speak. With 
 
 ![The Images screen with a picture changed from another one](ui/images.png)
 
-Describe what you want and press the arrow. The page shows each step while it works.
+Describe what you want and press the arrow. The page shows each step while it works. With FLUX.3 Image Klein, Qwen-Image 2.1 and Wan 2.2 it also shows a rough picture of the result so far, so you can cancel early.
 
 - Add a picture to edit it or to use it as a reference, with models that support this.
 - A finished picture can start a video with **Make a video from it**.
