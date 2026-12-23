@@ -314,6 +314,11 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     patches+=(edge_ltx_cuda_vae_fused.patch)
     # The GPU turns the decoded pictures into RGB bytes, rounded as on the CPU: a quarter of the memory to copy, same bytes.
     patches+=(edge_ltx_cuda_rgb.patch)
+    # The convolution's working buffer in ggml's pool (0.9 GB at 768x448) counts when the decoder chooses between one piece and
+    # tiles, is reserved before the graph runs, so that a full card gets tiles and not the end of the process, and goes back
+    # after the clip, because the next one needs the memory on a 24 GB card.
+    patches+=(edge_ltx_cuda_release_scratch.patch)
+    ggml_patches+=(edge_ltx_cuda_release_scratch_ggml.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
