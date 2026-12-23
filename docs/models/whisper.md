@@ -128,7 +128,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### CPU threads
 
-On a Linux CPU with more than 4 cores, Whisper uses all cores while nothing else runs, and gives cores back when other programs need them. It respects the CPU limit of a container or service. `--threads` sets a fixed number instead.
+On a Linux x86-64 CPU with more than 4 cores, Whisper uses up to one thread per core while nothing else runs, and gives threads back when other programs need the CPU. On Intel CPUs with fast and slow cores it uses about three quarters of the cores, or 4 threads if there are fewer than 16 cores. The CPU limit of a container or service also limits the threads, but not below 4. On Windows, macOS and Linux Arm computers it uses 4 threads. `--threads` sets a fixed number instead.
 
 ```sh
 multimodal run whisper-large-v3-turbo speech.wav --device cpu --threads 8

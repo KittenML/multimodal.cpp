@@ -186,7 +186,8 @@ def check_runner_configs(root, binary, manifests, checksums):
             )
             actual = json.loads(result.stdout)
             if model_id == "whisper-turbo" and backend == "cpu" and sys.platform == "linux":
-                # Only the CLI knows the number of cores; a server started by hand keeps the runner's default threads.
+                # tools/get_model.py writes no encoder_threads, so a server started by hand keeps 4 threads; catalog_test.cc checks
+                # the CLI's value.
                 options = actual["models"][0].get("options", {})
                 options.pop("encoder_threads", None)
                 if not options:
