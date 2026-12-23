@@ -5,10 +5,13 @@
 #if defined(__ANDROID__)
 #include <sys/auxv.h>
 #endif
+#include <sys/stat.h>
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -106,6 +109,48 @@ int number(std::string_view value, const std::string& flag, int low, int high) {
 template <typename Range, typename Value>
 bool contains(const Range& range, const Value& value) {
   return std::find(range.begin(), range.end(), value) != range.end();
+}
+
+// A pipe or a redirected file, not a terminal, /dev/null or a socket the parent process leaves open.
+bool stdin_piped() {
+#ifdef _WIN32
+  struct _stat64 info;
+  return _fstat64(0, &info) == 0 && (info.st_mode & (_S_IFIFO | _S_IFREG)) != 0;
+#else
+  struct stat info;
+  return fstat(0, &info) == 0 && (S_ISFIFO(info.st_mode) || S_ISREG(info.st_mode));
+#endif
+}
+
+std::string read_stdin() {
+  // main.cc turns these signals into a flag that a blocked read never checks, so here they end the process.
+  const auto on_int = std::signal(SIGINT, SIG_DFL), on_term = std::signal(SIGTERM, SIG_DFL);
+#ifdef SIGBREAK
+  const auto on_break = std::signal(SIGBREAK, SIG_DFL);
+#endif
+  std::string text;
+  char buffer[4096];
+  while (std::cin.read(buffer, sizeof buffer) || std::cin.gcount() > 0) {
+    text.append(buffer, static_cast<std::size_t>(std::cin.gcount()));
+    if (text.size() > 25 * 1024 * 1024) usage("standard input exceeds 25 MiB");
+  }
+  std::signal(SIGINT, on_int);
+  std::signal(SIGTERM, on_term);
+#ifdef SIGBREAK
+  std::signal(SIGBREAK, on_break);
+#endif
+  return text;
+}
+
+// One word ending in one of the role's file types, such as notes.txt: a file name, not text to speak.
+bool names_file(const std::string& value, const json& role) {
+  if (value.find_first_of(" \t\r\n") != std::string::npos) return false;
+  auto extension = utf8_path(value).extension().string();
+  if (extension.empty()) return false;
+  extension.erase(0, 1);
+  std::transform(extension.begin(), extension.end(), extension.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return contains(role.value("types", std::vector<std::string>{}), extension);
 }
 
 std::string joined(const std::vector<std::string>& values, std::string_view separator = ", ") {
@@ -387,7 +432,6 @@ CliOptions parse_cli(int argc, char** argv) {
   const bool model_command = run || options.command == "pull" || options.command == "rm" ||
                              options.command == "show";
   if (!model_command && !serve && !list && !router && options.command != "mcp") usage("unknown command '" + options.command + "'");
-  bool has_positional = false;
   bool literal = false;
   for (int i = 2; i < argc; ++i) {
     std::string arg = argv[i];
@@ -423,11 +467,12 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && serve && arg == "--max-memory") options.max_memory = next();
     else if (!literal && serve && arg == "--models") options.models = next();
     else if (!literal && serve && arg == "--no-ui") options.no_ui = true;
-    else if (!literal && arg.starts_with('-')) usage("unknown option '" + arg + "' for " + options.command);
+    else if (!literal && arg.starts_with('-') && !(run && arg == "-"))
+      usage("unknown option '" + arg + "' for " + options.command);
     else if ((model_command || stop) && options.model.empty()) options.model = arg;
-    else if (run && !has_positional) {
+    else if (run && !options.has_positional) {
       options.positional = std::move(arg);
-      has_positional = true;
+      options.has_positional = true;
     } else if (run) options.more.push_back(std::move(arg));
     else usage("unexpected argument '" + arg + "'");
   }
@@ -884,8 +929,27 @@ std::string prepare_inputs(const Model& model, const CliOptions& options, json& 
                       model.inputs.contains("audio_reference") ? "audio_reference" : input.name;
     add(role, input.value);
   }
-  if (options.positional.empty()) return {};
   const auto role = first_input_role(model);
+  // "-" and /dev/stdin are the text itself, and so is piped input when a speech model gets no text.
+  // Never in a run that `multimodal mcp` started: its standard input only says when to stop, and is read elsewhere.
+  const bool from_stdin = model.kind != "transcription" && !std::getenv("MULTIMODAL_MCP_CALL") &&
+      (options.positional == "-" || options.positional == "/dev/stdin" ||
+       (!options.has_positional && model.kind == "speech" && !inputs.contains(role) && stdin_piped()));
+  if (from_stdin) {
+    if (inputs.contains(role)) usage("input role '" + role + "' already has a file", input_roles_hint(model));
+    auto text = read_stdin();
+    if (model.kind != "speech") {  // the caller checks speech text, which may also come from a file
+      if (text.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
+        usage(model.id + " needs a prompt", "pipe nonblank text");
+      try {
+        static_cast<void>(json(text).dump());
+      } catch (const json::exception&) {
+        usage(model.id + " needs UTF-8 text", "save or convert the text as UTF-8");
+      }
+    }
+    return text;
+  }
+  if (options.positional.empty()) return {};
   std::error_code error;
   if (fs::is_regular_file(utf8_path(options.positional), error)) {
     if (role.empty()) usage(model.id + " has no main input file role", input_roles_hint(model));
@@ -894,6 +958,9 @@ std::string prepare_inputs(const Model& model, const CliOptions& options, json& 
   }
   if (model.kind == "transcription") {
     usage("cannot read input file '" + options.positional + "'", "provide an existing audio file");
+  }
+  if (!role.empty() && names_file(options.positional, model.inputs.at(role))) {
+    usage("cannot read input file '" + options.positional + "'", "provide an existing file for " + role);
   }
   if (!role.empty() && inputs.contains(role)) usage("input role '" + role + "' already has a file", input_roles_hint(model));
   return options.positional;
