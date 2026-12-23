@@ -109,6 +109,18 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-`nemotron-3.5-asr-streaming` is `f32` and downloads about 2.6 GB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, matrix maths uses the card's TF32 mode, which can move a word time by 80 ms or change a close word. `NVIDIA_TF32_OVERRIDE=0` turns it off in NVIDIA's libraries, but not in all of ggml's own kernels. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
+Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64, on a CPU or with CUDA; `q8_0` runs on the CPU only.
+
+```sh
+multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav
+```
+
+| Tag | Download | What it stores |
+|---|---|---|
+| `f32` | 2.6 GB | The publisher's weights, bit for bit |
+| `f16`, `bf16` | 1.3 GB | 16-bit matrices |
+| `q8_0` | 0.8 GB | 8-bit linear and LSTM matrices, 16-bit convolutions |
+
+On CUDA, `f32` matrix maths uses the card's TF32 mode, which can move a word time by 80 ms or change a close word. `NVIDIA_TF32_OVERRIDE=0` turns it off in NVIDIA's libraries, but not in all of ggml's own kernels. The weights are [OpenMDW-1.1](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b). [Licences](../licences.md)
 
 [Build from source](../build.md)
