@@ -195,6 +195,14 @@ multimodal stop kokoro
 multimodal run kokoro "Breathe in. [pause:4s] And out." -o calm.wav
 ```
 
+## Several voices in one text
+
+`[voice:NAME]` changes the voice for the words after it. It works for every model with voices of its own, and `multimodal show kokoro` lists them.
+
+```sh
+multimodal run kokoro "[voice:af_bella] Did you hear that? [voice:am_michael] No. What was it?" -o talk.wav
+```
+
 ## Saved voices
 
 Models that copy a voice take the name of a saved one. Save it on the [local page](server.md), over [HTTP](server.md#save-a-voice), or by copying two files to `~/.multimodal/voices`: `anna.wav`, a mono 16-bit recording of 5 to 30 seconds, and `anna.txt` with its words.
