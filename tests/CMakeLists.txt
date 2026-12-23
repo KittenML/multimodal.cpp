@@ -87,6 +87,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_ready_gguf_revision_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_ready_gguf_revision.py")
   set_tests_properties(mm_ready_gguf_revision_test PROPERTIES LABELS cpu)
+  add_test(NAME mm_minimax_h3_pack_test COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_minimax_h3_pack.py")
+  set_tests_properties(mm_minimax_h3_pack_test PROPERTIES LABELS cpu)
   add_test(NAME mm_model_docs_test COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_model_docs.py" --root "${PROJECT_SOURCE_DIR}")
   set_tests_properties(mm_model_docs_test PROPERTIES LABELS cpu)

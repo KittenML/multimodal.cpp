@@ -83,8 +83,22 @@ def write(directory, entry, output, component):
     return {"component": component, "tensors": len(rows), "bytes": output.stat().st_size}
 
 
+def check_configs(source):
+    """Name a file that is missing or cut off before the long conversion, not when the model loads."""
+    for name in CONFIGS:
+        try:
+            config = json.loads((source / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            sys.exit(f"{source / name}: {error}; download it again")
+        if name.startswith("tokenizer/"):
+            config = config.get("model", {}).get("vocab") if isinstance(config, dict) else None
+        if not config or not isinstance(config, dict):
+            sys.exit(f"{source / name}: incomplete; download it again")
+
+
 def main():
     source, pack = (Path(arg) for arg in sys.argv[1:3])
+    check_configs(source)
     report = []
     for component, entry in COMPONENTS:
         (pack / component).mkdir(parents=True, exist_ok=True)
@@ -92,9 +106,8 @@ def main():
         if not output.exists():
             report.append(write(source / component, entry, output, component))
     for name in CONFIGS:
-        if (source / name).exists():
-            (pack / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source / name, pack / name)
+        (pack / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, pack / name)
     print(json.dumps(report, indent=2))
 
 
