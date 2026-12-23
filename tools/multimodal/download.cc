@@ -142,10 +142,18 @@ std::string sha256(const fs::path& path, const DownloadOptions& options) {
   return digest.hex();
 }
 
+// The next try at a lock comes after 0.1 s. After a second of that, says why nothing happens.
+void wait_for_lock(const DownloadOptions& options, int& tries) {
+  if (interrupted(options)) throw DownloadError("interrupted while waiting for another download", "run the command again", true);
+  if (++tries == 10 && options.progress) std::cerr << "waiting  for another download to finish" << std::endl;
+  std::this_thread::sleep_for(100ms);
+}
+
 class CacheLock {
  public:
   explicit CacheLock(const fs::path& path, const DownloadOptions& options = {}) {
     fs::create_directories(path.parent_path());
+    int tries = 0;
 #ifdef _WIN32
     lock_.reset(CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -154,8 +162,7 @@ class CacheLock {
     while (!LockFileEx(lock_.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
       const auto error = GetLastError();
       if (error != ERROR_LOCK_VIOLATION) throw std::system_error(error, std::system_category(), "lock model cache");
-      check_interrupt(options);
-      std::this_thread::sleep_for(100ms);
+      wait_for_lock(options, tries);
     }
 #else
     const int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -165,8 +172,7 @@ class CacheLock {
         if (errno != EWOULDBLOCK && errno != EINTR) {
           throw std::system_error(errno, std::generic_category(), "lock model cache");
         }
-        check_interrupt(options);
-        std::this_thread::sleep_for(100ms);
+        wait_for_lock(options, tries);
       }
     } catch (...) {
       close(fd);
@@ -942,12 +948,27 @@ bool files_cached(const fs::path& files_dir, const std::vector<std::string>& fil
   });
 }
 
+// True when an earlier pull finished this model and its files have not changed since.
+bool ready(const fs::path& files_dir, const fs::path& marker, const std::string& names, const std::vector<std::string>& files,
+           const std::vector<std::string>& sidecars) {
+  if (marker.empty() || !cache_file_matches(marker, names)) return false;
+  for (const auto& file : files) {
+    if (!regular_file(files_dir / file)) return false;
+    if (!cache_file_matches(files_dir / ".verified" / file, verification_stamp(files_dir / file, pinned_hash(file)))) return false;
+  }
+  return std::all_of(sidecars.begin(), sidecars.end(), [&](const auto& file) {
+    return cache_file_matches(files_dir / (file + ".sha256"), pinned_hash(file) + '\n');
+  });
+}
+
 PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
   try {
     if (files.empty()) return {};
     for (const auto& file : files) pinned_hash(file);
     const auto marker = options.cache_key.empty() ? fs::path() : marker_path(files_dir, options.cache_key);
     const auto names = json(files).dump() + '\n';
+    // `run` of a model that is ready does not wait for the download of another one.
+    if (options.reuse_verification && ready(files_dir, marker, names, files, options.sha256_sidecars)) return {};
     // The cache lock comes first: a pull waiting for its turn must not hold up `rm` of its model.
     CacheLock lock(files_dir / ".lock", options);
     std::optional<CacheLock> model_lock;
@@ -994,14 +1015,15 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
 }
 
 std::size_t remove_files(const fs::path& files_dir, const std::vector<std::string>& files,
-                         const std::vector<std::string>& retain, const std::string& cache_key) {
+                         const std::vector<std::string>& retain, const std::string& cache_key,
+                         const DownloadOptions& options) {
   try {
     if (!fs::exists(files_dir)) return 0;
     const auto marker = cache_key.empty() ? fs::path() : marker_path(files_dir, cache_key);
     const auto claim = marker.empty() ? fs::path() : claim_path(marker);
     std::optional<CacheLock> model_lock;
-    if (!marker.empty()) model_lock.emplace(model_lock_path(marker));
-    CacheLock lock(refs_lock_path(files_dir));
+    if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
+    CacheLock lock(refs_lock_path(files_dir), options);
     std::set<std::string> kept(retain.begin(), retain.end());
     const auto refs = files_dir / ".refs";
     if (fs::exists(refs)) {

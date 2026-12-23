@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 ### Image editing
 
-Use a text prompt and an existing PNG. The CUDA build accepts up to ten ordered PNG references.
+Use a text prompt and an existing PNG or JPEG. The CUDA build accepts up to ten ordered references.
 
 ```sh
 multimodal run flux 'Make the kite blue' --size 128x128 --steps 4 --in image=kite.png -o blue-kite.png

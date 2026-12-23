@@ -76,6 +76,12 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       return;
     }
 
+    if (input == "slow") {
+      const auto deadline = Clock::now() + 5s;
+      while (!fs::exists(state / "release") && Clock::now() < deadline)
+        std::this_thread::sleep_for(10ms);
+    }
+
     http::response<http::string_body> res{http::status::ok, 11};
     res.set(http::field::content_type, "application/json");
     res.set("Access-Control-Allow-Origin", "*");  // the router must replace it, not add a second one
