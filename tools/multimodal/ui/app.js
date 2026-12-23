@@ -1,5 +1,6 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
-import {again, correct, drawDrop, drawPaper, followText, history, record, save, saveMenu, transcriptCommand, useFile} from "./transcribe.js";
+import {again, correct, drawDrop, drawPaper, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFile} from "./transcribe.js";
+import {copied, drawCopy, findVoices, gone, lostSound, pickVoice, quiet, sameSound, stopMic, useRecording, useVoices} from "./voices.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const KIND = {speech: "Speech", transcription: "Transcription", image: "Image", video: "Video"};
@@ -18,7 +19,7 @@ const glyph = name => { let n = letters(name); const bars = Array.from({length: 
 const title = text => text[0].toUpperCase() + text.slice(1);
 
 const S = {
-  page: "create", kind: "speech", models: new Map(), manifests: {}, pulls: {}, loaded: null, picked: {}, values: {}, format: "wav", ref: null, refText: "", file: null,
+  page: "create", kind: "speech", models: new Map(), manifests: {}, pulls: {}, loaded: null, picked: {}, values: {}, format: "wav", ref: null, refText: "", saved: [], file: null,
   takes: [], shown: 50, after: null, asking: null, editing: null, find: "", filter: "all", view: "Command", menu: null,
 };
 // Create and Transcribe each have a chosen model, a running job, an open result and a problem. S.model is the one on screen.
@@ -64,6 +65,7 @@ const refresh = () => refreshing ??= (async () => {
       if (S.models.get(S[kind].model)?.kind !== kind) S[kind].model = (best.find(m => m.pulled) ?? best[0])?.id;
       if (S[kind].model) await manifest(S[kind].model);
     }
+    await findVoices(S.manifests[S.speech.model]);
     $("#offline").hidden = true;
   } catch { $("#offline").hidden = false; }
   refreshing = null;
@@ -71,9 +73,10 @@ const refresh = () => refreshing ??= (async () => {
 async function choose(id) {
   const {kind} = S.models.get(id), at = S[kind];
   at.problem = null;
-  try { await manifest(id); } catch (error) { at.problem = error; return; }
+  try { await findVoices(await manifest(id)); } catch (error) { at.problem = error; return; }
   at.model = id;
   store.set(kind + "-model", id);
+  if (kind === "speech" && !refRole(S.manifests[id])) stopMic();
 }
 
 // Downloads and loaded models belong to the server. This only follows them, so a reload or a second tab shows the same.
@@ -187,6 +190,7 @@ function params(m, all) {
     out[name] = p.type === "int" || p.type === "float" ? Number(v) : v;
   }
   if (soundOnly(m)) out[SOUND_ONLY] = true;
+  if (copied(m)) out.voice = copied(m); else if (refRole(m) && !m.params.voice?.values?.includes(out.voice)) delete out.voice;
   return out;
 }
 // The same settings under the names the API has for them
@@ -203,7 +207,7 @@ const quote = text => /^[\w.:/+-]+$/.test(text) ? text : !/['\n]/.test(text) && 
 function command(take, m) {
   if (take.kind === "transcription") return transcriptCommand(take, m, S.view);
   if (S.view === "Command") {
-    const options = Object.entries(take.set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
+    const options = Object.entries(take.set).map(([name, v]) => name === "voice" ? `--voice ${quote(v)}` : m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`);
     if (take.ref) options.push(`--in ${refRole(m)}=${quote(take.ref)}`);
     return ["multimodal run", take.key, quote(take.text), ...options, "-o", "speech." + take.format].join(" ");
   }
@@ -242,7 +246,6 @@ async function keep(take, sound) {
 const soundOf = async take => unsaved.get(take.id) ?? await records("readonly", (_, sounds) => sounds.get(take.id));
 
 // Sound. A stream is scheduled piece by piece as it arrives. Afterwards one player reads the stored file.
-const RATE = 24000; // for recordings; speech models take 24 kHz references
 const audio = new Audio();
 const live = {ctx: null, nodes: new Set(), take: null, next: 0, start: 0};
 const now = {take: null, url: ""};
@@ -274,7 +277,9 @@ function hear(take, samples, at) { // `at`: seconds already received
 const position = take => live.take === take ? Math.min(take.seconds, Math.max(0, live.ctx.currentTime - live.start)) : now.take === take ? audio.currentTime : 0;
 const playing = take => live.take === take ? live.ctx.state === "running" : now.take === take && !audio.paused;
 async function play(take, at = 0) {
+  if (micOpen()) return note("Stop the recording first, then play it.");
   endLive();
+  quiet();
   if (now.take !== take) {
     const last = now.take, sound = await soundOf(take).catch(() => null);
     if (!sound) return note("This sound is no longer in the browser.");
@@ -301,6 +306,7 @@ const wavHeader = (bytes, rate) => {
   view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, bytes, true);
   return view.buffer;
 };
+const meterOf = (rate, bars = 25) => ({heights: [], peak: 0, count: 0, every: Math.round(rate / bars)});
 function measure(meter, samples) { // one height for every 20 ms
   for (const s of samples) {
     meter.peak = Math.max(meter.peak, Math.abs(s));
@@ -316,26 +322,28 @@ function squeeze(heights) { // grows from the left until the player is full, the
 async function speak(text = $("#text").value.trim()) {
   const at = S.speech;
   if (at.job || !at.model) return;
+  if (micOpen()) return note("Stop the recording first.");
   const m = await manifest(at.model), key = keyOf(m.id), role = refRole(m), format = formatOf(m);
   if (!text) return $("#text").focus();
-  at.problem = role && refRequired(m) && !S.ref ? {message: "This model copies a voice.", hint: "Choose a recording of the voice first."} : null;
+  at.problem = role && refRequired(m) && !S.ref && !copied(m) ? {message: "This model copies a voice.", hint: "Record one, or choose a file of 5 to 30 seconds, under the text."} : null;
   if (at.problem) return drawDock();
   const stream = format === "wav" && streams(m), rate = m.outputs.sample_rate, stop = new AbortController(), began = performance.now();
   const body = {model: key, prompt: text, params: {...params(m, true), ...(stream ? {stream: true, response_format: "pcm"} : {response_format: format})}};
   if (S.ref && role) {
-    body.inputs = {[role]: S.ref.base64};
+    body.inputs = {[role]: base64(new Uint8Array(await S.ref.wav.arrayBuffer()))};
     const textRole = Object.keys(m.inputs).find(name => isRefText(m.inputs[name]));
     if (S.refText && textRole && !Object.values(m.params).some(isRefText)) body.inputs[textRole] = base64(new TextEncoder().encode(S.refText));
   }
-  const voice = voices(m).length ? voiceName(value(m, "voice"))[0] : role && S.ref ? `Voice from ${S.ref.name}` : "";
-  const tone = (voices(m).length ? voices(m).indexOf(value(m, "voice")) : letters(role && S.ref ? S.ref.name : m.id)) % TONES;
-  const take = {kind: "speech", tone, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), text, key, model: m.id, name: m.name, voice, set: params(m), values: {...S.values[m.id]}, ref: role && S.ref ? S.ref.name : "", format, rate, seconds: 0, bars: [], done: false};
-  const meter = {heights: [], peak: 0, count: 0, every: Math.round(rate / 50)}, parts = [];
+  const voice = voices(m).length ? voiceName(value(m, "voice"))[0] : copied(m) || (role && S.ref ? `Voice from ${S.ref.name}` : "");
+  const tone = (voices(m).length ? voices(m).indexOf(value(m, "voice")) : letters(copied(m) || (role && S.ref ? S.ref.name : m.id))) % TONES;
+  const take = {kind: "speech", tone, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), text, key, model: m.id, name: m.name, voice, set: params(m), values: {...S.values[m.id], ...role && !voices(m).includes(S.values[m.id]?.voice) && {voice: copied(m) || undefined}}, ref: role && S.ref ? S.ref.name : "", format, rate, seconds: 0, bars: [], done: false};
+  const meter = meterOf(rate, 50), parts = [];
   hush();
   openLive(rate);
   if (stream) { live.take = take; live.next = 0; }
   at.job = {stop, began, take, doing: "Making speech"};
   S.takes.push(take);
+  if (take.ref) S.ref.takes.push(take);
   $("#text").value = "";
   grow();
   addTake(take);
@@ -400,16 +408,6 @@ async function decode(file, rate) {
     pcm[i] = Math.max(-32768, Math.min(32767, Math.round(sum / channels.length * 32768)));
   }
   return {pcm, seconds: sound.duration};
-}
-async function useRecording(file) {
-  S.problem = null;
-  try {
-    const {pcm, seconds} = await decode(file, RATE);
-    if (seconds > 90) throw {message: "That recording is too long.", hint: "Use 5 to 30 seconds of one person speaking."};
-    S.ref = {name: file.name, seconds, base64: base64(new Uint8Array(await new Blob([wavHeader(pcm.length * 2, RATE), pcm]).arrayBuffer()))};
-  } catch (error) { S.problem = error.hint ? error : {message: "That file could not be read as sound.", hint: "Try a WAV or MP3 file."}; }
-  drawDock();
-  drawVoices();
 }
 
 // Results: a list, and one player for the chosen one
@@ -522,11 +520,8 @@ function drawDock() {
 }
 function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); return swap($("#voices"), history()); }
-  const m = S.manifests[S.model], all = m ? voices(m) : [], words = m && [...Object.values(m.params), ...Object.values(m.inputs)].some(isRefText);
-  const copy = m && refRole(m) ? `<h2>Voice to copy${refRequired(m) ? "" : ", if you want one"}</h2>${S.ref
-    ? `<div class="ref">${icon("record")}<span>${esc(S.ref.name)}, ${S.ref.seconds.toFixed(1)} s</span><button type="button" class="chip" data-act="unref">Remove</button></div>`
-    : `<label class="ref" id="drop">${icon("record")}<span>Drop a recording here, or choose a file. 5 to 30 seconds of one person works best.</span><input type="file" id="ref" accept="audio/*"></label>`}${S.ref && words ? `<label class="words">Words spoken in it<input type="text" id="ref-text" value="${esc(S.refText)}" placeholder="Optional. Makes the copy closer"></label>` : ""}` : "";
-  swap($("#voices"), copy + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div>` : ""));
+  const m = S.manifests[S.model], all = m ? voices(m) : [];
+  swap($("#voices"), (m ? drawCopy(m) : "") + (all.length ? `<div class="head"><h2>${all.length} voices</h2>${all.length > 12 ? `<input type="search" id="voice-find" placeholder="Search voices" aria-label="Search voices">` : ""}</div><div class="cards">${all.map((x, i) => { const [name, region] = voiceName(x); return `<button type="button" data-voice="${esc(x)}" data-tone="${i % TONES}" aria-pressed="${x === value(m, "voice")}"><span><b>${esc(name)}</b><small>${region}</small></span>${glyph(x)}</button>`; }).join("")}</div>` : ""));
 }
 const drawBox = () => { drawDock(); drawVoices(); };
 const menu = $("#menu");
@@ -638,23 +633,30 @@ function route() {
   S.page = page in PAGES ? page : "create";
   S.asking = null;
   closeMenu();
+  if (S.page !== "create") { quiet(); stopMic(); }
   document.title = `${PAGES[S.page][0]} | Multimodal.cpp`;
   $("#create").hidden = S.page === "models";
   $("#models").hidden = S.page !== "models";
   if (S.page === "models") drawModels(); else show(PAGES[S.page][1]);
   drawTabs();
 }
-const hush = () => { audio.pause(); endLive(); };
+const hush = () => { audio.pause(); endLive(); quiet(); };
 const note = text => { const el = $("#note"); el.textContent = text; clearTimeout(note.timer); note.timer = setTimeout(() => el.textContent = "", 3000); };
 const only = (query, button) => { for (const el of $$(query)) el.setAttribute("aria-pressed", el === button); };
-async function restore(take) { // the model and settings a result was made with
+async function restore(take, edit) { // the model and settings a result was made with
+  const {voice} = take.values;
   if (!S.models.has(take.model)) return note("That model is not in this version.");
+  if (micOpen()) return note("Stop the recording first.");
+  if (!edit && take.ref && !sameSound(take)) return note(lostSound(take));
+  if (S.ref && S.saved.includes(voice)) return note("Save the new recording first, or remove it.");
   S.picked[take.model] = take.key.slice(take.model.length + 1);
   S.values[take.model] = {...take.values};
   S.format = take.format;
   await choose(take.model);
+  const lost = S.manifests[take.model] && gone(S.manifests[take.model], voice);
+  if (lost) { delete S.values[take.model].voice; note(`The voice ${voice} was deleted.`); }
   drawBox();
-  return true;
+  return edit || !lost;
 }
 function download(blob, name, type) {
   const a = document.createElement("a"), url = a.href = URL.createObjectURL(blob);
@@ -670,7 +672,7 @@ async function useTool(take, tool) {
   else if (tool === "copy") navigator.clipboard.writeText(take.lines.map(line => line.text).join("\n")).then(() => note("Copied."), () => note("The browser did not allow copying."));
   else if (take.kind === "transcription" && tool === "save") { if (S.menu === "save") closeMenu("save"); else openMenu("save"); }
   else if (tool === "again") { if (!S.job && await restore(take)) { if (has(S.model, tagOf(S.model))) speak(take.text); else { box.value = take.text; grow(); $("#go")?.focus(); } } }
-  else if (tool === "edit") { if (await restore(take)) { location.hash = "create"; box.value = take.text; grow(); box.focus(); } }
+  else if (tool === "edit") { if (await restore(take, true)) { location.hash = "create"; box.value = take.text; grow(); box.focus(); } }
   else if (tool === "save") {
     const sound = await soundOf(take).catch(() => null);
     if (!sound) return note("This sound is no longer in the browser.");
@@ -709,7 +711,8 @@ document.addEventListener("click", async event => {
   else if (d.act === "record") record();
   else if (d.act === "stop") S.job?.stop.abort();
   else if (d.act === "pull-go") { S.problem = null; S.after = keyOf(S.model); if (S.kind === "speech") openLive(S.manifests[S.model].outputs.sample_rate); pull(S.after); }
-  else if (d.act === "unref") { S.ref = null; S.refText = ""; drawVoices(); $("#ref").focus(); }
+  else if (d.copy) pickVoice(d.copy, S.manifests[S.model]);
+  else if (d.voices) useVoices(d.voices, S.manifests[S.model]);
   else if (d.act === "unload") Promise.all(S.loaded.models.filter(m => m.state === "idle").map(m => unload(m.id))).catch(error => note(error.message));
   else if (d.act === "theme") theme(true);
   else if (d.act === "earlier") { S.shown += 50; drawTakes(); }
@@ -722,6 +725,7 @@ document.addEventListener("input", ({target: el}) => {
   else if (el.id === "find") { S.find = el.value; drawRows(); }
   else if (el.id === "voice-find") { const find = el.value.toLowerCase(); for (const b of $$("[data-voice]")) b.hidden = !(b.dataset.voice + b.textContent).toLowerCase().includes(find); }
   else if (el.id === "ref-text") S.refText = el.value;
+  else if (el.id === "voice-name") S.ref.title = el.value;
   else if (name) {
     (S.values[S.model] ??= {})[name] = el.type === "checkbox" ? el.checked : el.type === "range" ? Number(el.value) : el.value;
     const shown = $("output", el.parentNode);
@@ -745,6 +749,7 @@ document.addEventListener("pointerup", event => {
 document.addEventListener("keydown", event => {
   const slider = event.target.closest?.(".wave"), by = {ArrowLeft: -2, ArrowRight: 2}[event.key];
   if (event.key === "Escape" && S.menu) closeMenu(S.menu);
+  else if (event.target.id === "voice-name" && event.key === "Enter") { event.preventDefault(); $("#voice-save").click(); }
   else if (slider && by) { const take = current(); event.preventDefault(); if (take?.done) play(take, Math.max(0, Math.min(take.seconds - .05, position(take) + by))); }
   // Enter sends and Shift+Enter starts a line. A phone keyboard has no Shift+Enter, so there Enter starts a line.
   else if (event.target === box && event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(pointer:fine)").matches) { event.preventDefault(); const go = $("#go"); if (!S.job && !go?.dataset.cancel) go?.click(); }
@@ -772,4 +777,4 @@ drawTakes();
 route();
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, api, clock, current, decode, download, drawBox, drawDock, drop, esc, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader};
+export {$, $$, S, TONES, api, clock, current, decode, download, drawBox, drawDock, drawTake, drop, esc, fields, glyph, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tick, wavHeader};
