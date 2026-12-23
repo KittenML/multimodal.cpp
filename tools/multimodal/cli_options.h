@@ -23,6 +23,7 @@ struct Assignment {
 
 struct CliOptions {
   std::string command, model, positional, output, device, offload, task;
+  bool has_positional = false;
   std::string host = "127.0.0.1";
   int port = 8000;
   std::string keep_alive = "5m", max_memory = "24GB", models;
