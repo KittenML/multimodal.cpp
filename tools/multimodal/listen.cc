@@ -102,7 +102,15 @@ private:
   [[noreturn]] static void fail() {
     throw CliError(5, "cannot open the model's live transcription", "run it again with -v to see why");
   }
-  bool write(const std::string& data) { return wire::write_data(*stream_, data.data(), data.size()); }
+  // Not stream_->write: it first peeks at the socket, and waits there when the reading thread has just taken what it saw.
+  bool write(const std::string& data) {
+    for (std::size_t at = 0; at < data.size();) {
+      const auto count = wire::send_socket(socket_, data.data() + at, data.size() - at, CPPHTTPLIB_SEND_FLAGS);
+      if (count <= 0) return false;
+      at += static_cast<std::size_t>(count);
+    }
+    return true;
+  }
   bool read(void* data, std::size_t size) {
     auto* at = static_cast<char*>(data);
     while (size) {
