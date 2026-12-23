@@ -10,7 +10,7 @@ if (-not $RuntimeOnly) {
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     for ($attempt = 1; $attempt -le 3; $attempt++) {
       & ./build/vcpkg/vcpkg.exe install boost-asio boost-beast nlohmann-json libpng icu soxr openssl `
-        'ffmpeg[core,avdevice,ffmpeg,mp3lame,openh264,opus,swresample,swscale]' --triplet x64-windows
+        'ffmpeg[core,ffmpeg,mp3lame,openh264,opus,swresample,swscale]' --triplet x64-windows
       if ($LASTEXITCODE -eq 0) { break }
       if ($attempt -eq 3) { exit $LASTEXITCODE }
       Start-Sleep 10
