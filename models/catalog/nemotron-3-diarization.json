@@ -40,6 +40,54 @@
         "dtype": "f32",
         "quant": "none"
       }
+    },
+    "bf16": {
+      "backends": ["cpu", "cuda"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-bf16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "nemotron-3-diarization",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3-Diarization-GGUF/nemotron-3-diarization-bf16.gguf",
+        "revision": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+        "dtype": "bf16",
+        "quant": "none"
+      }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "nemotron-3-diarization",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3-Diarization-GGUF/nemotron-3-diarization-f16.gguf",
+        "revision": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+        "dtype": "f16",
+        "quant": "none"
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu", "cuda"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "files": ["Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "nemotron-3-diarization",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3-Diarization-GGUF/nemotron-3-diarization-q8_0.gguf",
+        "revision": "52a432672732425e4c19765b9fec9b5810e6f4ba",
+        "dtype": "q8_0",
+        "quant": "q8_0"
+      }
     }
   },
   "features": {
