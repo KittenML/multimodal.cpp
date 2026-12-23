@@ -317,8 +317,6 @@ class RunnerPool {
         options.backend = device.backend;
         options.model = model.id;
         options.environment = runner_environment(precision, device.backend, files);
-        // A network thread of the runner waits while ffmpeg decodes an upload. Live sessions need one that is free.
-        if (slot.seats > 1) options.threads = std::max(options.threads, slot.seats + 4);
         // On a large card LTX keeps every part loaded, far more than memory_gb says. That is for a model that runs alone:
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))

@@ -176,14 +176,13 @@ bool voice_runner_is_loaded(const fs::path& state) {
 int main(int argc, char** argv) {
   try {
     std::string config, host = "127.0.0.1";
-    int port = 0, threads = 4;
+    int port = 0;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (arg == "--config" && i + 1 < argc) config = argv[++i];
       else if (arg == "--host" && i + 1 < argc) host = argv[++i];
       else if (arg == "--port" && i + 1 < argc) port = std::stoi(argv[++i]);
-      else if (arg == "--threads" && i + 1 < argc) threads = std::stoi(argv[++i]);
-      else if ((arg == "--drain-timeout-s" || arg == "--request-timeout-s" ||
+      else if ((arg == "--threads" || arg == "--drain-timeout-s" || arg == "--request-timeout-s" ||
                 arg == "--max-body-mb" || arg == "--max-speech-body-mb" || arg == "--ffmpeg") && i + 1 < argc) ++i;
       else if (arg != "--allow-no-auth" && arg != "--exit-on-stdin-eof")
         throw std::runtime_error("unexpected argument " + arg);
@@ -196,7 +195,6 @@ int main(int argc, char** argv) {
     if (!dir) throw std::runtime_error("missing MM_SERVE_TEST_STATE");
     const fs::path state(dir);
     std::ofstream(state / ("start-" + id), std::ios::app) << port << '\n';
-    std::ofstream(state / ("threads-" + id)) << threads;
     if (const char* keep = std::getenv("ED_LTX_KEEP_LOADED")) std::ofstream(state / "keep-loaded") << keep;
     if (const char* visible = std::getenv("CUDA_VISIBLE_DEVICES")) std::ofstream(state / ("visible-" + id), std::ios::app) << visible << '\n';
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))

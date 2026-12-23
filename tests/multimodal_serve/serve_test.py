@@ -634,8 +634,6 @@ def devices_seats(router):
             done, _ = wait([second], timeout=3 if together else 0.5)
             release.touch()
             assert bool(done) == together, f"{device}: the second request {'waited' if together else 'did not wait'}"
-            threads = (router.state / "threads-fake-tts").read_text()
-            assert threads == ("6" if together else "4"), f"{device}: {threads} network threads"
             assert response.read() == b"last"
             expect_ok(second.result(timeout=4))
     print("A speech model with two seats took two requests at once on a GPU and one at a time on the processor")
