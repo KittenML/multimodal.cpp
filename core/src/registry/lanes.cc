@@ -178,6 +178,7 @@ const LanesTable& LanesTable::builtin() {
     add("nemotron-3.5-asr-streaming", "cpu-arm64", "nemotron-asr-ggml-cpu", "X", "fp32", "");
     add("nemotron-3.5-asr-streaming", "metal", "nemotron-asr-ggml-metal", "P", "fp32 (16-bit Metal matmul)", "");
     add("nemotron-3.5-asr-streaming", "nvidia", "nemotron-asr-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
+    add("nemotron-3.5-asr-streaming", "amd", "nemotron-asr-ggml-rocm", "X", "fp32", "");
 #endif
     return t;
   }();
