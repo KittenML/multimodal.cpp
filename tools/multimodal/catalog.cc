@@ -803,12 +803,18 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
       if (!show_all && !cached->second.empty() && !contains(cached->second, tag)) continue;
       tags.push_back(tag + (precision.source == "convert" && model->source != "convert" ? " (convert)" : ""));
     }
-    const bool here = std::any_of(model->precisions.begin(), model->precisions.end(), [&](const auto& entry) {
+    const auto runs = [&](const auto& entry) {
       return !entry.second.backends.empty() && (!runnable || runnable(entry.second));
-    });
+    };
+    const bool here = std::any_of(model->precisions.begin(), model->precisions.end(), runs);
     std::string status = !here ? "other platforms" : model->source == "convert" ? "convert"
                        : model->gated ? "gated" : "available";
-    if (cached != installed.end()) status = "pulled";
+    if (cached != installed.end()) {
+      const bool usable = std::any_of(model->precisions.begin(), model->precisions.end(), [&](const auto& entry) {
+        return (cached->second.empty() || contains(cached->second, entry.first)) && runs(entry);
+      });
+      status = usable ? "pulled" : "pulled, cannot run here";
+    }
     rows.push_back({model->id, model->kind, join(tags), status});
   }
   if (rows.size() == 1 && !show_all) return "No models pulled. See: multimodal list --all\n";
