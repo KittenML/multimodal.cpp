@@ -1,0 +1,13 @@
+find_package(ggml 1.2 CONFIG REQUIRED)
+add_library(mm_model_nemotron_asr OBJECT plugin.cc model.cc frontend.cc)
+target_link_libraries(mm_model_nemotron_asr PUBLIC mm_core_iface mm_platform ggml::ggml)
+# Packages with the cohere-asr runner, which installs this shared ggml and its CPU modules.
+if(GGML_BACKEND_DL)
+  target_compile_definitions(mm_model_nemotron_asr PRIVATE MM_COHERE_GGML_DISPATCH)
+elseif(MM_GPU STREQUAL "CUDA")
+  target_link_libraries(mm_model_nemotron_asr PUBLIC ggml::ggml-cuda)
+elseif(MM_GPU STREQUAL "HIP")
+  target_link_libraries(mm_model_nemotron_asr PUBLIC ggml::ggml-hip)
+endif()
+mm_target(mm_model_nemotron_asr)
+set_target_properties(mm_model_nemotron_asr PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

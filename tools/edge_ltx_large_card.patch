@@ -1,0 +1,82 @@
+diff --git a/src/core/runtime/model_runtime.cpp b/src/core/runtime/model_runtime.cpp
+index b47969f..f5e0c29 100644
+--- a/src/core/runtime/model_runtime.cpp
++++ b/src/core/runtime/model_runtime.cpp
+@@ -690,7 +690,7 @@ void ModelRuntime::replan_dit_quant_for_budget(::ModelLoader& loader) {
+     }
+ }
+ 
+-size_t ModelRuntime::effective_budget_bytes() const {
++size_t ModelRuntime::live_free_bytes() const {
+     if (backends_.backend == nullptr || ggml_backend_is_cpu(backends_.backend)) {
+         return 0;
+     }
+@@ -700,6 +700,11 @@ size_t ModelRuntime::effective_budget_bytes() const {
+         size_t total_bytes = 0;
+         ggml_backend_dev_memory(dev, &live_free, &total_bytes);
+     }
++    return live_free;
++}
++
++size_t ModelRuntime::effective_budget_bytes() const {
++    const size_t live_free = live_free_bytes();
+     // max_graph_vram_bytes_ holds the user's --max-vram (bytes) here, 0 if unset.
+     if (max_graph_vram_bytes_ > 0 && max_graph_vram_bytes_ < live_free) {
+         return max_graph_vram_bytes_;  // user budget is the tighter (hard) cap
+diff --git a/src/core/runtime/model_runtime.hpp b/src/core/runtime/model_runtime.hpp
+index c802bc3..a26e81a 100644
+--- a/src/core/runtime/model_runtime.hpp
++++ b/src/core/runtime/model_runtime.hpp
+@@ -144,6 +144,7 @@ public:
+     bool vae_offload_params_to_cpu() const { return offload_params_to_cpu_ || vae_offload_; }
+     void keep_text_encoder_and_vae_loaded() { text_encoder_offload_ = vae_offload_ = false; }
+     void count_resident_bytes(size_t bytes) { resident_bytes_total_ += bytes; }
++    void drop_memory_limit() { max_vram_ = 0; max_graph_vram_bytes_ = 0; }
+     bool auto_allocate() const { return auto_allocate_; }
+     bool auto_fit() const { return auto_fit_; }
+     bool free_params_immediately() const { return free_params_immediately_; }
+@@ -190,6 +191,7 @@ public:
+     // Hard-cap budget = min(user --max-vram, live free VRAM). If no --max-vram, = live free.
+     // Used to seed the auto-allocate tally and finalize_auto_segment_budget. 0 if CPU backend.
+     size_t effective_budget_bytes() const;
++    size_t live_free_bytes() const;  // 0 if CPU backend
+     // Bytes available for temporarily staging one offloaded component for an
+     // entire execution phase. Unlike effective_budget_bytes(), this subtracts
+     // components already committed resident when a user VRAM cap is active.
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index af7b974..8a2ea79 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -500,15 +500,18 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+     }
+ 
+     runtime.reset_auto_allocate_state();
+-    const size_t budget = runtime.effective_budget_bytes();
++    size_t budget = runtime.effective_budget_bytes();
+     size_t remaining = budget;
+     const bool diffusion_offload = runtime.dit_offload_params_to_cpu() ||
+         runtime.plan_component_offload(loader, "model.diffusion_model", remaining);
+     // ED_LTX_FUSED_DIT=auto: when the card can hold every part at once, keep the text encoder and the VAEs loaded too, even
+     // if the options offload them. 7 GiB: with BF16 the fused denoiser then keeps its weights too if 74.3 GiB are free for
+     // 49 frames at 768x448 (measured; the peak is 72.9), and the parts add up to 67.9 here.
++    // ED_LTX_KEEP_LOADED=0 turns that off, for a card that LTX shares with other programs.
+     const char* fused_setting = std::getenv("ED_LTX_FUSED_DIT");
++    const char* keep_loaded   = std::getenv("ED_LTX_KEEP_LOADED");
+     if (fused_setting != nullptr && std::string_view(fused_setting) == "auto" && access("/dev/dxg", F_OK) != 0 &&
++        (keep_loaded == nullptr || std::atoi(keep_loaded) != 0) &&
+         runtime.dit_offload_params_to_cpu() && runtime.auto_allocate()) {
+         size_t needed = size_t{7} << 30, kept = 0;
+         for (const char* part : {"model.diffusion_model", "text_encoders.llm", "first_stage_model", "audio_vae"}) {
+@@ -518,6 +521,12 @@ bool LTX2Pipeline::prepare(const ed_context_params_t& params,
+                 kept += std::string_view(part) == "model.diffusion_model" ? 0 : bytes;
+             }
+         }
++        // The model catalog's memory limit is for cards that cannot hold every part, so the catalog allows with
++        // ED_LTX_KEEP_LOADED=1 to pass it on a card that can. Without the variable a limit always holds.
++        if (keep_loaded != nullptr && needed > budget && needed <= runtime.live_free_bytes()) {
++            runtime.drop_memory_limit();
++            remaining = budget = runtime.effective_budget_bytes();
++        }
+         if (needed <= budget && ed_mapped_weights::enabled()) {
+             // The first clip uploads them from the mapped files, which is about five times faster than loading them here.
+             stage_and_keep_ = true;

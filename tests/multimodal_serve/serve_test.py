@@ -96,6 +96,8 @@ def write_manifests(catalog):
         if model == "whisper":
             for field in ("memory_gb", "memory_by_backend"):
                 del manifest["precisions"]["q8_0"][field]
+        if model == "ltx":
+            manifest["precisions"]["q8_0"]["runner_env"] = {"ED_LTX_KEEP_LOADED": "1"}
         (catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
@@ -389,6 +391,12 @@ def oversize(router):
     assert not router.healthy(first["port"]), "a model above the budget should run alone"
     assert router.healthy(second["port"]), second
     print("models above a 0.5 GB budget load alone instead of failing with memory_limit")
+
+
+def keep_loaded(router, value):
+    expect_ok(router.request(CLIPS, {"model": "ltx", "prompt": "flowers"}))
+    assert (router.state / "keep-loaded").read_text() == value
+    print(f"the runner started with ED_LTX_KEEP_LOADED={value}")
 
 
 def streaming(router):
@@ -833,6 +841,8 @@ def main():
         "lru": (lru, ["--max-memory", "3GB"], {}),
         "budget": (budget, ["--max-memory", "2.5GB"], {}),
         "oversize": (oversize, ["--max-memory", "0.5GB"], {}),
+        "keep_alone": (lambda router: keep_loaded(router, "1"), ["--max-memory", "0.5GB"], {}),
+        "keep_shared": (lambda router: keep_loaded(router, "0"), ["--max-memory", "100GB"], {}),
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {}),
         "overload": (overload, [], {"queue_limit": 24}),

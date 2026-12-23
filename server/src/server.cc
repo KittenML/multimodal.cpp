@@ -1814,6 +1814,14 @@ void WsSession::on_audio_frame() {
         p.segment_timestamps = true;
       }
     }
+    if (auto control = cfg_.find("control"); control != cfg_.end() && !control->is_null()) {
+      const size_t limit = std::max<size_t>(4096, srv_.opt.max_input_chars);
+      if (!control->is_object() || control->dump().size() > limit)
+        return fail(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_message",
+                                    "control must be a JSON object of at most " + std::to_string(limit) + " bytes", "control"),
+                    websocket::close_code::bad_payload);
+      p.control = *control;
+    }
     p.request_id = rid_;
     t0_ = vc::now_ns();
     const int64_t deadline_ns = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;

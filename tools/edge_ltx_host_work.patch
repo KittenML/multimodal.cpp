@@ -1,0 +1,140 @@
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelines/ltx2_pipeline.cpp
+index 91a113f..8e431e2 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.cpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.cpp
+@@ -1173,18 +1173,23 @@ sd::Tensor<float> LTX2Pipeline::sample(const ed_video_generation_params_t& param
+         };
+         const int context_tokens = std::max(context_tokens_for(*cond_context),
+                                             context_tokens_for(*uncond_context));
+-        const size_t measured_compute = context_tokens > 0
+-                                            ? diffusion_->measure_compute_buffer_at(
+-                                                  static_cast<int>(init_latent.shape()[0]),
+-                                                  static_cast<int>(init_latent.shape()[1]),
+-                                                  static_cast<int>(init_latent.shape()[2]),
+-                                                  audio_length,
+-                                                  context_tokens,
+-                                                  !denoise_mask.empty(),
+-                                                  denoise_mask.empty()
+-                                                      ? sd::Tensor<float>()
+-                                                      : make_video_timesteps(init_latent, denoise_mask, 1000.0f))
+-                                            : 0;
++        const sd::Tensor<float> timesteps = denoise_mask.empty() ? sd::Tensor<float>()
++                                                                 : make_video_timesteps(init_latent, denoise_mask, 1000.0f);
++        if (measured_.bytes == 0 || measured_.latent != init_latent.shape() || measured_.audio_length != audio_length ||
++            measured_.context_tokens != context_tokens || measured_.timesteps != timesteps.values()) {
++            measured_ = {init_latent.shape(), audio_length, context_tokens, timesteps.values(), 0};
++            measured_.bytes = context_tokens > 0
++                                  ? diffusion_->measure_compute_buffer_at(
++                                        static_cast<int>(init_latent.shape()[0]),
++                                        static_cast<int>(init_latent.shape()[1]),
++                                        static_cast<int>(init_latent.shape()[2]),
++                                        audio_length,
++                                        context_tokens,
++                                        !denoise_mask.empty(),
++                                        timesteps)
++                                  : 0;
++        }
++        const size_t measured_compute = measured_.bytes;
+         std::vector<ggml_tensor*> denoise_weights;
+         size_t params_bytes = diffusion_->get_params_buffer_size();
+         const char* select_denoise_weights = std::getenv("ED_LTX_RESIDENT_DENOISE_ONLY");
+@@ -1603,19 +1608,21 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+             set_error(error, "failed to allocate LTX-2.3 frame pixels");
+             return ED_STATUS_OUT_OF_MEMORY;
+         }
++    }
++    // video is [width, height, frames, channels, 1] with width fastest: one plane per (channel, frame).
++    // Direct plane reads replace a per-sample Tensor::index (one heap-allocated coordinate each).
++    sd_parallel_for(0, frame_count, runtime_->n_threads(), [&](int64_t frame) {
+         if (!rgb.empty()) {
+             std::memcpy(frames[frame].data, rgb.data() + frame * pixels * channels, pixels * channels);
+-            continue;
++            return;
+         }
+-        // video is [width, height, frames, channels, 1] with width fastest: one plane per (channel, frame).
+-        // Direct plane reads replace a per-sample Tensor::index (one heap-allocated coordinate each).
+         for (int channel = 0; channel < channels; ++channel) {
+             const float* plane = video.data() + (static_cast<size_t>(channel) * decoded_frames + frame) * pixels;
+             for (size_t pixel = 0; pixel < pixels; ++pixel) {
+                 frames[frame].data[pixel * channels + channel] = to_u8(plane[pixel]);
+             }
+         }
+-    }
++    });
+     out->frames = frames;
+     out->frame_count = frame_count;
+ 
+@@ -1635,7 +1642,7 @@ ed_status_t LTX2Pipeline::decode(const sd::Tensor<float>& packed_latent,
+                     for (int64_t sample_index = 0; sample_index < samples; ++sample_index) {
+                         for (int channel = 0; channel < channels_out; ++channel) {
+                             audio[sample_index * channels_out + channel] =
+-                                std::clamp(waveform.index(sample_index, channel, 0, 0), -1.f, 1.f);
++                                std::clamp(waveform.data()[channel * samples + sample_index], -1.f, 1.f);
+                         }
+                     }
+                     out->audio = audio;
+diff --git a/src/dit_models/pipelines/ltx2_pipeline.hpp b/src/dit_models/pipelines/ltx2_pipeline.hpp
+index b54ea02..104a0b0 100644
+--- a/src/dit_models/pipelines/ltx2_pipeline.hpp
++++ b/src/dit_models/pipelines/ltx2_pipeline.hpp
+@@ -3,6 +3,7 @@
+ #include <list>
+ #include <memory>
+ #include <string>
++#include <vector>
+ 
+ #include "dit_models/pipelines/dit_pipeline.hpp"
+ #include "dit_models/diffusion_model.hpp"
+@@ -84,6 +85,14 @@ private:
+     bool has_video_vae_encoder_ = false;
+     bool diffusion_offload_ = false;
+     bool text_offload_ = false;
++    // The compute buffer measured for the last clip, and all it depends on: building the graph to measure it takes 0.25 s.
++    struct MeasuredCompute {
++        std::vector<int64_t> latent;
++        int audio_length   = 0;
++        int context_tokens = 0;
++        std::vector<float> timesteps;
++        size_t bytes = 0;
++    } measured_;
+     SDVersion version_ = VERSION_LTXAV;
+     ModelRuntime* runtime_ = nullptr;
+ 
+diff --git a/src/utils/rng_philox.hpp b/src/utils/rng_philox.hpp
+index 58da070..18a8634 100644
+--- a/src/utils/rng_philox.hpp
++++ b/src/utils/rng_philox.hpp
+@@ -19,13 +19,6 @@ private:
+     float two_pow32_inv            = 2.3283064e-10f;
+     float two_pow32_inv_2pi        = 2.3283064e-10f * 6.2831855f;
+ 
+-    std::vector<uint32_t> uint32(uint64_t x) {
+-        std::vector<uint32_t> result(2);
+-        result[0] = static_cast<uint32_t>(x & 0xFFFFFFFF);
+-        result[1] = static_cast<uint32_t>(x >> 32);
+-        return result;
+-    }
+-
+     std::vector<std::vector<uint32_t>> uint32(const std::vector<uint64_t>& x) {
+         uint32_t N = (uint32_t)x.size();
+         std::vector<std::vector<uint32_t>> result(2, std::vector<uint32_t>(N));
+@@ -43,13 +36,13 @@ private:
+                        const std::vector<std::vector<uint32_t>>& key) {
+         uint32_t N = (uint32_t)counter[0].size();
+         for (uint32_t i = 0; i < N; i++) {
+-            std::vector<uint32_t> v1 = uint32(static_cast<uint64_t>(counter[0][i]) * static_cast<uint64_t>(philox_m[0]));
+-            std::vector<uint32_t> v2 = uint32(static_cast<uint64_t>(counter[2][i]) * static_cast<uint64_t>(philox_m[1]));
++            const uint64_t v1 = static_cast<uint64_t>(counter[0][i]) * philox_m[0];
++            const uint64_t v2 = static_cast<uint64_t>(counter[2][i]) * philox_m[1];
+ 
+-            counter[0][i] = v2[1] ^ counter[1][i] ^ key[0][i];
+-            counter[1][i] = v2[0];
+-            counter[2][i] = v1[1] ^ counter[3][i] ^ key[1][i];
+-            counter[3][i] = v1[0];
++            counter[0][i] = static_cast<uint32_t>(v2 >> 32) ^ counter[1][i] ^ key[0][i];
++            counter[1][i] = static_cast<uint32_t>(v2);
++            counter[2][i] = static_cast<uint32_t>(v1 >> 32) ^ counter[3][i] ^ key[1][i];
++            counter[3][i] = static_cast<uint32_t>(v1);
+         }
+     }
+ 
