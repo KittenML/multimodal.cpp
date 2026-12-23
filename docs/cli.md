@@ -82,6 +82,14 @@ multimodal run kokoro "Hello" -o hello.wav --json
 {"backend":"cpu","cache_hit":true,"device":"cpu","model":"kokoro","output_path":"hello.wav","precision":"f32","timings":{"first_output":0.184560558,"load":2.108292245,"pull":4.1743e-05,"total":2.420575768},"warnings":[]}
 ```
 
+## Silence and noise in a recording
+
+A speech recognition model can write words where nobody speaks, such as "Thank you." for the hum of a fan. `--set vad=true` gives it only the parts with speech.
+
+```sh
+multimodal run whisper-turbo meeting.m4a --set vad=true
+```
+
 ## Several recordings
 
 Give a transcription model several files, and it writes them down one after the other without loading again. With `-o` and only an ending, each text gets the name of its recording and is saved next to it, or in the folder before the ending.

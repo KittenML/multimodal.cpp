@@ -211,7 +211,7 @@ async function usePreset(name) {
   S.preset = preset ? name : "";
   openMenu("settings");
 }
-const LABEL = {timestamps: "Times for every", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", duration_sec: "Length in seconds", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an edited picture"};
+const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise", cfg_scale: "Guidance", top_p: "Top p", top_k: "Top k", duration_sec: "Length in seconds", guidance_scale: "Guidance", negative: "Leave out", negative_prompt: "Leave out", fps: "Frames per second", output_resolution: "Side of an edited picture"};
 const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height"]; // the shape and size set those
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
 const label = name => LABEL[name] ?? title(name).replaceAll("_", " ");

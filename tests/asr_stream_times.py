@@ -1,9 +1,10 @@
-"""A streamed transcript ends with segment times when the request asks for them, and a recording longer than the model
-takes at once, whole or live, comes back as one transcript."""
+"""A streamed transcript ends with segment times when the request asks for them, a recording longer than the model takes
+at once, whole or live, comes back as one transcript, and with vad the model hears only the parts with speech."""
 
 from array import array
 import http.client
 import json
+import math
 from pathlib import Path
 import socket
 import subprocess
@@ -13,7 +14,8 @@ import time
 
 
 def wav(samples, rate=16000):
-    data = bytes(2 * samples)
+    """Takes samples, or how many zeros."""
+    data = bytes(2 * samples) if isinstance(samples, int) else array("h", samples).tobytes()
     return (b"RIFF" + (36 + len(data)).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little") +
             (1).to_bytes(2, "little") * 2 + rate.to_bytes(4, "little") + (2 * rate).to_bytes(4, "little") +
             (2).to_bytes(2, "little") + (16).to_bytes(2, "little") + b"data" + len(data).to_bytes(4, "little") + data)
@@ -116,6 +118,50 @@ def check_live(port):
     assert shown[-1]["text"] == " ".join(parts(400000, 323200)), shown
 
 
+def voice(seconds):
+    """A buzz through two resonances that open and close four times a second, which the detector takes for speech."""
+    phase, sound, ringing = 0, [], [(0, 0), (0, 0)]
+    for i in range(seconds * 16000):
+        t = i / 16000
+        phase += (120 + 20 * math.sin(3 * math.pi * t)) / 16000
+        pulse = int(phase)
+        phase -= pulse
+        mouth = 0.5 - 0.5 * math.cos(8 * math.pi * t)
+        for n, pitch in enumerate((300 + 500 * mouth, 2200 - 900 * mouth)):
+            ring, (last, older) = math.exp(-90 * math.pi / 16000), ringing[n]
+            ringing[n] = pulse + 2 * ring * math.cos(math.pi * pitch / 8000) * last - ring * ring * older, last
+        sound.append(round(1966 * mouth * (ringing[0][0] + ringing[1][0])))
+    return sound
+
+
+def check_speech_only(port):
+    def ask(samples, form="verbose_json", **fields):
+        raw = post(port, [samples], response_format=form, vad="true", **fields)
+        return json.loads(raw) if form == "verbose_json" else raw
+
+    speech = voice(2)
+    recording = [0] * 48000 + speech + [0] * 80000 + speech + [0] * 16000
+    heard = ask(recording)
+    assert [(s["start"], s["end"]) for s in heard["segments"]] == [(2.608, 5.456), (9.616, 12.432)], heard
+    texts = [f"stub transcript: {n} samples at 16000 Hz" for n in (45568, 45056)]
+    assert heard["text"] == " ".join(texts) and heard["duration"] == 13, heard
+    assert transcribe(port, recording, vad="true")["text"] == " ".join(texts)
+    assert json.loads(post(port, [recording], vad="false"))["text"] == "stub transcript: 208000 samples at 16000 Hz"
+    # A pause of less than two seconds stays in, and more speech than the model takes at once is still cut.
+    assert len(ask(speech + [0] * 24000 + speech)["segments"]) == 1
+    assert len(ask([0] * 160000 + speech * 12)["segments"]) == 2
+    nothing = ask(160000)
+    assert (nothing["text"], nothing["segments"], nothing["duration"]) == ("", [], 10), nothing
+    assert (ask(160000, "text").strip(), ask(160000, "srt").strip()) == ("", "")
+    assert transcribe(port, 160000, vad="true")["text"] == ""
+    both = json.loads(post(port, [160000, recording], vad="true"))["transcripts"]
+    assert [file["text"] for file in both] == ["", " ".join(texts)], both
+    assert json.loads(post(port, [8000], vad="maybe", status=400))["error"]["param"] == "vad"
+    # A text to align belongs to the whole recording.
+    refused = json.loads(post(port, [recording], vad="true", control='{"align_text": "Hello."}', status=400))
+    assert refused["error"]["param"] == "align_text", refused
+
+
 def check_memory(port, process):
     """A recording whose second part is refused does not stay in memory."""
     def resident():
@@ -163,6 +209,7 @@ def main(server):
             both = json.loads(post(port, [520000, 8000]))["transcripts"]
             assert [file["text"] for file in both] == [whole["text"], timed["text"]], both
             check_live(port)
+            check_speech_only(port)
             check_memory(port, process)
             # 100 samples a second make a small file of a very long recording.
             assert "longer than 4 hours" in post(port, [1440100], rate=100, status=400)

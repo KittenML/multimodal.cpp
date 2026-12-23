@@ -80,6 +80,7 @@ struct AsrParams {
   double source_duration_s = 0.0;
   int beam_size = 0;
   std::optional<bool> vad;
+  std::vector<AudioPiece> speech;  // with vad: the parts of the recording that the model hears
   bool word_timestamps = false;
   // Segment times are needed only for verbose_json/srt/vtt or timestamp_granularities=segment; plain json/text ask
   // the model for no timestamps (Whisper then decodes without timestamp tokens: faster, the OpenAI-reference contract).
