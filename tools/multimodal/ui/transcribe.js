@@ -224,8 +224,10 @@ export const drawDrop = () => {
   const {job} = S.transcription, busy = job?.doing === "Listening", [first] = S.files;
   const says = S.files.length > 1 ? `${S.files.length} files start when the model is here.` : first ? `${esc(first.name)} starts when the model is here.`
     : more.length ? `${more.length} more ${more.length > 1 ? "wait their turn" : "waits its turn"}.` : "Drop sound or video files here, or choose them.";
-  $("#drop-file").innerHTML = busy ? `<svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>`
+  const el = $("#drop-file"), html = busy ? `<svg id="meter" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke"/></svg>`
     : `${icon("transcription")}<span>${says}</span><input type="file" id="file" accept="audio/*,video/*" multiple ${job ? "disabled" : ""}>`;
+  // An unchanged box is left alone, so a file chooser that is open stays tied to its input.
+  if (el.drawn !== html) el.innerHTML = el.drawn = html;
 };
 export const history = () => {
   const all = listed("transcription");
