@@ -76,7 +76,7 @@ Every precision changes the image transformer only; the text encoder and VAE sta
 | `q4_k`, `q4_1`, `q4_0`, `q3_k` | Pictures change visibly. |
 | `q2_k` | Broken: distorted faces and misspelt text. |
 
-ROCm is supported for `bf16` on gfx1100 cards such as the Radeon RX 7900 XTX.
+ROCm is supported for `bf16`, `f16`, `q8_0` and `q4_k` on gfx1100 cards such as the Radeon RX 7900 XTX.
 
 ## Conversion
 

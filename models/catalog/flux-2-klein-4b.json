@@ -200,7 +200,8 @@
     },
     "f16": {
       "backends": [
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "files": [
@@ -227,10 +228,20 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ]
     },
     "fp8": {
       "backends": [
@@ -302,7 +313,8 @@
     },
     "q8_0": {
       "backends": [
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "files": [
@@ -329,10 +341,20 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ]
     },
     "q6_k": {
       "backends": [
@@ -472,7 +494,8 @@
     },
     "q4_k": {
       "backends": [
-        "cuda"
+        "cuda",
+        "rocm"
       ],
       "default_on": [],
       "files": [
@@ -499,10 +522,20 @@
         "options": {
           "device": "CUDA0",
           "threads": 6
+        },
+        "$backend": {
+          "rocm": {
+            "options": {
+              "device": "ROCm0"
+            }
+          }
         }
       },
       "memory_gb_source": "measured",
-      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4"
+      "memory_gb_scope": "peak GPU memory, 1024x1024 image editing on an NVIDIA L4",
+      "rocm_gfx": [
+        "gfx1100"
+      ]
     },
     "q4_1": {
       "backends": [
