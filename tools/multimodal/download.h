@@ -26,6 +26,7 @@ struct DownloadOptions {
   bool gated = false;
   bool progress = false;
   bool reuse_verification = false;
+  bool offline = false;  // a missing or damaged file is an error
   std::function<bool()> interrupted;
   std::function<void(std::uint64_t)> on_bytes;  // bytes of this pull present so far, over all its files
 };
@@ -39,6 +40,8 @@ std::string format_size(std::uintmax_t bytes);
 std::filesystem::path multimodal_home();
 std::filesystem::path release_files_dir(const std::filesystem::path& home);
 bool files_cached(const std::filesystem::path& files_dir, const std::vector<std::string>& files);
+// The weights are here: downloaded, or converted on this computer.
+bool pulled(const std::filesystem::path& home, const std::filesystem::path& files_dir, const Model& model, const Precision& precision);
 std::uint64_t download_size(const std::vector<std::string>& files);
 DownloadOptions download_options(const Model& model, const Precision& precision);
 PullResult pull_files(const std::filesystem::path& files_dir, const std::vector<std::string>& files,

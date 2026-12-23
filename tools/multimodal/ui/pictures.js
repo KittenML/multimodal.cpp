@@ -1,5 +1,6 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
-import {$, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, select, soundOf, tool, value, wavHeader} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, select, soundOf, tool, value, wavHeader} from "./app.js";
+import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
 
 export const PICTURES = {image: "Describe a picture and see it", video: "Describe a scene and watch it"};
@@ -150,7 +151,7 @@ async function work() {
       Object.assign(take, seen);
       retile(take);
       if (S.kind === take.kind && S.on === take.id) drawPlayer();
-      return keep(take, file);
+      return amend(take, seen);
     });
   } catch (error) {
     drop(take);
@@ -204,13 +205,13 @@ const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)
 function tile(take) {
   const el = document.createElement("li");
   el.id = "t-" + take.id;
-  el.innerHTML = `<button type="button" data-tool="select" aria-label="${esc(take.text)}" title="${esc(take.text)}">${inside(take)}${take.seconds ? `<small>${take.seconds.toFixed(1)} s</small>` : ""}</button>`;
+  el.innerHTML = `<button type="button" data-tool="select" aria-label="${esc(take.text)}" title="${esc(take.text)}">${inside(take)}${star(take)}${take.seconds ? `<small>${take.seconds.toFixed(1)} s</small>` : ""}</button>`;
   $("img", el)?.addEventListener("load", event => URL.revokeObjectURL(event.target.src));
   if (take.id === S.on) el.setAttribute("aria-current", "true");
   return el;
 }
-export const drawTiles = () => $("#tiles").replaceChildren(...S.takes.filter(t => t.kind === S.kind).reverse().map(tile));
-function retile(take) {
+export const drawTiles = () => $("#tiles").replaceChildren(...listed(S.kind).map(tile));
+export function retile(take) {
   const old = document.getElementById("t-" + take.id), focus = old?.contains(document.activeElement);
   old?.replaceWith(tile(take));
   if (focus) $("button", document.getElementById("t-" + take.id)).focus({preventScroll: true});

@@ -120,8 +120,9 @@ struct ToolResult {
     std::string output;  // stdout and stderr
 };
 // Runs a helper to completion (or kills it after `timeout`) and returns its exit code and output.
+// `wanted` is asked meanwhile: once it says no, the helper is stopped.
 ToolResult run_tool(const std::vector<std::string>& args, std::chrono::seconds timeout,
-                    const std::map<std::string, std::string>& environment = {});
+                    const std::map<std::string, std::string>& environment = {}, const std::function<bool()>& wanted = {});
 // Runs a helper on the user's terminal. `input` goes to its stdin first; later lines typed by the user follow.
 int run_tool_interactive(const std::vector<std::string>& args, const std::string& input,
                          const std::map<std::string, std::string>& environment = {});
@@ -142,7 +143,10 @@ constexpr const char* runner_stuck_warning =
 bool runner_stuck(const RunnerHandle& runner);  // after a lost connection
 std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, std::string_view model,
                                                  bool connection_lost);
+// Whether a runner that still runs wrote to its log, from byte `from` on, that it got no more memory.
+bool runner_out_of_memory(const std::filesystem::path& log, std::uintmax_t from = 0);
 void stop_runner(RunnerHandle& runner) noexcept;
+std::filesystem::path frontend_binary();  // this program
 std::filesystem::path frontend_prefix();
 std::filesystem::path runner_binary(const std::string& runner, const std::string& backend = {});
 std::filesystem::path runner_ffmpeg_path();

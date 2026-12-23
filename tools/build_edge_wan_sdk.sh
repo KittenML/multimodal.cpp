@@ -98,6 +98,7 @@ fi
 if [[ $gpu == ios ]]; then
     patches+=(edge_wan_ios_mmap_windows.patch edge_wan_apple_cpu_text.patch edge_wan_ios_cpu_vae.patch)
 fi
+patches+=(edge_loader_f16_pieces.patch)  # BF16 and quantized weights to F16 a few rows at a time, with ggml's SIMD conversion
 patches+=(edge_umt5_real_prefix.patch)  # umT5 encodes only the real prompt tokens (padding is masked, then zeroed)
 patches+=(edge_ltx_start_image.patch)  # LTX start and end images are resized like the publisher's (bilinear)
 patches+=(edge_wan_prompt_clean.patch)  # Wan prompts cleaned like the publisher's (white space, curly quotes, full-width ASCII, HTML entities) and cut at 512 tokens
@@ -429,6 +430,7 @@ if [[ $gpu == rocm ]]; then
     # memory for the next request.
     patches+=(edge_wan_hip_full_card.patch)
 fi
+patches+=(edge_ltx_tokenizer_thread.patch)  # LTX's text tokenizer is built on its own thread while the weights load
 if [[ ($gpu == cuda || $gpu == rocm) && $ltx_compact == 1 ]]; then
     cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
 fi

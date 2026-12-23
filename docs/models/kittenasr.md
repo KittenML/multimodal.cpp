@@ -60,7 +60,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Timestamps and subtitles
 
-On Linux CPU, the transcript has one segment spanning the recording. Write that segment as SRT, or use `.verbose_json` and `response_format=verbose_json` for JSON.
+Save the transcript as `.srt` or `.vtt` for subtitles. The model does not time its words: the lines are timed by the pauses in the recording and can be off by about a second. With `.verbose_json` and `response_format=verbose_json` the transcript has one segment for each part of up to 60 seconds.
 
 ```sh
 multimodal run kitten-asr-small-enhanced speech.wav --set timestamps=segment -o speech.srt
