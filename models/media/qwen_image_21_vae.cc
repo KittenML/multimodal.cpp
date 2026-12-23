@@ -217,8 +217,12 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
     : storage_(std::make_unique<Storage>()) {
   storage_->direct_convolution = direct_convolution;
   auto* device = ggml_backend_get_device(backend);
+  const std::string_view registry = ggml_backend_reg_name(ggml_backend_dev_backend_reg(device));
   storage_->fp16_convolution = direct_convolution && ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU &&
-                               std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device))) != "MTL";
+                               registry != "MTL";
+  // CUDA and ROCm turn an F32 kernel into FP16 at every use (ggml_cuda_op_conv2d), so kernels held as FP16 give the
+  // same pixels in half the memory.
+  const bool half_kernels = storage_->fp16_convolution && (registry == "CUDA" || registry == "ROCm");
   storage_->float16_sums = direct_convolution && has_fast_f16_sums(backend);
   storage_->backend = backend;
   // One record per checkpoint tensor (publisher Safetensors or converted GGUF): outermost-first shape and the
@@ -267,7 +271,8 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
         std::any_of(shape.begin(), shape.end(), [](int64_t dim) { return dim < 1 || dim > 8192; }))
       throw std::runtime_error("invalid Qwen Image 2.1 VAE tensor " + name);
     std::reverse(shape.begin(), shape.end());
-    auto* tensor = ggml_new_tensor(storage_->context.get(), GGML_TYPE_F32, shape.size(), shape.data());
+    const auto type = half_kernels && name.ends_with(".weight") && shape.size() == 4 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+    auto* tensor = ggml_new_tensor(storage_->context.get(), type, shape.size(), shape.data());
     ggml_set_name(tensor, name.c_str());
     storage_->weights.emplace(name, tensor);
   }
@@ -280,17 +285,25 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
                                 : ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("Qwen Image 2.1 VAE does not fit on the requested backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  std::vector<char> data(8 * 1024 * 1024);
+  std::vector<float> data(2 * 1024 * 1024);
+  std::vector<ggml_fp16_t> half(data.size());
   for (const auto& [name, tensor] : storage_->weights) {
     const auto& record = records.at(name);
-    if (record.last - record.first != ggml_nbytes(tensor))
+    const size_t count = ggml_nelements(tensor);
+    if (record.last - record.first != count * sizeof(float))
       throw std::runtime_error("Qwen Image 2.1 VAE tensor exceeds its checkpoint for " + name);
     file.seekg(record.first);
-    for (size_t offset = 0; offset < ggml_nbytes(tensor);) {
-      const auto bytes = std::min(data.size(), ggml_nbytes(tensor) - offset);
-      if (!file.read(data.data(), bytes)) throw std::runtime_error("could not read Qwen Image 2.1 VAE tensor " + name);
-      ggml_backend_tensor_set(tensor, data.data(), offset, bytes);
-      offset += bytes;
+    for (size_t offset = 0; offset < count;) {
+      const auto values = std::min(data.size(), count - offset);
+      if (!file.read(reinterpret_cast<char*>(data.data()), values * sizeof(float)))
+        throw std::runtime_error("could not read Qwen Image 2.1 VAE tensor " + name);
+      if (tensor->type == GGML_TYPE_F16) {
+        ggml_fp32_to_fp16_row(data.data(), half.data(), values);
+        ggml_backend_tensor_set(tensor, half.data(), offset * sizeof(half[0]), values * sizeof(half[0]));
+      } else {
+        ggml_backend_tensor_set(tensor, data.data(), offset * sizeof(float), values * sizeof(float));
+      }
+      offset += values;
     }
   }
   for (size_t level = 0; level < storage_->shortcut_indices.size(); ++level) {
