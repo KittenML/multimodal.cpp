@@ -61,6 +61,7 @@ def write_manifests(catalog):
             params["audio"] = {"type": "bool", "server": "audio"}
         if kind == "image":
             inputs["image"] = {"types": ["png"], "tasks": ["i2i"], "required_on": ["i2i"]}
+            params["output_resolution"] = {"type": "int", "server": "output_resolution"}
         manifest = {
             "schema": "multimodal.model.v1",
             "id": model,
@@ -534,6 +535,11 @@ def memory(router):
         error = expect_error(router.request(SPEECH, {"model": VOICE, "input": content}), 500)
         assert error["message"] == "decode failed" + (": out of memory" if content == "memory" else ""), error
         assert ("smaller precision" in error["hint"]) == (content == "memory"), error
+    # A model that resizes each picture of an edit needs memory for them, not for the size asked for.
+    picture = base64.b64encode(b"\x89PNG one").decode()
+    edit = expect_error(router.request("/v1/generate", {"model": "flux", "prompt": "memory", "inputs": {"image": picture}}), 500)
+    assert "fewer pictures" in edit["hint"] and "output_resolution" in edit["hint"], edit
+    assert "smaller precision" in expect_error(router.request(IMAGES, {"model": "flux", "prompt": "memory"}), 500)["hint"]
     (router.state / "release").touch()
     with closing(router.stream("sse-memory")) as conn:
         first, last, rest = conn.getresponse().read().decode().split("\n\n")
