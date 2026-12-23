@@ -15,7 +15,7 @@ The HTTP examples use `jq` to extract MP4s.
 
 ### Text to video
 
-Describe a scene and its motion to generate a video. Without settings you get 49 frames (2 seconds) at 768x448 with 20 steps of the UniPC sampler, guidance 5 and flow shift 5 on NVIDIA and AMD cards. On CPUs and Apple silicon, which are far slower, you get 9 frames at 512x320. Fewer steps or a smaller size are faster but look worse. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest. A few sentences about the scene, the light and the camera work better than one line: with short prompts, some bright outdoor clips came out over-bright or drawn like a cartoon in our tests.
+Describe a scene and its motion to generate a video. Without settings you get a clip at 768x448 with 20 steps of the UniPC sampler, guidance 5 and flow shift 5: 49 frames (2 seconds) on NVIDIA and AMD cards, 25 frames (1 second) on CPUs and Apple silicon. CPUs are slow: that second of video took 39 minutes on an 8-core Ryzen 7 5700X. Fewer steps or a smaller size are faster but look worse. Wan reads at most 512 tokens of a prompt, about 370 English words, and ignores the rest. A few sentences about the scene, the light and the camera work better than one line: with short prompts, some bright outdoor clips came out over-bright or drawn like a cartoon in our tests.
 
 ```sh
 multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --seed 42 -o kite.mp4
@@ -80,8 +80,8 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 
 | Setting | Values | Default |
 | --- | --- | --- |
-| `size`, or `width` and `height` | 32 to 4096, multiples of 32 | 768x448; 512x320 on CPUs and Apple silicon |
-| `num_frames` | 1 to 625, one plus a multiple of 4 | 49; 9 on CPUs and Apple silicon |
+| `size`, or `width` and `height` | 32 to 4096, multiples of 32 | 768x448 |
+| `num_frames` | 1 to 625, one plus a multiple of 4 | 49; 25 on CPUs and Apple silicon |
 | `fps` | 1 to 120 | 24 |
 | `steps` | 1 to 250 | 20 |
 | `seed` | 0 or more; -1 picks one and reports it | 84037 |
@@ -89,6 +89,8 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `flow_shift` | above 0, up to 20 | 5 |
 | `sampler` | `unipc`, `euler` | `unipc` |
 | `negative_prompt` | text | `text, subtitles, distorted shapes, frozen motion, clipping` |
+
+Ask for at least 25 frames. With 5 to 21 frames the model often returns coloured noise, and more steps do not help; a single frame works. Sizes below 768x448 are faster but can show dark blocks in plain areas such as a clear sky: now and then at 640x384, often at 512x320. With a first image, short clips keep the picture but can get wrong colours or blocks.
 
 ```sh
 multimodal run wan2.2-ti2v-5b 'A red kite sways over a grassy field' --size 640x384 --set num_frames=17 --set fps=12 --steps 20 --seed -1 --set guidance_scale=6 --set flow_shift=3 --set negative_prompt=blurry -o settings.mp4
