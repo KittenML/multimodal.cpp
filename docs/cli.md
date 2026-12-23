@@ -220,6 +220,21 @@ multimodal ps
 multimodal stop kokoro
 ```
 
+While `serve` runs on this computer, `run` sends its work to it, so a model is loaded once and stays loaded for the next command. The first command shows how long loading took; a later one has nothing to load.
+
+```sh
+multimodal serve
+```
+
+In a second terminal:
+
+```sh
+multimodal run kokoro "Hello" -o hello.wav
+multimodal run kokoro "Hello again" -o again.wav
+```
+
+`run` loads the model itself, as without a server, when the server cannot do exactly what you asked: it was started with another `--device`, `--offload` or `--threads`, it is another version, or its GPU settings such as `CUDA_VISIBLE_DEVICES` differ from your terminal's. The same goes for `--verbose`, `--device iphone` and a server that listens on a network address. If the server is busy with that model, `run` waits its turn. Ctrl-C cancels your command and leaves the server running.
+
 ## Pauses in speech
 
 `[pause:4s]`, `[pause:1.5s]` and `[pause:500ms]` leave that much silence, with every speech model.
@@ -260,7 +275,7 @@ Claude Desktop, Cursor and others read a settings file.
 {"mcpServers": {"multimodal": {"command": "multimodal", "args": ["mcp"]}}}
 ```
 
-If the assistant does not find `multimodal`, write its full path. Then ask, for example, "Read notes.txt aloud with Kokoro". Results are new files in your Downloads folder, or where you ask for them. The tools never replace a file and never download a model. Each call loads its model and frees the memory afterwards, and a call that you cancel stops.
+If the assistant does not find `multimodal`, write its full path. Then ask, for example, "Read notes.txt aloud with Kokoro". Results are new files in your Downloads folder, or where you ask for them. The tools never replace a file and never download a model. Each call loads its model and frees the memory afterwards, unless `multimodal serve` is running, and a call that you cancel stops.
 
 ## Files and offline use
 

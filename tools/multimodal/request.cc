@@ -235,7 +235,7 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
                 form.push_back({"timestamp_granularities[]", transcript_field(value), {}, {}});
             }
         } else if (key == "model" || key == "language" || key == "prompt" || key == "temperature" ||
-                   key == "response_format" || key == "stream" || key == "beam_size" || key == "vad") {
+                   key == "response_format" || key == "stream" || key == "beam_size" || key == "vad" || key == "device") {
             form.push_back({key, transcript_field(value), {}, {}});
         } else {
             control[key] = value;
@@ -249,12 +249,14 @@ void set_multipart(httplib::Request& request, const json& fields, const json& au
 
 httplib::Request build_request(const Model& model, const json& params, const json& inputs,
                                const std::string& prompt, const std::string& task,
-                               const std::string& format, bool stream, std::size_t& input_chars, int count) {
+                               const std::string& format, bool stream, std::size_t& input_chars, int count,
+                               const ServeTarget* server) {
     httplib::Request request;
     request.method = "POST";
     request.path = model.route;
     auto fields = server_params(model, params);
-    fields["model"] = model.server_model;
+    fields["model"] = server ? server->model : model.server_model;
+    if (server) fields["device"] = server->device;
     const auto main = main_input(model, inputs);
     if (model.kind == "transcription") {
         if (task == "translate" || task == "translation") request.path = "/v1/audio/translations";
@@ -423,7 +425,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
                           const std::string& prompt, const std::string& task, std::string output,
                           bool stream, bool json_output, bool verbose, bool progress,
                           const std::function<bool()>& interrupted,
-                          const std::function<bool(std::string_view, int)>& audio_tap, int count) {
+                          const std::function<bool(std::string_view, int)>& audio_tap, int count,
+                          const ServeTarget* server) {
     const auto format = output_format(model, precision, output, stream);
     const bool speech = model.kind == "speech";
     const bool asr = model.kind == "transcription";
@@ -434,7 +437,9 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     GenerationResult result;
     // An image or a video is streamed for its steps, which the progress line shows.
     auto request = build_request(model, params, inputs, prompt, task, stream_wav ? "pcm" : format,
-                                 speech || asr ? stream : progress, result.input_chars, count);
+                                 speech || asr ? stream : progress, result.input_chars, count, server);
+    if (server && request.body.size() > (asr ? max_recording_mb : max_request_mb) << 20)
+        throw ServerRefused("the request is larger than a server takes");
 
     httplib::Client client("127.0.0.1", port);
     client.set_connection_timeout(2, 0);
@@ -479,7 +484,10 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     });
 
     const bool raw_pcm = speech && format == "pcm";
-    if (stream_wav || raw_pcm) result.sample_rate = speech_rate(client, model.server_model, verbose);
+    // A server has no route for its runner's rate: the catalog's is the one that it uses itself.
+    if ((stream_wav || raw_pcm) && !(result.sample_rate = server ? model.outputs.value("sample_rate", 0)
+                                                                 : speech_rate(client, model.server_model, verbose)))
+        throw ServerRefused("the server cannot say the sample rate");
     const bool text_stdout = asr && (output.empty() || output == "-");
     // KittenASR may replace a hypothesis. Emit its authoritative final text on plain stdout;
     // the temporary output file can instead receive and replace live hypotheses safely.
@@ -504,6 +512,8 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         status = response.status;
         if (verbose) std::cerr << "http     " << status << ' ' << response.reason << '\n';
         const auto content_type = response.get_header_value("Content-Type");
+        if (const auto timing = response.get_header_value("Server-Timing"); server && timing.starts_with("load;dur="))
+            result.load_s = std::strtod(timing.c_str() + 9, nullptr) / 1000;
         media_events = !speech && !asr && content_type.starts_with("text/event-stream");
         if (status >= 200 && status < 300 && speech &&
             !content_type.starts_with("audio/") && content_type != "application/octet-stream") {
@@ -583,11 +593,16 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
     watcher.request_stop();
     watcher.join();
     if (interrupted && interrupted()) throw std::runtime_error("generation interrupted");
+    if (!response && server && (response.error() == httplib::Error::Connection ||
+                                response.error() == httplib::Error::ConnectionTimeout))
+        throw ServerRefused("it does not answer");
     if (!response) throw RunnerConnectionError("could not read the runner response (" + httplib::to_string(response.error()) + ")");
     status = response->status;
     if (status < 200 || status >= 300) {
         const auto body = json::parse(buffered, nullptr, false);
         const auto fallback = "runner rejected the " + model.kind + " request (HTTP " + std::to_string(status) + ")";
+        // Refused before any work: this command's own runner takes it, or gives the same error.
+        if (server && (status < 500 || status == 503)) throw ServerRefused(error_field(body, "message", fallback));
         throw RunnerResponseError(status, error_field(body, "message", fallback), error_field(body, "hint"));
     }
 
@@ -663,6 +678,7 @@ GenerationResult generate(const Model& model, const Precision& precision, int po
         }
         first_output();
     }
+    if (result.load_s > 0) result.first_output_s = std::max(0.0, result.first_output_s - result.load_s);
     destination.finish();
     return result;
 }
