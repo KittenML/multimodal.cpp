@@ -269,7 +269,9 @@ CliOptions with_saved_voice(const Model& model, CliOptions options) {
   return options;
 }
 
-int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir) {
+// `kept` holds the started model between runs of the same command.
+int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir,
+              RunnerHandle* kept = nullptr) {
   auto [id, tag] = parse_model(options.model);
   if (tag.empty()) tag = catalog.alias_precision(id);
   const Model* model = catalog.find(id);
@@ -510,14 +512,17 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     }
     return 0;
   }
-  if (show_stages) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
+  RunnerHandle own;
+  RunnerHandle& runner = kept ? *kept : own;
+  const bool started_before = runner.port != 0;
+  if (show_stages && !started_before) stage(pull.downloaded ? "pulled" : "cached", label, pull_seconds);
 
   json config = runner_config(*model, precision, device.backend, model_files);
   select_gpu(config, device.backend, device.index);
   auto& model_config = config["models"].at(0);
   if (options.threads != 0) set_threads(model_config, options.threads);
   set_offload(model_config, offload, device);
-  auto path = write_config(home, key, config);
+  const auto path = started_before ? fs::path() : write_config(home, key, config);
   RunOptions run;
   run.home = home;
   run.threads = options.threads;
@@ -536,14 +541,13 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
 
   const auto loading = Clock::now();
   const auto device_detail = label + " on " + device.label;
-  const std::string loading_line = progress && !options.verbose ? "loading  " + device_detail + "…" : "";
+  const std::string loading_line = progress && !options.verbose && !started_before ? "loading  " + device_detail + "…" : "";
   if (!loading_line.empty()) std::cerr << loading_line << '\r' << std::flush;
   const auto clear_loading = [&] {
     if (!loading_line.empty()) std::cerr << '\r' << std::string(loading_line.size(), ' ') << '\r';
   };
-  RunnerHandle runner;
   try {
-    runner = start_runner(precision.runner, path, run);
+    if (!started_before) runner = start_runner(precision.runner, path, run);
   } catch (const RunnerError& error) {
     clear_loading();
     if (!device.phone.empty())
@@ -554,8 +558,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     throw;
   }
   clear_loading();
-  timings["load"] = elapsed(loading);
-  if (show_stages) stage("loaded", device_detail, timings["load"].get<double>());
+  if (!started_before) timings["load"] = elapsed(loading);
+  if (show_stages && !started_before) stage("loaded", device_detail, timings["load"].get<double>());
   const auto generating = Clock::now();
   GenerationResult result;
   // The iPhone runner has no ffmpeg: for mp3, opus, aac or flac it sends raw PCM, and this computer's ffmpeg encodes
@@ -598,7 +602,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
     const bool invalid_input = response_error && (response_error->status == 400 || response_error->status == 422);
     const auto failure = interrupted() || invalid_input ? std::nullopt : runner_request_failure(runner, id, connection_lost);
-    stop_runner(runner);
+    if (!kept || !invalid_input || interrupted()) stop_runner(runner);
     if (interrupted()) {
       diagnostic("interrupted", "run the command again to retry");
       return 130;
@@ -654,7 +658,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       std::cerr << '\n';
     }
   }
-  stop_runner(runner);
+  if (!kept) stop_runner(runner);
   timings["total"] = elapsed(started);
   if (options.json) {
     auto json_result = run_report(*model, precision, device, timings,
@@ -663,7 +667,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (result.sample_rate > 0) json_result["sample_rate"] = result.sample_rate;
     if (result.random_seed) json_result["seed"] = *result.random_seed;
     if (!result.text.empty()) json_result["text"] = result.text;
-    std::cout << json_result.dump() << '\n';
+    if (kept) json_result["input"] = options.positional;
+    std::cout << json_result.dump(-1, ' ', false, json::error_handler_t::replace) << '\n';
   } else if (!result.output_path.empty() && result.output_path != "-") {
     std::cout << result.output_path << '\n';
   } else if (!result.text.empty()) {
@@ -671,6 +676,72 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     if (result.text.back() != '\n') std::cout << '\n';
   }
   return 0;
+}
+
+// "-o .srt" and "-o folder/.srt" name only the ending: each recording's own name goes before it.
+bool only_ending(const fs::path& output) {
+  const auto name = utf8(output.filename());
+  return name.size() > 1 && name.front() == '.' && name.find('.', 1) == std::string::npos;
+}
+
+// Transcribes recordings one after the other with one start of the model. A recording that fails does not stop the rest.
+int run_recordings(const Catalog& catalog, CliOptions options, const fs::path& home, const fs::path& files_dir) {
+  const auto* model = catalog.find(parse_model(options.model).first);
+  if (!model || model->kind != "transcription") {
+    if (!model || options.more.empty()) return run_model(catalog, options, home, files_dir);
+    throw CliError(1, "unexpected argument '" + options.more.front() + "'", "put a prompt of several words in quotes");
+  }
+  auto recordings = std::move(options.more);
+  recordings.insert(recordings.begin(), options.positional);
+  const auto output = utf8_path(options.output);
+  const bool files = !options.output.empty() && options.output != "-";
+  if (files && !only_ending(output))
+    throw CliError(1, "several recordings cannot share the output '" + options.output + "'",
+                   "use an ending such as -o .txt or -o folder/.txt, and each text gets the name of its recording");
+  std::vector<std::string> outputs;
+  std::set<std::string> places;
+  for (const auto& recording : recordings) {
+    const auto source = utf8_path(recording);
+    std::error_code error;
+    if (!fs::is_regular_file(source, error))
+      throw CliError(1, "cannot read input file '" + recording + "'", "provide an existing audio file");
+    if (fs::file_size(source, error) > max_recording_mb << 20)
+      throw CliError(1, "'" + recording + "' is larger than " + format_size(max_recording_mb << 20),
+                     "convert it to MP3, which is about ten times smaller than a WAV file");
+    if (!files) continue;
+    auto target = (output.has_parent_path() ? output.parent_path() : source.parent_path()) / source.stem();
+    target += output.filename();
+    outputs.push_back(utf8(target));
+    auto place = utf8(fs::absolute(target).lexically_normal());
+#if defined(_WIN32) || defined(__APPLE__)  // Talk.txt and talk.txt are one file
+    std::transform(place.begin(), place.end(), place.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#endif
+    if (!places.insert(place).second)
+      throw CliError(1, "two recordings would be written to '" + outputs.back() + "'", "transcribe them in separate runs");
+  }
+  RunnerHandle runner;
+  int first_error = 0;
+  std::string failed;
+  for (std::size_t i = 0; i < recordings.size(); ++i) {
+    options.positional = recordings[i];
+    if (files) options.output = outputs[i];
+    else if (!options.json && recordings.size() > 1) std::cout << (i ? "\n" : "") << "==> " << recordings[i] << " <==\n" << std::flush;
+    int code;
+    try {
+      code = run_model(catalog, options, home, files_dir, &runner);
+    } catch (const CliError& error) {
+      if (i == 0) throw;  // most often an option, which is wrong for all of them
+      diagnostic(error.what(), error.hint);
+      code = error.code;
+    }
+    if (interrupted()) return 130;
+    if (!code) continue;
+    if (!runner_alive(runner)) runner = RunnerHandle();
+    if (!first_error) first_error = code;
+    failed += (failed.empty() ? "" : ", ") + recordings[i];
+  }
+  if (!failed.empty() && recordings.size() > 1) diagnostic("not transcribed: " + failed, "");
+  return first_error;
 }
 
 int ask_router(const CliOptions& options) {
@@ -753,6 +824,8 @@ int main(int argc, char** argv) {
       else render_catalog(catalog, home, files, options);
       return 0;
     }
+    if (options.command == "run" && (!options.more.empty() || only_ending(utf8_path(options.output))))
+      return run_recordings(catalog, options, home, files);
     return run_model(catalog, options, home, files);
   } catch (const CliError& ex) {
     diagnostic(ex.what(), ex.hint);
