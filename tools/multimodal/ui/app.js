@@ -65,8 +65,21 @@ function tagOf(id) {
 const ready = id => has(id, tagOf(id));
 const keyOf = id => `${id}:${tagOf(id)}`;
 const precisionOf = id => S.models.get(id).precisions.find(p => p.id === tagOf(id));
-const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(bytes / 1e6)) + " MB";
-const load = p => p.download_bytes ? `Download ${size(p.download_bytes)}` : "Download";
+const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : (bytes && Math.max(1, Math.round(bytes / 1e6))) + " MB";
+// Why this precision may not work here, or "". The memory figures are estimates, so a near miss passes.
+function short(m, p) {
+  const c = S.computer, key = `${m.id}:${p.id}`;
+  if (!c) return "";
+  const bytes = Math.min(p.missing_bytes ?? 0, (p.download_bytes ?? 0) - (S.pulls[key]?.done ?? 0)), gb = n => n.toFixed(n < 10 ? 1 : 0) + " GB";
+  const card = m.device === c.device.id && c.device.memory_gb, have = card || c.ram_gb, need = p.minimum_memory_gb ?? p.memory_gb ?? (p.download_bytes ?? 0) / 1e9;
+  if (have && need > have * 1.05 && !(card && c.offload)) return `Needs about ${gb(need)} of memory, and this ${card ? "graphics card" : "computer"} has ${gb(have)}.`;
+  return bytes > c.disk_free_gb * 1e9 ? `The download needs ${gb(bytes / 1e9)} of disk space, and ${gb(c.disk_free_gb)} are free.` : "";
+}
+function advice(m) {
+  const p = precisionOf(m.id), why = short(m, p), other = why && usable(m).filter(x => !short(m, x)).sort((a, b) => (b.download_bytes ?? 0) - (a.download_bytes ?? 0))[0];
+  return other ? `${why} ${other.id} should fit.` : why;
+}
+const load = p => p.download_bytes ? `Download ${size(p.missing_bytes || p.download_bytes)}` : "Download";
 const manifest = async id => S.manifests[id] ??= await (await api("/v1/models/" + encodeURIComponent(id))).json();
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
@@ -80,6 +93,7 @@ const refresh = () => refreshing ??= (async () => {
     }
     await findVoices(S.manifests[S.speech.model]);
     $("#offline").hidden = true;
+    api("/v1/system").then(reply => reply.json()).then(found => { S.computer = found; drawComputer(); drawRows(); drawDock(); }, () => {});
   } catch { $("#offline").hidden = false; }
   refreshing = null;
 })();
@@ -538,8 +552,8 @@ function drawDock() {
       : ready(m.id) ? S.kind !== "transcription" ? `<button type="button" class="round end" id="go" data-act="${S.kind === "speech" ? "speak" : "create"}" aria-label="${S.kind === "speech" ? "Speak" : "Create"}" title="${S.kind === "speech" ? "Speak" : "Create"}">${icon("send")}</button>` : `<button type="button" class="get end" id="go" data-act="record">${icon("record")}Record</button>`
       : p.available && !p.needs_conversion ? `<button type="button" class="get end" id="go" data-act="pull-go">${icon("save")}${load(p)}</button>` : ""));
   if (inside && document.activeElement === document.body) $("#go")?.focus({preventScroll: true});
-  const failed = S.problem ?? (job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint: `See: multimodal show ${m.id}`} : null);
-  $("#alert").innerHTML = failed ? problem(failed) : "";
+  const failed = S.problem ?? (job?.state === "failed" ? job.error : !p.available || p.needs_conversion ? {message: "This model cannot be downloaded here.", hint: `See: multimodal show ${m.id}`} : null), warn = !failed && !ready(m.id) && !active(job) && advice(S.models.get(m.id));
+  $("#alert").innerHTML = failed ? problem(failed) : warn ? `<p class="warn">${esc(warn)}</p>` : "";
 }
 function drawVoices() {
   if (S.kind === "transcription") { drawDrop(); return swap($("#voices"), history()); }
@@ -606,8 +620,9 @@ function modelRow(m) {
     : has(m.id, tag) ? `<button type="button" class="quiet" id="b-${k}" data-ask="${k}">Delete</button>${m.kind in FIRST_MODEL ? `<button type="button" data-open="${esc(m.id)}">Use</button>` : ""}`
     : p.available && !p.needs_conversion ? `<button type="button" id="b-${k}" data-pull="${k}">Download</button>`
     : `<span>${usable(m).length || !p.needs_conversion ? "Not for this device" : "Converted from a terminal"}</span>`;
-  const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
-  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about)}</span></div>${precisions(m)}<div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
+  const about = [KIND[m.kind], m.license, p.memory_gb && `about ${p.minimum_memory_gb ? p.minimum_memory_gb.toFixed(1) + " to " : ""}${p.memory_gb.toFixed(1)} GB of memory`, m.gated && "needs approval on Hugging Face"].filter(Boolean).join(", ");
+  const warn = usable(m).length ? advice(m) : "", elsewhere = m.device === "cpu" && S.computer && S.computer.device.id !== "cpu" ? ", runs on the processor" : "";
+  return `<li><i>${icon(m.kind)}</i><div><b>${esc(m.name)}</b><span>${esc(about + elsewhere)}</span>${warn ? `<span class="warn">${esc(warn)}</span>` : ""}</div>${precisions(m)}<div class="acts">${acts}</div>${job?.state === "failed" ? problem(job.error) : ""}</li>`;
 }
 function rows() {
   const find = S.find.toLowerCase(), shown = [...S.models.values()].filter(m => (S.filter === "all" || m.kind === S.filter) && [m.name, m.id, m.license, KIND[m.kind]].join(" ").toLowerCase().includes(find));
@@ -617,9 +632,14 @@ function rows() {
 }
 const swap = (el, html) => { const id = document.activeElement?.id; el.innerHTML = html; if (id) document.getElementById(id)?.focus({preventScroll: true}); };
 const drawRows = () => { if ($("#rows")) swap($("#rows"), rows()); };
+function drawComputer() {
+  const c = S.computer, gb = n => size(n * 1e9), facts = c && [["Models run on", c.device.name + (c.device.memory_gb ? `, ${gb(c.device.memory_gb)}` : "")], ["Main memory", c.ram_gb && gb(c.ram_gb)], ["Models on disk", [c.models_gb, c.disk_free_gb].map((n, i) => n === undefined ? "" : gb(n) + (i ? " free" : "")).filter(Boolean).join(", ")]];
+  if (c && $("#computer")) $("#computer").innerHTML = facts.filter(([, fact]) => fact).map(([name, fact]) => `<div><dt>${name}</dt><dd>${esc(fact)}</dd></div>`).join("");
+}
 function drawModels() {
   if ($("#rows")) return drawRows();
-  $("#models").innerHTML = `<h1>Models</h1><div class="find"><input type="search" id="find" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div>`;
+  $("#models").innerHTML = `<h1>Models</h1><dl id="computer"></dl><div class="find"><input type="search" id="find" placeholder="Search models" aria-label="Search models">${[["all", "All"], ...Object.entries(KIND)].map(([k, name]) => `<button type="button" data-filter="${k}" aria-pressed="${k === S.filter}">${name}</button>`).join("")}</div><div id="rows">${rows()}</div>`;
+  drawComputer();
 }
 
 // The frame around it
