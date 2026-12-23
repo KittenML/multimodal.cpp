@@ -38,14 +38,15 @@ static void hold(cudaStream_t s, int every) {
     if (slow && turn++ % every == 0)
         cudaLaunchHostFunc(s, [](void*) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }, nullptr);
 }
-// Another model in this process: it uses the default stream while our step is recorded.
+// Another model in this process: it uses the default stream and gives memory back while our step is recorded.
 static bool neighbour = false;
 static std::atomic<int> uses{0}, refused{0}, device_waits{0};
 static void other_model() {
     void* p = nullptr;
+    const size_t n = 64 << 20;
     ++uses;
-    if (cudaMalloc(&p, 1 << 20) || cudaMemset(p, 0, 1 << 20)) ++refused;
-    cudaFree(p);
+    for (cudaError_t e : {cudaMalloc(&p, n), cudaMemset(p, 0, n), cudaFree(p), cudaDeviceGraphMemTrim(0)})
+        if (e) ++refused;
 }
 static cudaError_t test_wait() {
     ++device_waits;

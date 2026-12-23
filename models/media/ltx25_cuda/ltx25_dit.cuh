@@ -1061,7 +1061,7 @@ class Dit {
 #else
         // While a stream without this flag is recorded, nothing in the process may use the default stream.
         for (cudaStream_t* s : {&st, &audio_st_}) LTX_CK(cudaStreamCreateWithFlags(s, cudaStreamNonBlocking));
-        clip.st = weights.st = up_.user = st;  // nothing on the default stream: it does not wait for these two
+        clip.st = weights.st = up_.user = st;  // what fills our memory: the default stream does not wait for these two
 #endif
         for (cudaEvent_t& e : left_) LTX_CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming | cudaEventBlockingSync));
         LTX_CK(cublasSetStream(bl_, st));
