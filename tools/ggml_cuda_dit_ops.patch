@@ -1,9 +1,9 @@
 diff --git a/src/ggml-cuda/dit-ops.cu b/src/ggml-cuda/dit-ops.cu
 new file mode 100644
-index 0000000..6f6291e
+index 0000000..7338c3a
 --- /dev/null
 +++ b/src/ggml-cuda/dit-ops.cu
-@@ -0,0 +1,1091 @@
+@@ -0,0 +1,1099 @@
 +#include "dit-ops.cuh"
 +#include "convert.cuh"
 +
@@ -581,7 +581,8 @@ index 0000000..6f6291e
 +
 +// q [128, n_q] and k [128, n_kv] per head; v0 and v1 hold [128, kv heads] per token; out[(row * heads + head) * 128].
 +// `group` query heads share a key head. causal > 0: query row r sees the keys up to r, and of those only the first `causal`.
-+template <class T, bool CAUSAL>
++// TWO: V comes in two streams. Choosing the stream per row costs the whole kernel registers, so one stream has its own.
++template <class T, bool CAUSAL, bool TWO>
 +static __global__ void __launch_bounds__(128) dit_attn_kernel(const half * __restrict__ q, const half * __restrict__ k,
 +        const dit_stream v0, const dit_stream v1, T * __restrict__ out, const int n_q, const int n_kv, const int heads,
 +        const int group, const int causal, const float scale) {
@@ -616,7 +617,7 @@ index 0000000..6f6291e
 +            const int row = i / 16, c = i % 16, at = row * 128 + (c ^ (row & 7)) * 8;
 +            const int token = min(step * DIT_ATTN_KV + row, n_kv - 1);
 +            dit_copy16(to_k + at, k + (int64_t) token * 128 + c * 8);
-+            const nv_bfloat16 * from = token < v0.tokens ? values0 + token * v0.s2 : values1 + (token - v0.tokens) * v1.s2;
++            const nv_bfloat16 * from = !TWO || token < v0.tokens ? values0 + token * v0.s2 : values1 + (token - v0.tokens) * v1.s2;
 +            dit_copy16(to_v + at, from + c * 8);
 +        }
 +        dit_commit();
@@ -857,7 +858,7 @@ index 0000000..6f6291e
 +            return t && t->type == GGML_TYPE_F16 && ggml_is_contiguous(t) && t->ne[0] == 128 && t->ne[3] == 1;
 +        };
 +        return planar(x) && planar(key) && x->ne[2] % key->ne[2] == 0 && heads_of_rows(value) && value->ne[1] == key->ne[2] &&
-+            (!more || (heads_of_rows(more) && more->ne[1] == key->ne[2])) &&
++            (!more || (heads_of_rows(more) && more->ne[1] == key->ne[2] && op->op_params[GGML_INTERNAL_OP_PARAMS + 1] == 0)) &&
 +            value->ne[2] + (more ? more->ne[2] : 0) == key->ne[1] &&
 +            (op->type == GGML_TYPE_BF16 || op->type == GGML_TYPE_F32) && ggml_is_contiguous(op) &&
 +            op->ne[0] == 128 * x->ne[2] && op->ne[1] == x->ne[1] && op->ne[2] == 1 && x->ne[2] <= 65535;
@@ -1085,10 +1086,17 @@ index 0000000..6f6291e
 +        kernel<<<grid, 128, 0, ctx.stream()>>>((const half *) q->data, (const half *) k->data, v[0], v[1], out, n_q, n_kv, heads,
 +            group, causal, scale);
 +    };
-+    if (dst->type == GGML_TYPE_F32) {
-+        launch(causal > 0 ? dit_attn_kernel<float, true> : dit_attn_kernel<float, false>, (float *) dst->data);
++    const bool two = dst->src[3] != nullptr, f32 = dst->type == GGML_TYPE_F32;
++    if (causal > 0) {  // the text encoder: one stream
++        GGML_ASSERT(!two);
++        f32 ? launch(dit_attn_kernel<float, true, false>, (float *) dst->data)
++            : launch(dit_attn_kernel<nv_bfloat16, true, false>, (nv_bfloat16 *) dst->data);
++    } else if (two) {
++        f32 ? launch(dit_attn_kernel<float, false, true>, (float *) dst->data)
++            : launch(dit_attn_kernel<nv_bfloat16, false, true>, (nv_bfloat16 *) dst->data);
 +    } else {
-+        launch(causal > 0 ? dit_attn_kernel<nv_bfloat16, true> : dit_attn_kernel<nv_bfloat16, false>, (nv_bfloat16 *) dst->data);
++        f32 ? launch(dit_attn_kernel<float, false, false>, (float *) dst->data)
++            : launch(dit_attn_kernel<nv_bfloat16, false, false>, (nv_bfloat16 *) dst->data);
 +    }
 +#else
 +    GGML_UNUSED(ctx); GGML_UNUSED(dst);

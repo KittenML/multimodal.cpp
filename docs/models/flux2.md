@@ -57,7 +57,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `max_sequence_length` | prompt tokens, 1 to 4096 | 512 |
 | `guidance_scale` | 1, the value this distilled model was made for | 1 |
 
-Server config `options`: `device`, `threads`, `stream_text` (keep the text encoder in host memory and stream it layer by layer, saving about 5.5 GB of device memory), `pin_text_weights`, `text_device`, `text_float32`, `direct_vae_decode`, `direct_vae_encode`, `float16_sums` (CUDA, on by default: denoiser attention adds short sums on F16 tensor cores; `false` uses ggml's stock kernels) and `text_layers` (three layers whose outputs condition the image, `[9,18,27]`).
+Server config `options`: `device`, `threads`, `stream_text` (keep the text encoder in host memory and stream it layer by layer, saving about 5.5 GB of device memory), `pin_text_weights`, `text_device`, `text_float32`, `direct_vae_decode`, `direct_vae_encode`, `float16_sums` (CUDA, on by default: denoiser attention adds short sums on F16 tensor cores; `false` uses ggml's stock kernels), `fused_kernels` (CUDA with BF16 weights, on by default: the image transformer, text encoder and VAE run fused kernels with BF16 activations; `false` runs the plain ggml operations) and `text_layers` (three layers whose outputs condition the image, `[9,18,27]`).
 
 The same seed gives a different picture than diffusers or stable-diffusion.cpp: the initial noise comes from another generator.
 
