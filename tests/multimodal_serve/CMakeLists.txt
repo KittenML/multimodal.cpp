@@ -29,6 +29,14 @@ foreach(case routing idle lru budget oversize keep_alone keep_shared streaming q
   set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 endforeach()
 
+if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a shell script
+  add_test(NAME mm_serve_devices
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" devices
+      "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
+      "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
+  set_tests_properties(mm_serve_devices PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
+endif()
+
 find_program(MM_NODE node)
 if(MM_NODE)
   add_test(NAME mm_serve_page_cast COMMAND "${MM_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/cast_test.mjs")

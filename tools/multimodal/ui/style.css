@@ -218,7 +218,7 @@ input[type=range]{width:100%;height:24px;margin:0;accent-color:var(--tone)}
 .rows b{font-weight:600}
 .rows div>span{display:block;color:var(--dim);font-size:14px}
 .rows div>.warn,p.warn{color:var(--bad);font-size:14px}
-.rows select{width:176px;text-align-last:right;height:40px;background-color:transparent;color:var(--dim);font-size:14px}
+.picks{display:grid}.rows select{width:176px;text-align-last:right;height:40px;background-color:transparent;color:var(--dim);font-size:14px}
 .rows select:hover{background-color:var(--soft)}
 .acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:end;gap:8px;min-width:160px;color:var(--dim);font-size:14px;font-variant-numeric:tabular-nums}
 .acts button{padding:0 14px;border-radius:12px;background:var(--soft);color:var(--ink);font-size:15px;font-weight:600}
@@ -280,5 +280,5 @@ nav:not(:has(#to-models[aria-current])) :is(#memory,#theme){display:none}nav{fle
 .cards{display:flex;overflow-x:auto;margin-inline:-16px;padding-inline:16px;scrollbar-width:none}.cards button{flex:0 0 132px}.cards.shapes{gap:6px}.cards.shapes button{flex:1 0 56px;padding-inline:0;font-size:12.5px}.cards.wide button{flex-basis:200px}#paper{padding:4px 10px 24px}#paper .timed li{grid-template-columns:58px minmax(0,1fr)}
 #player .tools{grid-column:1/-1;justify-content:space-around}#player p{display:none}.wave{height:40px}.tools button:not(.chip){width:44px;min-height:44px}
 #menu{left:12px!important;width:auto!important;right:12px}#note{bottom:200px}
-.rows li{grid-template-columns:40px minmax(0,1fr) auto}.rows select{grid-column:2;margin-left:-12px;text-align-last:left}.acts{grid-column:3;grid-row:1;min-width:0}.acts:has(progress),.acts:has(.danger){grid-column:2/-1;grid-row:auto;justify-content:start}.rows .problem{grid-column:1/-1}
+.rows li{grid-template-columns:40px minmax(0,1fr) auto}.rows .picks{grid-column:2}.rows select{margin-left:-12px;text-align-last:left}.acts{grid-column:3;grid-row:1;min-width:0}.acts:has(progress),.acts:has(.danger){grid-column:2/-1;grid-row:auto;justify-content:start}.rows .problem{grid-column:1/-1}
 }

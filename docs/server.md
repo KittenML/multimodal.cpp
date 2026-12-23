@@ -25,6 +25,21 @@ A model loads on its first request. `--keep-alive` controls how long a model sta
 
 Requests wait in FIFO order for their model and precision until served or disconnected, with HTTP 429 and `Retry-After: 1` when 512 requests are already waiting server-wide.
 
+## Choose the hardware
+
+On the page, **Run on** (in a model's settings and on the Models screen) offers Automatic, each graphics card and the processor. It offers only what this installation can run that model on. A program names the same in `device`, such as `cpu`, `cuda:1`, `rocm:0` or `metal`:
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"model":"kokoro","input":"Hello","device":"cpu","response_format":"wav"}' -o hello.wav
+```
+
+`device` is a field of a JSON body or a form. For a WebSocket, put it in the URL or in the first message. Without it, the server uses the hardware that it started with (`--device`), and one request's choice does not change the next one's.
+
+The server keeps one copy of a model per device, and each counts against `--max-memory`, which is one total for all devices. So the first request on other hardware loads the model again. The copy that was there stays loaded until `--keep-alive` ends, the memory is needed, or you unload it. Another device can have another default precision, which needs its own download.
+
+Graphics cards are not offered by name while `CUDA_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES` is set.
+
 ## Health and models
 
 ```sh
@@ -42,14 +57,14 @@ curl -fsS http://127.0.0.1:8000/v1/system
 curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 ```
 
-`GET /v1/models/loaded` lists the models the server holds: `id` (`model:precision`), `memory_gb` as counted against `--max-memory`, `ram_gb` as the main memory its process uses now (left out while unknown, such as during a load), `state` (`loading`, `idle`, `busy`, `unloading` or `exited`) and, when idle, `expires_in` seconds. `POST /v1/models/unload` with `{"model":"kokoro"}` or `{"model":"kokoro:f32"}` unloads the idle ones and answers `{"unloaded":["kokoro:f32"],"busy":[]}`; a busy model stays loaded and is named in `busy`. `multimodal ps` and `multimodal stop` call these routes.
+`GET /v1/models/loaded` lists the models the server holds: `id` (`model:precision`), the `device` that this copy is on, `memory_gb` as counted against `--max-memory`, `ram_gb` as the main memory its process uses now (left out while unknown, such as during a load), `state` (`loading`, `idle`, `busy`, `unloading` or `exited`) and, when idle, `expires_in` seconds. `POST /v1/models/unload` with `{"model":"kokoro"}` or `{"model":"kokoro:f32"}` unloads the idle ones and answers `{"unloaded":["kokoro:f32"],"busy":[]}`; a busy model stays loaded and is named in `busy`. `multimodal ps` and `multimodal stop` call these routes.
 
-`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `default_precision` is the one used on this device when a request names none. `device` is where the model runs: `cpu`, `cuda:0`, `rocm:0` or `metal`. Each entry in `precisions` has an `id`, `available` on this device, `download_bytes` with `missing_bytes`, the part that is not on this computer yet (or `needs_conversion`), and `memory_gb` when known, with `minimum_memory_gb` for a model that also runs in less. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. Voices you saved are listed with `"saved":true` for models that copy a voice. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `default_precision` is the one used on this device when a request names none. `device` is where the model runs when a request names [no hardware](#choose-the-hardware): `cpu`, `cuda:0`, `rocm:0` or `metal`. `devices` lists what a request can name for this model. With `?device=cpu` the list shows every model as that device sees it. Each entry in `precisions` has an `id`, `available` on this device, `download_bytes` with `missing_bytes`, the part that is not on this computer yet (or `needs_conversion`), and `memory_gb` when known, with `minimum_memory_gb` for a model that also runs in less. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. Voices you saved are listed with `"saved":true` for models that copy a voice. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
 
-`GET /v1/system` describes the computer in GB, so that a client can tell what fits. What cannot be read is left out, `memory_gb` is there for graphics cards with their own memory, and `offload` when the server was started with `--offload`. The route follows the access rule of the download routes below.
+`GET /v1/system` describes the computer in GB, so that a client can tell what fits. `device` is the one that the server started with, and `devices` lists all that a request can name. What cannot be read is left out, `memory_gb` is there for graphics cards with their own memory, and `offload` when the server was started with `--offload`. The route follows the access rule of the download routes below.
 
 ```json
-{"device":{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},"disk_free_gb":812.4,"models_gb":41.02,"ram_gb":67.19}
+{"device":{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},"devices":[{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},{"id":"cpu","name":"AMD Ryzen 9 7950X 16-Core Processor"}],"disk_free_gb":812.4,"models_gb":41.02,"ram_gb":67.19}
 ```
 
 `GET /v1/requests` lists the last 100 requests that used a model or were refused, newest first: when each started, its route, model, status, time in milliseconds, and the error if there was one. `loaded` is true when the model had to load first. An answer that broke off after it began keeps status 200 and has an `error`. Texts, sounds and pictures are not kept. The route follows the access rule of the download routes below.

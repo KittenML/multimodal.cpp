@@ -168,6 +168,7 @@ int main(int argc, char** argv) {
     const fs::path state(dir);
     std::ofstream(state / ("start-" + id), std::ios::app) << port << '\n';
     if (const char* keep = std::getenv("ED_LTX_KEEP_LOADED")) std::ofstream(state / "keep-loaded") << keep;
+    if (const char* visible = std::getenv("CUDA_VISIBLE_DEVICES")) std::ofstream(state / ("visible-" + id), std::ios::app) << visible << '\n';
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const char* crash = std::getenv("MM_SERVE_TEST_CRASH");
