@@ -625,9 +625,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   };
   if (listening) {
     load();
+#if !defined(_WIN32) && !defined(__ANDROID__)  // parse_cli refuses `listen` there, and listen.cc is not built
     listen_to_microphone(runner.port, live_session(*model, params), options.mic,
                          fs::path(runner.log_path).replace_extension(".mic.log"), options.json, show_stages, progress,
                          interrupted);
+#endif
     stop_runner(runner);
     return 0;
   }
@@ -895,10 +897,12 @@ int main(int argc, char** argv) {
     prepare_android_environment();
 #endif
     check_cpu();
+#if !defined(_WIN32) && !defined(__ANDROID__)
     if (options.list_mics) {
       list_microphones();
       return 0;
     }
+#endif
     if (options.command == "ps" || options.command == "stop") return ask_router(options);
     // --device iphone reads the catalog as the phone's package would, so a runner that ships only for other
     // platforms (cpu_platforms) is refused before anything is downloaded or copied.

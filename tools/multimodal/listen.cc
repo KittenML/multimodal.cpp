@@ -15,7 +15,6 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -142,19 +141,7 @@ void require_ffmpeg() {
 std::vector<std::vector<std::string>> microphones(const std::string& mic) {
   // For tests, and to try this without a microphone: a recording, read as fast as it plays.
   if (const char* file = std::getenv("MULTIMODAL_MIC_FILE"); file && *file) return {{"-re", "-i", file}};
-#if defined(_WIN32)
-  // DirectShow has no name for the default microphone, so it is the first one that FFmpeg lists.
-  auto name = mic;
-  if (name.empty()) {
-    std::istringstream lines(ffmpeg_says({"-list_devices", "true", "-f", "dshow", "-i", "dummy"}));
-    for (std::string line; name.empty() && std::getline(lines, line);) {
-      const auto begin = line.find('"'), end = line.find("\" (audio)");
-      if (end != std::string::npos && begin < end) name = line.substr(begin + 1, end - begin - 1);
-    }
-    if (name.empty()) throw CliError(5, "no microphone was found", "connect one; see: multimodal listen --list-mics");
-  }
-  return {{"-f", "dshow", "-audio_buffer_size", "50", "-i", "audio=" + name}};
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   return {{"-f", "avfoundation", "-i", ":" + (mic.empty() ? std::string("default") : mic)}};
 #else
   if (mic.starts_with("alsa:")) return {{"-f", "alsa", "-i", mic.substr(5)}};
@@ -195,7 +182,7 @@ std::string feed(LiveSocket& socket, const std::vector<std::vector<std::string>>
       if (whole && !socket.send(2, {bytes.data(), whole})) return "";  // the runner ended the session, and says why
       std::memmove(bytes.data(), bytes.data() + whole, kept - whole);
       kept -= whole;
-      // Ctrl-C in a terminal reaches FFmpeg too, but not on Windows, and not a signal sent to this program alone.
+      // Ctrl-C in a terminal reaches FFmpeg too. A signal sent to this program alone does not.
       if (interrupted() && !std::exchange(stopping, true)) ffmpeg.write("q");  // it hands over the rest, then ends
     }
     why = ffmpeg.finish() != 0 && !interrupted() ? "FFmpeg: " + last_line(log) : std::string();
@@ -256,9 +243,7 @@ struct Words {
 
 void list_microphones() {
   require_ffmpeg();
-#if defined(_WIN32)
-  std::cout << ffmpeg_says({"-list_devices", "true", "-f", "dshow", "-i", "dummy"});
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   std::cout << ffmpeg_says({"-f", "avfoundation", "-list_devices", "true", "-i", ""});
 #else
   std::cout << "PulseAudio and PipeWire, for --mic NAME:\n" << ffmpeg_says({"-sources", "pulse"})
