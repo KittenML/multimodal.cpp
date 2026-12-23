@@ -40,6 +40,12 @@ class BufferedMediaQueue {
     for (auto& work : queue_) if (work.id == id) work.cancel(code);
   }
 
+  // Tells the client of the running request how many of its steps are finished.
+  void progress(int step, int steps) {
+    std::lock_guard lock(mu_);
+    if (current_) current_->sink->on_event({{"type", "progress"}, {"step", step}, {"steps", steps}});
+  }
+
   void interrupt_if_cancelled() {
     std::lock_guard lock(mu_);
     if (current_ && current_->cancelled != MM_OK) interrupt_();

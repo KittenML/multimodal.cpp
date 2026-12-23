@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, api, clock, current, decode, download, drawBox, drawDock, drop, esc, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader} from "./app.js";
+import {$, $$, S, TONES, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader} from "./app.js";
 
 const RATE = 16000; // what the models listen to
 const LIMIT = 24e6, WHOLE = LIMIT / 2 / RATE; // bytes one request may hold, and the seconds of sound that fit in them
@@ -37,14 +37,8 @@ async function post(take, sound, name) {
   body.append("file", sound, name);
   isCold(job);
   const response = await api(`/v1/audio/${take.translate ? "translations" : "transcriptions"}`, {body, signal: job.stop.signal});
-  let rest = "", last;
-  for (const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();;) {
-    const {value, done} = await reader.read();
-    if (done) break;
-    const lines = (rest + value).split("\n");
-    rest = lines.pop();
-    for (const line of lines) if (line.startsWith("data:")) last = hear(take, JSON.parse(line.slice(5)));
-  }
+  let last;
+  for await (const event of eventsOf(response)) last = hear(take, event);
   if (!last) throw {message: "The model stopped before the end.", hint: "Try again, or choose another model."};
 }
 // Returns true for the last event of a transcript.

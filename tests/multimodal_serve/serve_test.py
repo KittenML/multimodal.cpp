@@ -99,8 +99,10 @@ def write_manifests(catalog):
         if model == "whisper":
             for field in ("memory_gb", "memory_by_backend"):
                 del manifest["precisions"]["q8_0"][field]
+            manifest["precisions"]["whole"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": [], "stream": False}
         if model == "ltx":
             manifest["precisions"]["q8_0"]["runner_env"] = {"ED_LTX_KEEP_LOADED": "1"}
+            manifest["precisions"]["q8_0"]["memory_by_backend"]["cpu"]["minimum_gb"] = 5e8 / 2**30
         (catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
@@ -406,8 +408,10 @@ def routing(router):
         "model": "ltx", "task": "flf2v", "prompt": "flowers", "inputs": first_frame,
     }), 400)
     assert "missing required input 'end_image'" in err["message"], err
+    steps = expect_ok(router.request("/v1/generate", {"model": "ltx", "prompt": "flowers", "params": {"stream": True}}))
+    assert steps["request"]["stream"] is True, steps
     err = expect_error(router.request("/v1/generate", {
-        "model": "ltx", "prompt": "flowers", "params": {"stream": True},
+        "model": "whisper:whole", "inputs": {"audio": "UklGRg=="}, "params": {"stream": True},
     }), 400)
     assert "does not support streamed output" in err["message"], err
     named = {"model": "ltx", "prompt": "flowers", "params": {"num_frames": 49}}
@@ -806,6 +810,8 @@ def image_form(router):
     encoded = lambda data: base64.b64encode(data).decode()
     fields = [("model", b"flux", None), ("prompt", b"42", None), ("n", b"1", None), ("size", b"auto", None)]
     first, second = ("image[]", b"\x89PNG one", "one.png"), ("image[]", b"\x89PNG two", "two.png")
+    steps = expect_ok(form(*fields, first, ("stream", b"true", None)))
+    assert steps["request"]["stream"] is True, steps
     one = expect_ok(form(*fields, ("image", first[1], "one.png")))
     assert one["route"] == EDITS and not one["multipart"], one
     assert one["request"] == {"model": "fake-image", "prompt": "42", "n": 1, "image": encoded(first[1])}, one
@@ -1036,7 +1042,7 @@ def downloads(router):
 
 
 def downloads_network(router):
-    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
+    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None), ("GET", "/v1/system", None),
                                ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),
                                ("DELETE", "/v1/audio/voices/anna", None),
                                ("GET", "/v1/audio/voices/anna/audio", None)):
@@ -1133,7 +1139,7 @@ def get(router, path):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     for path, kind in parts.items():
         status, headers, body = get(router, path)
@@ -1149,10 +1155,17 @@ def page(router):
 
     # What the page needs to offer a model before it is downloaded.
     models = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}
+    # The page compares these with what a model needs.
+    system = expect_ok(router.request("/v1/system"))
+    assert system["device"]["id"] == "cpu" and system["device"]["name"] and "memory_gb" not in system["device"], system
+    assert system["ram_gb"] > .1 and system["disk_free_gb"] >= 0 and system["models_gb"] >= 0, system
+    assert {model["device"] for model in models.values()} == {"cpu"}, models
     voice = models[VOICE]
     assert voice["default_precision"] == "q8_0" and voice["license"] == "MIT" and voice["gated"] is False, voice
     precision, = voice["precisions"]
-    assert precision["id"] == "q8_0" and precision["available"] and precision["download_bytes"] > 0, precision
+    streamed, = models["ltx"]["precisions"]
+    assert (streamed["memory_gb"], streamed["minimum_memory_gb"]) == (1, .5) and "minimum_memory_gb" not in precision, models
+    assert precision["id"] == "q8_0" and precision["available"] and precision["download_bytes"] > precision["missing_bytes"] == 0, precision
 
     # The event stream says which models are loaded, first at once and then on every change.
     with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:

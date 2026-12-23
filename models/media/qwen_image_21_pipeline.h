@@ -67,7 +67,8 @@ class QwenImage21Pipeline {
                              const std::function<void()>& check_cancel, std::span<const float> noise = {},
                              std::span<const QwenImage21Reference> references = {}, int output_resolution = 1024,
                              std::optional<std::string_view> negative_prompt = {}, float guidance_scale = 1.0f,
-                             std::span<const float> sigmas = {}, const QwenImage21Prompt& prepared = {}) const;
+                             std::span<const float> sigmas = {}, const QwenImage21Prompt& prepared = {},
+                             const std::function<void(int)>& step_done = {}) const;
 
   // Encodes the prompts of a later request without references, from another thread while generate() runs. Returns an empty
   // result when the text encoder is not on the accelerator or there is too little free memory. shortcut: an edit waits for its

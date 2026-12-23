@@ -68,6 +68,7 @@ class MiniMaxH3Backend final : public Backend {
     identity_["quant"] = pack_identity.value("quant", "none");
     defaults_.update(cfg.value("defaults", json::object()));
     if (const auto error = check_settings(defaults_)) throw std::invalid_argument(error.message);
+    runtime_.on_step([this](int step, int steps) { worker_.progress(step, steps); });
     worker_.start();
   }
 

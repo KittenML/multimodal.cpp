@@ -15,7 +15,7 @@ serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
 open     http://127.0.0.1:8000
 ```
 
-Open that address in a browser to download and delete models, make speech, and turn recordings, videos or your microphone into text. The page works offline, shows the command and API request behind each result, and keeps the last 500 results in that browser. It is served only on a loopback address. Turn it off with `--no-ui`.
+Open that address in a browser to download and delete models, make speech, pictures and videos, and turn recordings, videos or your microphone into text. The page works offline, shows the command and API request behind each result, and keeps the last 500 results in that browser. It is served only on a loopback address. Turn it off with `--no-ui`.
 
 The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
 
@@ -38,12 +38,19 @@ curl -fsS http://127.0.0.1:8000/health
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/models
 curl -fsS http://127.0.0.1:8000/v1/models/kokoro
+curl -fsS http://127.0.0.1:8000/v1/system
 curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 ```
 
 `GET /v1/models/loaded` lists the models the server holds: `id` (`model:precision`), `memory_gb` as counted against `--max-memory`, `ram_gb` as the main memory its process uses now (left out while unknown, such as during a load), `state` (`loading`, `idle`, `busy`, `unloading` or `exited`) and, when idle, `expires_in` seconds. `POST /v1/models/unload` with `{"model":"kokoro"}` or `{"model":"kokoro:f32"}` unloads the idle ones and answers `{"unloaded":["kokoro:f32"],"busy":[]}`; a busy model stays loaded and is named in `busy`. `multimodal ps` and `multimodal stop` call these routes.
 
-`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `default_precision` is the one used on this device when a request names none. Each entry in `precisions` has an `id`, `available` on this device, `download_bytes` (or `needs_conversion`), and `memory_gb` when known. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. Voices you saved are listed with `"saved":true` for models that copy a voice. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `default_precision` is the one used on this device when a request names none. `device` is where the model runs: `cpu`, `cuda:0`, `rocm:0` or `metal`. Each entry in `precisions` has an `id`, `available` on this device, `download_bytes` with `missing_bytes`, the part that is not on this computer yet (or `needs_conversion`), and `memory_gb` when known, with `minimum_memory_gb` for a model that also runs in less. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. Voices you saved are listed with `"saved":true` for models that copy a voice. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+
+`GET /v1/system` describes the computer in GB, so that a client can tell what fits. What cannot be read is left out, `memory_gb` is there for graphics cards with their own memory, and `offload` when the server was started with `--offload`. The route follows the access rule of the download routes below.
+
+```json
+{"device":{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},"disk_free_gb":812.4,"models_gb":41.02,"ram_gb":67.19}
+```
 
 ### Download and delete models
 
@@ -121,9 +128,18 @@ All three routes take a JSON `prompt` and `model`. Optional fields include `size
 
 `seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. A field that the route does not use gets a 400 that names it and lists the accepted ones.
 
+Add `stream:true` to follow the steps. The answer is then a list of server-sent events, one after each step and one with the result in `b64_json`. Video steps shorter than 0.1 s can share one event:
+
+```text
+data: {"step":3,"steps":16,"type":"image_generation.progress"}
+data: {"b64_json":"...","created_at":1797940000,"format":"png","type":"image_generation.completed"}
+```
+
+The names start with `image_edit` for edits and `video_generation` for clips. A request that fails before its first step gets an HTTP error, and one that fails later ends with an `error` event. Closing the connection stops the work.
+
 ### POST /v1/images/generations
 
-Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes`, `flow_shift`, `sigmas` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"`, `output_compression:100` and `stream:false`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.
+Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes`, `flow_shift`, `sigmas` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"` and `output_compression:100`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.
 
 ### POST /v1/images/edits
 
