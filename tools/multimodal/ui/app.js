@@ -1,5 +1,5 @@
 // The page of `multimodal serve`. Settings are drawn from the model catalog, so a new model needs no code here.
-import {again, correct, drawDrop, drawPaper, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFile} from "./transcribe.js";
+import {again, correct, drawDrop, drawPaper, followText, history, micOpen, record, save, saveMenu, transcriptCommand, useFiles} from "./transcribe.js";
 import {PICTURES, create, drawRefs, drawShapes, drawStage, drawTiles, pickModel, pickSize, pictureCommand, pictureFacts, pictureTools, takeFiles, unref, usePicture} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {cast, joined, plain} from "./cast.js";
@@ -25,7 +25,7 @@ const title = text => text[0].toUpperCase() + text.slice(1);
 const vietnamese = text => /[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]/.test(text.normalize()) ? ' lang="vi"' : "";
 
 const S = {
-  page: "create", kind: "speech", models: new Map(), manifests: {}, pulls: {}, loaded: null, picked: {}, values: {}, format: "wav", ref: null, refText: "", saved: [], file: null,
+  page: "create", kind: "speech", models: new Map(), manifests: {}, pulls: {}, loaded: null, picked: {}, values: {}, format: "wav", ref: null, refText: "", saved: [], files: [],
   takes: [], shown: 50, after: null, asking: null, editing: null, find: "", filter: "all", view: "Command", menu: null,
   runOn: {}, // the models that have a device of their own
 };
@@ -163,7 +163,7 @@ function follow() {
     if (event.model !== S.after || active(event)) return;
     S.after = null;
     if (event.state !== "done" || S.job || keyOf(S.model) !== event.model) return;
-    if (S.kind === "speech") speak(); else if (S.kind in PICTURES) create(); else if (S.file) useFile(S.file);
+    if (S.kind === "speech") speak(); else if (S.kind in PICTURES) create(); else if (S.files.length) useFiles(S.files);
   };
 }
 const active = pull => pull && ["queued", "downloading", "cancelling"].includes(pull.state);
@@ -972,7 +972,7 @@ function fit(el) {
 document.addEventListener("change", ({target: el}) => {
   if (el.type === "number" && el.dataset.param && el.value !== "") fit(el);
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
-  else if (el.id === "file" && el.files[0]) useFile(el.files[0]);
+  else if (el.id === "file" && el.files[0]) useFiles([...el.files]);
   else if (el.id === "format") S.format = el.value;
   else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) takeFiles([...el.files], el.dataset.ref);
@@ -1017,7 +1017,7 @@ for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(
   if (file) event.preventDefault();
   $("#left").classList.toggle("over", type === "dragover" && file);
   if (type !== "drop" || !sound || !m || S.page === "models") return;
-  if (S.kind in PICTURES) takeFiles([...event.dataTransfer.files]); else if (S.kind === "transcription") useFile(sound); else if (refRole(m)) useRecording(sound);
+  if (S.kind in PICTURES) takeFiles([...event.dataTransfer.files]); else if (S.kind === "transcription") useFiles([...event.dataTransfer.files]); else if (refRole(m)) useRecording(sound);
 });
 document.addEventListener("paste", ({clipboardData: {files}}) => { if (S.kind in PICTURES && S.page !== "models" && files.length) takeFiles([...files]); });
 // The keyboard of a phone changes the size too, and must not close the menu someone types in.
