@@ -2,6 +2,8 @@
   "repository": "KittenML/multimodal.cpp-ggufs",
   "revision": "9025ae152bcb1b31e920fb7471da9e5d773012a8",
   "file_revisions": {
+    "AST-AudioSet-GGUF/LICENSE": "ea380ffa163a4e86704ecb910c92f81ddd49f55c",
+    "AST-AudioSet-GGUF/ast-audioset-f32.gguf": "ea380ffa163a4e86704ecb910c92f81ddd49f55c",
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-bf16.gguf": "0bb06f5ae252388b1efd17fd6a532d2d289924ea",
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q4_k.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
     "Cohere-Transcribe-2.0-GGUF/cohere-transcribe-2.0-q8_0.gguf": "81f4d449a66662559486d4d27c13a52182d8493d",
@@ -70,6 +72,8 @@
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
+    "AST-AudioSet-GGUF/LICENSE": "3b8967711439804577c6022cc9c9cc18c9e5312bf1ac3fc6e448784793df2bdc",
+    "AST-AudioSet-GGUF/ast-audioset-f32.gguf": "fe517949e224d54a6ab246fb90da0d1955c7cb51b9af0cab92947f196c4bfaac",
     "Breeze-TTS-2-GGUF/LICENSE": "f158b88cd51473925e1ce8c39f4c7c9e419304ad71371896c4ff18fa1351dca2",
     "Breeze-TTS-2-GGUF/breeze-tts-2-bf16.gguf": "5620623371e2011e9bb22389f12252d3969061adad139b3cdda6b1473a82a0d5",
     "Breeze-TTS-2-GGUF/breeze-tts-2-f16.gguf": "6e3d9bab622e37b2e348787ae01e1f42f63b821ddc94b2d2492e1959a68af75b",

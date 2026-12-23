@@ -32,7 +32,7 @@ The first run downloads Kokoro. Set threads with `--threads N`. See the [CLI ref
 
 ## Models
 
-On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), the NeMo Hindi IndicConformer (`indic-conformer-nemo-hi`), Kyutai TTS, Nemotron 3.5 ASR, Parakeet, Qwen3-ASR and VieNeu V3 Turbo.
+On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), the NeMo Hindi IndicConformer (`indic-conformer-nemo-hi`), Kyutai TTS, Nemotron 3.5 ASR, Parakeet, Qwen3-ASR, VieNeu V3 Turbo and AST AudioSet (`ast-audioset`).
 
 | Kind | Models |
 |---|---|
@@ -40,6 +40,7 @@ On x86-64, every catalog model runs on the CPU. On ARM64, all of them run except
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Image | FLUX.3 Image Klein, MiniMax-H3-Image †, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
+| Sound classification | AST AudioSet |
 
 † Requires [local model setup](../build.md#model-builds). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
 

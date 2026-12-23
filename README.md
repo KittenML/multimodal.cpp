@@ -89,6 +89,8 @@ Each guide lists what you need, the install command, an example run, the models 
 
 The chart shows warm single-user latency, measured as buffered p95 at concurrency 1 (C1) on the same device for each pair, with the median used for LTX-2.5 on EPYC.
 
+NVIDIA and AMD columns: for each model and other engine, the card with our best result, fair like-for-like setups first. Results on all other cards are in the [tables](docs/benchmarks.md).
+
 See also the [memory chart](docs/benchmark-memory.png), the [sustained load chart](docs/benchmark-load.png) and the [full results](docs/benchmarks.md) with exact devices, settings and quality checks.
 
 ## Models
@@ -127,6 +129,7 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Transcription | [`parakeet`](docs/models/parakeet.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`qwen3-asr`](docs/models/qwen3-asr.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Transcription | [`whisper-large-v3-turbo`](docs/models/whisper.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
+| Sound classification | [`ast-audioset`](docs/models/ast.md) | f32 | CPU, CUDA (Linux) |
 | Image | [`flux`](docs/models/flux.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
 | Image | [`minimax-h3-image`](docs/models/minimax-h3.md) † | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm |
 | Image | [`qwen-image-2.1`](docs/models/qwen-image.md) | f32, bf16, f16, q8_0, q4_k | CPU, CUDA, ROCm, Metal |
