@@ -38,6 +38,11 @@ if(NOT WIN32)  # the two graphics cards are a stand-in nvidia-smi, a script
     set_tests_properties(mm_serve_${case} PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
   endforeach()
 endif()
+add_test(NAME mm_serve_stuck
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" stuck
+    "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"
+    "${PROJECT_SOURCE_DIR}/tools/gguf-release.json")
+set_tests_properties(mm_serve_stuck PROPERTIES LABELS "cpu;serve" TIMEOUT 40)
 
 find_program(MM_NODE node)
 if(MM_NODE)
