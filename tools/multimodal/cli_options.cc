@@ -449,11 +449,12 @@ CliOptions parse_cli(int argc, char** argv) {
     return options;
   }
   const bool run = options.command == "run";
+  const bool listen = options.command == "listen";
   const bool serve = options.command == "serve";
   const bool list = options.command == "list";
   const bool stop = options.command == "stop";
   const bool router = stop || options.command == "ps";  // talks to a running serve
-  const bool model_command = run || options.command == "pull" || options.command == "rm" ||
+  const bool model_command = run || listen || options.command == "pull" || options.command == "rm" ||
                              options.command == "show";
   if (!model_command && !serve && !list && !router && options.command != "mcp") usage("unknown command '" + options.command + "'");
   bool has_positional = false;
@@ -474,16 +475,18 @@ CliOptions parse_cli(int argc, char** argv) {
       options.device = next();
       if (list && !iphone::requested(options.device)) usage("list accepts only --device iphone[:UDID]");
     }
-    else if (!literal && (run || serve) && arg == "--offload") options.offload = next();
+    else if (!literal && (run || listen || serve) && arg == "--offload") options.offload = next();
     else if (!literal && run && (arg == "-o" || arg == "--output")) options.output = next();
     else if (!literal && run && arg == "--task") options.task = next();
     else if (!literal && run && arg == "--stream") options.stream = true;
     else if (!literal && run && arg == "--play") options.play = true;
-    else if (!literal && (run || serve) && arg == "--threads") {
+    else if (!literal && (run || listen || serve) && arg == "--threads") {
       options.threads = number(next(), arg, 1, std::numeric_limits<int>::max());
     } else if (!literal && run && arg == "--in") options.inputs.push_back(assignment(next(), arg));
-    else if (!literal && run && arg == "--set") options.params.push_back(assignment(next(), arg));
-    else if (!literal && run && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
+    else if (!literal && (run || listen) && arg == "--set") options.params.push_back(assignment(next(), arg));
+    else if (!literal && listen && arg == "--mic") options.mic = next();
+    else if (!literal && listen && arg == "--list-mics") options.list_mics = true;
+    else if (!literal && (run || listen) && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
                                  arg == "--voice" || arg == "--language" || arg == "--instructions" || arg == "--speed")) {
       options.params.push_back({arg.substr(2), next(), arg});
     } else if (!literal && (serve || router) && arg == "--host") options.host = next();
@@ -500,7 +503,7 @@ CliOptions parse_cli(int argc, char** argv) {
     } else if (run) options.more.push_back(std::move(arg));
     else usage("unexpected argument '" + arg + "'");
   }
-  if ((model_command || stop) && options.model.empty() && !options.help) usage("missing model for " + options.command);
+  if ((model_command || stop) && options.model.empty() && !options.help && !options.list_mics) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
   if (options.quiet) options.verbose = false;
   return options;

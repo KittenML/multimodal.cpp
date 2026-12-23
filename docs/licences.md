@@ -41,6 +41,7 @@ Desktop archives bundle LGPL FFmpeg and the [BSD-2-Clause OpenH264 codec](https:
 | FFmpeg | LGPL build. [FFmpeg licence](https://ffmpeg.org/legal.html) |
 | LAME | LGPL-2.0-or-later. [Licence and source](https://lame.sourceforge.io) |
 | Opus | BSD-3-Clause. [Licence and source](https://opus-codec.org/license/) |
+| PulseAudio client library and ALSA library (Linux archives) | LGPL-2.1-or-later. [PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/) · [ALSA](https://www.alsa-project.org) |
 | go-ios 1.3.2 (`libexec/multimodal/tools`, for `--device iphone`) | MIT. [Licence and source](https://github.com/danielpaulus/go-ios/tree/v1.3.2) |
 | plumesign 2.7.3, downloaded on the first `--device iphone` install, not bundled | MIT, with MPL-2.0 and Apache-2.0 parts. [Licence and source](https://github.com/claration/impactor/tree/v2.7.3) |
 | iPhone runner app (`share/multimodal/ios`) | Apache-2.0. Its Kokoro framework links eSpeak NG, so that framework is GPL-3.0-or-later. |

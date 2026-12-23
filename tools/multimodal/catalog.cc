@@ -772,6 +772,7 @@ std::string validate_request(const Model& model, const json& params, const json&
       if (!error.empty()) return error;
     }
   }
+  if (inputs.is_null()) return {};  // a microphone: no files to ask for
   for (const auto& [role, definition] : model.inputs.items()) {
     if (inputs.contains(role)) continue;
     const auto required_on = definition.value("required_on", std::vector<std::string>{});

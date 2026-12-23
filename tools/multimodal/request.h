@@ -33,6 +33,8 @@ struct GenerationResult {
     std::optional<int64_t> random_seed;  // the seed drawn for --seed -1
 };
 
+// The session.config of live transcription: a recording's parameters, under the names that the WebSocket takes.
+json live_session(const Model& model, const json& params);
 std::string output_format(const Model& model, const Precision& precision, const std::string& output, bool stream);
 void probe_output(const std::string& output);
 

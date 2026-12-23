@@ -343,6 +343,19 @@ void summarize_wav(std::string_view head, size_t bytes, GenerationResult& result
 
 }  // namespace
 
+json live_session(const Model& model, const json& params) {
+    // Turn by turn: the text comes after each pause, and silence gets none. --set vad=false changes that.
+    json session = {{"model", model.server_model}, {"vad", true}};
+    const auto fields = server_params(model, params);
+    for (const auto& [key, value] : fields.items()) {
+        if (key == "control") session["control"].update(value);
+        else if (key == "language" || key == "prompt" || key == "vad") session[key] = value;
+        else if (!key.starts_with("timestamp_granularities")) session["control"][key] = value;
+        else if (value != "none") session["timestamp_granularities"] = json::array({value});
+    }
+    return session;
+}
+
 void probe_output(const std::string& output) {
     if (output.empty() || output == "-") return;
     const auto path = file_path(output);
