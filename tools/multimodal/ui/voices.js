@@ -60,6 +60,7 @@ function findWords(ref) {
   if (!id) return;
   const body = new FormData();
   body.append("model", keyOf(id));
+  if (S.runOn[id]) body.append("device", S.runOn[id]);
   body.append("file", ref.wav, "voice.wav");
   ref.listening = api("/v1/audio/transcriptions", {body}).then(response => response.json()).then(({text}) => { if (S.ref === ref) S.refText ||= text.trim(); }, () => {}).then(() => {
     ref.listening = null;

@@ -8,7 +8,7 @@
   "server_model": "flux-3-image-klein",
   "license": "FLUX Kommunity License",
   "license_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/3b767ff9b5261d71645e2ec49d87d298d955238d/LICENSE.md",
-  "gated": true,
+  "gated": false,
   "tasks": ["t2i", "i2i"],
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
