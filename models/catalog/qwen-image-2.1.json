@@ -237,7 +237,7 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q8_0": {
-      "backends": ["cpu", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": ["metal"],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -276,6 +276,30 @@
               "direct_vae_convolution": true
             }
           },
+          "cuda": {
+            "max_inflight": 2,
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "offload": "auto",
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "float16_sums": true
+            }
+          },
+          "rocm": {
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "discard_text_pages": true,
+              "direct_vae_convolution": true,
+              "flash_attention": true
+            }
+          },
           "metal": {
             "queue_timeout_ms": 600000,
             "options": {
@@ -294,7 +318,7 @@
       "memory_gb_basis": "the BF16 estimate adjusted by the transformer.gguf size difference; not measured"
     },
     "q4_k": {
-      "backends": ["cpu", "metal"],
+      "backends": ["cpu", "cuda", "rocm", "metal"],
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -331,6 +355,30 @@
               "cache_edit_prefix": true,
               "transpose_attention_values": true,
               "direct_vae_convolution": true
+            }
+          },
+          "cuda": {
+            "max_inflight": 2,
+            "options": {
+              "accelerator_text": true,
+              "discard_text_pages": true,
+              "accelerator_vision": true,
+              "device": "CUDA0",
+              "offload": "auto",
+              "direct_vae_convolution": true,
+              "flash_attention": true,
+              "float16_sums": true
+            }
+          },
+          "rocm": {
+            "options": {
+              "accelerator_text": true,
+              "accelerator_vision": true,
+              "device": "ROCm0",
+              "offload": "auto",
+              "discard_text_pages": true,
+              "direct_vae_convolution": true,
+              "flash_attention": true
             }
           },
           "metal": {
