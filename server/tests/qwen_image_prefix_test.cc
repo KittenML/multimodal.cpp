@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -32,6 +33,29 @@ bool spread_is_even() {
       if (found != 2 * count || (count && longest - shortest > 1)) return false;
     }
   return true;
+}
+// The projections of a graph over Q8_0 weights, on a device that runs them as asked (the CPU, Metal), on one whose kernels
+// take 8-bit inputs only (CUDA), and on one without a kernel for them.
+bool quantized_inputs_fit(ggml_backend_t cpu, ggml_cgraph* graph) {
+  int checked = 0;
+  for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+    auto* node = ggml_graph_node(graph, i);
+    if (node->op != GGML_OP_MUL_MAT || node->src[0]->type != GGML_TYPE_Q8_0) continue;
+    const auto asks = [&](bool half_inputs, auto runs, ggml_prec sums, ggml_prec inputs) {
+      vc::media::qwen_image_21_matmul_precision(node, true, half_inputs, runs);
+      return ggml_prec_get_acc(node) == sums && ggml_prec_get_src(node, 1) == inputs;
+    };
+    const auto narrow = [](const ggml_tensor* matmul) { return ggml_prec_get_src(matmul, 1) != GGML_PREC_F32; };
+    if (!asks(false, narrow, GGML_PREC_UNDEFINED, GGML_PREC_UNDEFINED) || !asks(true, narrow, GGML_PREC_F32, GGML_PREC_F16)) return false;
+    try {
+      asks(false, [](const ggml_tensor*) { return false; }, GGML_PREC_UNDEFINED, GGML_PREC_UNDEFINED);
+      return false;
+    } catch (const std::runtime_error&) {
+    }
+    if (!asks(false, [&](const ggml_tensor* matmul) { return ggml_backend_supports_op(cpu, matmul); }, GGML_PREC_F32, GGML_PREC_F32)) return false;
+    ++checked;
+  }
+  return checked > 0;
 }
 }  // namespace
 
@@ -81,6 +105,7 @@ int main() {
     ggml_set_output(output);
     ggml_build_forward_expand(graph, output);
   }
+  if (!quantized_inputs_fit(cpu, graph)) return std::puts("FAIL: a product over quantized weights asks for inputs its kernel does not take"), 1;
   auto* buffer = ggml_backend_alloc_ctx_tensors(ctx, cpu);
 
   std::vector<float> values;

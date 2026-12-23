@@ -5,7 +5,8 @@ repo=KittenML/multimodal.cpp
 prefix=${MULTIMODAL_PREFIX:-"$HOME/.local"}
 tag=
 backend=
-usage='usage: sh install.sh [--backend cpu|cuda|rocm] [release-tag]'
+variant=
+usage='usage: sh install.sh [--backend cpu|cuda|rocm] [--kitten] [release-tag]'
 
 die() {
     printf 'error: %s\nhint: %s\n' "$1" "$2" >&2
@@ -23,6 +24,7 @@ while [ "$#" -gt 0 ]; do
                 cpu|cuda|rocm) backend=$2; shift ;;
                 *) die 'expected cpu, cuda, or rocm after --backend' "$usage" ;;
             esac ;;
+        --kitten) variant=-kitten ;;
         -h|--help) printf '%s\n' "$usage"; exit 0 ;;
         -*) die "unknown argument '$1'" "$usage" ;;
         *) [ -z "$tag" ] || die 'expected at most one release tag' "$usage"; tag=$1 ;;
@@ -84,6 +86,7 @@ esac
 # Android has one archive per ABI, named without a backend.
 package=$platform-$backend
 if [ "$platform" = android-arm64 ]; then package=$platform; fi
+package=$package$variant
 xz_available=0
 if command -v xz >/dev/null || tar --version 2>/dev/null | grep -q 'liblzma/'; then xz_available=1; fi
 

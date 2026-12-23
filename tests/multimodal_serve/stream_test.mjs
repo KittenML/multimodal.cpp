@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 const source = readFileSync(new URL("../../tools/multimodal/ui/stream.js", import.meta.url), "utf8");
-const {speechOptions, switchShown, transcriptOptions, watching} = await import("data:text/javascript," + encodeURIComponent(source));
+const {speechOptions, switchShown, textInPieces, transcriptOptions, watching} = await import("data:text/javascript," + encodeURIComponent(source));
 const model = id => {
   const m = JSON.parse(readFileSync(new URL(`../../models/catalog/${id}.json`, import.meta.url), "utf8"));
   return [m, Object.keys(m.precisions)[0]];
@@ -26,3 +26,7 @@ for (const times of [undefined, "none"]) assert.deepEqual(transcriptOptions(fals
 // A model without a switch works as before, whatever was chosen for another one.
 assert.ok(!watching(...tiny, false));
 assert.ok(watching(...buffered, false) && watching(...sounds, false));
+
+// A transcript is asked for in pieces only where there is a switch for it.
+assert.ok(!textInPieces(...sounds, true));
+assert.ok(textInPieces(...tiny, true) && !textInPieces(...tiny, false));

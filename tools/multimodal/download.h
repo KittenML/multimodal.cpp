@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -37,6 +38,9 @@ struct PullResult {
 };
 
 std::string format_size(std::uintmax_t bytes);
+// An exclusive lock on the file at `path`, held until the result is gone. While another process holds it this waits,
+// until `options.interrupted` says to give up with a DownloadError.
+std::shared_ptr<void> lock_file(const std::filesystem::path& path, const DownloadOptions& options);
 std::filesystem::path multimodal_home();
 std::filesystem::path release_files_dir(const std::filesystem::path& home);
 bool files_cached(const std::filesystem::path& files_dir, const std::vector<std::string>& files);

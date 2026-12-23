@@ -21,7 +21,9 @@ The server listens on `127.0.0.1:8000` by default. Change the address with `--ho
 
 On a loopback bind, send a loopback `Host` header or the bind address. If a request includes `Origin`, it must be a loopback HTTP or HTTPS origin. A web page served from such an origin, such as a local app on `http://localhost:3000`, can call the API from the browser. JSON routes require `Content-Type: application/json`.
 
-A model loads on its first request. `--keep-alive` controls how long a model stays loaded after its last request. The default is `5m`. Use `--keep-alive 0` to unload it as soon as it goes idle. `--max-memory` defaults to `24GB` and counts each model's estimate (or `1GB` if missing) plus `0.5GB` per runner. A model that fills the free GPU memory may take more than its estimate; its page says whether a `--max-memory` that you give limits that. When space is needed, the least recently used idle model unloads first. If a runner runs out of memory during startup, or exits during startup with idle runners present, the server unloads all idle runners and retries once.
+On the same computer, [`multimodal run`](cli.md#manage-models) uses a running server instead of loading the model again.
+
+A model loads on its first request, and that answer has a `Server-Timing: load;dur=` header with the milliseconds it waited for the model. `--keep-alive` controls how long a model stays loaded after its last request. The default is `5m`. Use `--keep-alive 0` to unload it as soon as it goes idle. `--max-memory` defaults to `24GB` and counts each model's estimate (or `1GB` if missing) plus `0.5GB` per runner. A model that fills the free GPU memory may take more than its estimate; its page says whether a `--max-memory` that you give limits that. When space is needed, the least recently used idle model unloads first. If a runner runs out of memory during startup, or exits during startup with idle runners present, the server unloads all idle runners and retries once.
 
 Requests wait in FIFO order for their model and precision until served or disconnected, with HTTP 429 and `Retry-After: 1` when 512 requests are already waiting server-wide.
 
@@ -153,11 +155,13 @@ Send the same multipart fields to translate speech into English with a model tha
 
 ## Image and video
 
-All three routes take a JSON `prompt` and `model`. Optional fields include `size` as `WIDTHxHEIGHT` or `width` and `height`, `steps`, `seed`, `guidance_scale` and `negative_prompt`. You can request one buffered result with `n:1` and `response_format:"b64_json"`. See the model guides for the settings of each model and their limits.
+All three routes take a JSON `prompt` and `model`. Optional fields include `size` as `WIDTHxHEIGHT` or `width` and `height`, `steps`, `seed`, `guidance_scale` and `negative_prompt`. `response_format` is `b64_json`. The image routes make 1 to 10 images with `n`; a video request makes one. See the model guides for the settings of each model and their limits.
 
-`seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. A field that the route does not use gets a 400 that names it and lists the accepted ones.
+`seed:-1` picks a random seed. The `effective` object of the response lists the settings that were used, with the seed. With `n`, each image gets the next seed: `data` lists every image as `b64_json` with its `seed`, and `image_b64` is the first. To make one of them again, send its `seed` without `n`. A field that the route does not use gets a 400 that names it and lists the accepted ones.
 
-Add `stream:true` to follow the steps. The answer is then a list of server-sent events, one after each step and one with the result in `b64_json`. Video steps shorter than 0.1 s can share one event:
+A PNG from the image routes keeps the model, prompt and settings inside, as JSON in an `iTXt` text chunk named `multimodal`. Send `embed_settings:false` to leave them out. Videos do not keep them.
+
+Add `stream:true` to follow the steps. The answer is then a list of server-sent events, one after each step and one with the result in `b64_json`, or one for each image of `n`, with its `seed`. The steps count over all the images. Video steps shorter than 0.1 s can share one event:
 
 ```text
 data: {"step":3,"steps":16,"type":"image_generation.progress"}
@@ -208,6 +212,57 @@ For a voice assistant, add `"vad":true` to the session. The server then finds th
 ```
 
 `input_audio.speech_started` is the moment to stop an answer that is playing. A short pause makes answers faster but splits sentences, and a model writes less exactly when it hears only a part of a sentence.
+
+### OpenAI Realtime transcription
+
+`GET /v1/realtime` is an OpenAI Realtime API transcription session, so a client written for it, such as the OpenAI SDK, only needs another address and a model with live audio. To try it with a recording `speech.wav`, start `multimodal serve`, save the script below as `transcribe.py`, and run:
+
+```sh
+multimodal pull whisper-turbo
+python3 -m venv venv
+. venv/bin/activate
+pip install "openai[realtime]"
+ffmpeg -i speech.wav -f s16le -ac 1 -ar 24000 speech.pcm
+python transcribe.py
+```
+
+```python
+# transcribe.py
+import base64
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="none")
+with client.realtime.connect(extra_query={"intent": "transcription"}) as connection:
+    connection.session.update(session={
+        "type": "transcription",
+        "audio": {"input": {"transcription": {"model": "whisper-1"}, "turn_detection": None}},
+    })
+    with open("speech.pcm", "rb") as audio:
+        while chunk := audio.read(48000):  # one second
+            connection.input_audio_buffer.append(audio=base64.b64encode(chunk).decode())
+    connection.input_audio_buffer.commit()
+    for event in connection:
+        if event.type == "conversation.item.input_audio_transcription.completed":
+            print(event.transcript)
+            break
+        if event.type == "error":
+            raise SystemExit(event.error.message)
+```
+
+`"turn_detection": None` means that the client ends each turn with a commit. Leave it out for server VAD, the default: the server ends a turn at a pause and sends its text, so a client that streams a microphone only reads events.
+
+The server takes these events:
+
+| Event | What you can set |
+|---|---|
+| `session.update` | `session.type` `"transcription"`. In `audio.input`: `transcription` with `model`, `language` and `prompt`; `turn_detection` `server_vad` with `silence_duration_ms` from 200 to 5000 (default 500), or `null`; `format` `audio/pcm` at 24000 Hz. Send it before audio, or after a commit. |
+| `input_audio_buffer.append` | `audio`: 16-bit mono PCM at 24 kHz in base64, at most 8 MiB in one event |
+| `input_audio_buffer.commit` | ends the turn |
+| `input_audio_buffer.clear` | drops the audio of the turn |
+
+It sends `session.created`, `session.updated`, `input_audio_buffer.speech_started`, `speech_stopped`, `committed` and `cleared`, `conversation.item.input_audio_transcription.delta`, `completed` and `failed`, and `error`. A model that writes while it hears sends `delta` events during the turn; other models send the text when the turn ends. A delta cannot take a word back, so if a model changes one, the transcript in `completed` is the right one.
+
+Any other event, such as `response.create`, gets an `error` with the code `unsupported_event`, and the session goes on. There are no conversation sessions, `semantic_vad`, G.711 audio or log probabilities. `noise_reduction`, `threshold`, `prefix_padding_ms` and `include` are accepted and change nothing.
 
 ## Errors
 

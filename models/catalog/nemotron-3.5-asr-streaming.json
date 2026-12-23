@@ -36,6 +36,52 @@
         "dtype": "f32",
         "quant": "none"
       }
+    },
+    "f16": {
+      "backends": ["cpu", "cuda"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "nemotron-3.5-asr-streaming",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-f16.gguf",
+        "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
+        "dtype": "fp16",
+        "quant": "none"
+      }
+    },
+    "bf16": {
+      "backends": ["cuda"],
+      "default_on": [],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
+      "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-bf16.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "nemotron-3.5-asr-streaming",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-bf16.gguf",
+        "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
+        "dtype": "bf16",
+        "quant": "none"
+      }
+    },
+    "q8_0": {
+      "backends": ["cpu"],
+      "default_on": [],
+      "cpu_platforms": ["linux-x86_64"],
+      "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-q8_0.gguf"],
+      "memory_gb": 0,
+      "server_config": {
+        "name": "nemotron-3.5-asr-streaming",
+        "backend": "multimodal",
+        "pack": "$file:Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-q8_0.gguf",
+        "revision": "ea30d66debe3740a08b573244286791d423d6b3e",
+        "dtype": "mixed",
+        "quant": "q8_0"
+      }
     }
   },
   "features": {
