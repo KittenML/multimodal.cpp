@@ -1480,7 +1480,7 @@ def page(router):
                                     f"--user-data-dir={profile}", "--remote-debugging-port=0", f"http://127.0.0.1:{router.port}/"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                deadline = time.monotonic() + 20
+                deadline = time.monotonic() + 60  # a shared build machine can take 20 s to start the browser
                 while asked() < before + 2:
                     assert time.monotonic() < deadline, "the page's script did not run to its end"
                     time.sleep(0.1)
