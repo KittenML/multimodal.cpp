@@ -3,6 +3,7 @@ import {again, correct, drawDrop, drawPaper, followText, history, micOpen, recor
 import {PICTURES, addRefs, create, drawRefs, drawShapes, drawStage, drawTiles, pickSize, pictureCommand, pictureFacts, pictureTools, unref, usePicture} from "./pictures.js";
 import {choose as chooseTake, drawList, favour, listed, openLibrary, search, showTools, star, useLibrary} from "./library.js";
 import {cast, joined, plain} from "./cast.js";
+import {speechOptions, switchShown, watching} from "./stream.js";
 import {copied, drawCopy, findVoices, gone, lostSound, pickVoice, quiet, sameSound, stopMic, useRecording, useVoices} from "./voices.js";
 const $ = (query, root = document) => root.querySelector(query), $$ = query => [...document.querySelectorAll(query)];
 const esc = text => String(text).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -27,7 +28,7 @@ const S = {
 };
 // Every kind has a chosen model, a running job, an open result and a problem. S.model is the one on screen.
 const FIRST_MODEL = {speech: "kokoro", transcription: "kitten-asr-tiny", image: "flux-3-image-klein", video: "wan2.2-ti2v-5b"};
-for (const kind in FIRST_MODEL) S[kind] = {model: store.get(kind + "-model"), job: null, on: null, problem: null, refs: {}};
+for (const kind in FIRST_MODEL) S[kind] = {model: store.get(kind + "-model"), stream: store.get(kind + "-stream") !== "off", job: null, on: null, problem: null, refs: {}};
 for (const name of ["model", "job", "on", "problem"]) Object.defineProperty(S, name, {get: () => S[S.kind][name], set: value => { S[S.kind][name] = value; }});
 const KEEP = 500; // results kept in this browser, and every favourite
 
@@ -227,7 +228,6 @@ const refRequired = m => !m.tasks.includes("tts");
 // Qwen3-TTS needs the words spoken in the recording, or this setting, which copies the sound of the voice alone.
 const SOUND_ONLY = "x_vector_only";
 const soundOnly = m => SOUND_ONLY in m.params && S.ref && !S.refText;
-const streams = m => m.precisions[tagOf(m.id)]?.stream ?? m.outputs.stream;
 const voices = m => m.params.voice?.values?.length > 1 ? m.params.voice.values : [];
 function field(m, name) {
   const p = m.params[name], v = value(m, name), at = `id="f-${name}" data-param="${name}"`;
@@ -250,6 +250,7 @@ function names(m) {
 }
 const formats = m => m.outputs.formats.filter(f => f !== "pcm");
 const formatOf = m => formats(m).includes(S.format) ? S.format : formats(m)[0];
+const streamShown = m => switchShown(m, tagOf(m.id), cast(box.value, names(m)).length ? "wav" : formatOf(m)); // a play is always WAV
 // What the user set, by parameter name. With `all`, the catalog defaults too, as `multimodal run` sends them.
 function params(m, all) {
   const out = {};
@@ -419,8 +420,9 @@ async function speak(text = $("#text").value.trim()) {
   if (!text) return $("#text").focus();
   at.problem = role && refRequired(m) && !S.ref && !copied(m) ? {message: "This model copies a voice.", hint: "Record one, or choose a file of 5 to 30 seconds, under the text."} : null;
   if (at.problem) return drawDock();
-  const stream = format === "wav" && streams(m), rate = m.outputs.sample_rate, stop = new AbortController(), began = performance.now();
-  const body = {model: key, prompt: text, params: {...params(m, true), ...(stream ? {stream: true, response_format: "pcm"} : {response_format: format})}};
+  const watch = watching(m, tagOf(m.id), at.stream), options = speechOptions(m, tagOf(m.id), at.stream, format), {stream} = options;
+  const rate = m.outputs.sample_rate, stop = new AbortController(), began = performance.now();
+  const body = {model: key, prompt: text, params: {...params(m, true), ...options}};
   if (S.ref && role) {
     body.inputs = {[role]: base64(new Uint8Array(await S.ref.wav.arrayBuffer()))};
     const textRole = Object.keys(m.inputs).find(name => isRefText(m.inputs[name]));
@@ -432,7 +434,7 @@ async function speak(text = $("#text").value.trim()) {
   const meter = meterOf(rate, 50), parts = [], piecewise = stream || lines.length > 0;
   hush();
   openLive(rate);
-  if (piecewise) { live.take = take; live.next = 0; }
+  if (piecewise && watch) { live.take = take; live.next = 0; }
   at.job = {stop, began, take, doing: "Making speech"};
   S.takes.push(take);
   if (take.ref) S.ref.takes.push(take);
@@ -444,11 +446,11 @@ async function speak(text = $("#text").value.trim()) {
   const add = pcm => {
     if (!pcm.length) return;
     const samples = Float32Array.from(pcm, s => s / 32768);
-    take.first ??= performance.now() - began;
-    hear(take, samples, meter.count / rate);
+    if (watch) { take.first ??= performance.now() - began; hear(take, samples, meter.count / rate); }
     parts.push(pcm);
     measure(meter, samples);
     take.seconds = meter.count / rate;
+    if (!watch) return; // it is shown and played when all of it is there
     take.bars = squeeze(meter.heights);
     if (parts.length === 1) select(take); else if (S.on === take.id) wave(take);
   };
@@ -471,8 +473,10 @@ async function speak(text = $("#text").value.trim()) {
       }
     }
     mix.end();
-    if (piecewise) sound = new Blob([wavHeader(meter.count * 2, rate), ...parts], {type: "audio/wav"});
-    else {
+    if (piecewise) {
+      sound = new Blob([wavHeader(meter.count * 2, rate), ...parts], {type: "audio/wav"});
+      take.bars = squeeze(meter.heights);
+    } else {
       sound = await (await request({text})).blob();
       try {
         const heard = await live.ctx.decodeAudioData(await sound.arrayBuffer());
@@ -486,7 +490,7 @@ async function speak(text = $("#text").value.trim()) {
     take.took = performance.now() - began;
     take.done = true;
     await keep(take, sound);
-    if (!piecewise) { select(take); play(take); } else if (!live.nodes.size) endLive();
+    if (!piecewise || !watch) { select(take); play(take); } else if (!live.nodes.size) endLive();
   } catch (error) {
     endLive();
     drop(take);
@@ -658,7 +662,7 @@ const MENU = {
   settings() {
     const m = S.manifests[S.model], entry = S.models.get(m.id), names = Object.keys(m.params).filter(name => name !== "voice" && name !== SOUND_ONLY && !isRefText(m.params[name]) && !(name in m.inputs) && !fixed(m.params[name]) && name !== "frames");
     const saved = presetsHere(), set = Object.keys(S.values[m.id] ?? {}).some(name => name !== "voice");
-    return `<div class="fields">${saved.length ? `<h2>Saved settings</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${m.tasks.includes("translate") ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}<label>Precision${precisions(entry)}</label>${S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="Name of these settings" placeholder="Name these settings to keep them" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">Save</button></div>${set || saved.some(p => p.name === S.preset) ? `<div class="chips">${set ? `<button type="button" class="chip" data-act="defaults">Use the defaults</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">Delete ${esc(S.preset)}</button>` : ""}</div>` : ""}</div>`;
+    return `<div class="fields">${saved.length ? `<h2>Saved settings</h2><div class="chips">${saved.map(p => `<button type="button" class="chip" data-preset="${esc(p.name)}" aria-pressed="${p.name === S.preset}">${esc(p.name)}</button>`).join("")}</div>` : ""}${[...FIRST.filter(name => names.includes(name)), ...names.filter(name => !FIRST.includes(name) && !LAST.includes(name)), ...LAST.filter(name => names.includes(name))].map(name => field(m, name)).join("")}${m.tasks.includes("translate") ? `<label class="check"><input type="checkbox" id="f-translate" data-param="translate" ${S.values[m.id]?.translate ? "checked" : ""}> Translate to English</label>` : ""}<label>Precision${precisions(entry)}</label>${S.kind === "transcription" || formats(m).length < 2 ? "" : `<label>File type<select id="format">${formats(m).map(f => `<option value="${f}" ${f === formatOf(m) ? "selected" : ""}>${f.toUpperCase()}</option>`).join("")}</select></label>`}${S.kind === "speech" || S.kind === "transcription" ? `<label class="check" id="stream-row" ${streamShown(m) ? "" : "hidden"}><input type="checkbox" id="stream" ${S[S.kind].stream ? "checked" : ""}> ${S.kind === "speech" ? "Play while it is made" : "Show words as they come"}</label>` : ""}<div class="name"><input type="text" id="preset" maxlength="40" autocomplete="off" aria-label="Name of these settings" placeholder="Name these settings to keep them" value="${esc(S.preset ?? "")}"><button type="button" class="chip" data-act="preset-keep">Save</button></div>${set || saved.some(p => p.name === S.preset) ? `<div class="chips">${set ? `<button type="button" class="chip" data-act="defaults">Use the defaults</button>` : ""}${saved.some(p => p.name === S.preset) ? `<button type="button" class="chip" data-act="preset-delete">Delete ${esc(S.preset)}</button>` : ""}</div>` : ""}</div>`;
   },
   save: saveMenu,
   go: () => `<input type="text" role="combobox" id="go-to" autocomplete="off" aria-expanded="true" aria-controls="places" placeholder="Go to a screen, model, voice" aria-label="Go to a screen, model, voice or saved settings"><div id="places" role="listbox" aria-label="Results">${drawPlaces("")}</div>`,
@@ -923,10 +927,13 @@ document.addEventListener("change", ({target: el}) => {
   if (el.id === "ref" && el.files[0]) useRecording(el.files[0]);
   else if (el.id === "file" && el.files[0]) useFile(el.files[0]);
   else if (el.id === "format") S.format = el.value;
+  else if (el.id === "stream") { S[S.kind].stream = el.checked; store.set(S.kind + "-stream", el.checked ? "" : "off"); }
   else if (el.dataset.ref && el.files.length) addRefs([...el.files], el.dataset.ref);
   else if (el.id === "size" || el.id === "frames") pickSize(S.manifests[S.model], {[el.id]: el.value});
   else if (S.kind in PICTURES && ["fps", "height", "width"].includes(el.dataset.param)) drawBox(); // Shape, Size and Length follow
   else if (el.dataset.precision) { S.picked[el.dataset.precision] = el.value; drawPulls(); }
+  const choice = S.menu === "settings" && $("#stream-row"); // the file type and the precision decide whether it shows
+  if (choice) choice.hidden = !streamShown(S.manifests[S.model]);
 });
 document.addEventListener("submit", event => event.preventDefault());
 document.addEventListener("toggle", ({target}) => { if (target.id === "requests") drawRequests(); }, true);
@@ -980,4 +987,4 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, amend, api, base64, choose, clock, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tick, tool, value, wavHeader, who};
+export {$, $$, S, TONES, amend, api, base64, choose, clock, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, refRequired, refRole, select, soundOf, squeeze, tagOf, tick, tool, value, wavHeader, who};

@@ -14,7 +14,7 @@ Open http://127.0.0.1:8000. A new install has no models: each screen offers one 
 
 ## Speech
 
-Pick a model and a voice, type the text and press the arrow. With models that can stream, speech starts to play while it is made.
+Pick a model and a voice, type the text and press the arrow. With models that can stream, speech starts to play while it is made. Turn that off with **Play while it is made** in the settings.
 
 - Start two or more lines with a voice name, such as `Bella: Hello.`, to read a text with several voices. `[pause:2s]` makes a pause.
 - Models that clone voices copy a recording of one person, from a file or the microphone. 5 to 30 seconds works best. Save the voice to use it again.
@@ -26,7 +26,7 @@ Pick a model and a voice, type the text and press the arrow. With models that ca
 
 ![The Transcribe screen with a finished transcript, a time beside each line](ui/transcribe.png)
 
-Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
+Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. **Show words as they come**, in the settings, turns the live words off. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
 
 ## Images and video
 
