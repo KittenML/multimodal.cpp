@@ -184,11 +184,12 @@ class QwenImageBackend final : public Backend {
             return invalid("image", "Qwen Image edit exceeds the combined latent token limit");
           references.push_back(std::move(reference));
         }
-        // The picture follows the shape of the last reference. A long shape shrinks to the 1024 pixels a side may have.
+        // The picture follows the shape of the last reference. A long shape shrinks to the 1024 pixels a side may have;
+        // a side that the request sets stays as it is and does not shrink the other one.
         const bool free_width = !request.settings.contains("width"), free_height = !request.settings.contains("height");
-        const int longest = std::max({1024, free_width ? last.width : 0, free_height ? last.height : 0});
-        if (free_width) settings["width"] = std::max(32, last.width * 1024 / longest / 32 * 32);
-        if (free_height) settings["height"] = std::max(32, last.height * 1024 / longest / 32 * 32);
+        const auto output = media::qwen_image_21_output_extent({free_width ? last.width : 0, free_height ? last.height : 0});
+        if (free_width) settings["width"] = output.width;
+        if (free_height) settings["height"] = output.height;
       } catch (const std::invalid_argument& error) {
         return invalid("image", error.what());
       }

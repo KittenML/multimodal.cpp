@@ -86,7 +86,7 @@ Set any of these with `--set name=value`, or under the same name in the HTTP req
 | `steps` | 1 to 250 | 20 |
 | `seed` | 0 or more; -1 picks one and reports it | 84037 |
 | `guidance_scale` | above 0, up to 100 | 5 |
-| `flow_shift` | above 0, up to 20 | 5 |
+| `flow_shift` | 0.01 to 20 | 5 |
 | `sampler` | `unipc`, `euler` | `unipc` |
 | `negative_prompt` | text | `text, subtitles, distorted shapes, frozen motion, clipping` |
 

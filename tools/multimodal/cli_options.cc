@@ -596,6 +596,12 @@ const Precision& select_precision(const Model& model, std::string_view tag, cons
                      available.empty() ? "use --device cpu" : "available here: " + joined(available));
     }
   }
+  // A Radeon PC falls back to the CPU for a model that has no version for Radeon: name the GPU the model needs instead.
+  if (device.backend != "cuda" && std::all_of(model.precisions.begin(), model.precisions.end(), [](const auto& entry) {
+        return entry.second.backends == std::vector<std::string>{"cuda"};
+      })) {
+    throw CliError(2, model.id + " needs an NVIDIA GPU", "see: multimodal show " + model.id);
+  }
   throw CliError(2, label + " is not available on " + device.label,
                  available.empty() ? "see: multimodal show " + model.id : "available here: " + joined(available));
 }

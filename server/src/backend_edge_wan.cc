@@ -480,7 +480,7 @@ class EdgeVideoBackend final : public Backend {
       return strength >= 0 && strength <= 1 ? Error{} : invalid_setting("strength", "expected a number from 0 to 1");
     }
     const auto shift = settings.at("flow_shift").get<double>();
-    if (!(shift > 0 && shift <= 20)) return invalid_setting("flow_shift", "Wan flow_shift must be above 0 and at most 20");
+    if (!(shift >= 0.01 && shift <= 20)) return invalid_setting("flow_shift", "expected a number from 0.01 to 20");
     if (settings.at("sampler") != "unipc" && settings.at("sampler") != "euler")
       return invalid_setting("sampler", "Wan samplers are unipc and euler");
     return {};

@@ -280,8 +280,8 @@ class FluxImageBackend final : public Backend {
       return invalid("steps", "expected an integer between 1 and 100");
     if (!settings.at("prompt_upsampling").is_boolean()) return invalid("prompt_upsampling", "expected true or false");
     const auto& shift = settings.at("flow_shift");
-    if (!shift.is_number() || !(shift.get<double>() > 0 && shift.get<double>() <= 20))
-      return invalid("flow_shift", "expected a number above 0 and at most 20");
+    if (!shift.is_number() || !(shift.get<double>() >= 0.01 && shift.get<double>() <= 20))
+      return invalid("flow_shift", "expected a number from 0.01 to 20");
     if (settings.at("guidance_scale") != 1) return invalid("guidance_scale", "the distilled checkpoint uses guidance scale 1");
     if (const auto& boxes = settings.at("boxes"); !boxes.is_null()) {
       try {
