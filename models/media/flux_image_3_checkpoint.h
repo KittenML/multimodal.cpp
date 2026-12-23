@@ -18,8 +18,9 @@ class FluxImage3Checkpoint {
   // fused: ask for FluxImage3BlockWeights::fused_in (same types and total size); fused() tells whether the file allows it.
   // float16_blocks: keep the BF16 matrices of the blocks as F16 (same size), for flux_image_3_float16_sums. Those of the
   // text stream stay BF16: with so few tokens the F16 kernel is slower than the BLAS.
+  // cpu_gemm: put BF16 matrices in the order of the CPU GEMM (flux_image_3_cpu_denoiser is then their only reader).
   FluxImage3Checkpoint(const std::filesystem::path& file, ggml_backend* backend, FluxImage3WeightStorage storage,
-                       bool cpu_repack = false, bool fused = false, bool float16_blocks = false);
+                       bool cpu_repack = false, bool fused = false, bool float16_blocks = false, bool cpu_gemm = false);
   ~FluxImage3Checkpoint();
   FluxImage3Checkpoint(const FluxImage3Checkpoint&) = delete;
   FluxImage3Checkpoint& operator=(const FluxImage3Checkpoint&) = delete;
