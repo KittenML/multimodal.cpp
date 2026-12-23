@@ -93,7 +93,7 @@ Errors come with a hint on standard error. If a model worker started, the CLI in
 | 2 | Unknown model, unsupported device or unavailable precision | Check `multimodal list --all` and choose a device and precision available in your package. |
 | 3 | Download or checksum failure | Retry the pull. If access is gated, accept the licence at the URL in the hint and set `HF_TOKEN`. |
 | 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload auto` where supported. |
-| 5 | Inference or output failed | Check the request and log. |
+| 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. |
 | 130 | Interrupted | Run the command again to retry. |
 
 An unknown model gets a suggestion when there is a close match.
