@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -184,6 +185,13 @@ ggml_tensor* qwen_image_21_bf16_transformer(ggml_context* context,
                                           std::span<const QwenImage21BlockWeights> blocks,
                                           std::span<const QwenImage21PrefixKV> prefixes = {},
                                           std::span<ggml_tensor*> capture = {});
+// Asks for FP32 sums in a matmul and, with float_inputs, for inputs that are not rounded. The kernels of GGML CUDA for
+// quantized weights take 8-bit inputs only and end the process when asked for more. So where the device does not run the
+// matmul as asked, quantized weights get what it does run: GGML's own choice, or with half_inputs FP16 inputs (its ROCm
+// kernels, tools/flux_q8f16_ggml.patch). Throws if it runs neither.
+void qwen_image_21_matmul_precision(ggml_tensor* matmul, bool float_inputs, bool half_inputs,
+                                    const std::function<bool(const ggml_tensor*)>& runs);
+
 // value rounded to BF16 and back
 ggml_tensor* qwen_image_21_bf16(ggml_context* context, ggml_tensor* value);
 
