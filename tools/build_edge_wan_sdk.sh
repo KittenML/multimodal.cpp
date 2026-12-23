@@ -432,6 +432,8 @@ fi
 # Wan runs the publisher's solver, UniPC (Euler stays a choice): tools/edge_wan_unipc.hpp, wired in by the patch.
 cp "$tools/edge_wan_unipc.hpp" "$source_dir/src/dit_models/components/scheduler/wan_unipc.hpp"
 patches+=(edge_wan_unipc.patch)
+# A callback with every step's estimate of the finished latent, for previews.
+patches+=(edge_wan_step_latent.patch)
 for patch in "${patches[@]}"; do
     git -C "$source_dir" apply --check "$tools/$patch"
     git -C "$source_dir" apply "$tools/$patch"

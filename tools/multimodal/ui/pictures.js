@@ -131,7 +131,7 @@ async function work() {
       const all = await Promise.all(list.map(async ({blob}) => base64(new Uint8Array(await blob.arrayBuffer()))));
       inputs[role] = m.inputs[role].max_items > 1 ? all : all[0];
     }
-    const response = await api("/v1/generate", {body: {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}, inputs}, signal: job.stop.signal});
+    const response = await api("/v1/generate", {body: {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true, preview: true}, inputs}, signal: job.stop.signal});
     let last;
     for await (const event of eventsOf(response)) {
       if (event.error) throw event.error;
@@ -139,6 +139,7 @@ async function work() {
       job.at = performance.now();
       if (!job.step) { job.first = event.step; job.since = job.at; }
       Object.assign(job, {step: event.step, steps: event.steps});
+      if (event.preview_b64) { job.preview = event.preview_b64; paint(); } // only models that have previews send one
       tell();
     }
     if (!last?.b64_json) throw {message: "The model stopped before the end.", hint: "Try again, or choose a smaller size."};
@@ -200,6 +201,13 @@ function tell() {
   const {take, step, steps = 1} = now;
   for (const el of document.querySelectorAll(`[data-of="${take.id}"]`)) if (el.tagName === "PROGRESS") el.value = step / steps; else el.textContent = state(take);
 }
+// The rough picture of the running step, behind the progress on the stage.
+function paint() {
+  const wait = $("#stage .wait");
+  if (!wait || !now?.preview || current() !== now.take) return;
+  wait.classList.add("seen");
+  $("canvas", wait).style.background = `url(data:image/png;base64,${now.preview}) center / 100% 100%`; // the CSP allows this, not a style attribute
+}
 const waiting = take => `<progress data-of="${take.id}" value="${now?.take === take ? now.step / (now.steps ?? 1) : 0}" aria-label="Progress"></progress>`;
 const inside = take => take.thumb ? `<img src="${URL.createObjectURL(take.thumb)}" alt="" loading="lazy">` : take.done ? icon(take.kind) : waiting(take);
 function tile(take) {
@@ -224,8 +232,10 @@ let shown = "";
 export async function drawStage(fresh) {
   const take = current(), el = $("#stage"), url = shown, focus = el.contains(document.activeElement);
   if (!take) el.replaceChildren();
-  else if (!take.done) el.innerHTML = `<div class="wait"><canvas width="${take.width}" height="${take.height}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
-  else {
+  else if (!take.done) {
+    el.innerHTML = `<div class="wait"><canvas width="${take.width}" height="${take.height}"></canvas><div><b data-of="${take.id}" role="status">${state(take)}</b>${waiting(take)}<button type="button" class="chip" data-tool="cancel">Cancel</button></div></div><p>${esc(take.text)}</p>`;
+    paint();
+  } else {
     const file = await soundOf(take).catch(() => null);
     if (current() !== take) return;
     if (!file) el.innerHTML = "<p>This one is no longer in the browser.</p>";

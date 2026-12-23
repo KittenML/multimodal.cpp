@@ -166,6 +166,8 @@ data: {"b64_json":"...","created_at":1797940000,"format":"png","type":"image_gen
 
 The names start with `image_edit` for edits and `video_generation` for clips. A request that fails before its first step gets an HTTP error, and one that fails later ends with an `error` event. Closing the connection stops the work.
 
+Add `preview:true` with `stream:true` to see the picture while it is made (with `multimodal serve`, set both in `params`). Each progress event then has `preview_b64`: a small PNG estimate of the finished image, or of the middle frame of a video. FLUX.3 Image Klein, Qwen-Image 2.1 and Wan 2.2 send one; other models send the step only. It is off by default and does not change the result.
+
 ### POST /v1/images/generations
 
 Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients. Some models accept `boxes`, `flow_shift`, `sigmas` or `prompt_upsampling`. `size:"auto"` leaves the size to the model. For OpenAI clients, both image routes take `output_format:"png"` and `output_compression:100`, and ignore `user`, `quality`, `style`, `background`, `moderation` and `input_fidelity`.

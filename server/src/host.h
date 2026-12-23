@@ -105,6 +105,7 @@ struct MediaParams {
   double audio_start_time = 0;
   std::vector<std::string> image_references;
   json settings;
+  bool preview = false;  // a rough picture with each progress event, where the model has one
   int64_t deadline_ns = 0;
 };
 #endif

@@ -1,0 +1,31 @@
+diff --git a/include/edge-dit.h b/include/edge-dit.h
+index 22fca4e..22e1f14 100644
+--- a/include/edge-dit.h
++++ b/include/edge-dit.h
+@@ -249,6 +249,12 @@ typedef struct ed_sample_params_t {
+     bool cache_scm_policy_dynamic;
+     const char * cache_calibrate_path;
+     const char * cache_profile_path;
++
++// Wan: after every step, the sampler's estimate of the finished latent (width, height, frames, channels). It runs on the
++// generating thread between two steps and must only read.
++#define ED_STEP_LATENT 1
++    void (*step_latent)(const float * latent, const int64_t ne[4], void * user_data);
++    void * step_latent_user_data;
+ } ed_sample_params_t;
+ 
+ typedef struct ed_image_generation_params_t {
+diff --git a/src/dit_models/pipelines/wan_pipeline.cpp b/src/dit_models/pipelines/wan_pipeline.cpp
+index d2d754b..d51c270 100644
+--- a/src/dit_models/pipelines/wan_pipeline.cpp
++++ b/src/dit_models/pipelines/wan_pipeline.cpp
+@@ -1527,6 +1527,9 @@ sd::Tensor<float> WanPipeline::euler_denoise(const std::shared_ptr<DiffusionMode
+         //   d = (x - denoised) / sigma
+         //   x_next = x + d * (sigma_next - sigma)
+         sd::Tensor<float> d = (x - denoised) / sigma;
++        if (sample_params.step_latent != nullptr) {  // for previews
++            sample_params.step_latent(denoised.data(), denoised.shape().data(), sample_params.step_latent_user_data);
++        }
+         if (unipc) solver.step(x.data(), denoised.data(), static_cast<size_t>(x.numel()));
+         else x = x + d * (sigma_next - sigma);
+         if (!denoise_mask.empty() && version_ == VERSION_WAN2_2_TI2V) {

@@ -1,4 +1,5 @@
 #include "offload_option.h"
+#include "latent_preview.h"
 #include "png_encode.h"
 #include "buffered_media_queue.h"
 #include "qwen_image_21_pipeline.h"
@@ -215,8 +216,8 @@ class QwenImageBackend final : public Backend {
       };
     return queue_.submit(deadline, std::move(sink),
                          [this, prepared, prompt = std::move(request.prompt), settings = std::move(settings),
-                          references = std::move(references), reference_tokens] {
-                           return generate(prompt, settings, references, reference_tokens, *prepared);
+                          references = std::move(references), reference_tokens, preview = request.preview] {
+                           return generate(prompt, settings, references, reference_tokens, *prepared, preview);
                          }, handle, std::move(prepare));
   }
 
@@ -285,7 +286,7 @@ class QwenImageBackend final : public Backend {
   }
 
   json generate(const std::string& prompt, const json& settings, const std::vector<media::QwenImage21Reference>& references,
-                size_t reference_tokens, const media::QwenImage21Prompt& prepared) {
+                size_t reference_tokens, const media::QwenImage21Prompt& prepared, bool preview) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -305,10 +306,16 @@ class QwenImageBackend final : public Backend {
     std::vector<float> sigmas;
     if (settings.at("sigmas").is_array()) sigmas = settings.at("sigmas").get<std::vector<float>>();
     const auto guidance = negative_prompt ? settings.at("guidance_scale").get<float>() : 1.0f;
+    std::string picture;  // of the step being reported
+    std::function<void(std::span<const float>)> show;
+    if (preview)
+      show = [&](std::span<const float> latent) {
+        picture = preview_png(latent.data(), latent.size() / kQwenPreview.channels, width / 16, height / 16, kQwenPreview);
+      };
     const auto render = [&] {
       return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
                                 references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas, prepared,
-                                [&](int step) { queue_.progress(step, steps); });
+                                [&](int step) { queue_.progress(step, steps, std::move(picture)); }, show);
     };
     const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
     constexpr int all = media::QwenImage21Pipeline::kDenoiseBlocks;

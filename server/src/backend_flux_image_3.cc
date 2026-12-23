@@ -2,6 +2,7 @@
 #include "buffered_media_queue.h"
 #include "flux_image_3_pipeline.h"
 #include "image_scale.h"
+#include "latent_preview.h"
 #include "png_encode.h"
 #include "util.h"
 
@@ -267,7 +268,8 @@ class FluxImageBackend final : public Backend {
     }
     return queue_.submit(request.deadline_ns, std::move(sink),
                          [this, prompt = std::move(request.prompt), settings = std::move(settings),
-                          references = std::move(references)] { return generate(prompt, settings, references); }, handle);
+                          references = std::move(references),
+                          preview = request.preview] { return generate(prompt, settings, references, preview); }, handle);
   }
 
   void cancel(uint64_t handle, int reason) override { queue_.cancel(handle, reason); }
@@ -300,7 +302,7 @@ class FluxImageBackend final : public Backend {
     return {};
   }
 
-  json generate(const std::string& prompt, const json& settings, const std::vector<RgbImage>& images) {
+  json generate(const std::string& prompt, const json& settings, const std::vector<RgbImage>& images, bool preview) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -322,8 +324,15 @@ class FluxImageBackend final : public Backend {
       text = text.substr(first, text.find_last_not_of(" \t\n\r\f\v") - first + 1);
       caption = boxed ? reconcile_boxes(text, boxes) : text;
     }
+    std::string picture;  // of the step being reported
+    std::function<void(std::span<const float>)> show;
+    if (preview)
+      show = [&](std::span<const float> latent) {
+        picture = preview_png(latent.data(), latent.size() / kFluxPreview.channels, width / 8, height / 8, kFluxPreview);
+      };
     auto output = runtime_.generate(caption, width, height, steps, settings.at("seed").get<uint64_t>(), references, check_cancel,
-                                    {}, settings.at("flow_shift").get<float>(), [&](int step) { queue_.progress(step, steps); });
+                                    {}, settings.at("flow_shift").get<float>(),
+                                    [&](int step) { queue_.progress(step, steps, std::move(picture)); }, show);
     check_cancel();
     auto effective = identity_;
     effective.update(settings);

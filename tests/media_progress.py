@@ -1,10 +1,12 @@
-"""An image request with "stream": true reports every step and then the same image as a request without it."""
+"""An image request with "stream": true reports every step and then the same image as a request without it; with
+"preview": true each step also carries a small PNG."""
 
 import base64
 import http.client
 import json
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -53,12 +55,21 @@ def main(server):
                 assert last["type"] == name + ".completed" and last["b64_json"] == whole["image_b64"], last
                 assert last["effective"] == whole["effective"] and "image_b64" not in last, last
 
+            *steps, last = events(port, IMAGES, prompt="a kite", steps=3, preview=True)
+            for step in steps:
+                picture = base64.b64decode(step.pop("preview_b64"))
+                width, height = struct.unpack(">II", picture[16:24])
+                assert picture.startswith(b"\x89PNG") and width * 2 == height * 3 > 0, (width, height)
+            assert steps == [{"type": "image_generation.progress", "step": n, "steps": 3} for n in (1, 2, 3)], steps
+            assert last["b64_json"] == whole["image_b64"] and last["effective"] == whole["effective"], last
+
             # A picture may use all that a request may hold.
             status, _, response = post(port, EDITS, prompt="x", steps=1, image=base64.b64encode(bytes(18 << 20)).decode())
             assert status == 200, response.read()
 
             # Before the first step a failure is an HTTP error, later it is an event.
-            for body, code in (({"prompt": ""}, 400), ({"prompt": "x", "stream": "yes"}, 400), ({"prompt": "fail 0"}, 500)):
+            for body, code in (({"prompt": ""}, 400), ({"prompt": "x", "stream": "yes"}, 400), ({"prompt": "x", "preview": "yes"}, 400),
+                               ({"prompt": "x", "preview": True, "stream": False}, 400), ({"prompt": "fail 0"}, 500)):
                 status, kind, response = post(port, IMAGES, **{"stream": True, **body})
                 assert (status, kind) == (code, "application/json"), (body, status, response.read())
             first, error = events(port, IMAGES, prompt="fail 1")
