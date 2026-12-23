@@ -835,12 +835,15 @@ json proxy_json(const httplib::Request& request) {
     return body;
 }
 
+// "auto" is the same as naming no device.
+std::string device_value(std::string value) { return value == "auto" ? std::string() : value; }
+
 // The "device" that a request names, in its JSON body, its form or the first message of a WebSocket.
 std::string named_device(const json& fields) {
     const auto found = fields.find("device");
     if (found == fields.end() || found->is_null()) return {};
     if (!found->is_string()) invalid_proxy_input("device must be a string", "see the devices at GET /v1/models");
-    return found->get<std::string>();
+    return device_value(found->get<std::string>());
 }
 
 // The model that a request names, and in `device` the hardware, or "".
@@ -848,7 +851,7 @@ std::string request_model(const httplib::Request& request, std::string* device =
     if (request.method == "GET") {
         if (request.get_param_value_count("model") > 1)
             invalid_proxy_input("multiple model query parameters", "send exactly one model parameter");
-        if (device) *device = request.get_param_value("device");
+        if (device) *device = device_value(request.get_param_value("device"));
         return request.get_param_value("model");
     }
     std::string model;
@@ -856,7 +859,7 @@ std::string request_model(const httplib::Request& request, std::string* device =
         const auto [begin, end] = request.files.equal_range("model");
         if (begin != end && std::next(begin) == end && begin->second.filename.empty())
             model = begin->second.content;
-        if (device && request.has_file("device")) *device = request.get_file_value("device").content;
+        if (device && request.has_file("device")) *device = device_value(request.get_file_value("device").content);
     } else {
         const auto body = proxy_json(request);
         if (const auto value = body.find("model"); value != body.end() && value->is_string())
@@ -2594,12 +2597,20 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
     return pulled;
   };
-  // Where a request runs: the device it names, or the one that serve was started with.
+  // Where a request runs: the device it names, or the one that serve was started with. An explicit --device is a hard
+  // limit, and naming the device that is used anyway means the same copy of the model.
   const auto device_for = [&](const std::string& asked, const Model* model, std::string_view tag = {}) {
-    if (asked.empty()) return select_device(args.device, model, tag);
-    if (iphone::requested(args.device))
-      throw ServeError{400, "this server's models run on the iPhone", "leave out device", "invalid_request"};
-    return chosen_device(asked);
+    auto usual = select_device(args.device, model, tag);
+    if (asked.empty()) return usual;
+    try {
+      // select_device() must not see an iPhone that a request names: it sets the target platform of the process.
+      if (asked == args.device || (!iphone::requested(asked) && select_device(asked).name == usual.name)) return usual;
+      if (!args.device.empty())
+        throw CliError(2, "this server was started with --device " + args.device, "leave out device");
+      return chosen_device(asked);
+    } catch (const CliError& error) {
+      throw ServeError{400, error.what(), error.hint, "invalid_request"};
+    }
   };
   const auto respond = [](httplib::Response& res, const auto& action) {
     try {
@@ -2619,10 +2630,13 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   };
   // With ?device= the models are listed as that device sees them.
   server.Get("/v1/models", [&](const auto& req, auto& res) { respond(res, [&] {
-    const auto asked = req.get_param_value("device");
+    const auto asked = device_value(req.get_param_value("device"));
     std::vector<Device> choices;
     if (!iphone::requested(args.device))
-      for (const auto& choice : device_choices()) choices.push_back(select_device(choice.id));
+      for (const auto& choice : device_choices()) {
+        auto device = select_device(choice.id);
+        if (args.device.empty() || device.name == select_device(args.device).name) choices.push_back(std::move(device));
+      }
     json listing = json::array();
     for (const auto* model : catalog.all()) {
       auto pulled = pulled_precisions(*model);
@@ -2790,7 +2804,8 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
                                                                               httplib::Response& error) {
               std::optional<SelectedRequest> upstream;
               respond(error, [&] {
-                auto pending = select(request, id, asked.empty() ? request.get_param_value("device") : asked, session);
+                auto pending = select(request, id, asked.empty() ? device_value(request.get_param_value("device")) : asked,
+                                      session);
                 upstream = acquire(pending);
               });
               return upstream;
@@ -2859,6 +2874,9 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     respond(res, [&] {
       allow_management(req, "this computer cannot be described", "ask on the server's own computer");
       auto info = system_info(select_device(args.device), home);
+      if (!args.device.empty() && info.contains("devices"))  // a request can name the --device only
+        std::erase_if(info["devices"].get_ref<json::array_t&>(),
+                      [&](const json& one) { return one["id"] != info["device"]["id"]; });
       if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
       json_response(res, 200, info);
     });

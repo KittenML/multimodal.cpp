@@ -159,7 +159,69 @@ std::string command_output(std::string command) {
   return output;
 }
 
+// The GPUs as nvidia-smi lists them: by slot.
+const std::vector<std::string>& smi_uuids() {
+  static const std::vector<std::string> uuids = [] {
+    std::istringstream rows(command_output("nvidia-smi --query-gpu=uuid --format=csv,noheader"));
+    std::vector<std::string> found;
+    for (std::string row; std::getline(rows, row);) {
+      if (row.starts_with("GPU-")) found.push_back(row);
+    }
+    return found;
+  }();
+  return uuids;
+}
+
+// The same GPUs as cuda:N counts them, which is how the CUDA driver, and so every runner, does: the fastest first,
+// unless CUDA_DEVICE_ORDER says otherwise. Empty when the driver cannot be asked.
+const std::vector<std::string>& cuda_uuids() {
+  static const std::vector<std::string> uuids = [] {
+    std::vector<std::string> found;
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for the driver
+    if (const char* order = std::getenv("MULTIMODAL_TEST_CUDA_ORDER")) {
+      std::istringstream ids(order);
+      for (std::string id; std::getline(ids, id, ',');) found.push_back(id);
+      return found;
+    }
+#endif
+    if (smi_uuids().size() < 2) return smi_uuids();  // one GPU has no order, so the driver is left alone
+#if defined(_WIN32)
+    const auto driver = LoadLibraryA("nvcuda.dll");
+    const auto symbol = [&](const char* name) {
+      return driver ? reinterpret_cast<void*>(GetProcAddress(driver, name)) : nullptr;
+    };
+#elif defined(__linux__)
+    void* const driver = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
+    const auto symbol = [&](const char* name) { return driver ? dlsym(driver, name) : nullptr; };
+#else
+    const auto symbol = [](const char*) -> void* { return nullptr; };
+#endif
+    const auto init = reinterpret_cast<int (*)(unsigned)>(symbol("cuInit"));
+    const auto count = reinterpret_cast<int (*)(int*)>(symbol("cuDeviceGetCount"));
+    const auto get = reinterpret_cast<int (*)(int*, int)>(symbol("cuDeviceGet"));
+    const auto uuid = reinterpret_cast<int (*)(unsigned char*, int)>(symbol("cuDeviceGetUuid"));
+    int total = 0;
+    if (!init || !count || !get || !uuid || init(0) != 0 || count(&total) != 0) return found;
+    for (int i = 0, device = 0; i < total; ++i) {
+      unsigned char b[16] = {};
+      if (get(&device, i) != 0 || uuid(b, device) != 0) return std::vector<std::string>{};
+      char text[41];
+      std::snprintf(text, sizeof(text), "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+      found.emplace_back(text);
+    }
+    return found;
+  }();
+  return uuids;
+}
+
 std::string cuda_value(std::string_view field, int index) {
+  // nvidia-smi's row for cuda:N.
+  if (const auto& cards = cuda_uuids(); index >= 0 && index < static_cast<int>(cards.size())) {
+    const auto& slots = smi_uuids();
+    const auto row = std::find(slots.begin(), slots.end(), cards[index]);
+    if (row != slots.end()) index = static_cast<int>(row - slots.begin());
+  }
   std::istringstream rows(command_output("nvidia-smi --query-gpu=" + std::string(field) + " --format=csv,noheader,nounits"));
   std::string row;
   while (std::getline(rows, row)) {
@@ -570,18 +632,19 @@ const std::vector<Choice>& device_choices() {
     const auto build = build_backend();
     const auto set = [](const char* name) { return std::getenv(name) != nullptr; };
     std::vector<Choice> found;
-    // With a list of visible GPUs set, what cuda:N stands for is unknown here, so no GPU is offered by name.
+    // With a list of visible GPUs set, a chosen GPU's runner would get a list that replaces it, so no GPU is offered.
     if (build == "cuda" && !set("CUDA_VISIBLE_DEVICES")) {
-      std::istringstream rows(command_output("nvidia-smi --query-gpu=uuid,memory.total,name --format=csv,noheader,nounits"));
-      for (std::string row; std::getline(rows, row);) {
-        const auto memory = row.find(", "), name = row.find(", ", memory + 2);
-        if (name == std::string::npos) continue;
-        found.push_back({"cuda:" + std::to_string(found.size()), row.substr(name + 2), row.substr(0, memory),
-                         std::atof(row.c_str() + memory + 2) / 1024});
+      const auto& cards = cuda_uuids();
+      for (int i = 0; i < static_cast<int>(cards.size()); ++i) {
+        const Device device{"cuda", "CUDA", "cuda:" + std::to_string(i), i};
+        const auto memory = cuda_memory(i);
+        found.push_back({device.name, hardware_name(device), cards[i], memory ? memory->total : 0});
       }
     }
 #ifdef __linux__
-    if (const auto hip = build == "rocm" && !set("HIP_VISIBLE_DEVICES") && !set("ROCR_VISIBLE_DEVICES") ? open_hip() : nullptr) {
+    const bool rocm = build == "rocm" && !set("HIP_VISIBLE_DEVICES") && !set("ROCR_VISIBLE_DEVICES") &&
+                      !set("CUDA_VISIBLE_DEVICES") && !set("GPU_DEVICE_ORDINAL");
+    if (const auto hip = rocm ? open_hip() : nullptr) {
       const auto count = reinterpret_cast<int (*)(int*)>(dlsym(hip, "hipGetDeviceCount"));
       for (int i = 0, total = 0; count && count(&total) == 0 && i < total; ++i) {
         const Device device{"rocm", "ROCm", "rocm:" + std::to_string(i), i};
@@ -607,11 +670,9 @@ Device chosen_device(const std::string& requested) {
     for (const auto& choice : choices) ids.push_back(choice.id);
     throw CliError(2, "this computer has no device '" + requested + "'", "use " + joined(ids, " or "));
   }
-  // Not every runner takes a GPU's number, and CUDA counts the fastest GPU first while nvidia-smi, which names them,
-  // counts by slot. So the runner sees the chosen GPU only; GPU 0 of equal cards is where it goes by itself.
-  const bool equal = std::all_of(choices.begin(), choices.end() - 1,  // the last one is the processor
-                                 [&](const Choice& choice) { return choice.name == choices.front().name; });
-  if (device.backend != "cpu" && (device.index > 0 || !equal)) device.visible = found->uuid;
+  // A runner goes to the first GPU by itself. Another GPU is the only one its runner sees, because the video runners
+  // take no GPU number.
+  if (device.backend != "cpu" && device.index > 0) device.visible = found->uuid;
   return device;
 }
 
