@@ -235,10 +235,16 @@ class Instance final : public vc::ModelInstance {
         const auto part = [&](size_t i) {
           return std::span<const float>(pcm).subspan(chunks[i].begin, chunks[i].end - chunks[i].begin);
         };
-        // A beam search or word timing transcribes chunk by chunk. Word times count each chunk's whole 10 ms frames
-        // from the start, as the publisher's processor does.
-        const bool one_by_one = job.beams > 1 || words;
-        for (size_t i = 0, offset = 0; job.align_text.empty() && one_by_one && i < chunks.size() && !cancelled(); ++i) {
+        // Word times count each chunk's whole 10 ms frames from the start, as the publisher's processor does.
+        std::vector<int> offsets(chunks.size());
+        for (size_t i = 1; i < chunks.size(); ++i) {
+          offsets[i] = offsets[i - 1] + static_cast<int>(part(i - 1).size() / 160);
+        }
+        const auto time_words = [&](size_t i, const mm_cohere_asr::TimingScores& scores) {
+          timings[i] = timing_json(model_.time_words(texts[i], job.language, scores), offsets[i]);
+        };
+        const bool one_by_one = job.beams > 1;
+        for (size_t i = 0; job.align_text.empty() && one_by_one && i < chunks.size() && !cancelled(); ++i) {
           std::function<void(std::string_view)> progress;
           if (job.partial) {
             progress = [&](std::string_view decoded) {
@@ -249,14 +255,12 @@ class Instance final : public vc::ModelInstance {
           mm_cohere_asr::TimingScores scores;
           texts[i] = model_.run(part(i), job.language, job.mode, job.beams, cancelled, progress,
                                 words ? &scores : nullptr);
-          if (words) {
-            timings[i] = timing_json(model_.time_words(texts[i], job.language, scores), static_cast<int>(offset));
-          }
-          offset += part(i).size() / 160;
+          if (words) time_words(i, scores);
           done[i] = true;
           publish();
         }
-        constexpr auto group = mm_cohere_asr::Transcriber::kBatchChunks;
+        size_t group = mm_cohere_asr::Transcriber::kBatchChunks;
+        std::vector<mm_cohere_asr::TimingScores> scores(words ? std::min(group, chunks.size()) : 0);
         for (size_t first = 0, size = 0; job.align_text.empty() && !one_by_one && first < chunks.size() && !cancelled();
              first += size) {
           size = job.partial && first == 0 ? 1 : std::min(group, chunks.size() - first);
@@ -264,10 +268,21 @@ class Instance final : public vc::ModelInstance {
           for (size_t i = first; i < first + size; ++i) parts.push_back(part(i));
           const auto text = [&](size_t chunk, std::string_view decoded, bool final) {
             texts[first + chunk] = decoded;
+            if (words && final) time_words(first + chunk, scores[chunk]);
             done[first + chunk] = done[first + chunk] || final;
             if (first + chunk == published) publish();
           };
-          const auto finals = model_.run_chunks(parts, job.language, job.mode, cancelled, text, job.partial);
+          std::vector<std::string> finals;
+          try {
+            finals = model_.run_chunks(parts, job.language, job.mode, cancelled, text, job.partial,
+                                       std::span(scores).first(words ? size : 0));
+          } catch (const mm_cohere_asr::OutOfMemory&) {
+            // A device too full for a group may still have room for one chunk at a time.
+            if (size == 1) throw;
+            group = 1;
+            size = 0;
+            continue;
+          }
           for (size_t i = 0; i < finals.size(); ++i) {
             texts[first + i] = finals[i];
             done[first + i] = true;

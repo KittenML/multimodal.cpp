@@ -51,6 +51,10 @@ case "$backend" in
     ;;
   *) printf 'unsupported GGML TTS backend %s\n' "$backend" >&2; exit 2 ;;
 esac
+# Set by the Linux ARM64 package recipe: with the build machine's SVE or i8mm, libaudiocpp stops on a Raspberry Pi 5.
+if [[ -n ${MM_GGML_TTS_ARM_ARCH:-} ]]; then
+  flags+=(-DENGINE_ENABLE_NATIVE_CPU=OFF "-DGGML_CPU_ARM_ARCH=$MM_GGML_TTS_ARM_ARCH")
+fi
 
 mkdir -p "$destination/lib" "$destination/include"
 prefix=$(cd "$destination" && pwd)

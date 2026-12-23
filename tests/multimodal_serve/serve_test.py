@@ -749,6 +749,98 @@ def crash(router):
     print("Runner exited 42 during load. Router returned 503 with hint and stayed healthy")
 
 
+def stuck(router):
+    def clip(prompt):
+        return expect_ok(router.request(CLIPS, {"model": "ltx", "prompt": prompt}))
+
+    def sent():
+        path = router.state / f"request-{RUNNERS['ltx']}"
+        return [line.split("\t")[1] for line in path.read_text().splitlines()] if path.exists() else []
+
+    def wait_until(done):
+        deadline = time.monotonic() + 5
+        while not done():
+            assert time.monotonic() < deadline, (sent(), router.starts("ltx"))
+            time.sleep(0.02)
+
+    @contextmanager
+    def steps():
+        router.request("/v1/models/unload", {"model": "ltx"})  # a runner that repeats a clip does not get stuck again
+        runs = sent().count("stuck stream")
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+            conn.request("POST", "/v1/generate", json.dumps({"model": "ltx", "prompt": "stuck stream", "params": {"stream": True}}),
+                         {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.read(13) == b"data: first\n\n" and sent().count("stuck stream") == runs + 1
+            yield response
+
+    # The runner ends with the code for stuck GPU work: a new one answers the same request, and the queue goes on.
+    first = clip("say hello")
+    with ThreadPoolExecutor(2) as pool:
+        (router.state / "hold-start").touch()
+        repeated = pool.submit(clip, "stuck once")
+        wait_until(lambda: len(router.starts("ltx")) == 2)
+        queued = pool.submit(clip, "queued")
+        time.sleep(0.3)
+        assert not queued.done() and "queued" not in sent(), sent()
+        (router.state / "hold-start").unlink()
+        repeated, queued = repeated.result(), queued.result()
+    assert repeated["request"]["prompt"] == "stuck once" and repeated["port"] == queued["port"] != first["port"]
+    assert sent() == ["say hello", "stuck once", "stuck once", "queued"], sent()
+    assert "got stuck" in router.log.read_text(), router.log.read_text()
+    # Only once, and only for this code.
+    for prompt, runs in (("stuck always", 2), ("stuck otherwise", 1)):
+        before = len(router.starts("ltx"))
+        expect_error(router.request(CLIPS, {"model": "ltx", "prompt": prompt}), 503)
+        assert sent().count(prompt) == runs, (prompt, sent())
+        clip("next")
+        assert len(router.starts("ltx")) == before + runs, (prompt, router.starts("ltx"))
+    # Not for a client that has gone.
+    before = len(router.starts("ltx"))
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("POST", CLIPS, json.dumps({"model": "ltx", "prompt": "stuck later"}),
+                     {"Content-Type": "application/json"})
+        wait_until(lambda: "stuck later" in sent())
+    (router.state / "release").touch()
+    wait_until(lambda: not router.healthy(router.starts("ltx")[-1]))
+    clip("next")
+    assert sent().count("stuck later") == 1 and len(router.starts("ltx")) == before + 1, (sent(), router.starts("ltx"))
+    # A client that gets the steps as events, like the local page, gets the new runner's events after the first ones.
+    with steps() as response:
+        assert response.read() == b"data: first\n\ndata: last\n\n"
+    clip("next")
+    assert len(router.starts("ltx")) == before + 3, router.starts("ltx")
+    # One that leaves while the old runner ends gets no new runner.
+    warnings = router.log.read_text().count("got stuck")
+    with steps():
+        time.sleep(0.3)
+    clip("next")
+    assert router.log.read_text().count("got stuck") == warnings, router.log.read_text()
+    assert "stopped during the answer" not in str(router.request("/v1/requests")), "a repeated clip is no failure"
+    # If there can be no new runner, the last event says why.
+    with steps() as response:
+        (router.files / WEIGHTS["ltx"]).unlink()
+        event = json.loads(response.read().removeprefix(b"data: "))
+    assert event["type"] == "error" and event["error"]["message"] and event["error"]["hint"], event
+    listed(router, event["error"]["message"])
+    router.pull_fixture("ltx")
+    clip("next")
+    # `multimodal run` sends its request again, too.
+    path, runs = router.catalog / "ltx.json", sent().count("stuck once")
+    manifest = json.loads(path.read_text())
+    manifest["precisions"]["q8_0"]["files"] = []
+    path.write_text(json.dumps(manifest))
+    run = subprocess.run([str(router.cli), "run", "ltx", "stuck once", "-o", str(router.state / "a.mp4")],
+                         stderr=subprocess.PIPE, text=True, timeout=20, **router.start)
+    assert "got stuck" in run.stderr and sent().count("stuck once") == runs + 2, run.stderr
+    # Ctrl-C during a repeat ends the server as usual.
+    with steps():
+        time.sleep(0.3)
+        router.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        assert router.process.wait(timeout=5) == 130
+    print("A stuck runner was replaced once, also in a stream, and the queue went on; no repeat for other exits or a closed client")
+
+
 def recover_load(router):
     first = speech(router)
     second = expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
@@ -1452,6 +1544,7 @@ def main():
         "overload": (overload, [], {"queue_limit": 24}),
         "trust": (trust, [], {}),
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
+        "stuck": (stuck, [], {}),
         "oom_retry": (recover_load, [], {"pressure": "oom"}),
         "exit_retry": (recover_load, [], {"pressure": "exit"}),
         "voices_disabled": (voices_disabled, ["--models", "whisper"], {}),
