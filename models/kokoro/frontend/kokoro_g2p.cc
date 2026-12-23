@@ -33,6 +33,7 @@
 #include "../../../core/src/registry/json_lite.h"
 #include "../gguf_pack.h"
 #include "engine/models/kokoro_tts/g2p_multilingual.h"
+#include "phonemes.h"
 
 namespace {
 
@@ -103,6 +104,18 @@ void send(FILE* f, const std::string& body) {
   std::fflush(f);
 }
 
+// The sounds that the model knows.
+std::string vocabulary(const std::string& pack) {
+  std::string err, out;
+  auto g = mm_kokoro::Gguf::open(pack, &err);
+  std::string_view bytes;
+  vc::json::Value config;
+  if (g && g->file("config.json", &bytes) && vc::json::parse(bytes, &config, &err))
+    if (const auto* vocab = config.get("vocab"))
+      for (const auto& sound : vocab->obj) out += sound.first;
+  return out;
+}
+
 // Writes the GGUF's embedded g2p/ and unidic/ files once into a per-pack cache directory.
 std::filesystem::path extract(const std::string& pack) {
   std::string err;
@@ -168,9 +181,10 @@ int main(int argc, char** argv) {
   _setmode(_fileno(proto), _O_BINARY);
 #endif
   std::filesystem::path root;
+  std::string vocab;
   try {
     for (int i = 1; i + 1 < argc; i += 2) {
-      if (!std::strcmp(argv[i], "--pack")) root = extract(argv[i + 1]);
+      if (!std::strcmp(argv[i], "--pack")) root = extract(argv[i + 1]), vocab = vocabulary(argv[i + 1]);
       else if (!std::strcmp(argv[i], "--root")) root = argv[i + 1];
     }
     if (root.empty()) throw std::runtime_error("usage: kokoro-g2p --pack kokoro.gguf | --root DIR");
@@ -220,7 +234,9 @@ int main(int argc, char** argv) {
       auto flush = [&] {
         const std::u32string t = trim(u32(para));
         para.clear();
-        if (!t.empty()) chunk(u32(g2p.phonemize(u8(t), lang)), &chunks);
+        if (!t.empty())
+          chunk(u32(mm_kokoro::phonemize(u8(t), lang, vocab, [&](const std::string& part) { return g2p.phonemize(part, lang); })),
+                &chunks);
       };
       for (size_t i = 0; i < text.size(); ++i) {  // paragraphs: split on runs of newlines
         if (text[i] == '\n') {

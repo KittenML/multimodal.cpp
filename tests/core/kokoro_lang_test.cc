@@ -1,5 +1,6 @@
 // Kokoro request languages (models/kokoro/backend.h): tags, primary subtags and one-letter codes map to voice codes.
 #include "../../models/kokoro/backend.h"
+#include "../../models/kokoro/frontend/phonemes.h"
 #include "mm_test.h"
 
 using mm_kokoro::language_label;
@@ -24,6 +25,11 @@ TEST(sentence_lines_leave_abbreviations_alone) {
                           "Leeds vs. York.", "It costs 3.5 dollars, approx. 4 euros.", "Wait... what?"})
     CHECK(sentence_lines(one) == one);
   CHECK(sentence_lines("\u96e8\u3002\u98a8\u3002") == "\u96e8\u3002\n\u98a8\u3002");
+  CHECK(sentence_lines("[Yahoo! Inc](/jəˈhuː/) grew. [Al. Bo](/ˈæl. ˈboʊ/) left. [So!] It ends.") ==
+        "[Yahoo! Inc](/jəˈhuː/) grew.\n[Al. Bo](/ˈæl. ˈboʊ/) left.\n[So!]\nIt ends.");
+  CHECK(sentence_lines("[好。](/xˈAʊ/)很好。[नमस्ते।](/nəməsteː/) आप। ठीक") == "[好。](/xˈAʊ/)很好。\n[नमस्ते।](/nəməsteː/) आप।\nठीक");
+  CHECK(sentence_lines("See [our pricing](/pricing). It is cheap. [A long note. It goes on.] He [met. So") ==
+        "See [our pricing](/pricing).\nIt is cheap.\n[A long note.\nIt goes on.]\nHe [met.\nSo");
 }
 
 TEST(stream_pieces_start_small_and_are_ready_in_time) {
@@ -43,5 +49,39 @@ TEST(stream_pieces_start_small_and_are_ready_in_time) {
   // A line with nothing to say, such as "---", changes nothing.
   CHECK((stream_pieces({{}, {a, a}, {}, {b}}) == stream_pieces({{a, a}, {b}})));
   CHECK(stream_pieces({}).empty() && stream_pieces({{}, {}}).empty());
+}
+
+TEST(a_marked_word_gets_the_given_sounds) {
+  std::string asked;
+  const auto espeak = [&](const std::string& text) {  // like the real one: a word sounds different at the end
+    asked += "|" + text;
+    std::string out = text;
+    for (const auto& [from, to] : {std::pair{"zaviby", "zˈævɪbi"}, {"to akabiki", "tʊ akabiki"}, {"akabiki", "ˌækəbˈiki"}, {"Zavibee", "zˈævɪbi"}, {"to ", "tə "}, {"to", "tu"}, {"('", "( '"}})
+      for (size_t at = 0; (at = out.find(from, at)) != std::string::npos; at += std::string(to).size())
+        out.replace(at, std::string(from).size(), to);
+    return out;
+  };
+  const auto say = [&](const std::string& text, const std::string& lang = "a", const std::string& vocab = "") {
+    asked.clear();
+    return mm_kokoro::phonemize(text, lang, vocab, espeak);
+  };
+  CHECK(say("go to [Oz](/ˈɑz/), to [Rome](/ɹˈOm/), to [Oz](/ɑz/)") == "go tʊ ˈɑz, tə ɹˈOm, tʊ ɑz");
+  CHECK(say("[a](/ˈbʌtn̩/) [b](/ˈmɪɫk/) [c](/ˈwɔːtə(r)/)", "b") == "bˈʌtᵊn mˈɪlk wˈɔːtəɹ");
+  CHECK(say("zaviby, [a](/b/)") == "zˈævɪbi,  b ");  // the made-up word itself
+  CHECK(say("Zavibee, [a](/b/)") == "zˈævɪbi,  b ");
+  CHECK(say("go to Rome") == "go tə Rome" && asked == "|go to Rome");
+  CHECK(say("go to [Worcester](/wˈʊstəɹ/) now") == "go tə wˈʊstəɹ now");
+  CHECK(say("[Worcester](/ˈwʊs.tɚ/)'s end, [Joe](/dʒoʊ/)!") == "wˈʊstəɹ's end, ʤO!");  // as dictionaries write it
+  CHECK(say("[a](/ɡiːk/)") == "ɡik" && say("[a](/giːk/)", "b") == "ɡiːk" && say("[a](/peɪro/)", "e") == "peɪro");
+  CHECK(say("[a](/ˌstɹɔːˈbɛɹi ˈdʒæm ˈtst/)") == "stɹˌɔbˈɛɹi ʤˈæm ˈtst");
+  CHECK(say("你好[Kitten](/kˈɪtən/)吗", "z") == "你好 kˈɪtən 吗");
+  for (const char* text : {"[1] go", "[a](https://b.c/d)", "a [b] (/c/)", "[](/c/)", "](/c/)", "[a](//)", "[a](/b", "[a](/b/", "[Step 1](/step-1/)"}) CHECK(say(text) == espeak(text));
+  CHECK(say("[a](/ab/)", "a", "abc") == "ab");
+  CHECK(say("[a [b](/c/)") == "[a c" && say("[" + std::string(40000, 'a') + "](/c/)") == "c");
+  bool refused = false;
+  try { say("go [a](/añ/)", "a", "abc"); } catch (const std::exception& e) {
+    refused = std::string(e.what()) == "Kokoro has no sound \"ñ\" for [a](/añ/)";
+  }
+  CHECK(refused);
 }
 TEST_MAIN
