@@ -292,6 +292,11 @@ class RunnerPool {
         const int index = device.visible.empty() ? device.index : 0;  // a runner that sees one GPU counts it as 0
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
+        // A GPU runner that takes several requests computes them together, or encodes the next prompt while it computes an
+        // image. On a CPU a speech model works on one request at a time.
+        slot.seats = model.kind == "image" || device.backend != "cpu" ? entry.value("max_inflight", 1) : 1;
+        // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
+        if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
         if (options_.threads) set_threads(entry, options_.threads);
         set_offload(entry, offload, device);
         // MiniMax-H3 fills the free memory of its device, and takes a budget. Not operator[] on a model without options: it
@@ -319,9 +324,6 @@ class RunnerPool {
         options.files_dir = files_dir_;
         options.files = precision.files;
         const auto backend = entry.value("backend", "");
-        // A GPU runner that takes several requests computes them together, or encodes the next prompt while it computes an
-        // image. On a CPU a speech model works on one request at a time.
-        slot.seats = model.kind == "image" || device.backend != "cpu" ? entry.value("max_inflight", 1) : 1;
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
               ? "ROCm" + std::to_string(index) : device.backend;

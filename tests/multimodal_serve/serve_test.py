@@ -151,7 +151,7 @@ class Mirror(ThreadingHTTPServer):
 
 class Router:
     def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
-                 mirror=False, gpus=False):
+                 configured="flux", mirror=False, gpus=False):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -165,7 +165,7 @@ class Router:
             manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": []}
             path.write_text(json.dumps(manifest))
         if server_config is not None:
-            path = self.catalog / "flux.json"
+            path = self.catalog / f"{configured}.json"
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["server_config"].update(server_config)
             path.write_text(json.dumps(manifest))
@@ -593,6 +593,14 @@ def two_seats(router):
             request.result(timeout=4)
     assert len(router.starts("flux")) == 1
     print("The runner had two requests at once and the third one waited")
+
+
+def recording_seats(router):
+    """serve counts requests and the runner recordings: one request brings up to 16, and they must not wait there."""
+    expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
+    config = next((router.home / "runners").glob("*whisper*.json"))
+    assert json.loads(config.read_text())["models"][0]["max_inflight"] == 32, config.read_text()
+    print("The runner takes every recording of its requests")
 
 
 def devices_seats(router):
@@ -1602,6 +1610,7 @@ def main():
         "streaming": (streaming, [], {}),
         "queue": (queue, [], {}),
         "two_seats": (two_seats, [], {"server_config": {"max_inflight": 2}}),
+        "recording_seats": (recording_seats, [], {"server_config": {"max_inflight": 2}, "configured": "whisper"}),
         "overload": (overload, [], {"queue_limit": 24}),
         "trust": (trust, [], {}),
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
