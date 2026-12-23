@@ -104,6 +104,6 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 ## Precisions and memory
 
-`f32` is the default. CPU, CUDA and ROCm also offer `bf16`, `f16`, `q4_k` and `f32-multilingual`. The default uses about 1.7 GB of host memory on CPU, 1.7 GB of device memory on CUDA and ROCm, or 0.95 GB of process memory on Metal.
+`f32` is the default. CPU, CUDA and ROCm also offer `bf16`, `f16`, `q4_k` and `f32-multilingual`. The default uses about 1.7 GB of host memory on CPU, up to 4.4 GB of device memory on CUDA and about 9.6 GB on ROCm, or 0.95 GB of process memory on Metal.
 
 For Japanese, use the multilingual pack (`f32-multilingual`) with MeCab (`sudo apt install libmecab2` on Ubuntu or Debian). See the [Android](../hardware/android.md) and [iPhone](../hardware/iphone.md) guides and [build from source](../build.md#model-builds).

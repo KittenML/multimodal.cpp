@@ -20,6 +20,30 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def check_gpu_packages(manifests, packaging, sources):
+    """What the catalog offers on a GPU needs a GPU runner with that plugin in the package, not only the CPU runner."""
+    systems = {"linux-x64": "linux-x86_64", "macos-arm64": "darwin-arm64", "windows-x64": "windows"}
+    for package, fallback in packaging["cpu_fallbacks"].items():
+        system, backend = package.rsplit("-", 1)
+        for model, manifest in ((manifest["id"], manifest) for manifest in manifests.values()):
+            for tag, precision in manifest["precisions"].items():
+                platforms = precision.get("backend_platforms", {}).get(backend)
+                if backend not in precision["backends"] or platforms and systems[system] not in platforms:
+                    continue
+                runner = precision.get("runner", manifest["runner"])
+                recipe = packaging["platforms"][package].get(runner)
+                if recipe is None:
+                    if runner in packaging["platforms"][fallback]:
+                        raise ValueError(f"{model}:{tag}: {package} has only the CPU runner {runner!r}")
+                    continue  # The CLI refuses a model without any runner.
+                config = precision["server_config"]
+                plugin = {**config, **config.get("$backend", {}).get(backend, {})}.get("plugin") or config["name"]
+                built = next(step.partition("=")[2] for step in recipe["configure"] if step.startswith("-DMM_MODELS="))
+                files = [file for name in built.split(";") if name != "stub" for file in (sources / name).rglob("*.cc")]
+                if files and not any(f'"{plugin}"' in file.read_text(encoding="utf-8") for file in files):
+                    raise ValueError(f"{model}:{tag}: runner {runner!r} of {package} has no plugin {plugin!r}")
+
+
 def check_manifests(manifests, checksums, runners_path):
     names = set()
     if runners_path.is_file():
@@ -97,6 +121,9 @@ def check_manifests(manifests, checksums, runners_path):
             for file in precision.get("sha256_sidecars", []):
                 if file not in precision["files"]:
                     raise ValueError(f"{model}:{tag}: checksum sidecar refers to an unlisted file {file}")
+
+    if runners is not None:
+        check_gpu_packages(manifests, packaging, runners_path.parents[1] / "models")
 
     print(f"Checked {len(manifests)} manifests for unique model IDs and aliases and pinned SHA-256 entries.")
     if runners is not None:

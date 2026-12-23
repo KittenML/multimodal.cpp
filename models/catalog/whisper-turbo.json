@@ -76,6 +76,7 @@
       "default_on": [],
       "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-bf16.gguf"],
       "memory_gb": 0.0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.5, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.5, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "whisper-turbo",
         "backend": "multimodal",
@@ -99,7 +100,7 @@
       "memory_gb_source": "estimate",
       "memory_by_backend": {
         "cuda": {
-          "memory_gb": 2.265625,
+          "memory_gb": 2.5,
           "memory_gb_source": "measured"
         },
         "metal": {
@@ -127,6 +128,7 @@
       "default_on": [],
       "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q8_0.gguf"],
       "memory_gb": 0.0,
+      "memory_by_backend": {"cuda": {"memory_gb": 1.8, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.8, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "whisper-turbo",
         "backend": "multimodal",
@@ -147,6 +149,7 @@
       "default_on": [],
       "files": ["Whisper-Large-v3-Turbo-GGUF/whisper-large-v3-turbo-q4_k.gguf"],
       "memory_gb": 0.0,
+      "memory_by_backend": {"cuda": {"memory_gb": 1.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.4, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "whisper-turbo",
         "backend": "multimodal",

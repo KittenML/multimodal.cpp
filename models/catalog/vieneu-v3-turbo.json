@@ -75,6 +75,7 @@
         "VieNeu-TTS-v3-Turbo-GGUF/rocm/tokenizer.json"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 3.6, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "vieneu-v3-turbo",
         "backend": "multimodal",
