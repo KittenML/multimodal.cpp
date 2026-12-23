@@ -68,9 +68,11 @@ struct TtsParams {
   static Error parse(const json& body, TtsParams* out, size_t max_input_chars);
 };
 
-// Cuts a text at its "[pause:1.5s]" marks: the parts with words in them, and the seconds of silence before each part and
-// after the last. Both stay empty for a text without a mark.
-Error split_pauses(const std::string& text, std::vector<AudioPiece>* parts, std::vector<double>* pauses);
+// Cuts a text at its "[pause:1.5s]" and "[voice:af_bella]" marks: the parts with words in them, the seconds of silence
+// before each part and after the last, and the voice of each part, which is `voice` before the first voice mark. All stay
+// empty for a text without a mark.
+Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
+                  std::vector<std::string>* voices);
 
 struct AsrParams {
   std::string model, language, prompt, request_id;

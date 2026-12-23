@@ -120,6 +120,8 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
 
 `[pause:1.5s]` or `[pause:500ms]` in `input` leaves that much silence, on top of the pause that the model makes at the end of a sentence. The model speaks the text before and after it as two texts, and between them it can answer other requests that wait. A pause can be at most 60 seconds long, and all pauses of a text at most 10 minutes. It works for every speech model on this route, not over WebSocket.
 
+`[voice:am_michael]` in `input` changes the voice for the words after it, up to the next such mark. `voice` reads what comes before the first one. It works on this route for every model with voices of its own. An unknown voice gets a 400 before any sound is made. Saved voices cannot be named this way.
+
 ## POST /v1/audio/transcriptions
 
 Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio. A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address.

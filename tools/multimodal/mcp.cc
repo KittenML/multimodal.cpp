@@ -45,7 +45,7 @@ const std::vector<Tool>& tools() {
   static const json prompt = field("string", "What to make, in a sentence or more.");
   static const std::vector<Tool> list{
       {"speak", "speech", ".wav", "Read a text aloud and save it as a sound file.", "text",
-       {{"text", field("string", "The words to say. [pause:1.5s] leaves a pause.")},
+       {{"text", field("string", "The words to say. [pause:1.5s] leaves a pause, and [voice:NAME] changes the voice for the words after it.")},
         {"voice", field("string", "A voice of the model. list_models shows them.")}}},
       {"transcribe", "transcription", "", "Write down what is said in a recording. Returns the text.", "audio",
        {{"audio", field("string", "Path of the recording: WAV, MP3, FLAC, M4A, OGG, Opus or AAC.")}}},

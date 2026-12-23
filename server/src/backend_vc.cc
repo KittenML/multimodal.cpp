@@ -356,7 +356,11 @@ class VcBackend final : public Backend {
       }
     }
     auto req = std::make_shared<Req>();
-    if (Error e = split_pauses(p.input, &req->pieces, &req->pauses)) return e;
+    if (Error e = split_marks(p.input, p.voice, &req->pieces, &req->pauses, &req->voices)) return e;
+    for (const auto& voice : req->voices) {
+      mm_voice_id known = 0;
+      if (Error e = voice_id(voice, &known)) return e;
+    }
     req->self = this;
     req->sink = std::move(sink);
     req->chars = p.input.size();
@@ -564,9 +568,10 @@ class VcBackend final : public Backend {
     uint64_t handle = 0;               // the first piece's id, which the host cancels by
     std::optional<int32_t> cancelled;  // guarded by VcBackend::mu_
     std::mutex submitting;             // held until a piece's id is known, so that the next one waits for it
-    // A text with pauses is spoken the same way, part by part.
+    // A text with pauses or several voices is spoken the same way, part by part.
     TtsParams speech;
     std::vector<double> pauses;        // the silence before each part, and after the last
+    std::vector<std::string> voices;   // of each part
     double wait = 0;                   // the silence that comes before the next sound
     std::string held;                  // the sound of all parts, if the client wants it at once
     double offset_s = 0;               // where the running piece starts
@@ -725,7 +730,10 @@ class VcBackend final : public Backend {
 
   Error submit_piece(const std::shared_ptr<Req>& req, uint64_t* handle) {
     std::lock_guard<std::mutex> turn(req->submitting);
-    if (req->tts) req->wait += req->pauses[req->next];
+    if (req->tts) {
+      req->wait += req->pauses[req->next];
+      req->speech.voice = req->voices[req->next];
+    }
     const auto [begin, end] = req->pieces[req->next++];
     if (req->tts) return submit_text(req, req->speech, std::string_view(req->speech.input).substr(begin, end - begin), handle);
     req->offset_s = double(begin) / 16000;
