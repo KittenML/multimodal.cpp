@@ -1688,6 +1688,14 @@ public:
         return address.empty() || loopback_address(address);
     }
 
+    // `run` connects to 127.0.0.1: at [::1] alone, another program could hold the same port there.
+    bool ipv4_loopback_listener() const {
+        std::string address;
+        int port = 0;
+        wire::get_local_ip_and_port(svr_sock_, address, port);
+        return address == "127.0.0.1";
+    }
+
     void stop() {
         std::lock_guard lock(mutex_);
         if (svr_sock_ != INVALID_SOCKET) httplib::Server::stop();
@@ -3118,7 +3126,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   // `multimodal run` on this computer finds the server by this file. The lock shows that the server still runs.
   std::shared_ptr<void> running;
   fs::path listing;
-  if (local_only) {
+  if (server.ipv4_loopback_listener()) {
     try {
       const auto stem = home / "serve" / std::to_string(args.port);
       DownloadOptions wait;
