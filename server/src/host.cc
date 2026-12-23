@@ -312,6 +312,10 @@ std::unique_ptr<Host> Host::create(const json& config, std::string* err) {
 
 Host::~Host() { shutdown(); }
 
+void Host::share_device(bool shared) {
+  for (auto& [name, model] : models_) model->backend->share_device(shared);
+}
+
 void Host::shutdown() {
   if (stop_.exchange(true)) return;
   draining_ = true;

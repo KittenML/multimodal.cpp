@@ -232,7 +232,7 @@ index a76af84..8a60e4c 100644
 +        while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_seq_cst) == n_passed) {
 +            ggml_cond_wait(&tp->cond, &tp->mutex);
 +        }
-+        atomic_fetch_sub_explicit(&tp->n_barrier_asleep, 1, memory_order_seq_cst);
++        atomic_fetch_add_explicit(&tp->n_barrier_asleep, -1, memory_order_seq_cst); // Visual Studio has no fetch_sub here
 +        ggml_mutex_unlock_shared(&tp->mutex);
      }
  

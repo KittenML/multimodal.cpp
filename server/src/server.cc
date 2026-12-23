@@ -633,6 +633,15 @@ void HttpSession::route() {
     if (!authorized()) return;
     generate_media(path == "/v1/clips" ? "video" : "image", path == "/v1/images/edits");
 #endif
+  } else if (path == "/v1/device" && method == http::verb::post) {  // from `multimodal serve`: Backend::share_device
+    route_ = "device";
+    if (!authorized()) return;
+    const auto body = json::parse(req_.body(), nullptr, false);
+    const auto shared = body.is_object() ? body.find("shared") : body.end();
+    if (shared == body.end() || !shared->is_boolean())
+      return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request", "expected {\"shared\": true or false}", "shared"));
+    srv_.host->share_device(shared->get<bool>());
+    send_simple(http::status::ok, "application/json", R"({"status":"ok"})");
   } else {
     route_ = "other";
     send_error(vc::Error::make(MM_ERR_MODEL_NOT_FOUND, 404, "not_found", "unknown route " + path));
