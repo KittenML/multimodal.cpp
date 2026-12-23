@@ -138,6 +138,7 @@ int main(int argc, char** argv) {
     if (!dir) throw std::runtime_error("missing MM_SERVE_TEST_STATE");
     const fs::path state(dir);
     std::ofstream(state / ("start-" + id), std::ios::app) << port << '\n';
+    if (const char* keep = std::getenv("ED_LTX_KEEP_LOADED")) std::ofstream(state / "keep-loaded") << keep;
     while (fs::exists(state / "hold-start") && !fs::exists(state / "stop"))
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     const char* crash = std::getenv("MM_SERVE_TEST_CRASH");

@@ -154,9 +154,12 @@ int main(int argc, char** argv) {
         {"ED_LTX_COMPACT_MODULATION", "1"},
         {"ED_LTX_FUSED_DIT", "auto"},
     });
-    for (const auto* tag : {"q4_k", "q8_0", "bf16"})
+    require(mm::runner_environment(ltx_q4, "cuda", path) == cuda_env,
+            "LTX CUDA runner environment should keep the denoiser on the GPU between steps and use the fused one");
+    cuda_env.insert({"ED_LTX_KEEP_LOADED", "1"});
+    for (const auto* tag : {"q8_0", "bf16"})
       require(mm::runner_environment(ltx.precisions.at(tag), "cuda", path) == cuda_env,
-              "LTX CUDA runner environment should keep the denoiser on the GPU between steps and use the fused one");
+              "LTX Q8_0 and BF16 should also keep every part loaded on a card that can hold them");
 #ifndef _WIN32
     setenv("ED_LTX_FUSED_DIT", "0", 1);
     require(mm::runner_environment(ltx_q8, "cuda", path).at("ED_LTX_FUSED_DIT") == "0",

@@ -21,7 +21,7 @@ if(WIN32)
 endif()
 mm_target(mm_serve_fake_runner)
 
-foreach(case routing idle lru budget oversize streaming queue overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled ps_stop ps_stop_zero ps_stop_loading ps_other_server image_form)
+foreach(case routing idle lru budget oversize keep_alone keep_shared streaming queue overload trust crash oom_retry exit_retry websocket websocket_deferred voices_disabled voices_unpulled ps_stop ps_stop_zero ps_stop_loading ps_other_server image_form)
   add_test(NAME mm_serve_${case}
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/serve_test.py" ${case}
       "$<TARGET_FILE:multimodal>" "$<TARGET_FILE:mm_serve_fake_runner>"

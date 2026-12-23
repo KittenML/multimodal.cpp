@@ -330,6 +330,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # When every part fits, the text encoder and the VAEs come from the mapped files with the first clip, through the
     # threaded uploader, and stay. Start to first clip 18.1 -> 15.3 s on an H100, and no second copy in host memory.
     patches+=(edge_ltx_staged_start.patch)
+    # The catalog's memory limit for q8_0 (23.3 GiB) is meant for 24 GB cards. With ED_LTX_KEEP_LOADED=1 it no longer holds on
+    # a card that can hold every part, 0 never keeps every part loaded.
+    patches+=(edge_ltx_large_card.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
