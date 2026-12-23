@@ -190,6 +190,7 @@ class CpuInstance final : public vc::ModelInstance {
     // output does not depend on concurrency or on the pool size (checked: tools/check_exact.py, 1 vs 5 threads).
     out->caps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_SEGMENT_TIMESTAMPS | MM_CAP_BATCH_INVARIANT;
     out->sample_rate = kRate;
+    out->max_audio_s = int32_t(max_samples_ / kRate);
     out->precision_tier = MM_TIER_X;
   }
 

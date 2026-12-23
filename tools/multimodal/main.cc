@@ -4,6 +4,7 @@
 #include "iphone.h"
 #include "request.h"
 #include "runner.h"
+#include "voices.h"
 #include "android.h"
 
 #ifdef MM_HAVE_SERVE
@@ -97,7 +98,7 @@ constexpr std::string_view help =
     "  --stream            -o FILE|-\n\n"
     "Serve options (ps and stop take --host and --port):\n"
     "  --host ADDRESS      --port N           --keep-alive 5m\n"
-    "  --max-memory 24GB   --models a,b\n\n"
+    "  --max-memory 24GB   --models a,b       --no-ui\n\n"
     "Output options: --json  -v, --verbose  -q, --quiet\n"
     "Other: -h, --help  --version\n";
 
@@ -234,6 +235,41 @@ fs::path phone_scratch(const fs::path& home, const std::string& name) {
   return dir / (std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + name);
 }
 
+// --voice with the name of a saved voice stands for its recording and words.
+CliOptions with_saved_voice(const Model& model, CliOptions options) {
+  const auto fields = voice_fields(model);
+  const auto voice = std::find_if(options.params.begin(), options.params.end(),
+                                  [](const auto& param) { return param.flag == "--voice"; });
+  const auto copied = std::any_of(options.inputs.begin(), options.inputs.end(),
+                                  [&](const auto& input) { return input.name == fields.audio; });
+  if (fields.audio.empty() || voice == options.params.end() || built_in_voice(model, voice->value)) return options;
+  const auto saved = saved_voice(voice->value);
+  if (!saved) {
+    if (model.params.contains("voice")) return options;
+    std::string names;
+    for (const auto& name : saved_voices()) names += (names.empty() ? "" : ", ") + name;
+    throw CliError(1, "no saved voice '" + voice->value + "'",
+                   names.empty() ? "save a recording as NAME.wav, and its words as NAME.txt, in " + voices_dir().string()
+                                 : "saved voices: " + names);
+  }
+  options.params.erase(voice);
+  if (copied) return options;  // the recording of this command comes first
+  const auto path = saved->audio.u8string();
+  options.inputs.push_back({fields.audio, std::string(path.begin(), path.end()), "--in"});
+  const auto given = [&](const std::string& name) {
+    const auto named = [&](const auto& option) { return option.name == name; };
+    return name.empty() || std::any_of(options.params.begin(), options.params.end(), named) ||
+           std::any_of(options.inputs.begin(), options.inputs.end(), named);
+  };
+  if (given(fields.words) || (!fields.words_input.empty() && given(fields.words_input))) return options;
+  if (!saved->words.empty()) {
+    options.params.push_back({fields.words, saved->words, "--set"});
+  } else if (!given(fields.sound_only)) {
+    options.params.push_back({fields.sound_only, "true", "--set"});
+  }
+  return options;
+}
+
 int run_model(const Catalog& catalog, const CliOptions& options, const fs::path& home, const fs::path& files_dir) {
   auto [id, tag] = parse_model(options.model);
   if (tag.empty()) tag = catalog.alias_precision(id);
@@ -273,23 +309,11 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       for (const auto& file : precision.files)
         if (!shared.contains(file)) unshared.push_back(file);
       removed = iphone::remove_files(device.phone, home, unshared);
-    } else if (needs_conversion(*model, precision)) {
-      // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
-      const auto dir = converted_dir(home, *model, precision);
-      std::error_code error;
-      for (fs::recursive_directory_iterator it(dir, error), end; !error && it != end; it.increment(error))
-        if (it->is_regular_file(error)) ++removed;
-      fs::remove_all(dir, error);
-      if (error) throw CliError(3, "could not remove " + dir.string(), error.message());
-      if (fs::is_empty(dir.parent_path(), error) && !error) fs::remove(dir.parent_path(), error);
     } else {
       DownloadOptions waiting;
       waiting.progress = progress;
       waiting.interrupted = interrupted;
-      // An older release recorded this precision under its own model name; drop that record too.
-      for (const auto& old : model->manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
-        remove_files(files_dir, {}, {}, old + "--" + precision.tag, waiting);
-      removed = remove_files(files_dir, precision.files, {}, key, waiting);
+      removed = remove_weights(home, files_dir, *model, precision, waiting);
     }
     if (options.json) {
       auto result = run_report(*model, precision, device, timings, nullptr);
@@ -309,8 +333,9 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   json offload;
   std::string prompt, task, output = options.output;
   if (options.command == "run") {
-    params = parse_params(*model, options.params);
-    prompt = prepare_inputs(*model, options, inputs);
+    const auto voiced = with_saved_voice(*model, options);
+    params = parse_params(*model, voiced.params);
+    prompt = prepare_inputs(*model, voiced, inputs);
     task = resolve_task(*model, options, inputs);
     offload = offload_value(options.offload);
     if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {
@@ -435,12 +460,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
   }
 
   const auto pulling = Clock::now();
-  DownloadOptions download;
-  download.label = label;
-  download.license_url = model->license_url;
-  download.cache_key = key;
-  download.sha256_sidecars = precision.sha256_sidecars;
-  download.gated = model->gated;
+  auto download = download_options(*model, precision);
   download.progress = progress;
   download.reuse_verification = options.command == "run";
   download.interrupted = interrupted;

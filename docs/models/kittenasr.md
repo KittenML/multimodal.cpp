@@ -74,7 +74,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Long recordings
 
-On Linux CPU, save a recording up to 600 seconds as `long.wav` and set the chunk length to 10–300 seconds. The default clip limit is 60 seconds, and long clips can lose repeated phrases.
+A recording over 60 seconds is cut at quiet moments and comes back as one transcript. On Linux CPU you can instead set the chunk length, 10–300 seconds, for a recording up to 600 seconds. Long chunks can lose repeated phrases.
 
 ```sh
 multimodal run kitten-asr-small-enhanced long.wav --set max_chunk_sec=16

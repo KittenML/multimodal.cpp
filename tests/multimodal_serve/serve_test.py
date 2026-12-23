@@ -3,11 +3,12 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -47,7 +48,8 @@ def write_manifests(catalog):
         params = {}
         inputs = {main: {"types": ["wav" if main == "audio" else "txt"], "main": True}}
         if kind == "speech":
-            params["voice"] = {"type": "enum", "values": ["lee"], "server": "voice"}
+            params["voice"] = {"type": "enum", "values": ["lee", "mia"], "server": "voice"}
+            params["ref_text"] = {"type": "string", "server": "reference_text"}
             inputs["ref_audio"] = {"types": ["wav"], "tasks": ["clone"]}
         if kind == "video":
             inputs.update({
@@ -77,6 +79,7 @@ def write_manifests(catalog):
             "route": route,
             "precisions": {
                 "q8_0": {
+                    "aliases": [f"{model}-old"],
                     "backends": ["cpu"],
                     "default_on": ["cpu"],
                     "files": [WEIGHTS[model]],
@@ -101,8 +104,51 @@ def write_manifests(catalog):
         (catalog / f"{model}.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
+class Mirror(ThreadingHTTPServer):
+    """A weights host with one small pinned file. A stalled transfer stops after 19 bytes until `flow` is set."""
+
+    asset = "layout-version.txt"
+    payload = b"Multimodal.cpp weights layout 2: one folder per model.\n"
+    daemon_threads = True
+
+    def __init__(self, release):
+        super().__init__(("127.0.0.1", 0), self.Handler)
+        assert hashlib.sha256(self.payload).hexdigest() == release["sha256"][self.asset]
+        assert len(self.payload) == release["sizes"][self.asset]
+        self.flow = threading.Event()
+        self.status = 200
+        self.ranges = []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            mirror = self.server
+            asked = self.headers.get("Range")
+            mirror.ranges.append(asked)
+            start = int(asked[6:-1]) if asked else 0
+            body = mirror.payload[start:] if mirror.status == 200 else b""
+            self.send_response(206 if start and body else mirror.status)
+            self.send_header("Content-Length", str(len(body)))
+            if start:
+                self.send_header("Content-Range", f"bytes {start}-{len(mirror.payload) - 1}/{len(mirror.payload)}")
+            self.end_headers()
+            try:
+                if not mirror.flow.is_set():
+                    if not start:
+                        self.wfile.write(body[:19])
+                        self.wfile.flush()
+                        body = body[19:]
+                    mirror.flow.wait(15)
+                self.wfile.write(body)
+            except OSError:
+                pass  # the client cancelled
+
+
 class Router:
-    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None):
+    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, mirror=False):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -113,8 +159,15 @@ class Router:
         if queue_limit is not None:
             path = self.catalog / f"{VOICE}.json"
             manifest = json.loads(path.read_text())
-            manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "default_on": []}
+            manifest["precisions"]["second"] = {**manifest["precisions"]["q8_0"], "aliases": [], "default_on": []}
             path.write_text(json.dumps(manifest))
+        if mirror:
+            self.mirror = Mirror(release)
+            for model in (VOICE, "whisper"):
+                path = self.catalog / f"{model}.json"
+                manifest = json.loads(path.read_text())
+                manifest["precisions"]["q8_0"]["files"] = [Mirror.asset]
+                path.write_text(json.dumps(manifest))
         for model in RUNNERS:
             if model not in missing:
                 self.pull_fixture(model)
@@ -134,6 +187,9 @@ class Router:
         )
         if queue_limit is not None:
             env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
+        if mirror:
+            env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
+            env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
@@ -208,6 +264,13 @@ class Router:
             except (ValueError, UnicodeError) as error:
                 raise AssertionError(f"{path} returned HTTP {response.status}, expected JSON, got {raw[:200]!r}") from error
 
+    def send(self, method, path, body=None, headers=None):
+        with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)) as conn:
+            headers = {**({"Content-Type": "application/json"} if body is not None else {}), **(headers or {})}
+            conn.request(method, path, None if body is None else json.dumps(body), headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+
     def stream(self, content, model=VOICE):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)
         body = {"model": model, "input": content, "stream": True,
@@ -244,7 +307,7 @@ def voices_disabled(router):
 def voices_unpulled(router):
     # The merged list covers downloaded models only; a named model is listed either way.
     assert expect_ok(router.request("/v1/audio/voices")) == {"voices": []}
-    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}]
+    assert expect_ok(router.request("/v1/audio/voices?model=test-voice"))["voices"] == [{"id": "lee", "name": "lee"}, {"id": "mia", "name": "mia"}]
 
 
 def routing(router):
@@ -257,7 +320,7 @@ def routing(router):
     unknown = expect_error(router.request(SPEECH, {"model": "unknown", "input": "hello"}), 404)
     assert "unknown" in unknown["message"], unknown
     expect_error(router.request("/v1/models/unknown"), 404)
-    voices = {"voices": [{"id": "lee", "name": "lee"}]}
+    voices = {"voices": [{"id": "lee", "name": "lee"}, {"id": "mia", "name": "mia"}]}
     for path in ("/v1/audio/voices", "/v1/audio/voices?model=test-voice:q8_0"):
         assert expect_ok(router.request(path)) == voices, path
     assert expect_ok(router.request("/v1/audio/voices?model=whisper")) == {"voices": []}
@@ -660,6 +723,8 @@ def ps_stop(router):
     [model] = loaded()
     assert model["id"] == key and model["state"] == "idle", model
     assert model["memory_gb"] > 0 and 0 < model["expires_in"] <= 300, model
+    # The fake runner holds a few megabytes, far below the estimate.
+    assert 0 < model["ram_gb"] < 0.1 and "RAM IN USE" in cli("ps"), model
     assert key in cli("ps") and json.loads(cli("ps", "--json"))["data"][0]["id"] == key
 
     # A runner that is answering a request is reported and left running.
@@ -833,6 +898,266 @@ def websocket(router):
     print("WebSocket upgrade, model selection by query, and text/binary relay passed")
 
 
+@contextmanager
+def events(router):
+    """GET /v1/events as a function that waits for a download to reach a state."""
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("GET", "/v1/events")
+        response = conn.getresponse()
+        assert response.status == 200 and response.headers["Content-Type"] == "text/event-stream", response.headers
+
+        def wait(model, state, **fields):
+            wanted = {"type": "pull", "model": model, "state": state, **fields}
+            while True:
+                line = response.readline()
+                assert line, f"the event stream ended before {wanted}"
+                if line.startswith(b"data: "):
+                    event = json.loads(line[6:])
+                    if wanted.items() <= event.items():
+                        return event
+
+        yield wait
+
+
+def downloads(router):
+    pull, cancel, mirror = "/v1/models/pull", "/v1/models/pull/cancel", router.mirror
+    voice, whisper = f"{VOICE}:q8_0", "whisper:q8_0"
+    weights = router.files / Mirror.asset
+    partial = weights.with_name(weights.name + ".part")
+    pulled = lambda: {model["id"] for model in expect_ok(router.request("/v1/models"))["data"] if model["pulled"]}
+    size = len(Mirror.payload)
+
+    # Refused before anything starts: other pages, and anything that is not a catalog name.
+    port = {"Origin": "http://127.0.0.1:3000"}
+    for headers in (port, {"Origin": "http://localhost:%d" % router.port}, {"Sec-Fetch-Site": "same-site"},
+                    {"Sec-Fetch-Site": "cross-site"}):
+        for method, path, body in (("POST", pull, {"model": voice}), ("POST", cancel, {"model": voice}),
+                                   ("DELETE", f"/v1/models/{voice}", None), ("GET", "/v1/events", None)):
+            error = expect_error(router.send(method, path, body, headers), 403)
+            assert error["code"] == "forbidden_origin_or_host", (headers, path, error)
+    for name in ("unknown", "https://example.invalid/model.gguf", "../../layout-version.txt", f"{voice}/../x"):
+        assert router.send("POST", pull, {"model": name})[0] in (400, 404), name
+    expect_error(router.send("DELETE", "/v1/models/..%2F..%2Flayout-version.txt"), 404)
+    expect_error(router.send("POST", pull, {"model": f"{VOICE}:q1"}), 400)
+    assert not mirror.ranges, "a refused pull reached the network"
+
+    with events(router) as wait:
+        # This server's own page may start a download. A second request joins it, and another model waits its turn.
+        own = {"Origin": f"http://127.0.0.1:{router.port}", "Sec-Fetch-Site": "same-origin"}
+        status, started = router.send("POST", pull, {"model": VOICE}, own)
+        assert status == 202 and started == {"type": "pull", "model": voice, "attempt": 1, "state": "queued", "done": 0, "total": size}, started
+        wait(voice, "downloading", done=19, total=size)
+        assert router.send("POST", pull, {"model": voice})[1]["state"] == "downloading"
+        assert router.send("POST", pull, {"model": whisper})[1]["state"] == "queued"
+        assert expect_error(router.send("DELETE", f"/v1/models/{voice}"), 409)["code"] == "model_downloading"
+        # A page opened now sees both at once.
+        with events(router) as late:
+            late(voice, "downloading", done=19)
+            late(whisper, "queued")
+        status, stopped = router.send("POST", cancel, {"model": whisper})
+        assert status == 202 and stopped["state"] == "cancelled", stopped
+
+        # Cancelling a transfer that receives nothing does not wait for the network timeout, and keeps the part.
+        start = time.monotonic()
+        assert router.send("POST", cancel, {"model": voice})[1]["state"] == "cancelling"
+        wait(voice, "cancelled")
+        assert time.monotonic() - start < 3 and partial.read_bytes() == Mirror.payload[:19]
+        assert len(mirror.ranges) == 1, mirror.ranges
+        assert expect_error(router.send("POST", cancel, {"model": voice}), 404)["code"] == "download_not_found"
+
+        resumed = [router.send("POST", pull, {"model": voice})[1] for _ in range(2)]
+        assert resumed[0]["done"] == 19 and [job["attempt"] for job in resumed] == [2, 2], resumed
+        mirror.flow.set()
+        wait(voice, "done", done=size, total=size)
+        assert mirror.ranges == [None, "bytes=19-"] and weights.read_bytes() == Mirror.payload
+        assert VOICE in pulled()
+
+        # A loaded model is not deleted. Unloaded, it is, and the next request says it is not pulled.
+        speech(router)
+        assert expect_error(router.send("DELETE", f"/v1/models/{voice}"), 409)["code"] == "model_loaded"
+        expect_ok(router.request("/v1/models/unload", {"model": voice}))
+        # A name from an older release stands for this precision, and the record kept under it goes too.
+        record = weights.parent / ".refs" / f"{VOICE}-old--q8_0.json"
+        record.write_text(json.dumps([Mirror.asset]), encoding="utf-8")
+        deleted = expect_ok(router.send("DELETE", f"/v1/models/{VOICE}-old", headers=own))
+        assert deleted == {"id": voice, "object": "model", "deleted": True, "removed_files": 1}, deleted
+        assert not weights.exists() and not record.exists() and VOICE not in pulled()
+        assert expect_error(router.request(SPEECH, {"model": VOICE, "input": "hello"}), 503)["code"] == "model_not_pulled"
+
+        mirror.status = 404
+        router.send("POST", pull, {"model": whisper})
+        failed = wait(whisper, "failed")
+        assert "HTTP 404" in failed["error"]["message"]
+        # The same failure again is still reported.
+        router.send("POST", pull, {"model": whisper})
+        wait(whisper, "failed", attempt=failed["attempt"] + 1)
+        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 1
+
+        # Stopping the server ends a stalled download and the open event streams.
+        mirror.status = 200
+        mirror.flow.clear()
+        router.send("POST", pull, {"model": voice})
+        wait(voice, "downloading", done=19)
+        router.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        assert router.process.wait(timeout=4) == 130
+
+
+def downloads_network(router):
+    for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
+                               ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),
+                               ("DELETE", "/v1/audio/voices/anna", None),
+                               ("GET", "/v1/audio/voices/anna/audio", None)):
+        assert expect_error(router.send(method, path, body), 403)["code"] == "management_disabled", path
+    form = router.request("/v1/audio/voices", b'--v\r\nContent-Disposition: form-data; name="name"\r\n\r\nanna\r\n--v--\r\n',
+                          "multipart/form-data; boundary=v")
+    assert expect_error(form, 403)["code"] == "management_disabled", form
+    (router.home / "voices").mkdir()
+    (router.home / "voices" / "anna.wav").write_bytes(b"RIFF")
+    assert {"id": "anna", "name": "anna", "saved": True} not in expect_ok(router.request("/v1/audio/voices"))["voices"]
+    assert "reference_audio_b64" not in expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": "anna"}))["request"]
+    assert (router.files / WEIGHTS[VOICE]).exists()
+    assert get(router, "/")[0] == 404 and "open " not in router.log.read_text()
+
+
+def saved_voices(router):
+    def save(name, audio, **fields):
+        body = b"".join(b'--v\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n' % (field.encode(), extra, value)
+                        for field, extra, value in [("name", b"", name.encode())] +
+                        [(field, b"", value.encode()) for field, value in fields.items()] +
+                        [("audio_sample", b'; filename="a.wav"', audio)])
+        return router.request("/v1/audio/voices", body + b"--v--\r\n", "multipart/form-data; boundary=v")
+
+    def wav(seconds, more=b""):
+        data = bytes(range(250)) * (seconds * 128)
+        head = struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVEfmt ", 16, 1, 1, 16000, 32000, 2, 16, b"data", len(data))
+        return head[:36] + more + head[36:] + data
+
+    folder, sound = router.home / "voices", wav(2)
+    voice = expect_ok(save("Anna María", sound, text="What Anna says.\n"))
+    assert voice["id"] == voice["name"] == "Anna María" and voice["object"] == "audio.voice", voice
+    assert sorted(file.name for file in folder.iterdir()) == ["Anna María.txt", "Anna María.wav"]
+    listed = {"id": "Anna María", "name": "Anna María", "saved": True}
+    for path in ("/v1/audio/voices", f"/v1/audio/voices?model={VOICE}"):
+        assert expect_ok(router.request(path))["voices"][-1] == listed, path
+    assert expect_ok(router.request("/v1/audio/voices?model=whisper")) == {"voices": []}
+    status, headers, body = get(router, "/v1/audio/voices/Anna%20Mar%C3%ADa/audio")
+    assert (status, headers["Content-Type"], body) == (200, "audio/wav", sound)
+
+    # The name stands for the recording and its words, on both routes, and what the request says itself comes first.
+    by_hand = {"reference_audio_b64": base64.b64encode(sound).decode(), "reference_text": "What Anna says."}
+    for name in ("Anna María", {"id": "Anna María"}):
+        sent = expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": name}))["request"]
+        assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
+    sent = expect_ok(router.request("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María"}}))["request"]
+    assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
+    for path, body in ((SPEECH, {"input": "hello", "voice": "Anna María", "reference_audio_b64": "UklGRg=="}),
+                       ("/v1/generate", {"prompt": "hello", "params": {"voice": "Anna María"}, "inputs": {"ref_audio": "UklGRg=="}})):
+        sent = expect_ok(router.request(path, {"model": VOICE, **body}))["request"]
+        assert sent["reference_audio_b64"] == "UklGRg==" and not {"reference_text", "voice"} & set(sent), sent
+    own = expect_ok(router.request("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María", "ref_text": "mine"}}))
+    assert own["request"]["reference_text"] == "mine" and own["request"]["reference_audio_b64"] == by_hand["reference_audio_b64"], own
+    assert expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": {"id": 5}}))["request"]["voice"] == {"id": 5}
+    assert expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": "lee"}))["request"]["voice"] == "lee"
+
+    # A voice without words needs no text file.
+    (folder / "copied.wav").write_bytes(sound)
+    sent = expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": "copied"}))["request"]
+    assert sent["reference_audio_b64"] == by_hand["reference_audio_b64"] and "reference_text" not in sent, sent
+
+    assert expect_error(save("Anna María", sound), 409)["code"] == "voice_exists"
+    for name in ("", "..", "../anna", "a/b", "a\\b", ".hidden", "lee", "x" * 101, "a\x00b", "con", "Lpt1.old"):
+        expect_error(save(name, sound), 400)
+    for audio in (b"", wav(61), wav(0)):
+        expect_error(save("other", audio), 400)
+    expect_error(router.request("/v1/audio/voices", b'--v\r\nContent-Disposition: form-data; name="name"\r\n\r\nother\r\n'
+                                b'--v\r\nContent-Disposition: form-data; name="text"\r\n\r\n\xff\r\n--v\r\n'
+                                b'Content-Disposition: form-data; name="audio_sample"; filename="a.wav"\r\n\r\n' + sound + b"\r\n--v--\r\n",
+                                "multipart/form-data; boundary=v"), 400)
+    assert len(list(folder.iterdir())) == 3 and not (router.home / "anna.wav").exists()
+    for path in ("/v1/audio/voices/nobody", "/v1/audio/voices/..%2Fanna"):
+        expect_error(router.send("DELETE", path), 404)
+    assert expect_ok(router.send("DELETE", "/v1/audio/voices/Anna%20Mar%C3%ADa"))["deleted"] is True
+    assert [file.name for file in folder.iterdir()] == ["copied.wav"]
+
+    # Notes beside the sound do not count as sound, and are not kept.
+    expect_ok(save("noted", wav(59, b"LIST" + struct.pack("<I", 1 << 18) + bytes(1 << 18))))
+    assert (folder / "noted.wav").read_bytes() == wav(59)
+    # Of several saves of one name, one wins, and its recording keeps its own words.
+    for _ in range(5):
+        with ThreadPoolExecutor(8) as pool:
+            replies = list(pool.map(lambda n: save("race", wav(n), text=str(n))[0], range(1, 9)))
+        assert sorted(replies) == [200] + [409] * 7, replies
+        assert (folder / "race.wav").read_bytes() == wav(int((folder / "race.txt").read_text())), replies
+        expect_ok(router.send("DELETE", "/v1/audio/voices/race"))
+
+
+def get(router, path):
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("GET", path)
+        response = conn.getresponse()
+        return response.status, response.headers, response.read()
+
+
+def page(router):
+    parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
+    for path, kind in parts.items():
+        status, headers, body = get(router, path)
+        charset = "; charset=utf-8" if kind.startswith("text/") else ""
+        assert status == 200 and headers["Content-Type"] == kind + charset, (path, status, headers)
+        source = Path(__file__).parents[2] / "tools/multimodal/ui" / ("index.html" if path == "/" else Path(path).name)
+        assert body == source.read_bytes(), path
+        assert "default-src 'self'" in headers["Content-Security-Policy"] and headers["X-Content-Type-Options"] == "nosniff"
+        # The page works offline: it loads nothing from another host. The SVG namespace is a name, not an address.
+        assert not re.search(rb"https?://", body.replace(b"http://www.w3.org/2000/svg", b"")), path
+        assert path == "/" or path.encode() in get(router, "/")[2] + get(router, "/ui/transcribe.js")[2], path
+    assert f"open     http://127.0.0.1:{router.port}" in router.log.read_text()
+
+    # What the page needs to offer a model before it is downloaded.
+    models = {model["id"]: model for model in expect_ok(router.request("/v1/models"))["data"]}
+    voice = models[VOICE]
+    assert voice["default_precision"] == "q8_0" and voice["license"] == "MIT" and voice["gated"] is False, voice
+    precision, = voice["precisions"]
+    assert precision["id"] == "q8_0" and precision["available"] and precision["download_bytes"] > 0, precision
+
+    # The event stream says which models are loaded, first at once and then on every change.
+    with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+        conn.request("GET", "/v1/events")
+        stream = conn.getresponse()
+        event = lambda: json.loads(next(line for line in iter(stream.readline, b"") if line.startswith(b"data: "))[6:])
+        assert event() == {"type": "loaded", "models": []}
+        speech(router)
+        while not ((models := event()["models"]) and models[0]["state"] == "idle"):
+            pass
+        assert models[0]["id"] == VOICE + ":q8_0" and models[0]["ram_gb"] > 0 and "expires_in" not in models[0], models
+
+    # Where a browser is installed, the page's script must run to its end: its last step opens the event stream, and
+    # that asks for the models a second time.
+    browser = shutil.which("google-chrome") or shutil.which("chromium")
+    if browser:
+        asked = lambda: router.log.read_text().count("GET /v1/models  ")
+        before = asked()
+        with tempfile.TemporaryDirectory(prefix="mm-page-", ignore_cleanup_errors=True) as profile:
+            tab = subprocess.Popen([browser, "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--no-first-run",
+                                    f"--user-data-dir={profile}", "--remote-debugging-port=0", f"http://127.0.0.1:{router.port}/"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 20
+                while asked() < before + 2:
+                    assert time.monotonic() < deadline, "the page's script did not run to its end"
+                    time.sleep(0.1)
+            finally:
+                tab.kill()
+                tab.wait()
+
+
+def page_off(router):
+    assert get(router, "/")[0] == get(router, "/ui/app.js")[0] == 404
+    expect_ok(router.request("/v1/models"))
+    assert "open " not in router.log.read_text()
+
+
 def main():
     case, cli, runner, release_file = sys.argv[1:]
     checks = {
@@ -860,6 +1185,11 @@ def main():
         "ps_other_server": (ps_other_server, [], {}),
         "client_gone": (client_gone, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
+        "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
+        "saved_voices": (saved_voices, [], {}),
+        "page": (page, [], {}),
+        "page_off": (page_off, ["--no-ui"], {}),
+        "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
     }
     check, args, options = checks[case]
     if case == "ps_stop" and hasattr(os, "sched_setaffinity"):

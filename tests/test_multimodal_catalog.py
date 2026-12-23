@@ -224,6 +224,11 @@ def main():
         for file, revision in release.get("file_revisions", {}).items():
             if file not in checksums or not re.fullmatch(r"[0-9a-f]{40}", revision):
                 raise ValueError(f"tools/gguf-release.json: file revision for {file} needs a pinned SHA-256 and a commit")
+        sizes = release["sizes"]
+        for file in checksums.keys() ^ sizes.keys():
+            raise ValueError(f"tools/gguf-release.json: {file} needs both a SHA-256 and a size in bytes")
+        if not all(type(size) is int and size > 0 for size in sizes.values()):
+            raise ValueError("tools/gguf-release.json: sizes must be positive integers")
         if args.config is None:
             check_manifests(manifests, checksums, args.runners or root / "packaging/runners.json")
         else:

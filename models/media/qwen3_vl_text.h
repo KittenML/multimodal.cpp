@@ -27,10 +27,13 @@ struct Qwen3VLTextWeights {
 // (BF16 storage of an FP32 reference: exact when every matmul weight is cast to FP32).
 // widen_bf16_weights keeps every activation in F32 with BF16 projection weights, through the CPU projection GEMM
 // (exact widening, same math as F32 copies of the weights); use it only when qwen_image_21_cpu_gemm_available().
+// publisher_cpu rounds to BF16 wherever PyTorch's CPU run of the BF16 model does, also with widen_bf16_weights: after every
+// operation and, unlike the default, in the attention probabilities. Give it RoPE tensors that are rounded too.
 ggml_tensor* qwen3_vl_text_layer(ggml_context* context, ggml_tensor* hidden,
                                  ggml_tensor* cosine, ggml_tensor* sine,
                                  ggml_tensor* causal_mask, const Qwen3VLTextWeights& weights,
-                                 bool float32_activations = false, bool widen_bf16_weights = false);
+                                 bool float32_activations = false, bool widen_bf16_weights = false,
+                                 bool publisher_cpu = false);
 
 // The two halves of that layer, for callers that stream each half's weights on their own: the residual after
 // attention (input_norm to projection), then the layer output (output_norm to down).

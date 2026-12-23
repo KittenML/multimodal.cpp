@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "segment_text.h"
+
 namespace vc::whisper {
 
 struct TimedToken {
@@ -79,6 +81,13 @@ inline std::vector<TimedWord> words_from_tokens(const std::vector<TimedToken>& t
   if (!words.empty() && !has_alignment) throw std::runtime_error("Whisper returned no DTW alignment points");
   trim_after_pauses(words, previous_end);
   return words;
+}
+
+// Keeps the words of a segment valid UTF-8, as complete_characters does for its text. A word of nothing but unfinished
+// bytes is dropped: its character comes with the next segment's first word.
+inline void complete_words(std::vector<TimedWord>& words, std::string& unfinished) {
+  for (auto& word : words) word.text = complete_characters(unfinished, word.text);
+  std::erase_if(words, [](const TimedWord& word) { return word.text.empty(); });
 }
 
 }  // namespace vc::whisper

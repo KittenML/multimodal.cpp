@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gpu_scratch.h"
+
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -53,8 +55,10 @@ inline void bfloat16_to_float16_in_place(ggml_backend* backend, std::span<ggml_t
   }
   const std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> views(
       ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), &ggml_gallocr_free);
-  if (!views || !ggml_gallocr_alloc_graph(views.get(), graph) || ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS)
-    throw std::runtime_error("F16 weight conversion failed");
+  if (!views || !ggml_gallocr_alloc_graph(views.get(), graph)) throw std::runtime_error("F16 weight conversion failed");
+  // The graph's kernel needs memory on the card; GGML ends the process when a full card has none.
+  if (!GpuScratch(backend).fits(graph)) throw std::runtime_error("the GPU has no memory left to convert weights");
+  if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("F16 weight conversion failed");
 }
 
 }  // namespace vc::media

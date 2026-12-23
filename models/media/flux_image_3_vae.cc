@@ -1,5 +1,6 @@
 #include "flux_image_3_vae.h"
 
+#include "cpu_gemm.h"
 #include "dit_ops.h"
 #include "minimax_h3_weights.h"
 
@@ -98,7 +99,17 @@ class VaeGraph {
                   {int(size), stride, planar});
   }
 
+  ggml_tensor* activated(ggml_tensor* input, const std::string& name) const {
+    if (cpu_gemm_reads(weights_.at(name + ".weight"))) return fused_norm(input, name, true);
+    return ggml_silu(context_, normalize(input, name));
+  }
+
+  ggml_tensor* fused_norm(ggml_tensor* input, const std::string& name, bool silu) const {
+    return cpu_group_norm(context_, input, 32, weights_.at(name + ".weight"), weights_.at(name + ".bias"), silu);
+  }
+
   ggml_tensor* normalize(ggml_tensor* input, const std::string& name) const {
+    if (cpu_gemm_reads(weights_.at(name + ".weight"))) return fused_norm(input, name, false);
     if (direct_convolution_) {  // GPU ops broadcast per channel: same values without two transposed copies
       const auto channels = [&](const char* suffix) {
         return ggml_reshape_3d(context_, weights_.at(name + suffix), 1, 1, input->ne[2]);
@@ -125,8 +136,11 @@ class VaeGraph {
   }
 
   ggml_tensor* plain_convolution(ggml_tensor* input, const std::string& name, int stride) const {
-    auto* kernel = widen(weights_.at(name + ".weight"), input);
-    const int padding = stride == 1 ? kernel->ne[0] / 2 : 0;
+    auto* stored = weights_.at(name + ".weight");
+    const int padding = stride == 1 ? stored->ne[0] / 2 : 0;
+    if (cpu_gemm_reads(stored))
+      return cpu_conv_2d(context_, cpu_gemm_kernel(), stored, weights_.at(name + ".bias"), input, stride, padding);
+    auto* kernel = widen(stored, input);
     if (direct_convolution_) {
       auto* result = ggml_conv_2d_direct(context_, kernel, input, stride, stride, padding, padding, 1, 1);
       auto* bias = ggml_reshape_3d(context_, weights_.at(name + ".bias"), 1, 1, kernel->ne[3]);
@@ -145,8 +159,8 @@ class VaeGraph {
       auto* shortcut = first->ne[0] == input->ne[0] ? input : convolution(input, name + ".conv_shortcut");
       return fused_convolution(stage(first, name + ".norm2", true, GGML_TYPE_F16, 1, 1), name + ".conv2", 1, shortcut);
     }
-    auto* hidden = convolution(ggml_silu(context_, normalize(input, name + ".norm1")), name + ".conv1");
-    hidden = convolution(ggml_silu(context_, normalize(hidden, name + ".norm2")), name + ".conv2");
+    auto* hidden = convolution(activated(input, name + ".norm1"), name + ".conv1");
+    hidden = convolution(activated(hidden, name + ".norm2"), name + ".conv2");
     auto* shortcut = hidden->ne[2] == input->ne[2] ? input : convolution(input, name + ".conv_shortcut");
     return ggml_add(context_, hidden, shortcut);
   }
@@ -194,7 +208,7 @@ class VaeGraph {
     if (fused_)
       return fused_convolution(stage(hidden, module + ".conv_norm_out", true, GGML_TYPE_F16, 1, 1), module + ".conv_out", 1,
                                nullptr, planar);
-    return convolution(ggml_silu(context_, normalize(hidden, module + ".conv_norm_out")), module + ".conv_out");
+    return convolution(activated(hidden, module + ".conv_norm_out"), module + ".conv_out");
   }
 
   ggml_context* context_;

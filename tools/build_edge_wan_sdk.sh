@@ -404,6 +404,8 @@ if [[ $gpu == rocm ]]; then
         patches+=(edge_bf16_act_round.patch)
     fi
     patches+=(edge_attn_bf16_gemm.patch)
+    # The fused denoiser (above) for the Q8_0 and Q4_K files, on the matrix units of Radeon RX 7000 and 9000.
+    [[ $ltx_compact == 1 ]] && patches+=(edge_ltx_fused_dit.patch)
     ggml_patches+=(edge_ggml_bf16_gemm_f32_out.patch edge_ggml_hip_bf16_blaslt.patch edge_ggml_bf16_round_fusion.patch
                    edge_ggml_hip_bf16_vec.patch edge_ggml_hip_bf16_batched_cvt.patch
                    edge_ggml_hip_blaslt_bias_fusion.patch)
@@ -420,7 +422,7 @@ if [[ $gpu == rocm ]]; then
     # memory for the next request.
     patches+=(edge_wan_hip_full_card.patch)
 fi
-if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
+if [[ ($gpu == cuda || $gpu == rocm) && $ltx_compact == 1 ]]; then
     cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
 fi
 for patch in "${patches[@]}"; do

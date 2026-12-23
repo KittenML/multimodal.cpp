@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <vector>
 
 struct ggml_context;
@@ -8,7 +9,7 @@ struct ggml_tensor;
 
 namespace vc::media {
 
-// Cache-blocked x86 products y[n][m] = sum_k x[n][k] * w[m][k]: F32 activations, F32, F16 or BF16 weights, FP32
+// Cache-blocked x86 products y[n][m] = sum_k x[n][k] * w[m][k]: F32 activations, F32, F16, BF16 or quantised weights, FP32
 // accumulation.
 //   avx2, avx512: one FMA per depth step in order, so both give the same bytes at any thread count.
 //   amx:          BF16 tile products. Every F32 value is split into its BF16 rounding and the BF16 remainder, which
@@ -31,8 +32,20 @@ ggml_tensor* cpu_gemm(ggml_context* context, CpuGemm kernel, ggml_tensor* weight
 bool cpu_gemm_rounds(CpuGemm kernel);
 
 // The input in the order the kernel reads it, for several products that share it (cpu_gemm packs a plain input itself).
-// `rounded` asks for the BF16 activation mode, which only BF16 weights may use.
+// `rounded` rounds the values to BF16, for BF16 weights and quantised ones (which are then rounded too); a kernel without
+// a BF16 mode gives the same result with its FP32 products.
 ggml_tensor* cpu_gemm_pack_input(ggml_context* context, CpuGemm kernel, ggml_tensor* input, bool rounded = false);
+// Packed norm(hidden) * (1 + scale) + shift for hidden [width, tokens]. A row of `modulation` holds the shift, the scale and
+// (optional here) the gate of one timestep, `width` values each; `rows` (I32) tells the row of every token, null: all 0.
+ggml_tensor* cpu_gemm_pack_modulated(ggml_context* context, CpuGemm kernel, ggml_tensor* hidden, ggml_tensor* modulation,
+                                     ggml_tensor* rows, bool rounded);
+// silu(input x gate) * (input x up), packed as the input of the next product: both halves of a SwiGLU layer in one pass.
+// gate and up have the same type and shape, with a multiple of 32 outputs.
+ggml_tensor* cpu_gemm_gated(ggml_context* context, CpuGemm kernel, ggml_tensor* gate, ggml_tensor* up, ggml_tensor* input,
+                            bool rounded);
+// hidden + gate * (first + second), with the gates of `modulation` (see cpu_gemm_pack_modulated). `second` can be null.
+ggml_tensor* cpu_gated_sum(ggml_context* context, ggml_tensor* hidden, ggml_tensor* first, ggml_tensor* second,
+                           ggml_tensor* modulation, ggml_tensor* rows, bool rounded);
 bool cpu_gemm_packed_input(const ggml_tensor* input);
 
 // Rearranges a host BF16 weight in place into the order the kernel reads it, so products stream it from memory and
@@ -41,22 +54,37 @@ bool cpu_gemm_packed_input(const ggml_tensor* input);
 void cpu_gemm_pack_weight(CpuGemm kernel, ggml_tensor* weight);
 bool cpu_gemm_packed_weight(const ggml_tensor* weight);
 
-// 2D convolution on the same kernels: F32 weight [kw, kh, channels, outputs] and bias [outputs], contiguous F32 input
+// 2D convolution on the same kernels: F32, F16 or BF16 weight [kw, kh, channels, outputs] and bias [outputs], contiguous F32 input
 // [width, height, channels] -> [width', height', outputs]. All in host memory.
 ggml_tensor* cpu_conv_2d(ggml_context* context, CpuGemm kernel, ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* input,
                          int stride, int padding);
+// Root mean square norm (epsilon 1e-24) of every pixel of a contiguous F32 image [width, height, channels] over its channels,
+// times the F32 scale of every channel, followed by silu if asked. For CPUs with any of the kernels.
+ggml_tensor* cpu_pixel_norm(ggml_context* context, ggml_tensor* input, ggml_tensor* weight, bool silu);
+// Group norm (epsilon 1e-6) of an F32 image [width, height, channels] with the F32 scale and shift of every channel, followed
+// by silu if asked. For CPUs with any of the kernels.
+ggml_tensor* cpu_group_norm(ggml_context* context, ggml_tensor* input, int groups, ggml_tensor* weight, ggml_tensor* bias, bool silu);
 
-// Rotary position embedding of 128-wide heads whose elements are split 16 / 56 / 56 over the three position axes (base
-// 10000). The table [128, tokens] holds the cosine and sine of every element pair and serves every block.
-ggml_tensor* cpu_rotary_table(ggml_context* context, const std::array<ggml_tensor*, 3>& positions);
+// How the elements of a 128-wide head are split over the position axes, and what the positions of an axis are multiplied by.
+struct CpuRotaryAxes {
+  std::array<int, 4> widths{};  // 0: no such axis
+  std::array<float, 4> scales{1, 1, 1, 1};
+};
+// Rotary position embedding (base 10000). The table [128, tokens] holds the cosine and sine of every element pair and serves
+// every block. `axes` must outlive the graph.
+ggml_tensor* cpu_rotary_table(ggml_context* context, std::span<ggml_tensor* const> positions, const CpuRotaryAxes& axes);
 // input [width * heads, tokens] -> [width, heads, tokens]: each head RMS-normalised, scaled by `scale` [width], rotated.
-ggml_tensor* cpu_rotary_heads(ggml_context* context, ggml_tensor* input, ggml_tensor* scale, ggml_tensor* table);
+// BF16 arithmetic rounds the input and the result, and with `steps` also the normalised and the scaled values in between.
+enum class CpuHeadRounding { none, ends, steps };
+ggml_tensor* cpu_rotary_heads(ggml_context* context, ggml_tensor* input, ggml_tensor* scale, ggml_tensor* table,
+                              CpuHeadRounding rounding = CpuHeadRounding::none);
 
 // Scaled dot-product attention: query [width, heads, queries], key and value [width, heads, tokens], an optional cached
 // prefix that comes before them (keys [width, prefix, heads] and values [prefix, width, heads]), and an optional mask
 // [prefix + tokens, queries] added to the scores -> [width * heads, queries]. All F32 (mask F32 or F16), width a multiple
-// of 32.
+// of 32. `rounded` is for a query that is rounded to BF16 already: it rounds the keys and the values too, and the softmax
+// where PyTorch does; scores and sums stay FP32.
 ggml_tensor* cpu_attention(ggml_context* context, CpuGemm kernel, ggml_tensor* query, ggml_tensor* key, ggml_tensor* value,
-                           ggml_tensor* prefix_keys, ggml_tensor* prefix_values, ggml_tensor* mask);
+                           ggml_tensor* prefix_keys, ggml_tensor* prefix_values, ggml_tensor* mask, bool rounded = false);
 
 }  // namespace vc::media

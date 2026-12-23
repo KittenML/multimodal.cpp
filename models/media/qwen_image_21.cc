@@ -17,6 +17,7 @@ constexpr int kHeadWidth = 128;
 constexpr int kHeads = 32;
 constexpr float kNormEpsilon = 1e-6f;
 constexpr std::array<int, 3> kRopeWidths{16, 56, 56};  // frame, height, width channels of each head
+constexpr CpuRotaryAxes kRotaryAxes{{16, 56, 56}};
 
 bool gemm_shapes(const ggml_tensor* weight, const ggml_tensor* input) {
   const bool floats = weight->type == GGML_TYPE_F32 || weight->type == GGML_TYPE_BF16 || weight->type == GGML_TYPE_F16;
@@ -124,8 +125,6 @@ ggml_tensor* qwen_image_21_linear(ggml_context* context, ggml_tensor* weight, gg
 }
 
 bool qwen_image_21_cpu_gemm_available() { return cpu_gemm_kernel() != CpuGemm::none; }
-
-bool qwen_image_21_cpu_gemm_rounds() { return cpu_gemm_rounds(cpu_gemm_kernel()); }
 
 QwenImage21Sequence qwen_image_21_sequence(std::span<const uint8_t> image_slots,
                                           std::span<const QwenImage21ImageShape> shapes) {
@@ -408,7 +407,7 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
                       : linear(context, projection.image_in, image);
   const auto conditioning = qwen_image_21_condition(context, timesteps, timestep_indices, projection);
   const auto& mod = conditioning.modulation;
-  auto* rotary_table = transpose_values && qwen_image_21_cpu_gemm_available() ? cpu_rotary_table(context, positions) : nullptr;
+  auto* rotary_table = transpose_values && qwen_image_21_cpu_gemm_available() ? cpu_rotary_table(context, positions, kRotaryAxes) : nullptr;
   for (size_t i = 0; i < blocks.size(); ++i) {
     hidden = qwen_image_21_attention(context, hidden, mod[0], mod[1], positions, mask, blocks[i].attention,
                                      prefixes.empty() ? nullptr : &prefixes[i],
@@ -417,6 +416,81 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
     hidden = qwen_image_21_feed_forward(context, hidden, mod[2], mod[3], blocks[i].feed_forward, round_inputs);
   }
   return qwen_image_21_project_output(context, hidden, conditioning.embedding, timestep_indices, target_tokens, projection);
+}
+
+ggml_tensor* qwen_image_21_bf16(ggml_context* context, ggml_tensor* value) {
+  return ggml_cast(context, ggml_cast(context, value, GGML_TYPE_BF16), GGML_TYPE_F32);
+}
+
+ggml_tensor* qwen_image_21_bf16_transformer(ggml_context* context,
+                                          ggml_tensor* text,
+                                          ggml_tensor* image,
+                                          ggml_tensor* joint_indices,
+                                          ggml_tensor* timesteps,
+                                          ggml_tensor* timestep_indices,
+                                          const std::array<ggml_tensor*, 3>& positions,
+                                          ggml_tensor* mask,
+                                          int64_t target_tokens,
+                                          const QwenImage21ProjectionWeights& projection,
+                                          std::span<const QwenImage21BlockWeights> blocks,
+                                          std::span<const QwenImage21PrefixKV> prefixes,
+                                          std::span<ggml_tensor*> capture) {
+  const auto kernel = cpu_gemm_kernel();
+  const auto round = [&](ggml_tensor* value) { return qwen_image_21_bf16(context, value); };
+  const auto product = [&](ggml_tensor* weight, ggml_tensor* packed) { return cpu_gemm(context, kernel, weight, packed); };
+  const auto pack = [&](ggml_tensor* input) { return cpu_gemm_pack_input(context, kernel, input, true); };
+  const auto project = [&](ggml_tensor* weight, ggml_tensor* input) { return round(product(weight, pack(input))); };
+
+  auto* hidden = project(projection.image_in, image);
+  if (text) {
+    auto* normalized = round(ggml_mul(context, ggml_rms_norm(context, text, kNormEpsilon),
+                                      ggml_scale_bias(context, projection.text_norm, 1.0f, 1.0f)));
+    auto* features = round(gelu_tanh(context, project(projection.text_in, normalized)));
+    hidden = ggml_get_rows(context, ggml_concat(context, project(projection.text_out, features), hidden, 1), joint_indices);
+  }
+  const int64_t width = hidden->ne[0], tokens = hidden->ne[1];
+
+  auto* embedding = project(projection.time_out, round(ggml_silu(context, project(projection.time_in, timesteps))));
+  embedding = round(ggml_silu(context, embedding));
+  // Rows of shift (this model has none), scale and gate for the fused operations, one row per timestep.
+  const auto part = [&](ggml_tensor* rows, int64_t index) {
+    return ggml_view_2d(context, rows, width, rows->ne[1], rows->nb[1], index * width * rows->nb[0]);
+  };
+  const auto table = [&](ggml_tensor* scale, ggml_tensor* gate) {
+    auto* rows = ggml_concat(context, ggml_scale(context, scale, 0.0f), scale, 0);
+    return gate ? ggml_concat(context, rows, round(ggml_tanh(context, gate)), 0) : rows;
+  };
+  auto* modulation = project(projection.modulation, embedding);
+  auto* attention_table = table(part(modulation, 0), part(modulation, 1));
+  auto* feed_forward_table = table(part(modulation, 2), part(modulation, 3));
+  auto* rotary = cpu_rotary_table(context, positions, kRotaryAxes);
+
+  for (size_t i = 0; i < blocks.size(); ++i) {
+    const auto& attention = blocks[i].attention;
+    const auto& feed_forward = blocks[i].feed_forward;
+    auto* features = cpu_gemm_pack_modulated(context, kernel, hidden, attention_table, timestep_indices, true);
+    auto* query = cpu_rotary_heads(context, product(attention.query, features), attention.query_norm, rotary, CpuHeadRounding::steps);
+    auto* key = cpu_rotary_heads(context, product(attention.key, features), attention.key_norm, rotary, CpuHeadRounding::steps);
+    auto* value = ggml_reshape_3d(context, product(attention.value, features), kHeadWidth, kHeads, tokens);
+    const auto* prefix = prefixes.empty() || !capture.empty() ? nullptr : &prefixes[i];
+    if (!capture.empty()) {
+      const auto rows = [&](ggml_tensor* heads) {
+        return ggml_view_3d(context, heads, kHeadWidth, kHeads, prefixes[i].keys->ne[1], heads->nb[1], heads->nb[2], 0);
+      };
+      capture[2 * i] = ggml_cpy(context, ggml_permute(context, rows(key), 0, 2, 1, 3), prefixes[i].keys);
+      capture[2 * i + 1] = ggml_cpy(context, ggml_permute(context, rows(value), 1, 2, 0, 3), prefixes[i].values);
+    }
+    auto* attended = cpu_attention(context, kernel, query, key, value, prefix ? prefix->keys : nullptr,
+                                   prefix ? prefix->values : nullptr, mask, true);
+    hidden = cpu_gated_sum(context, hidden, product(attention.output, pack(attended)), nullptr, attention_table, timestep_indices, true);
+    features = cpu_gemm_pack_modulated(context, kernel, hidden, feed_forward_table, timestep_indices, true);
+    auto* gated = cpu_gemm_gated(context, kernel, feed_forward.gate_projection, feed_forward.projection, features, true);
+    hidden = cpu_gated_sum(context, hidden, product(feed_forward.output, gated), nullptr, feed_forward_table, timestep_indices, true);
+  }
+  // The target rows come last and have the active timestep, row 0.
+  auto* target = ggml_view_2d(context, hidden, width, target_tokens, hidden->nb[1], (tokens - target_tokens) * hidden->nb[1]);
+  auto* last = cpu_gemm_pack_modulated(context, kernel, target, table(project(projection.final_scale, embedding), nullptr), nullptr, true);
+  return round(product(projection.output, last));
 }
 
 }  // namespace vc::media

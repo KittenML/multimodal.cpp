@@ -1,16 +1,14 @@
 #pragma once
 
-#include <cstddef>
 #include <span>
 #include <vector>
+
+#include "vc/split_audio.h"
 
 namespace mm_cohere_asr {
 
 // Samples [begin, end) of 16 kHz audio that Cohere transcribes in one pass.
-struct Chunk {
-  size_t begin;
-  size_t end;
-};
+using Chunk = vc::AudioPiece;
 
 // Splits audio longer than 35 seconds into chunks of at most 35 seconds, as the publisher's processor does
 // (transformers CohereAsrFeatureExtractor with max_audio_clip_s 35 and overlap_chunk_second 5). Each cut falls at

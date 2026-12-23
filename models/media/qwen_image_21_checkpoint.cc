@@ -183,7 +183,7 @@ struct QwenImage21Checkpoint::Storage {
 
 QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transformer,
                                              ggml_backend* backend, bool widen_cpu_weights, bool stream_blocks,
-                                             bool float16_blocks)
+                                             bool float16_blocks, WeightRing* ring)
     : storage_(std::make_unique<Storage>()) {
   if (!storage_->context) throw std::runtime_error("could not allocate Qwen Image 2.1 checkpoint metadata");
   // transformer is either a converted GGUF file or the publisher's Safetensors directory.
@@ -278,7 +278,6 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
                  weight("modulation.1.weight", kChannels, 4 * kChannels),
                  weight("norm_out.linear.weight", kChannels, kChannels),
                  weight("proj_out.weight", kChannels, 64)};
-  bf16_ = !gguf || records.at("transformer_blocks.0.attn.to_q.weight").type == GGML_TYPE_BF16;
   const auto resident = locations.size();
   if (stream_blocks) {
     storage_->host.reset(ggml_init({512 * ggml_tensor_overhead(), nullptr, true}));
@@ -304,6 +303,9 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
   }
   storage_->device_blocks = blocks_;
   storage_->staged_blocks.assign(kBlocks, stream_blocks);
+  bf16_arithmetic_ = std::ranges::all_of(locations, [](const WeightLocation& location) {
+    return location.tensor->ne[1] == 1 || location.stored == GGML_TYPE_BF16 || location.stored == GGML_TYPE_Q8_0;
+  });
 
   if (stream_blocks) {
     auto& slot = storage_->slot;
@@ -360,7 +362,8 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
       groups.push_back({{location.tensor, sources.back()->data}});
     }
     std::erase_if(locations, direct);
-    WeightRing(accelerator).run(groups, [](size_t) {}, [&](size_t group) { mapped.discard(*sources[group]); });
+    const auto own = ring ? nullptr : std::make_unique<WeightRing>(accelerator);
+    (ring ? ring : own.get())->run(groups, [](size_t) {}, [&](size_t group) { mapped.discard(*sources[group]); });
   }
   constexpr size_t kChunk = 8 * 1024 * 1024;
   std::vector<char> encoded(kChunk);

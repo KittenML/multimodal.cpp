@@ -1,9 +1,10 @@
 #include "../models/cohere_asr/stream_text.h"
 
-#include <cctype>
 #include <cstdio>
 #include <string>
 #include <vector>
+
+#include "vc/transcript.h"
 
 namespace {
 
@@ -20,10 +21,7 @@ void check(bool ok, const char* name, const std::string& got) {
 std::string joined(const std::vector<std::string>& segments) {
   std::string text;
   for (const auto& segment : segments) {
-    if (!text.empty() && !segment.empty() && !std::isspace(static_cast<unsigned char>(segment.front())) &&
-        !std::isspace(static_cast<unsigned char>(text.back()))) {
-      text += ' ';
-    }
+    text += vc::joint(text, segment);
     text += segment;
   }
   return text;
@@ -59,6 +57,8 @@ int main() {
   stream_bytes({"", "", "First text"}, "silent start");
   stream_bytes({"Before", "", "after silence"}, "silent middle");
   stream_bytes({"Café, 日本語, emoji \xF0\x9F\x98\x80.", "Ñandú"}, "multibyte");
+  stream_bytes({"大家好。", "今天天气很好。", "", "OK", "明天见"}, "Chinese");
+  check(joined({"大家好。", "今天天气很好。"}) == "大家好。今天天气很好。", "no space in Chinese", "");
 
   // Byte tokens that spell one character arrive together.
   mm_cohere_asr::StreamText stream;
@@ -73,8 +73,8 @@ int main() {
   check(delta == "\xE6\x97\xA5", "three bytes", delta);
 
   // A final transcript sends what is left, even an incomplete character.
-  delta = stream.update("caf\xC3\xA9 \xE6\x97\xA5\xE6", true);
-  check(delta == "\xE6", "final", delta);
+  delta = stream.update("caf\xC3\xA9 \xE6\x97\xA5 \xC3", true);
+  check(delta == " \xC3", "final", delta);
 
   // Text already sent is never revised.
   stream.next_chunk();

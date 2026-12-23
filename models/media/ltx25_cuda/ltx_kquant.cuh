@@ -168,9 +168,6 @@ __global__ __launch_bounds__(256, 1) void ltx_gemm_k(const KStage* __restrict__ 
                 for (int l = 0; l < 4; ++l)
                     s.ep[warp][j * 8 + 2 * c4 + (l & 1)][i * 16 + r8 + (l >> 1) * 8] = acc[i][h * 4 + j][l];
         __syncwarp();
-        const int m = bm * 128 + wm, n = bn * 128 + wn + h * 32 + lane;
-        float y[32];
-        rd32(y, s.ep[warp][lane]);
-        if (m < M && n < N) epi(m, n, y);
+        finish(epi, s.ep[warp], bm * 128 + wm, bn * 128 + wn + h * 32, M, N);
     }
 }

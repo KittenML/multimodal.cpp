@@ -1,5 +1,6 @@
 #include "qwen3_vl_text.h"
 
+#include "cpu_gemm.h"
 #include "qwen_image_21.h"
 
 #include <ggml.h>
@@ -14,11 +15,12 @@ constexpr float kEpsilon = 1e-6f;
 
 class TextLayer {
  public:
-  TextLayer(ggml_context* context, const Qwen3VLTextWeights& weights, bool float32_activations, bool widen_bf16_weights)
+  TextLayer(ggml_context* context, const Qwen3VLTextWeights& weights, bool float32_activations, bool widen_bf16_weights,
+            bool publisher_cpu = false)
       : context_(context), weights_(weights), head_width_(weights.query_norm->ne[0]),
         query_heads_(weights.query->ne[1] / head_width_), kv_heads_(weights.key->ne[1] / head_width_),
-        bf16_(!float32_activations && !widen_bf16_weights && weights.query->type == GGML_TYPE_BF16),
-        widen_(widen_bf16_weights) {}
+        bf16_(!float32_activations && (!widen_bf16_weights || publisher_cpu) && weights.query->type == GGML_TYPE_BF16),
+        widen_(widen_bf16_weights), publisher_cpu_(publisher_cpu) {}
 
   ggml_tensor* attention(ggml_tensor* hidden, ggml_tensor* cosine, ggml_tensor* sine, ggml_tensor* mask) const {
     auto* input = norm(hidden, weights_.input_norm);
@@ -28,7 +30,7 @@ class TextLayer {
     auto* value = ggml_cont(context_, ggml_permute(context_, value_heads, 1, 2, 0, 3));
     auto* score = ggml_mul_mat(context_, key, query);
     auto* probability = ggml_soft_max_ext(context_, score, mask, 1.0f / std::sqrt(float(head_width_)), 0.0f);
-    auto* attention = rounded(ggml_mul_mat(context_, value, probability));
+    auto* attention = publisher_cpu_ ? rounded_attention(value, probability) : rounded(ggml_mul_mat(context_, value, probability));
     attention = ggml_cont(context_, ggml_permute(context_, attention, 0, 2, 1, 3));
     attention = ggml_reshape_2d(context_, attention, head_width_ * query_heads_, hidden->ne[1]);
     auto* attention_output = project(weights_.projection, attention);
@@ -52,12 +54,25 @@ class TextLayer {
     return bf16_ ? as_float(ggml_cast(context_, input, GGML_TYPE_BF16)) : input;
   }
 
+  // PyTorch's CPU attention multiplies the values by the exponentials exp(score - highest score), rounded to BF16, and
+  // divides by their unrounded sum afterwards. The highest probability of a row is one over that sum.
+  ggml_tensor* rounded_attention(ggml_tensor* value, ggml_tensor* probability) const {
+    const int keys = int(probability->ne[0]);
+    auto* highest = ggml_pool_1d(context_, probability, GGML_OP_POOL_MAX, keys, keys, 0);
+    auto* exponentials = rounded(ggml_div(context_, probability, highest));
+    return rounded(ggml_mul(context_, ggml_mul_mat(context_, value, exponentials), highest));
+  }
+
   ggml_tensor* norm(ggml_tensor* input, ggml_tensor* scale) const {
     auto* normalized = rounded(ggml_rms_norm(context_, input, kEpsilon));
     return rounded(ggml_mul(context_, normalized, as_float(scale)));
   }
 
   ggml_tensor* project(ggml_tensor* weight, ggml_tensor* input) const {
+    if (publisher_cpu_ && cpu_gemm_reads(weight)) {  // the input is rounded already, so BF16 products lose nothing
+      const auto kernel = cpu_gemm_kernel();
+      return rounded(cpu_gemm(context_, kernel, weight, cpu_gemm_pack_input(context_, kernel, input, true)));
+    }
     return rounded(widen_ ? qwen_image_21_linear(context_, weight, input) : ggml_mul_mat(context_, weight, input));
   }
 
@@ -90,6 +105,7 @@ class TextLayer {
   int64_t kv_heads_;
   bool bf16_;
   bool widen_;
+  bool publisher_cpu_;
 };
 
 }  // namespace
@@ -97,8 +113,8 @@ class TextLayer {
 ggml_tensor* qwen3_vl_text_layer(ggml_context* context, ggml_tensor* hidden,
                                  ggml_tensor* cosine, ggml_tensor* sine,
                                  ggml_tensor* causal_mask, const Qwen3VLTextWeights& weights,
-                                 bool float32_activations, bool widen_bf16_weights) {
-  const TextLayer layer(context, weights, float32_activations, widen_bf16_weights);
+                                 bool float32_activations, bool widen_bf16_weights, bool publisher_cpu) {
+  const TextLayer layer(context, weights, float32_activations, widen_bf16_weights, publisher_cpu);
   return layer.mlp(layer.attention(hidden, cosine, sine, causal_mask));
 }
 

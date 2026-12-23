@@ -14,8 +14,6 @@ namespace vc::media {
 // CPU transformer then keeps its GGUF BF16 weights instead of expanding them to F32.
 // Set MM_QWEN_IMAGE_CPU_GEMM=0 before launch to force ggml's CPU matmul.
 bool qwen_image_21_cpu_gemm_available();
-// True when round_inputs below makes the CPU GEMM faster.
-bool qwen_image_21_cpu_gemm_rounds();
 
 // weight [in, out] x input [in, tokens] -> [out, tokens] with FP32 accumulation: the CPU projection GEMM for
 // host-resident F32/BF16 weights when available, ggml_mul_mat otherwise.
@@ -170,5 +168,23 @@ ggml_tensor* qwen_image_21_transformer(ggml_context* context,
                                      std::span<ggml_tensor*> capture = {},
                                      bool transpose_values = false,
                                      bool round_inputs = false);
+
+// The same model in the arithmetic of the published BF16 pipeline on a CPU: BF16 products with FP32 sums, and every result
+// rounded to BF16 where PyTorch rounds it. For the CPU GEMM (cpu_gemm.h); timesteps are rounded by the caller.
+ggml_tensor* qwen_image_21_bf16_transformer(ggml_context* context,
+                                          ggml_tensor* text,
+                                          ggml_tensor* image,
+                                          ggml_tensor* joint_indices,
+                                          ggml_tensor* timesteps,
+                                          ggml_tensor* timestep_indices,
+                                          const std::array<ggml_tensor*, 3>& positions,
+                                          ggml_tensor* mask,
+                                          int64_t target_tokens,
+                                          const QwenImage21ProjectionWeights& projection,
+                                          std::span<const QwenImage21BlockWeights> blocks,
+                                          std::span<const QwenImage21PrefixKV> prefixes = {},
+                                          std::span<ggml_tensor*> capture = {});
+// value rounded to BF16 and back
+ggml_tensor* qwen_image_21_bf16(ggml_context* context, ggml_tensor* value);
 
 }  // namespace vc::media

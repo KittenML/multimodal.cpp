@@ -31,6 +31,7 @@
 
 #if defined(_WIN32)
 #include "vc/windows_process.h"
+#include <psapi.h>
 #else
 #include "vc/posix_process.h"
 #include <fcntl.h>
@@ -43,6 +44,7 @@
 #endif
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#include <libproc.h>
 #include <mach-o/dyld.h>
 #else
 extern char** environ;
@@ -810,6 +812,25 @@ bool runner_alive(const RunnerHandle& runner) {
     if (!runner.process_) return false;
     const std::lock_guard lock(runner.process_->mutex);
     return runner.process_->alive();
+}
+
+std::uint64_t runner_ram(const RunnerHandle& runner) {
+    if (!runner.process_) return 0;
+    const std::lock_guard lock(runner.process_->mutex);
+    if (!runner.process_->alive()) return 0;
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS memory{};
+    return GetProcessMemoryInfo(runner.process_->process.get(), &memory, sizeof(memory)) ? memory.WorkingSetSize : 0;
+#elif defined(__APPLE__)
+    // What Activity Monitor shows. It includes memory the GPU shares.
+    rusage_info_v0 usage{};
+    return proc_pid_rusage(runner.process_->pid, RUSAGE_INFO_V0, reinterpret_cast<rusage_info_t*>(&usage)) == 0
+               ? usage.ri_phys_footprint : 0;
+#else
+    std::uint64_t size = 0, resident = 0;
+    std::ifstream("/proc/" + std::to_string(runner.process_->pid) + "/statm") >> size >> resident;
+    return resident * static_cast<std::uint64_t>(sysconf(_SC_PAGESIZE));
+#endif
 }
 
 std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, std::string_view model,

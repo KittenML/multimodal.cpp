@@ -28,6 +28,15 @@ int main() {
   // Unspaced languages split at every token.
   previous = 0;
   assert(words_from_tokens({{"\xe4\xbd\xa0", 10}, {"\xe5\xa5\xbd", 20}}, 0, 100, true, &previous).size() == 2);
+  // A segment that ends inside a character: the word stays valid text and the next segment's first word gets the rest.
+  previous = 0;
+  std::string unfinished;
+  words = words_from_tokens({{" \xe0\xa4\x95\xe0\xa5", 10}}, 0, 100, false, &previous);
+  vc::whisper::complete_words(words, unfinished);
+  assert(words.size() == 1 && words[0].text == "\xe0\xa4\x95" && words[0].end == 10);
+  words = words_from_tokens({{"\x80", 20}, {" \xe0\xa4\xae", 30}, {" \xe0", 40}}, 10, 100, false, &previous);
+  vc::whisper::complete_words(words, unfinished);
+  assert(words.size() == 2 && words[0].text == "\xe0\xa5\x80" && words[1].text == "\xe0\xa4\xae" && unfinished == "\xe0");
   previous = 50;
   bool threw = false;
   try {

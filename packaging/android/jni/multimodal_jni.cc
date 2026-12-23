@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "multimodal.h"
+#include "vc/transcript.h"
 
 namespace {
 
@@ -311,7 +312,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_kittenml_multimodal_Model_nativeTranscribe
   while (true) {
     Ev ev = next(req);
     if (ev.kind == MM_EVENT_TRANSCRIPT && ev.is_final) {
-      if (!text.empty() && !ev.text.empty() && ev.text.front() != ' ' && text.back() != ' ') text += ' ';
+      text += vc::joint(text, ev.text);
       text += ev.text;
       if (!ev.fields.empty()) {
         if (!fields.empty()) fields += ',';

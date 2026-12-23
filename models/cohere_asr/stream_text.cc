@@ -1,7 +1,9 @@
 #include "stream_text.h"
 
 #include <algorithm>
-#include <cctype>
+#include <utility>
+
+#include "vc/transcript.h"
 
 namespace mm_cohere_asr {
 namespace {
@@ -18,13 +20,10 @@ size_t whole_characters(std::string_view text) {
   return text.size();
 }
 
-bool is_space(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
-
 }  // namespace
 
 void StreamText::next_chunk() {
-  chunk_.clear();
-  spaced_ = false;
+  if (!chunk_.empty()) before_ = std::exchange(chunk_, {});
 }
 
 std::string StreamText::update(std::string_view decoded, bool final) {
@@ -32,17 +31,11 @@ std::string StreamText::update(std::string_view decoded, bool final) {
   if (decoded.substr(0, chunk_.size()) != chunk_) return {};
   const size_t end = final ? decoded.size() : whole_characters(decoded);
   if (end <= chunk_.size()) return {};
-  std::string delta;
-  if (!spaced_) {
-    // The server puts a space between two segments when neither has whitespace at the join.
-    spaced_ = true;
-    if (started_ && !is_space(last_) && !is_space(decoded.front())) delta = " ";
-  }
+  // A chunk's first text brings what the server puts between two segments.
+  std::string delta = chunk_.empty() ? vc::joint(before_, decoded.substr(0, end)) : "";
   const auto added = decoded.substr(chunk_.size(), end - chunk_.size());
   chunk_ += added;
   delta += added;
-  started_ = true;
-  last_ = delta.back();
   return delta;
 }
 

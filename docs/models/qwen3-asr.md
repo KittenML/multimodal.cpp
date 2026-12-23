@@ -17,7 +17,7 @@ multimodal serve
 
 ### Transcription
 
-Give Qwen3-ASR a recording up to 60 seconds long.
+Give Qwen3-ASR a recording of any length. It hears 60 seconds at a time, so the server cuts a longer one at quiet moments and returns one transcript.
 
 ```sh
 multimodal run qwen3-asr speech.wav
