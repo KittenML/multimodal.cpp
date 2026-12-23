@@ -1,4 +1,4 @@
-add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc request.cc runner.cc)
+add_executable(multimodal main.cc android.cc catalog.cc cli_options.cc download.cc iphone.cc request.cc runner.cc voices.cc)
 if(WIN32)
   # main() gets the ANSI code page without this, so non-ASCII text such as 'Buenos días.' is rejected.
   target_sources(multimodal PRIVATE utf8.manifest)
@@ -38,6 +38,7 @@ mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/index.html" MM_UI_HTML)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/style.css" MM_UI_CSS)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/app.js" MM_UI_JS)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/transcribe.js" MM_UI_TRANSCRIBE)
+mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/voices.js" MM_UI_VOICES)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/mic.js" MM_UI_MIC)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/figtree.woff2" MM_UI_FONT)
 mm_embed("${CMAKE_CURRENT_SOURCE_DIR}/ui/kitten.svg" MM_UI_KITTEN)

@@ -49,6 +49,7 @@ def write_manifests(catalog):
         inputs = {main: {"types": ["wav" if main == "audio" else "txt"], "main": True}}
         if kind == "speech":
             params["voice"] = {"type": "enum", "values": ["lee", "mia"], "server": "voice"}
+            params["ref_text"] = {"type": "string", "server": "reference_text"}
             inputs["ref_audio"] = {"types": ["wav"], "tasks": ["clone"]}
         if kind == "video":
             inputs.update({
@@ -1003,10 +1004,91 @@ def downloads(router):
 
 def downloads_network(router):
     for method, path, body in (("POST", "/v1/models/pull", {"model": VOICE}), ("GET", "/v1/events", None),
-                               ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None)):
+                               ("POST", "/v1/models/pull/cancel", {"model": VOICE}), ("DELETE", f"/v1/models/{VOICE}", None),
+                               ("DELETE", "/v1/audio/voices/anna", None),
+                               ("GET", "/v1/audio/voices/anna/audio", None)):
         assert expect_error(router.send(method, path, body), 403)["code"] == "management_disabled", path
+    form = router.request("/v1/audio/voices", b'--v\r\nContent-Disposition: form-data; name="name"\r\n\r\nanna\r\n--v--\r\n',
+                          "multipart/form-data; boundary=v")
+    assert expect_error(form, 403)["code"] == "management_disabled", form
+    (router.home / "voices").mkdir()
+    (router.home / "voices" / "anna.wav").write_bytes(b"RIFF")
+    assert {"id": "anna", "name": "anna", "saved": True} not in expect_ok(router.request("/v1/audio/voices"))["voices"]
+    assert "reference_audio_b64" not in expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": "anna"}))["request"]
     assert (router.files / WEIGHTS[VOICE]).exists()
     assert get(router, "/")[0] == 404 and "open " not in router.log.read_text()
+
+
+def saved_voices(router):
+    def save(name, audio, **fields):
+        body = b"".join(b'--v\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n' % (field.encode(), extra, value)
+                        for field, extra, value in [("name", b"", name.encode())] +
+                        [(field, b"", value.encode()) for field, value in fields.items()] +
+                        [("audio_sample", b'; filename="a.wav"', audio)])
+        return router.request("/v1/audio/voices", body + b"--v--\r\n", "multipart/form-data; boundary=v")
+
+    def wav(seconds, more=b""):
+        data = bytes(range(250)) * (seconds * 128)
+        head = struct.pack("<4sI8sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVEfmt ", 16, 1, 1, 16000, 32000, 2, 16, b"data", len(data))
+        return head[:36] + more + head[36:] + data
+
+    folder, sound = router.home / "voices", wav(2)
+    voice = expect_ok(save("Anna María", sound, text="What Anna says.\n"))
+    assert voice["id"] == voice["name"] == "Anna María" and voice["object"] == "audio.voice", voice
+    assert sorted(file.name for file in folder.iterdir()) == ["Anna María.txt", "Anna María.wav"]
+    listed = {"id": "Anna María", "name": "Anna María", "saved": True}
+    for path in ("/v1/audio/voices", f"/v1/audio/voices?model={VOICE}"):
+        assert expect_ok(router.request(path))["voices"][-1] == listed, path
+    assert expect_ok(router.request("/v1/audio/voices?model=whisper")) == {"voices": []}
+    status, headers, body = get(router, "/v1/audio/voices/Anna%20Mar%C3%ADa/audio")
+    assert (status, headers["Content-Type"], body) == (200, "audio/wav", sound)
+
+    # The name stands for the recording and its words, on both routes, and what the request says itself comes first.
+    by_hand = {"reference_audio_b64": base64.b64encode(sound).decode(), "reference_text": "What Anna says."}
+    for name in ("Anna María", {"id": "Anna María"}):
+        sent = expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": name}))["request"]
+        assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
+    sent = expect_ok(router.request("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María"}}))["request"]
+    assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
+    for path, body in ((SPEECH, {"input": "hello", "voice": "Anna María", "reference_audio_b64": "UklGRg=="}),
+                       ("/v1/generate", {"prompt": "hello", "params": {"voice": "Anna María"}, "inputs": {"ref_audio": "UklGRg=="}})):
+        sent = expect_ok(router.request(path, {"model": VOICE, **body}))["request"]
+        assert sent["reference_audio_b64"] == "UklGRg==" and not {"reference_text", "voice"} & set(sent), sent
+    own = expect_ok(router.request("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María", "ref_text": "mine"}}))
+    assert own["request"]["reference_text"] == "mine" and own["request"]["reference_audio_b64"] == by_hand["reference_audio_b64"], own
+    assert expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": {"id": 5}}))["request"]["voice"] == {"id": 5}
+    assert expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": "lee"}))["request"]["voice"] == "lee"
+
+    # A voice without words needs no text file.
+    (folder / "copied.wav").write_bytes(sound)
+    sent = expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", "voice": "copied"}))["request"]
+    assert sent["reference_audio_b64"] == by_hand["reference_audio_b64"] and "reference_text" not in sent, sent
+
+    assert expect_error(save("Anna María", sound), 409)["code"] == "voice_exists"
+    for name in ("", "..", "../anna", "a/b", "a\\b", ".hidden", "lee", "x" * 101, "a\x00b", "con", "Lpt1.old"):
+        expect_error(save(name, sound), 400)
+    for audio in (b"", wav(61), wav(0)):
+        expect_error(save("other", audio), 400)
+    expect_error(router.request("/v1/audio/voices", b'--v\r\nContent-Disposition: form-data; name="name"\r\n\r\nother\r\n'
+                                b'--v\r\nContent-Disposition: form-data; name="text"\r\n\r\n\xff\r\n--v\r\n'
+                                b'Content-Disposition: form-data; name="audio_sample"; filename="a.wav"\r\n\r\n' + sound + b"\r\n--v--\r\n",
+                                "multipart/form-data; boundary=v"), 400)
+    assert len(list(folder.iterdir())) == 3 and not (router.home / "anna.wav").exists()
+    for path in ("/v1/audio/voices/nobody", "/v1/audio/voices/..%2Fanna"):
+        expect_error(router.send("DELETE", path), 404)
+    assert expect_ok(router.send("DELETE", "/v1/audio/voices/Anna%20Mar%C3%ADa"))["deleted"] is True
+    assert [file.name for file in folder.iterdir()] == ["copied.wav"]
+
+    # Notes beside the sound do not count as sound, and are not kept.
+    expect_ok(save("noted", wav(59, b"LIST" + struct.pack("<I", 1 << 18) + bytes(1 << 18))))
+    assert (folder / "noted.wav").read_bytes() == wav(59)
+    # Of several saves of one name, one wins, and its recording keeps its own words.
+    for _ in range(5):
+        with ThreadPoolExecutor(8) as pool:
+            replies = list(pool.map(lambda n: save("race", wav(n), text=str(n))[0], range(1, 9)))
+        assert sorted(replies) == [200] + [409] * 7, replies
+        assert (folder / "race.wav").read_bytes() == wav(int((folder / "race.txt").read_text())), replies
+        expect_ok(router.send("DELETE", "/v1/audio/voices/race"))
 
 
 def get(router, path):
@@ -1018,7 +1100,7 @@ def get(router, path):
 
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     for path, kind in parts.items():
         status, headers, body = get(router, path)
@@ -1104,6 +1186,7 @@ def main():
         "client_gone": (client_gone, [], {}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
+        "saved_voices": (saved_voices, [], {}),
         "page": (page, [], {}),
         "page_off": (page_off, ["--no-ui"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),

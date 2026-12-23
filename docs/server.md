@@ -43,7 +43,7 @@ curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 
 `GET /v1/models/loaded` lists the models the server holds: `id` (`model:precision`), `memory_gb` as counted against `--max-memory`, `ram_gb` as the main memory its process uses now (left out while unknown, such as during a load), `state` (`loading`, `idle`, `busy`, `unloading` or `exited`) and, when idle, `expires_in` seconds. `POST /v1/models/unload` with `{"model":"kokoro"}` or `{"model":"kokoro:f32"}` unloads the idle ones and answers `{"unloaded":["kokoro:f32"],"busy":[]}`; a busy model stays loaded and is named in `busy`. `multimodal ps` and `multimodal stop` call these routes.
 
-`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `default_precision` is the one used on this device when a request names none. Each entry in `precisions` has an `id`, `available` on this device, `download_bytes` (or `needs_conversion`), and `memory_gb` when known. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
+`GET /v1/models` lists the catalog and marks downloaded models with `pulled` and `pulled_precisions`. `default_precision` is the one used on this device when a request names none. Each entry in `precisions` has an `id`, `available` on this device, `download_bytes` (or `needs_conversion`), and `memory_gb` when known. `GET /v1/models/{id}` returns the model's supported tasks, inputs, parameters, output formats, and precisions. `GET /v1/audio/voices` lists preset voices as `{"voices":[{"id":"af_heart","name":"af_heart"}]}`, for one model with `?model=` or for every downloaded speech model without it. Pass `?model=` when more than one speech model is downloaded, since a voice belongs to its model. Voices you saved are listed with `"saved":true` for models that copy a voice. For inference requests, use `model:precision` to select a precision or pass the model ID on its own to use the device default. Pull the chosen precision before requesting it.
 
 ### Download and delete models
 
@@ -67,6 +67,19 @@ For a `pull`, `state` is `queued`, `downloading`, `cancelling`, `cancelled`, `do
 `DELETE /v1/models/{model:precision}` deletes the weights like `multimodal rm`. A model that is loaded or downloading is refused with HTTP 409.
 
 These four routes work only while the server listens on a loopback address, and refuse web pages from any other address, including another local port.
+
+### Save a voice
+
+For models that copy a voice, save the recording once and then use its name as `voice`.
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/audio/voices \
+  -F name=anna -F audio_sample=@anna.mp3 -F 'text=The words Anna says in the recording.'
+curl -fsS http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3-tts-base","input":"Hello","voice":"anna","response_format":"wav"}' -o hello.wav
+```
+
+Use 5 to 30 seconds of one person, and at most 60. `text` is optional, but most models copy better with it and some need it. `GET /v1/audio/voices/anna/audio` returns the recording and `DELETE /v1/audio/voices/anna` deletes the voice. These three routes follow the same access rule as downloads. With a network `--host`, saved voices are not listed and cannot be used. The [command line](cli.md#saved-voices) uses the same voices.
 
 ## POST /v1/generate
 

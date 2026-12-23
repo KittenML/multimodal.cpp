@@ -1,9 +1,8 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, api, clock, current, decode, download, drawBox, drawDock, drop, esc, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader} from "./app.js";
+import {$, $$, S, TONES, api, clock, current, decode, download, drawBox, drawDock, drop, esc, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tick, wavHeader} from "./app.js";
 
-const RATE = 16000, EVERY = 640; // what the models listen to, and how many samples one bar of the wave covers
+const RATE = 16000; // what the models listen to
 const LIMIT = 24e6, WHOLE = LIMIT / 2 / RATE; // bytes one request may hold, and the seconds of sound that fit in them
-const meterOf = () => ({heights: [], peak: 0, count: 0, every: EVERY});
 const wav = (parts, bytes) => new Blob([wavHeader(bytes, RATE), ...parts], {type: "audio/wav"});
 
 // One transcript, and the work on it
@@ -99,7 +98,7 @@ export async function useFile(file, mic) {
     const small = take.seconds && take.seconds < WHOLE && await decode(file, RATE).catch(() => null);
     signal.throwIfAborted();
     if (small) {
-      const meter = meterOf();
+      const meter = meterOf(RATE);
       measure(meter, Float32Array.from(small.pcm, s => s / 32768));
       take.seconds = small.seconds;
       take.bars = squeeze(meter.heights);
@@ -147,6 +146,7 @@ function listen(take, m) {
 // `heard` gets every tenth of a second, `lost` is called when the microphone is unplugged. Returns what closes it,
 // or nothing while it is already open.
 let open = false;
+export const micOpen = () => open;
 export async function openMic(rate, heard, lost) {
   if (open) return;
   open = true;
@@ -175,7 +175,7 @@ export async function record() {
   try { close = await openMic(RATE, data => heard(data), stop); } catch (error) { at.problem = error; return drawDock(); }
   if (!close) return;
   if (at.job) return close(); // a file was dropped before the microphone opened
-  const take = begin("Recording", "Listening"), {job} = at, parts = [], meter = meterOf(), live = take.translate ? null : listen(take, m);
+  const take = begin("Recording", "Listening"), {job} = at, parts = [], meter = meterOf(RATE), live = take.translate ? null : listen(take, m);
   job.stop = {abort: stop};
   heard = data => {
     parts.push(Int16Array.from(data, s => Math.max(-1, Math.min(1, s)) * 32767));

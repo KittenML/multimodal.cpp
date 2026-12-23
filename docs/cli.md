@@ -173,6 +173,16 @@ multimodal ps
 multimodal stop kokoro
 ```
 
+## Saved voices
+
+Models that copy a voice take the name of a saved one. Save it on the [local page](server.md), over [HTTP](server.md#save-a-voice), or by copying two files to `~/.multimodal/voices`: `anna.wav`, a mono 16-bit recording of 5 to 30 seconds, and `anna.txt` with its words.
+
+```sh
+multimodal run qwen3-tts-base "Hello" --voice anna -o hello.wav
+```
+
+The folder is `%LOCALAPPDATA%\multimodal\voices` on Windows, or `voices` in `MULTIMODAL_HOME` if you set it.
+
 ## Files and offline use
 
 Set `MULTIMODAL_HOME` to use a different cache. The default is `~/.cache/multimodal` on Linux and macOS or `%LOCALAPPDATA%\multimodal` on Windows.

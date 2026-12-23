@@ -68,6 +68,7 @@ main>section{grid-row:2;min-height:0}
 .load progress{width:90px}
 .problem{padding:10px 14px;border-radius:14px;background:var(--warn)}
 .problem b{display:block;color:var(--bad);font-weight:600}
+.problem b::first-letter{text-transform:uppercase}
 #alert:empty,#voices:empty{display:none}
 #voices{display:grid;gap:10px}
 .head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:40px}
@@ -86,9 +87,10 @@ main>section{grid-row:2;min-height:0}
 .ref:has(input:focus-visible){outline:2px solid var(--tone);outline-offset:2px}
 label.ref:hover{background:var(--soft);color:var(--ink)}
 .words{color:var(--dim);font-size:14px}
+.name{display:flex;gap:8px}.name>:first-child{flex:1;min-width:0}
 .box .ref{min-height:98px;margin-bottom:10px;background:var(--soft);font-size:16px}
 .box .ref:has(:disabled){pointer-events:none}
-#meter{flex:1;height:56px;fill:none;stroke:var(--bad);stroke-width:2.6;stroke-linecap:round}
+#meter,#level{flex:1;min-width:0;height:56px;fill:none;stroke:var(--bad);stroke-width:2.6;stroke-linecap:round}
 .cards.wide{grid-template-columns:1fr}
 .cards [aria-current],.cards [aria-current]:hover{background:var(--press)}
 
@@ -154,6 +156,7 @@ label output{float:right;color:var(--dim);font-weight:400;font-variant-numeric:t
 label.check{display:flex;align-items:center;gap:9px;min-height:40px}
 label.check input{width:18px;height:18px;margin:0;accent-color:var(--tone)}
 input:not([type=checkbox],[type=range],[type=file]),select{width:100%;height:42px;padding:0 12px;border:0;border-radius:12px;background-color:var(--soft);font-size:16px;font-weight:400}
+.words textarea{display:block;width:100%;padding:9px 12px;border:0;border-radius:12px;background:var(--card);color:var(--ink);resize:vertical;font-size:16px;font-weight:400;line-height:1.4}.name input{background-color:var(--card)}
 #left input:not([type=file]){background-color:var(--card)}
 input[type=range]{width:100%;height:24px;margin:0;accent-color:var(--tone)}
 
