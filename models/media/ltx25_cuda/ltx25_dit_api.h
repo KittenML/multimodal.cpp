@@ -20,7 +20,7 @@ typedef struct {
 // memory_limit: most device memory the weights and buffers may use, 0 for no limit.
 ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, char* error, size_t error_size);
 int ltx25_dit_begin(ltx25_dit*, const ltx25_request*);
-int ltx25_dit_for_small_cards(const ltx25_dit*);  // 1: Q4_K or Q5_K weights, part of which it can leave in host memory
+int ltx25_dit_for_small_cards(const ltx25_dit*);  // 1: it can leave part of the weights in host memory
 // x and velocity: [128][tokens] video, then [8][audio_length][16] audio, as F32. velocity = uncond + guidance * (cond -
 // uncond), or cond without uncond.
 int ltx25_dit_velocity(ltx25_dit*, int step, const float* x, float guidance, float* velocity);

@@ -85,21 +85,13 @@ struct Pool {
     std::vector<void*> p;
     size_t bytes = 0;
     char* arena = nullptr;
-    size_t used = 0, cap = 0, total = 0;
+    size_t used = 0, cap = 0;
     bool plan = false;  // plan: only add up sizes, so one exact arena can follow
     std::vector<Piece>* later = nullptr;  // matrices are not read now but listed here
     void* raw(size_t n) {
         n = (std::max<size_t>(n, 16) + 255) & ~size_t(255);
         bytes += n;
         if (plan) return nullptr;
-#ifdef __HIP__
-        // Under WSL, on one of five RX 9070 XT PCs, the driver hung on larger blocks.
-        if (arena && used + n > cap) {
-            cap = std::min(std::max(n, size_t{512} << 20), total - bytes + n);
-            p.push_back(arena = (char*)device_alloc(cap));
-            used = 0;
-        }
-#endif
         if (arena) {
             if (used + n > cap) throw std::runtime_error("LTX-2.5: weight arena is too small");
             void* d = arena + used;
@@ -110,24 +102,12 @@ struct Pool {
         p.push_back(d);
         return d;
     }
-    void reserve(size_t n) {
-#ifdef __HIP__
-        total = n;
-        n = std::min(n, size_t{512} << 20);
-#endif
-        arena = (char*)device_alloc(n);
-        p.push_back(arena);
-        cap = n;
-        used = bytes = 0;
-        plan = false;
-    }
-#ifdef __HIP__
-    void piece(size_t n) {  // the next n bytes get their own allocation, so nothing is lost at the end of the last one
+    void reserve(size_t n) {  // one allocation for the next n bytes
         p.push_back(arena = (char*)device_alloc(n));
         cap = n;
         used = 0;
+        plan = false;
     }
-#endif
     template <class T>
     T* get(size_t n) {
         T* d = (T*)raw(n * sizeof(T));
@@ -358,6 +338,7 @@ inline Mat load_mat(Pool& P, Uploader& U, int type, std::initializer_list<Src> t
         bytes += t.bytes;
     }
 #ifdef __HIP__
+    if (a.K % 256) throw std::runtime_error("LTX-2.5: expected rows of a multiple of 256 values");  // ltx_widen_rows
     a.w = P.raw(bytes);
 #else
     const bool q8 = type == GGML_TYPE_Q8_0;
@@ -510,7 +491,7 @@ struct Work {  // buffers shared by all blocks
         hk = P.get<half>((size_t)B * T * kDV);
 #ifdef __HIP__
         wide = P.get<half>((size_t)16384 * row_stride(kDV));
-        hv = P.get<half>((size_t)B * key_rows(T) * kDV);
+        hv = P.get<half>((size_t)B * key_rows(T) * kDV);  // zeroed: ltx_attn also reads the padding after the last key
 #else
         hv = P.get<half>((size_t)B * T * kDV);
 #endif
@@ -683,7 +664,8 @@ class Blas {
 #endif
 
 // One transformer block for a batch of w.B; updates w.vx and w.ax in place.
-// Input: XStage for Q8_0, Q4_K and Q5_K weights, bf16 for BF16; half on HIP. A block's last updates also make the first inputs of the next block.
+// Input: XStage for Q8_0, Q4_K and Q5_K weights, bf16 for BF16; half on HIP. A block's last updates also make the first
+// inputs of the next block.
 // i: the number of the block. video, audio: the same, or two streams for BF16 weights; see Work::audio.
 template <class Input>
 void run_block(const Block& b, const Block* next, int i, const Cond& c, const Work& video, const Work& audio,
@@ -953,9 +935,12 @@ class Dit {
     }
 #ifdef __HIP__
     static constexpr size_t kStreamRoom = ~size_t{0};  // reading blocks again is slow under WSL: keep all that fit
+    // The driver rounds each allocation up to 2 MiB; the weights take one per block and three more.
+    static constexpr size_t kRounding = (kBlocks + 3) * (size_t{2} << 20);
 #else
     // Once some blocks are read again in every pass, more than this for weights and buffers saves little time.
     static constexpr size_t kStreamRoom = size_t{4} << 30;
+    static constexpr size_t kRounding = 0;
 #endif
     size_t bytes_[kBlocks];         // of the matrices of each block
     size_t block_ = 0, tiles_ = 0;  // the largest block: bytes of its matrices, and their tiles
@@ -967,14 +952,6 @@ class Dit {
     std::map<std::vector<float>, std::vector<float>> tables_;
 
     bool bf16_weights() const { return type_ == GGML_TYPE_BF16; }
-    // The blocks' matrices stay as they are in the file, so they can be read straight into place.
-    bool streams() const {
-#ifdef __HIP__
-        return true;
-#else
-        return is_kquant(type_);
-#endif
-    }
     void read_ahead(int n) {
         int gpu;
         LTX_CK(cudaGetDevice(&gpu));
@@ -1066,7 +1043,7 @@ class Dit {
             return;
         }
         for (streamed_ = kBlocks;;) {
-            const size_t need = weight_bytes() + total_ / kBlocks;
+            const size_t need = weight_bytes() + total_ / kBlocks + kRounding;
             const bool allowed = !limit_ || need + clip.bytes <= limit_;
             const bool lean = streamed_ == kBlocks || !streamed_ || need + clip.bytes <= kStreamRoom;
             if (lean && allowed && vram_free() >= need + kMargin) return;
@@ -1086,12 +1063,20 @@ class Dit {
     }
     bool loaded() const { return weights.bytes > 0; }
     int type() const { return type_; }
+    // The blocks' matrices stay as they are in the file, so they can be read straight into place.
+    bool streams() const {
+#ifdef __HIP__
+        return true;
+#else
+        return is_kquant(type_);
+#endif
+    }
     void make_room(size_t others) {
         drop_request();
         if (vram_free() < others + kMargin || (limit_ && weights.bytes + others > limit_)) weights.clear();
     }
-    // One allocation for all weights, on HIP one per block (see Pool::raw), filled block by block: each block's tensors
-    // are read together.
+    // One allocation for all weights, filled block by block: each block's tensors are read together. On HIP one per
+    // block (at most 465 MiB): under WSL, on one of five RX 9070 XT PCs, the driver hung on more than 512 MiB at once.
     void load_weights() {
 #ifndef __HIP__
         weights.reserve(weight_bytes());
@@ -1102,7 +1087,7 @@ class Dit {
             part(list);
             up_.fetch();
 #ifdef __HIP__
-            weights.piece(list.bytes);
+            weights.reserve(list.bytes);
 #endif
             part(weights);
         };
@@ -1111,7 +1096,7 @@ class Dit {
         if (streamed_ < kBlocks)
             for (Pool& B : buffer) {
 #ifdef __HIP__
-                weights.piece(block_);
+                weights.reserve(block_);
 #endif
                 B.arena = (char*)weights.raw(B.cap = block_);
             }
@@ -1337,8 +1322,6 @@ class Dit {
         c.a_ctx = (float*)up(a_ctx, (size_t)B * r.tc * kDA * 4);
 #ifdef __HIP__
         w.init<half>(P, B, r.tv, r.ta, r.tc);
-        // ltx_attn multiplies the padding after the last key by zero, so it must be finite
-        LTX_CK(cudaMemsetAsync(w.hv, 0, (size_t)B * key_rows(std::max({r.tv, r.ta, r.tc})) * kDV * 2, st));
 #else
         if (bf16_weights())
             w.init<bf16>(P, B, r.tv, r.ta, r.tc);

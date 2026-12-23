@@ -6,7 +6,7 @@
 // Every GEMM epilogue sees whole Q8_0 blocks (32 consecutive output rows of one token).
 #pragma once
 #ifdef __HIP__
-// Radeon: Q8_0 and Q4_K weights, widened to F16 for each multiplication, F16 inputs and F32 sums.
+// Radeon: Q8_0, Q4_K and Q5_K weights, widened to F16 for each multiplication, F16 inputs and F32 sums.
 #include "hip_core.cuh"
 #include "ltx_wmma.cuh"
 using bf16 = void;

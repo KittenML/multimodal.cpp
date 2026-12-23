@@ -68,6 +68,12 @@ static V rows(const V& a, int K) {  // with the gap between rows
     for (size_t i = 0; i < a.size(); ++i) b[i / K * row_stride(K) + i % K] = a[i];
     return b;
 }
+// Stores v [batch * head][token][d] as EpiProj does. test_attn shows that the attention reads it back.
+__global__ void put_values(const float* v, half* out, int T, int DH) {
+    const int bh = blockIdx.y, t = blockIdx.x;
+    for (int d = threadIdx.x * 4; d < DH; d += blockDim.x * 4)
+        put_value(out + (size_t)bh * key_rows(T) * DH, DH, t, d, ((const float4*)(v + ((size_t)bh * T + t) * DH))[d / 4]);
+}
 static void test_gemm(int M, int N, int K, int DH, int T) {
     const V w = rnd((size_t)M * K, 0.02f), x = rnd((size_t)N * K), bias = rnd(M, 0.1f), s = rnd((size_t)N * M),
             t = rnd(M, 0.3f), g = rnd(M, 0.3f);
@@ -106,15 +112,28 @@ static void test_gemm(int M, int N, int K, int DH, int T) {
         for (int h = 0; h < 32; ++h)
             wg[(size_t)n * 32 + h] = 2.f / (1.f + std::exp(-(y[(size_t)n * M + 2 * D + h] + bias[2 * D + h])));
     }
+    const auto values = [&](int m0) {  // rows m0 to m0 + D as attention values
+        V a((size_t)N * D);
+        for (int n = 0; n < N; ++n)
+            for (int d = 0; d < D; ++d)
+                a[(((size_t)(n / T) * H + d / DH) * T + n % T) * DH + d % DH] = y[(size_t)n * M + m0 + d] + bias[m0 + d];
+        float* f = up<float>(a);
+        half* o = dev<half>(nv);
+        put_values<<<dim3(T, N / T * H), 16>>>(f, o, T, DH);
+        V r = down(o, nv);
+        ck(hipFree(f));
+        ck(hipFree(o));
+        return r;
+    };
     check("  q", down(q, wq.size()), wq, f32);
     check("  gate", down(gate, wg.size()), wg, f32);
+    check("  v", down(v, nv), values(D), 5e-4);
+    // rows: D of k, D of v, as for the text; q is the memory for k
+    ck(hipMemset(v, 0, nv * sizeof(half)));
+    gemm(dw, dx, K, 2 * D, N, K, EpiProj{-1, 0, D, -1, D, DH, T, nullptr, q, nullptr, v, b});
+    check("  k", down(q, wq.size()), wq, f32);
+    check("  v after k", down(v, nv), values(D), 5e-4);
     for (void* p : {(void*)dw, (void*)dx, (void*)b, (void*)st, (void*)dt, (void*)dg, (void*)zero, (void*)o, (void*)q, (void*)gate, (void*)v}) ck(hipFree(p));
-}
-// Stores v through EpiProj's put_value, as the engine does.
-__global__ void put_values(const float* v, half* out, int T, int DH) {
-    const int bh = blockIdx.y, t = blockIdx.x;
-    for (int d = threadIdx.x * 4; d < DH; d += blockDim.x * 4)
-        put_value(out + (size_t)bh * key_rows(T) * DH, DH, t, d, ((const float4*)(v + ((size_t)bh * T + t) * DH))[d / 4]);
 }
 template <int DH>
 static void test_attn(int B, int H, int Tq, int Tk) {
@@ -145,6 +164,67 @@ static void test_attn(int B, int H, int Tq, int Tk) {
     snprintf(name, sizeof name, "attention %d, %d x %d", DH, Tq, Tk);
     check(name, down(out, want.size()), want, 1e-3);
     for (void* p : {(void*)dq, (void*)dk, (void*)dv, (void*)out, (void*)fv, (void*)dg}) ck(hipFree(p));
+}
+static void test_norm(int D) {
+    const int N = 37, R = 3;  // tokens, and rows of per-token modulation
+    const V x = rnd((size_t)N * D, 3.f), t = rnd(D, 0.3f), m = rnd((size_t)R * D, 0.3f);
+    std::vector<int> at(N);
+    for (int& i : at) i = rng() % R;
+    float *dx = up<float>(x), *dt = up<float>(t), *dm = up<float>(m);
+    int* da = dev<int>(N);
+    ck(hipMemcpy(da, at.data(), N * sizeof(int), hipMemcpyHostToDevice));
+    half *o0 = dev<half>(x.size()), *o1 = dev<half>(x.size());
+    const Ada a{dt, dm, D, da}, none{dev<float>(D), dev<float>(D), 0, da};
+    ltx_norm_mod_rows<half, true><<<N, 128>>>(FromState<float>{dx, D}, D, 2, NormOut{a, none, o0}, NormOut{none, a, o1});
+    V scaled(x.size()), shifted(x.size());
+    for (int n = 0; n < N; ++n) {
+        double q = 0;
+        for (int d = 0; d < D; ++d) q += (double)x[(size_t)n * D + d] * x[(size_t)n * D + d];
+        const double inv = 1 / std::sqrt(q / D + 1e-6);
+        for (int d = 0; d < D; ++d) {
+            const size_t i = (size_t)n * D + d;
+            const float c = t[d] + m[(size_t)at[n] * D + d];
+            scaled[i] = (float)(x[i] * inv * (1 + c));
+            shifted[i] = (float)(x[i] * inv + c);
+        }
+    }
+    printf("RMS norm, %d values\n", D);
+    check("  scale", down(o0, x.size()), scaled, 5e-4);
+    check("  shift", down(o1, x.size()), shifted, 5e-4);
+    for (void* p : {(void*)dx, (void*)dt, (void*)dm, (void*)da, (void*)o0, (void*)o1, (void*)none.t, (void*)none.m}) ck(hipFree(p));
+}
+template <int DH>
+static void test_rope(int H, int Tq, int Tk) {  // q turns, k with a bias and without rotation, 2 batch items
+    const int D = H * DH, h2 = DH / 2;
+    const auto in = [&](int T) { return rnd((size_t)2 * T * D, 2.f); };
+    const V q = in(Tq), k = in(Tk), w = rnd(D), bias = rnd(D), angle = rnd((size_t)H * Tq * h2, 3.f);
+    V cs = angle, sn = angle;
+    for (float& a : cs) a = std::cos(a);
+    for (float& a : sn) a = std::sin(a);
+    float *dq = up<float>(q), *dk = up<float>(k), *dw = up<float>(w), *db = up<float>(bias), *dc = up<float>(cs), *ds = up<float>(sn);
+    half *oq = dev<half>(q.size()), *ok = dev<half>(k.size());
+    ltx_qk_norm_rope_rows<DH><<<2 * (Tq + Tk), 128>>>(NormRope{dq, dw, dc, ds, oq, 2 * Tq, Tq, D}, NormRope{dk, dw, nullptr, nullptr, ok, 2 * Tk, Tk, D, db}, D);
+    const auto want = [&](const V& x, int T, bool turn) {
+        V o(x.size());
+        for (int n = 0; n < 2 * T; ++n) {
+            std::vector<double> r(D);
+            double s = 0;
+            for (int d = 0; d < D; ++d) r[d] = x[(size_t)n * D + d] + (turn ? 0.f : bias[d]), s += r[d] * r[d];
+            for (int d = 0; d < D; ++d) r[d] *= w[d] / std::sqrt(s / D + 1e-6);
+            for (int h = 0; h < H; ++h)
+                for (int e = 0; e < h2; ++e) {
+                    const size_t f = ((size_t)h * T + n % T) * h2 + e, at = (((size_t)(n / T) * H + h) * T + n % T) * DH + e;
+                    const double a = r[h * DH + e], b = r[h * DH + e + h2], c = turn ? cs[f] : 1, z = turn ? sn[f] : 0;
+                    o[at] = (float)(a * c - b * z);
+                    o[at + h2] = (float)(b * c + a * z);
+                }
+        }
+        return o;
+    };
+    printf("q and k norm, %d heads of %d\n", H, DH);
+    check("  q, rotated", down(oq, q.size()), want(q, Tq, true), 5e-4);
+    check("  k, with bias", down(ok, k.size()), want(k, Tk, false), 5e-4);
+    for (void* p : {(void*)dq, (void*)dk, (void*)dw, (void*)db, (void*)dc, (void*)ds, (void*)oq, (void*)ok}) ck(hipFree(p));
 }
 // The CPU decoder of ggml, from its definition of the types.
 static float decode(const block_q8_0* b, int v) { return half_of(*(const _Float16*)&b[v / 32].d) * b[v / 32].qs[v % 32]; }
@@ -248,6 +328,9 @@ int main(int argc, char**) {
     test_widen<block_q4_K>("Q4_K to F16", GGML_TYPE_Q4_K);
     for (int Tk : {1, 31, 49, 300, 1024}) test_attn<128>(2, 2, 300, Tk);
     for (int Tk : {17, 49, 700}) test_attn<64>(2, 3, 49, Tk);
+    for (int D : {2048, 4096}) test_norm(D);
+    test_rope<128>(32, 35, 17);
+    test_rope<64>(32, 49, 5);
     if (argc > 1) speed();
     printf(bad ? "%d FAILED\n" : "all passed\n", bad);
     return bad != 0;

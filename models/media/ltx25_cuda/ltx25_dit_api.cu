@@ -196,6 +196,6 @@ void ltx25_dit_release(ltx25_dit* d) {
         return 0;
     });
 }
-int ltx25_dit_for_small_cards(const ltx25_dit* d) { return is_kquant(d->m->type()); }
+int ltx25_dit_for_small_cards(const ltx25_dit* d) { return d->m->streams(); }
 const char* ltx25_dit_message(const ltx25_dit* d) { return d->message.c_str(); }
 void ltx25_dit_close(ltx25_dit* d) { delete d; }
