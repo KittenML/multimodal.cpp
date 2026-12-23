@@ -67,6 +67,7 @@ constexpr size_t max_request_body = max_request_mb << 20;
 constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
 constexpr size_t max_waiters = 512;
+constexpr auto kMemoryHint = "Unload idle models (Memory on the page), or choose a smaller precision, size or length.";
 constexpr auto disconnect_poll_interval = 50ms;
 constexpr auto event_interval = 250ms;
 constexpr int max_event_streams = 32;  // each one holds a thread
@@ -1888,8 +1889,10 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 499, "the client disconnected", "", "client_disconnected");
         return {};
     }
-    error_response(response, 503, "The model runner did not return a valid HTTP response.",
-                   "Check the runner log and retry.", "runner_unavailable");
+    const bool full = runner_out_of_memory(request_log.runner_log, request_log.runner_log_start);
+    error_response(response, 503,
+                   full ? "The model runner stopped: out of memory." : "The model runner did not return a valid HTTP response.",
+                   full ? kMemoryHint : "Check the runner log and retry.", "runner_unavailable");
     return {};
 }
 
@@ -1907,7 +1910,7 @@ bool explain_memory(json& answer) {
         !runner_out_of_memory(request_log.runner_log, request_log.runner_log_start)) return false;
     auto message = error["message"].get<std::string>();
     if (message.find("memory") == std::string::npos) error["message"] = message + ": out of memory";
-    error["hint"] = "Free memory, or choose a smaller precision, size or length.";
+    error["hint"] = kMemoryHint;
     return true;
 }
 
