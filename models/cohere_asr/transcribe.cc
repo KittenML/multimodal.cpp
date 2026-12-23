@@ -95,7 +95,8 @@ class Executor {
     if (backend_) {
       if (!alloc_) alloc_.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_)));
       if (!alloc_ || !ggml_gallocr_alloc_graph(alloc_.get(), graph)) {
-        throw std::runtime_error("Cohere graph allocation failed");
+        alloc_.reset();  // ggml keeps a failed plan and would run the next graph of this shape without a buffer
+        throw OutOfMemory("Cohere graph allocation failed");
       }
       return;
     }
@@ -106,7 +107,8 @@ class Executor {
     }
     ggml_backend_sched_reset(scheduler_.get());
     if (!ggml_backend_sched_alloc_graph(scheduler_.get(), graph)) {
-      throw std::runtime_error("Cohere accelerator graph allocation failed");
+      scheduler_.reset();  // for the same reason
+      throw OutOfMemory("Cohere accelerator graph allocation failed");
     }
     for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
       auto* node = ggml_graph_node(graph, i);
@@ -488,7 +490,7 @@ class Transcriber::Model {
   std::vector<std::string> run_chunks(std::span<const std::span<const float>> chunks, std::string_view language,
                                       std::string_view mode, const std::function<bool()>& cancelled,
                                       const Transcriber::ChunkText& text, bool partial,
-                                      TimingScores* timing = nullptr);
+                                      std::span<TimingScores> timing);
   std::string run_beam(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams,
                        const std::function<bool()>& cancelled, const std::function<void(std::string_view)>& progress,
                        TimingScores* timing);
@@ -549,7 +551,8 @@ class Transcriber::Model {
                                    const std::function<void(std::string_view)>& progress);
   std::vector<std::string> transcribe(std::span<const std::span<const float>> chunks, std::span<const int64_t> frames,
                                       const std::vector<int32_t>& prompt, const std::function<bool()>& cancelled,
-                                      const Transcriber::ChunkText& text, bool partial, TimingScores* timing);
+                                      const Transcriber::ChunkText& text, bool partial,
+                                      std::span<TimingScores> timing);
   std::vector<int32_t> prompt_tokens(std::string_view language, std::string_view mode) const;
   std::string decode(const std::vector<int32_t>& ids, size_t start) const;
 
@@ -1334,7 +1337,7 @@ void Transcriber::Model::place_memory(int64_t frames, int slots, bool masked, in
   if (!memory_buffer_ || ggml_backend_buffer_get_size(memory_buffer_.get()) < size) {
     memory_buffer_.reset();
     memory_buffer_.reset(ggml_backend_buft_alloc_buffer(buffer_type, size));
-    if (!memory_buffer_) throw std::runtime_error("cannot allocate Cohere decoder memory");
+    if (!memory_buffer_) throw OutOfMemory("cannot allocate Cohere decoder memory");
   }
   auto placement = ggml_tallocr_new(memory_buffer_.get());
   for (auto* tensor = ggml_get_first_tensor(m); tensor; tensor = ggml_get_next_tensor(m, tensor)) {
@@ -1732,9 +1735,10 @@ std::vector<std::string> Transcriber::Model::run_chunks(std::span<const std::spa
                                                         std::string_view language, std::string_view mode,
                                                         const std::function<bool()>& cancelled,
                                                         const Transcriber::ChunkText& text, bool partial,
-                                                        TimingScores* timing) {
-  if (chunks.empty() || chunks.size() > Transcriber::kBatchChunks || (timing && chunks.size() != 1)) {
-    throw std::logic_error("Cohere transcribes 1 to 8 chunks at once, and times one");
+                                                        std::span<TimingScores> timing) {
+  if (chunks.empty() || chunks.size() > Transcriber::kBatchChunks ||
+      (!timing.empty() && timing.size() != chunks.size())) {
+    throw std::logic_error("Cohere transcribes 1 to 8 chunks at once, and times all of them or none");
   }
   std::vector<int64_t> frames;
   for (const auto& pcm : chunks) {
@@ -1811,10 +1815,12 @@ void Transcriber::Model::guarded(const std::function<bool()>& cancelled, const s
   } catch (...) {
     // The kept memory and graphs carry over to the next group of the same shape. A failed run may have left
     // unfinished or nonfinite rows in the memory, so the next run places it again, clears it and rebuilds the graphs.
+    // Freeing the memory leaves room for a run of fewer chunks.
     if (group_) {
       group_->memory.frames = 0;
       group_->encoder.mel_frames = 0;
     }
+    memory_buffer_.reset();
     throw;
   }
 }
@@ -1829,7 +1835,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
                                                         const std::vector<int32_t>& prompt,
                                                         const std::function<bool()>& cancelled,
                                                         const Transcriber::ChunkText& text, bool partial,
-                                                        TimingScores* timing) {
+                                                        std::span<TimingScores> timing) {
   const auto limit = [] {
     return std::runtime_error("Cohere transcription reached its token limit before end of transcript");
   };
@@ -1837,7 +1843,18 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
     if (cancelled && cancelled()) throw std::runtime_error("Cohere transcription cancelled");
   };
   const int count = static_cast<int>(chunks.size());
+  // ggml's CUDA and ROCm backend ends the process when a running graph finds no memory for its scratch space, its
+  // recorded commands or its kernels. On an RTX 4090 and an RX 7900 XTX a group took up to 76 MiB for each of its two
+  // parts below, and the first chunk of a new process up to 249 MiB. Other cards can take more, so ask for about twice that.
+  const auto check_spare = [&](size_t mib) {
+    if (count == 1 || !direct_cuda_) return;
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(accelerator_.get()), &free, &total);
+    if (total > 0 && free < mib << 20) throw OutOfMemory("too little device memory for a group of Cohere chunks");
+  };
+  const size_t first_chunk_mib = group_ ? 256 : 512;
   place_chunks(frames, 1);
+  check_spare(first_chunk_mib);
   auto& group = *group_;
 
   std::vector<std::vector<int32_t>> ids(count, prompt);
@@ -1888,10 +1905,11 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
   encode(features(chunks[0]), 0, [&] {
     if (group.first.chunks == 0) decoder_pass(group.first, 0, 1, kPromptTokens, first_run_);
     if (count == 1) build_steps(1);
-  }, timing);
+  }, timing.empty() ? nullptr : &timing[0]);
   check_cancelled();
   take(predict(group.first, prompt, 0), 0);
   if (count > 1) {
+    check_spare(256);
     auto following = features(chunks[1]);
     for (int chunk = 1; chunk < count; ++chunk) {
       check_cancelled();
@@ -1902,7 +1920,7 @@ std::vector<std::string> Transcriber::Model::transcribe(std::span<const std::spa
           build_steps(count);
         }
         if (chunk + 1 < count) following = features(chunks[chunk + 1]);
-      });
+      }, timing.empty() ? nullptr : &timing[chunk]);
     }
     check_cancelled();
     std::vector<int32_t> prompts;
@@ -2232,9 +2250,9 @@ void Transcriber::validate_options(std::string_view lang, std::string_view mode)
 std::vector<std::string> Transcriber::run_chunks(std::span<const std::span<const float>> chunks,
                                                  std::string_view language, std::string_view mode,
                                                  const std::function<bool()>& cancelled, const ChunkText& text,
-                                                 bool partial) {
+                                                 bool partial, std::span<TimingScores> timing) {
   validate_options(language, mode);
-  return model_->run_chunks(chunks, language, mode, cancelled, text, partial);
+  return model_->run_chunks(chunks, language, mode, cancelled, text, partial, timing);
 }
 
 std::string Transcriber::run(std::span<const float> pcm, std::string_view language, std::string_view mode, int beams,
@@ -2250,7 +2268,8 @@ std::string Transcriber::run(std::span<const float> pcm, std::string_view langua
       if (!final) progress(decoded);
     };
   }
-  return model_->run_chunks(chunk, language, mode, cancelled, text, static_cast<bool>(progress), timing).front();
+  return model_->run_chunks(chunk, language, mode, cancelled, text, static_cast<bool>(progress),
+                            {timing, timing ? 1u : 0u}).front();
 }
 
 TimingScores Transcriber::score(std::span<const float> pcm, const std::function<bool()>& cancelled) {

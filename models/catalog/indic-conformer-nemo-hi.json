@@ -12,7 +12,8 @@
   "tasks": ["transcribe"],
   "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
   "params": {
-    "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"}
+    "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"},
+    "vad": {"type": "bool", "default": false, "server": "vad"}
   },
   "outputs": {"formats": ["txt", "json"], "default": "txt", "stream": false},
   "route": "/v1/audio/transcriptions",

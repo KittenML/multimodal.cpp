@@ -1,6 +1,7 @@
 #include "runner.h"
 
 #include "iphone.h"
+#include "request.h"
 
 #include "httplib.h"
 
@@ -633,18 +634,17 @@ void ToolProcess::stop() noexcept {
 }
 
 ToolResult run_tool(const std::vector<std::string>& args, std::chrono::seconds timeout,
-                    const std::map<std::string, std::string>& environment) {
+                    const std::map<std::string, std::string>& environment, const std::function<bool()>& wanted) {
     static std::atomic_uint64_t sequence{0};
-    const auto logs = fs::temp_directory_path() / "multimodal-tools";
-    fs::create_directories(logs);
-    const auto log = logs / (std::to_string(process_id()) + "-" + std::to_string(sequence.fetch_add(1)) + "-" +
-                             std::to_string(Clock::now().time_since_epoch().count()) + ".log");
+    const auto log = fs::temp_directory_path() / ("multimodal-tool-" + std::to_string(process_id()) + "-" +
+                                                  std::to_string(sequence.fetch_add(1)) + "-" +
+                                                  std::to_string(Clock::now().time_since_epoch().count()) + ".log");
     ToolResult result;
     {
         ToolProcess tool;
         tool.start(args, log, environment);
         const auto deadline = Clock::now() + timeout;
-        while (tool.alive() && Clock::now() < deadline) std::this_thread::sleep_for(20ms);
+        while (tool.alive() && Clock::now() < deadline && (!wanted || wanted())) std::this_thread::sleep_for(20ms);
         if (tool.alive()) {
             tool.stop();
             result.code = -2;
@@ -662,6 +662,8 @@ ToolResult run_tool(const std::vector<std::string>& args, std::chrono::seconds t
     if (result.code == -2) result.output += "\n(timed out after " + std::to_string(timeout.count()) + " s)";
     return result;
 }
+
+fs::path frontend_binary() { return executable_path(); }
 
 fs::path frontend_prefix() {
     const auto exe = executable_path();
@@ -759,6 +761,8 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
                                   "--drain-timeout-s", "2",
                                   // Match the CLI's one-hour read timeout; the runner's own 600 s default cut long CPU jobs.
                                   "--request-timeout-s", "3600",
+                                  // The router and the CLI have checked the size of a request before it comes here.
+                                  "--max-body-mb", std::to_string(max_recording_mb + 1),
                                   "--max-speech-body-mb", "9", "--ffmpeg", path_arg(runner_ffmpeg_path())};
     if (options.threads > 0) {
         args.emplace_back("--threads");
@@ -777,6 +781,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
 #if defined(_WIN32)
     use_bundled_dlls(binary, launch_options);
 #endif
+    launch_options.environment["ED_LTX_STUCK_EXIT"] = std::to_string(runner_stuck_exit);
     if (runner == "gguf-asr" && options.backend == "cuda") {
         launch_options.environment["GGML_CUDA_MMQ_PREC"] = "q8";
     }
@@ -833,6 +838,13 @@ std::uint64_t runner_ram(const RunnerHandle& runner) {
 #endif
 }
 
+bool runner_stuck(const RunnerHandle& runner) {
+    if (!runner.process_) return false;
+    // Its sockets close first; giving 20 GB of GPU memory back takes the driver seconds.
+    for (int attempt = 0; attempt < 500 && runner_alive(runner); ++attempt) std::this_thread::sleep_for(20ms);
+    return !runner_alive(runner) && runner.process_->exit_code == runner_stuck_exit;
+}
+
 std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, std::string_view model,
                                                  bool connection_lost) {
     if (runner.remote_) {
@@ -855,6 +867,17 @@ std::optional<RunnerError> runner_request_failure(const RunnerHandle& runner, st
     auto message = runner_log_error(runner.log_path);
     if (alive && message.empty()) return {};
     return describe_failure(runner.log_path, model, false, runner.process_->exit_detail, std::move(message));
+}
+
+bool runner_out_of_memory(const fs::path& path, std::uintmax_t from) {
+    std::ifstream log(path, std::ios::binary);
+    log.seekg(static_cast<std::streamoff>(from));
+    for (std::string line; std::getline(log, line);) {
+        const auto text = lower(line);
+        for (const std::string_view sign : {"out of memory", "failed to allocate", "cannot allocate memory", "bad_alloc"})
+            if (mentions(text, sign)) return true;
+    }
+    return false;
 }
 
 void stop_runner(RunnerHandle& runner) noexcept {

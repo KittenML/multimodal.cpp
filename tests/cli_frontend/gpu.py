@@ -74,7 +74,8 @@ esac
 
         def check(args, code, message, hint=None, warning=None):
             started = time.monotonic()
-            result = subprocess.run([binary, *args], env=env, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([binary, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=10)
             elapsed = time.monotonic() - started
             assert result.returncode == code, (args, result)
             assert f"error: {message}" in result.stderr, (args, result)
@@ -121,6 +122,9 @@ esac
                 "gfx1150 or gfx1151 or gfx1200 or gfx1201; rocm:0 has gfx1030",
                 "try vieneu:int8 --device cpu",
             )
+            # A model for NVIDIA cards only names the card it needs, also where the device falls back to the CPU.
+            for args in (["pull", "ltx-2.5-distilled"], ["run", "ltx-2.5-distilled", "a kite", "--device", "rocm:1"]):
+                check(args, 2, "ltx-2.5-distilled needs an NVIDIA GPU", "see: multimodal show ltx-2.5-distilled")
         if backend in ("cuda", "rocm"):
             device = backend + ":1"
             check(["run", "vieneu", "--device", device], 1, "vieneu-v3-turbo needs text to speak")

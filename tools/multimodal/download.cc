@@ -5,7 +5,7 @@
 #include "stop_thread.h"
 #include "../../models/vieneu/cpu/sha256.h"
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
-#include <httplib.h>
+#include "end_wait.h"
 #endif
 #include <nlohmann/json.hpp>
 
@@ -21,6 +21,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -34,6 +35,7 @@
 #include <vc/posix_process.h>
 #include <csignal>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 extern char** environ;
 #endif
@@ -285,6 +287,29 @@ class Progress {
               << seconds << " s" << std::endl;
   }
 
+  void connected(std::uint64_t bytes) {
+    start_ = window_ = Clock::now();
+    window_bytes_ = bytes;
+  }
+
+  // Connections to the same host differ several times in speed. True when another one is worth a try and half a minute
+  // or more is left at this speed: twice to have something to compare with, then whenever an earlier one was twice as
+  // fast. Tries that do not help get rarer, up to one in five minutes.
+  bool slow(std::uint64_t bytes, std::uint64_t total) {
+    const std::chrono::duration<double> elapsed = Clock::now() - window_;
+    if (!replaceable || bytes >= total || elapsed < patience_) return false;
+    const double speed = (bytes - window_bytes_) / elapsed.count();
+    const bool replace = total - bytes > 30 * speed && (replaced_ < 2 || speed < best_ / 2);
+    if (!replace) patience_ = 10s;
+    else if (++replaced_ > 2) patience_ = std::min<std::chrono::seconds>(2 * patience_, 300s);
+    best_ = std::max(best_, speed);
+    window_ = Clock::now();
+    window_bytes_ = bytes;
+    return replace;
+  }
+
+  bool replaceable = false;  // the file can go on over another connection
+
   void update(std::uint64_t bytes, std::uint64_t total, std::uint64_t offset, bool force = false) {
     if (on_bytes_) on_bytes_(bytes);
     if (!enabled_) return;
@@ -316,7 +341,11 @@ class Progress {
   bool enabled_;
   std::function<void(std::uint64_t)> on_bytes_;
   std::string label_;
-  Clock::time_point start_ = Clock::now(), last_{};
+  Clock::time_point start_ = Clock::now(), last_{}, window_ = start_;
+  std::uint64_t window_bytes_ = 0;
+  std::chrono::seconds patience_ = 10s;
+  double best_ = 0;
+  int replaced_ = 0;
   std::size_t width_ = 0;
 };
 
@@ -395,6 +424,7 @@ struct Transfer {
   bool gated = false;
   bool try_curl = false;
   bool retry = false;  // the transfer broke after it started (dropped, stalled or cut short): worth resuming
+  bool slow = false;  // ended here to go on over another connection
 };
 
 constexpr std::size_t max_error_detail = 8192;
@@ -461,19 +491,13 @@ Transfer fetch_http(const std::string& address, const fs::path& partial, const s
     int status = 0;
     bool gated = false;
     std::uint64_t actual_offset = 0, written = 0, total = 0;
+    Transfer replaced;
     // A stalled read blocks for stall_seconds; closing the connection ends it as soon as the pull is interrupted.
     StopThread watch;
     if (options.interrupted) {
       watch = StopThread([&](StopToken done) {
         while (!done.sleep_for(100ms))
-          if (interrupted(options)) {
-            client.stop();
-#ifdef _WIN32
-            // On Windows a read keeps waiting after its own side has shut the connection down.
-            if (const auto socket = client.socket(); socket != INVALID_SOCKET)
-              CancelIoEx(reinterpret_cast<HANDLE>(socket), nullptr);
-#endif
-          }
+          if (interrupted(options)) end_wait(client);
       });
     }
     auto result = client.Get(url.path, headers, [&](const httplib::Response& response) {
@@ -499,6 +523,8 @@ Transfer fetch_http(const std::string& address, const fs::path& partial, const s
         if (length) total = actual_offset + length;
       }
       written = actual_offset;
+      if (offset && !actual_offset) progress.replaceable = false;  // this server starts every file again
+      progress.connected(written);
       output.open(partial, std::ios::binary | (actual_offset ? std::ios::app : std::ios::trunc));
       if (!output) {
         write_error = errno ? errno : EIO;
@@ -522,7 +548,7 @@ Transfer fetch_http(const std::string& address, const fs::path& partial, const s
       }
       written += size;
       progress.update(written, total, actual_offset);
-      return true;
+      return !(replaced.slow = progress.slow(written, total));
     });
     if (output.is_open()) {
       output.close();
@@ -531,6 +557,7 @@ Transfer fetch_http(const std::string& address, const fs::path& partial, const s
     check_interrupt(options);
     if (write_error) cache_write_error(partial, write_error);
     if (!failure.empty()) return {0, std::move(failure), false};
+    if (replaced.slow) return replaced;
     if (status == 403) return {status, {}, false, gated || gate_message(error_body)};
     if (status >= 400) return {status, {}, false};
     if (!result) {
@@ -635,13 +662,17 @@ struct Pipe {
 };
 #endif
 
+constexpr int slow_connection = -2;
+
 int run_curl(std::vector<std::string> args, std::string authorization, CurlHeaders& headers,
              const fs::path& partial, std::uint64_t offset, Progress& progress, const DownloadOptions& options) {
   char buffer[4096];
-  const auto update = [&] {
-    if (!headers.capture_body && (headers.status == 200 || headers.status == 206)) {
-      progress.update(downloaded_size(partial), headers.total, offset);
-    }
+  progress.connected(offset);
+  const auto update = [&] {  // false to end a slow connection
+    if (headers.capture_body || (headers.status != 200 && headers.status != 206)) return true;
+    const auto bytes = downloaded_size(partial);
+    progress.update(bytes, headers.total, offset);
+    return !progress.slow(bytes, headers.total);
   };
 #ifdef _WIN32
   vc::win::Child child;
@@ -669,7 +700,11 @@ int run_curl(std::vector<std::string> args, std::string authorization, CurlHeade
     DWORD size = 0;
     const auto status = vc::win::transfer(child.output.get(), buffer, sizeof buffer, false, 100, &size);
     if (status == ERROR_SUCCESS && size) headers.read(std::string_view(buffer, size));
-    update();
+    if (!update()) {
+      TerminateProcess(child.process.get(), 1);
+      WaitForSingleObject(child.process.get(), INFINITE);
+      return slow_connection;
+    }
     if (status == ERROR_BROKEN_PIPE || (status == ERROR_SUCCESS && !size)) break;
     if (status != ERROR_SUCCESS && status != ERROR_TIMEOUT) {
       TerminateProcess(child.process.get(), 1);
@@ -722,7 +757,11 @@ int run_curl(std::vector<std::string> args, std::string authorization, CurlHeade
       check_interrupt(options);
     }
     drain();
-    update();
+    if (!update()) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
+      return slow_connection;
+    }
     const auto waited = waitpid(pid, &status, WNOHANG);
     if (waited == pid) {
       drain();
@@ -752,7 +791,7 @@ Transfer fetch_curl(const std::string& address, const fs::path& partial, const s
   args.insert(args.end(), {"--url", address});
   auto download_args = args;
   download_args.insert(download_args.end(),
-                       {"--fail", "--speed-limit", "1", "--speed-time", std::to_string(stall_seconds), "--dump-header", "-",
+                       {"--fail", "--no-buffer", "--speed-limit", "1", "--speed-time", std::to_string(stall_seconds), "--dump-header", "-",
                         "--write-out", "\n%{http_code}\n", "--output", std::string(filename.begin(), filename.end())});
   if (offset) download_args.insert(download_args.end(), {"--continue-at", "-"});
   const auto authorization = token.empty() ? "" : "Authorization: Bearer " + token + '\n';
@@ -760,6 +799,11 @@ Transfer fetch_curl(const std::string& address, const fs::path& partial, const s
   const auto code = run_curl(std::move(download_args), authorization,
                              headers, partial, offset, progress, options);
   check_interrupt(options);
+  if (code == slow_connection) {
+    Transfer replaced;
+    replaced.slow = true;
+    return replaced;
+  }
   if (headers.status == 403) {
     if (headers.gated) return {403, {}, false, true};
     // Curl's --fail protects the partial file. Inspect a small error body separately.
@@ -770,7 +814,10 @@ Transfer fetch_curl(const std::string& address, const fs::path& partial, const s
     return {403, {}, false, probe.status == 403 && (probe.gated || gate_message(probe.body))};
   }
   if (headers.status >= 400) return {headers.status, {}, false};
-  if (code == 33) return {416, {}, false};  // This server did not accept the resume request.
+  if (code == 33) {  // This server did not accept the resume request.
+    progress.replaceable = false;
+    return {416, {}, false};
+  }
   if (code == 23) cache_write_error(partial);
   const auto broken = [](std::string error) {
     Transfer transfer{0, std::move(error), false};
@@ -861,15 +908,26 @@ void download_file(const std::string& file, const fs::path& dest, const std::str
   }
   const auto address = asset_url(file);
   Progress progress(options, file, many);
+  progress.replaceable = true;
   for (int attempt = 0; attempt < 2; ++attempt) {
     std::uint64_t offset = 0;
     Transfer response;
     // Every retry starts again from the resolve URL, so an expired signed CDN redirect is replaced, and resumes
     // with a Range request from what the partial file holds. The last failure is reported as before.
+    bool replacing = false;
     for (int retry = 0;; ++retry) {
-      check_interrupt(options);
-      offset = downloaded_size(part);
-      response = fetch(address, part, token, offset, progress, options);
+      for (;; replacing = true) {
+        check_interrupt(options);
+        offset = downloaded_size(part);
+        response = fetch(address, part, token, offset, progress, options);
+        if (!response.slow) break;
+      }
+      // The connection that was replaced did work, so a server that refuses another one gets time, and no more of them.
+      if (replacing && !response.complete && response.status != 416) {
+        progress.replaceable = false;
+        response.retry = true;
+        if (response.error.empty()) response.error = "HTTP " + std::to_string(response.status);
+      }
       if (!response.retry || retry == network_retries) break;
       wait_before_retry(retry, response.error, progress, options);
     }
@@ -967,6 +1025,11 @@ bool files_cached(const fs::path& files_dir, const std::vector<std::string>& fil
   });
 }
 
+bool pulled(const fs::path& home, const fs::path& files_dir, const Model& model, const Precision& precision) {
+  return needs_conversion(model, precision) ? converted_any(precision, converted_dir(home, model, precision))
+                                            : files_cached(files_dir, precision.files);
+}
+
 // True when an earlier pull finished this model and its files have not changed since.
 bool ready(const fs::path& files_dir, const fs::path& marker, const std::string& names, const std::vector<std::string>& files,
            const std::vector<std::string>& sidecars) {
@@ -1000,6 +1063,46 @@ DownloadOptions download_options(const Model& model, const Precision& precision)
   return options;
 }
 
+namespace {
+
+std::string disk_of(const fs::path& folder) {
+#ifdef _WIN32
+  return fs::canonical(folder).root_name().string();
+#else
+  struct stat status {};
+  if (::stat(folder.c_str(), &status)) throw fs::filesystem_error("cannot read", folder, {errno, std::generic_category()});
+  return std::to_string(status.st_dev);
+#endif
+}
+
+// Stops before the first byte. A download that cannot fit would fill the disk and fail after that.
+void check_disk_space(const fs::path& files_dir, const std::vector<std::string>& files) {
+  struct Disk { std::uintmax_t needed = 0, available = 0; fs::path folder; };
+  std::map<std::string, Disk> disks;  // a model's folder can be a link to another disk
+  std::error_code error;
+  for (const auto& file : files) {
+    if (regular_file(files_dir / file)) continue;
+    auto folder = (files_dir / file).parent_path();
+    while (!fs::exists(folder, error)) folder = folder.parent_path();
+    const auto space = fs::space(folder, error);
+    if (error || !space.capacity) continue;  // some network mounts do not tell
+    const auto size = release().at("sizes").value(file, std::uintmax_t{0});
+    const auto partial = partial_path(files_dir / file);
+    auto& disk = disks[disk_of(folder)];
+    disk.needed += size - (regular_file(partial) ? std::min(size, fs::file_size(partial)) : 0);
+    disk.available = space.available;
+    disk.folder = folder;
+  }
+  for (const auto& [_, disk] : disks) {
+    if (disk.needed <= disk.available) continue;
+    throw DownloadError("not enough disk space in " + disk.folder.string() + ": " + format_size(disk.needed) + " needed, " +
+                            format_size(disk.available) + " free",
+                        "free space, or set MULTIMODAL_HOME to a folder on another disk");
+  }
+}
+
+}  // namespace
+
 PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
   try {
     if (files.empty()) return {};
@@ -1012,6 +1115,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     CacheLock lock(files_dir / ".lock", options);
     std::optional<CacheLock> model_lock;
     if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
+    check_disk_space(files_dir, files);
     const Claim claim(files_dir, marker, names, options);
     PullResult result;
     std::uint64_t present = 0;
@@ -1038,6 +1142,7 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
           continue;
         }
       }
+      if (options.offline) throw DownloadError(options.label + " is incomplete", "run: multimodal pull " + options.label);
       fs::remove(stamp);
       download_file(file, dest, hash, file_options, files.size() > 1);
       write_cache_file(stamp, verification_stamp(dest, hash));

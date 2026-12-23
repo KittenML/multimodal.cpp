@@ -1,14 +1,20 @@
 #pragma once
 
 #include "gpu_scratch.h"
+#include "nvml_memory.h"
 
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <string_view>
 
 namespace vc::media {
 
@@ -16,7 +22,8 @@ namespace vc::media {
 // driver takes 0.5 to 4 s to allocate the few GB an image needs. A new phase overwrites the previous one.
 class PhaseMemory {
  public:
-  explicit PhaseMemory(ggml_backend_t backend) : backend_(backend), pool_(backend) {}
+  explicit PhaseMemory(ggml_backend_t backend)
+      : backend_(backend), nvidia_(std::string_view(ggml_backend_name(backend)).starts_with("CUDA")), pool_(backend) {}
 
   // Gives every tensor of `context` its place, and the graphs their scratch. The graphs run one after another; the results
   // they pass on live in the tensors. Returns what the device has no memory for, or null.
@@ -28,18 +35,22 @@ class PhaseMemory {
         tensor->data = nullptr;
       }
     };
-    forget_places();  // of a call that failed
     const size_t bytes = ggml_backend_alloc_ctx_tensors_from_buft_size(context, ggml_backend_get_default_buffer_type(backend_));
-    // Memory kept from another phase or a larger request may be in the way. Linux refuses memory on a full card; WSL never
-    // does, and moves the model weights out instead.
-    if (!place(context, bytes) || !reserve(graphs) || !pool_.fits(graphs) ||
-        (available() < kFull && ggml_backend_buffer_get_size(tensors_.get()) > bytes)) {
-      release();
-      forget_places();
+    const auto fit = [&]() -> const char* {
+      forget_places();  // of a call that failed
       if (!place(context, bytes)) return "tensor";
       if (!reserve(graphs)) return "graph workspace";
-      if (!pool_.fits(graphs)) return "graph scratch";
+      return pool_.fits(graphs) ? nullptr : "graph scratch";
+    };
+    // Memory kept from another phase or a larger request may be in the way. Linux refuses memory on a full card; WSL never
+    // does, and moves the model weights out instead.
+    const char* missing = fit();
+    if (missing || (available() < kFull && ggml_backend_buffer_get_size(tensors_.get()) > bytes)) {
+      release();
+      missing = fit();
     }
+    if (give_back && (missing || available() < kFull) && give_back()) missing = fit();
+    if (missing) return missing;
     for (auto* graph : graphs)
       if (!ggml_gallocr_reserve(scratch_.get(), graph) || !ggml_gallocr_alloc_graph(scratch_.get(), graph))
         return "graph workspace";
@@ -58,6 +69,22 @@ class PhaseMemory {
     if (available() < bytes) release();
   }
 
+  // Frees device memory that its owner can do without, for a phase that finds too little. Returns whether there was any.
+  std::function<bool()> give_back;
+
+  // Free device memory, other programs counted.
+  size_t available() const {
+    size_t free = 0, total = 0;
+    ggml_backend_dev_props properties;
+    auto* device = ggml_backend_get_device(backend_);
+    ggml_backend_dev_memory(device, &free, &total);
+    ggml_backend_dev_get_props(device, &properties);
+    return nvidia_ ? std::min(free, nvml_free_memory(properties.device_id)) : free;
+  }
+
+  // Whether the memory of a phase is still held.
+  bool held() const { return tensors_ != nullptr; }
+
   // These graphs have run, so GGML's pool holds what they took.
   void ran(std::span<ggml_cgraph* const> graphs) { pool_.ran(graphs); }
   // The same for the text encoder's graphs: attention over a long prompt has a loose bound, so the pool is not counted on.
@@ -65,12 +92,6 @@ class PhaseMemory {
 
  private:
   static constexpr size_t kFull = 256 << 20;
-
-  size_t available() const {
-    size_t free = 0, total = 0;
-    ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
-    return free;
-  }
 
   bool place(ggml_context* context, size_t bytes) {
     if (!tensors_ || ggml_backend_buffer_get_size(tensors_.get()) < bytes) {
@@ -93,9 +114,42 @@ class PhaseMemory {
   }
 
   ggml_backend_t backend_;
+  bool nvidia_;
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> tensors_{nullptr, &ggml_backend_buffer_free};
   std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> scratch_{nullptr, &ggml_gallocr_free};
   GpuScratch pool_;
+};
+
+// The lock on what the request that has its turn shares with a thread that works ahead for a later one and gives way.
+class Turn {
+ public:
+  using Lock = std::unique_lock<std::recursive_mutex>;
+
+  Lock own() const {
+    wanted_ = true;
+    Lock lock(mutex_);
+    wanted_ = false;
+    wanted_.notify_all();
+    return lock;
+  }
+
+  Lock ahead() const {
+    for (;;) {
+      wanted_.wait(true);
+      Lock lock(mutex_);
+      if (!wanted_) return lock;
+    }
+  }
+
+  // Whether the thread ahead has to give way.
+  bool wanted() const { return wanted_; }
+  // Whether another thread holds the lock.
+  bool busy() const { return !Lock(mutex_, std::try_to_lock).owns_lock(); }
+
+ private:
+  // Recursive: a phase that runs under own() may find too little memory, and PhaseMemory::give_back then takes it again.
+  mutable std::recursive_mutex mutex_;
+  mutable std::atomic<bool> wanted_{false};
 };
 
 }  // namespace vc::media

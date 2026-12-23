@@ -31,6 +31,11 @@ def check_manifests(manifests, checksums, runners_path):
             if name in runners or not (runners_path.parents[1] / recipe["docs"].partition("#")[0]).is_file():
                 raise ValueError(f"source build {name!r} must be unpackaged and name its build guide")
         runners |= set(source_builds)
+        # Linux ARM64 includes Armv8.0 boards (Raspberry Pi 4): Lite must pick its dot-product kernels at run time.
+        for recipe in packaging["platforms"].get("linux-arm64-cpu", {}).values():
+            for step in recipe.get("sdk", []):
+                if "${root}/models/kitten_tts/lite" in step and "-S" in step and "-DENABLE_ARM_ISA_DISPATCH=ON" not in step:
+                    raise ValueError("the linux-arm64 Lite build needs -DENABLE_ARM_ISA_DISPATCH=ON to run on Armv8.0")
     else:
         print("Skipping runner-name check until packaging/runners.json is available.")
         runners = None

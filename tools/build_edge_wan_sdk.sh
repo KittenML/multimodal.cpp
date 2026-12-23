@@ -98,6 +98,7 @@ fi
 if [[ $gpu == ios ]]; then
     patches+=(edge_wan_ios_mmap_windows.patch edge_wan_apple_cpu_text.patch edge_wan_ios_cpu_vae.patch)
 fi
+patches+=(edge_loader_f16_pieces.patch)  # BF16 and quantized weights to F16 a few rows at a time, with ggml's SIMD conversion
 patches+=(edge_umt5_real_prefix.patch)  # umT5 encodes only the real prompt tokens (padding is masked, then zeroed)
 patches+=(edge_ltx_start_image.patch)  # LTX start and end images are resized like the publisher's (bilinear)
 patches+=(edge_wan_prompt_clean.patch)  # Wan prompts cleaned like the publisher's (white space, curly quotes, full-width ASCII, HTML entities) and cut at 512 tokens
@@ -267,7 +268,7 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
     # Prompt cache keyed per prompt: an unchanged negative prompt is not encoded again when the prompt changes.
     patches+=(edge_ltx_prompt_cache.patch)
     # ED_LTX_FUSED_DIT=1: run Q8_0, BF16 and Q4_K LTX-2.5 requests on our own denoiser (models/media/ltx25_cuda, copied in
-    # below); auto (set by the catalog): the same, but not under WSL2. Off when unset. Requests it does not support, or that
+    # below); auto (set by the catalog): the same (WSL2: see edge_ltx_fused_wsl). Off when unset. Requests it does not support, or that
     # do not fit in memory, stay on the route above. The patch does not apply on the route that streams BF16 weights.
     if [[ ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]; then
         patches+=(edge_ltx_fused_dit.patch)
@@ -277,6 +278,8 @@ if [[ $gpu == cuda && $ltx_compact == 1 ]]; then
         patches+=(edge_ltx_upload_pieces.patch)
         # Tell the caller when the frames are ready, so that it can encode them while the sound is decoded.
         patches+=(edge_ltx_frames_ready.patch)
+        # The ring uploads the DiT once per step, not once per guidance pass, when the activations of both passes fit.
+        patches+=(edge_ltx_ring_cfg_pair.patch)
     fi
 fi
 # CUDA Wan2.2 (measured on RTX 4090 and RTX 5090, 768x448x49, 20 steps, CFG). A layer or tensor type that a kernel below
@@ -333,6 +336,9 @@ if [[ $gpu == cuda && $ltx_compact == 1 && ${MM_EDGE_LTX_BF16_STREAM:-0} != 1 ]]
     # The catalog's memory limit for q8_0 (23.3 GiB) is meant for 24 GB cards. With ED_LTX_KEEP_LOADED=1 it no longer holds on
     # a card that can hold every part, 0 never keeps every part loaded.
     patches+=(edge_ltx_large_card.patch)
+    # WSL2: a step of our denoiser can get stuck beside another program that uses the card. `multimodal serve` and `run`
+    # repeat the clip then (ED_LTX_STUCK_EXIT, ED_LTX_FUSED_DIT=next), so auto turns it on there for Q8_0.
+    patches+=(edge_ltx_fused_wsl.patch)
 fi
 # ROCm LTX (measured on RX 7900 XTX, 768x448x49, 20 steps): the same host-side speedups; one timestep per latent frame;
 # unpadded flash attention (no K/V padding to 256 keys and -inf mask) on head-permuted views (no F32 copies of Q/K/V);
@@ -353,6 +359,8 @@ if [[ $gpu == rocm && $ltx_compact == 1 ]]; then
               edge_ltx_low_vram_view_cuts.patch)
     # dit_segment_mb and streamed budgets turn the async ring on: a slot that cannot be allocated must not count as uploaded.
     patches+=(edge_ltx_hip_ring_slot_failure.patch edge_ltx_graph_cut_keep_compute.patch)
+    # Under WSL a slot of several GB hangs the driver: keep each segment within the block size limit set below.
+    patches+=(edge_ltx_ring_block_size.patch)
     # The runner also serves Wan: keep its output, the fused modulation kernels are for LTX only on HIP.
     patches+=(edge_ltx_hip_wan_modulation.patch)
     # A text encoder that runs out of GPU memory fails its request, not the server.
@@ -422,6 +430,7 @@ if [[ $gpu == rocm ]]; then
     # memory for the next request.
     patches+=(edge_wan_hip_full_card.patch)
 fi
+patches+=(edge_ltx_tokenizer_thread.patch)  # LTX's text tokenizer is built on its own thread while the weights load
 if [[ ($gpu == cuda || $gpu == rocm) && $ltx_compact == 1 ]]; then
     cp -R "$tools/../models/media/ltx25_cuda" "$source_dir/src/dit_models/"
 fi

@@ -29,7 +29,8 @@
       "default": "none",
       "server": "timestamp_granularities[]"
     },
-    "beam_size": {"type": "int", "min": 0, "max": 8, "default": 0, "server": "beam_size"}
+    "beam_size": {"type": "int", "min": 0, "max": 8, "default": 0, "server": "beam_size"},
+    "vad": {"type": "bool", "default": false, "server": "vad"}
   },
   "outputs": {
     "formats": ["txt", "json", "srt", "vtt", "verbose_json"],
@@ -158,7 +159,7 @@
     "stream": "partial",
     "live_microphone": "planned",
     "beam_size": "planned",
-    "vad": "planned",
+    "vad": "now",
     "diarization": "future",
     "precisions": "now"
   }

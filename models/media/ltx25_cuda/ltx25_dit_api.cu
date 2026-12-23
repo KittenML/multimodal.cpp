@@ -1,14 +1,48 @@
 #include "ltx25_dit_api.h"
 #include "ltx25_dit.cuh"
+#include <atomic>
 #include <chrono>
 #include <memory>
+#include <thread>
 using namespace ltx25;
 struct ltx25_dit {
     std::unique_ptr<Dit> m;
     std::string message;
     int device = 0;
     int steps = 0;
+    double fastest = 0;  // step of this clip, in seconds
     std::vector<float> v, a, vv, av;
+};
+static double now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+// Ends the process when launched work does not finish in time (see ltx25_dit_api.h). Nothing less ends it: cudaDeviceReset
+// and cuCtxDestroy wait for it too.
+class Watchdog {
+    std::atomic<double> due_{INFINITY};
+
+public:
+    Watchdog() {
+        const char* code = getenv("ED_LTX_STUCK_EXIT");
+        if (!kWsl || !code) return;
+        std::thread([this, code = atoi(code)] {
+            for (;; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
+                if (now() < due_) continue;
+                fprintf(stderr, "LTX fused denoiser: another program keeps the GPU busy and its memory full, so this step "
+                                "does not finish. This process ends now.\n");
+                _exit(code);
+            }
+        }).detach();
+    }
+    void set(double seconds) { due_ = now() + seconds; }
+};
+struct Limit {
+    static Watchdog& dog() {
+        static Watchdog* const d = new Watchdog;
+        return *d;
+    }
+    explicit Limit(double seconds) { dog().set(seconds); }
+    ~Limit() { dog().set(INFINITY); }
 };
 template <class F>
 static int guard(ltx25_dit* d, F f) {
@@ -23,9 +57,6 @@ static int guard(ltx25_dit* d, F f) {
     }
     if (r) cudaGetLastError();  // leave no error behind for the engine that takes over
     return r;
-}
-static double now() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 ltx25_dit* ltx25_dit_open(const char* gguf, int device, size_t memory_limit, char* error, size_t n) {
@@ -114,16 +145,21 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
                 memcpy(&ac[((size_t)b * c.tc + t) * kDA], s + kDV, kDA * 4);
             }
         d->steps = q->steps;
+        d->fastest = 0;
         const double t0 = now();
         double t1 = 0;
         Dit& m = *d->m;
         m.drop_request();
-        bool kept = m.loaded();
-        for (;; kept = false) {
+        bool kept = m.loaded(), fits = false;
+        for (;; kept = fits = false) {
             try {
                 m.check_room();
-                m.prepare(c, vc.data(), ac.data());
+                {
+                    const Limit limit(30 + 1.8e9 / 2e7);  // it reads 1.8 GB, and a disk with 20 MB/s is not stuck
+                    m.prepare(c, vc.data(), ac.data());
+                }
                 m.check_room();
+                fits = true;
                 t1 = now();
                 if (!kept) m.load_weights();
                 m.record();
@@ -131,8 +167,8 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
             } catch (const OutOfMemory& e) {
                 m.drop_all();
                 if (kept) continue;  // the memory of the kept weights may be enough: start again without them
-                d->message = e.what();
-                return 2;
+                d->message = kWsl && fits ? "another program took GPU memory while the weights loaded" : e.what();
+                return kWsl && nvml_busy() ? 3 : 2;
             } catch (...) {
                 m.drop_all();
                 throw;
@@ -160,12 +196,18 @@ int ltx25_dit_velocity(ltx25_dit* d, int step, const float* x, float g, float* o
             for (int t = 0; t < tv; ++t) d->v[(size_t)t * 128 + c] = x[(size_t)c * tv + t];
         for (int c = 0; c < 8; ++c)
             for (int t = 0; t < ta; ++t) memcpy(&d->a[(size_t)t * 128 + c * 16], xa + ((size_t)c * ta + t) * 16, 64);
+        // A program that only computes makes a step three to four times slower; that is not stuck, and neither is a
+        // pause of a second in a short clip. The first step: an RTX 4090 needs 0.3 s for 1,000 video tokens, slower
+        // cards and longer clips more. Blocks that are read from disk: at least 100 MB/s.
+        const Limit limit(m.read_bytes() / 1e8 + (d->fastest > 0 ? std::max(3., 10 * d->fastest) : 5 + tv / 250.));
         LTX_CK(cudaMemcpyAsync(m.v_lat, d->v.data(), d->v.size() * 4, cudaMemcpyHostToDevice, m.st));
         LTX_CK(cudaMemcpyAsync(m.a_lat, d->a.data(), d->a.size() * 4, cudaMemcpyHostToDevice, m.st));
+        const double t0 = now();
         m.step(step);
         LTX_CK(cudaMemcpyAsync(d->vv.data(), m.v_vel, d->vv.size() * 4, cudaMemcpyDeviceToHost, m.st));
         LTX_CK(cudaMemcpyAsync(d->av.data(), m.a_vel, d->av.size() * 4, cudaMemcpyDeviceToHost, m.st));
         LTX_CK(cudaStreamSynchronize(m.st));
+        d->fastest = d->fastest > 0 ? std::min(d->fastest, now() - t0) : now() - t0;
         // One pass: "unconditional" is the same row, so the guidance below adds 0.
         const size_t second = m.w.B - 1;
         const float *vc = d->vv.data(), *vu = vc + second * tv * 128, *ac = d->av.data(), *au = ac + second * ta * 128;
@@ -197,5 +239,6 @@ void ltx25_dit_release(ltx25_dit* d) {
     });
 }
 int ltx25_dit_for_small_cards(const ltx25_dit* d) { return d->m->streams(); }
+int ltx25_dit_weights(const ltx25_dit* d) { return d->m->type(); }
 const char* ltx25_dit_message(const ltx25_dit* d) { return d->message.c_str(); }
 void ltx25_dit_close(ltx25_dit* d) { delete d; }

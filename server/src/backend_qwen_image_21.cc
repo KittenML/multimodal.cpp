@@ -13,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
 
 namespace vc {
@@ -144,7 +146,7 @@ class QwenImageBackend final : public Backend {
     if (streams_) placement_.loaded();
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = check(defaults_)) throw std::invalid_argument(error.message);
-    queue_.start();
+    queue_.start(parse_offload(options()).mode != Offload::Mode::budget);  // encode_ahead takes 0.5 GB more
   }
 
   ~QwenImageBackend() override { shutdown(); }
@@ -182,11 +184,12 @@ class QwenImageBackend final : public Backend {
             return invalid("image", "Qwen Image edit exceeds the combined latent token limit");
           references.push_back(std::move(reference));
         }
-        // The picture follows the shape of the last reference. A long shape shrinks to the 1024 pixels a side may have.
+        // The picture follows the shape of the last reference. A long shape shrinks to the 1024 pixels a side may have;
+        // a side that the request sets stays as it is and does not shrink the other one.
         const bool free_width = !request.settings.contains("width"), free_height = !request.settings.contains("height");
-        const int longest = std::max({1024, free_width ? last.width : 0, free_height ? last.height : 0});
-        if (free_width) settings["width"] = std::max(32, last.width * 1024 / longest / 32 * 32);
-        if (free_height) settings["height"] = std::max(32, last.height * 1024 / longest / 32 * 32);
+        const auto output = media::qwen_image_21_output_extent({free_width ? last.width : 0, free_height ? last.height : 0});
+        if (free_width) settings["width"] = output.width;
+        if (free_height) settings["height"] = output.height;
       } catch (const std::invalid_argument& error) {
         return invalid("image", error.what());
       }
@@ -204,11 +207,17 @@ class QwenImageBackend final : public Backend {
     if (target_tokens + reference_tokens > media::kQwenImage21MaxLatentTokens)
       return invalid("image", "Qwen Image edit exceeds the combined latent token limit");
     const auto deadline = request.deadline_ns;
+    const auto prepared = std::make_shared<media::QwenImage21Prompt>();
+    BufferedMediaQueue::Prepare prepare;
+    if (references.empty())
+      prepare = [this, prepared, prompt = request.prompt, settings](const std::atomic<bool>& cancelled) {
+        *prepared = encode_ahead(prompt, settings, cancelled);
+      };
     return queue_.submit(deadline, std::move(sink),
-                         [this, prompt = std::move(request.prompt), settings = std::move(settings),
+                         [this, prepared, prompt = std::move(request.prompt), settings = std::move(settings),
                           references = std::move(references), reference_tokens] {
-                           return generate(prompt, settings, references, reference_tokens);
-                         }, handle);
+                           return generate(prompt, settings, references, reference_tokens, *prepared);
+                         }, handle, std::move(prepare));
   }
 
   void cancel(uint64_t handle, int reason) override { queue_.cancel(handle, reason); }
@@ -259,8 +268,24 @@ class QwenImageBackend final : public Backend {
     return {};
   }
 
-  json generate(const std::string& prompt, const json& settings,
-                const std::vector<media::QwenImage21Reference>& references, size_t reference_tokens) {
+  // The prompt of the next request, while the current one runs. Empty when that fails: the request then reports the reason.
+  media::QwenImage21Prompt encode_ahead(const std::string& prompt, const json& settings, const std::atomic<bool>& cancelled) {
+    std::shared_lock lock(runtime_mutex_);
+    if (!runtime_ || streams_) return {};
+    try {
+      const auto& negative = settings.at("negative_prompt");
+      std::optional<std::string_view> negative_prompt;
+      if (negative.is_string()) negative_prompt = negative.get_ref<const std::string&>();
+      return runtime_->prepare(prompt, negative_prompt, settings.at("guidance_scale").get<float>(), [&] {
+        if (cancelled) throw std::runtime_error("Qwen Image generation cancelled");
+      });
+    } catch (const std::exception&) {
+      return {};
+    }
+  }
+
+  json generate(const std::string& prompt, const json& settings, const std::vector<media::QwenImage21Reference>& references,
+                size_t reference_tokens, const media::QwenImage21Prompt& prepared) {
     cancelled_.store(false);
     queue_.interrupt_if_cancelled();
     const auto check_cancel = [this] {
@@ -282,12 +307,13 @@ class QwenImageBackend final : public Backend {
     const auto guidance = negative_prompt ? settings.at("guidance_scale").get<float>() : 1.0f;
     const auto render = [&] {
       return runtime_->generate(prompt, width, height, steps, settings.at("seed").get<uint64_t>(), check_cancel, noise,
-                                references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas,
+                                references, settings.at("output_resolution").get<int>(), negative_prompt, guidance, sigmas, prepared,
                                 [&](int step) { queue_.progress(step, steps); });
     };
     const size_t cached_tokens = reference_tokens * (negative_prompt && guidance > 1.0f ? 2 : 1);  // guidance caches them per prompt
     constexpr int all = media::QwenImage21Pipeline::kDenoiseBlocks;
     const auto reload = [&](bool streams) {
+      std::lock_guard lock(runtime_mutex_);
       runtime_.reset();  // free the old placement first
       placement_.unloaded();
       streams_ = streams;
@@ -355,6 +381,7 @@ class QwenImageBackend final : public Backend {
   bool streams_;  // the loaded model has its denoising blocks in host memory
   int staged_blocks_ = media::QwenImage21Pipeline::kDenoiseBlocks;  // how many the next request streams; the others have a copy on the device
   int wanted_blocks_ = staged_blocks_;  // how many it would be with the memory that was free at the start
+  std::shared_mutex runtime_mutex_;  // replacing runtime_ waits for encode_ahead
   std::unique_ptr<media::QwenImage21Pipeline> runtime_;
   std::atomic<bool> cancelled_{false};
   BufferedMediaQueue queue_;

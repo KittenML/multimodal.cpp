@@ -126,6 +126,11 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME mm_runner_licenses COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/test_runner_licenses.py")
   set_tests_properties(mm_runner_licenses PROPERTIES LABELS cpu)
+  if(UNIX)
+    add_test(NAME mm_install_script COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_install_sh.py")
+    set_tests_properties(mm_install_script PROPERTIES LABELS cpu TIMEOUT 60)
+  endif()
   if(UNIX AND TARGET multimodal AND TARGET multimodal-server AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME multimodal_runner_lifetime COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/cli_frontend/lifetime.py"
@@ -140,6 +145,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 30)
+    add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)
+    add_test(NAME mm_speech_pauses COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/speech_pauses.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_speech_pauses PROPERTIES LABELS cpu TIMEOUT 60)
   endif()
   find_package(PNG QUIET)
   if(TARGET multimodal-server AND PNG_FOUND AND NOT CMAKE_CROSSCOMPILING)

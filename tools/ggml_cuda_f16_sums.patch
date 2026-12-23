@@ -59,16 +59,18 @@ index 0000000..6119c5e
 +}
 diff --git a/src/ggml-cuda/fattn-h.cu b/src/ggml-cuda/fattn-h.cu
 new file mode 100644
-index 0000000..307a430
+index 0000000..344c9a5
 --- /dev/null
 +++ b/src/ggml-cuda/fattn-h.cu
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,300 @@
 +#include "fattn-h.cuh"
 +#include "f16-sums.cuh"
 +#include "mmh.cuh"
 +
-+// Attention for the GPUs of ggml_cuda_device_has_fast_f16_sums. A block takes FAH_Q queries of one head over all keys, in
-+// steps of FAH_KV keys. The tensor cores add up at most 64 products in F16; scores, softmax and results are F32.
++// Attention for the GPUs of ggml_cuda_device_has_fast_f16_sums and for the data center ones (A100, A30, H100). A block
++// takes FAH_Q queries of one head over all keys, in steps of FAH_KV keys. With F16 sums the tensor cores add up at most 64
++// products in F16; the data center GPUs add up F32 sums at full speed, so there they do all of the adding. Scores, softmax
++// and results are F32.
 +
 +#define FAH_D          128 // values per head
 +#define FAH_Q          128 // queries per block, 16 per warp
@@ -80,6 +82,11 @@ index 0000000..307a430
 +#define FAH_ROW_BYTES  (FAH_D*2)
 +#define FAH_TILE_BYTES (FAH_KV*FAH_ROW_BYTES)
 +
++// compute capability 8.0 (A100, A30) and 9.0 (H100, H200)
++static bool fah_f32_sums(const int cc) {
++    return (cc == GGML_CUDA_CC_AMPERE || cc == GGML_CUDA_CC_HOPPER) && cp_async_available(cc);
++}
++
 +bool ggml_cuda_should_use_fattn_h(const ggml_tensor * dst, const int cc) {
 +    const ggml_tensor * q = dst->src[0];
 +    const ggml_tensor * k = dst->src[1];
@@ -90,7 +97,10 @@ index 0000000..307a430
 +    const auto aligned = [](const ggml_tensor * t) {
 +        return t->nb[0] == ggml_type_size(t->type) && t->nb[1] % 16 == 0 && t->nb[2] % 16 == 0 && uintptr_t(t->data) % 16 == 0;
 +    };
-+    return ggml_cuda_device_has_fast_f16_sums(cc) && ggml_prec_get_acc(dst) == GGML_PREC_F16 &&
++    // F32 sums for long sequences only: a block is made for FAH_Q queries, so shorter ones keep GGML's kernels.
++    const bool f16_sums = ggml_cuda_device_has_fast_f16_sums(cc) && ggml_prec_get_acc(dst) == GGML_PREC_F16;
++    const bool f32_sums = fah_f32_sums(cc) && q->ne[1] >= FAH_Q;
++    return (f16_sums || f32_sums) &&
 +        q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
 +        q->ne[0] == FAH_D && k->ne[0] == FAH_D && v->ne[0] == FAH_D && k->ne[2] == q->ne[2] && v->ne[2] == q->ne[2] &&
 +        q->ne[3] == 1 && k->ne[3] == 1 && v->ne[3] == 1 && !dst->src[3] && !dst->src[4] && !dst->src[5] &&
@@ -117,6 +127,15 @@ index 0000000..307a430
 +    f16s_commit();
 +}
 +
++// 16 x 8 sums of 16 products each in F32, added to c: the thread's two rows, two neighbouring columns each.
++static __device__ __forceinline__ void f16s_mma(float (& c)[4], const uint32_t (& a)[4], const uint32_t b0, const uint32_t b1) {
++#if __CUDA_ARCH__ >= 800
++    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
++        : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++#endif // __CUDA_ARCH__ >= 800
++}
++
++template <bool f32_sums>
 +static __global__ __launch_bounds__(FAH_THREADS, 1) void fah(const char * __restrict__ q, const char * __restrict__ k, const char * __restrict__ v,
 +        float * __restrict__ dst, const size_t nbq1, const size_t nbq2, const size_t nbk1, const size_t nbk2, const size_t nbv1, const size_t nbv2,
 +        const int n_q, const int n_kv, const int n_head, const float scale) {
@@ -190,12 +209,19 @@ index 0000000..307a430
 +        const char * values = keys + FAH_TILE_BYTES;
 +
 +        // scores of 16 queries and FAH_KV keys
-+        uint32_t part[FAH_PARTS][FAH_KV/8][2];
++        using sum_t = std::conditional_t<f32_sums, float, uint32_t>; // F32, or two F16 in 32 bits
++        constexpr int parts = f32_sums ? 1 : FAH_PARTS;
++        constexpr int regs  = f32_sums ? 4 : 2;
++        sum_t part[parts][FAH_KV/8][regs];
 +#pragma unroll
-+        for (int i = 0; i < FAH_PARTS; ++i) {
++        for (int i = 0; i < parts; ++i) {
 +#pragma unroll
 +            for (int j = 0; j < FAH_KV/8; ++j) {
-+                part[i][j][0] = part[i][j][1] = 0;
++                if constexpr (f32_sums) {
++                    part[i][j][0] = part[i][j][1] = part[i][j][2] = part[i][j][3] = 0;
++                } else {
++                    part[i][j][0] = part[i][j][1] = 0;
++                }
 +            }
 +        }
 +#pragma unroll
@@ -205,8 +231,8 @@ index 0000000..307a430
 +                uint32_t b[4];
 +                const int row = 16*j + 8*(matrix >> 1) + lane % 8;
 +                f16s_load(b, keys + row*FAH_ROW_BYTES + (((2*l + (matrix & 1)) ^ (row & 7)) << 4));
-+                f16s_mma(part[l*FAH_PARTS/(FAH_D/16)][2*j + 0], a[l], b[0], b[1]);
-+                f16s_mma(part[l*FAH_PARTS/(FAH_D/16)][2*j + 1], a[l], b[2], b[3]);
++                f16s_mma(part[l*parts/(FAH_D/16)][2*j + 0], a[l], b[0], b[1]);
++                f16s_mma(part[l*parts/(FAH_D/16)][2*j + 1], a[l], b[2], b[3]);
 +            }
 +        }
 +        float score[2][FAH_KV/8][2];
@@ -217,10 +243,15 @@ index 0000000..307a430
 +#pragma unroll
 +            for (int r = 0; r < 2; ++r) {
 +                float low = 0.0f, high = 0.0f;
++                if constexpr (f32_sums) {
++                    low  = part[0][j][2*r + 0];
++                    high = part[0][j][2*r + 1];
++                } else {
 +#pragma unroll
-+                for (int i = 0; i < FAH_PARTS; ++i) {
-+                    low  += fah_low (part[i][j][r]);
-+                    high += fah_high(part[i][j][r]);
++                    for (int i = 0; i < parts; ++i) {
++                        low  += fah_low (part[i][j][r]);
++                        high += fah_high(part[i][j][r]);
++                    }
 +                }
 +                score[r][j][0] = kv + 0 < n_kv ? up[r]*low  : -INFINITY;
 +                score[r][j][1] = kv + 1 < n_kv ? up[r]*high : -INFINITY;
@@ -236,6 +267,7 @@ index 0000000..307a430
 +            largest[r] = now[r];
 +            total[r]  *= keep[r];
 +        }
++        constexpr float down = f32_sums ? 1.0f : 0.0625f; // 64 F16 products of them and a value stay in range
 +        uint32_t p[FAH_KV/8][2];
 +#pragma unroll
 +        for (int j = 0; j < FAH_KV/8; ++j) {
@@ -244,16 +276,21 @@ index 0000000..307a430
 +                const float p0 = exp2f(score[r][j][0] - now[r]);
 +                const float p1 = exp2f(score[r][j][1] - now[r]);
 +                total[r] += p0 + p1;
-+                const __half2 h = __floats2half2_rn(p0*0.0625f, p1*0.0625f); // 64 of them times a value stay in range
++                const __half2 h = __floats2half2_rn(p0*down, p1*down);
 +                p[j][r] = *(const uint32_t *) &h;
 +            }
 +        }
 +
-+        // their weighted values
++        // their weighted values: F32 sums go straight into the running sums, F16 sums are added to them afterwards
 +        uint32_t out[FAH_D/8][2];
 +#pragma unroll
 +        for (int n = 0; n < FAH_D/8; ++n) {
-+            out[n][0] = out[n][1] = 0;
++            if constexpr (f32_sums) {
++                sum[n][0] *= keep[0]; sum[n][1] *= keep[0];
++                sum[n][2] *= keep[1]; sum[n][3] *= keep[1];
++            } else {
++                out[n][0] = out[n][1] = 0;
++            }
 +        }
 +#pragma unroll
 +        for (int l = 0; l < FAH_KV/16; ++l) {
@@ -263,16 +300,23 @@ index 0000000..307a430
 +                uint32_t b[4];
 +                const int row = 16*l + 8*(matrix & 1) + lane % 8;
 +                f16s_load_transposed(b, values + row*FAH_ROW_BYTES + (((2*n + (matrix >> 1)) ^ (row & 7)) << 4));
-+                f16s_mma(out[2*n + 0], w, b[0], b[1]);
-+                f16s_mma(out[2*n + 1], w, b[2], b[3]);
++                if constexpr (f32_sums) {
++                    f16s_mma(sum[2*n + 0], w, b[0], b[1]);
++                    f16s_mma(sum[2*n + 1], w, b[2], b[3]);
++                } else {
++                    f16s_mma(out[2*n + 0], w, b[0], b[1]);
++                    f16s_mma(out[2*n + 1], w, b[2], b[3]);
++                }
 +            }
 +        }
++        if constexpr (!f32_sums) {
 +#pragma unroll
-+        for (int n = 0; n < FAH_D/8; ++n) {
++            for (int n = 0; n < FAH_D/8; ++n) {
 +#pragma unroll
-+            for (int r = 0; r < 2; ++r) {
-+                sum[n][2*r + 0] = sum[n][2*r + 0]*keep[r] + fah_low (out[n][r]);
-+                sum[n][2*r + 1] = sum[n][2*r + 1]*keep[r] + fah_high(out[n][r]);
++                for (int r = 0; r < 2; ++r) {
++                    sum[n][2*r + 0] = sum[n][2*r + 0]*keep[r] + fah_low (out[n][r]);
++                    sum[n][2*r + 1] = sum[n][2*r + 1]*keep[r] + fah_high(out[n][r]);
++                }
 +            }
 +        }
 +        __syncthreads();
@@ -287,7 +331,7 @@ index 0000000..307a430
 +        total[r] += __shfl_xor_sync(0xFFFFFFFF, total[r], 2);
 +        const int row = first + 16*warp + lane / 4 + 8*r;
 +        if (row < n_q) {
-+            const float factor = 16.0f/total[r];
++            const float factor = (f32_sums ? 1.0f : 16.0f)/total[r];
 +            float * line = dst + (size_t(row)*n_head + head)*FAH_D + 2*(lane % 4);
 +#pragma unroll
 +            for (int n = 0; n < FAH_D/8; ++n) {
@@ -311,16 +355,17 @@ index 0000000..307a430
 +    memcpy(&scale, (const float *) dst->op_params + 0, sizeof(float));
 +
 +    constexpr int shared_bytes = 4*FAH_TILE_BYTES + FAH_Q*FAH_ROW_BYTES + FAH_THREADS*sizeof(float);
-+    CUDA_CHECK(cudaFuncSetAttribute(fah, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes));
++    const auto kernel = fah_f32_sums(ggml_cuda_info().devices[ctx.device].cc) ? fah<true> : fah<false>;
++    CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes));
 +    const dim3 grid((q->ne[1] + FAH_Q - 1)/FAH_Q, q->ne[2]);
-+    fah<<<grid, FAH_THREADS, shared_bytes, ctx.stream()>>>((const char *) q->data, (const char *) k->data, (const char *) v->data,
++    kernel<<<grid, FAH_THREADS, shared_bytes, ctx.stream()>>>((const char *) q->data, (const char *) k->data, (const char *) v->data,
 +        (float *) dst->data, q->nb[1], q->nb[2], k->nb[1], k->nb[2], v->nb[1], v->nb[2], q->ne[1], k->ne[1], q->ne[2], scale);
 +    CUDA_CHECK(cudaGetLastError());
 +#endif // GGML_USE_HIP
 +}
 diff --git a/src/ggml-cuda/fattn-h.cuh b/src/ggml-cuda/fattn-h.cuh
 new file mode 100644
-index 0000000..7468935
+index 0000000..23a14bb
 --- /dev/null
 +++ b/src/ggml-cuda/fattn-h.cuh
 @@ -0,0 +1,7 @@
@@ -328,7 +373,7 @@ index 0000000..7468935
 +
 +#include "common.cuh"
 +
-+// Flash attention whose tensor core sums may be F16 (GGML_PREC_F16): 128 values per head, no mask.
++// Flash attention for 128 values per head, no mask: F16 tensor core sums where GGML_PREC_F16 allows them, F32 sums on A100 and H100.
 +bool ggml_cuda_should_use_fattn_h(const ggml_tensor * dst, int cc);
 +void ggml_cuda_flash_attn_ext_h(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
@@ -355,21 +400,27 @@ index f19ed62..a41b5c8 100644
          case BEST_FATTN_KERNEL_NONE:
              GGML_ABORT("fatal error");
 diff --git a/src/ggml-cuda/fusion.cu b/src/ggml-cuda/fusion.cu
-index 0a31c21..da05718 100644
+index 0a31c21..41baeec 100644
 --- a/src/ggml-cuda/fusion.cu
 +++ b/src/ggml-cuda/fusion.cu
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
  #include "fusion.cuh"
 +#include "mmh.cuh"
++#include "picture-norm.cuh"
  #include "graph.cuh"
  #include "binbcast.cuh"
  #include "dsv4-hc.cuh"
-@@ -1960,6 +1961,12 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -1960,6 +1962,17 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
  
      ggml_tensor * node = cgraph->nodes[i];
  
-+    if (node->op == GGML_OP_GLU) {
++    if (node->op == GGML_OP_GLU || node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_NORM || node->op == GGML_OP_RMS_NORM || node->op == GGML_OP_CONV_2D) {
 +        if (int n = ggml_cuda_try_fuse_mmh(*cuda_ctx, cgraph, i)) {
++            return n;
++        }
++    }
++    if (node->op == GGML_OP_CONT) {
++        if (int n = ggml_cuda_try_fuse_picture_norm(*cuda_ctx, cgraph, i)) {
 +            return n;
 +        }
 +    }
@@ -420,27 +471,31 @@ index fbac41f..59a6092 100644
      }
 diff --git a/src/ggml-cuda/mmh.cu b/src/ggml-cuda/mmh.cu
 new file mode 100644
-index 0000000..1130fc1
+index 0000000..0b8e2ca
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cu
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,808 @@
 +#include "mmh.cuh"
 +#include "f16-sums.cuh"
 +#include "unary.cuh"
++
++#include <algorithm>
++#include <climits>
++#include <cmath>
 +
 +// The tensor cores of the consumer GPUs of the Ampere, Ada and Blackwell generations finish twice as many products per
 +// clock with F16 sums as with F32 sums, which is what cuBLAS uses for BF16 and for F16 with F32 output. The kernel here
 +// keeps the precision of F32 sums: the tensor cores add up only MMH_SUM products in F16, and those partial sums are
 +// added in F32. Each src1 row is first scaled by a power of two, so no partial sum overflows while weights are below 500.
 +
-+#define MMH_ROWS1    128 // src1 rows per block; it has ROWS0 (128 or 192) of src0
-+#define MMH_WARP0     64 // src0 rows per warp
++#define MMH_ROWS1    128 // src1 rows per block; it has ROWS0 (64, 128, 144 or 192) of src0
++#define MMH_WARP0(ROWS0) ((ROWS0) % 64 ? 48 : 64) // src0 rows per warp
 +#define MMH_WARP1     32 // src1 rows per warp
 +#define MMH_TILE_K    64 // values per row and step: 128 bytes
 +#define MMH_SUM      256 // products per F16 sum
 +#define MMH_NARROW_THREADS 256
 +#define MMH_NARROW_MAX     (12*4*MMH_NARROW_THREADS) // longest src1 row
-+#define MMH_THREADS(ROWS0)    ((ROWS0)/MMH_WARP0*(MMH_ROWS1/MMH_WARP1)*32)
++#define MMH_THREADS(ROWS0)    ((ROWS0)/MMH_WARP0(ROWS0)*(MMH_ROWS1/MMH_WARP1)*32)
 +#define MMH_STEP_BYTES(ROWS0) (((ROWS0) + MMH_ROWS1)*MMH_TILE_K*2)
 +
 +bool ggml_cuda_device_has_fast_f16_sums(const int cc) {
@@ -462,11 +517,25 @@ index 0000000..1130fc1
 +
 +#ifndef GGML_USE_HIP
 +
-+// src1 or, with a gate, the SwiGLU silu(src)*gate
-+template <bool glu>
-+static __device__ __forceinline__ float4 mmh_input(const float * src, const float * gate, const int i) {
++// What src1 is made from: itself, the SwiGLU silu(src)*gate, or the norm of src times the row gate.
++enum mmh_input { MMH_AS_IS, MMH_GLU, MMH_NORM };
++// What becomes of the product: itself, itself as F16, silu(itself)*(the product of other weights), residual + itself*(row gate),
++// or the channels of a picture, one after the other.
++enum mmh_output { MMH_PRODUCT, MMH_HALF, MMH_PAIR, MMH_RESIDUAL, MMH_PICTURE };
++
++// The src1 rows of a convolution: the pixels under its window, in a picture with all channels of a pixel together.
++struct mmh_window {
++    int    width;  // of the result
++    int    values; // under the window
++    int    line;   // of them in one row of the picture
++    size_t step_x, step_y, stride; // in values of the picture: to the next window, to the next row
++    float  factor; // of the result
++};
++
++template <mmh_input INPUT>
++static __device__ __forceinline__ float4 mmh_read(const float * src, const float * gate, const int i) {
 +    float4 v = *(const float4 *) (src + i);
-+    if (glu) {
++    if (INPUT == MMH_GLU) {
 +        const float4 g = *(const float4 *) (gate + i);
 +        v = make_float4(ggml_cuda_op_silu_single(v.x)*g.x, ggml_cuda_op_silu_single(v.y)*g.y,
 +                        ggml_cuda_op_silu_single(v.z)*g.z, ggml_cuda_op_silu_single(v.w)*g.w);
@@ -474,39 +543,72 @@ index 0000000..1130fc1
 +    return v;
 +}
 +
-+// Brings one src1 row to values below 0.5 with a power of two, as F16. The values stay in registers between the two passes.
-+template <bool glu>
++// Narrow rows are followed by the scale of every row.
++static size_t mmh_narrow_bytes(const int ne0, const int ne1) { return GGML_PAD(size_t(ne1)*ne0*sizeof(ggml_half), 128) + ne1*sizeof(float); }
++static float * mmh_scales(ggml_half * narrow, const int ne0, const int ne1) { return (float *) ((char *) narrow + GGML_PAD(size_t(ne1)*ne0*sizeof(ggml_half), 128)); }
++
++// One number of every thread to one of the block.
++template <typename F>
++static __device__ __forceinline__ float mmh_reduce(float value, float * shared, const F & join) {
++#pragma unroll
++    for (int n = 16; n > 0; n /= 2) {
++        value = join(value, __shfl_xor_sync(0xFFFFFFFF, value, n));
++    }
++    if (threadIdx.x % 32 == 0) {
++        shared[threadIdx.x/32] = value;
++    }
++    __syncthreads();
++    value = shared[0];
++#pragma unroll
++    for (int n = 1; n < MMH_NARROW_THREADS/32; ++n) {
++        value = join(value, shared[n]);
++    }
++    return value;
++}
++
++// Brings one src1 row to values below 0.5 with a power of two, as F16. The values stay in registers between the passes.
++template <mmh_input INPUT>
 +static __global__ void mmh_narrow(const float * __restrict__ src, const float * __restrict__ gate, const size_t stride, const size_t gate_stride,
-+        ggml_half * __restrict__ dst, float * __restrict__ scale, const int ne0) {
++        ggml_half * __restrict__ dst, float * __restrict__ scale, const int ne0, const float eps) {
 +    constexpr int count = MMH_NARROW_MAX/(4*MMH_NARROW_THREADS);
-+    __shared__ float peaks[MMH_NARROW_THREADS/32];
++    __shared__ float shared[3][MMH_NARROW_THREADS/32];
 +
 +    src  += blockIdx.x*stride;
 +    gate += blockIdx.x*gate_stride;
 +    dst  += size_t(blockIdx.x)*ne0;
 +
 +    float4 v[count];
-+    float  peak = 0.0f;
++    float  sum = 0.0f, squares = 0.0f;
 +#pragma unroll
 +    for (int n = 0; n < count; ++n) {
 +        const int i = 4*(n*MMH_NARROW_THREADS + threadIdx.x);
 +        if (i < ne0) {
-+            v[n] = mmh_input<glu>(src, gate, i);
++            v[n] = mmh_read<INPUT>(src, gate, i);
++            if (INPUT == MMH_NORM) {
++                sum     += v[n].x + v[n].y + v[n].z + v[n].w;
++                squares += v[n].x*v[n].x + v[n].y*v[n].y + v[n].z*v[n].z + v[n].w*v[n].w;
++            }
++        }
++    }
++    float mean = 0.0f, inverse = 1.0f;
++    if (INPUT == MMH_NORM) {
++        const auto add = [](const float a, const float b) { return a + b; };
++        mean    = mmh_reduce(sum, shared[1], add)/ne0;
++        inverse = rsqrtf(mmh_reduce(squares, shared[2], add)/ne0 - mean*mean + eps);
++    }
++    float peak = 0.0f;
++#pragma unroll
++    for (int n = 0; n < count; ++n) {
++        const int i = 4*(n*MMH_NARROW_THREADS + threadIdx.x);
++        if (i < ne0) {
++            if (INPUT == MMH_NORM) {
++                const float4 g = *(const float4 *) (gate + i);
++                v[n] = make_float4((v[n].x - mean)*inverse*g.x, (v[n].y - mean)*inverse*g.y, (v[n].z - mean)*inverse*g.z, (v[n].w - mean)*inverse*g.w);
++            }
 +            peak = fmaxf(peak, fmaxf(fmaxf(fabsf(v[n].x), fabsf(v[n].y)), fmaxf(fabsf(v[n].z), fabsf(v[n].w))));
 +        }
 +    }
-+#pragma unroll
-+    for (int n = 16; n > 0; n /= 2) {
-+        peak = fmaxf(peak, __shfl_xor_sync(0xFFFFFFFF, peak, n));
-+    }
-+    if (threadIdx.x % 32 == 0) {
-+        peaks[threadIdx.x/32] = peak;
-+    }
-+    __syncthreads();
-+#pragma unroll
-+    for (int n = 0; n < MMH_NARROW_THREADS/32; ++n) {
-+        peak = fmaxf(peak, peaks[n]);
-+    }
++    peak = mmh_reduce(peak, shared[0], [](const float a, const float b) { return fmaxf(a, b); });
 +
 +    const int   exponent = peak > 0.0f && peak < INFINITY ? ilogbf(peak) + 2 : 0;
 +    const float down     = ldexpf(1.0f, -exponent);
@@ -523,36 +625,56 @@ index 0000000..1130fc1
 +    }
 +}
 +
++// The src0 row in row `row` of the tile of the block that starts at row0. For a pair, 32 rows of src0 are followed by the
++// matching 32 of the other weights, so that one thread has both factors of a result.
++template <mmh_output OUTPUT>
++static __device__ __forceinline__ const ggml_half * mmh_row0(const ggml_half * src0, const ggml_half * other, const int row0, const int row, const int ne00, const int ne01) {
++    if (OUTPUT == MMH_PAIR) {
++        return (row/32 % 2 ? other : src0) + size_t(min(row0/2 + row/64*32 + row % 32, ne01 - 1))*ne00;
++    }
++    return src0 + size_t(min(row0 + row, ne01 - 1))*ne00;
++}
++
 +// Step k of the block's rows to shared memory. A row has eight pieces of 16 bytes; they are swapped around by the row's
 +// number, so that the eight rows of a matrix lie in different memory banks.
-+template <int ROWS0>
-+static __device__ __forceinline__ void mmh_fetch(char * tile, const ggml_half * src0, const ggml_half * src1, const int row0, const int row1,
-+        const int ne00, const int ne01, const int ne11, const int k) {
++template <int ROWS0, mmh_output OUTPUT>
++static __device__ __forceinline__ void mmh_fetch(char * tile, const ggml_half * src0, const ggml_half * other, const ggml_half * src1, const int row0, const int row1,
++        const int ne00, const int ne01, const int ne11, const int k, const mmh_window & window) {
 +    constexpr int pieces = (ROWS0 + MMH_ROWS1)*8;
 +#pragma unroll
 +    for (int i = threadIdx.x; i < pieces; i += MMH_THREADS(ROWS0)) {
 +        const int row   = i / 8;
 +        const int piece = i % 8;
-+        const ggml_half * src = row < ROWS0
-+            ? src0 + size_t(min(row0 + row, ne01 - 1))*ne00
-+            : src1 + size_t(min(row1 + row - ROWS0, ne11 - 1))*ne00;
-+        f16s_copy(tile + row*MMH_TILE_K*2 + ((piece ^ (row & 7)) << 4), src + k*MMH_TILE_K + piece*8);
++        const ggml_half * src;
++        if (OUTPUT == MMH_PICTURE && row >= ROWS0) {
++            const int pixel = min(row1 + row - ROWS0, ne11 - 1);
++            const int value = min(k*MMH_TILE_K + piece*8, window.values - 8); // the weights behind the window are zeros
++            const int line  = value/window.line;
++            src = src1 + pixel/window.width*window.step_y + pixel%window.width*window.step_x + line*window.stride + (value - line*window.line);
++        } else {
++            src = (row < ROWS0
++                ? mmh_row0<OUTPUT>(src0, other, row0, row, ne00, ne01)
++                : src1 + size_t(min(row1 + row - ROWS0, ne11 - 1))*ne00) + k*MMH_TILE_K + piece*8;
++        }
++        f16s_copy(tile + row*MMH_TILE_K*2 + ((piece ^ (row & 7)) << 4), src);
 +    }
 +    f16s_commit();
 +}
 +
-+template <int ROWS0>
-+static __global__ __launch_bounds__(MMH_THREADS(ROWS0), 1) void mmh(const ggml_half * __restrict__ src0, const ggml_half * __restrict__ src1,
-+        const float * __restrict__ scale, float * __restrict__ dst, const int ne00, const int ne01, const int ne11) {
++template <int ROWS0, mmh_output OUTPUT>
++static __global__ __launch_bounds__(MMH_THREADS(ROWS0), 1) void mmh(const ggml_half * __restrict__ src0, const ggml_half * __restrict__ other,
++        const ggml_half * __restrict__ src1, const float * __restrict__ scale, void * dst, const float * residual, const float * gate, const int ne00, const int ne01, const int ne11, const int first,
++        const mmh_window window) {
 +    extern __shared__ char tiles[];
-+    constexpr int NI = MMH_WARP0/16;
++    constexpr int WARP0 = MMH_WARP0(ROWS0);
++    constexpr int NI = WARP0/16;
 +    constexpr int NJ = MMH_WARP1/8;
 +
 +    const int lane  = threadIdx.x % 32;
 +    const int warp  = threadIdx.x / 32;
-+    const int row0  = blockIdx.y*ROWS0;
++    const int row0  = first + blockIdx.y*ROWS0;
 +    const int row1  = blockIdx.x*MMH_ROWS1;
-+    const int warp0 = warp / (MMH_ROWS1/MMH_WARP1) * MMH_WARP0;
++    const int warp0 = warp / (MMH_ROWS1/MMH_WARP1) * WARP0;
 +    const int warp1 = warp % (MMH_ROWS1/MMH_WARP1) * MMH_WARP1;
 +    const int steps = ne00/MMH_TILE_K;
 +
@@ -567,13 +689,13 @@ index 0000000..1130fc1
 +        }
 +    }
 +
-+    mmh_fetch<ROWS0>(tiles, src0, src1, row0, row1, ne00, ne01, ne11, 0);
++    mmh_fetch<ROWS0, OUTPUT>(tiles, src0, other, src1, row0, row1, ne00, ne01, ne11, 0, window);
 +    for (int k = 0; k < steps; ++k) {
 +        f16s_wait(0);
 +        __syncthreads();
 +        // no thread reads the tile of step k - 1 any more: it takes step k + 1 while step k is computed
 +        if (k + 1 < steps) {
-+            mmh_fetch<ROWS0>(tiles + (~k & 1)*MMH_STEP_BYTES(ROWS0), src0, src1, row0, row1, ne00, ne01, ne11, k + 1);
++            mmh_fetch<ROWS0, OUTPUT>(tiles + (~k & 1)*MMH_STEP_BYTES(ROWS0), src0, other, src1, row0, row1, ne00, ne01, ne11, k + 1, window);
 +        }
 +
 +        const char * tile0 = tiles + (k & 1)*MMH_STEP_BYTES(ROWS0);
@@ -626,14 +748,29 @@ index 0000000..1130fc1
 +            if (i1 >= ne11) {
 +                continue;
 +            }
-+            const float factor = scale[i1];
++            const float factor = OUTPUT == MMH_PICTURE ? scale[0]*window.factor : scale[i1];
++            constexpr int parts = OUTPUT == MMH_PAIR ? 2 : 1;
 +#pragma unroll
-+            for (int i = 0; i < NI; ++i) {
++            for (int i = 0; i < NI/parts; ++i) {
 +#pragma unroll
 +                for (int r = 0; r < 2; ++r) {
-+                    const int i0 = row0 + warp0 + 16*i + 8*r + lane / 4;
-+                    if (i0 < ne01) {
-+                        dst[size_t(i1)*ne01 + i0] = factor*sum[i][j][2*r + c];
++                    const int i0 = (row0 + warp0)/parts + 16*i + 8*r + lane / 4;
++                    if (i0 >= ne01) {
++                        continue;
++                    }
++                    const size_t at = OUTPUT == MMH_PICTURE ? size_t(i0)*ne11 + i1 : size_t(i1)*ne01 + i0;
++                    float value = factor*sum[i][j][2*r + c];
++                    if (OUTPUT == MMH_PAIR) {
++                        value = ggml_cuda_op_silu_single(value)*(factor*sum[i + NI/2][j][2*r + c]);
++                    } else if (OUTPUT == MMH_RESIDUAL) {
++                        value = residual[at] + value*gate[i0];
++                    } else if (OUTPUT == MMH_PICTURE) {
++                        value += residual[i0];
++                    }
++                    if (OUTPUT == MMH_HALF) {
++                        ((ggml_half *) dst)[at] = __float2half(value);
++                    } else {
++                        ((float *) dst)[at] = value;
 +                    }
 +                }
 +            }
@@ -641,80 +778,514 @@ index 0000000..1130fc1
 +    }
 +}
 +
++// One head per warp: rms norm, scale, rotation of its values in up to three ranges, each by positions of its own.
++struct mmh_rope {
++    const int32_t * pos;
++    int             from, to;
++    float           theta_scale;
++};
++struct mmh_ropes {
++    mmh_rope axis[3];
++    int      count;
++};
++
++template <typename D>
++static __global__ void mmh_heads(const float * src, const float * weight, D * dst, const mmh_ropes ropes, const int heads, const int rows, const float eps) {
++    const int row  = blockIdx.x*(blockDim.x/32) + threadIdx.x/32;
++    const int i    = 4*(threadIdx.x % 32);
++    if (row >= rows) {
++        return;
++    }
++    float4 v = *(const float4 *) (src + size_t(row)*128 + i);
++    float squares = v.x*v.x + v.y*v.y + v.z*v.z + v.w*v.w;
++#pragma unroll
++    for (int n = 16; n > 0; n /= 2) {
++        squares += __shfl_xor_sync(0xFFFFFFFF, squares, n);
++    }
++    const float  scale = rsqrtf(squares/128 + eps);
++    const float4 w     = *(const float4 *) (weight + i);
++    float pair[2][2] = {{v.x*scale*w.x, v.y*scale*w.y}, {v.z*scale*w.z, v.w*scale*w.w}};
++#pragma unroll
++    for (int p = 0; p < 2; ++p) {
++        for (int a = 0; a < ropes.count; ++a) {
++            const int k = i + 2*p - ropes.axis[a].from;
++            if (k >= 0 && i + 2*p < ropes.axis[a].to) {
++                const float theta = ropes.axis[a].pos[row/heads]*powf(ropes.axis[a].theta_scale, k/2.0f);
++                const float c = cosf(theta), s = sinf(theta), x = pair[p][0], y = pair[p][1];
++                pair[p][0] = x*c - y*s;
++                pair[p][1] = x*s + y*c;
++            }
++        }
++    }
++    if constexpr (std::is_same_v<D, float>) {
++        *(float4 *) (dst + size_t(row)*128 + i) = make_float4(pair[0][0], pair[0][1], pair[1][0], pair[1][1]);
++    } else {
++        const __half2 h[2] = {__floats2half2_rn(pair[0][0], pair[0][1]), __floats2half2_rn(pair[1][0], pair[1][1])};
++        *(uint2 *) (dst + size_t(row)*128 + i) = *(const uint2 *) h;
++    }
++}
++
++// The largest magnitude of a picture; the bits of numbers that are not negative have the order of integers.
++static __global__ void mmh_peak(const float4 * src, const size_t count, float * peak) {
++    __shared__ float shared[MMH_NARROW_THREADS/32];
++    float value = 0.0f;
++    for (int n = 0; n < 64; ++n) {
++        const size_t i = (size_t(blockIdx.x)*64 + n)*MMH_NARROW_THREADS + threadIdx.x;
++        if (i < count) {
++            const float4 v = src[i];
++            value = fmaxf(value, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
++        }
++    }
++    value = mmh_reduce(value, shared, [](const float a, const float b) { return fmaxf(a, b); });
++    if (threadIdx.x == 0) {
++        atomicMax((int *) peak, __float_as_int(value));
++    }
++}
++
++// A picture [channel][row][column] to F16 [row][column][channel], below 0.5 and with zeros around it.
++static __global__ void mmh_picture(const float * src, const float * peak, float * scale, ggml_half * dst, const int width, const int height, const int channels,
++        const int pad_x, const int pad_y) {
++    const int i = blockIdx.x*blockDim.x + threadIdx.x;
++    const int x = i % (width + 2*pad_x) - pad_x, y = i / (width + 2*pad_x) - pad_y;
++    if (y >= height + pad_y) {
++        return;
++    }
++    const int   exponent = *peak > 0.0f && *peak < INFINITY ? ilogbf(*peak) + 2 : 0;
++    const float down     = ldexpf(1.0f, -exponent);
++    if (i == 0) {
++        *scale = ldexpf(1.0f, exponent);
++    }
++    const bool inside = x >= 0 && x < width && y >= 0 && y < height;
++    for (int c = 0; c < channels; c += 8) {
++        __half2 h[4];
++#pragma unroll
++        for (int n = 0; n < 4; ++n) {
++            const float * v = src + (size_t(c + 2*n)*height + y)*width + x;
++            h[n] = inside ? __floats2half2_rn(down*v[0], down*v[size_t(width)*height]) : __floats2half2_rn(0.0f, 0.0f);
++        }
++        *(uint4 *) (dst + size_t(i)*channels + c) = *(const uint4 *) h;
++    }
++}
++
++// The weights of a convolution [out][in][cell] to rows [out][cell][in] with zeros behind them.
++static __device__ __forceinline__ float mmh_float(const float x) { return x; }
++static __device__ __forceinline__ float mmh_float(const ggml_half x) { return __half2float(x); }
++
++template <typename T>
++static __global__ void mmh_filters(const T * src, ggml_half * dst, const int filters, const int channels, const int cells, const int row) {
++    const int i = blockIdx.x*blockDim.x + threadIdx.x, out = i / row, value = i % row;
++    if (out < filters) {
++        dst[i] = value < channels*cells ? __float2half(mmh_float(src[(size_t(out)*channels + value % channels)*cells + value/channels])) : __float2half(0.0f);
++    }
++}
++
++template <mmh_output OUTPUT>
++static void mmh_launch(ggml_backend_cuda_context & ctx, const ggml_half * src0, const ggml_half * other, const ggml_half * src1, const float * scale, void * dst,
++        const float * residual, const float * gate, const int ne00, const int ne01, const int ne11, const mmh_window & window = {}) {
++    const int all  = OUTPUT == MMH_PAIR ? 2*ne01 : ne01; // rows of weights
++    int processors = 0;
++    CUDA_CHECK(cudaDeviceGetAttribute(&processors, cudaDevAttrMultiProcessorCount, ctx.device));
++    // A product is a few rounds of blocks on all processors. Large blocks read less, but a last round with few blocks takes as
++    // long as a full one: small blocks, or a second kernel for the rows that do not fill a large block, can be faster. The
++    // costs are in rounds of large blocks; the factors were measured on an RTX 5090.
++    const int  columns = (ne11 + MMH_ROWS1 - 1)/MMH_ROWS1;
++    const auto rounds  = [&](const int lines) { return (columns*lines + processors - 1)/processors; };
++    const int  rest    = all % 192;
++    const float cost[] = {
++        1.00f*rounds((all + 191)/192),
++        0.70f*rounds((all + 127)/128),
++        rest && all > 192 ? 1.00f*rounds(all/192) + (rest > 64 ? 0.70f : 0.45f)*rounds(1) : INFINITY,
++    };
++    const int  plan = std::min_element(cost, cost + 3) - cost;
++    const auto run  = [&](const auto kernel, const int rows0, const int lines, const int first) {
++        const int shared_bytes = 2*MMH_STEP_BYTES(rows0);
++        CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes));
++        kernel<<<dim3(columns, lines), MMH_THREADS(rows0), shared_bytes, ctx.stream()>>>(src0, other, src1, scale, dst, residual, gate, ne00, ne01, ne11, first, window);
++        CUDA_CHECK(cudaGetLastError());
++    };
++    if (OUTPUT == MMH_PICTURE && all % 192 && all % 144 == 0) {
++        run(mmh<144, OUTPUT>, 144, all/144, 0);
++    } else if (plan == 1) {
++        run(mmh<128, OUTPUT>, 128, (all + 127)/128, 0);
++    } else if (plan == 0) {
++        run(mmh<192, OUTPUT>, 192, (all + 191)/192, 0);
++    } else {
++        run(mmh<192, OUTPUT>, 192, all/192, 0);
++        if (rest > 64) {
++            run(mmh<128, OUTPUT>, 128, 1, all - rest);
++        } else {
++            run(mmh<64, OUTPUT>, 64, 1, all - rest);
++        }
++    }
++}
++
++template <mmh_input INPUT>
++static void mmh_narrow_launch(ggml_backend_cuda_context & ctx, const ggml_tensor * x, const float * x_data, const ggml_tensor * gate, const float * gate_data,
++        void * dst, const int ne0, const int ne1, const float eps) {
++    ggml_half * narrow = (ggml_half *) dst;
++    mmh_narrow<INPUT><<<ne1, MMH_NARROW_THREADS, 0, ctx.stream()>>>(x_data, gate_data, x->nb[1]/sizeof(float), gate && gate->ne[1] > 1 ? gate->nb[1]/sizeof(float) : 0,
++        narrow, mmh_scales(narrow, ne0, ne1), ne0, eps);
++    CUDA_CHECK(cudaGetLastError());
++}
++
 +#endif // GGML_USE_HIP
 +
-+void ggml_cuda_mul_mat_h(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst, const ggml_tensor * glu) {
++struct ggml_cuda_mmh_fusion {
++    const ggml_tensor * glu      = nullptr; // src1 is this SwiGLU, which has not been computed
++    const ggml_tensor * other    = nullptr; // the result is silu(product)*(product of these weights)
++    const ggml_tensor * residual = nullptr; // the result is residual + product*gate, with one row of gates
++    const ggml_tensor * gate     = nullptr;
++    bool                narrow   = false;   // the memory of src1 has its rows as F16
++    bool                half     = false;   // the result is F16
++};
++
++// dst: where the result goes, or nullptr for the memory of the product
++static void mmh_run(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, void * dst, const ggml_cuda_mmh_fusion & fusion) {
 +#ifdef GGML_USE_HIP
-+    GGML_UNUSED(ctx); GGML_UNUSED(src0); GGML_UNUSED(src1); GGML_UNUSED(dst); GGML_UNUSED(glu);
++    GGML_UNUSED(ctx); GGML_UNUSED(src0); GGML_UNUSED(src1); GGML_UNUSED(dst); GGML_UNUSED(fusion);
 +    GGML_ABORT("fatal error");
 +#else
 +    const int ne00 = src0->ne[0];
-+    const int ne01 = src0->ne[1];
 +    const int ne11 = src1->ne[1];
-+    cudaStream_t stream = ctx.stream();
 +
-+    // one block of memory: the narrow src1, then the scale of every row
-+    const size_t narrow_size = GGML_PAD(size_t(ne11)*ne00*sizeof(ggml_half), 128);
-+    ggml_cuda_pool_alloc<char> scratch(ctx.pool(), narrow_size + ne11*sizeof(float));
-+    ggml_half * narrow = (ggml_half *) scratch.get();
-+    float     * scale  = (float *) (scratch.get() + narrow_size);
-+
-+    if (glu) {
-+        const ggml_tensor * x = glu->src[0];
-+        const ggml_tensor * g = glu->src[1] ? glu->src[1] : x;
-+        const float * x_data = (const float *) x->data;
-+        const float * g_data = (const float *) g->data;
-+        if (x == g) {
-+            (ggml_get_op_params_i32(glu, 1) ? x_data : g_data) += ne00;
++    ggml_cuda_pool_alloc<char> scratch(ctx.pool());
++    void * narrow = src1->data;
++    if (!fusion.narrow) {
++        narrow = scratch.alloc(mmh_narrow_bytes(ne00, ne11));
++        if (fusion.glu) {
++            const ggml_tensor * x = fusion.glu->src[0];
++            const ggml_tensor * g = fusion.glu->src[1] ? fusion.glu->src[1] : x;
++            const float * x_data = (const float *) x->data;
++            const float * g_data = (const float *) g->data;
++            if (x == g) {
++                (ggml_get_op_params_i32(fusion.glu, 1) ? x_data : g_data) += ne00;
++            }
++            mmh_narrow_launch<MMH_GLU>(ctx, x, x_data, g, g_data, narrow, ne00, ne11, 0.0f);
++        } else {
++            mmh_narrow_launch<MMH_AS_IS>(ctx, src1, (const float *) src1->data, nullptr, nullptr, narrow, ne00, ne11, 0.0f);
 +        }
-+        mmh_narrow<true><<<ne11, MMH_NARROW_THREADS, 0, stream>>>(x_data, g_data, x->nb[1]/sizeof(float), g->nb[1]/sizeof(float), narrow, scale, ne00);
-+    } else {
-+        mmh_narrow<false><<<ne11, MMH_NARROW_THREADS, 0, stream>>>((const float *) src1->data, nullptr, ne00, 0, narrow, scale, ne00);
 +    }
-+    CUDA_CHECK(cudaGetLastError());
-+
-+    // Large blocks read less, but a small product is a few rounds of blocks on all processors, and the last round has to be full.
-+    int processors = 0;
-+    CUDA_CHECK(cudaDeviceGetAttribute(&processors, cudaDevAttrMultiProcessorCount, ctx.device));
-+    const auto grid = [&](const int rows0) {
-+        return dim3((ne11 + MMH_ROWS1 - 1)/MMH_ROWS1, (ne01 + rows0 - 1)/rows0);
-+    };
-+    const auto rounds = [&](const int rows0) {
-+        return int(grid(rows0).x*grid(rows0).y + processors - 1)/processors;
-+    };
-+    const bool small        = rounds(192) <= 4 && 128*rounds(128) < 192*rounds(192);
-+    const int  rows0        = small ? 128 : 192;
-+    const int  shared_bytes = 2*MMH_STEP_BYTES(rows0);
-+    const auto kernel       = small ? mmh<128> : mmh<192>;
-+    CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes));
-+    kernel<<<grid(rows0), MMH_THREADS(rows0), shared_bytes, stream>>>((const ggml_half *) src0->data, narrow, scale, (float *) dst->data, ne00, ne01, ne11);
-+    CUDA_CHECK(cudaGetLastError());
++    const auto launch = fusion.other ? mmh_launch<MMH_PAIR> : fusion.residual ? mmh_launch<MMH_RESIDUAL> : fusion.half ? mmh_launch<MMH_HALF> : mmh_launch<MMH_PRODUCT>;
++    launch(ctx, (const ggml_half *) src0->data, fusion.other ? (const ggml_half *) fusion.other->data : nullptr, (const ggml_half *) narrow, mmh_scales((ggml_half *) narrow, ne00, ne11), dst,
++        fusion.residual ? (const float *) fusion.residual->data : nullptr, fusion.gate ? (const float *) fusion.gate->data : nullptr, ne00, src0->ne[1], ne11, {});
 +#endif // GGML_USE_HIP
 +}
 +
-+int ggml_cuda_try_fuse_mmh(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, const int i) {
-+    if (i + 1 >= cgraph->n_nodes || cgraph->nodes[i + 1]->op != GGML_OP_MUL_MAT || cgraph->nodes[i + 1]->src[1] != cgraph->nodes[i]) {
++void ggml_cuda_mul_mat_h(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    mmh_run(ctx, src0, src1, dst->data, {});
++}
++
++// Fusions. A tensor in src[2] or later of an operation with two sources is only kept alive for it (see the callers of
++// ggml_cuda_try_fuse_mmh), and ggml_cast names its result as a source: neither is a use.
++static bool mmh_uses(const ggml_tensor * node, const ggml_tensor * t) {
++    const int sources = node->op == GGML_OP_GLU || node->op == GGML_OP_CONCAT ? 2 : node->op == GGML_OP_CPY ? 1 : GGML_MAX_SRC;
++    for (int s = 0; s < sources; ++s) {
++        if (node->src[s] == t) {
++            return true;
++        }
++    }
++    return false;
++}
++
++struct mmh_graph {
++    const ggml_backend_cuda_context & ctx;
++    const ggml_cgraph               * cgraph;
++
++    const ggml_tensor * node(const int i) const { return i < cgraph->n_nodes ? cgraph->nodes[i] : nullptr; }
++    bool is(const int i, const ggml_op op) const { return node(i) && node(i)->op == op && (node(i)->flags & GGML_TENSOR_FLAG_COMPUTE); }
++    // node i is only read by node i + 1
++    bool passes(const int i) const {
++        const ggml_tensor * t = node(i);
++        if ((t->flags & GGML_TENSOR_FLAG_OUTPUT) || !node(i + 1) || !mmh_uses(node(i + 1), t)) {
++            return false;
++        }
++        for (int n = i + 2; n < cgraph->n_nodes; ++n) {
++            if (mmh_uses(node(n), t)) {
++                return false;
++            }
++        }
++        return true;
++    }
++    static bool rows(const ggml_tensor * t) {
++        return t->type == GGML_TYPE_F32 && t->nb[0] == sizeof(float) && t->nb[1] % 16 == 0 && uintptr_t(t->data) % 16 == 0;
++    }
++    static bool matrix(const ggml_tensor * t) { return rows(t) && t->ne[2]*t->ne[3] == 1; }
++    static bool row(const ggml_tensor * t, const int64_t ne0) { return rows(t) && t->ne[0] == ne0 && ggml_nelements(t) == ne0; }
++    static bool apart(const ggml_tensor * a, const ggml_tensor * b) {
++        const char * x = (const char *) a->data;
++        const char * y = (const char *) b->data;
++        return x + ggml_nbytes(a) <= y || y + ggml_nbytes(b) <= x;
++    }
++    bool product(const int i) const {
++        return is(i, GGML_OP_MUL_MAT) && !ggml_get_src_scale(node(i), 0) &&
++            ggml_cuda_should_use_mmh(node(i)->src[0], node(i)->src[1], node(i), ggml_cuda_info().devices[ctx.device].cc);
++    }
++
++    // The last node of what runs with product i, or i.
++    int follow(const int i, const ggml_tensor * input, ggml_cuda_mmh_fusion & fusion) const {
++        const ggml_tensor * mm = node(i);
++        // two products of one input and their SwiGLU
++        if (product(i + 1) && is(i + 2, GGML_OP_GLU) && ggml_get_glu_op(node(i + 2)) == GGML_GLU_OP_SWIGLU) {
++            const ggml_tensor * second = node(i + 1);
++            const ggml_tensor * glu    = node(i + 2);
++            const bool first = glu->src[0] == mm && glu->src[1] == second;
++            if ((first || (glu->src[0] == second && glu->src[1] == mm)) && mm->src[1] == second->src[1] && ggml_are_same_shape(mm->src[0], second->src[0]) &&
++                    !mmh_used_after(i + 3, mm) && passes(i + 1) && ggml_is_contiguous(glu) && apart(glu, input)) {
++                fusion.other = first ? second->src[0] : mm->src[0];
++                return i + 2;
++            }
++        }
++        // a gate and the residual, and the copy to where the sum belongs
++        if (is(i + 1, GGML_OP_MUL) && is(i + 2, GGML_OP_ADD) && node(i + 1)->src[0] == mm && node(i + 2)->src[1] == node(i + 1) &&
++                row(node(i + 1)->src[1], mm->ne[0]) && passes(i) && passes(i + 1)) {
++            const ggml_tensor * residual = node(i + 2)->src[0];
++            const auto usable = [&](const ggml_tensor * dst) { // the residual itself, or memory apart from it
++                return dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && ggml_are_same_shape(dst, mm) && (dst->data == residual->data || apart(dst, residual)) && apart(dst, input);
++            };
++            if (matrix(residual) && ggml_is_contiguous(residual) && ggml_are_same_shape(residual, mm)) {
++                fusion.gate     = node(i + 1)->src[1];
++                fusion.residual = residual;
++                if (is(i + 3, GGML_OP_CPY) && node(i + 3)->src[0] == node(i + 2) && passes(i + 2) && usable(node(i + 3))) {
++                    return i + 3;
++                }
++                if (usable(node(i + 2))) {
++                    return i + 2;
++                }
++                fusion.gate = fusion.residual = nullptr;
++            }
++        }
++        // heads as F16
++        if (is(i + 1, GGML_OP_RESHAPE) && is(i + 2, GGML_OP_CPY) && passes(i) && passes(i + 1)) {
++            const int last = half(i + 2, input);
++            if (last) {
++                fusion.half = true;
++                return last;
++            }
++        }
++        return i;
++    }
++    // Node i casts to F16: the last of it and the concatenation behind earlier heads; 0 if they cannot be written while `input` is read.
++    int half(const int i, const ggml_tensor * input) const {
++        const ggml_tensor * cast = node(i);
++        if (cast->type != GGML_TYPE_F16 || !ggml_is_contiguous(cast) || !ggml_is_contiguous(cast->src[0]) || cast->ne[3] != 1 || !ggml_are_same_shape(cast, cast->src[0])) {
++            return 0;
++        }
++        const ggml_tensor * join = node(i + 1);
++        if (is(i + 1, GGML_OP_CONCAT) && join->src[1] == cast && ggml_get_op_params_i32(join, 0) == 2 && join->src[0]->type == GGML_TYPE_F16 &&
++                ggml_is_contiguous(join->src[0]) && ggml_is_contiguous(join) && passes(i) && apart(join, input) && apart(join, join->src[0])) {
++            return i + 1;
++        }
++        return apart(cast, input) ? i : 0;
++    }
++    // Where such heads go. Copies the earlier heads.
++    void * half_data(const int last) const {
++        const ggml_tensor * dst = node(last);
++        if (dst->op != GGML_OP_CONCAT) {
++            return dst->data;
++        }
++        CUDA_CHECK(cudaMemcpyAsync(dst->data, dst->src[0]->data, ggml_nbytes(dst->src[0]), cudaMemcpyDeviceToDevice, const_cast<ggml_backend_cuda_context &>(ctx).stream()));
++        return (char *) dst->data + ggml_nbytes(dst->src[0]);
++    }
++    bool mmh_used_after(const int first, const ggml_tensor * t) const {
++        for (int n = first; n < cgraph->n_nodes; ++n) {
++            if (mmh_uses(node(n), t)) {
++                return true;
++            }
++        }
++        return t->flags & GGML_TENSOR_FLAG_OUTPUT;
++    }
++
++    // Products whose src1 is a norm times one row: the norm writes its rows as F16 at once, into the memory of src1. All
++    // products of src1 have to know that, so each must be run from here: with the nodes after it, or with the view of it.
++    bool narrow(const ggml_tensor * t) const {
++        const ggml_tensor * norm = t->src[0];
++        if (t->op != GGML_OP_MUL || norm->op != GGML_OP_NORM || t->view_src || (t->flags & GGML_TENSOR_FLAG_OUTPUT) || !matrix(t) || !ggml_is_contiguous(t) ||
++                !row(t->src[1], t->ne[0]) || !matrix(norm->src[0]) || !apart(t, norm->src[0]) || !apart(t, t->src[1]) || t->ne[0] > MMH_NARROW_MAX) {
++            return false;
++        }
++        bool seen = false, products = false;
++        for (int n = 0; n < cgraph->n_nodes; ++n) {
++            if (node(n) == t) {
++                if (n == 0 || node(n - 1) != norm || !passes(n - 1)) {
++                    return false;
++                }
++                seen = true;
++                continue;
++            }
++            if (!mmh_uses(node(n), t)) {
++                continue;
++            }
++            ggml_cuda_mmh_fusion fusion;
++            if (!seen || !product(n) || node(n)->src[0] == t) {
++                return false;
++            }
++            const int last = follow(n, t, fusion);
++            if (last == n && !view(n + 1)) {
++                return false;
++            }
++            n = last;
++            products = true;
++        }
++        return products;
++    }
++    bool view(const int i) const {
++        return node(i) && (node(i)->op == GGML_OP_RESHAPE || node(i)->op == GGML_OP_VIEW || node(i)->op == GGML_OP_PERMUTE || node(i)->op == GGML_OP_TRANSPOSE);
++    }
++};
++
++#ifndef GGML_USE_HIP
++// Node i is an rms norm of heads of 128 values: runs it with the scale, the rotations, and the cast to F16 behind it.
++static int mmh_try_heads(ggml_backend_cuda_context & ctx, const mmh_graph & graph, const int i) {
++    const ggml_tensor * norm = graph.node(i);
++    const ggml_tensor * src  = norm->src[0];
++    if (src->ne[0] != 128 || src->ne[3] != 1 || !graph.rows(src) || !ggml_is_contiguous(src) || !graph.is(i, GGML_OP_RMS_NORM) || !graph.passes(i) ||
++            !graph.is(i + 1, GGML_OP_MUL) || graph.node(i + 1)->src[0] != norm || !graph.row(graph.node(i + 1)->src[1], 128)) {
 +        return 0;
 +    }
-+    const ggml_tensor * glu = cgraph->nodes[i];
-+    ggml_tensor       * mm  = cgraph->nodes[i + 1];
-+    const auto rows = [](const ggml_tensor * t) {
-+        return !t || (t->type == GGML_TYPE_F32 && t->nb[0] == sizeof(float) && t->nb[1] % 16 == 0 && uintptr_t(t->data) % 16 == 0);
++    mmh_ropes ropes{};
++    int last = i + 1;
++    for (; ropes.count < 3 && graph.is(last + 1, GGML_OP_ROPE) && graph.node(last + 1)->src[0] == graph.node(last) && graph.passes(last); ++last) {
++        const ggml_tensor * rope = graph.node(last + 1);
++        const float base = ggml_get_op_params_f32(rope, 5);
++        const int   dims = ggml_get_op_params_i32(rope, 1), from = ggml_get_op_params_i32(rope, 15);
++        // plain rotations of neighbours only: no YaRN, no scaling of frequencies or results
++        if (ggml_get_op_params_i32(rope, 2) != GGML_ROPE_TYPE_NORMAL || rope->src[2] || rope->src[1]->type != GGML_TYPE_I32 || ggml_get_op_params_f32(rope, 6) != 1.0f ||
++                ggml_get_op_params_f32(rope, 7) != 0.0f || ggml_get_op_params_f32(rope, 8) != 1.0f || dims % 2 || from % 2) {
++            break;
++        }
++        ropes.axis[ropes.count++] = {(const int32_t *) rope->src[1]->data, from, from + dims, powf(base, -2.0f/dims)};
++    }
++    if (!ropes.count) {
++        return 0;
++    }
++    const ggml_tensor * rotated = graph.node(last);
++    const float * weight = (const float *) graph.node(i + 1)->src[1]->data;
++    const int     heads  = src->ne[1], rows = ggml_nrows(src);
++    const float   eps    = ggml_get_op_params_f32(norm, 0);
++    const auto run = [&](auto * dst) {
++        mmh_heads<std::remove_pointer_t<decltype(dst)>><<<(rows + 7)/8, 256, 0, ctx.stream()>>>((const float *) src->data, weight, dst, ropes, heads, rows, eps);
++        CUDA_CHECK(cudaGetLastError());
 +    };
-+    const int idxs[] = {i, i + 1};
-+    const ggml_op ops[] = {GGML_OP_GLU, GGML_OP_MUL_MAT};
-+    if (ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU || !rows(glu->src[0]) || !rows(glu->src[1]) || ggml_get_src_scale(mm, 0) ||
-+            !ggml_cuda_should_use_mmh(mm->src[0], glu, mm, ggml_cuda_info().devices[ctx.device].cc) ||
-+            !ggml_can_fuse_subgraph_ext(cgraph, idxs, 2, ops, &idxs[1], 1)) {
++    if (graph.is(last + 1, GGML_OP_CPY) && graph.node(last + 1)->src[0] == rotated && graph.passes(last)) {
++        if (const int end = graph.half(last + 1, src)) {
++            run((ggml_half *) graph.half_data(end));
++            return end - i;
++        }
++    }
++    if (!ggml_is_contiguous(rotated) || (rotated->data != src->data && !graph.apart(rotated, src))) {
 +        return 0;
 +    }
-+    // the kernels read the inputs of the SwiGLU before they write the product, so the two may share memory
-+    ggml_cuda_mul_mat_h(ctx, mm->src[0], glu, mm, glu);
-+    return 1;
++    run((float *) rotated->data);
++    return last - i;
++}
++// Node i is a convolution that may use F16 sums: runs it with the factor and the bias behind it.
++static int mmh_try_convolution(ggml_backend_cuda_context & ctx, const mmh_graph & graph, const int i) {
++    const ggml_tensor * conv = graph.node(i), * kernel = conv->src[0], * x = conv->src[1];
++    const int32_t * o = conv->op_params; // steps, zeros around the picture, dilation in x and y, layout, precision
++    if (!graph.is(i, GGML_OP_CONV_2D) || o[7] != GGML_PREC_F16) {
++        return 0;
++    }
++    // The next operation that is not a view, if it is the only one that reads node n.
++    const auto reader = [&](const int n) {
++        int m = n + 1;
++        while (graph.view(m)) {
++            ++m;
++        }
++        return graph.node(m) && mmh_uses(graph.node(m), graph.node(n)) && !graph.mmh_used_after(m + 1, graph.node(n)) ? m : 0;
++    };
++    int   last = reader(i);
++    float factor = 1.0f;
++    if (last && graph.is(last, GGML_OP_SCALE) && ggml_get_op_params_f32(graph.node(last), 1) == 0.0f) {
++        factor = ggml_get_op_params_f32(graph.node(last), 0);
++        last   = reader(last);
++    }
++    if (!last || !graph.is(last, GGML_OP_ADD)) {
++        return 0;
++    }
++    const ggml_tensor * dst = graph.node(last), * bias = dst->src[1];
++    const int64_t channels = x->ne[2], filters = kernel->ne[3], cells = kernel->ne[0]*kernel->ne[1], pixels = dst->ne[0]*dst->ne[1];
++    const int64_t width = x->ne[0] + 2*o[2], height = x->ne[1] + 2*o[3];
++    if (x->type != GGML_TYPE_F32 || (kernel->type != GGML_TYPE_F32 && kernel->type != GGML_TYPE_F16) || dst->type != GGML_TYPE_F32 || bias->type != GGML_TYPE_F32 ||
++            x->ne[3] != 1 || !ggml_is_contiguous(x) || !ggml_is_contiguous(kernel) || !ggml_is_contiguous(dst) || !ggml_is_contiguous(bias) || !ggml_are_same_shape(dst, conv) ||
++            o[4] != 1 || o[5] != 1 || o[6] || channels % 8 || filters < 64 || ggml_nelements(bias) != filters || bias->ne[2] != filters || ggml_nelements(x) % 4 ||
++            uintptr_t(x->data) % 16 || !graph.apart(dst, bias) || width*height > INT_MAX/2 || pixels > INT_MAX/2) {
++        return 0;
++    }
++    const int    row    = GGML_PAD(channels*cells, MMH_TILE_K);
++    cudaStream_t stream = ctx.stream();
++    ggml_cuda_pool_alloc<ggml_half> picture(ctx.pool(), width*height*channels), rows(ctx.pool(), filters*row);
++    ggml_cuda_pool_alloc<float>     scale(ctx.pool(), 2);
++    CUDA_CHECK(cudaMemsetAsync(scale.get(), 0, 2*sizeof(float), stream));
++    mmh_peak<<<(ggml_nelements(x)/4 + 64*MMH_NARROW_THREADS - 1)/(64*MMH_NARROW_THREADS), MMH_NARROW_THREADS, 0, stream>>>((const float4 *) x->data, ggml_nelements(x)/4, scale.get() + 1);
++    mmh_picture<<<(width*height + 255)/256, 256, 0, stream>>>((const float *) x->data, scale.get() + 1, scale.get(), picture.get(), x->ne[0], x->ne[1], channels, o[2], o[3]);
++    if (kernel->type == GGML_TYPE_F16) {
++        mmh_filters<<<(filters*row + 255)/256, 256, 0, stream>>>((const ggml_half *) kernel->data, rows.get(), filters, channels, cells, row);
++    } else {
++        mmh_filters<<<(filters*row + 255)/256, 256, 0, stream>>>((const float *) kernel->data, rows.get(), filters, channels, cells, row);
++    }
++    CUDA_CHECK(cudaGetLastError());
++    const mmh_window window = {int(dst->ne[0]), int(channels*cells), int(channels*kernel->ne[0]), size_t(o[0]*channels), size_t(o[1]*width*channels), size_t(width*channels), factor};
++    mmh_launch<MMH_PICTURE>(ctx, rows.get(), nullptr, picture.get(), scale.get(), dst->data, (const float *) bias->data, nullptr, row, filters, pixels, window);
++    return last - i;
++}
++#endif // GGML_USE_HIP
++
++int ggml_cuda_try_fuse_mmh(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, const int i) {
++#ifdef GGML_USE_HIP
++    GGML_UNUSED(ctx); GGML_UNUSED(cgraph); GGML_UNUSED(i);
++    return 0;
++#else
++    const mmh_graph graph{ctx, cgraph};
++    const ggml_tensor * node = cgraph->nodes[i];
++    ggml_cuda_mmh_fusion fusion;
++    if (!ggml_cuda_device_has_fast_f16_sums(ggml_cuda_info().devices[ctx.device].cc)) {
++        return 0;
++    }
++    if (node->op == GGML_OP_NORM) {
++        const ggml_tensor * scaled = graph.node(i + 1);
++        if (!scaled || scaled->src[0] != node || !graph.narrow(scaled)) {
++            return 0;
++        }
++        mmh_narrow_launch<MMH_NORM>(ctx, node->src[0], (const float *) node->src[0]->data, scaled->src[1], (const float *) scaled->src[1]->data, scaled->data,
++            scaled->ne[0], scaled->ne[1], ggml_get_op_params_f32(node, 0));
++        return 1;
++    }
++    if (node->op == GGML_OP_RMS_NORM) {
++        return mmh_try_heads(ctx, graph, i);
++    }
++    if (node->op == GGML_OP_CONV_2D) {
++        return mmh_try_convolution(ctx, graph, i);
++    }
++    int first = i;
++    if (node->op == GGML_OP_GLU) {
++        if (ggml_get_glu_op(node) != GGML_GLU_OP_SWIGLU || !graph.matrix(node->src[0]) || (node->src[1] && !graph.matrix(node->src[1])) ||
++                !graph.product(i + 1) || graph.node(i + 1)->src[1] != node || !graph.passes(i)) {
++            return 0;
++        }
++        fusion.glu = node;
++        first = i + 1;
++    }
++    if (!graph.product(first)) {
++        return 0;
++    }
++    const ggml_tensor * mm = graph.node(first);
++    fusion.narrow = !fusion.glu && graph.narrow(mm->src[1]);
++    int last = graph.follow(first, mm->src[1], fusion);
++    const ggml_tensor * src0 = fusion.other == mm->src[0] ? graph.node(first + 1)->src[0] : mm->src[0]; // the weights of the SiLU
++    void * dst = last == first ? mm->data : fusion.half ? graph.half_data(last) : graph.node(last)->data;
++    if (last == first && fusion.narrow) {
++        last = first + 1; // the view
++    }
++    if (last == i) {
++        return 0;
++    }
++    mmh_run(ctx, src0, mm->src[1], dst, fusion);
++    return last - i;
++#endif // GGML_USE_HIP
 +}
 diff --git a/src/ggml-cuda/mmh.cuh b/src/ggml-cuda/mmh.cuh
 new file mode 100644
-index 0000000..1c96bb4
+index 0000000..873071b
 --- /dev/null
 +++ b/src/ggml-cuda/mmh.cuh
 @@ -0,0 +1,14 @@
@@ -726,9 +1297,111 @@ index 0000000..1c96bb4
 +bool ggml_cuda_device_has_fast_f16_sums(int cc);
 +bool ggml_cuda_should_use_mmh(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
 +
-+// glu: src1 is this SwiGLU, which has not been computed
-+void ggml_cuda_mul_mat_h(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
-+        const ggml_tensor * glu = nullptr);
++void ggml_cuda_mul_mat_h(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
 +
-+// Runs a SwiGLU and such a product of it together; returns the number of nodes to skip.
++// Runs the small operations around such products in the same kernels, starting at node i: SwiGLU, norm, gate and residual, and
++// the norm and rotation of attention heads. Returns the number of nodes to skip. A graph that wants all of them keeps the
++// inputs of a group alive until its last node.
 +int ggml_cuda_try_fuse_mmh(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+diff --git a/src/ggml-cuda/picture-norm.cu b/src/ggml-cuda/picture-norm.cu
+new file mode 100644
+index 0000000..18a90e9
+--- /dev/null
++++ b/src/ggml-cuda/picture-norm.cu
+@@ -0,0 +1,66 @@
++#include "picture-norm.cuh"
++#include "unary.cuh"
++
++// Every thread has four neighbouring pixels and all their channels.
++template <bool SILU>
++static __global__ void picture_norm(const float * src, const float * scale, float * dst, const size_t pixels, const int channels, const float eps) {
++    const size_t i = 4*(size_t(blockIdx.x)*blockDim.x + threadIdx.x);
++    if (i >= pixels) {
++        return;
++    }
++    float4 r = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
++    for (int c = 0; c < channels; ++c) {
++        const float4 v = *(const float4 *) (src + c*pixels + i);
++        r = make_float4(r.x + v.x*v.x, r.y + v.y*v.y, r.z + v.z*v.z, r.w + v.w*v.w);
++    }
++    r = make_float4(rsqrtf(r.x/channels + eps), rsqrtf(r.y/channels + eps), rsqrtf(r.z/channels + eps), rsqrtf(r.w/channels + eps));
++    for (int c = 0; c < channels; ++c) {
++        float4 v = *(const float4 *) (src + c*pixels + i);
++        const float s = scale[c];
++        v = make_float4(v.x*r.x*s, v.y*r.y*s, v.z*r.z*s, v.w*r.w*s);
++        if (SILU) {
++            v = make_float4(ggml_cuda_op_silu_single(v.x), ggml_cuda_op_silu_single(v.y), ggml_cuda_op_silu_single(v.z), ggml_cuda_op_silu_single(v.w));
++        }
++        *(float4 *) (dst + c*pixels + i) = v;
++    }
++}
++
++int ggml_cuda_try_fuse_picture_norm(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, const int i) {
++    static constexpr ggml_op ops[] = {GGML_OP_CONT, GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_PERMUTE, GGML_OP_CONT, GGML_OP_UNARY};
++    const int last = i + 4;
++    if (!ggml_can_fuse_subgraph(cgraph, i, 5, ops, &last, 1)) {
++        return 0;
++    }
++    const ggml_tensor * first = cgraph->nodes[i];
++    const ggml_tensor * norm  = cgraph->nodes[i + 1];
++    const ggml_tensor * mul   = cgraph->nodes[i + 2];
++    const ggml_tensor * back  = cgraph->nodes[last];
++    const ggml_tensor * src   = first->src[0]; // a view of the picture with the channels first
++    const ggml_tensor * scale = mul->src[1];
++    const int64_t channels = src->ne[0], width = src->ne[1], pixels = width*src->ne[2];
++    const size_t  size = sizeof(float);
++    const auto strides = [](const ggml_tensor * t, const size_t a, const size_t b, const size_t c) { return t->nb[0] == a && t->nb[1] == b && t->nb[2] == c; };
++    if (src->type != GGML_TYPE_F32 || first->type != GGML_TYPE_F32 || back->type != GGML_TYPE_F32 || src->ne[3] != 1 || pixels % 4 || !strides(src, pixels*size, size, width*size) ||
++            norm->src[0] != first || mul->src[0] != norm || back->src[0]->src[0] != mul || back->src[0]->ne[0] != width || back->src[0]->ne[2] != channels ||
++            !strides(back->src[0], channels*size, channels*width*size, size) || !ggml_is_contiguous(back) || uintptr_t(src->data) % 16 || uintptr_t(back->data) % 16 ||
++            scale->type != GGML_TYPE_F32 || ggml_nelements(scale) != channels || scale->ne[0] != channels || !ggml_is_contiguous(scale)) {
++        return 0;
++    }
++    const auto usable = [&](const ggml_tensor * dst) { // the picture itself, or memory apart from it
++        const char * a = (const char *) src->data;
++        const char * b = (const char *) dst->data;
++        return a == b || a + ggml_nbytes(back) <= b || b + ggml_nbytes(back) <= a;
++    };
++    const int  end  = last + 1;
++    const bool silu = ggml_can_fuse_subgraph(cgraph, i, 6, ops, &end, 1) && ggml_get_unary_op(cgraph->nodes[end]) == GGML_UNARY_OP_SILU && ggml_is_contiguous(cgraph->nodes[end]) &&
++        usable(cgraph->nodes[end]);
++    const ggml_tensor * dst = silu ? cgraph->nodes[end] : back;
++    if (!usable(dst)) {
++        return 0;
++    }
++    const auto kernel = silu ? picture_norm<true> : picture_norm<false>;
++    kernel<<<(pixels/4 + 255)/256, 256, 0, ctx.stream()>>>((const float *) src->data, (const float *) scale->data, (float *) dst->data, pixels, channels,
++        ggml_get_op_params_f32(norm, 0));
++    CUDA_CHECK(cudaGetLastError());
++    return (silu ? end : last) - i;
++}
+diff --git a/src/ggml-cuda/picture-norm.cuh b/src/ggml-cuda/picture-norm.cuh
+new file mode 100644
+index 0000000..9816765
+--- /dev/null
++++ b/src/ggml-cuda/picture-norm.cuh
+@@ -0,0 +1,8 @@
++#pragma once
++
++#include "common.cuh"
++
++// The rms norm over the channels of a picture that is stored channel by channel. In a graph that is a copy to channels first,
++// the norm, a scale per channel and a copy back, and often a SiLU; here one kernel, starting at node i. Returns the number of
++// nodes to skip.
++int ggml_cuda_try_fuse_picture_norm(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i);
+diff --git a/src/ggml.c b/src/ggml.c
+index dff1f31..1c5e419 100644
+--- a/src/ggml.c
++++ b/src/ggml.c
+@@ -3326,6 +3326,11 @@ bool ggml_prec_set_acc(
+                 ggml_set_op_params_i32(a, 3, prec_i32);
+             }
+             break;
++        case GGML_OP_CONV_2D:
++            {
++                ggml_set_op_params_i32(a, 7, (int32_t) prec);
++            }
++            break;
+         default:
+             return false;
+     };

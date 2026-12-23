@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../../core/src/registry/json_lite.h"
@@ -330,6 +331,9 @@ class StubTts final : public vc::ModelInstance {
 struct AsrJob {
   bool chinese = false;  // the prompt "chinese" gives two Chinese segments, the second one cut inside a character
   bool silent = false;  // the prompt "silence" stands for a recording without speech
+  bool early = false;   // with the prompt "early", live audio gets some text before its end
+  bool slow = false;    // the prompt "slow" takes half a second
+  std::string read;     // the prompt "read ..." gives the rest of the prompt as the text
   uint64_t id = 0;
   int32_t input = 0;
   int32_t rate = 16000;
@@ -340,17 +344,18 @@ struct AsrJob {
 
 class StubAsr final : public vc::ModelInstance {
  public:
-  explicit StubAsr(vc::EventSink* sink) : sink_(sink) {}
+  StubAsr(vc::EventSink* sink, int32_t max_audio_s) : sink_(sink), max_audio_s_(max_audio_s) {}
   ~StubAsr() override { shutdown(); }
 
   void info(mm_model_info* out) const override {
     out->task = MM_TASK_ASR;
     out->caps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_SEGMENT_TIMESTAMPS | MM_CAP_BATCH_INVARIANT;
     out->sample_rate = 16000;
-    out->max_audio_s = 20;
+    out->max_audio_s = max_audio_s_;
   }
 
   Status asr_submit(const vc::RequestHandle& h, const mm_asr_params& p) override {
+    if (refused(p)) return Status::Error(MM_ERR_OVERLOADED, "too many requests");
     auto job = open(h, p);
     job->bytes = p.audio_len;
     job->closed = true;
@@ -358,6 +363,7 @@ class StubAsr final : public vc::ModelInstance {
     return Status::Ok();
   }
   Status asr_stream_open(const vc::RequestHandle& h, const mm_asr_params& p) override {
+    if (refused(p)) return Status::Error(MM_ERR_OVERLOADED, "too many requests");
     open(h, p);
     return Status::Ok();
   }
@@ -368,6 +374,13 @@ class StubAsr final : public vc::ModelInstance {
     if (it->second->closed) return Status::Error(MM_ERR_INPUT_ALREADY_CLOSED, "stream already finalized", "audio");
     if (!audio && len) return Status::Error(MM_ERR_INVALID_ARGUMENT, "audio is NULL");
     it->second->bytes += len;
+    if (std::exchange(it->second->early, false))
+      worker_.post([this, id] {
+        EventRecord text;
+        text.kind = MM_EVENT_TRANSCRIPT;
+        text.text = "early ";
+        sink_->publish(id, std::move(text));
+      });
     return Status::Ok();
   }
   Status asr_stream_finalize(uint64_t id) override {
@@ -411,6 +424,8 @@ class StubAsr final : public vc::ModelInstance {
   }
 
  private:
+  // Every second request with the prompt "busy" is refused, so the second part of a long recording is.
+  bool refused(const mm_asr_params& p) { return p.prompt && std::string_view(p.prompt) == "busy" && busy_++ % 2; }
   std::shared_ptr<AsrJob> open(const vc::RequestHandle& h, const mm_asr_params& p) {
     auto job = std::make_shared<AsrJob>();
     job->id = h.id;
@@ -418,6 +433,9 @@ class StubAsr final : public vc::ModelInstance {
     job->rate = p.input == MM_AUDIO_IN_ENCODED ? 16000 : p.sample_rate;
     job->chinese = p.prompt && std::string_view(p.prompt) == "chinese";
     job->silent = p.prompt && std::string_view(p.prompt) == "silence";
+    job->early = p.prompt && std::string_view(p.prompt) == "early";
+    job->slow = p.prompt && std::string_view(p.prompt) == "slow";
+    if (p.prompt && std::string_view(p.prompt).starts_with("read ")) job->read = p.prompt + 5;
     std::lock_guard<std::mutex> lk(mu_);
     jobs_[h.id] = job;
     return job;
@@ -431,6 +449,7 @@ class StubAsr final : public vc::ModelInstance {
       sink_->publish(job->id, done_event(MM_ERR_CANCELLED));
       return;
     }
+    if (job->slow) std::this_thread::sleep_for(std::chrono::milliseconds(500));
     const uint64_t samples = job->input == MM_AUDIO_IN_PCM_F32   ? job->bytes / 4
                              : job->input == MM_AUDIO_IN_PCM_S16 ? job->bytes / 2
                                                                  : job->bytes;
@@ -439,6 +458,7 @@ class StubAsr final : public vc::ModelInstance {
     t.is_final = 1;
     t.segment_index = 0;
     if (!job->silent) t.text = "stub transcript: " + std::to_string(samples) + " samples at " + std::to_string(job->rate) + " Hz";
+    if (!job->read.empty()) t.text = job->read;
     t.t0_ms = 0;
     t.t1_ms = job->rate > 0 ? int64_t(samples * 1000 / uint64_t(job->rate)) : -1;
     if (job->chinese) {
@@ -455,6 +475,8 @@ class StubAsr final : public vc::ModelInstance {
   vc::EventSink* sink_;
   std::mutex mu_;
   std::map<uint64_t, std::shared_ptr<AsrJob>> jobs_;
+  std::atomic<unsigned> busy_{0};
+  const int32_t max_audio_s_;
   Worker worker_;
 };
 
@@ -478,7 +500,10 @@ class StubAsrPlugin final : public vc::ModelPlugin {
   int32_t task() const override { return MM_TASK_ASR; }
   uint32_t caps() const override { return MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN; }
   Status load(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelInstance>* out) override {
-    *out = std::make_unique<StubAsr>(ctx.sink);
+    vc::json::Value opt;
+    std::string err;
+    if (!vc::json::parse(ctx.options_json, &opt, &err)) return Status::Error(MM_ERR_INVALID_ARGUMENT, err, "options_json");
+    *out = std::make_unique<StubAsr>(ctx.sink, int32_t(opt.number_or("max_audio_s", 20)));
     return Status::Ok();
   }
 };
