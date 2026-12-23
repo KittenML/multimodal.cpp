@@ -336,11 +336,11 @@ def bundle_duplicate_windows_dlls(runtime, runners):
 
 
 def check_arm_baseline(library):
-    """A Raspberry Pi 5 has no SVE or i8mm: a library with either one stops there while loading."""
+    """A Raspberry Pi 5 has no SVE, i8mm or BF16: a library that needs one stops there."""
     with subprocess.Popen(["objdump", "-d", "--no-show-raw-insn", library], stdout=subprocess.PIPE, text=True) as objdump:
-        found = next((line for line in objdump.stdout if re.search(r"\bz\d+\.[bhsd]\b|\t(ptrue|[su]+mmla|usdot)\b", line)), None)
+        found = next((line for line in objdump.stdout if re.search(r"\bz\d+\.[bhsd]\b|\t(ptrue|[su]+mmla|usdot|bfdot|bfmmla|bfmlal[bt]|bfcvt(n2?)?)\b", line)), None)
     if found:
-        raise ValueError(f"{library.name} holds SVE or i8mm instructions: {' '.join(found.split())}\n"
+        raise ValueError(f"{library.name} holds SVE, i8mm or BF16 instructions: {' '.join(found.split())}\n"
                          "hint: set MM_GGML_TTS_ARM_ARCH in the runner's recipe")
     if objdump.returncode:
         raise ValueError(f"objdump could not read {library.name}")
@@ -750,6 +750,9 @@ def package(args):
         font = stage / "share" / "licenses" / "figtree"
         font.mkdir(parents=True)
         shutil.copy2(ROOT / "tools" / "multimodal" / "ui" / "OFL.txt", font)
+        silero = stage / "share" / "licenses" / "silero-vad"
+        silero.mkdir(parents=True)
+        shutil.copy2(ROOT / "packaging" / "licenses" / "silero-vad.txt", silero / "LICENSE")
         if any(name.removesuffix("-cpu") == "sano" for name, _, _ in runners):
             sano = stage / "share" / "licenses" / "sano"
             sano.mkdir(parents=True)

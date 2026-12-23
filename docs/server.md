@@ -15,7 +15,7 @@ serving  127.0.0.1:8000   idle 5m   runner memory 24 GB
 open     http://127.0.0.1:8000
 ```
 
-Open that address in a browser to download and delete models, make speech, pictures and videos, and turn recordings, videos or your microphone into text. The page works offline, shows the command and API request behind each result, and keeps the last 500 results in that browser. It is served only on a loopback address. Turn it off with `--no-ui`.
+Open that address in a browser to download and delete models, make speech, pictures and videos, and turn recordings, videos or your microphone into text. The page works offline, shows the command and API request behind each result, and keeps the last 500 results in that browser, and favourites until you delete them. A text becomes one recording with several voices when two or more lines start with the name of a voice, like `Bella: Hello.` It is served only on a loopback address. Turn it off with `--no-ui`.
 
 The server listens on `127.0.0.1:8000` by default. Change the address with `--host` and `--port`. Use `--models kokoro,whisper-large-v3-turbo` to select the models to serve. Use `--device`, `--offload` and `--threads` to configure inference. For authenticated remote access, use a reverse proxy.
 
@@ -50,6 +50,12 @@ curl -fsS 'http://127.0.0.1:8000/v1/audio/voices?model=kokoro'
 
 ```json
 {"device":{"id":"cuda:0","memory_gb":25.76,"name":"NVIDIA GeForce RTX 4090"},"disk_free_gb":812.4,"models_gb":41.02,"ram_gb":67.19}
+```
+
+`GET /v1/requests` lists the last 100 requests that used a model or were refused, newest first: when each started, its route, model, status, time in milliseconds, and the error if there was one. `loaded` is true when the model had to load first. An answer that broke off after it began keeps status 200 and has an `error`. Texts, sounds and pictures are not kept. The route follows the access rule of the download routes below.
+
+```json
+{"data":[{"loaded":false,"method":"POST","model":"kokoro:f32","ms":412.7,"path":"/v1/audio/speech","status":200,"time":1798000000000}],"object":"list"}
 ```
 
 ### Download and delete models
@@ -103,7 +109,7 @@ curl -fsS http://127.0.0.1:8000/v1/generate \
 
 Send JSON with `model` and `input`. Optional fields include `voice`, `language`, `speed`, `seed`, `stream`, and a model-specific `control` object. Supported models also accept sampler fields such as `temperature`, `top_p`, `top_k`, `max_tokens` and `cfg_scale`. For cloning on supported models, send `reference_audio_b64` and, when required, `reference_text` at the top level.
 
-`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. A build from source uses the FFmpeg on `PATH`. The speech body limit is 9 MiB. The overall request body limit is 25 MiB.
+`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. A build from source uses the FFmpeg on `PATH`. The speech body limit is 9 MiB. The overall request body limit is 25 MiB, except for [recordings](#post-v1audiotranscriptions).
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \
@@ -112,9 +118,15 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o hello.wav
 ```
 
+`[pause:1.5s]` or `[pause:500ms]` in `input` leaves that much silence, on top of the pause that the model makes at the end of a sentence. The model speaks the text before and after it as two texts, and between them it can answer other requests that wait. A pause can be at most 60 seconds long, and all pauses of a text at most 10 minutes. It works for every speech model on this route, not over WebSocket.
+
+`[voice:am_michael]` in `input` changes the voice for the words after it, up to the next such mark. `voice` reads what comes before the first one. It works on this route for every model with voices of its own. An unknown voice gets a 400 before any sound is made. Saved voices cannot be named this way.
+
 ## POST /v1/audio/transcriptions
 
-Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio. A recording can be up to 4 hours long.
+Send multipart `file` and `model`. Optional fields are `language`, `prompt`, `temperature` (0–1), `stream` and a model-specific JSON object in `control`. `response_format` accepts `json` (default), `text`, `verbose_json`, `srt` and `vtt`. Subtitles (`srt`, `vtt`) have lines of one or two rows that fit on a screen. Most models time only whole sentences or longer passages, so a line inside one is timed by the pauses in the recording and the length of its text, and can be off by about a second. With `verbose_json`, request supported word or segment timestamps using `timestamp_granularities[]`. The bundled FFmpeg decodes compressed audio. A recording can be up to 4 hours long and 256 MiB large, or 25 MiB when the server listens on a network address.
+
+`vad=true` finds the parts of the recording with speech and gives the model only those, so that it makes up fewer words for silence and noise. Times still count from the start of the recording, and one without speech gets an empty text. Pauses of less than two seconds stay in. It works with every speech recognition model. Models that take live audio can also use it [turn by turn](#websocket-speech-and-live-transcription).
 
 To transcribe up to 16 recordings in one request, repeat `file`. The response lists one transcript per file in upload order: `{"transcripts":[{"file":"a.wav","text":"..."}]}` for `json`, or one line per file for `text`. Other formats, `stream` and timestamps take one file.
 
@@ -143,7 +155,7 @@ Returns a PNG in `image_b64`, repeated as `data[0].b64_json` for OpenAI clients.
 
 ### POST /v1/images/edits
 
-Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them. OpenAI clients can upload `multipart/form-data` instead, with one `image` file or several `image[]` files of up to 13.5 MiB each. JPEG EXIF orientation is applied, and images may have at most 4096 pixels a side. `mask` is not supported. Some models accept `output_resolution`.
+Send `image` as a base64 PNG or JPEG, or as an ordered array of up to 10 of them. OpenAI clients can upload `multipart/form-data` instead, with one `image` file or several `image[]` files. JPEG EXIF orientation is applied. A request holds about 18 MiB of images, uploaded or as base64, and an image up to 64 megapixels; one with a side over 4096 pixels is scaled down to that first. `mask` is not supported. Some models accept `output_resolution`.
 
 ### POST /v1/clips and /v1/videos
 
@@ -168,9 +180,21 @@ Use a WebSocket client and wait for `session.created` before sending input.
 - `GET /v1/audio/speech/stream`. Send `{"type":"speech.create","model":"kokoro","input":"Hello","voice":"af_heart"}` for a complete input. With a compatible model, send `session.config` with the model and voice, then `input_text.append` with each `text` fragment. Send `input_text.commit` to commit buffered text and `input_text.done` to end input. The server sends binary audio and a `speech.done` event.
 - `GET /v1/audio/transcriptions/stream`. Use a model whose guide lists live audio to get text while you speak. Send `{"type":"session.config","session":{"model":"MODEL"}}` with its ID. The session also accepts `language`, `prompt`, a model-specific `control` object and supported `timestamp_granularities` as an array. Send binary mono float32 little-endian PCM at 16 kHz, followed by `{"type":"input_audio.done"}`. Read `transcript.text.delta`, `transcript.text.snapshot` (replacement text), and `transcript.text.done`. Send `{"type":"cancel"}` or close the socket to cancel.
 
+A live transcription can go on for hours. If the model takes a limited length of audio at once, such as 60 seconds, the server moves on to the next part at a quiet moment and returns one text. A model that writes only at the end of a part gets parts of at most 20 seconds, so its words appear sooner, or 30 seconds while it is behind the speaker. You can send audio faster than it was spoken, up to 10 minutes ahead of the model.
+
+For a voice assistant, add `"vad":true` to the session. The server then finds the turns in the audio, and the model hears nothing in between, so it makes up fewer words for silence and noise. A turn ends after a pause of 0.7 seconds, and its text comes right away. Set another pause with `silence_ms`, from 200 to 5000. The session gets three more events, with times from the start of the session:
+
+```text
+{"type":"input_audio.speech_started","audio_start_ms":2608}
+{"type":"input_audio.speech_stopped","audio_end_ms":5456}
+{"type":"transcript.text.turn","start":2.608,"end":5.456,"text":"What is the weather like today?"}
+```
+
+`input_audio.speech_started` is the moment to stop an answer that is playing. A short pause makes answers faster but splits sentences, and a model writes less exactly when it hears only a part of a sentence.
+
 ## Errors
 
-HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. Invalid requests return 400, unknown model IDs return 404, and models that need to be pulled or cannot load return 503.
+HTTP errors have an `error` object with a human-readable `message`, a `hint` for what to do next, and a machine-readable `code`. Invalid requests return 400, unknown model IDs return 404, and models that need to be pulled or cannot load return 503. An upload that stands still for 60 seconds returns 408 with the code `upload_timeout`.
 
 ```sh
 curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8000/v1/models/unknown

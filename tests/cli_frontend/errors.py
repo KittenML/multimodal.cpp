@@ -164,6 +164,14 @@ def main(executable, published_catalog=None, backend="cpu"):
                 result = subprocess.run([executable, *run, "/dev/stdin"], stdin=redirected, capture_output=True,
                                         env=env, cwd=path, text=True, timeout=15)
                 assert result.stderr == f"error: {blank[0]}\nhint: {blank[1]}\n", result
+            picture = ["run", "qwen-image-2.1", "-"]
+            check_errors(executable, env, [(picture, 1, "qwen-image-2.1 needs a prompt", "pipe nonblank text")],
+                         piped=" \n")
+            with (path / "latin1.txt").open("rb") as redirected:
+                result = subprocess.run([executable, *picture], stdin=redirected, capture_output=True,
+                                        env=env, cwd=path, text=True, timeout=15)
+                assert result.stderr == ("error: qwen-image-2.1 needs UTF-8 text\n"
+                                         "hint: save or convert the text as UTF-8\n"), result
             if os.name != "nt":
                 for args in (run + ["-"], run):
                     check_signals(executable, env, args)

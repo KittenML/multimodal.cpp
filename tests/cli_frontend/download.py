@@ -29,14 +29,39 @@ def main(executable):
     mode = "resume"
     broken = {"count": 0}
     held, release_held = Event(), Event()
+    # Each with the built-in HTTPS client and with curl, which a proxy setting selects.
+    paced = {f"{kind}-{client}": [] for kind in ("first", "line", "whole", "refused") for client in ("built-in", "curl")}
 
     class Mirror(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
+        def pace(self, kind, byte_range):
+            """Few bytes a second: on the first connection, on every one, or from a server that ignores Range."""
+            paced[kind].append(byte_range)
+            if kind.startswith("refused") and len(paced[kind]) == 2:
+                return self.send_error(503)
+            line = kind.startswith("line")
+            body, wait = (bytes(10**6), .01) if line else (payload, .8)
+            start = int(byte_range[6:-1]) if byte_range and not kind.startswith("whole") else 0
+            self.send_response(206 if start else 200)
+            self.send_header("Content-Length", str(len(body) - start))
+            if start:
+                self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
+            self.end_headers()
+            try:
+                for i in range(start, len(body)):
+                    self.wfile.write(body[i:i + 1])
+                    if not kind.startswith(("first", "refused")) or not start:
+                        time.sleep(wait)
+            except OSError:
+                pass  # the client went on over another connection
+
         def do_GET(self):
             authorization = self.headers.get("Authorization")
             byte_range = self.headers.get("Range")
+            if (kind := self.path.split("/")[1]) in paced:
+                return self.pace(kind, byte_range)
             seen.append((self.path, authorization, byte_range))
             content_range = None
             error_code = None
@@ -120,6 +145,10 @@ def main(executable):
             manifest["id"] = name
             manifest["precisions"]["q8_0"]["aliases"] = old_names
             (catalog / f"{name}.json").write_text(json.dumps(manifest), encoding="utf-8")
+        # More than any disk holds: the largest file of the release, a thousand times.
+        manifest["id"] = "fixture-huge"
+        manifest["precisions"]["q8_0"].update(aliases=[], files=[max(release["sizes"], key=release["sizes"].get)] * 1000)
+        (catalog / "fixture-huge.json").write_text(json.dumps(manifest), encoding="utf-8")
         gated_model = json.loads(
             (root / "tests/cli_frontend/catalog/whisper.json").read_text(encoding="utf-8")
         )
@@ -157,6 +186,16 @@ def main(executable):
                 partial = dest.with_name(dest.name + ".part")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 partial.write_bytes(payload[:19])
+                full = cli("pull", "fixture-huge", code=3).stderr
+                assert re.fullmatch(r"error: not enough disk space in .+: 79976\.4 GB needed, \S+ [GMk]?B free" "\n"
+                                    "hint: free space, or set MULTIMODAL_HOME to a folder on another disk\n", full), full
+                large = Path(tmp) / "large.wav"
+                with large.open("wb") as recording:
+                    recording.truncate(300_000_000)
+                refused = cli("run", "whisper", str(large), code=1).stderr
+                assert "up to 268.4 MB, and this is 300.0 MB" in refused and "MP3" in refused, refused
+                large.unlink()
+                assert not seen, "a download that cannot fit or a recording that is too large reached the network"
                 unavailable = f"error: fixture-one files are unavailable (HTTP 401); set HF_TOKEN if {repo} is private.\n"
                 assert cli("pull", "fixture-one", code=3).stderr == unavailable
                 assert cli("run", "fixture-one", "Hello", code=3).stderr == unavailable
@@ -209,6 +248,12 @@ def main(executable):
                     result = json.loads(cli("pull", name, "--json").stdout)
                     assert result["cache_hit"]
                 assert "runner 'qwen-tts' was not found" in cli("run", "fixture-one", "Hello", code=4).stderr
+                dest.write_bytes(payload[:19])
+                with subprocess.Popen([executable, "run", "fixture-one", "Hello"], env=dict(env, MULTIMODAL_MCP_CALL="1"),
+                                      stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+                    assert run.wait(timeout=20) == 3 and "is incomplete\nhint: run: multimodal pull fixture-one" in run.stderr.read()
+                dest.write_bytes(payload)
+                assert cli("pull", "fixture-one").returncode == 0 and len(seen) == calls, "a run for an assistant downloads"
                 assert len(seen) == calls
 
                 # An edit that changes mtime must be repaired before even trying to start a runner.
@@ -351,6 +396,13 @@ def main(executable):
                         stderr=subprocess.PIPE,
                         text=True,
                     )
+                    # So do the pulls over slow connections.
+                    slow = {kind: subprocess.Popen(
+                        [executable, "pull", "fixture-one"],
+                        env={**env, **({"HTTPS_PROXY": "http://127.0.0.1:9", "NO_PROXY": "*"} if kind.endswith("curl") else {}),
+                             "HF_TOKEN": "", "MULTIMODAL_HOME": str(Path(tmp) / kind),
+                             "HF_ENDPOINT": f"http://127.0.0.1:{server.server_port}/{kind}"},
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for kind in paced}
                     try:
                         mode = "drop always"
                         broken["count"] = 0
@@ -364,16 +416,34 @@ def main(executable):
                         assert broken["count"] == 11 and time.monotonic() - start >= retry_window, broken
                         partial.unlink(missing_ok=True)
                         _, error = refused.communicate(timeout=60)
+                        for kind, pull in slow.items():
+                            if kind.startswith("line"):
+                                assert pull.poll() is None, (kind, paced)
+                                continue
+                            _, failed = pull.communicate(timeout=60)
+                            assert pull.returncode == 0, (kind, failed, paced)
                     finally:
-                        refused.kill()
-                        refused.wait()
+                        for process in (refused, *slow.values()):
+                            process.kill()
+                            process.wait()
                     assert refused.returncode == 3, (refused.returncode, error)
                     assert "network error" in error or "could not connect" in error, error
                     assert time.monotonic() - refused_start >= retry_window, "a refused connection is retried with backoff"
+                    # A slow connection is replaced at the byte it had reached. On a slow line that happens twice in
+                    # three minutes, and on a server that starts every file again it happens once.
+                    for client in ("built-in", "curl"):
+                        reached = {kind: [int(asked[6:-1]) if asked else 0 for asked in paced[f"{kind}-{client}"]]
+                                   for kind in ("first", "line", "whole", "refused")}
+                        assert len(reached["first"]) == 2 and 0 < reached["first"][1] < 20, paced
+                        assert len(reached["line"]) == 3 and 0 < reached["line"][1] < reached["line"][2], paced
+                        # A server too busy for another connection is asked again.
+                        assert len(reached["refused"]) == 3 and 0 < reached["refused"][1] == reached["refused"][2], paced
+                        # curl reports that it cannot resume, and asks once more for the whole file.
+                        assert 0 < reached["whole"][1] < 20 and reached["whole"][2:] in ([], [0]), paced
             finally:
                 server.shutdown()
                 thread.join()
-    print("pull: private or missing repo, gated 403, Range resume, in-pull retry of broken or stalled transfers, verified cache hits, shared rm, checksum failure, and anonymous repair passed")
+    print("pull: private or missing repo, gated 403, Range resume, in-pull retry of broken or stalled transfers, replaced slow connections, verified cache hits, shared rm, checksum failure, and anonymous repair passed")
 
 
 if __name__ == "__main__":

@@ -2,13 +2,14 @@
 
 ```text
 multimodal pull <model[:precision]>
-multimodal run <model[:precision]> ["prompt" | input-file | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
+multimodal run <model[:precision]> ["prompt" | input-file ... | -] [--in role=file ...] [--set key=value ...] [-o file|-] [flags]
 multimodal serve [--host 127.0.0.1] [--port 8000] [--keep-alive 5m] [--max-memory 24GB] [--models a,b] [--no-ui]
 multimodal list [--all]
 multimodal show <model>
 multimodal rm <model[:precision]>
 multimodal ps [--host 127.0.0.1] [--port 8000]
 multimodal stop <model[:precision]> [--host 127.0.0.1] [--port 8000]
+multimodal mcp
 multimodal --version
 ```
 
@@ -25,7 +26,7 @@ A single word that ends in an accepted file type, such as `notes.txt`, names a f
 | Flag | Use |
 | --- | --- |
 | `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
-| `--offload auto\|none\|SIZE` | Set offloading for models that support it. A size such as `12GB` sets the device memory budget. |
+| `--offload auto\|none\|SIZE` | Choose how much GPU memory a model may use, where supported. `none` turns off streaming from system memory, `auto` streams weights to save GPU memory, and a size such as `12GB` sets a budget. What moves depends on the model. Without this flag, each model uses its own default. |
 | `--in role=file` | Pass a file for a named input. Repeat for additional inputs. |
 | `--set key=value` | Set a model parameter by its catalog name or its HTTP field name. Repeat for additional parameters. |
 | `--task NAME` | Choose a task supported by the model, such as `translate`. |
@@ -33,6 +34,7 @@ A single word that ends in an accepted file type, such as `notes.txt`, names a f
 | `--voice NAME`, `--language CODE`, `--instructions TEXT`, `--speed N` | Set speech or transcription options supported by the model. |
 | `--threads N` | Set the number of CPU threads. |
 | `--stream` | Receive output as it is generated, where supported. |
+| `--play` | Play the speech when it is ready. The `.wav` file stays. |
 | `-o FILE\|-`, `--output FILE\|-` | Choose a file and format by extension, or use `-` for standard output. |
 | `-v`, `--verbose` | Show startup, request and log details on standard error. |
 | `-q`, `--quiet` | Show only the result, warnings and errors. |
@@ -89,6 +91,27 @@ multimodal run kokoro "Hello" -o hello.wav --json
 {"backend":"cpu","cache_hit":true,"device":"cpu","model":"kokoro","output_path":"hello.wav","precision":"f32","timings":{"first_output":0.184560558,"load":2.108292245,"pull":4.1743e-05,"total":2.420575768},"warnings":[]}
 ```
 
+## Silence and noise in a recording
+
+A speech recognition model can write words where nobody speaks, such as "Thank you." for the hum of a fan. `--set vad=true` gives it only the parts with speech.
+
+```sh
+multimodal run whisper-turbo meeting.m4a --set vad=true
+```
+
+## Several recordings
+
+Give a transcription model several files, and it writes them down one after the other without loading again. With `-o` and only an ending, each text gets the name of its recording and is saved next to it, or in the folder before the ending.
+
+```sh
+multimodal run whisper-turbo talks/*.mp3 -o .srt
+multimodal run whisper-turbo talks/*.mp3 -o subtitles/.srt
+```
+
+In PowerShell, write `(dir talks\*.mp3).FullName` in place of `talks/*.mp3`.
+
+Without `-o`, the texts go to standard output, each under a line with the name of its file. With `--json`, each recording is one line with its name in `input`. A recording that fails does not stop the others. The last line on standard error names it, and the exit code is that of the first failure.
+
 ## Errors and exit codes
 
 Errors come with a hint on standard error. If a model worker started, the CLI includes its log path and up to 20 lines from the end of the log.
@@ -100,7 +123,7 @@ Errors come with a hint on standard error. If a model worker started, the CLI in
 | 2 | Unknown model, unsupported device or unavailable precision | Check `multimodal list --all` and choose a device and precision available in your package. |
 | 3 | Download or checksum failure | Retry the pull. If access is gated, accept the licence at the URL in the hint and set `HF_TOKEN`. |
 | 4 | Model failed to start or load | Check the log. If memory is low, try a smaller precision or `--offload auto` where supported. |
-| 5 | Inference or output failed | Check the request and log. |
+| 5 | Inference or output failed | Check the request and log. After "out of memory", free memory or choose a smaller precision, size or length. |
 | 130 | Interrupted | Run the command again to retry. |
 
 An unknown model gets a suggestion when there is a close match.
@@ -181,6 +204,22 @@ multimodal ps
 multimodal stop kokoro
 ```
 
+## Pauses in speech
+
+`[pause:4s]`, `[pause:1.5s]` and `[pause:500ms]` leave that much silence, with every speech model.
+
+```sh
+multimodal run kokoro "Breathe in. [pause:4s] And out." -o calm.wav
+```
+
+## Several voices in one text
+
+`[voice:NAME]` changes the voice for the words after it. It works for every model with voices of its own, and `multimodal show kokoro` lists them.
+
+```sh
+multimodal run kokoro "[voice:af_bella] Did you hear that? [voice:am_michael] No. What was it?" -o talk.wav
+```
+
 ## Saved voices
 
 Models that copy a voice take the name of a saved one. Save it on the [local page](server.md), over [HTTP](server.md#save-a-voice), or by copying two files to `~/.multimodal/voices`: `anna.wav`, a mono 16-bit recording of 5 to 30 seconds, and `anna.txt` with its words.
@@ -190,6 +229,22 @@ multimodal run qwen3-tts-base "Hello" --voice anna -o hello.wav
 ```
 
 The folder is `%LOCALAPPDATA%\multimodal\voices` on Windows, or `voices` in `MULTIMODAL_HOME` if you set it.
+
+## Use from an assistant
+
+`multimodal mcp` gives an assistant the downloaded models as tools through the [Model Context Protocol](https://modelcontextprotocol.io): `list_models`, `speak`, `transcribe`, `make_image` and `make_video`. The assistant starts the command itself. In Claude Code, add it once.
+
+```sh
+claude mcp add multimodal -- multimodal mcp
+```
+
+Claude Desktop, Cursor and others read a settings file.
+
+```json
+{"mcpServers": {"multimodal": {"command": "multimodal", "args": ["mcp"]}}}
+```
+
+If the assistant does not find `multimodal`, write its full path. Then ask, for example, "Read notes.txt aloud with Kokoro". Results are new files in your Downloads folder, or where you ask for them. The tools never replace a file and never download a model. Each call loads its model and frees the memory afterwards, and a call that you cancel stops.
 
 ## Files and offline use
 

@@ -56,6 +56,11 @@ std::filesystem::path utf8_path(std::string_view value) {
   return fs::path(std::u8string(value.begin(), value.end()));
 }
 
+std::string utf8(const fs::path& path) {
+  const auto text = path.u8string();
+  return {text.begin(), text.end()};
+}
+
 void check_cpu() {
 #ifdef MM_REQUIRE_AVX2
 #ifdef _MSC_VER
@@ -120,6 +125,9 @@ bool stdin_piped() {
 std::string read_stdin() {
   // main.cc turns these signals into a flag that a blocked read never checks, so here they end the process.
   const auto on_int = std::signal(SIGINT, SIG_DFL), on_term = std::signal(SIGTERM, SIG_DFL);
+#ifdef SIGBREAK
+  const auto on_break = std::signal(SIGBREAK, SIG_DFL);
+#endif
   std::string text;
   char buffer[4096];
   while (std::cin.read(buffer, sizeof buffer) || std::cin.gcount() > 0) {
@@ -128,6 +136,9 @@ std::string read_stdin() {
   }
   std::signal(SIGINT, on_int);
   std::signal(SIGTERM, on_term);
+#ifdef SIGBREAK
+  std::signal(SIGBREAK, on_break);
+#endif
   return text;
 }
 
@@ -420,7 +431,7 @@ CliOptions parse_cli(int argc, char** argv) {
   const bool router = stop || options.command == "ps";  // talks to a running serve
   const bool model_command = run || options.command == "pull" || options.command == "rm" ||
                              options.command == "show";
-  if (!model_command && !serve && !list && !router) usage("unknown command '" + options.command + "'");
+  if (!model_command && !serve && !list && !router && options.command != "mcp") usage("unknown command '" + options.command + "'");
   bool literal = false;
   for (int i = 2; i < argc; ++i) {
     std::string arg = argv[i];
@@ -442,6 +453,7 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (!literal && run && (arg == "-o" || arg == "--output")) options.output = next();
     else if (!literal && run && arg == "--task") options.task = next();
     else if (!literal && run && arg == "--stream") options.stream = true;
+    else if (!literal && run && arg == "--play") options.play = true;
     else if (!literal && (run || serve) && arg == "--threads") {
       options.threads = number(next(), arg, 1, std::numeric_limits<int>::max());
     } else if (!literal && run && arg == "--in") options.inputs.push_back(assignment(next(), arg));
@@ -461,7 +473,8 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (run && !options.has_positional) {
       options.positional = std::move(arg);
       options.has_positional = true;
-    } else usage("unexpected argument '" + arg + "'");
+    } else if (run) options.more.push_back(std::move(arg));
+    else usage("unexpected argument '" + arg + "'");
   }
   if ((model_command || stop) && options.model.empty() && !options.help) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
@@ -912,12 +925,23 @@ std::string prepare_inputs(const Model& model, const CliOptions& options, json& 
   }
   const auto role = first_input_role(model);
   // "-" and /dev/stdin are the text itself, and so is piped input when a speech model gets no text.
-  const bool from_stdin = model.kind != "transcription" &&
+  // Never in a run that `multimodal mcp` started: its standard input only says when to stop, and is read elsewhere.
+  const bool from_stdin = model.kind != "transcription" && !std::getenv("MULTIMODAL_MCP_CALL") &&
       (options.positional == "-" || options.positional == "/dev/stdin" ||
        (!options.has_positional && model.kind == "speech" && !inputs.contains(role) && stdin_piped()));
   if (from_stdin) {
     if (inputs.contains(role)) usage("input role '" + role + "' already has a file", input_roles_hint(model));
-    return read_stdin();
+    auto text = read_stdin();
+    if (model.kind != "speech") {  // the caller checks speech text, which may also come from a file
+      if (text.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
+        usage(model.id + " needs a prompt", "pipe nonblank text");
+      try {
+        static_cast<void>(json(text).dump());
+      } catch (const json::exception&) {
+        usage(model.id + " needs UTF-8 text", "save or convert the text as UTF-8");
+      }
+    }
+    return text;
   }
   if (options.positional.empty()) return {};
   std::error_code error;
