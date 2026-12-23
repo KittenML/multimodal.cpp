@@ -62,6 +62,7 @@
         "dtype": "fp32+fp32-codec",
         "quant": "none",
         "plugin": "qwen3-tts-base-native",
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$cpu_platform": {
           "other": {"dtype": "fp32"}
@@ -83,8 +84,8 @@
         "plugin": "qwen3-tts-base-native",
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$backend": {
-          "cuda": {"dtype": "bf16+fp32", "quant": "none"},
-          "rocm": {"dtype": "bf16+fp32", "quant": "none"},
+          "cuda": {"max_inflight": 8, "dtype": "bf16+fp32", "quant": "none"},
+          "rocm": {"max_inflight": 8, "dtype": "bf16+fp32", "quant": "none"},
           "metal": {"dtype": "bf16+fp32", "quant": "none"}
         }
       }
@@ -105,8 +106,10 @@
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$backend": {
           "cuda": {
+            "max_inflight": 8,
             "options": {"clamp_fp16": true}
-          }
+          },
+          "rocm": {"max_inflight": 8}
         }
       }
     },
@@ -124,6 +127,7 @@
         "dtype": "q8_0+fp32-codec",
         "quant": "q8_0",
         "plugin": "qwen3-tts-base-native",
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"},
         "$cpu_platform": {
           "linux-x86_64": {"dtype": "fp32", "quant": "q8_0-talker"},
@@ -144,6 +148,7 @@
         "dtype": "q4_k+fp32-codec",
         "quant": "q4_k",
         "plugin": "qwen3-tts-base-native",
+        "$backend": {"cuda": {"max_inflight": 8}, "rocm": {"max_inflight": 8}},
         "options": {"codec": "$file:Qwen3-TTS-Tokenizer-12Hz-GGUF/qwen3-tts-tokenizer-12hz-f32.gguf"}
       }
     }

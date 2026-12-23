@@ -97,7 +97,9 @@ class Instance final : public vc::ModelInstance {
     // costs ~30 MiB and lets two requests share each weight read.
     constexpr double kDefaultBatch = 2;
 #else
-    constexpr double kDefaultBatch = 1;
+    // CUDA and ROCm take the memory of a further request only when it joins, and only while the card has room for it
+    // (tools/qwen_tts_kv_sets.patch), so eight cost a single user nothing. serve lets as many in: max_inflight in the catalog.
+    const double kDefaultBatch = ctx.device_kind == MM_DEVICE_CUDA || ctx.device_kind == MM_DEVICE_HIP ? 8 : 1;
 #endif
     const double workers = options.number_or("max_batch", kDefaultBatch);
     if (workers < 1 || workers > 32 || workers != std::trunc(workers))

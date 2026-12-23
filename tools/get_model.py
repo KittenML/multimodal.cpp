@@ -1816,7 +1816,8 @@ def qwen_tts_native(model, backend, destination, bf16_talker=False, precision_fl
                          quant=quant,
                          plugin=model, filename=talker,
                          default_voice="ryan" if variant == "customvoice" else None,
-                         options=options)
+                         options=options,
+                         limits={"max_inflight": 8} if backend in ("cuda", "rocm") else None)
         pack.rename(destination)
 
 

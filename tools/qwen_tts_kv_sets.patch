@@ -1,0 +1,448 @@
+diff --git a/src/kv-cache.h b/src/kv-cache.h
+index 0c726db..369ce73 100644
+--- a/src/kv-cache.h
++++ b/src/kv-cache.h
+@@ -182,26 +182,31 @@ static void kv_cache_free(KVCache * kv) {
+ // windows match a cache sized max_cap up front. Returns false when the
+ // larger buffer cannot be allocated (the cache is left as it was); a
+ // request past max_cap is left to the caller's overflow check.
+-static bool kv_cache_fit(KVCache * kv, int len) {
+-    if (len <= kv->max_seq_len || kv->max_seq_len >= kv->max_cap) {
++// `sets` is the number of sets in use, [0, sets): a set past n_sets is
++// added the same way, and a longer cache keeps only the sets in use, so
++// the cache follows the requests that really run together.
++static bool kv_cache_fit(KVCache * kv, int len, int sets) {
++    const bool longer = len > kv->max_seq_len && kv->max_seq_len < kv->max_cap;
++    if (!longer && sets <= kv->n_sets) {
+         return true;
+     }
+-    int new_len = 2 * kv->max_seq_len;
+-    while (new_len < len) {
++    int new_len = kv->max_seq_len;
++    while (new_len < len && new_len < kv->max_cap) {
+         new_len *= 2;
+     }
+-    new_len = new_len < kv->max_cap ? new_len : kv->max_cap;
++    new_len             = new_len < kv->max_cap ? new_len : kv->max_cap;
++    const int kept_sets = sets < kv->n_sets ? sets : kv->n_sets;
+ 
+     KVCache grown;
+-    if (!kv_cache_init(&grown, kv->n_layers, kv->n_kv_heads, kv->head_dim, new_len, kv->n_sets, kv->k4[0]->type,
++    if (!kv_cache_init(&grown, kv->n_layers, kv->n_kv_heads, kv->head_dim, new_len, sets, kv->k4[0]->type,
+                        kv->backend)) {
+         return false;
+     }
+-    // Each copy adds two nodes (the view and the copy) and two leaves (the
++    // Each copy adds three nodes (two views and the copy) and two leaves (the
+     // old and the new tensor); 4 slots per copy keeps both lists in bounds.
+     const size_t            n_copies = (size_t) (2 * kv->n_layers);
+     struct ggml_init_params gp       = {
+-        ggml_tensor_overhead() * 2 * n_copies + ggml_graph_overhead_custom(4 * n_copies, false),
++        ggml_tensor_overhead() * 3 * n_copies + ggml_graph_overhead_custom(4 * n_copies, false),
+         NULL,
+         true,
+     };
+@@ -213,11 +218,14 @@ static bool kv_cache_fit(KVCache * kv, int len) {
+             struct ggml_tensor * src[2] = { kv->k4[(size_t) l], kv->v4[(size_t) l] };
+             struct ggml_tensor * dst[2] = { grown.k4[(size_t) l], grown.v4[(size_t) l] };
+             for (int i = 0; i < 2 && ok; i++) {
+-                // rows [0, old len) of the larger tensor, then the copy into them
++                // rows [0, old len) of the kept sets, then the copy into them
++                struct ggml_tensor * old  = ggml_view_4d(ctx, src[i], kv->head_dim, kv->max_seq_len, kv->n_kv_heads,
++                                                         kept_sets, src[i]->nb[1], src[i]->nb[2], src[i]->nb[3], 0);
+                 struct ggml_tensor * rows = ggml_view_4d(ctx, dst[i], kv->head_dim, kv->max_seq_len, kv->n_kv_heads,
+-                                                         kv->n_sets, dst[i]->nb[1], dst[i]->nb[2], dst[i]->nb[3], 0);
+-                struct ggml_tensor * cpy  = ggml_cpy(ctx, src[i], rows);
+-                ok = ggml_backend_view_init(rows) == GGML_STATUS_SUCCESS &&
++                                                         kept_sets, dst[i]->nb[1], dst[i]->nb[2], dst[i]->nb[3], 0);
++                struct ggml_tensor * cpy  = ggml_cpy(ctx, old, rows);
++                ok = ggml_backend_view_init(old) == GGML_STATUS_SUCCESS &&
++                     ggml_backend_view_init(rows) == GGML_STATUS_SUCCESS &&
+                      ggml_backend_view_init(cpy) == GGML_STATUS_SUCCESS;
+                 ggml_build_forward_expand(gf, cpy);
+             }
+@@ -231,6 +239,7 @@ static bool kv_cache_fit(KVCache * kv, int len) {
+         return false;
+     }
+     grown.cur_len    = kv->cur_len;
++    grown.cur_len.resize((size_t) sets, 0);
+     grown.max_cap    = kv->max_cap;
+     grown.generation = kv->generation + 1;
+     kv_cache_free(kv);
+diff --git a/src/pipeline-codec.cpp b/src/pipeline-codec.cpp
+index 998ce8f..e1e560f 100644
+--- a/src/pipeline-codec.cpp
++++ b/src/pipeline-codec.cpp
+@@ -315,6 +315,78 @@ static bool pipeline_codec_stream_ensure(PipelineCodec * pc) {
+     return true;
+ }
+ 
++// Free every static stream graph: they hold views of the state tensors.
++static void codec_stream_graphs_release(PipelineCodec * pc) {
++    auto graph_release = [](CodecStreamGraph & sg) {
++        if (sg.galloc) {
++            ggml_gallocr_free(sg.galloc);
++        }
++        if (sg.ctx) {
++            ggml_free(sg.ctx);
++        }
++        sg = {};
++    };
++    for (CodecStreamGraph & sg : pc->stream_graphs) {
++        graph_release(sg);
++    }
++    for (int i = 0; i < CODEC_STREAM_CLASSES; i++) {
++        graph_release(pc->staging_graphs[i]);
++    }
++}
++
++// The state starts with one lane. The second one moves it into tensors
++// for max_lanes: the lanes [0, lanes - 1) are copied device side, the
++// graphs rebuild on their next use. On failure the old state stays.
++bool pipeline_codec_stream_fit(PipelineCodec * pc, int lanes, int max_lanes) {
++    if (!pc->stream_ready) {
++        return pipeline_codec_stream_ensure(pc);
++    }
++    if (lanes < pc->stream_sets) {
++        return true;
++    }
++    struct ggml_context *           ctx      = pc->stream_ctx;
++    ggml_backend_buffer_t           buf      = pc->stream_buf;
++    struct ggml_tensor *            pre_conv = pc->stream_pre_conv;
++    const QwenUpsampleStreamState   up       = pc->stream_up;
++    const QwenDACStreamState        dac      = pc->stream_dac;
++    KVCache                         kv       = pc->stream_kv;
++    std::vector<struct ggml_tensor *> views  = pc->stream_set_views;
++    std::vector<int>                pos      = pc->stream_pos;
++    const int                       sets     = pc->stream_sets;
++    codec_stream_graphs_release(pc);
++    pc->stream_ready = false;
++    pc->stream_sets  = max_lanes + 1;
++    if (!pipeline_codec_stream_ensure(pc)) {
++        pc->stream_ctx       = ctx;
++        pc->stream_buf       = buf;
++        pc->stream_pre_conv  = pre_conv;
++        pc->stream_up        = up;
++        pc->stream_dac       = dac;
++        pc->stream_kv        = kv;
++        pc->stream_set_views = views;
++        pc->stream_pos       = pos;
++        pc->stream_sets      = sets;
++        pc->stream_ready     = true;
++        return false;
++    }
++    for (int s = 0; s < lanes - 1; s++) {
++        const size_t first = (size_t) s * (size_t) pc->stream_n_state;
++        for (size_t i = first; i < first + (size_t) pc->stream_n_state; i++) {
++            ggml_backend_tensor_copy(views[i], pc->stream_set_views[i]);
++        }
++        for (int l = 0; l < kv.n_layers; l++) {
++            ggml_backend_tensor_copy(kv_cache_k(&kv, s, l), kv_cache_k(&pc->stream_kv, s, l));
++            ggml_backend_tensor_copy(kv_cache_v(&kv, s, l), kv_cache_v(&pc->stream_kv, s, l));
++        }
++        pc->stream_kv.cur_len[(size_t) s] = kv.cur_len[(size_t) s];
++        pc->stream_pos[(size_t) s]        = pos[(size_t) s];
++    }
++    kv_cache_free(&kv);
++    ggml_backend_buffer_free(buf);
++    ggml_free(ctx);
++    return true;
++}
++
+ // Zero one set's slice of every state tensor and its KV ring set
+ // through a host zero upload, so lanes reset independently without
+ // touching their neighbours.
+@@ -964,38 +1036,30 @@ std::vector<int32_t> pipeline_codec_encode(PipelineCodec * pc,
+     return quant_encode_cpu(&pc->qenc_sem_host, &pc->qenc_aco_host, hidden_host.data(), T);
+ }
+ 
++void pipeline_codec_stream_free(PipelineCodec * pc) {
++    if (!pc->stream_ready) {
++        return;
++    }
++    codec_stream_graphs_release(pc);
++    pc->stream_graphs.clear();
++    kv_cache_free(&pc->stream_kv);
++    ggml_backend_buffer_free(pc->stream_buf);
++    pc->stream_buf = NULL;
++    ggml_free(pc->stream_ctx);
++    pc->stream_ctx = NULL;
++    pc->stream_set_views.clear();
++    pc->stream_pos.clear();
++    pc->stream_sets  = 2;
++    pc->stream_ready = false;
++}
++
+ void pipeline_codec_free(PipelineCodec * pc) {
+     if (pc->sched) {
+         ggml_backend_sched_free(pc->sched);
+         pc->sched = NULL;
+     }
+     graph_arena_free(&pc->dec_arena);
+-    if (pc->stream_ready) {
+-        auto graph_release = [](CodecStreamGraph & sg) {
+-            if (sg.galloc) {
+-                ggml_gallocr_free(sg.galloc);
+-            }
+-            if (sg.ctx) {
+-                ggml_free(sg.ctx);
+-            }
+-            sg = {};
+-        };
+-        for (CodecStreamGraph & sg : pc->stream_graphs) {
+-            graph_release(sg);
+-        }
+-        pc->stream_graphs.clear();
+-        for (int i = 0; i < CODEC_STREAM_CLASSES; i++) {
+-            graph_release(pc->staging_graphs[i]);
+-        }
+-        kv_cache_free(&pc->stream_kv);
+-        ggml_backend_buffer_free(pc->stream_buf);
+-        pc->stream_buf = NULL;
+-        ggml_free(pc->stream_ctx);
+-        pc->stream_ctx = NULL;
+-        pc->stream_set_views.clear();
+-        pc->stream_pos.clear();
+-        pc->stream_ready = false;
+-    }
++    pipeline_codec_stream_free(pc);
+     for (int i = 0; i < CODEC_SNAP_SLOTS; i++) {
+         CodecStateSnap * s = &pc->snaps[i];
+         if (s->buf) {
+diff --git a/src/pipeline-codec.h b/src/pipeline-codec.h
+index 1ca0ebd..0911dd5 100644
+--- a/src/pipeline-codec.h
++++ b/src/pipeline-codec.h
+@@ -122,7 +122,8 @@ struct PipelineCodec {
+     // one) dedicated to ICL reference priming, so a T=1 frame decode
+     // of every lane reproduces the offline full decode exactly with
+     // zero re-decoded context. stream_sets is written by the pipeline
+-    // owner before the first stream use (max_batch + 1, minimum 2);
++    // owner before the first stream use (one lane + staging, minimum 2)
++    // and raised by pipeline_codec_stream_fit when a second lane joins;
+     // state allocates lazily on the first pipeline_codec_stream_reset.
+     // Per set 2D views of every state tensor are created before the
+     // backend allocation (the alloc initialises the views) and drive
+@@ -190,6 +191,14 @@ std::vector<float> pipeline_codec_decode(PipelineCodec * pc, const int32_t * cod
+ // Call once per lane admit and before each staging priming.
+ bool pipeline_codec_stream_reset(PipelineCodec * pc, int set);
+ 
++// Make room for `lanes` stream lanes (at most max_lanes) before the last
++// of them is admitted. The staging set moves to index stream_sets - 1.
++bool pipeline_codec_stream_fit(PipelineCodec * pc, int lanes, int max_lanes);
++
++// Free the stream state and its graphs; the next stream starts with one
++// lane again. Only while no lane is active.
++void pipeline_codec_stream_free(PipelineCodec * pc);
++
+ // Decode one chunk of T frames (T in {1, 2, 4, 8}) of M lanes through
+ // the persistent stream state sets [0, M). codes is [T, K, M] lane
+ // major (T contiguous per codebook, K codebooks per lane);
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 429d540..e995c3c 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -211,10 +211,10 @@ bool pipeline_tts_load(PipelineTTS * pt,
+         gf_close(&pt->gguf_talker);
+         return false;
+     }
+-    // One codec stream state set per lane plus the staging set for ICL
+-    // reference priming; must land before the first stream call, which
+-    // allocates the [t, c, S] state tensors from it.
+-    pt->codec.stream_sets = pt->max_batch + 1;
++    // One lane plus the staging set for ICL reference priming; must land
++    // before the first stream call, which allocates the [t, c, S] state
++    // tensors from it. More lanes come with pipeline_codec_stream_fit.
++    pt->codec.stream_sets = 2;
+ 
+     // Left context of the buffered chunked decode. Two decoder windows
+     // warm the transformer attention and the causal conv stack deep
+@@ -259,13 +259,14 @@ bool pipeline_tts_load(PipelineTTS * pt,
+     // up to 4096 (kv_cache_fit), so short requests never pay for the full
+     // window: 4096 positions x 28 layers are 448 MiB in F16. Multiples of
+     // 256 keep the attention windows identical to the up-front cache.
++    // It also starts with one set and adds a set when a request joins.
+     // MM_QWEN_TTS_KV_INIT=4096 restores the up-front allocation (A/B).
+     const int    kv_max  = 4096;
+     const char * kv_env  = std::getenv("MM_QWEN_TTS_KV_INIT");
+     int          kv_init = kv_env && *kv_env ? std::atoi(kv_env) : 256;
+     kv_init              = kv_init < 256 ? 256 : (kv_init > kv_max ? kv_max : (kv_init + 255) / 256 * 256);
+     if (!kv_cache_init(&pt->talker_kv, pt->talker.num_hidden_layers, pt->talker.num_key_value_heads,
+-                       pt->talker.head_dim, kv_init, pt->max_batch, kv_type, pt->backend)) {
++                       pt->talker.head_dim, kv_init, 1, kv_type, pt->backend)) {
+         ggml_backend_sched_free(pt->sched);
+         pt->sched = NULL;
+         pipeline_codec_free(&pt->codec);
+@@ -593,6 +594,53 @@ int tts_engine_active(const TtsEngine * e) {
+     return (int) e->slots.size();
+ }
+ 
++static void * tts_backend_proc(const PipelineTTS * pt, const char * name) {
++    return ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(ggml_backend_get_device(pt->backend)), name);
++}
++
++void tts_engine_trim(TtsEngine * e) {
++    PipelineTTS * pt = e->pt;
++    if (pt->cp_graphs.size() <= 1) {
++        return;
++    }
++    for (size_t n = 1; n < pt->cp_graphs.size(); n++) {
++        code_predictor_graph_set_free(&pt->cp_graphs[n]);
++    }
++    pt->cp_graphs.resize(1);
++    for (TalkerDecodeGraph & tg : pt->talker_decode_graphs) {
++        talker_decode_graph_free(&tg);
++    }
++    pipeline_codec_stream_free(&pt->codec);
++    KVCache & kv = pt->talker_kv;
++    KVCache   one;
++    if (kv_cache_init(&one, kv.n_layers, kv.n_kv_heads, kv.head_dim, kv.max_seq_len, 1, kv.k4[0]->type, kv.backend)) {
++        one.max_cap    = kv.max_cap;
++        one.generation = kv.generation + 1;
++        kv_cache_free(&kv);
++        kv = std::move(one);
++    }
++    // the backend's own share: captured graphs and scratch memory
++    if (void * trim = tts_backend_proc(pt, "ggml_backend_cuda_trim")) {
++        ((void (*)(ggml_backend_t)) trim)(pt->backend);
++    }
++}
++
++bool tts_engine_has_room(const TtsEngine * e) {
++    const KVCache & kv   = e->pt->talker_kv;
++    const int       sets = (int) e->slots.size() + 1;
++    if (sets == 1) {
++        return true;
++    }
++    size_t need = (size_t) 512 << 20;
++    if (kv.max_seq_len < kv.max_cap || kv.n_sets < sets) {
++        need += (size_t) kv.max_cap * (size_t) sets * (size_t) (2 * kv.n_layers) *
++                ggml_row_size(kv.k4[0]->type, (int64_t) kv.head_dim * kv.n_kv_heads);
++    }
++    size_t free = 0, total = 0;
++    ggml_backend_dev_memory(ggml_backend_get_device(e->pt->backend), &free, &total);
++    return free >= need;
++}
++
+ static TtsSlot * tts_engine_codec_lane_slot(TtsEngine * e, int m) {
+     for (TtsSlot & s : e->slots) {
+         if (s.codec_set == m) {
+@@ -682,11 +730,14 @@ static bool tts_engine_codec_admit(TtsEngine * e, TtsSlot * s) {
+         return false;
+     }
+     const int set = e->codec_M;
++    if (!pipeline_codec_stream_fit(pc, set + 1, pt->max_batch)) {
++        return false;
++    }
+     if (s->ref_codes_ptr != NULL) {
+         Timer          t_seed;
+         const uint64_t key = pipeline_codec_ref_key(s->ref_codes_ptr, K, s->ref_codes_T);
+         if (!pipeline_codec_stream_restore(pc, key, set)) {
+-            const int staging = pt->max_batch;
++            const int staging = pc->stream_sets - 1;
+             if (!pipeline_codec_stream_reset(pc, staging)) {
+                 return false;
+             }
+@@ -1077,6 +1128,11 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+     if (N == 0) {
+         return;
+     }
++    // One request replays recorded CUDA graphs. A batch changes its width all the time, and the driver would keep the
++    // memory of every recording, so several requests run without them.
++    if (void * record = tts_backend_proc(pt, "ggml_backend_cuda_record_graphs")) {
++        ((void (*)(bool)) record)(N == 1);
++    }
+     const int hidden        = pt->talker.hidden_size;
+     const int vocab         = pt->talker.vocab_size;
+     const int num_codebooks = pt->num_code_groups;
+@@ -1436,6 +1492,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+             kv_cache_copy_set(&pt->talker_kv, last, i);
+             e->slots[(size_t) i] = std::move(e->slots[(size_t) last]);
+         }
++        kv_cache_reset(&pt->talker_kv, last);
+         e->slots.pop_back();
+     }
+ }
+diff --git a/src/pipeline-tts.h b/src/pipeline-tts.h
+index b8ee5d9..2a5ea75 100644
+--- a/src/pipeline-tts.h
++++ b/src/pipeline-tts.h
+@@ -253,3 +253,13 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired);
+ 
+ // Number of currently occupied slots.
+ int tts_engine_active(const TtsEngine * e);
++
++// Give back what requests running together added: their graphs, caches
++// and codec lanes. Only while no slot is active.
++void tts_engine_trim(TtsEngine * e);
++
++// True when one more slot may join: the first always may, a further one
++// only while the device has memory for every slot's longest talker cache
++// plus 512 MiB of working buffers. A request that finds no room waits for
++// a slot, as with max_batch 1, instead of failing the running ones.
++bool tts_engine_has_room(const TtsEngine * e);
+diff --git a/src/qwen.cpp b/src/qwen.cpp
+index 53d7b63..4b48c51 100644
+--- a/src/qwen.cpp
++++ b/src/qwen.cpp
+@@ -27,6 +27,7 @@
+ 
+ #include <atomic>
+ #include <cctype>
++#include <chrono>
+ #include <condition_variable>
+ #include <cstdarg>
+ #include <cstdio>
+@@ -374,7 +375,11 @@ static void qt_worker(qt_context * q) {
+     std::vector<TtsJob *>        retired;
+     std::unique_lock<std::mutex> lk(q->mu);
+     for (;;) {
+-        q->cv_work.wait(lk, [&] { return q->stop || !q->queue.empty() || !q->ref_queue.empty(); });
++        const auto work = [&] { return q->stop || !q->queue.empty() || !q->ref_queue.empty(); };
++        if (!q->cv_work.wait_for(lk, std::chrono::seconds(5), work)) {
++            tts_engine_trim(e);
++            q->cv_work.wait(lk, work);
++        }
+         if (q->stop && q->queue.empty() && q->ref_queue.empty()) {
+             break;
+         }
+@@ -409,7 +414,7 @@ static void qt_worker(qt_context * q) {
+             }
+             // Admit up to max_batch: joins happen at frame boundaries,
+             // each one stalls the active slots for one prefill.
+-            while (!q->queue.empty() && tts_engine_active(e) < q->pt.max_batch) {
++            while (!q->queue.empty() && tts_engine_active(e) < q->pt.max_batch && tts_engine_has_room(e)) {
+                 TtsJob * j = q->queue.front();
+                 q->queue.pop_front();
+                 lk.unlock();
+diff --git a/src/talker-forward.h b/src/talker-forward.h
+index 6cfd7df..8864f4d 100644
+--- a/src/talker-forward.h
++++ b/src/talker-forward.h
+@@ -474,8 +474,10 @@ static bool talker_forward_prefill(const TalkerWeights * tw,
+                                    bool                  clamp_fp16,
+                                    const char *          dump_dir,
+                                    TalkerForwardOutput * out) {
+-    kv_cache_reset(kv, kv_set);
+-    if (!kv_cache_fit(kv, T)) {
++    if (kv_set < kv->n_sets) {
++        kv_cache_reset(kv, kv_set);
++    }
++    if (!kv_cache_fit(kv, T, kv_set + 1)) {
+         qt_log(QT_LOG_ERROR, "[TalkerForward] FATAL: KV cache growth to %d positions failed", T);
+         return false;
+     }
+@@ -740,7 +742,12 @@ static bool talker_forward_decode(const TalkerWeights *            tw,
+     for (int i = 0; i < N; i++) {
+         max_len = kv->cur_len[(size_t) i] + 1 > max_len ? kv->cur_len[(size_t) i] + 1 : max_len;
+     }
+-    if (!kv_cache_fit(kv, max_len)) {
++    // A slot admitted this frame sits behind the N decoding ones: keep its rows.
++    int sets = N;
++    for (int i = N; i < kv->n_sets; i++) {
++        sets = kv->cur_len[(size_t) i] > 0 ? i + 1 : sets;
++    }
++    if (!kv_cache_fit(kv, max_len, sets)) {
+         qt_log(QT_LOG_ERROR, "[TalkerForward] FATAL: KV cache growth to %d positions failed", max_len);
+         return false;
+     }
