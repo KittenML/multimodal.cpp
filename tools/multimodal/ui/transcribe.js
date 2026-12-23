@@ -1,7 +1,7 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
 import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tagOf, tick, wavHeader} from "./app.js";
 import {listed, star} from "./library.js";
-import {transcriptOptions, watching} from "./stream.js";
+import {textInPieces, transcriptOptions} from "./stream.js";
 
 const RATE = 16000; // what the models listen to
 const LIMIT = 250e6, WHOLE = 750; // bytes one request may hold, and the seconds of sound that this page opens itself
@@ -33,7 +33,7 @@ async function end(take, sound, error) {
 }
 
 const form = (m, take) => Object.entries(fields(m, take.set)).map(([name, v]) => [name, typeof v === "object" ? JSON.stringify(v) : v]);
-const asTheyCome = m => watching(m, tagOf(m.id), S.transcription.stream);
+const asTheyCome = m => textInPieces(m, tagOf(m.id), S.transcription.stream);
 async function post(take, sound, name) {
   const body = new FormData(), {job} = S.transcription, m = await manifest(take.model);
   const stream = asTheyCome(m), how = Object.entries(transcriptOptions(stream, take.set.timestamps));
