@@ -41,7 +41,7 @@
           "memory_gb_source": "measured"
         },
         "cuda": {
-          "memory_gb": 3.080078125,
+          "memory_gb": 4.4,
           "memory_gb_source": "measured"
         },
         "rocm": {
@@ -139,6 +139,7 @@
       "default_on": [],
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-f16.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 4.4, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 4.4, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",
@@ -185,6 +186,7 @@
       "files": ["Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf"],
       "memory_gb": 2.2,
       "memory_gb_source": "estimate",
+      "memory_by_backend": {"cuda": {"memory_gb": 3.6, "memory_gb_source": "measured"}},
       "server_config": {
         "name": "chatterbox-turbo",
         "backend": "multimodal",

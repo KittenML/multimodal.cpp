@@ -35,6 +35,7 @@
       "default_on": ["cpu", "cuda", "rocm", "metal"],
       "files": ["OmniVoice-GGUF/omnivoice-q8_0.gguf"],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.2, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "omnivoice",
         "backend": "multimodal",

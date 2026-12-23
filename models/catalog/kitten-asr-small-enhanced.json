@@ -32,6 +32,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cuda": {"memory_gb": 2.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.9, "memory_gb_source": "estimate"},
         "cpu": {
           "memory_gb": 2.0804901123046875,
           "memory_gb_source": "measured"
@@ -62,6 +63,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cuda": {"memory_gb": 1.9, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 1.9, "memory_gb_source": "estimate"},
         "cpu": {
           "memory_gb": 1.46,
           "memory_gb_source": "measured"
@@ -92,6 +94,7 @@
       ],
       "memory_gb": 0,
       "memory_by_backend": {
+        "cuda": {"memory_gb": 2.2, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.2, "memory_gb_source": "estimate"},
         "cpu": {
           "memory_gb": 1.911,
           "memory_gb_source": "measured"

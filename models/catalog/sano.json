@@ -38,6 +38,7 @@
         "SanoTTS-GGUF/espeak/espeak-ng-data.tar"
       ],
       "memory_gb": 0,
+      "memory_by_backend": {"cuda": {"memory_gb": 2.0, "memory_gb_source": "measured"}, "rocm": {"memory_gb": 2.0, "memory_gb_source": "estimate"}},
       "server_config": {
         "name": "sano",
         "backend": "multimodal",
