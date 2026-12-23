@@ -1,4 +1,4 @@
-"""[pause:1.5s] in a text for speech leaves that much silence, in every way to ask for speech."""
+"""[pause:1.5s] in a text for speech leaves that much silence, and [voice:NAME] changes the voice, in every way to ask."""
 
 import base64
 import http.client
@@ -48,12 +48,16 @@ def main(server):
                 except OSError:
                     time.sleep(0.1)
             hello, bye = post(port, "Hello."), post(port, "Bye now.")
+            other = post(port, "Bye now.", voice="beta")
+            assert other != bye, "the stub's voices differ"
             assert hello != bye and any(hello), "the stub makes sound"
             for text, sound in {
                 "Hello. [pause:1.5s] Bye now.": hello + silence(1.5) + bye,
                 "Hello.\n[PAUSE: 250ms]\nBye now.": hello + silence(0.25) + bye,
                 "[pause:1]Hello.[pause:0.5s] ... [pause:2s]Bye now.[pause:3s]": silence(1) + hello + silence(2.5) + bye + silence(3),
                 "Hello.[pause:0s]Bye now.": hello + bye,
+                "Hello. [voice:beta] Bye now. [Voice: alpha]Hello.": hello + other + hello,
+                "[voice:beta][pause:1s]Bye now.[pause:0.5s]Bye now.": silence(1) + other + silence(0.5) + other,
                 "\u3002[pause:1s]Hello.[pause:0.5s]\u00a0\u2022\u060c\U0001f44d[pause:1s]\u200b": silence(1) + hello + silence(1.5),
                 "Hello.[pause:1s]\u00e9t\u00e9": hello + silence(1) + post(port, "\u00e9t\u00e9"),
             }.items():
@@ -72,6 +76,8 @@ def main(server):
             for text in ("Hello [pause] there", "Hello [pause:x] there", "Hello [pause:-1s] there", "[1] Hello", "[pause:1" + " " * 300):
                 assert len(post(port, text)) == len(text) * RATE // 20 * 2, "text without a pause changed: " + text
             assert b"no words" in post(port, "[pause:2s] ...", status=400)
+            assert post(port, "Hello. [voice:alpha] Bye now.", voice="beta") == post(port, "Hello.", voice="beta") + bye
+            assert b"unknown voice 'nobody'" in post(port, "Hello. [voice:nobody] Bye now.", status=400)
             assert b"deadline" in post(port, "a[pause:1s]b", status=504, model="slow", stream=False), "the second part takes too long"
             for text in ("a[pause:61s]b", "a[pause:40s][pause:40s]b", "a[pause:60s]" * 11):
                 assert b"10 minutes" in post(port, text, status=400), text
