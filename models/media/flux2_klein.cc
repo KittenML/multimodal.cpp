@@ -61,8 +61,9 @@ float to_bfloat16(float value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16(valu
 bool has_dit_ops(ggml_backend* backend) {
   auto c = context(1 << 16);
   auto* vector = ggml_new_tensor_1d(c.get(), GGML_TYPE_F32, 128);
+  auto* row = ggml_new_tensor_1d(c.get(), GGML_TYPE_BF16, 128);
   return ggml_backend_supports_op(
-      backend, dit_op(c.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {128, 1, 1}, {vector, vector, vector}));
+      backend, dit_op(c.get(), "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {128, 1, 1}, {row, vector, vector}));
 }
 
 // A matmul that writes BF16, the publisher's activation type, instead of FP32 (the same patch: CUDA, BF16 weights).
@@ -292,14 +293,19 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
   const auto modnorm = [&](ggml_tensor* x, ggml_tensor* shift, ggml_tensor* scale) {
     return dit_op(c, "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {x->ne[0], x->ne[1], 1}, {x, shift, scale}, {dit_bits(kEpsilon)});
   };
-  // Part i (query, key, value) of each token's row as [128, tokens, heads]: RMS norm, its weight and the rotation for
-  // query and key, only the layout and F16 for the value.
-  const auto part_heads = [&](ggml_tensor* packed, int i, ggml_type type, ggml_tensor* norm, int64_t offset) {
-    auto* view = ggml_view_3d(c, packed, kHeadWidth, kHeads, packed->ne[1], kHeadWidth * packed->nb[0], packed->nb[1],
-                              i * kWidth * packed->nb[0]);
-    std::vector<ggml_tensor*> inputs{view};
-    if (norm) inputs.insert(inputs.end(), {norm, in.rope});
-    return dit_op(c, "ggml_internal_dit_qk", type, {kHeadWidth, packed->ne[1], kHeads}, inputs, {dit_bits(kEpsilon), int(offset)});
+  // Part i (query, key, value) of each token's row in a packed matmul output, [128, heads, tokens].
+  const auto part_view = [&](ggml_tensor* packed, int i) {
+    return ggml_view_3d(c, packed, kHeadWidth, kHeads, packed->ne[1], kHeadWidth * packed->nb[0], packed->nb[1],
+                        i * kWidth * packed->nb[0]);
+  };
+  // Query or key of one or two streams as [128, tokens of both, heads]: RMS norm, its weight and the rotation.
+  const auto rotated = [&](std::vector<ggml_tensor*> views, std::vector<ggml_tensor*> norms) {
+    const int64_t count = views.front()->ne[2] + (views.size() > 1 ? views.back()->ne[2] : 0);
+    const int streams = int(views.size());
+    views.insert(views.end(), norms.begin(), norms.end());
+    views.push_back(in.rope);
+    return dit_op(c, "ggml_internal_dit_qk", GGML_TYPE_F16, {kHeadWidth, count, kHeads}, views,
+                  {dit_bits(kEpsilon), 0, streams, 1});
   };
   const auto swiglu = [&](ggml_tensor* x) {
     return dit_op(c, "ggml_internal_dit_swiglu", GGML_TYPE_BF16, {x->ne[0] / 2, x->ne[1], 1}, {x});
@@ -307,45 +313,46 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
   const auto residual = [&](ggml_tensor* x, ggml_tensor* gate, ggml_tensor* a, ggml_tensor* b = nullptr) {
     std::vector<ggml_tensor*> inputs{x, gate, a};
     if (b) inputs.push_back(b);
-    return dit_op(c, "ggml_internal_dit_residual", GGML_TYPE_F32, {x->ne[0], x->ne[1], 1}, inputs);
+    return dit_op(c, "ggml_internal_dit_residual", GGML_TYPE_BF16, {x->ne[0], x->ne[1], 1}, inputs);
   };
-  const auto attend = [&](ggml_tensor* query, ggml_tensor* key, ggml_tensor* value) {
-    auto* attended = ggml_flash_attn_ext(c, query, key, value, nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f, 0.0f);
-    ggml_prec_set_acc(attended, GGML_PREC_F32);
-    return ggml_reshape_2d(c, attended, kWidth, attended->ne[2]);
+  // The values stay where the matmul left them; a second stream's follow the first's.
+  const auto attend = [&](ggml_tensor* query, ggml_tensor* key, std::vector<ggml_tensor*> values) {
+    values.insert(values.begin(), {query, key});
+    return dit_op(c, "ggml_internal_dit_attn", GGML_TYPE_BF16, {kWidth, query->ne[1], 1}, values,
+                  {dit_bits(1.0f / std::sqrt(float(kHeadWidth)))});
   };
   const auto fused_blocks = [&] {
+    auto* txt = ggml_cast(c, text, GGML_TYPE_BF16);
+    auto* img = ggml_cast(c, image, GGML_TYPE_BF16);
     for (const auto& block : w.doubles) {
-      const auto qkv = [&](const Stream& s, ggml_tensor* hidden, const Modulation& m, int64_t offset) {
-        auto* packed = bfloat16_mul_mat(c, s.qkv, modnorm(hidden, m.shift, m.gain));
-        return Heads{part_heads(packed, 0, GGML_TYPE_F32, s.query_norm, offset),
-                     part_heads(packed, 1, GGML_TYPE_F16, s.key_norm, offset),
-                     part_heads(packed, 2, GGML_TYPE_F16, nullptr, 0)};
+      const auto packed = [&](const Stream& s, ggml_tensor* hidden, const Modulation& m) {
+        return bfloat16_mul_mat(c, s.qkv, modnorm(hidden, m.shift, m.gain));
       };
-      const auto t = qkv(block.text, text, text_six, 0), i = qkv(block.image, image, image_six, text_tokens);
-      auto* attended = attend(ggml_concat(c, t.query, i.query, 1), ggml_concat(c, t.key, i.key, 1),
-                              ggml_concat(c, t.value, i.value, 1));
+      auto *t = packed(block.text, txt, text_six), *i = packed(block.image, img, image_six);
+      auto* attended = attend(
+          rotated({part_view(t, 0), part_view(i, 0)}, {block.text.query_norm, block.image.query_norm}),
+          rotated({part_view(t, 1), part_view(i, 1)}, {block.text.key_norm, block.image.key_norm}),
+          {part_view(t, 2), part_view(i, 2)});
       const auto finish = [&](const Stream& s, ggml_tensor* hidden, int64_t count, int64_t first, const Modulation& m) {
         auto* part = ggml_view_2d(c, attended, kWidth, count, attended->nb[1], first * attended->nb[1]);
         hidden = residual(hidden, m.gate, bfloat16_mul_mat(c, s.out, part));
         auto* mlp = swiglu(bfloat16_mul_mat(c, s.mlp_in, modnorm(hidden, m.mlp_shift, m.mlp_gain)));
         return residual(hidden, m.mlp_gate, bfloat16_mul_mat(c, s.mlp_out, mlp));
       };
-      text = finish(block.text, text, text_tokens, 0, text_six);
-      image = finish(block.image, image, image_tokens, text_tokens, image_six);
+      txt = finish(block.text, txt, text_tokens, 0, text_six);
+      img = finish(block.image, img, image_tokens, text_tokens, image_six);
     }
-    auto* hidden = ggml_concat(c, text, image, 1);
+    auto* hidden = ggml_concat(c, txt, img, 1);
     auto *shift = part(single_mod, 0), *scale = gain(part(single_mod, 1)), *gate = part(single_mod, 2);
     for (const auto& block : w.singles) {
       auto* packed = bfloat16_mul_mat(c, block.fused_in, modnorm(hidden, shift, scale));
-      auto* attended = attend(part_heads(packed, 0, GGML_TYPE_F32, block.query_norm, 0),
-                              part_heads(packed, 1, GGML_TYPE_F16, block.key_norm, 0),
-                              part_heads(packed, 2, GGML_TYPE_F16, nullptr, 0));
+      auto* attended = attend(rotated({part_view(packed, 0)}, {block.query_norm}),
+                              rotated({part_view(packed, 1)}, {block.key_norm}), {part_view(packed, 2)});
       auto* mlp = swiglu(ggml_view_2d(c, packed, 2 * kMlp, tokens, packed->nb[1], 3 * kWidth * packed->nb[0]));
       hidden = residual(hidden, gate, bfloat16_mul_mat(c, block.attention_out, attended),
                         bfloat16_mul_mat(c, block.mlp_out, mlp));
     }
-    return hidden;
+    return ggml_cast(c, hidden, GGML_TYPE_F32);  // the final layer is plain ggml ops
   };
 
   const auto plain_blocks = [&] {
