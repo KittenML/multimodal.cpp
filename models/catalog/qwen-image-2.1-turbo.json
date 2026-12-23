@@ -47,6 +47,8 @@
   "precisions": {
     "f32": {
       "backends": ["cpu", "cuda"],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -98,6 +100,8 @@
     },
     "bf16": {
       "backends": ["cpu", "cuda"],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "default_on": ["cpu", "cuda"],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -150,6 +154,8 @@
     },
     "f16": {
       "backends": ["cpu", "cuda"],
+      "cpu_platforms": ["linux-x86_64"],
+      "backend_platforms": {"cuda": ["linux-x86_64"]},
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -202,6 +208,7 @@
     },
     "q8_0": {
       "backends": ["cpu"],
+      "cpu_platforms": ["linux-x86_64"],
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
@@ -241,6 +248,7 @@
     },
     "q4_k": {
       "backends": ["cpu"],
+      "cpu_platforms": ["linux-x86_64"],
       "default_on": [],
       "files": [
         "Qwen-Image-2.1-GGUF/shared/text_encoder.gguf",
