@@ -20,11 +20,13 @@ Pick a model and a voice, type the text and press the arrow. With models that ca
 - Models that clone voices copy a recording of one person, from a file or the microphone. 5 to 30 seconds works best. Save the voice to use it again.
 - Play, download, edit, repeat or keep each result as a favourite. **Command and API request** shows how to make the same result without the page.
 
+![A saved voice on the Speech screen and a recording made with it](ui/voice.png)
+
 ## Transcribe
 
 ![The Transcribe screen with a finished transcript, a time beside each line](ui/transcribe.png)
 
-Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON.
+Drop a sound or video file of up to 250 MB, or press **Record** and speak. With models that support live transcription, words appear as you speak. Download the result as text, and with models that give times also as subtitles (SRT or WebVTT) or JSON. If a long video is refused, save its sound as MP3 and use that.
 
 ## Images and video
 
