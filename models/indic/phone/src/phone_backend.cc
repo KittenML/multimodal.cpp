@@ -257,6 +257,7 @@ class PhoneInstance final : public ModelInstance {
     out->caps = MM_CAP_ASR | MM_CAP_AUDIO_STREAM_IN | MM_CAP_SEGMENT_TIMESTAMPS | MM_CAP_WORD_TIMESTAMPS |
                 MM_CAP_BATCH_INVARIANT;
     out->sample_rate = 16000;
+    out->max_audio_s = int32_t(kMaxSamples / 16000);  // the server cuts longer and live audio at quiet moments
     out->precision_tier = MM_TIER_X;
     std::snprintf(out->name, sizeof out->name, "%s", "indic-conformer");
     std::snprintf(out->revision, sizeof out->revision, "%s", revision_.c_str());
