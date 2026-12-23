@@ -117,6 +117,11 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
         std::this_thread::sleep_for(10ms);
     }
 
+    if (input == "die") {  // gone without an answer, and only the log says why
+      std::cerr << "ggml: the resource allocation failed" << std::endl;
+      std::_Exit(42);
+    }
+
     http::response<http::string_body> res{http::status::ok, 11};
     res.set(http::field::content_type, "application/json");
     res.set("Access-Control-Allow-Origin", "*");  // the router must replace it, not add a second one
@@ -199,6 +204,11 @@ int main(int argc, char** argv) {
     if (const char* pressure = std::getenv("MM_SERVE_TEST_PRESSURE");
         pressure && *pressure && id == "fake-video" && voice_runner_is_loaded(state)) {
       if (std::string_view(pressure) == "oom") std::cerr << "cudaMalloc failed: out of memory" << std::endl;
+      std::_Exit(42);
+    }
+
+    if (const char* pressure = std::getenv("MM_SERVE_TEST_PRESSURE"); pressure && std::string_view(pressure) == "full") {
+      std::cerr << "cudaMalloc failed: out of memory\n{\"event\":\"start_failed\",\"error\":\"pipeline load failed\"}" << std::endl;
       std::_Exit(42);
     }
 

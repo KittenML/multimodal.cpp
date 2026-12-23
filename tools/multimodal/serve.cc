@@ -70,6 +70,7 @@ constexpr double unestimated_runner_gib = 1.0 / gib_in_gb;
 constexpr double runner_context_gib = 0.5 / gib_in_gb;
 constexpr double runner_extra_gib = 5;  // what a runner that is alone may hold beyond its estimate (FLUX: 26 text layers)
 constexpr size_t max_waiters = 512;
+constexpr auto kMemoryHint = "Unload idle models (Memory on the page), or choose a smaller precision, size or length.";
 constexpr auto disconnect_poll_interval = 50ms;
 constexpr auto event_interval = 250ms;
 constexpr int max_event_streams = 32;  // each one holds a thread
@@ -1942,8 +1943,10 @@ std::shared_ptr<RunnerConnection> open_runner(const httplib::Request& request, c
         error_response(response, 499, "the client disconnected", "", "client_disconnected");
         return {};
     }
-    error_response(response, 503, "The model runner did not return a valid HTTP response.",
-                   "Check the runner log and retry.", "runner_unavailable");
+    const bool full = runner_out_of_memory(request_log.runner_log, request_log.runner_log_start);
+    error_response(response, 503,
+                   full ? "The model runner stopped: out of memory." : "The model runner did not return a valid HTTP response.",
+                   full ? kMemoryHint : "Check the runner log and retry.", "runner_unavailable");
     return {};
 }
 
@@ -1964,7 +1967,7 @@ bool explain_memory(json& answer) {
     // Neither the size asked for nor the length changes what resized pictures need.
     error["hint"] = request_log.resizes_pictures
         ? "Use fewer pictures, or set output_resolution (Side of an edited picture) to 768 or less."
-        : "Free memory, or choose a smaller precision, size or length.";
+        : kMemoryHint;
     return true;
 }
 
