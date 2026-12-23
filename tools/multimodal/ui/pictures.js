@@ -1,5 +1,5 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
-import {$, amend, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, select, soundOf, tool, value, wavHeader} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, select, soundOf, tool, useDevice, value, wavHeader} from "./app.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
 
@@ -106,7 +106,7 @@ export async function create() {
   try {
     for (const [role, input] of roles(m)) if (at.refs[role]?.length) refs[role] = await Promise.all(at.refs[role].slice(0, input.max_items ?? 1).map(ref => prepare(m, kind, ref, input, all)));
   } catch (error) { at.problem = error; giveBack(kind, text); return drawBox(); }
-  add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), model: m.id, name: m.name, set: all, values: {...S.values[m.id]}, refs, format: m.outputs.default, width: all.width, height: all.height});
+  add({kind, text, tone: letters(m.id) % TONES, key: keyOf(m.id), device: S.runOn[m.id], model: m.id, name: m.name, set: all, values: {...S.values[m.id]}, refs, format: m.outputs.default, width: all.width, height: all.height});
 }
 function add(what) {
   const take = {voice: "", seconds: 0, bars: [], ...what, id: Math.max(Date.now(), (S.takes.at(-1)?.id ?? 0) + 1), done: false};
@@ -131,7 +131,7 @@ async function work() {
       const all = await Promise.all(list.map(async ({blob}) => base64(new Uint8Array(await blob.arrayBuffer()))));
       inputs[role] = m.inputs[role].max_items > 1 ? all : all[0];
     }
-    const response = await api("/v1/generate", {body: {model: take.key, prompt: take.text, params: {...take.set, stream: true}, inputs}, signal: job.stop.signal});
+    const response = await api("/v1/generate", {body: {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: {...take.set, stream: true}, inputs}, signal: job.stop.signal});
     let last;
     for await (const event of eventsOf(response)) {
       if (event.error) throw event.error;
@@ -272,6 +272,7 @@ async function edit(take) {
   S.values[take.model] = {...take.values, width: take.set.width, height: take.set.height};
   for (const role in at.refs) while (at.refs[role].length) unref(take.kind, role, 0);
   for (const role in take.refs) at.refs[role] = take.refs[role].map(ref => ({...ref, ...ref.blob.type.startsWith("image/") && {url: URL.createObjectURL(ref.blob)}}));
+  await useDevice(take.model, take.device);
   await choose(take.model);
   $("#text").value = take.text;
   grow();
@@ -280,8 +281,8 @@ async function edit(take) {
 }
 export function pictureCommand(take, m, view) {
   const chosen = Object.fromEntries(Object.entries(take.set).filter(([name, v]) => name === "seed" || v !== m.params[name].default)), files = Object.entries(take.refs).flatMap(([role, list]) => list.map((ref, i) => [role, isSound(m.inputs[role]) ? "sound.wav" : `${role}-${i + 1}.png`]));
-  if (view === "Command") return ["multimodal run", take.key, quote(take.text), ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, quote(take.text), ...take.device ? [`--device ${take.device}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
-  const body = {model: take.key, prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
+  const body = {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
   return `curl ${location.origin}/v1/generate -H 'Content-Type: application/json' -d '${JSON.stringify(body).replaceAll("'", "'\\''")}'`;
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -122,8 +123,8 @@ std::string validate_request(const Model&, const json& params, const json& input
                              std::string_view task);
 
 // Pulled entries may be model IDs or model:precision pairs.
-std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {},
-                        bool show_all = false);
+std::string render_list(const Catalog&, const std::vector<std::string>& pulled = {}, bool show_all = false,
+                        const std::function<bool(const Precision&)>& runnable = {});
 std::string render_show(const Model&);
 // The "data" array of GET /v1/models/loaded, for `multimodal ps`.
 std::string render_loaded(const json& models);

@@ -114,6 +114,7 @@
     }
   },
   "features": {
+    "live_microphone": "now",
     "transcription": "now",
     "language": "partial",
     "prompt": "partial",

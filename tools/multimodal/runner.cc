@@ -671,6 +671,11 @@ fs::path frontend_prefix() {
     return (exe.parent_path() / MM_INSTALL_PREFIX_RELATIVE_DIR).lexically_normal();
 }
 
+static fs::path runners_dir() {
+    const auto dev = env_path("MULTIMODAL_RUNNER_DIR");
+    return dev.empty() ? frontend_prefix() / MM_INSTALL_LIBEXEC_DIR / "multimodal" : fs::absolute(dev);
+}
+
 fs::path runner_binary(const std::string& runner, const std::string& backend) {
     if (runner.empty() || runner == "." || runner == ".." ||
         runner.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != std::string::npos) {
@@ -684,8 +689,7 @@ fs::path runner_binary(const std::string& runner, const std::string& backend) {
 #else
     constexpr auto binary = "multimodal-server";
 #endif
-    const auto dev = env_path("MULTIMODAL_RUNNER_DIR");
-    const auto dir = dev.empty() ? frontend_prefix() / MM_INSTALL_LIBEXEC_DIR / "multimodal" : fs::absolute(dev);
+    const auto dir = runners_dir();
     if (backend == "cpu") {
         const auto companion = dir / (runner + "-cpu") / binary;
         if (fs::is_regular_file(companion)) return companion;
@@ -695,7 +699,13 @@ fs::path runner_binary(const std::string& runner, const std::string& backend) {
         if (fs::is_regular_file(specific)) return specific;
     }
     const auto legacy = dir / runner / binary;
-    return dev.empty() || fs::is_regular_file(legacy) ? legacy : dir / binary;
+    return env_path("MULTIMODAL_RUNNER_DIR").empty() || fs::is_regular_file(legacy) ? legacy : dir / binary;
+}
+
+bool runner_installed(const std::string& runner, const std::string& backend, const std::string& phone) {
+    std::error_code error;
+    return !phone.empty() || fs::is_regular_file(runner_binary(runner, backend), error) ||
+           !fs::is_directory(runners_dir(), error);
 }
 
 bool ffmpeg_available(const fs::path& path) {

@@ -157,7 +157,7 @@
     "segment_timestamps": "now",
     "word_timestamps": "partial",
     "stream": "partial",
-    "live_microphone": "planned",
+    "live_microphone": "now",
     "beam_size": "planned",
     "vad": "now",
     "diarization": "future",

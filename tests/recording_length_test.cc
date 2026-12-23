@@ -25,6 +25,7 @@ for argument; do [ "$last" = -t ] && [ "$length" -gt "$argument" ] && length=$ar
 case $length in
   slow) for i in 1 2 3 4; do sleep .2; printf 1234; done; exit ;;
   stuck) exec sleep 20 ;;
+  seek) case "$*" in *"-protocol_whitelist cache,pipe -read_ahead_limit -1 -i cache:pipe:0"*) printf 12345678 ;; esac; exit ;;  # as an MP4 with its index at the end
 esac
 head -c $((length * 4)) /dev/zero
 )";
@@ -42,6 +43,7 @@ head -c $((length * 4)) /dev/zero
   decode("14401", 0, "longer than 4 hours");
   decode("30000", 0, "longer than 4 hours");
   decode("0", 0, "could not be decoded");
+  decode("seek", 2, "");
   decode("slow", 4, "", 500);  // 0.8 s in all, and never 0.5 s without a sample
   decode("stuck", 0, "timed out", 300);
   std::filesystem::remove(script);

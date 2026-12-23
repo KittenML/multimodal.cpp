@@ -213,8 +213,12 @@ void render_catalog(const Catalog& catalog, const fs::path& home, const fs::path
                         {"pulled", std::move(installed)}, {"source", model->source}});
     }
   }
+  const auto runnable = [&](const Precision& precision) {
+    return phone || std::any_of(precision.backends.begin(), precision.backends.end(),
+                                [&](const auto& backend) { return runner_installed(precision.runner, backend); });
+  };
   if (options.json) std::cout << json{{"models", std::move(models)}}.dump() << '\n';
-  else std::cout << render_list(catalog, pulled, options.all);
+  else std::cout << render_list(catalog, pulled, options.all, runnable);
 }
 
 // The iPhone runner has no ffmpeg: compressed audio is decoded and encoded by this computer's ffmpeg.
@@ -866,7 +870,7 @@ int main(int argc, char** argv) {
       else render_catalog(catalog, home, files, options);
       return 0;
     }
-    if (options.command == "run" && (!options.more.empty() || only_ending(utf8_path(options.output))))
+    if (options.command == "run" && !options.positional.empty() && (!options.more.empty() || only_ending(utf8_path(options.output))))
       return run_recordings(catalog, options, home, files);
     return run_model(catalog, options, home, files);
   } catch (const CliError& ex) {

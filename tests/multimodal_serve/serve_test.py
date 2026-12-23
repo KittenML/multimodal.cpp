@@ -150,7 +150,8 @@ class Mirror(ThreadingHTTPServer):
 
 
 class Router:
-    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None, mirror=False):
+    def __init__(self, cli, runner, release, state, args, missing=(), crash="", pressure="", queue_limit=None, server_config=None,
+                 mirror=False, gpus=False):
         self.cli = cli
         self.state = state
         self.catalog = state / "catalog"
@@ -168,6 +169,13 @@ class Router:
             manifest = json.loads(path.read_text())
             manifest["precisions"]["q8_0"]["server_config"].update(server_config)
             path.write_text(json.dumps(manifest))
+        if gpus:  # the speech model runs on both, transcription on the processor only, and flux's runner is not installed
+            for model, change in ((VOICE, {"backends": ["cpu", "cuda"], "default_on": ["cpu", "cuda"]}),
+                                  ("flux", {"backends": ["cpu", "cuda"], "runner": "not-installed"})):
+                path = self.catalog / f"{model}.json"
+                manifest = json.loads(path.read_text())
+                manifest["precisions"]["q8_0"].update(change)
+                path.write_text(json.dumps(manifest))
         if mirror:
             self.mirror = Mirror(release)
             for model in (VOICE, "whisper"):
@@ -194,6 +202,14 @@ class Router:
         )
         if queue_limit is not None:
             env["MULTIMODAL_TEST_QUEUE_LIMIT"] = str(queue_limit)
+        if gpus:  # a test build stands in for the CUDA package on a computer with two unlike cards
+            smi = state / "bin" / "nvidia-smi"
+            smi.parent.mkdir()
+            smi.write_text(f"#!{sys.executable}\n" + STAND_IN_SMI)
+            smi.chmod(0o700)
+            env.pop("CUDA_VISIBLE_DEVICES", None)
+            env.update(MULTIMODAL_TEST_BACKEND="cuda", PATH=str(smi.parent) + os.pathsep + env["PATH"],
+                       MULTIMODAL_TEST_CUDA_ORDER="GPU-fast,GPU-slow")  # CUDA counts the card in the second slot first
         if mirror:
             env = {k: v for k, v in env.items() if not k.lower().endswith("_proxy")}
             env.update(HF_ENDPOINT=f"http://127.0.0.1:{self.mirror.server_port}", HF_TOKEN="", HF_HOME=str(state))
@@ -861,7 +877,7 @@ def told_shared(router, model):
 
 
 def runner_options(router, model):
-    [path] = (router.home / "runners").glob(f"*{model}-q8_0.json")
+    [path] = (router.home / "runners").glob(f"*{model}-q8_0-*.json")
     return json.loads(path.read_text())["models"][0].get("options")
 
 
@@ -1385,9 +1401,94 @@ def get(router, path):
         return response.status, response.headers, response.read()
 
 
+# nvidia-smi for two unlike cards, which it lists by slot.
+STAND_IN_SMI = """import sys
+cards = [{"uuid": "GPU-slow", "name": "Small GPU", "memory.total": "8192", "memory.free": "8000", "compute_cap": "8.6"},
+         {"uuid": "GPU-fast", "name": "Big GPU", "memory.total": "24564", "memory.free": "24000", "compute_cap": "8.9"}]
+for card in cards:
+    print(", ".join(card[field] for field in sys.argv[1].split("=", 1)[1].split(",")))
+"""
+
+
+def devices(router):
+    models = lambda query="": {model["id"]: model for model in expect_ok(router.request("/v1/models" + query))["data"]}
+    listing = models()
+    assert listing[VOICE]["device"] == "cuda:0" and listing[VOICE]["devices"] == ["cuda:0", "cuda:1", "cpu"], listing[VOICE]
+    assert models("?device=auto") == listing
+    assert listing["whisper"]["devices"] == ["cpu"], "a device that has no precision of the model was offered"
+    assert listing["flux"]["devices"] == [], "a device without an installed runner was offered"
+    for query in ("", "?device=cpu", "?device=cuda:0"):
+        assert not any(p["available"] for p in models(query)["flux"]["precisions"]), query
+    assert models("?device=cpu")[VOICE]["device"] == "cpu"
+    assert not any(p["available"] for p in models("?device=cuda:1")["whisper"]["precisions"])
+    system = expect_ok(router.request("/v1/system"))
+    offered = system["devices"]
+    assert [d["id"] for d in offered] == ["cuda:0", "cuda:1", "cpu"] and "memory_gb" not in offered[2], offered
+    # cuda:N is the card that CUDA calls N, whichever slot nvidia-smi lists it in.
+    assert [(d["name"], d["memory_gb"]) for d in offered[:2]] == [("Big GPU", 25.76), ("Small GPU", 8.59)], offered
+    assert system["device"]["name"] == "Big GPU", system
+
+    say = lambda **more: expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hello", **more}))
+    gpu, cpu = say(), say(device="cpu")
+    assert gpu["port"] != cpu["port"] and "device" not in cpu["request"], (gpu, cpu)
+    # Both stay loaded. Naming the card that the server goes to by itself is the same copy.
+    assert {say(device=named)["port"] for named in ("cuda:0", "cuda", "auto")} == {say()["port"]} == {gpu["port"]}
+    assert say(device="cpu")["port"] == cpu["port"]
+    second = say(device="cuda:1")
+    assert second["port"] not in (gpu["port"], cpu["port"]), second
+    assert (router.state / f"visible-{RUNNERS[VOICE]}").read_text().split() == ["GPU-slow"], "the runner saw other GPUs"
+    key = VOICE + ":q8_0"
+    loaded = expect_ok(router.request("/v1/models/loaded"))["data"]
+    assert sorted((m["id"], m["device"]) for m in loaded) == [(key, "cpu"), (key, "cuda:0"), (key, "cuda:1")], loaded
+    assert all(m["memory_gb"] > 0 for m in loaded) and "DEVICE" in router_cli(router, "ps")
+
+    generated = expect_ok(router.request("/v1/generate", {"model": VOICE, "prompt": "hello", "device": "cpu"}))
+    assert generated["port"] == cpu["port"] and "device" not in generated["request"], generated
+    form = b"".join(b'--t\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % field
+                    for field in ((b"model", b"whisper"), (b"device", b"cpu")))
+    form += b'--t\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\nRIFF\r\n--t--\r\n'
+    heard = expect_ok(router.request(ASR, form, "multipart/form-data; boundary=t"))
+    assert 'name="device"' not in heard["contents"], heard
+    with ws_connect(router, f"{SPEECH}/stream") as (conn, stream):
+        ws_frame(stream)
+        ws_send(conn, 1, json.dumps({"type": "speech.create", "model": VOICE, "device": "cpu"}).encode())
+        assert json.loads(ws_frame(stream)[1]) == {"type": "speech.create", "model": RUNNERS[VOICE]}
+    with ws_connect(router, f"{SPEECH}/stream?model=test-voice&device=cpu") as (conn, stream):
+        assert "device" not in json.loads(ws_frame(stream)[1])["target"]
+    assert len(router.starts(VOICE)) == 3, "a request loaded another copy"
+
+    for unknown in ("cuda:7", "rocm:0", "iphone", "gpu", 1):
+        refused = expect_error(router.request(SPEECH, {"model": VOICE, "input": "hi", "device": unknown}), 400)
+        assert refused["code"] == "invalid_request", (unknown, refused)
+    expect_error(router.request("/v1/generate", {"model": "whisper", "prompt": "hi", "device": "cuda:0",
+                                                 "inputs": {"audio": "UklGRg=="}}), 400)
+    status, payload = router.send("DELETE", "/v1/models/" + key)
+    assert status == 409 and payload["error"]["code"] == "model_loaded", (status, payload)
+    assert expect_ok(router.request("/v1/models/unload", {"model": VOICE})) == {"unloaded": [key], "busy": []}
+    assert [m["id"] for m in expect_ok(router.request("/v1/models/loaded"))["data"]] == ["whisper:q8_0"]
+    assert router.send("DELETE", "/v1/models/" + key)[0] == 200
+    print("A model ran on the GPU, the processor and a second GPU without a restart")
+
+
+def devices_held(router, held, name, refused):
+    """A server started with --device `held` offers and loads that device only."""
+    model = next(m for m in expect_ok(router.request("/v1/models"))["data"] if m["id"] == VOICE)
+    assert model["device"] == held and model["devices"] == [held], model
+    system = expect_ok(router.request("/v1/system"))
+    assert [d["id"] for d in system["devices"]] == [held] and name in (None, system["devices"][0]["name"]), system
+    ports = {expect_ok(router.request(SPEECH, {"model": VOICE, "input": "hi", **more}))["port"]
+             for more in ({}, {"device": held}, {"device": "auto"})}
+    assert len(ports) == 1, ports
+    for device in refused:
+        error = expect_error(router.request(SPEECH, {"model": VOICE, "input": "hi", "device": device}), 400)
+        assert error["code"] == "invalid_request", error
+    assert len(router.starts(VOICE)) == 1, "a request loaded onto another device"
+    print(f"--device {held} held")
+
+
 def page(router):
     parts = {"/": "text/html", "/ui/style.css": "text/css", "/ui/app.js": "text/javascript",
-             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/mic.js": "text/javascript",
+             "/ui/transcribe.js": "text/javascript", "/ui/voices.js": "text/javascript", "/ui/pictures.js": "text/javascript", "/ui/library.js": "text/javascript", "/ui/cast.js": "text/javascript", "/ui/stream.js": "text/javascript", "/ui/mic.js": "text/javascript",
              "/ui/figtree.woff2": "font/woff2", "/ui/kitten.svg": "image/svg+xml"}
     for path, kind in parts.items():
         status, headers, body = get(router, path)
@@ -1415,6 +1516,23 @@ def page(router):
     assert (streamed["memory_gb"], streamed["minimum_memory_gb"]) == (1, .5) and "minimum_memory_gb" not in precision, models
     assert precision["id"] == "q8_0" and precision["available"] and precision["download_bytes"] > precision["missing_bytes"] == 0, precision
 
+    # Some packages lack a runner: its model is not offered, and nothing is downloaded for it. One added later counts.
+    runner, aside = router.state / "runners" / RUNNERS["ltx"], router.state / "aside"
+    runner.rename(aside)
+    offered = {model["id"]: model["precisions"][0]["available"] for model in expect_ok(router.request("/v1/models"))["data"]}
+    assert offered == {VOICE: True, "whisper": True, "ltx": False, "flux": True}, offered
+    refusal = f"ltx:q8_0 cannot run here: this installation has no {RUNNERS['ltx']} runner"
+    assert expect_error(router.send("POST", "/v1/models/pull", {"model": "ltx"}), 400)["message"] == refusal
+    env = dict(os.environ, MULTIMODAL_HOME=str(router.home), MULTIMODAL_CATALOG_DIR=str(router.catalog),
+               MULTIMODAL_RUNNER_DIR=str(router.state / "runners"),
+               HF_ENDPOINT="http://127.0.0.1:1")  # a download would fail with another error
+    for args, code, said in ((["pull", "ltx"], 2, refusal), (["run", "ltx", "a kite"], 2, refusal),
+                             (["list", "--all"], 0, "other platforms")):
+        result = subprocess.run([str(router.cli), *args], env=env, capture_output=True, text=True, timeout=8)
+        assert result.returncode == code and said in result.stdout + result.stderr, (args, result)
+    aside.rename(runner)
+    assert all(model["precisions"][0]["available"] for model in expect_ok(router.request("/v1/models"))["data"])
+
     # The event stream says which models are loaded, first at once and then on every change.
     with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
         conn.request("GET", "/v1/events")
@@ -1437,7 +1555,7 @@ def page(router):
                                     f"--user-data-dir={profile}", "--remote-debugging-port=0", f"http://127.0.0.1:{router.port}/"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                deadline = time.monotonic() + 20
+                deadline = time.monotonic() + 60  # a shared build machine can take 20 s to start the browser
                 while asked() < before + 2:
                     assert time.monotonic() < deadline, "the page's script did not run to its end"
                     time.sleep(0.1)
@@ -1493,7 +1611,12 @@ def main():
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
         "saved_voices": (saved_voices, [], {}),
-        "page": (page, [], {}),
+        "page": (page, [], {"missing": {"ltx"}}),
+        "devices": (devices, [], {"gpus": True}),
+        "devices_card": (lambda router: devices_held(router, "cuda:1", "Small GPU", ["cuda:0", "cpu"]),
+                         ["--device", "cuda:1"], {"gpus": True}),
+        "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
+                        ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
     }

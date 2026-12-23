@@ -8,7 +8,7 @@
   "server_model": "ltx-2.5-distilled",
   "license": "LTX-2.x Community License",
   "license_url": "https://huggingface.co/Lightricks/LTX-2.5",
-  "gated": true,
+  "gated": false,
   "tasks": ["t2v", "i2v"],
   "inputs": {
     "prompt": {"types": ["txt"], "main": true, "server": "prompt"},
