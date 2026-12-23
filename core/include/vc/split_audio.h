@@ -57,6 +57,7 @@ class LiveCut {
   // The next audio of the piece. Returns how much of it the piece takes when it ends there. No limit is 0.
   std::optional<size_t> feed(std::span<const float> pcm, size_t limit) {
     constexpr size_t kTenth = 1600;
+    limit = longest_ = std::max(longest_, limit);  // a piece that began with a longer limit keeps it
     const size_t search = std::min<size_t>(limit / 2, 150 * kTenth);
     if (!limit) taken_ += pcm.size();
     for (size_t i = 0; limit && i < pcm.size(); ++i) {
@@ -75,7 +76,7 @@ class LiveCut {
 
  private:
   double energy_ = 0;
-  size_t taken_ = 0;
+  size_t taken_ = 0, longest_ = 0;
   std::vector<double> levels_;  // of each tenth of a second
 };
 

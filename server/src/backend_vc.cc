@@ -705,7 +705,9 @@ class VcBackend final : public Backend {
       return {};
     }
     const auto fresh = std::span<const float>(r.waiting).subspan(r.fed);
-    const int32_t seconds = r.early ? info_.max_audio_s : std::min(info_.max_audio_s, kLatePart);
+    // Short parts cost more: Whisper computes 30 seconds for each. A model that is behind gets longer ones to catch up.
+    const int32_t late = fresh.size() > size_t(kLatePart) * 16000 ? 30 : kLatePart;
+    const int32_t seconds = r.early ? info_.max_audio_s : std::min(info_.max_audio_s, late);
     const auto cut = r.live.feed(fresh, size_t(seconds) * 16000);
     const size_t take = cut.value_or(fresh.size());
     mm_error e{};

@@ -80,5 +80,14 @@ int main() {
       ++failures;
     }
   }
+  // Live audio that gets louder and louder has no quiet moment. A piece keeps the longest limit that it was given.
+  vc::LiveCut live;
+  std::vector<float> louder(25 * kSecond);
+  for (size_t i = 0; i < louder.size(); ++i) louder[i] = float(i) / float(louder.size());
+  const auto first = std::span<const float>(louder).first(24 * kSecond);
+  if (live.feed(first, 30 * kSecond) || live.feed(std::span<const float>(louder).last(kSecond), 20 * kSecond)) {
+    std::fprintf(stderr, "a live piece ended after %zu samples\n", live.taken());
+    ++failures;
+  }
   return failures == 0 ? 0 : 1;
 }
