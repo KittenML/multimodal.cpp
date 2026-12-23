@@ -198,10 +198,20 @@ inline bool parse_multipart(std::string_view content_type, std::string_view body
 // ------------------------------------------------------------------------------------ audio decoding
 constexpr size_t kMaxDecodeSeconds = 4 * 3600;  // 0.9 GB of samples
 inline constexpr char kTooLong[] = "the recording is longer than 4 hours; send it in parts";
+// The second attempt reads through FFmpeg's cache, which can seek: an MP4 with its index at the end needs that. Without
+// -read_ahead_limit the cache cannot skip past the media to the index. The cache, unlike the pipe, lets an upload that
+// lists other files open them, so it is held to these two protocols.
+inline std::vector<std::string> ffmpeg_decode_args(const std::string& ffmpeg, int rate, bool cached) {
+  std::vector<std::string> args{ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error"};
+  if (cached) args.insert(args.end(), {"-protocol_whitelist", "cache,pipe", "-read_ahead_limit", "-1"});
+  args.insert(args.end(), {"-i", cached ? "cache:pipe:0" : "pipe:0", "-f", "f32le", "-ac", "1", "-ar",
+                           std::to_string(rate), "pipe:1"});
+  return args;
+}
 #if !defined(_WIN32)
 // Any container ffmpeg can read -> mono float32 at `rate`, in a child process that is stopped after `timeout_ms` without a sample.
 inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int rate, std::vector<float>* out,
-                          std::string* err, int timeout_ms = 30000) {
+                          std::string* err, int timeout_ms = 30000, bool cached = false) {
   int in_pipe[2], out_pipe[2];
   if (pipe_cloexec(in_pipe) != 0) {
     *err = "pipe failed";
@@ -218,11 +228,12 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
   posix_spawn_file_actions_adddup2(&fa, in_pipe[0], 0);
   posix_spawn_file_actions_adddup2(&fa, out_pipe[1], 1);
   posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-  const std::string r = std::to_string(rate);
-  const char* argv[] = {ffmpeg.c_str(), "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "f32le",
-                        "-ac", "1", "-ar", r.c_str(), "pipe:1", nullptr};
+  const auto args = ffmpeg_decode_args(ffmpeg, rate, cached);
+  std::vector<char*> argv;
+  for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+  argv.push_back(nullptr);
   pid_t pid;
-  const int rc = spawn_with_pipes(&pid, ffmpeg.c_str(), &fa, const_cast<char* const*>(argv), environ);
+  const int rc = spawn_with_pipes(&pid, ffmpeg.c_str(), &fa, argv.data(), environ);
   posix_spawn_file_actions_destroy(&fa);
   close(in_pipe[0]);
   close(out_pipe[1]);
@@ -271,6 +282,10 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
     return false;
   }
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || raw.size() < 4) {
+    if (!cached) {
+      std::string().swap(raw);
+      return ffmpeg_decode(ffmpeg, input, rate, out, err, timeout_ms, true);
+    }
     *err = "the file could not be decoded as audio";
     return false;
   }
@@ -280,10 +295,30 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
 }
 #else
 inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int rate, std::vector<float>* out,
-                          std::string* err, int timeout_ms = 30000) {
+                          std::string* err, int timeout_ms = 30000, bool cached = false) {
+  // FFmpeg's cache makes a temporary file that a stopped FFmpeg cannot delete on Windows. The second attempt therefore
+  // runs in a folder of its own, under TMP or the current folder as the FFmpeg build prefers, and the folder is removed.
+  struct Scratch {
+    std::filesystem::path path;
+    ~Scratch() {
+      std::error_code ignored;
+      if (!path.empty()) std::filesystem::remove_all(path, ignored);
+    }
+  } scratch;
+  std::vector<std::string> environment;
+  if (cached) {
+    std::error_code failed;
+    const auto folder = std::filesystem::temp_directory_path(failed) /
+                        ("mm-decode-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetCurrentThreadId()));
+    if (!failed) std::filesystem::create_directory(folder, failed);
+    if (!failed) {
+      scratch.path = folder;
+      const auto name = folder.u8string();
+      environment.push_back("TMP=" + std::string(name.begin(), name.end()));
+    }
+  }
   win::Child child;
-  if (!win::spawn({ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-f", "f32le",
-                   "-ac", "1", "-ar", std::to_string(rate), "pipe:1"}, &child, err))
+  if (!win::spawn(ffmpeg_decode_args(ffmpeg, rate, cached), &child, err, environment, scratch.path))
     return false;
   std::thread writer([pipe = std::move(child.input), input, timeout_ms] {
     size_t at = 0;
@@ -323,6 +358,10 @@ inline bool ffmpeg_decode(const std::string& ffmpeg, std::string_view input, int
   writer.join();
   DWORD status = 1;
   GetExitCodeProcess(child.process.get(), &status);
+  if (!cached && !too_long && !timed_out && (status != 0 || raw.size() < 4)) {
+    std::string().swap(raw);
+    return ffmpeg_decode(ffmpeg, input, rate, out, err, timeout_ms, true);
+  }
   if (too_long || timed_out || status != 0 || raw.size() < 4) {
     *err = too_long    ? kTooLong
            : timed_out ? "audio decoding timed out"
@@ -365,6 +404,14 @@ inline std::string wav_header(int rate, uint32_t data_bytes) {
   std::memcpy(&h[36], "data", 4);
   put32(40, data_bytes);
   return h;
+}
+
+// FFmpeg writes FLAC to a pipe and cannot go back to say how long it is. This puts the number of samples into the
+// STREAMINFO block at the start of a whole file.
+inline void set_flac_samples(std::string& flac, uint64_t samples) {
+  if (flac.size() < 42 || flac.compare(0, 4, "fLaC") != 0 || (flac[4] & 0x7f) != 0) return;
+  flac[21] = char((flac[21] & 0xf0) | ((samples >> 32) & 0x0f));  // a 36-bit big-endian number from here
+  for (int i = 0; i < 4; ++i) flac[22 + i] = char((samples >> (24 - 8 * i)) & 0xff);
 }
 
 // An ffmpeg child that reads s16le mono PCM at `rate` on stdin and writes `fmt` (mp3 | opus | aac | flac) on stdout.

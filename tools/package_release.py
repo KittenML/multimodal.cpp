@@ -26,6 +26,8 @@ KITTEN_ENGINES = {
     "kitten-asr": "models/kitten_asr/kasr",
     "video": "models/media/ltx25_cuda",
 }
+# The runners of the KittenML models, the only ones in a --kitten package.
+KITTEN_RUNNERS = ("kitten-tts", "kitten-asr", "kitten2")
 KILLED = re.compile(r"\bKilled\b|\bsignal\s*:?\s*9\b|\bSIGKILL\b", re.IGNORECASE)
 
 
@@ -276,6 +278,20 @@ def build_cli(args, recipes, build_dir, stage, env):
     print("  multimodal     installed", flush=True)
 
 
+def prune_catalog(stage, runners):
+    """Leave out the precisions and models that no packaged runner can run: the package offers only what it holds."""
+    packaged = {name.removesuffix("-cpu") for name, _, _ in runners}
+    for path in (stage / "share" / "multimodal" / "catalog").glob("*.json"):
+        model = json.loads(path.read_text(encoding="utf-8"))
+        kept = {tag: entry for tag, entry in model["precisions"].items()
+                if entry.get("runner", model["runner"]) in packaged}
+        if not kept:
+            path.unlink()
+        elif len(kept) < len(model["precisions"]):
+            model["precisions"] = kept
+            path.write_text(json.dumps(model, indent=1) + "\n", encoding="utf-8")
+
+
 def check_cli(stage, env, log):
     cli = stage / "bin" / ("multimodal.exe" if os.name == "nt" else "multimodal")
     if cli.is_file():
@@ -357,7 +373,12 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
     run([ffmpeg_bin, "-hide_banner", "-encoders"], clean_env, log)
     if not re.search(r"^\s*V\S+\s+libopenh264\s", log.read_text(errors="replace"), re.MULTILINE):
         raise ValueError("the packaged FFmpeg is missing the OpenH264 encoder\nhint: rebuild FFmpeg with libopenh264 enabled")
-    if os.name != "nt":
+    if os.name != "nt":  # `multimodal listen` does not run on Windows yet, so that FFmpeg reads no devices
+        run([ffmpeg_bin, "-hide_banner", "-devices"], clean_env, log)
+        devices = log.read_text(errors="replace")
+        microphones = ["avfoundation"] if platform.system() == "Darwin" else ["pulse", "alsa"]
+        if missing := [name for name in microphones if not re.search(rf"^\s*D[ .Ed]*{name}\s", devices, re.MULTILINE)]:
+            raise ValueError(f"the packaged FFmpeg cannot read a microphone: no {', '.join(missing)}\nhint: enable these devices")
         check_cli(stage, clean_env, build_dir / "frontend.log")
     for name, recipe, backend in runners:
         server = stage / "libexec" / "multimodal" / name / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")
@@ -375,6 +396,10 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
         if platform.machine() == "aarch64" and library.is_file():
             check_arm_baseline(library)
         run([server, "--help"], runner_env, build_dir / f"{name}.log", runner_help=True)
+        if name.startswith("gguf-asr") and backend == "cpu":
+            library = next(server.parent.rglob("speech.dll" if os.name == "nt" else "libspeech.*"))
+            run([sys.executable, ROOT / "tools" / "check_speech_weight_types.py", library, *recipe["models"]],
+                runner_env, build_dir / f"{name}.log")
         print(f"  {name:<14} passed installed --help", flush=True)
 
 
@@ -625,6 +650,8 @@ def package(args):
     if fallback:
         for name, recipe in profiles[fallback].items():
             runners.append((name + "-cpu" if name in profiles[key] else name, recipe, "cpu"))
+    if args.kitten:
+        runners = [runner for runner in runners if runner[0].removesuffix("-cpu") in KITTEN_RUNNERS]
     to_build = runners
     if args.assemble:
         to_build = []
@@ -665,7 +692,8 @@ def package(args):
             variables.update(toolchain=toolchain, deps=deps, ndk=env["ANDROID_NDK"])
             env["MM_PACKAGE_STRIP"] = str(package_android.llvm(Path(env["ANDROID_NDK"])) / "bin" / "llvm-strip")
             print("  runtimes       preparing eSpeak NG and LGPL FFmpeg for arm64", flush=True)
-            ffmpeg = package_android.prepare_runtimes(cache / "android", stage, run, env, log, toolchain)
+            ffmpeg = package_android.prepare_runtimes(cache / "android", stage, run, env, log, toolchain,
+                                                      with_espeak=not args.kitten)
         elif args.runners is not None:
             # Runner parts carry only what the runners install; FFmpeg is built here only to link the video runner.
             ffmpeg = None
@@ -675,7 +703,7 @@ def package(args):
                 shutil.rmtree(stage / ".runtime")
         else:
             print("  runtimes       preparing eSpeak NG and LGPL FFmpeg", flush=True)
-            ffmpeg = prepare_runtimes(runtime_sources, stage, run, env, log)
+            ffmpeg = prepare_runtimes(runtime_sources, stage, run, env, log, with_espeak=not args.kitten)
         before_runners = stage_paths(stage)
         clean_env = dict(env)
         clean_env.pop("LD_LIBRARY_PATH", None)
@@ -727,6 +755,8 @@ def package(args):
                 return
         if os.name != "nt":
             build_cli(args, profiles[key], build_dir, stage, env)
+        if args.kitten:
+            prune_catalog(stage, runners)
         print("  runtimes       staging shared libraries and checking installed binaries", flush=True)
         if android:
             # Phone binaries cannot run on the build host: check every NEEDED library resolves inside the package.
@@ -770,7 +800,7 @@ def package(args):
         notes = runtime_notes(args.backend, args.platform, arch.get(args.backend, ""))
         if notes:
             (stage / "RUNTIME.txt").write_text(notes, encoding="utf-8")
-        basename = f"multimodal-{args.version}-{key}"
+        basename = f"multimodal-{args.version}-{key}" + ("-kitten" if args.kitten else "")
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
             archives = [(basename, stage)]
@@ -799,6 +829,8 @@ if __name__ == "__main__":
     parser.add_argument("backend")
     parser.add_argument("output", type=Path)
     parser.add_argument("--preview", action="store_true", help="allow a branch with only the runner sources")
+    parser.add_argument("--kitten", action="store_true",
+                        help="package only Kitten TTS and Kitten ASR: their runners and models, without eSpeak NG")
     parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--vck-only", action="store_true", help="build the shared Linux GPU kernel SDK")

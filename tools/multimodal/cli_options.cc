@@ -177,6 +177,13 @@ std::string device_name(std::string_view backend) {
   return "CPU";
 }
 
+std::string build_backend() {
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for a GPU package
+  if (const char* value = std::getenv("MULTIMODAL_TEST_BACKEND")) return value;
+#endif
+  return MM_BUILD_BACKEND;
+}
+
 std::string command_output(std::string command) {
 #ifdef _WIN32
   command += " 2>NUL";
@@ -197,7 +204,69 @@ std::string command_output(std::string command) {
   return output;
 }
 
+// The GPUs as nvidia-smi lists them: by slot.
+const std::vector<std::string>& smi_uuids() {
+  static const std::vector<std::string> uuids = [] {
+    std::istringstream rows(command_output("nvidia-smi --query-gpu=uuid --format=csv,noheader"));
+    std::vector<std::string> found;
+    for (std::string row; std::getline(rows, row);) {
+      if (row.starts_with("GPU-")) found.push_back(row);
+    }
+    return found;
+  }();
+  return uuids;
+}
+
+// The same GPUs as cuda:N counts them, which is how the CUDA driver, and so every runner, does: the fastest first,
+// unless CUDA_DEVICE_ORDER says otherwise. Empty when the driver cannot be asked.
+const std::vector<std::string>& cuda_uuids() {
+  static const std::vector<std::string> uuids = [] {
+    std::vector<std::string> found;
+#ifdef MM_TEST_QUEUE_LIMIT  // test builds only: stands in for the driver
+    if (const char* order = std::getenv("MULTIMODAL_TEST_CUDA_ORDER")) {
+      std::istringstream ids(order);
+      for (std::string id; std::getline(ids, id, ',');) found.push_back(id);
+      return found;
+    }
+#endif
+    if (smi_uuids().size() < 2) return smi_uuids();  // one GPU has no order, so the driver is left alone
+#if defined(_WIN32)
+    const auto driver = LoadLibraryA("nvcuda.dll");
+    const auto symbol = [&](const char* name) {
+      return driver ? reinterpret_cast<void*>(GetProcAddress(driver, name)) : nullptr;
+    };
+#elif defined(__linux__)
+    void* const driver = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_LOCAL | RTLD_NODELETE);
+    const auto symbol = [&](const char* name) { return driver ? dlsym(driver, name) : nullptr; };
+#else
+    const auto symbol = [](const char*) -> void* { return nullptr; };
+#endif
+    const auto init = reinterpret_cast<int (*)(unsigned)>(symbol("cuInit"));
+    const auto count = reinterpret_cast<int (*)(int*)>(symbol("cuDeviceGetCount"));
+    const auto get = reinterpret_cast<int (*)(int*, int)>(symbol("cuDeviceGet"));
+    const auto uuid = reinterpret_cast<int (*)(unsigned char*, int)>(symbol("cuDeviceGetUuid"));
+    int total = 0;
+    if (!init || !count || !get || !uuid || init(0) != 0 || count(&total) != 0) return found;
+    for (int i = 0, device = 0; i < total; ++i) {
+      unsigned char b[16] = {};
+      if (get(&device, i) != 0 || uuid(b, device) != 0) return std::vector<std::string>{};
+      char text[41];
+      std::snprintf(text, sizeof(text), "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+      found.emplace_back(text);
+    }
+    return found;
+  }();
+  return uuids;
+}
+
 std::string cuda_value(std::string_view field, int index) {
+  // nvidia-smi's row for cuda:N.
+  if (const auto& cards = cuda_uuids(); index >= 0 && index < static_cast<int>(cards.size())) {
+    const auto& slots = smi_uuids();
+    const auto row = std::find(slots.begin(), slots.end(), cards[index]);
+    if (row != slots.end()) index = static_cast<int>(row - slots.begin());
+  }
   std::istringstream rows(command_output("nvidia-smi --query-gpu=" + std::string(field) + " --format=csv,noheader,nounits"));
   std::string row;
   while (std::getline(rows, row)) {
@@ -425,11 +494,12 @@ CliOptions parse_cli(int argc, char** argv) {
     return options;
   }
   const bool run = options.command == "run";
+  const bool listen = options.command == "listen";
   const bool serve = options.command == "serve";
   const bool list = options.command == "list";
   const bool stop = options.command == "stop";
   const bool router = stop || options.command == "ps";  // talks to a running serve
-  const bool model_command = run || options.command == "pull" || options.command == "rm" ||
+  const bool model_command = run || listen || options.command == "pull" || options.command == "rm" ||
                              options.command == "show";
   if (!model_command && !serve && !list && !router && options.command != "mcp") usage("unknown command '" + options.command + "'");
   bool literal = false;
@@ -449,16 +519,19 @@ CliOptions parse_cli(int argc, char** argv) {
       options.device = next();
       if (list && !iphone::requested(options.device)) usage("list accepts only --device iphone[:UDID]");
     }
-    else if (!literal && (run || serve) && arg == "--offload") options.offload = next();
+    else if (!literal && (run || listen || serve) && arg == "--offload") options.offload = next();
     else if (!literal && run && (arg == "-o" || arg == "--output")) options.output = next();
     else if (!literal && run && arg == "--task") options.task = next();
     else if (!literal && run && arg == "--stream") options.stream = true;
     else if (!literal && run && arg == "--play") options.play = true;
-    else if (!literal && (run || serve) && arg == "--threads") {
+    else if (!literal && run && arg == "-n") options.count = number(next(), arg, 1, 10);
+    else if (!literal && (run || listen || serve) && arg == "--threads") {
       options.threads = number(next(), arg, 1, std::numeric_limits<int>::max());
     } else if (!literal && run && arg == "--in") options.inputs.push_back(assignment(next(), arg));
-    else if (!literal && run && arg == "--set") options.params.push_back(assignment(next(), arg));
-    else if (!literal && run && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
+    else if (!literal && (run || listen) && arg == "--set") options.params.push_back(assignment(next(), arg));
+    else if (!literal && listen && arg == "--mic") options.mic = next();
+    else if (!literal && listen && arg == "--list-mics") options.list_mics = true;
+    else if (!literal && (run || listen) && (arg == "--seed" || arg == "--steps" || arg == "--size" ||
                                  arg == "--voice" || arg == "--language" || arg == "--instructions" || arg == "--speed")) {
       options.params.push_back({arg.substr(2), next(), arg});
     } else if (!literal && (serve || router) && arg == "--host") options.host = next();
@@ -476,14 +549,18 @@ CliOptions parse_cli(int argc, char** argv) {
     } else if (run) options.more.push_back(std::move(arg));
     else usage("unexpected argument '" + arg + "'");
   }
-  if ((model_command || stop) && options.model.empty() && !options.help) usage("missing model for " + options.command);
+#if defined(_WIN32) || defined(__ANDROID__)
+  if (listen && !options.help)
+    throw CliError(1, "the microphone is not supported on Windows or Android yet", "transcribe a recording with: multimodal run <model> <file>");
+#endif
+  if ((model_command || stop) && options.model.empty() && !options.help && !options.list_mics) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
   if (options.quiet) options.verbose = false;
   return options;
 }
 
 Device select_device(const std::string& requested, const Model* model, std::string_view tag) {
-  const std::string build = MM_BUILD_BACKEND;
+  const std::string build = build_backend();
   Device result;
   if (iphone::requested(requested)) {
     // The phone's GPU (Metal) when the model has a Metal precision, otherwise its CPU. Catalog CPU options resolve
@@ -603,6 +680,61 @@ std::optional<bool> architecture_fits(const Precision& precision, const Device& 
 
 }  // namespace
 
+const std::vector<Choice>& device_choices() {
+  static const std::vector<Choice> choices = [] {
+    const auto build = build_backend();
+    const auto set = [](const char* name) { return std::getenv(name) != nullptr; };
+    std::vector<Choice> found;
+    // With a list of visible GPUs set, a chosen GPU's runner would get a list that replaces it, so no GPU is offered.
+    if (build == "cuda" && !set("CUDA_VISIBLE_DEVICES")) {
+      const auto& cards = cuda_uuids();
+      for (int i = 0; i < static_cast<int>(cards.size()); ++i) {
+        const Device device{"cuda", "CUDA", "cuda:" + std::to_string(i), i};
+        const auto memory = cuda_memory(i);
+        found.push_back({device.name, hardware_name(device), cards[i], memory ? memory->total : 0});
+      }
+    }
+#ifdef __linux__
+    const bool rocm = build == "rocm" && !set("HIP_VISIBLE_DEVICES") && !set("ROCR_VISIBLE_DEVICES") &&
+                      !set("CUDA_VISIBLE_DEVICES") && !set("GPU_DEVICE_ORDINAL");
+    if (const auto hip = rocm ? open_hip() : nullptr) {
+      const auto count = reinterpret_cast<int (*)(int*)>(dlsym(hip, "hipGetDeviceCount"));
+      for (int i = 0, total = 0; count && count(&total) == 0 && i < total; ++i) {
+        const Device device{"rocm", "ROCm", "rocm:" + std::to_string(i), i};
+        found.push_back({device.name, hardware_name(device), std::to_string(i), rocm_total_memory(i).value_or(0)});
+      }
+    }
+#endif
+    if (build == "metal") found.push_back({"metal", hardware_name({"metal", "Metal", "metal"}), ""});
+    found.push_back({"cpu", hardware_name({"cpu", "CPU", "cpu"}), ""});
+    return found;
+  }();
+  return choices;
+}
+
+Device chosen_device(const std::string& requested) {
+  if (iphone::requested(requested)) throw CliError(2, "a request cannot choose an iPhone", "leave out device");
+  auto device = select_device(requested);
+  const auto& choices = device_choices();
+  const auto found = std::find_if(choices.begin(), choices.end(),
+                                  [&](const Choice& choice) { return choice.id == device.name; });
+  if (found == choices.end()) {
+    std::vector<std::string> ids;
+    for (const auto& choice : choices) ids.push_back(choice.id);
+    throw CliError(2, "this computer has no device '" + requested + "'", "use " + joined(ids, " or "));
+  }
+  // A runner goes to the first GPU by itself. Another GPU is the only one its runner sees, because the video runners
+  // take no GPU number.
+  if (device.backend != "cpu" && device.index > 0) device.visible = found->uuid;
+  return device;
+}
+
+bool runs_on(const Precision& precision, const Device& device) {
+  std::error_code error;
+  return contains(precision.backends, device.backend) && architecture_fits(precision, device) != false &&
+         fs::is_regular_file(runner_binary(precision.runner, device.backend), error);
+}
+
 const Precision& select_precision(const Model& model, std::string_view tag, const Device& device,
                                   std::string_view display_id) {
   const auto preferred = default_precision(model, device.backend);
@@ -682,6 +814,11 @@ void check_phone_precision(const Model& model, const Precision& precision, const
 void check_architecture(const Model& model, const Precision& precision, const Device& device,
                         std::string_view display_id) {
   check_phone_precision(model, precision, device, display_id);
+  if (!runner_installed(precision.runner, device.backend, device.phone)) {
+    throw CliError(2, std::string(display_id) + ":" + precision.tag + " cannot run here: this installation has no " +
+                          precision.runner + " runner",
+                   "see what runs here with: multimodal list --all");
+  }
   const bool cuda = device.backend == "cuda" && precision.cuda_min_compute_capability.has_value();
   const bool rocm = device.backend == "rocm" && !precision.rocm_gfx.empty();
   if (!cuda && !rocm) return;
@@ -802,6 +939,11 @@ json system_info(const Device& device, const fs::path& home) {
     result["device"]["name"] = hardware_name(device);
     if (const auto memory = gpu_memory(device)) result["device"]["memory_gb"] = gb(memory->total * gib_in_gb * 1e9);
     if (const auto ram = total_ram()) result["ram_gb"] = gb(static_cast<double>(ram));
+    for (const auto& choice : device_choices()) {
+      json one = {{"id", choice.id}, {"name", choice.name}};
+      if (choice.memory_gb > 0) one["memory_gb"] = gb(choice.memory_gb * gib_in_gb * 1e9);
+      result["devices"].push_back(std::move(one));
+    }
     return result;
   }();
   auto result = hardware;

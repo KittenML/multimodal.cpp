@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""Convert the pinned NVIDIA Nemotron 3.5 ASR streaming checkpoint to F32 GGUF, bit for bit (no dependencies).
+"""Convert the pinned NVIDIA Nemotron 3.5 ASR streaming checkpoint to GGUF.
 
-  convert_nemotron_asr_gguf.py ASSETS OUT.gguf
+  convert_nemotron_asr_gguf.py ASSETS OUT.gguf [--precision f32|f16|bf16|q8_0]
 ASSETS holds config.json, processor_config.json, tokenizer.json and model.safetensors.
+
+f32 copies every tensor bit for bit and needs no dependencies; the others need numpy. Norms and biases stay F32.
+f16 and bf16 store the matrices in that type. q8_0 stores the linear and LSTM matrices in Q8_0 and keeps the
+pointwise convolutions in F16, as the publisher's converter does (Q8_0 there can turn speech into blank runs).
+Convolution kernels and the token embedding are F16 in every converted pack: ggml has no other kernel for them.
 """
 import argparse
 import hashlib
@@ -11,9 +16,11 @@ import math
 import struct
 from pathlib import Path
 
-from safetensors_to_gguf import ALIGN, string, tensors, write_gguf
+from safetensors_to_gguf import ALIGN, TYPES, string, tensors, write_gguf
 
 CONVERTER_VERSION = "1"
+PRECISIONS = ("f32", "f16", "bf16", "q8_0")
+GGML_TYPES = {**TYPES, "F16": 1, "Q8_0": 8}
 PUBLISHER = "nvidia/nemotron-3.5-asr-streaming-0.6b"
 REVISION = "ea30d66debe3740a08b573244286791d423d6b3e"
 CHECKPOINT_SHA256 = "9eebdd6590289cb3030f310858f3df93256600a800a3e8200c5993d5f967e174"
@@ -41,7 +48,60 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def convert(assets, output):
+def stored_type(name, shape, precision):
+    """The GGUF type of one tensor in a pack of the given precision."""
+    if precision == "f32" or len(shape) < 2 or not (name.endswith(".weight") or name.startswith("decoder.lstm.weight_")):
+        return "F32"
+    if "depthwise_conv" in name or "subsampling.conv_in" in name or "embedding" in name or (
+            "subsampling" in name and "pointwise_conv" in name):
+        return "F16"
+    if precision == "q8_0" and "pointwise_conv" in name:
+        return "F16"
+    return precision.upper()
+
+
+def encode(values, dtype, row):
+    """F32 values as the bytes ggml reads for dtype; row is the length of the tensor's first ggml dimension."""
+    import numpy as np
+    if dtype == "F16":
+        return values.astype("<f2").tobytes()
+    if dtype == "BF16":  # round to nearest even, as ggml does
+        bits = values.view("<u4")
+        return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype("<u2").tobytes()
+    # Q8_0: per 32 values an F16 scale, then int8, as ggml's quantize_row_q8_0_ref.
+    if row % 32:
+        raise ValueError(f"Q8_0 needs rows of a multiple of 32, not {row}")
+    blocks = values.reshape(-1, 32)
+    scale = np.abs(blocks).max(axis=1) / np.float32(127)
+    inverse = np.divide(np.float32(1), scale, out=np.zeros_like(scale), where=scale != 0)
+    out = np.empty(len(blocks), dtype=[("d", "<f2"), ("q", "i1", 32)])
+    out["d"] = scale
+    scaled = (blocks * inverse[:, None]).astype(np.float64)
+    out["q"] = np.sign(scaled) * np.floor(np.abs(scaled) + 0.5)  # halves away from zero, as roundf
+    return out.tobytes()
+
+
+def retype(chosen, precision, scratch):
+    """The tensors in their stored types; converted bytes go to the scratch file."""
+    import numpy as np
+    result, offset = [], 0
+    with scratch.open("wb") as out:
+        for name, spec, shard, base in chosen:
+            dtype = stored_type(name, spec["shape"], precision)
+            if dtype == "F32":
+                result.append((name, spec, shard, base))
+                continue
+            begin, end = spec["data_offsets"]
+            values = np.fromfile(shard, "<f4", (end - begin) // 4, offset=base + begin)
+            data = encode(values, dtype, spec["shape"][-1])
+            out.write(data)
+            result.append((name, {"dtype": dtype, "shape": spec["shape"], "data_offsets": [offset, offset + len(data)]},
+                           scratch, 0))
+            offset += len(data)
+    return result
+
+
+def convert(assets, output, precision="f32"):
     config = json.loads((assets / "config.json").read_text())
     processor = json.loads((assets / "processor_config.json").read_text(encoding="utf-8"))
     tokenizer = json.loads((assets / "tokenizer.json").read_text(encoding="utf-8"))
@@ -94,7 +154,14 @@ def convert(assets, output):
         strings("nemotron_asr.languages", names),
         ints("nemotron_asr.language_prompts", [languages[name] for name in names]),
     ]
-    write_gguf(output, chosen, metadata)
+    if precision == "f32":
+        write_gguf(output, chosen, metadata)
+    else:
+        scratch = output.with_suffix(".scratch")
+        try:
+            write_gguf(output, retype(chosen, precision, scratch), metadata, GGML_TYPES)
+        finally:
+            scratch.unlink(missing_ok=True)
     print(f"SHA-256 {sha256(output)}  {output}")
 
 
@@ -102,9 +169,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("assets", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--precision", choices=PRECISIONS, default="f32")
     args = parser.parse_args()
     try:
-        convert(args.assets, args.output)
+        convert(args.assets, args.output, args.precision)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"{error}\n")
 

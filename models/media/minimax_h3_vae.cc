@@ -28,7 +28,9 @@ size_t patch_count(size_t height, size_t width) {
 ggml_tensor* affine(ggml_context* context, ggml_tensor* input, const MiniMaxH3ImageLinearWeights& weights) {
   // All rows of all tiles in one product.
   auto* rows = input->ne[2] == 1 ? input : ggml_reshape_2d(context, input, input->ne[0], input->ne[1] * input->ne[2]);
-  auto* result = ggml_add(context, ggml_mul_mat(context, weights.weight, rows), weights.bias);
+  auto* product = ggml_mul_mat(context, weights.weight, rows);
+  if (weights.weight->type == GGML_TYPE_F16) ggml_prec_set_acc(product, GGML_PREC_F16);  // see minimax_h3_vae_decode()
+  auto* result = ggml_add(context, product, weights.bias);
   return input->ne[2] == 1 ? result : ggml_reshape_3d(context, result, result->ne[0], input->ne[1], input->ne[2]);
 }
 
@@ -57,6 +59,22 @@ ggml_tensor* attention(ggml_context* context, ggml_tensor* input, ggml_tensor* c
     auto* norm = ggml_rms_norm(context, project(params), kNormEpsilon);
     return ggml_cont(context, ggml_permute(context, rotate(context, norm, cosine, sine), 0, 2, 1, 3));
   };
+  if (weights.query.weight->type == GGML_TYPE_F16) {
+    // The kernel adds up values in FP16, each times a weight of at most 1/8: divided by 256 the sum of a tile stays in range.
+    constexpr float kDivisor = 256;
+    const auto by_head = [&](ggml_tensor* heads, ggml_type type) {
+      return ggml_permute(context, heads->type == type ? heads : ggml_cast(context, heads, type), 0, 2, 1, 3);
+    };
+    const auto rotated = [&](const auto& params) {
+      return rotate(context, ggml_rms_norm(context, project(params), kNormEpsilon), cosine, sine);
+    };
+    auto* values = ggml_scale(context, project(weights.value), 1 / kDivisor);
+    auto* attended = ggml_flash_attn_ext(context, by_head(rotated(weights.query), GGML_TYPE_F32), by_head(rotated(weights.key), GGML_TYPE_F16),
+                                         by_head(values, GGML_TYPE_F16), nullptr, 1.0f / std::sqrt(float(kHeadWidth)), 0.0f, 0.0f);
+    ggml_prec_set_acc(attended, GGML_PREC_F32);
+    return affine(context, ggml_reshape_3d(context, ggml_scale(context, attended, kDivisor), kHeadWidth * kHeads, tokens, tiles),
+                  weights.attention_output);
+  }
   auto* query = positioned(weights.query);
   auto* key = positioned(weights.key);
   auto* value = ggml_cont(context, ggml_permute(context, project(weights.value), 1, 2, 0, 3));
@@ -107,13 +125,17 @@ ggml_tensor* minimax_h3_vae_decode(ggml_context* context,
                                   ggml_tensor* zero_token,
                                   ggml_tensor* cosine,
                                   ggml_tensor* sine,
-                                  const MiniMaxH3VaeDecoderWeights& weights) {
+                                  const MiniMaxH3VaeDecoderWeights& weights,
+                                  bool short_sums) {
   auto* projected = affine(context, affine(context, latent, weights.post_quant), weights.input_projection);
   const auto tiles = latent->ne[2];
   auto* extra = ggml_concat(context, weights.register_tokens, zero_token, 1);
   if (tiles > 1) extra = ggml_repeat_4d(context, extra, extra->ne[0], extra->ne[1], tiles, 1);
   auto* hidden = ggml_concat(context, projected, extra, 1);
-  for (const auto& block : weights.blocks) {
+  for (auto block : weights.blocks) {
+    if (short_sums)
+      for (auto* linear : {&block.query, &block.key, &block.value, &block.attention_output, &block.ff_input, &block.ff_output})
+        linear->weight = ggml_cast(context, linear->weight, GGML_TYPE_F16);
     auto* attended = attention(context, normalize(context, hidden, block.attention_norm), cosine, sine, block);
     hidden = ggml_add(context, hidden, ggml_mul(context, attended, block.attention_scale));
     auto* features = feed_forward(context, normalize(context, hidden, block.ff_norm), block);

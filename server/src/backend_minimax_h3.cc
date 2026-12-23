@@ -76,6 +76,7 @@ class MiniMaxH3Backend final : public Backend {
   std::string kind() const override { return "image"; }
   json info() const override { return {{"backend", "minimax-h3-image"}, {"task", "image"}, {"reference_image", true}, {"ordered_references", true}}; }
   json stats() override { return json::object(); }
+  void share_device(bool shared) override { runtime_.share_device(shared); }
 
   Error start_media(MediaParams&& request, std::shared_ptr<Sink> sink, uint64_t* handle) override {
     auto settings = defaults_;
@@ -92,7 +93,9 @@ class MiniMaxH3Backend final : public Backend {
     if (!request.reference.empty()) request.image_references.push_back(std::move(request.reference));
     if (request.image_references.size() > 2) return invalid("image", "MiniMax-H3-Image accepts up to two references");
     return worker_.submit(request.deadline_ns, std::move(sink),
-                          [this, p = std::move(request), settings = std::move(settings)]() { return run(p, settings); }, handle);
+                          [this, p = std::move(request), settings = std::move(settings)]() mutable {
+                            return worker_.images(p.count, settings, [&] { return run(p, settings); });
+                          }, handle);
   }
 
   void cancel(uint64_t handle, int reason) override { worker_.cancel(handle, reason); }

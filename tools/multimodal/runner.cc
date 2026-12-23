@@ -223,7 +223,7 @@ bool memory_failure(std::string_view text) {
     return mentions(text, "out of memory") || mentions(text, "out_of_memory") ||
            mentions(text, "failed to allocate") || mentions(text, "does not fit") || mentions(text, "bad_alloc") ||
            mentions(text, "cannot allocate memory") || mentions(text, "could not map") ||
-           mentions(text, "not enough memory or address space");
+           mentions(text, "resource allocation failed") || mentions(text, "not enough memory or address space");
 }
 
 std::string missing_library(std::string_view line) {
@@ -284,7 +284,9 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
         message += exit_detail;
     }
     const auto text = lower(message);
-    const bool oom = memory_failure(text);
+    // The error that names a failed load often leaves out why: only an earlier line of the log says that memory ran out.
+    const bool oom = memory_failure(text) || (loading && runner_out_of_memory(log));
+    if (oom && !mentions(text, "memory")) message += ": out of memory";
     std::string hint;
     if (const auto library = missing_library(message); !library.empty()) {
         hint = "restore the missing runtime library " + library + " beside the runner";
@@ -301,7 +303,7 @@ RunnerError describe_failure(const fs::path& log, std::string_view model, bool l
     } else if (mentions(text, "unsupported type combination")) {
         hint = "the runner crashed while converting weight tensors; try the default precision or --device cpu";
     } else if (oom) {
-        hint = "free device memory or choose a smaller precision";
+        hint = "free device memory, for example by unloading idle models, or choose a smaller precision";
     } else if (exit_detail.starts_with(" (signal ") || exit_detail.starts_with(" (Windows exception ")) {
         hint = "the runner crashed" + std::string(exit_detail) + "; see the runner log for the failing backend operation";
     } else {
@@ -671,6 +673,11 @@ fs::path frontend_prefix() {
     return (exe.parent_path() / MM_INSTALL_PREFIX_RELATIVE_DIR).lexically_normal();
 }
 
+static fs::path runners_dir() {
+    const auto dev = env_path("MULTIMODAL_RUNNER_DIR");
+    return dev.empty() ? frontend_prefix() / MM_INSTALL_LIBEXEC_DIR / "multimodal" : fs::absolute(dev);
+}
+
 fs::path runner_binary(const std::string& runner, const std::string& backend) {
     if (runner.empty() || runner == "." || runner == ".." ||
         runner.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != std::string::npos) {
@@ -684,8 +691,7 @@ fs::path runner_binary(const std::string& runner, const std::string& backend) {
 #else
     constexpr auto binary = "multimodal-server";
 #endif
-    const auto dev = env_path("MULTIMODAL_RUNNER_DIR");
-    const auto dir = dev.empty() ? frontend_prefix() / MM_INSTALL_LIBEXEC_DIR / "multimodal" : fs::absolute(dev);
+    const auto dir = runners_dir();
     if (backend == "cpu") {
         const auto companion = dir / (runner + "-cpu") / binary;
         if (fs::is_regular_file(companion)) return companion;
@@ -695,7 +701,13 @@ fs::path runner_binary(const std::string& runner, const std::string& backend) {
         if (fs::is_regular_file(specific)) return specific;
     }
     const auto legacy = dir / runner / binary;
-    return dev.empty() || fs::is_regular_file(legacy) ? legacy : dir / binary;
+    return env_path("MULTIMODAL_RUNNER_DIR").empty() || fs::is_regular_file(legacy) ? legacy : dir / binary;
+}
+
+bool runner_installed(const std::string& runner, const std::string& backend, const std::string& phone) {
+    std::error_code error;
+    return !phone.empty() || fs::is_regular_file(runner_binary(runner, backend), error) ||
+           !fs::is_directory(runners_dir(), error);
 }
 
 bool ffmpeg_available(const fs::path& path) {
@@ -874,7 +886,8 @@ bool runner_out_of_memory(const fs::path& path, std::uintmax_t from) {
     log.seekg(static_cast<std::streamoff>(from));
     for (std::string line; std::getline(log, line);) {
         const auto text = lower(line);
-        for (const std::string_view sign : {"out of memory", "failed to allocate", "cannot allocate memory", "bad_alloc"})
+        for (const std::string_view sign : {"out of memory", "failed to allocate", "cannot allocate memory", "bad_alloc",
+                                            "resource allocation failed"})
             if (mentions(text, sign)) return true;
     }
     return false;

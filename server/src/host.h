@@ -74,6 +74,11 @@ struct TtsParams {
 Error split_marks(const std::string& text, std::string voice, std::vector<AudioPiece>* parts, std::vector<double>* pauses,
                   std::vector<std::string>* voices);
 
+// Cuts every part longer than `limit` bytes where a sentence ends, else after a comma or between two words, for a model
+// that reads only so much at once. It takes and fills the vectors of split_marks(); a text that fits stays as it is.
+void split_long(const std::string& text, size_t limit, const std::string& voice, std::vector<AudioPiece>* parts,
+                std::vector<double>* pauses, std::vector<std::string>* voices);
+
 class VoiceDetector;
 
 struct AsrParams {
@@ -105,6 +110,7 @@ struct MediaParams {
   double audio_start_time = 0;
   std::vector<std::string> image_references;
   json settings;
+  int count = 1;  // the images of one request ("n")
   int64_t deadline_ns = 0;
 };
 #endif
@@ -125,6 +131,9 @@ class Backend {
   virtual Error start_media(MediaParams&&, std::shared_ptr<Sink>, uint64_t* handle);
 #endif
   virtual void cancel(uint64_t handle, int reason) = 0;  // reason: 0 client, 1 deadline, 2 shutdown
+  // Whether another process has a model on the same device, or loads one. A model that holds more device memory than it needs
+  // gives it back before this returns.
+  virtual void share_device(bool /*shared*/) {}
   // Incremental text sessions (WebSocket).
   virtual bool supports_sessions() const { return false; }
   virtual Error session_open(const TtsParams&, std::shared_ptr<Sink>, uint64_t* handle);
@@ -187,6 +196,7 @@ class Host {
   Error session_commit(uint64_t id);
   Error session_done(uint64_t id);
   void cancel(uint64_t id, int reason = 0);
+  void share_device(bool shared);
 
   // Drain: stop admitting; wait up to timeout for in-flight + queued to finish; cancel the rest.
   int drain(int timeout_ms, const std::atomic<bool>& stop);

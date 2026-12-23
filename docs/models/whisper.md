@@ -101,7 +101,7 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Translation
 
-Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language.
+Save a Spanish recording as `spanish.wav` to request English output. Turbo can return the original language, so the web page does not offer translation.
 
 ```sh
 multimodal run whisper-large-v3-turbo spanish.wav --language es --task translate
@@ -124,6 +124,14 @@ multimodal run whisper-large-v3-turbo:q8_0 speech.wav
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=whisper-large-v3-turbo:q8_0 -F file=@speech.wav -F response_format=text
+```
+
+### CPU threads
+
+On a Linux x86-64 CPU with more than 4 cores, Whisper uses up to one thread per core while nothing else runs, and gives threads back when other programs need the CPU. On Intel CPUs with fast and slow cores it uses about three quarters of the cores, or 4 threads if there are fewer than 16 cores. The CPU limit of a container or service also limits the threads, but not below 4. On Windows, macOS and Linux Arm computers it uses 4 threads. `--threads` sets a fixed number instead.
+
+```sh
+multimodal run whisper-large-v3-turbo speech.wav --device cpu --threads 8
 ```
 
 ### Word timestamps

@@ -40,10 +40,32 @@ class BufferedMediaQueue {
     for (auto& work : queue_) if (work.id == id) work.cancel(code);
   }
 
-  // Tells the client of the running request how many of its steps are finished.
+  // Tells the client of the running request how many of its steps are finished, counted over all of its images.
   void progress(int step, int steps) {
     std::lock_guard lock(mu_);
-    if (current_) current_->sink->on_event({{"type", "progress"}, {"step", step}, {"steps", steps}});
+    if (current_)
+      current_->sink->on_event({{"type", "progress"}, {"step", current_->image * steps + step}, {"steps", current_->images * steps}});
+  }
+
+  // For run(): the `count` images of its request, made one after the other by make(), which reads the seed in `settings`.
+  // Each image gets the next seed. The reply is the first image's, and its "data" lists every image with its seed.
+  json images(int count, json& settings, const std::function<json()>& make) {
+    const auto first = settings.at("seed").get<uint64_t>();
+    json reply, data = json::array();
+    for (int index = 0; index < count; ++index) {
+      {
+        std::lock_guard lock(mu_);
+        current_->image = index;
+        current_->images = count;
+      }
+      const auto seed = (first + index) & uint64_t(INT64_MAX);  // stays a seed that a request may send
+      settings["seed"] = seed;
+      auto one = make();
+      data.push_back({{"b64_json", one.at("image_b64")}, {"seed", seed}});
+      if (index == 0) reply = std::move(one);
+    }
+    reply["data"] = std::move(data);
+    return reply;
   }
 
   void interrupt_if_cancelled() {
@@ -81,6 +103,7 @@ class BufferedMediaQueue {
     std::shared_ptr<Sink> sink;
     std::function<json()> run;
     std::shared_ptr<Ahead> ahead;
+    int image = 0, images = 1;  // the image being made, of how many
 
     void cancel(int code) {
       cancelled = code;

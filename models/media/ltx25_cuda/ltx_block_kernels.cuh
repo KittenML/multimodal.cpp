@@ -270,6 +270,7 @@ __global__ __launch_bounds__(kGemmMaxThreads, 1) void ltx_gemm(const WStage* __r
 #else
     // Thread t copies the 16 bytes number t and t + 256 of each operand; four warps copy what is left, 1024 bytes of X
     // and 512 of each part of W. With fixed offsets: computed addresses were a quarter of the loop's instructions.
+    static_assert(sizeof(WStage) == 8192 + 512 && sizeof(XStage) == 8192 + 1024);
     const bool two = PARTS > 1 && m0 + 128 < M;
     auto load = [&](int k) {
         const uint32_t dw = sh(&s.s.w[k % ST]) + tid * 16, dx = sh(&s.s.x[k % ST]) + tid * 16;
