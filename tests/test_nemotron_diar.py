@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import io
 import json
+import urllib.error
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -85,6 +86,12 @@ def main():
         pcm = source.readframes(source.getnframes())
     if hashlib.sha256(pcm).hexdigest() != PCM_SHA256:
         parser.exit(1, "not the documented sample\n")
+
+    try:  # vad would send the recording in parts, and each part would number its speakers again
+        upload(args.url, audio, vad="true")
+        raise AssertionError("vad was accepted")
+    except urllib.error.HTTPError as error:
+        assert error.code == 400, error.code
 
     answer = json.loads(upload(args.url, audio))
     segments = [turn(s) for s in answer["segments"]]

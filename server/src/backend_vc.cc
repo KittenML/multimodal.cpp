@@ -430,6 +430,10 @@ class VcBackend final : public Backend {
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
                          "this model does not support the Whisper decoding options", "beam_size");
     const bool speech_only = p.vad.value_or(false);
+    // A diarizer finds speech itself and must hear a recording whole: cut into parts, it loses who is who.
+    if (speech_only && plugin_ == "nemotron-3-diarization")
+      return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter", "this model finds speech itself: leave vad off",
+                         "vad");
     // Whisper can also look for speech itself, with the load option vad_model.
     if (p.vad && !speech_only && plugin_ == "whisper-turbo") p.control["vad"] = false;
     auto req = std::make_shared<Req>();
