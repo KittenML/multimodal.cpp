@@ -127,11 +127,6 @@ fs::path new_file(const Tool& tool, const std::string& wanted) {
   return path;
 }
 
-std::string utf8(const fs::path& path) {
-  const auto text = path.u8string();
-  return {text.begin(), text.end()};
-}
-
 // Runs one tool. `wanted` is asked again and again meanwhile, and a call that is no longer wanted is stopped.
 std::pair<bool, std::string> call_tool(const Catalog& catalog, const fs::path& home, const fs::path& files, const Tool& tool,
                                        const json& input, const std::function<bool()>& wanted) {

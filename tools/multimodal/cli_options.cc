@@ -53,6 +53,11 @@ std::filesystem::path utf8_path(std::string_view value) {
   return fs::path(std::u8string(value.begin(), value.end()));
 }
 
+std::string utf8(const fs::path& path) {
+  const auto text = path.u8string();
+  return {text.begin(), text.end()};
+}
+
 void check_cpu() {
 #ifdef MM_REQUIRE_AVX2
 #ifdef _MSC_VER
@@ -422,7 +427,8 @@ CliOptions parse_cli(int argc, char** argv) {
     else if (run && !has_positional) {
       options.positional = std::move(arg);
       has_positional = true;
-    } else usage("unexpected argument '" + arg + "'");
+    } else if (run) options.more.push_back(std::move(arg));
+    else usage("unexpected argument '" + arg + "'");
   }
   if ((model_command || stop) && options.model.empty() && !options.help) usage("missing model for " + options.command);
   if (options.command == "show" && options.model.find(':') != std::string::npos) usage("show expects a model name");
