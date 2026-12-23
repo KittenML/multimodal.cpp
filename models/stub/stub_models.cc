@@ -332,6 +332,7 @@ struct AsrJob {
   bool chinese = false;  // the prompt "chinese" gives two Chinese segments, the second one cut inside a character
   bool silent = false;  // the prompt "silence" stands for a recording without speech
   bool early = false;   // with the prompt "early", live audio gets some text before its end
+  bool slow = false;    // the prompt "slow" takes half a second
   uint64_t id = 0;
   int32_t input = 0;
   int32_t rate = 16000;
@@ -432,6 +433,7 @@ class StubAsr final : public vc::ModelInstance {
     job->chinese = p.prompt && std::string_view(p.prompt) == "chinese";
     job->silent = p.prompt && std::string_view(p.prompt) == "silence";
     job->early = p.prompt && std::string_view(p.prompt) == "early";
+    job->slow = p.prompt && std::string_view(p.prompt) == "slow";
     std::lock_guard<std::mutex> lk(mu_);
     jobs_[h.id] = job;
     return job;
@@ -445,6 +447,7 @@ class StubAsr final : public vc::ModelInstance {
       sink_->publish(job->id, done_event(MM_ERR_CANCELLED));
       return;
     }
+    if (job->slow) std::this_thread::sleep_for(std::chrono::milliseconds(500));
     const uint64_t samples = job->input == MM_AUDIO_IN_PCM_F32   ? job->bytes / 4
                              : job->input == MM_AUDIO_IN_PCM_S16 ? job->bytes / 2
                                                                  : job->bytes;
