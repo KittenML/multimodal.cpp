@@ -348,11 +348,23 @@ class Instance final : public vc::ModelInstance {
       // pick first, and every other step is the recordings' own while they wait, so neither can starve the other.
       int chunk = 0;
       batch.clear();
+      // A request keeps its place in the caches until it ends, so a recording starts only while fewer than a full batch
+      // have one. The first recording always may.
+      int places = 0, recordings = 0;
+      for (const auto& job : jobs_) {
+        places += job->slot >= 0;
+        recordings += job->slot >= 0 && !job->stream;
+      }
       for (const bool live : {!recordings_turn, recordings_turn}) {
         if (recordings_turn && live && !batch.empty()) break;
         for (const auto& job : jobs_) {
           const int64_t ready = ready_frames(*job);
           if (job->stream != live || (chunk && job->chunk != chunk) || ready < (job->closed ? 1 : job->chunk)) continue;
+          if (!live && job->slot < 0) {
+            if (recordings > 0 && places >= batch_) continue;
+            ++places;
+            ++recordings;
+          }
           chunk = job->chunk;
           batch.push_back({job});
         }
@@ -382,7 +394,9 @@ class Instance final : public vc::ModelInstance {
         });
         int64_t open = std::numeric_limits<int64_t>::max(), closed = 0;  // chunks the step may or must cover
         size_t taken = 0;
-        for (; taken < std::min(batch.size(), static_cast<size_t>(batch_)); ++taken) {
+        // More requests at once than ever before need more of the card. Without that room they run as many as before.
+        const size_t most = batch.size() > widest_ && !model_.has_room() ? widest_ : static_cast<size_t>(batch_);
+        for (; taken < std::min(batch.size(), most); ++taken) {
           const Job& job = *batch[taken].job;
           const int64_t ready = ready_frames(job);
           const int64_t least = job.closed ? open : std::min(open, ready / chunk);
@@ -424,6 +438,7 @@ class Instance final : public vc::ModelInstance {
       if (!batch.empty()) {
         try {
           step(batch, chunk, chunks);
+          widest_ = std::max(widest_, batch.size());
         } catch (const std::exception& error) {
           const auto status = Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what());
           lock.lock();
@@ -642,6 +657,7 @@ class Instance final : public vc::ModelInstance {
   vc::EventSink* sink_;
   mm_nemotron::Model model_;
   const int batch_;
+  size_t widest_ = 1;  // most requests in one step so far; worker thread only
   std::mutex mutex_;
   std::condition_variable ready_;
   std::list<std::shared_ptr<Job>> jobs_;
