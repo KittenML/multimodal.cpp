@@ -62,9 +62,11 @@ def live(port, audio, step, last="input_audio.done", **session):
             pass
         send(1, json.dumps({"type": "session.config", "session": {
             "model": "stub-asr", "timestamp_granularities": ["segment"], **session}}).encode())
+        events = []
         for at in range(0, len(audio), step):
             send(2, audio[at:at + step].tobytes())
-        events = []
+            while session.get("prompt") == "early" and not any("delta" in event for event in events):
+                events.append(json.loads(frame(stream)[1]))
         if last == "cancel":  # when the first part is over
             while not events or events[-1]["type"] != "transcript.text.snapshot":
                 events.append(json.loads(frame(stream)[1]))
@@ -108,6 +110,10 @@ def check_live(port):
         refused = live(port, silence, step, prompt="busy")[-1]
         assert refused["type"] == "error" and refused["error"]["message"] == "too many requests", refused
     assert live(port, silence[:16000], 1600)[-1]["text"] == parts(16000)[0], "the cancelled session is over"
+    # A model that takes 40 seconds gets shorter parts too, unless it shows text while the audio comes.
+    assert live(port, silence, 1600, model="stub-long")[-1]["text"].startswith(texts[0] + " ")
+    shown = live(port, silence, 1600, model="stub-long", prompt="early")
+    assert shown[-1]["text"] == " ".join(parts(400000, 323200)), shown
 
 
 def check_memory(port, process):
@@ -129,8 +135,10 @@ def main(server):
         port = probe.getsockname()[1]
     with tempfile.TemporaryDirectory() as folder:
         config = Path(folder) / "server.json"
-        config.write_text(json.dumps({"engines": {"default": {"device_kind": "cpu"}},
-                                      "models": [{"name": "stub-asr", "backend": "multimodal", "max_inflight": 1}]}))
+        config.write_text(json.dumps({"engines": {"default": {"device_kind": "cpu"}, "second": {"device_kind": "cpu"}},
+                                      "models": [{"name": "stub-asr", "backend": "multimodal", "max_inflight": 1},
+                                                 {"name": "stub-long", "plugin": "stub-asr", "backend": "multimodal",
+                                                  "engine": "second", "options": {"max_audio_s": 40}}]}))
         process = subprocess.Popen([server, "--config", config, "--host", "127.0.0.1", "--port", str(port)])
         try:
             for _ in range(100):
