@@ -32,3 +32,5 @@ const cohere = model("cohere-transcribe-2.0"), nemotron = model("nemotron-3.5-as
 for (const id of ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"]) assert.equal(model(id)[0].params.timestamps.values[0], "segment");
 assert.ok(textInPieces(...cohere, true, "segment") && !textInPieces(...cohere, true, "word"));
 assert.ok(textInPieces(...nemotron, true, "word")); // its words come with the pieces
+assert.ok(!textInPieces(...sounds, true)); // a model without the switch is asked for one answer: AST refuses pieces
+assert.ok(textInPieces(...tiny, true) && !textInPieces(...tiny, false));
