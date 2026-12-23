@@ -84,7 +84,7 @@ index c4afe80..42549a3 100644
      video_vae_ = std::make_shared<LTXVideoVAE>(runtime.vae_backend(),
                                                  video_vae_offload,
                                                  storage,
-@@ -965,6 +988,125 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+@@ -965,6 +988,130 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
      return true;
  }
  
@@ -173,6 +173,11 @@ index c4afe80..42549a3 100644
 +            token_scale.assign(scale.data(), scale.data() + scale.numel());
 +        }
 +        ltx25_request request{};
++        // Where the text encoder fits on the card in one piece (see prepare_conditions), the denoiser may use as much.
++        const size_t text = text_offload_ ? conditioner_->get_params_buffer_size() : 0;
++        if (text + runtime_->phase_staging_headroom_bytes() <= runtime_->phase_staging_budget_bytes()) {
++            request.other_phase = text;
++        }
 +        request.width = static_cast<int>(init_latent.shape()[0]);
 +        request.height = static_cast<int>(init_latent.shape()[1]);
 +        request.frames = static_cast<int>(init_latent.shape()[2]);
@@ -185,7 +190,7 @@ index c4afe80..42549a3 100644
 +        request.uncond = uncond.empty() ? nullptr : uncond.data();  // without guidance: one pass per step
 +        request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
 +        // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
-+        int status = ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
++        int status = !request.whole && ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
 +        if (status == 2) {
 +            // It may not fit because of what earlier clips left allocated (see the residency check in sample()).
 +            diffusion_->ltx.free_cache_ctx_and_buffer();

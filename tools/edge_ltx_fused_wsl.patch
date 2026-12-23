@@ -49,10 +49,10 @@ diff --git a/src/dit_models/pipelines/ltx2_pipeline.cpp b/src/dit_models/pipelin
          reason = "no audio";
      } else if (frozen_audio_) {
          reason = "audio conditioning";
-@@ -1089,7 +1099,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
-         request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
+@@ -1094,7 +1104,7 @@ bool LTX2Pipeline::begin_fused_dit(const sd::Tensor<float>& init_latent,
+         request.whole = parts_kept_ && ltx25_dit_weights(fused_dit_.get()) == GGML_TYPE_BF16;
          // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
-         int status = ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
+         int status = !request.whole && ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
 -        if (status == 2) {
 +        if (status == 2 || status == 3) {
              // It may not fit because of what earlier clips left allocated (see the residency check in sample()).
