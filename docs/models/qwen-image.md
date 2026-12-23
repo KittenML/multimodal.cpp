@@ -100,3 +100,25 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 ## Precision and memory
 
 BF16 is the default and uses about 34 GB of disk. The ready precisions share a text encoder, VAE and tokenizer. On NVIDIA GPUs, budget about 18 GB of GPU memory for BF16 generation and 23 GB for editing one image at 1024x1024. On AMD GPUs, a 16 GB card is enough. When the whole model does not fit, the transformer stays in system memory (about 16 GB of it), and 1024x1024 generation needs about 5 GB of GPU memory and editing one image about 9 GB. On Apple silicon, Q8_0 (the default there) and Q4_K run on Metal and the CPU; Metal reads the transformer blocks from the mapped file, so a 16 GB Mac is enough. Q8_0 downloads about 25 GB and Q4_K about 20 GB. See `multimodal show qwen-image-2.1` for available precisions. For conversion and runtime builds, see [Build from source](../build.md#development-builds).
+
+## Turbo
+
+[Qwen Image 2.1 Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo) is the publisher's 8-step version of this model, under the same licence. It takes the same requests and settings. By default it runs 8 steps on the checkpoint's own noise schedule with guidance 1. Another `steps` value uses evenly spaced steps instead, and `sigmas` replaces the schedule; neither is shifted. It runs on Linux CPU and CUDA.
+
+```sh
+multimodal pull qwen-image-2.1-turbo
+multimodal serve
+```
+
+```sh
+multimodal run qwen-image-2.1-turbo 'A red kite over a grassy field' --size 1024x1024 --seed 42 -o kite.png
+```
+
+```sh
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen-image-2.1-turbo","prompt":"A red kite over a grassy field","size":"1024x1024","seed":42}' \
+  | jq -er .image_b64 | base64 -d > kite.png
+```
+
+BF16 is the default. Turbo uses the text encoder, VAE and tokenizer of Qwen Image 2.1, so beside an installed Qwen Image 2.1 it adds only its transformer: about 14 GB in BF16 or F16, 28 GB in F32, 8 GB in Q8_0 and 4 GB in Q4_K. Q8_0 and Q4_K run on the CPU.
