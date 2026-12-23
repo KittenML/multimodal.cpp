@@ -54,9 +54,8 @@
       }
     },
     "bf16": {
-      "backends": ["cpu", "cuda"],
+      "backends": ["cuda"],
       "default_on": [],
-      "cpu_platforms": ["linux-x86_64"],
       "backend_platforms": {"cuda": ["linux-x86_64"]},
       "files": ["Nemotron-3.5-ASR-Streaming-GGUF/nemotron-3.5-asr-streaming-0.6b-bf16.gguf"],
       "memory_gb": 0,

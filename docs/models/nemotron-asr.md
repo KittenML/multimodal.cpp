@@ -109,10 +109,10 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64, on a CPU or with CUDA; `q8_0` runs on the CPU only.
+Available tags are `f32` (default), `f16`, `bf16` and `q8_0`. It runs on Linux x86-64: `f32` and `f16` on a CPU or with CUDA, `bf16` with CUDA only, `q8_0` on the CPU only. The CUDA package needs `--device cpu` for `q8_0`.
 
 ```sh
-multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav
+multimodal run nemotron-3.5-asr-streaming:q8_0 speech.wav --device cpu
 ```
 
 | Tag | Download | What it stores |
