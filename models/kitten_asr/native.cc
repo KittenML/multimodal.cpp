@@ -204,6 +204,7 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
   }
   if (const auto count = thread_count(options, "threads_batch")) params.n_threads_batch = count;
   params.use_gpu = device_kind != MM_DEVICE_CPU;
+  if (device_kind == MM_DEVICE_METAL) parallel_chunks_ = 1;  // not measured there yet
   params.audio_window = 0;  // The pinned publisher uses whole-clip SDPA for one clip.
   const auto decoder_utf8 = decoder.u8string();
   const auto encoder_utf8 = encoder.u8string();
@@ -234,7 +235,7 @@ Runtime::Runtime(const mm_model_desc& desc, std::string_view model, int32_t devi
 }
 
 json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, const std::string& hint,
-                                const std::string& prompt, double max_chunk_sec,
+                                const std::string& prompt, double max_chunk_sec, int32_t parallel_chunks,
                                 const std::function<bool()>& cancelled, int64_t stream_id,
                                 const std::function<void(const std::string&)>& partial,
                                 std::vector<int32_t>* stream_draft) const {
@@ -342,10 +343,46 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
 
   const size_t chunk_size = max_chunk_sec > 0 ? size_t(max_chunk_sec * kSampleRate) : input->size();
   if (input->size() <= chunk_size) return infer(0, input->size());
-  for (size_t start = 0; start < input->size();) {
+  std::vector<std::pair<size_t, size_t>> chunks;
+  for (size_t start = 0; start < input->size(); start = chunks.back().second) {
     const size_t remaining = input->size() - start;
-    const size_t end = remaining <= chunk_size ? input->size() : quiet_boundary(*input, start, start + chunk_size);
-    auto part = infer(start, end);
+    chunks.emplace_back(start, remaining <= chunk_size ? input->size() : quiet_boundary(*input, start, start + chunk_size));
+  }
+
+  // Advance several chunks in every decode step, unless the caller wants each chunk's text while it grows.
+  std::vector<json::Value> parts;
+  if (!parallel_chunks) parallel_chunks = parallel_chunks_;
+  if (parallel_chunks > 1 && !partial) {
+    std::vector<const float*> samples;
+    std::vector<int32_t> counts;
+    for (const auto& [start, end] : chunks) {
+      samples.push_back(input->data() + start);
+      counts.push_back(static_cast<int32_t>(end - start));
+    }
+    if (counts.back() < kMinimumSamples) {  // only the last chunk can be this short
+      padded.assign(samples.back(), samples.back() + counts.back());
+      padded.resize(kMinimumSamples, 0.0f);
+      samples.back() = padded.data();
+      counts.back() = kMinimumSamples;
+    }
+    const std::vector<int32_t> budgets(chunks.size(), kMaxNewTokens);
+    std::vector<kasr_result> results(chunks.size());
+    const auto proceed = [](const int32_t*, int32_t, void* user) -> int32_t {
+      return !(*static_cast<const std::function<bool()>*>(user))();
+    };
+    if (kasr_transcribe_batch_progress(engine_.get(), static_cast<int32_t>(chunks.size()), samples.data(),
+                                       counts.data(), head.c_str(), tail.c_str(), budgets.data(), parallel_chunks,
+                                       proceed, const_cast<std::function<bool()>*>(&cancelled), results.data())) {
+      for (const auto& result : results)
+        parts.push_back(result.finish == 2 ? decode_error("KittenASR decoder context exhausted")
+                                           : decode_result(result.text ? result.text : "", *language, prompt, enriched_));
+    } else if (!cancelled()) {
+      // Most often the memory for several chunks is missing. One chunk at a time needs none on top.
+      std::fprintf(stderr, "KittenASR decodes this upload one chunk at a time: %s\n", kasr_last_error());
+    }
+  }
+  for (size_t i = 0; i < chunks.size(); ++i) {
+    auto part = parts.empty() ? infer(chunks[i].first, chunks[i].second) : std::move(parts[i]);
     if (part.get("error")) return part;
     stitched += part.string_or(enriched_ ? "enrich_text" : "text", "");
     const auto current_language = part.string_or("language", "");
@@ -354,7 +391,6 @@ json::Value Runtime::transcribe(const std::vector<float>& pcm, int32_t rate, con
       detected += current_language;
       previous_language = current_language;
     }
-    start = end;
   }
   return transcription_result(stitched, detected, prompt, enriched_);
 }

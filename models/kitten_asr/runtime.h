@@ -19,8 +19,9 @@ class Runtime {
   Runtime(const mm_model_desc& desc, std::string_view model, int32_t device_kind, bool enriched,
           const json::Value& options);
 
+  // parallel_chunks 0 takes the device's default.
   json::Value transcribe(const std::vector<float>& pcm, int32_t rate, const std::string& language,
-                         const std::string& prompt, double max_chunk_sec,
+                         const std::string& prompt, double max_chunk_sec, int32_t parallel_chunks,
                          const std::function<bool()>& cancelled, int64_t stream_id = 0,
                          const std::function<void(const std::string&)>& partial = {},
                          std::vector<int32_t>* stream_draft = nullptr) const;
@@ -35,6 +36,7 @@ class Runtime {
   bool enriched_;
   bool prioritize_final_ = false;
   bool preempt_snapshot_ = false;
+  int32_t parallel_chunks_ = 4;  // chunks of one long upload decoded together, unless the request says how many
 };
 
 }  // namespace vc::kitten_asr
