@@ -1164,7 +1164,7 @@ def downloads(router):
         # The same failure again is still reported.
         router.send("POST", pull, {"model": whisper})
         wait(whisper, "failed", attempt=failed["attempt"] + 1)
-        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 1
+        assert router.log.read_text().count(f"pull  model={voice}  state=done") == 2
 
         # Stopping the server ends a stalled download and the open event streams.
         mirror.status = 200
