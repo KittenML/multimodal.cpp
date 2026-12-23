@@ -57,7 +57,7 @@ curl -fsS http://127.0.0.1:8000/v1/generate \
 
 Send JSON with `model` and `input`. Optional fields include `voice`, `language`, `speed`, `seed`, `stream`, and a model-specific `control` object. Supported models also accept sampler fields such as `temperature`, `top_p`, `top_k`, `max_tokens` and `cfg_scale`. For cloning on supported models, send `reference_audio_b64` and, when required, `reference_text` at the top level.
 
-`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. The speech body limit is 9 MiB. The overall request body limit is 25 MiB.
+`response_format` accepts `wav`, `pcm`, `mp3` (default), `opus`, `aac` and `flac`. The release includes FFmpeg for formats the model cannot encode directly. A build from source uses the FFmpeg on `PATH`. The speech body limit is 9 MiB. The overall request body limit is 25 MiB.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/v1/audio/speech \

@@ -370,8 +370,7 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       const auto ffmpeg = runner_ffmpeg_path();
       if (!ffmpeg_available(ffmpeg)) {
         throw CliError(5, "ffmpeg was not found at " + ffmpeg.string(),
-                       "restore the bundled executable at " + bundled_ffmpeg_path().string() +
-                       " or set MULTIMODAL_FFMPEG to an executable path");
+                       "install FFmpeg or set MULTIMODAL_FFMPEG to an executable path");
       }
     }
     if (!device.phone.empty()) {
