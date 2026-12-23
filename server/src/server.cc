@@ -1457,7 +1457,13 @@ void HttpSession::deliver_done(int status, json info) {
         const bool vtt = asr_format_ == "vtt";
         if (vtt) body = "WEBVTT\n\n";
         int i = 1;
-        for (const auto& line : vc::subtitle_lines(segs, asr_pauses_)) {
+        std::vector<vc::SubtitleLine> lines;
+        // Word times asked for: one cue per word. A backend that returned none keeps the segment lines.
+        if (const auto words = info.value("words", json::array()); want_words_ && !words.empty())
+          for (const auto& w : words) lines.push_back({w.value("start", 0.0), w.value("end", 0.0), w.value("word", "")});
+        else
+          lines = vc::subtitle_lines(segs, asr_pauses_);
+        for (const auto& line : lines) {
           if (!vtt) body += std::to_string(i++) + "\n";
           body += vc::fmt_ts(line.start, vtt ? '.' : ',') + " --> " + vc::fmt_ts(line.end, vtt ? '.' : ',') + "\n" + line.text + "\n\n";
         }

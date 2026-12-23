@@ -260,6 +260,7 @@ export async function save(take, kind) {
 }
 export function transcriptCommand(take, m, view) {
   const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;
-  if (view === "Command") return ["multimodal run", take.key, quote(file), ...take.device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(take.set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")].join(" ");
+  const set = timed && take.set.timestamps === "word" ? {...take.set, timestamps: "segment"} : take.set; // word times would put one word in each subtitle
+  if (view === "Command") return ["multimodal run", take.key, quote(file), ...take.device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")].join(" ");
   return [`curl ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...take.device ? [`-F device=${take.device}`] : [], `-F file=@${quote(file)}`, ...form(m, take).map(([name, v]) => `-F ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
 }
