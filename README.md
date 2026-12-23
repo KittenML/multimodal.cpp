@@ -116,9 +116,9 @@ The table lists model backends. Prebuilt coverage varies by OS; each [hardware g
 | Speech | [`chatterbox-turbo-clone`](docs/models/chatterbox-turbo.md) | f32 | CPU |
 | Speech | [`drama`](docs/models/drama.md) | iq3_xxs | CPU, CUDA, ROCm, Metal |
 | Speech | [`kitten-tts-2-gguf`](docs/models/kittentts.md) | q8_0, ternary | CPU, CUDA, ROCm, Metal |
-| Speech | [`kitten-tts-2-mini`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
-| Speech | [`kitten-tts-2-nano`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
-| Speech | [`kitten-tts-2-pico`](docs/models/kittentts.md) | int8, int4 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-2-mini`](docs/models/kittentts.md) | f32, int8, int4 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-2-nano`](docs/models/kittentts.md) | f32, int8, int4 | CPU, CUDA (Linux) |
+| Speech | [`kitten-tts-2-pico`](docs/models/kittentts.md) | f32, int8, int4 | CPU, CUDA (Linux) |
 | Speech | [`kitten-tts-micro-0.8`](docs/models/kittentts.md) | f32, int8 | CPU, CUDA (Linux) |
 | Speech | [`kitten-tts-mini-0.8`](docs/models/kittentts.md) | f32, int8 | CPU, CUDA (Linux) |
 | Speech | [`kitten-tts-nano-0.8`](docs/models/kittentts.md) | f32, int8 | CPU, CUDA (Linux) |
