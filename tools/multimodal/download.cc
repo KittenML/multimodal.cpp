@@ -967,7 +967,9 @@ void unpack_file(const fs::path& files_dir, const std::string& pack, const std::
   const auto source = files_dir / pack;
   if (!packs.contains(pack)) {
     const auto& pack_hash = pinned_hash(pack);
-    if (!regular_file(source) || sha256(source, options) != pack_hash) download_file(pack, source, pack_hash, options, many);
+    auto quiet = options;
+    quiet.on_bytes = nullptr;  // the pull counts the files, not the GGUF they arrive in
+    if (!regular_file(source) || sha256(source, options) != pack_hash) download_file(pack, source, pack_hash, quiet, many);
     packs.insert(pack);
   }
   const auto dest = files_dir / file;
@@ -1188,7 +1190,8 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
       result.downloaded = true;
       result.bytes += fs::file_size(dest);
     }
-    for (const auto& pack : packs) fs::remove(files_dir / pack);  // the files are out; a later miss downloads it again
+    for (const auto& file : files)  // the files are out, so their GGUF goes (also one an interrupted pull left)
+      if (const auto pack = packed_in(file); !pack.empty()) fs::remove(files_dir / pack);
     for (const auto& file : options.sha256_sidecars) {
       if (std::find(files.begin(), files.end(), file) == files.end()) {
         throw DownloadError("no downloaded weight for the SHA-256 sidecar of '" + file + "'",
@@ -1244,6 +1247,10 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
       fs::remove(files_dir / ".verified" / file);
       if (regular_file(path) && fs::remove(path)) ++removed;
       if (regular_file(partial)) fs::remove(partial);
+      if (const auto pack = packed_in(file); !pack.empty()) {  // left by an interrupted pull
+        fs::remove(files_dir / pack);
+        fs::remove(partial_path(files_dir / pack));
+      }
       const auto sidecar = file + ".sha256";
       if (!release().at("sha256").contains(sidecar) && regular_file(files_dir / sidecar)) fs::remove(files_dir / sidecar);
       // Runners extract a packed .tar next to it on first use (vc::resolve_data_dir); remove that copy too.
