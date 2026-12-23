@@ -354,12 +354,12 @@ def check_installed(stage, runners, clean_env, log, build_dir, windows_cuda, run
     run([ffmpeg_bin, "-hide_banner", "-encoders"], clean_env, log)
     if not re.search(r"^\s*V\S+\s+libopenh264\s", log.read_text(errors="replace"), re.MULTILINE):
         raise ValueError("the packaged FFmpeg is missing the OpenH264 encoder\nhint: rebuild FFmpeg with libopenh264 enabled")
-    run([ffmpeg_bin, "-hide_banner", "-devices"], clean_env, log)
-    devices = log.read_text(errors="replace")
-    microphones = {"Windows": ["dshow"], "Darwin": ["avfoundation"]}.get(platform.system(), ["pulse", "alsa"])
-    if missing := [name for name in microphones if not re.search(rf"^\s*D[ .Ed]*{name}\s", devices, re.MULTILINE)]:
-        raise ValueError(f"the packaged FFmpeg cannot read a microphone: no {', '.join(missing)}\nhint: enable these devices")
-    if os.name != "nt":
+    if os.name != "nt":  # `multimodal listen` does not run on Windows yet, so that FFmpeg reads no devices
+        run([ffmpeg_bin, "-hide_banner", "-devices"], clean_env, log)
+        devices = log.read_text(errors="replace")
+        microphones = ["avfoundation"] if platform.system() == "Darwin" else ["pulse", "alsa"]
+        if missing := [name for name in microphones if not re.search(rf"^\s*D[ .Ed]*{name}\s", devices, re.MULTILINE)]:
+            raise ValueError(f"the packaged FFmpeg cannot read a microphone: no {', '.join(missing)}\nhint: enable these devices")
         check_cli(stage, clean_env, build_dir / "frontend.log")
     for name, recipe, backend in runners:
         server = stage / "libexec" / "multimodal" / name / ("multimodal-server.exe" if os.name == "nt" else "multimodal-server")
