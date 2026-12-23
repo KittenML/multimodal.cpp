@@ -324,6 +324,7 @@ class RunnerPool {
       json entry = {{"id", key}, {"object", "model"},
                     {"memory_gb", std::round(slot.memory_gb * gib_in_gb * 100) / 100},
                     {"state", state}};
+      if (const auto ram = slot.runner ? runner_ram(*slot.runner) : 0) entry["ram_gb"] = std::round(ram / 1e6) / 1e3;
       if (std::string_view(state) == "idle") {
         const auto left = keep_alive_ - Seconds(Clock::now() - slot.last_used);
         entry["expires_in"] = std::max(0.0, std::ceil(left.count()));

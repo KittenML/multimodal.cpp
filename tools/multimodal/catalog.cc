@@ -817,7 +817,7 @@ std::string render_list(const Catalog& catalog, const std::vector<std::string>& 
 
 std::string render_loaded(const json& models) {
   if (models.empty()) return "No models loaded.\n";
-  std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "STATE", "UNLOADS IN"}};
+  std::vector<std::vector<std::string>> rows{{"MODEL", "MEMORY", "RAM IN USE", "STATE", "UNLOADS IN"}};
   for (const auto& model : models) {
     std::string left = "-";
     if (model.contains("expires_in")) {
@@ -825,6 +825,7 @@ std::string render_loaded(const json& models) {
       left = (seconds >= 60 ? std::to_string(seconds / 60) + "m " : "") + std::to_string(seconds % 60) + "s";
     }
     rows.push_back({model.value("id", ""), format_memory_gb(model.value("memory_gb", 0.0) / gib_in_gb),
+                    model.contains("ram_gb") ? format_memory_gb(model.value("ram_gb", 0.0) / gib_in_gb) : "-",
                     model.value("state", ""), std::move(left)});
   }
   std::ostringstream out;

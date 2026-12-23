@@ -721,6 +721,8 @@ def ps_stop(router):
     [model] = loaded()
     assert model["id"] == key and model["state"] == "idle", model
     assert model["memory_gb"] > 0 and 0 < model["expires_in"] <= 300, model
+    # The fake runner holds a few megabytes, far below the estimate.
+    assert 0 < model["ram_gb"] < 0.1 and "RAM IN USE" in cli("ps"), model
     assert key in cli("ps") and json.loads(cli("ps", "--json"))["data"][0]["id"] == key
 
     # A runner that is answering a request is reported and left running.
