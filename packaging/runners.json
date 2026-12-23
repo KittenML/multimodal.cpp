@@ -457,8 +457,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
-        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium"],
+        "configure": ["cmake", "--preset", "rocm", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;moonshine_asr", "-DCMAKE_PREFIX_PATH=${ggml};/opt/rocm", "-DCMAKE_HIP_ARCHITECTURES=${arch}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -703,8 +703,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
-        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;moonshine_asr", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -1284,8 +1284,8 @@
         ]
       },
       "cohere-asr": {
-        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${ggml}"],
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "moonshine-streaming-tiny", "moonshine-streaming-small", "moonshine-streaming-medium"],
+        "configure": ["cmake", "--preset", "android", "-B", "${build}", "-DCMAKE_TOOLCHAIN_FILE=${toolchain}", "-DANDROID_STL=c++_shared", "-DANDROID_PLATFORM=android-29", "-DMM_BUILD_SERVER=ON", "-DMM_MODELS=stub;cohere_asr;moonshine_asr", "-DCMAKE_PREFIX_PATH=${ggml}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]

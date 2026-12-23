@@ -6,6 +6,7 @@
 #include <gguf.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -37,11 +38,12 @@ using Context = std::unique_ptr<ggml_context, void (*)(ggml_context*)>;
 struct Mapping {
   const uint8_t* data = nullptr;
   size_t size = 0;
-  std::jthread reader;
+  std::thread reader;  // not std::jthread: Apple's and the NDK's libc++ lack it
+  std::atomic<bool> stop{false};
 
-  void touch(std::stop_token stop = {}) const {  // faults every page in, in file order
+  void touch() const {  // faults every page in, in file order
     volatile uint8_t sink = 0;
-    for (size_t at = 0; at < size && !stop.stop_requested(); at += 4096) sink = data[at];
+    for (size_t at = 0; at < size && !stop.load(std::memory_order_relaxed); at += 4096) sink = data[at];
     (void)sink;
   }
   explicit Mapping(const std::filesystem::path& path) {
@@ -74,7 +76,8 @@ struct Mapping {
   }
   Mapping(const Mapping&) = delete;
   ~Mapping() {
-    reader = {};  // stops and joins before the pages go away
+    stop = true;  // the reader must be gone before the pages
+    if (reader.joinable()) reader.join();
     if (!data) return;
 #ifdef _WIN32
     UnmapViewOfFile(data);
@@ -424,7 +427,7 @@ void Model::Impl::load(const std::filesystem::path& path, int threads) {
     ggml_backend_synchronize(backend);  // the mapping stays, for the embedding rows
   } else {
     // Read the rest of the file in order while the first request is on its way.
-    mapping->reader = std::jthread([m = mapping.get()](std::stop_token stop) { m->touch(stop); });
+    mapping->reader = std::thread([m = mapping.get()] { m->touch(); });
   }
 }
 
