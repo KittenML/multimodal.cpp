@@ -1991,11 +1991,13 @@ void runner_error(RunnerConnection& runner, httplib::Response& response) {
     response.headers.erase("Content-Encoding");
     const int status = runner.response.status;
     const auto param = lookup("param", "");
-    error_response(response, status,
-                   lookup("message", "The model runner returned HTTP " + std::to_string(status) + "."),
-                   lookup("hint", status >= 500 ? "Check the runner log and retry."
-                                  : param.empty() ? "Check the request and model parameters."
-                                                  : "Check the value of '" + param + "'."),
+    const auto message = lookup("message", "The model runner returned HTTP " + std::to_string(status) + ".");
+    const auto attributes = instructions_hint(message);
+    error_response(response, status, message,
+                   !attributes.empty() ? attributes
+                       : lookup("hint", status >= 500 ? "Check the runner log and retry."
+                                        : param.empty() ? "Check the request and model parameters."
+                                                        : "Check the value of '" + param + "'."),
                    lookup("code", "runner_error"), param);
 }
 
