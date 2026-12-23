@@ -806,7 +806,7 @@ class TextEncoder {
   };
 
   // The lock on the ring and ahead_ for the request that has its turn: encode_ahead gives way.
-  std::unique_lock<std::mutex> own() const {
+  std::unique_lock<std::recursive_mutex> own() const {
     wanted_ = true;
     std::unique_lock lock(mutex_);
     wanted_ = false;
@@ -814,7 +814,7 @@ class TextEncoder {
     return lock;
   }
 
-  mutable std::mutex mutex_;
+  mutable std::recursive_mutex mutex_;  // recursive: encode() may need the memory that release_ahead() frees
   mutable std::atomic<bool> wanted_{false};
   std::unique_ptr<WeightRing> ring_;  // with text_device_
   mutable std::unique_ptr<Ahead> ahead_;
