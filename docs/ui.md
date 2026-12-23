@@ -22,6 +22,10 @@ Pick a model and a voice, type the text and press the arrow. With models that ca
 
 ![A saved voice on the Speech screen and a recording made with it](ui/voice.png)
 
+In a model's settings, **Run on** chooses the graphics card or the processor. Turn off **Play while it is made** to hear speech only once all of it is ready.
+
+![A speech model's settings with Run on and Play while it is made](ui/settings.png)
+
 ## Transcribe
 
 ![The Transcribe screen with a finished transcript, a time beside each line](ui/transcribe.png)
