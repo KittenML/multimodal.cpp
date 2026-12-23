@@ -134,32 +134,38 @@ float VoiceDetector::probability(State& state, std::span<const float, kWindow> w
   return sigmoid(result);
 }
 
-std::vector<AudioPiece> VoiceDetector::speech(std::span<const float> pcm) const {
+SpeechFinder::Change SpeechFinder::next(std::span<const float, VoiceDetector::kWindow> window) {
   // The publisher's limits: speech starts above 0.5, ends below 0.35, and lasts for a quarter of a second or more.
   constexpr float kStart = 0.5f, kEnd = 0.35f;
-  constexpr size_t kShortest = 4000, kMargin = 6400, kPause = 32000;
+  constexpr size_t kShortest = 4000;
+  const float likely = detector_->probability(state_, window);
+  const size_t at = std::exchange(at_, at_ + window.size());
+  if (likely >= kStart) {
+    if (!std::exchange(heard_, true)) begin_ = at;
+    quiet_.reset();
+  } else if (heard_ && likely < kEnd) {
+    if (!quiet_) quiet_ = at;
+    if (at - *quiet_ >= pause_) {
+      heard_ = false;
+      return std::exchange(speaking_, false) ? Change::kEnded : Change::kNone;
+    }
+  }
+  if (!heard_ || speaking_ || quiet_ || at_ - begin_ < kShortest) return Change::kNone;
+  speaking_ = true;
+  return Change::kBegan;
+}
+
+std::vector<AudioPiece> VoiceDetector::speech(std::span<const float> pcm) const {
   std::vector<AudioPiece> found;
-  State state;
-  std::optional<size_t> begin, quiet;  // where speech began, and where it may have ended
-  const auto end = [&](size_t at) {
-    if (at - *begin >= kShortest) found.push_back({*begin - std::min(*begin, kMargin), std::min(at + kMargin, pcm.size())});
-    begin.reset();
-    quiet.reset();
-  };
+  SpeechFinder finder(*this, 32000);
   std::array<float, kWindow> window;
+  const auto add = [&] { found.push_back({finder.begin(), std::min(finder.end(), pcm.size())}); };
   for (size_t at = 0; at < pcm.size(); at += kWindow) {
     window.fill(0);
     std::copy_n(pcm.begin() + ptrdiff_t(at), std::min(kWindow, pcm.size() - at), window.begin());
-    const float likely = probability(state, window);
-    if (likely >= kStart) {
-      if (!begin) begin = at;
-      quiet.reset();
-    } else if (begin && likely < kEnd) {
-      if (!quiet) quiet = at;
-      if (at - *quiet >= kPause) end(*quiet);
-    }
+    if (finder.next(window) == SpeechFinder::Change::kEnded) add();
   }
-  if (begin) end(quiet.value_or(pcm.size()));
+  if (finder.speaking()) add();
   return found;
 }
 
