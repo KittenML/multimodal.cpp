@@ -333,7 +333,7 @@ struct AsrJob {
   bool silent = false;  // the prompt "silence" stands for a recording without speech
   bool early = false;   // with the prompt "early", live audio gets some text before its end
   bool slow = false;    // the prompt "slow" takes half a second
-  bool words = false;   // with the prompt "words", the transcript comes with two timed words
+  bool words = false;   // with the prompt "words", the transcript comes with three timed words
   std::string read;     // the prompt "read ..." gives the rest of the prompt as the text
   uint64_t id = 0;
   int32_t input = 0;
@@ -471,7 +471,7 @@ class StubAsr final : public vc::ModelInstance {
       t.text = "今天天气很好。\xe4\xbd";
     }
     // The prompt "words" stands for a model that times its words.
-    if (job->words) t.fields_json = R"({"words":[{"word":"a<b","start":0.25,"end":0.5},{"word":"二","start":0.5,"end":1.5}]})";
+    if (job->words) t.fields_json = R"({"words":[{"word":"a<b","start":0.25,"end":0.5},{"word":"二","start":0.5,"end":0.5},{"word":"c","start":1.5,"end":2}]})";
     sink_->publish(job->id, std::move(t));
     sink_->publish(job->id, done_event(MM_OK));
   }

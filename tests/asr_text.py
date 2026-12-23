@@ -56,11 +56,11 @@ def main(server):
             assert [segment["text"] for segment in timed["segments"]] == ["大家好。", "今天天气很好。\ufffd"], timed
             fields = {"prompt": "words", "timestamp_granularities[]": "word"}
             words = json.loads(post(port, wav, response_format="verbose_json", **fields))["words"]
-            assert words == [{"word": "a<b", "start": 0.25, "end": 0.5}, {"word": "二", "start": 0.5, "end": 1.5}], words
+            assert [(word["word"], word["start"], word["end"]) for word in words] == [("a<b", 0.25, 0.5), ("二", 0.5, 0.5), ("c", 1.5, 2)], words
             assert post(port, wav, response_format="srt", **fields) == (
-                "1\n00:00:00,250 --> 00:00:00,500\na<b\n\n2\n00:00:00,500 --> 00:00:01,500\n二\n\n")
+                "1\n00:00:00,250 --> 00:00:00,500\na<b\n\n2\n00:00:00,500 --> 00:00:00,700\n二\n\n3\n00:00:01,500 --> 00:00:02,000\nc\n\n")
             assert post(port, wav, response_format="vtt", **fields) == (
-                "WEBVTT\n\n00:00:00.250 --> 00:00:00.500\na<b\n\n00:00:00.500 --> 00:00:01.500\n二\n\n")
+                "WEBVTT\n\n00:00:00.250 --> 00:00:00.500\na&lt;b\n\n00:00:00.500 --> 00:00:00.700\n二\n\n00:00:01.500 --> 00:00:02.000\nc\n\n")
             # Without word times, or when the model returns none, the lines come from the segments.
             line = "\nstub transcript: 8000 samples at 16000 Hz\n\n"
             assert post(port, wav, response_format="srt", prompt="words").endswith(line)

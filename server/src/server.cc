@@ -1460,12 +1460,25 @@ void HttpSession::deliver_done(int status, json info) {
         std::vector<vc::SubtitleLine> lines;
         // Word times asked for: one cue per word. A backend that returned none keeps the segment lines.
         if (const auto words = info.value("words", json::array()); want_words_ && !words.empty())
-          for (const auto& w : words) lines.push_back({w.value("start", 0.0), w.value("end", 0.0), w.value("word", "")});
+          for (size_t k = 0; k < words.size(); ++k) {
+            const double start = words[k].value("start", 0.0), next = k + 1 < words.size() ? words[k + 1].value("start", 0.0) : 0.0;
+            double end = words[k].value("end", 0.0);
+            // A word that ends where it starts would never show.
+            if (end <= start) end = next > start ? std::min(start + 0.2, next) : start + 0.2;
+            lines.push_back({start, end, words[k].value("word", "")});
+          }
         else
           lines = vc::subtitle_lines(segs, asr_pauses_);
         for (const auto& line : lines) {
           if (!vtt) body += std::to_string(i++) + "\n";
-          body += vc::fmt_ts(line.start, vtt ? '.' : ',') + " --> " + vc::fmt_ts(line.end, vtt ? '.' : ',') + "\n" + line.text + "\n\n";
+          body += vc::fmt_ts(line.start, vtt ? '.' : ',') + " --> " + vc::fmt_ts(line.end, vtt ? '.' : ',') + "\n";
+          for (const char c : line.text) {
+            if (vtt && c == '&') body += "&amp;";
+            else if (vtt && c == '<') body += "&lt;";
+            else if (vtt && c == '>') body += "&gt;";
+            else body += c;
+          }
+          body += "\n\n";
         }
       } else {
         json out = {{"text", text}};
