@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "cli_options.h"
 #include "download.h"
+#include "end_wait.h"
 #include "iphone.h"
 #include "request.h"
 #include "runner.h"
@@ -1610,7 +1611,7 @@ public:
     void stop() {
         std::lock_guard lock(mutex_);
         if (svr_sock_ != INVALID_SOCKET) httplib::Server::stop();
-        for (auto socket : active_) wire::shutdown_socket(socket);
+        for (auto socket : active_) end_wait(socket);
     }
 
 private:

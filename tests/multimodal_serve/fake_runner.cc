@@ -90,6 +90,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
     }
 
     if (input == "slow") {
+      std::ofstream(state / "slow");
       const auto deadline = Clock::now() + 5s;
       while (!fs::exists(state / "release") && Clock::now() < deadline)
         std::this_thread::sleep_for(10ms);
