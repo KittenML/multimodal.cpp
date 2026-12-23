@@ -25,8 +25,8 @@
  #endif // USE_CUDA_GRAPH
  
 +// Whether graphs are recorded and replayed as CUDA graphs. The driver keeps the memory of a recording after it is
-+// destroyed, so a program whose batch changes all the time turns this off meanwhile. One setting for the process.
-+static bool ggml_cuda_record_graphs = true;
++// destroyed, so a program whose batch changes all the time turns this off meanwhile. One setting per computing thread.
++static thread_local bool ggml_cuda_record_graphs = true;
 +
 +static void ggml_backend_cuda_record_graphs(bool record) {
 +    ggml_cuda_record_graphs = record;

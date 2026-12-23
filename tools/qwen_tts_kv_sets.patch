@@ -239,7 +239,7 @@ index 1ca0ebd..0911dd5 100644
  // the persistent stream state sets [0, M). codes is [T, K, M] lane
  // major (T contiguous per codebook, K codebooks per lane);
 diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
-index 429d540..e995c3c 100644
+index 429d540..38c51ce 100644
 --- a/src/pipeline-tts.cpp
 +++ b/src/pipeline-tts.cpp
 @@ -211,10 +211,10 @@ bool pipeline_tts_load(PipelineTTS * pt,
@@ -273,7 +273,7 @@ index 429d540..e995c3c 100644
          ggml_backend_sched_free(pt->sched);
          pt->sched = NULL;
          pipeline_codec_free(&pt->codec);
-@@ -593,6 +594,53 @@ int tts_engine_active(const TtsEngine * e) {
+@@ -593,6 +594,54 @@ int tts_engine_active(const TtsEngine * e) {
      return (int) e->slots.size();
  }
  
@@ -296,7 +296,7 @@ index 429d540..e995c3c 100644
 +    pipeline_codec_stream_free(&pt->codec);
 +    KVCache & kv = pt->talker_kv;
 +    KVCache   one;
-+    if (kv_cache_init(&one, kv.n_layers, kv.n_kv_heads, kv.head_dim, kv.max_seq_len, 1, kv.k4[0]->type, kv.backend)) {
++    if (kv_cache_init(&one, kv.n_layers, kv.n_kv_heads, kv.head_dim, 256, 1, kv.k4[0]->type, kv.backend)) {
 +        one.max_cap    = kv.max_cap;
 +        one.generation = kv.generation + 1;
 +        kv_cache_free(&kv);
@@ -314,10 +314,11 @@ index 429d540..e995c3c 100644
 +    if (sets == 1) {
 +        return true;
 +    }
-+    size_t need = (size_t) 512 << 20;
++    size_t need = (size_t) (512 + 256 * sets) << 20;  // working buffers
 +    if (kv.max_seq_len < kv.max_cap || kv.n_sets < sets) {
++        // The last growth step doubles the length and holds the old cache beside the new one: 1.5 times the full cache.
 +        need += (size_t) kv.max_cap * (size_t) sets * (size_t) (2 * kv.n_layers) *
-+                ggml_row_size(kv.k4[0]->type, (int64_t) kv.head_dim * kv.n_kv_heads);
++                ggml_row_size(kv.k4[0]->type, (int64_t) kv.head_dim * kv.n_kv_heads) / 2 * 3;
 +    }
 +    size_t free = 0, total = 0;
 +    ggml_backend_dev_memory(ggml_backend_get_device(e->pt->backend), &free, &total);
@@ -327,7 +328,7 @@ index 429d540..e995c3c 100644
  static TtsSlot * tts_engine_codec_lane_slot(TtsEngine * e, int m) {
      for (TtsSlot & s : e->slots) {
          if (s.codec_set == m) {
-@@ -682,11 +730,14 @@ static bool tts_engine_codec_admit(TtsEngine * e, TtsSlot * s) {
+@@ -682,11 +731,14 @@ static bool tts_engine_codec_admit(TtsEngine * e, TtsSlot * s) {
          return false;
      }
      const int set = e->codec_M;
@@ -343,7 +344,7 @@ index 429d540..e995c3c 100644
              if (!pipeline_codec_stream_reset(pc, staging)) {
                  return false;
              }
-@@ -1077,6 +1128,11 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+@@ -1077,6 +1129,11 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
      if (N == 0) {
          return;
      }
@@ -355,7 +356,27 @@ index 429d540..e995c3c 100644
      const int hidden        = pt->talker.hidden_size;
      const int vocab         = pt->talker.vocab_size;
      const int num_codebooks = pt->num_code_groups;
-@@ -1436,6 +1492,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+@@ -1331,6 +1388,11 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+                     }
+                     if (s.step >= p->max_new_tokens) {
+                         s.finished = true;
++                    } else if (pt->talker_kv.cur_len[(size_t) i] >= pt->talker_kv.max_cap) {
++                        // Only this request is too long: end it here, before the next decode would fail the whole batch.
++                        qt_set_error("text and speech exceed %d positions", pt->talker_kv.max_cap);
++                        s.finished   = true;
++                        s.fin_status = QT_STATUS_GENERATE_FAILED;
+                     }
+                 }
+             }
+@@ -1391,6 +1453,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
+             }
+         }
+         if (!ok) {
++            e->codec_pending_n = 0;  // these frames belong to the slots that end now
+             qt_set_error("tts_engine_step: streaming codec decode failed");
+             qt_log(QT_LOG_ERROR, "[Pipeline] streaming codec decode failed");
+             for (TtsSlot & s : e->slots) {
+@@ -1436,6 +1499,7 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
              kv_cache_copy_set(&pt->talker_kv, last, i);
              e->slots[(size_t) i] = std::move(e->slots[(size_t) last]);
          }
