@@ -29,6 +29,12 @@ using net::ip::tcp;
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
+void wait_for_release(const fs::path& state) {
+  const auto deadline = Clock::now() + 5s;
+  while (!fs::exists(state / "release") && Clock::now() < deadline)
+    std::this_thread::sleep_for(10ms);
+}
+
 void stream(tcp::socket& socket, bool sse, const fs::path& state) {
   const std::string first = sse ? "data: first\n\n" : "first";
   const std::string last = sse ? "data: last\n\n" : "last";
@@ -41,9 +47,7 @@ void stream(tcp::socket& socket, bool sse, const fs::path& state) {
   http::write_header(socket, headers);
   net::write(socket, http::make_chunk(net::buffer(first)));
 
-  auto deadline = Clock::now() + 5s;
-  while (!fs::exists(state / "release") && Clock::now() < deadline)
-    std::this_thread::sleep_for(10ms);
+  wait_for_release(state);
 
   net::write(socket, http::make_chunk(net::buffer(last)));
   net::write(socket, http::make_chunk_last());
@@ -75,6 +79,7 @@ void serve(tcp::socket socket, const std::string& id, int port, const fs::path& 
       stream(socket, input == "sse", state);
       return;
     }
+    if (body.is_object() && body.value("prompt", json()) == "hold") wait_for_release(state);
 
     if (input == "slow") {
       const auto deadline = Clock::now() + 5s;

@@ -242,7 +242,7 @@ class MiniMaxH3Weights::Mapping {
     size_t total = 0;
     for (auto& [name, weight] : tensors) {
       if (selected && !selected(name)) continue;
-      const auto* shard = shard_of(weight);
+      const auto* shard = shard_of(weight.data);
       const size_t offset = size_t(weight.data - shard->data);
       for (size_t done = 0; done < weight.bytes; done += kPart)
         parts.push_back({shard, offset + done, total + done, std::min(kPart, weight.bytes - done)});
@@ -284,13 +284,25 @@ class MiniMaxH3Weights::Mapping {
     for (auto& [weight, offset] : places) weight->data = base + offset;
   }
 
+  void read_piece(const uint8_t* source, uint8_t* to, size_t bytes) const {
+    const auto* shard = shard_of(source);
+    if (!shard || !shard->read(size_t(source - shard->data), to, bytes)) std::memcpy(to, source, bytes);
+  }
+
+  // Whether a tensor is in the page cache, judged by three of its bytes. True where the system does not say.
+  bool cached(const MiniMaxH3Weight& weight) const {
+    const auto* shard = shard_of(weight.data);
+    if (!shard) return true;  // page-locked
+    const size_t offset = size_t(weight.data - shard->data);
+    return shard->cached(offset) && shard->cached(offset + weight.bytes / 2) && shard->cached(offset + weight.bytes - 1);
+  }
+
   // Brings a mapped tensor into the page cache with large reads. Faults of the mapping read 4 KiB at a time once the kernel
   // has given up reading ahead, which happens when the memory is too small for the whole model.
   void read_ahead(const MiniMaxH3Weight& weight) const {
-    const auto* shard = shard_of(weight);
-    if (!shard) return;  // page-locked
+    if (cached(weight)) return;
+    const auto* shard = shard_of(weight.data);
     const size_t offset = size_t(weight.data - shard->data);
-    if (shard->cached(offset) && shard->cached(offset + weight.bytes / 2) && shard->cached(offset + weight.bytes - 1)) return;
     constexpr size_t kPart = size_t(16) << 20, kReaders = 4;
     const std::unique_ptr<uint8_t[]> unused(new uint8_t[std::min(kReaders * kPart, weight.bytes)]);
     parallel_chunks(kReaders, 1, [&](size_t reader, size_t) {
@@ -302,9 +314,9 @@ class MiniMaxH3Weights::Mapping {
   std::map<std::string, MiniMaxH3Weight, std::less<>> tensors;
 
  private:
-  const Shard* shard_of(const MiniMaxH3Weight& weight) const {
+  const Shard* shard_of(const uint8_t* data) const {
     for (const auto& shard : shards_)
-      if (weight.data >= shard->data && weight.data < shard->data + shard->size) return shard.get();
+      if (data >= shard->data && data < shard->data + shard->size) return shard.get();
     return nullptr;
   }
 
@@ -398,6 +410,11 @@ void MiniMaxH3Weights::discard(const MiniMaxH3Weight& source) const {
   if (end > start && madvise(reinterpret_cast<void*>(start), end - start, MADV_DONTNEED) != 0)
     throw std::runtime_error("could not release uploaded Safetensors mapping pages");
 #endif
+}
+
+std::function<void(uint8_t*, const uint8_t*, size_t)> MiniMaxH3Weights::reader(std::span<const MiniMaxH3Weight* const> sources) const {
+  if (!std::ranges::all_of(sources, [&](const auto* source) { return mapping_->cached(*source); })) return {};
+  return [this](uint8_t* to, const uint8_t* source, size_t bytes) { mapping_->read_piece(source, to, bytes); };
 }
 
 void MiniMaxH3Weights::discard_piece(const uint8_t* data, size_t bytes) noexcept {

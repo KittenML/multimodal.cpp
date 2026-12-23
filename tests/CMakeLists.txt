@@ -23,6 +23,8 @@ mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/co
 mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
+mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
+target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 if(WIN32)
   add_library(mm_win_pipe_holder SHARED core/win_pipe_holder.cc)
   target_link_libraries(mm_win_pipe_holder PRIVATE mm_core_iface)
@@ -129,6 +131,15 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 30)
+    add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)
+  endif()
+  find_package(PNG QUIET)
+  if(TARGET multimodal-server AND PNG_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME mm_media_progress COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/media_progress.py" "$<TARGET_FILE:multimodal-server>")
+    set_tests_properties(mm_media_progress PROPERTIES LABELS cpu TIMEOUT 30)
   endif()
 endif()
 

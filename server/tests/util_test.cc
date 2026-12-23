@@ -15,6 +15,10 @@
 #include "ltx_weights.h"
 #include "offload_option.h"
 
+#ifdef MM_GGML_MEDIA
+#include "png_encode.h"
+#endif
+
 static int fails = 0;
 #define CHECK(c)                                                    \
   do {                                                              \
@@ -618,6 +622,27 @@ static void ltx_weights_test() {
         ltx_weights_detail::widen(0x0001, false) == std::ldexp(1.f, -24));
 }
 
+#ifdef MM_GGML_MEDIA
+// libpng reads back the pixels of pictures with one strip and with several.
+static void png_test() {
+  std::mt19937 random(1);
+  for (const int channels : {3, 4}) {
+    for (const unsigned height : {1u, 63u, 130u, 517u}) {
+      const unsigned width = height == 1 ? 1 : 67;
+      std::vector<uint8_t> pixels(size_t(width) * height * channels), read(pixels.size());
+      for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = uint8_t(i / 50 + random() % (i / width % 40 + 1));
+      const auto packed = vc::encode_png(pixels.data(), width, height, channels);
+      png_image image{};
+      image.version = PNG_IMAGE_VERSION;
+      CHECK(png_image_begin_read_from_memory(&image, packed.data(), packed.size()));
+      CHECK(image.width == width && image.height == height);
+      image.format = channels == 4 ? PNG_FORMAT_RGBA : PNG_FORMAT_RGB;
+      CHECK(png_image_finish_read(&image, nullptr, read.data(), 0, nullptr) && read == pixels);
+    }
+  }
+}
+#endif
+
 static void model_text_json_test() {
   // Model text that is not UTF-8 must give an answer, not an exception.
   const nlohmann::json cut = {{"text", "a\xe0\xa4"}}, fine = {{"text", " \xe0\xa4\x95 \"b\""}};
@@ -641,6 +666,9 @@ static void joint_test() {
 
 int main() {
   ltx_weights_test();
+#ifdef MM_GGML_MEDIA
+  png_test();
+#endif
   model_text_json_test();
   joint_test();
 #ifdef MM_TEST_EDGE_MP4

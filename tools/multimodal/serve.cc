@@ -146,6 +146,9 @@ class RunnerPool {
     double memory_gb = 0;
     std::list<socket_t> waiters;
     bool busy = false;
+    int requests = 0;  // admitted to the runner; busy also covers an unload
+    int seats = 1;     // requests the runner takes at once
+    bool loading = false;
     bool unloading = false;  // the runner is being stopped; busy alone does not tell that from a request
     bool phone = false;
   };
@@ -192,12 +195,13 @@ class RunnerPool {
       lease->selecting = false;
     }
     Slot& slot = slots_[key];
-    if (slot.busy || !slot.waiters.empty()) {
+    if (!open(slot) || !slot.waiters.empty()) {
       if (waiting_ >= queue_limit_) overloaded();
       lease->waiter = slot.waiters.insert(slot.waiters.end(), client);
       ++waiting_;
     } else {
       slot.busy = true;
+      ++slot.requests;
     }
     lease->slot = &slot;
     return lease;
@@ -210,19 +214,34 @@ class RunnerPool {
     Slot& slot = *lease.slot;
     check_open();
     if (lease.waiter) {
-      while (!closing_ && (slot.busy || *lease.waiter != slot.waiters.begin()) && wire::is_socket_alive(client))
+      while (!closing_ && (!open(slot) || *lease.waiter != slot.waiters.begin()) && wire::is_socket_alive(client))
         changed_.wait_for(lock, disconnect_poll_interval);
       check_open();
       if (!wire::is_socket_alive(client))
         throw ServeError{499, "the client disconnected", "", "client_disconnected"};
       remove_waiter(lease);
       slot.busy = true;
+      ++slot.requests;
+      changed_.notify_all();  // the next waiter may fit too
     }
 
+    changed_.wait(lock, [&] { return !slot.loading; });  // two requests can find that the runner has died
+    check_open();
     if (slot.runner && runner_alive(*slot.runner)) {
       start = "warm";
     } else {
       start = "cold";
+      slot.loading = true;
+      struct Loaded {
+        RunnerPool& pool;
+        Slot& slot;
+        std::unique_lock<std::mutex>& lock;
+        ~Loaded() {
+          if (!lock.owns_lock()) lock.lock();
+          slot.loading = false;
+          pool.changed_.notify_all();
+        }
+      } const loaded{*this, slot, lock};
       if (slot.runner) unload(slot, lock);
       check_open();
       const bool convert = needs_conversion(model, precision);
@@ -266,6 +285,8 @@ class RunnerPool {
         options.files_dir = files_dir_;
         options.files = precision.files;
         const auto backend = entry.value("backend", "");
+        // An image runner that takes two requests encodes the next prompt while it computes an image.
+        slot.seats = model.kind == "image" ? entry.value("max_inflight", 1) : 1;
         if (backend == "edge-wan" || backend == "edge-ltx") {
           options.environment["ED_BACKEND"] = device.backend == "rocm"
               ? "ROCm" + std::to_string(device.index) : device.backend;
@@ -382,6 +403,11 @@ class RunnerPool {
   }
 
  private:
+  // Whether the runner can take one more request now.
+  static bool open(const Slot& slot) {
+    return !slot.busy || (slot.runner && !slot.loading && !slot.unloading && slot.requests < slot.seats && runner_alive(*slot.runner));
+  }
+
   static bool idle(const Slot& slot) {
     return slot.runner && !slot.busy && slot.waiters.empty();
   }
@@ -478,7 +504,7 @@ class RunnerPool {
       remove_waiter(lease);
     } else {
       slot.last_used = Clock::now();
-      slot.busy = false;
+      if (--slot.requests == 0) slot.busy = false;
     }
     changed_.notify_all();
   }
@@ -1157,7 +1183,8 @@ ForwardRequest generic_request(const httplib::Request& request, const Model& mod
         (fields.contains("stream_format") && !fields["stream_format"].is_string()))
         invalid_proxy_input("invalid response or streaming options", "use a boolean stream and string format names");
     const bool streaming = fields.value("stream", false);
-    if (streaming && !precision.stream)
+    // Every image and video model can stream its progress.
+    if (streaming && !precision.stream && (speech || asr))
         invalid_proxy_input("this model does not support streamed output", "omit stream for a buffered response");
     if (fields.contains("stream_format") && (!speech || (fields["stream_format"] != "audio" && fields["stream_format"] != "sse")))
         invalid_proxy_input("unsupported stream_format", "speech accepts audio or sse");
@@ -2399,6 +2426,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     server.Get("/ui/app.js", page(embedded(mm_ui_js), "text/javascript; charset=utf-8"));
     server.Get("/ui/transcribe.js", page(embedded(mm_ui_transcribe), "text/javascript; charset=utf-8"));
     server.Get("/ui/voices.js", page(embedded(mm_ui_voices), "text/javascript; charset=utf-8"));
+    server.Get("/ui/pictures.js", page(embedded(mm_ui_pictures), "text/javascript; charset=utf-8"));
     server.Get("/ui/mic.js", page(embedded(mm_ui_mic), "text/javascript; charset=utf-8"));
     server.Get("/ui/figtree.woff2", page(embedded(mm_ui_font), "font/woff2"));
     server.Get("/ui/kitten.svg", page(embedded(mm_ui_kitten), "image/svg+xml"));
@@ -2424,14 +2452,23 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
         json entry = {{"id", tag}, {"available", std::find(precision.backends.begin(), precision.backends.end(),
                                                            device.backend) != precision.backends.end()}};
         if (needs_conversion(*model, precision)) entry["needs_conversion"] = true;
-        else if (const auto bytes = download_size(precision.files)) entry["download_bytes"] = bytes;
-        if (const auto memory = memory_gb(precision, device.backend); memory > 0)
+        else if (const auto bytes = download_size(precision.files)) {
+          auto missing = precision.files;  // precisions share files
+          std::erase_if(missing, [&](const auto& file) { return files_cached(files_dir, {file}); });
+          entry["download_bytes"] = bytes;
+          entry["missing_bytes"] = download_size(missing);
+        }
+        if (const auto memory = memory_gb(precision, device.backend); memory > 0) {
           entry["memory_gb"] = std::round(memory * gib_in_gb * 100) / 100;
+          if (const auto least = minimum_memory_gb(precision, device.backend); least < memory)
+            entry["minimum_memory_gb"] = std::round(least * gib_in_gb * 100) / 100;
+        }
         precisions.push_back(std::move(entry));
       }
       json entry = {{"id", model->id}, {"object", "model"}, {"kind", model->kind},
                     {"name", model->name}, {"pulled", !pulled.empty()},
                     {"pulled_precisions", std::move(pulled)}, {"precisions", std::move(precisions)},
+                    {"device", device.name},
                     {"license", model->license}, {"gated", model->gated}};
       try {
         entry["default_precision"] = select_precision(*model, "", device).tag;
@@ -2608,18 +2645,16 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   });
   // Routes that change what is installed are for this server's own page, whose requests carry its own Origin, and for
   // command-line clients, which send neither header. The router has no authentication, so a network address has none.
-  const auto allow_management = [&](const httplib::Request& req, bool voices = false) {
+  const auto allow_management = [&](const httplib::Request& req, std::string_view what = "models cannot be managed",
+                                    std::string_view instead = "run multimodal pull or multimodal rm on the server") {
     if (!local_only) {
-      throw ServeError{403, (voices ? "voices" : "models") + std::string(" cannot be managed over the network"),
-                       voices ? "change the files in the server's voices folder"
-                              : "run multimodal pull or multimodal rm on the server",
-                       "management_disabled"};
+      throw ServeError{403, std::string(what) + " over the network", std::string(instead), "management_disabled"};
     }
     const auto site = req.get_header_value("Sec-Fetch-Site");
     if ((req.has_header("Origin") &&
          !wire::case_ignore::equal(req.get_header_value("Origin"), "http://" + req.get_header_value("Host"))) ||
         (!site.empty() && site != "same-origin" && site != "none")) {
-      throw ServeError{403, "a page from another address cannot manage models or voices", "open this server's own address",
+      throw ServeError{403, "a page from another address cannot manage this server", "open this server's own address",
                        "forbidden_origin_or_host"};
     }
   };
@@ -2644,6 +2679,14 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     }
     return {model, &precision};
   };
+  server.Get("/v1/system", [&](const httplib::Request& req, httplib::Response& res) {
+    respond(res, [&] {
+      allow_management(req, "this computer cannot be described", "ask on the server's own computer");
+      auto info = system_info(select_device(args.device), home);
+      if (!args.offload.empty() && args.offload != "none") info["offload"] = args.offload;
+      json_response(res, 200, info);
+    });
+  });
   server.Post("/v1/models/pull", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       allow_management(req);
@@ -2683,7 +2726,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   // Saved voices, with the fields of OpenAI's route for custom voices and `text` for the recording's words.
   server.Post("/v1/audio/voices", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
-      allow_management(req, true);
+      allow_management(req, "voices cannot be managed", "change the files in the server's voices folder");
       const auto name = req.get_file_value("name").content, text = req.get_file_value("text").content;
       const auto audio = req.get_file_value("audio_sample").content;
       if (!valid_voice_name(name))
@@ -2710,7 +2753,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   });
   server.Get(R"(/v1/audio/voices/([^/]+)/audio)", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
-      allow_management(req, true);
+      allow_management(req, "voices cannot be managed", "change the files in the server's voices folder");
       const auto voice = saved_voice(req.matches[1].str());
       if (!voice) throw ServeError{404, "no saved voice '" + req.matches[1].str() + "'", "see GET /v1/audio/voices", "voice_not_found"};
       std::ifstream file(voice->audio, std::ios::binary);
@@ -2719,7 +2762,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   });
   server.Delete(R"(/v1/audio/voices/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
-      allow_management(req, true);
+      allow_management(req, "voices cannot be managed", "change the files in the server's voices folder");
       const auto name = req.matches[1].str();
       std::lock_guard lock(saving);
       if (!remove_voice(name)) throw ServeError{404, "no saved voice '" + name + "'", "see GET /v1/audio/voices", "voice_not_found"};

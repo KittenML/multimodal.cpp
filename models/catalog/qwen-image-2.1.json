@@ -7,7 +7,7 @@
   "runner": "image",
   "server_model": "qwen-image-2.1",
   "license": "Qwen Research License",
-  "license_url": "https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE",
+  "license_url": "https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE",
   "gated": false,
   "tasks": ["t2i", "i2i"],
   "inputs": {
@@ -69,6 +69,7 @@
             }
           },
           "cuda": {
+            "max_inflight": 2,
             "options": {
               "accelerator_text": true,
               "discard_text_pages": true,
@@ -141,6 +142,7 @@
             }
           },
           "cuda": {
+            "max_inflight": 2,
             "options": {
               "accelerator_text": true,
               "discard_text_pages": true,
@@ -207,6 +209,7 @@
             }
           },
           "cuda": {
+            "max_inflight": 2,
             "options": {
               "accelerator_text": true,
               "discard_text_pages": true,

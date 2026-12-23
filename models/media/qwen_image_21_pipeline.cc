@@ -112,7 +112,7 @@ ggml_cgraph* build_graph(ggml_context* context, ggml_tensor* output, bool float_
       ggml_prec_set_acc(node, GGML_PREC_F32);
       if (float_inputs) ggml_prec_set_src(node, GGML_PREC_F32, 1);
     }
-    if (float16_sums) allow_float16_sums(node);
+    if (float16_sums) allow_float16_sums(node), keep_group_input(node);
   }
   if (cast_weights) graph = expand();
   return graph;
@@ -445,7 +445,11 @@ class TextEncoder {
     auto data = tensor_context(1 << 20);
     auto operations = tensor_context(16 << 20);
     const auto inputs = text_input(data.get(), count);
-    if (ring_) return encode_on_accelerator(std::move(data), inputs, tokens, references, check_cancel);
+    if (ring_) {
+      const auto lock = turn_.own();
+      RequestMemory request(text_device_);
+      return encode_on_accelerator(std::move(data), inputs, tokens, references, check_cancel, text_device_, memory_ ? *memory_ : request);
+    }
     const auto [input, cosine, sine, mask] = inputs;
     const bool streamed = stream_weights_ || (!references.empty() && stream_device_);
     const auto device = streamed && stream_device_ ? stream_device_ : backend_;
@@ -515,6 +519,38 @@ class TextEncoder {
       compute(device, graph);
     }
     return read_prompt(output, tokens);
+  }
+
+  // The same for the prompt of a later request, while another thread uses the accelerator for an earlier one. It has a queue
+  // and one layer's memory of its own, and gives way when the earlier request needs the encoder. Empty when there is no room.
+  std::vector<float> encode_ahead(const QwenImageTokens& tokens, const std::function<void()>& check_cancel) const {
+    struct GivesWay {};
+    while (ring_ && memory_) {
+      const auto lock = turn_.ahead();
+      if (!ahead_) ahead_ = std::make_unique<Ahead>(ggml_backend_get_device(text_device_));
+      if (!ahead_->memory.held() && memory_->available() < size_t(1) << 30) return {};
+      try {
+        auto data = tensor_context(1 << 20);
+        const auto inputs = text_input(data.get(), int64_t(tokens.ids.size()));
+        return encode_on_accelerator(std::move(data), inputs, tokens, {}, [&] {
+          check_cancel();
+          if (turn_.wanted()) throw GivesWay{};
+        }, ahead_->queue.get(), ahead_->memory);
+      } catch (const GivesWay&) {
+      }
+    }
+    return {};
+  }
+
+  // Whether another thread is in encode_ahead.
+  bool encodes_ahead() const { return turn_.busy(); }
+
+  // Frees the memory of encode_ahead for a phase that finds too little. False when there is none.
+  bool release_ahead() const {
+    const auto lock = turn_.own();
+    if (!ahead_ || !ahead_->memory.held()) return false;
+    ahead_->memory.release();
+    return true;
   }
 
   // The ring's queue, for other uploads between requests. Null without accelerator text.
@@ -605,7 +641,8 @@ class TextEncoder {
   // loads the next weights of the other half.
   std::vector<float> encode_on_accelerator(Context data, const TextInput& inputs, const QwenImageTokens& tokens,
                                            std::span<const VisionEmbedding> references,
-                                           const std::function<void()>& check_cancel) const {
+                                           const std::function<void()>& check_cancel, ggml_backend_t queue,
+                                           RequestMemory& memory) const {
     struct Half {
       ggml_cgraph* graph{};
       Event loaded{nullptr, &ggml_backend_event_free}, computed{nullptr, &ggml_backend_event_free};
@@ -631,14 +668,12 @@ class TextEncoder {
     std::array<Half, 2> halves;
     halves[0].graph = graph(ggml_cpy(ctx, qwen3_vl_text_attention(ctx, inputs.hidden, inputs.cosine, inputs.sine, inputs.mask, staged), residual));
     halves[1].graph = graph(ggml_cpy(ctx, qwen3_vl_text_mlp(ctx, residual, staged), inputs.hidden));
-    auto* device = ggml_backend_get_device(text_device_);
+    auto* device = ggml_backend_get_device(queue);
     for (auto& half : halves) {
       half.loaded.reset(ggml_backend_event_new(device));
       half.computed.reset(ggml_backend_event_new(device));
       if (!half.loaded || !half.computed) throw std::runtime_error("Qwen Image text events are unavailable");
     }
-    RequestMemory own(text_device_);
-    auto& memory = memory_ ? *memory_ : own;
     std::vector<ggml_cgraph*> graphs{halves[0].graph, halves[1].graph};
     graphs.insert(graphs.end(), additions.begin(), additions.end());
     memory.prepare(data.get(), graphs);
@@ -649,32 +684,35 @@ class TextEncoder {
       set(deepstack[layer], values.data());
     }
     std::vector<std::vector<WeightRing::Copy>> groups(2 * layers_.size());
+    std::vector<const MiniMaxH3Weight*> sources;
     for (size_t layer = 0; layer < layers_.size(); ++layer)
-      for (size_t i = 0; i < kTextWeights.size(); ++i)
-        groups[2 * layer + (i >= kTextAttentionWeights)].push_back({staged.*kTextWeights[i], sources_[layer][i]->data});
+      for (size_t i = 0; i < kTextWeights.size(); ++i) {
+        sources.push_back(sources_[layer][i]);
+        groups[2 * layer + (i >= kTextAttentionWeights)].push_back({staged.*kTextWeights[i], sources.back()->data});
+      }
     const auto submit = [&](ggml_cgraph* work) {
-      if (ggml_backend_graph_compute_async(text_device_, work) != GGML_STATUS_SUCCESS)
+      if (ggml_backend_graph_compute_async(queue, work) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("Qwen Image graph compute failed");
     };
     struct Drain {  // queued work may not outlive the tensors above, also when the request is cancelled
       ggml_backend_t backend;
       ~Drain() { ggml_backend_synchronize(backend); }
-    } const drain{text_device_};
+    } const drain{queue};
     ring_->run(groups, [&](size_t group) {
       check_cancel();
       if (group >= halves.size()) ggml_backend_event_wait(ring_->queue(), halves[group % 2].computed.get());
     }, [&](size_t group) {
       auto& half = halves[group % 2];
       ggml_backend_event_record(half.loaded.get(), ring_->queue());
-      ggml_backend_event_wait(text_device_, half.loaded.get());
+      ggml_backend_event_wait(queue, half.loaded.get());
       submit(half.graph);
-      ggml_backend_event_record(half.computed.get(), text_device_);
+      ggml_backend_event_record(half.computed.get(), queue);
       const size_t layer = group / 2;
       if (group % 2 && layer < additions.size()) submit(additions[layer]);
     }, [&](const uint8_t* data, size_t bytes) {
       if (discard_converted_pages_) MiniMaxH3Weights::discard_piece(data, bytes);
-    });
-    ggml_backend_synchronize(text_device_);
+    }, weights_.reader(sources));
+    ggml_backend_synchronize(queue);
     memory.encoded(graphs);
     return read_prompt(inputs.hidden, tokens);
   }
@@ -690,7 +728,17 @@ class TextEncoder {
   bool stream_weights_;
   ggml_backend_t text_device_;
   RequestMemory* memory_;  // of the accelerator; null when every request allocates its own
+  struct Ahead {
+    explicit Ahead(ggml_backend_dev_t device) : queue(ggml_backend_dev_init(device, nullptr), &ggml_backend_free), memory(queue.get()) {
+      if (!queue) throw std::runtime_error("Qwen Image text queue is unavailable");
+    }
+    Backend queue;
+    RequestMemory memory;
+  };
+
+  Turn turn_;  // for the ring and ahead_
   std::unique_ptr<WeightRing> ring_;  // with text_device_
+  mutable std::unique_ptr<Ahead> ahead_;
   bool direct_ = false;
   std::vector<Qwen3VLTextWeights> layers_;
   std::vector<std::array<const MiniMaxH3Weight*, kTextWeights.size()>> sources_;
@@ -737,6 +785,7 @@ struct QwenImage21Pipeline::Model {
       throw std::invalid_argument("Qwen Image cache_edit_prefix and transpose_attention_values require the CPU device");
     if ((bf16_denoise_gemm || flash_attention) && device == "CPU")
       throw std::invalid_argument("Qwen Image bf16_denoise_gemm and flash_attention require an accelerator device");
+    if (memory) memory->give_back = [this] { return text.release_ahead(); };
     std::ifstream config(shared_checkpoint / "vae/config.json");
     const auto values = nlohmann::json::parse(config);
     latent_mean = values.at("latents_mean").get<std::array<float, 64>>();
@@ -778,6 +827,13 @@ struct QwenImage21Pipeline::Model {
     return {allocate(data, backend), workspace_for(vae_workspace_, graphs.front())};
   }
 
+  QwenImageTokens tokenize(std::string_view prompt, std::span<const size_t> reference_slots = {}) const {
+    auto tokens = tokenizer.text_to_image(prompt.empty() ? std::string_view{" "} : prompt, reference_slots);
+    if (tokens.ids.size() > (reference_slots.empty() ? 512 : 4096))
+      throw std::invalid_argument("Qwen Image prompt exceeds the token limit");
+    return tokens;
+  }
+
   ggml_backend_t compute_device() const {
     if (!backend) throw std::runtime_error("Qwen Image accelerator is unavailable");
     return backend;
@@ -785,9 +841,9 @@ struct QwenImage21Pipeline::Model {
 
   std::vector<float> denoise(const DenoiseCondition& positive, const DenoiseCondition* negative,
                              float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
-                             const std::function<void()>& check_cancel) const {
+                             const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
     if (flash_attention && !transformer.uses_mapped_blocks())
-      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel);
+      return denoise_split(positive, negative, guidance_scale, image_latents, sigmas, check_cancel, step_done);
     const int steps = int(sigmas.size()) - 1;
     const int64_t image_tokens = positive.sequence.image_tokens;
     const int64_t target_tokens = positive.sequence.target_tokens;
@@ -972,6 +1028,7 @@ struct QwenImage21Pipeline::Model {
       if (step > 0 && cached) {
         compute(backend, cached);
         ggml_backend_tensor_copy(cached_next, target);
+        if (step_done) step_done(step + 1);
         continue;
       }
       if (staged_block) {
@@ -1002,6 +1059,7 @@ struct QwenImage21Pipeline::Model {
         compute(backend, graph);
       }
       ggml_backend_tensor_copy(next, target);
+      if (step_done) step_done(step + 1);
     }
     return read_floats(target);
   }
@@ -1011,7 +1069,7 @@ struct QwenImage21Pipeline::Model {
   // own graph over a shared workspace, so its weights can be resident or arrive in the streaming slot just before it runs.
   std::vector<float> denoise_split(const DenoiseCondition& positive, const DenoiseCondition* negative,
                                    float guidance_scale, std::span<const float> image_latents, std::span<const float> sigmas,
-                                   const std::function<void()>& check_cancel) const {
+                                   const std::function<void()>& check_cancel, const std::function<void(int)>& step_done) const {
     const int steps = int(sigmas.size()) - 1;
     const int64_t target_tokens = positive.sequence.target_tokens;
     const int64_t reference_tokens = positive.sequence.image_tokens - target_tokens;
@@ -1119,6 +1177,10 @@ struct QwenImage21Pipeline::Model {
       if (ggml_backend_graph_compute_async(backend, work) != GGML_STATUS_SUCCESS)
         throw std::runtime_error("Qwen Image graph compute failed");
     };
+    using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
+    std::array<Event, 2> queued{Event{nullptr, &ggml_backend_event_free}, Event{nullptr, &ggml_backend_event_free}};
+    if (text.copy_queue())
+      for (auto& event : queued) event.reset(ggml_backend_event_new(ggml_backend_get_device(backend)));
     size_t taken = 0;
     for (int step = 0; step < steps; ++step) {
       check_cancel();
@@ -1136,9 +1198,16 @@ struct QwenImage21Pipeline::Model {
         }
         if (step == 0) submit(prefix.blocks[block]);
         submit(image.blocks[block]);
+        // The GPU takes work in the order it came, and a step is queued at once. While another prompt is encoded ahead only two
+        // blocks are, or each layer of the encoder waits for a whole step.
+        if (text.encodes_ahead()) {
+          ggml_backend_event_record(queued[block % 2].get(), backend);
+          ggml_backend_event_synchronize(queued[(block + 1) % 2].get());
+        }
       }
       submit(end);
       ggml_backend_synchronize(backend);
+      if (step_done) step_done(step + 1);
     }
     memory->ran(graphs);
     return read_floats(target);
@@ -1275,11 +1344,21 @@ int QwenImage21Pipeline::stream_denoise_blocks(int count) {
   return transformer.staged_blocks();
 }
 
+QwenImage21Prompt QwenImage21Pipeline::prepare(std::string_view prompt, std::optional<std::string_view> negative_prompt,
+                                               float guidance_scale, const std::function<void()>& check_cancel) const {
+  QwenImage21Prompt result;
+  result.positive = model_->text.encode_ahead(model_->tokenize(prompt), check_cancel);
+  if (guidance_scale > 1.0f && negative_prompt)
+    result.negative = model_->text.encode_ahead(model_->tokenize(*negative_prompt), check_cancel);
+  return result;
+}
+
 QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int width, int height, int steps, uint64_t seed,
                                                 const std::function<void()>& check_cancel, std::span<const float> noise,
                                                 std::span<const QwenImage21Reference> references, int output_resolution,
                                                 std::optional<std::string_view> negative_prompt, float guidance_scale,
-                                                std::span<const float> sigmas) const {
+                                                std::span<const float> sigmas, const QwenImage21Prompt& prepared,
+                                                const std::function<void(int)>& step_done) const {
   if (prompt.empty() || width < 32 || height < 32 || width > 1024 || height > 1024 ||
       width % 32 || height % 32 || steps < 1 || steps > 100)
     throw std::invalid_argument("invalid Qwen Image generation prompt, dimensions, or step count");
@@ -1314,15 +1393,9 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
   shapes.push_back({grid_height, grid_width});
   if (image_tokens > kQwenImage21MaxLatentTokens)
     throw std::invalid_argument("Qwen Image edit exceeds the combined latent token limit");
-  const auto tokenize = [&](std::string_view value) {
-    auto tokens = model_->tokenizer.text_to_image(value.empty() ? std::string_view{" "} : value, reference_slots);
-    if (tokens.ids.size() > (references.empty() ? 512 : 4096))
-      throw std::invalid_argument("Qwen Image prompt exceeds the token limit");
-    return tokens;
-  };
-  const auto prompt_tokens = tokenize(prompt);
+  const auto prompt_tokens = model_->tokenize(prompt, reference_slots);
   std::optional<QwenImageTokens> negative_tokens;
-  if (guidance_scale > 1.0f && negative_prompt) negative_tokens = tokenize(*negative_prompt);
+  if (guidance_scale > 1.0f && negative_prompt) negative_tokens = model_->tokenize(*negative_prompt, reference_slots);
 
   // Phase timer: one stderr line per request (vision, reference VAE, text, denoise, decode) in milliseconds.
   auto mark = std::chrono::steady_clock::now();
@@ -1349,9 +1422,9 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     all_latents.insert(all_latents.end(), noise.begin(), noise.end());
     noise = all_latents;
   }
-  const auto condition = [&](const QwenImageTokens& tokens) {
+  const auto condition = [&](const QwenImageTokens& tokens, const std::vector<float>& ready) {
     check_cancel();
-    auto embeddings = model_->text.encode(tokens, vision, check_cancel);
+    auto embeddings = ready.empty() ? model_->text.encode(tokens, vision, check_cancel) : ready;
     std::vector<uint8_t> slots(tokens.ids.size() - tokens.system_tokens);
     if (!references.empty()) {
       for (size_t i = 0; i < references.size(); ++i) {
@@ -1371,12 +1444,12 @@ QwenImage21Output QwenImage21Pipeline::generate(std::string_view prompt, int wid
     slots.insert(slots.end(), size_t(grid_width) * grid_height / 4, 1);
     return DenoiseCondition{std::move(embeddings), qwen_image_21_sequence(slots, shapes)};
   };
-  const auto positive = condition(prompt_tokens);
+  const auto positive = condition(prompt_tokens, prepared.positive);
   std::optional<DenoiseCondition> negative;
-  if (negative_tokens) negative = condition(*negative_tokens);
+  if (negative_tokens) negative = condition(*negative_tokens, prepared.negative);
   phase("text");
   const auto schedule = qwen_image_21_sigmas(positive.sequence.target_tokens, steps, sigmas);
-  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel);
+  auto latents = model_->denoise(positive, negative ? &*negative : nullptr, guidance_scale, noise, schedule, check_cancel, step_done);
   phase("denoise");
   check_cancel();
   auto rgba = model_->decode(latents, grid_width, grid_height);
