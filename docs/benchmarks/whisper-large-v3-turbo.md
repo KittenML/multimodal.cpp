@@ -1,0 +1,16 @@
+# Whisper large-v3-turbo benchmarks
+
+[All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/whisper.md)
+
+![Results of Whisper large-v3-turbo on each device, for every engine](whisper-large-v3-turbo.png)
+
+## All results
+
+| Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
+|---|---|---|---|---|---|
+| NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 222 ms<br>**74.4 ms**<br>90.2 ms | 2.48 GiB<br>**2.14 GiB**<br>5.25 GiB | – |
+| AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **299 ms**<br>912 ms<br>618 ms<br>535 ms | 4.33 GiB<br>**4.19 GiB**<br>4.77 GiB<br>5.47 GiB | 8+<br>4<br>8+<br>8+ |
+| Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | 17.6 s<br>17.5 s | 1.70 GiB<br>1.73 GiB | 0<br>0 |
+| Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 2.29 s<br>**2.22 s** | **3.51 GiB**<br>3.85 GiB | – |
+| Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>PyTorch | **937 ms**<br>1.24 s | **3.50 GiB**<br>5.42 GiB | – |
+| Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp | 870 ms<br>**785 ms** | 3.46 GiB<br>**3.31 GiB** | – |

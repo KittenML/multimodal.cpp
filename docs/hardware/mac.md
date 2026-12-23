@@ -30,7 +30,7 @@ These models run on Metal.
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 2 GGUF, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
-| Image | FLUX.3 Image Klein, Qwen Image 2.1 |
+| Image | FLUX.3 Klein, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
 These models run on the CPU: KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, Mithi V1 Flash †, Sano and MiniMax-H3-Image †.
@@ -39,23 +39,34 @@ These models run on the CPU: KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, 
 
 ## Benchmarks
 
-Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row.
+Time to finish one request. Peak memory, real-time users and how we measured are on the [benchmark page](../benchmarks.md).
 
-| Model | Hardware | Multimodal.cpp | Baselines |
-|---|---|---|---|
-| Kokoro | Apple M6 · CPU | **802.0 ms** | audio.cpp 1,321.8 ms · Official PyTorch 939.5 ms |
-| Kokoro | Apple M6 · Metal | 1,048.0 ms (eSpeak G2P) | audio.cpp **1,022.1 ms** |
-| Kokoro | Apple M6 · Metal | 1,125.2 ms (opt-in F32-exact, Misaki phonemes) | Official PyTorch (MPS) **943.1 ms** |
-| Qwen3-TTS Base | Apple M6 · Metal | **1,328.5 ms** (opt-in F32-exact) | audio.cpp (baseline default precision) 2,403.5 ms |
-| Parakeet TDT 0.6B v3 | Apple M6 · CPU | **388.8 ms** | audio.cpp 1,517.2 ms · Official PyTorch 584.4 ms |
-| Parakeet TDT 0.6B v3 | Apple M6 · Metal | 131.3 ms (baseline default precision) | audio.cpp (baseline default precision) **125.0 ms** |
-| Parakeet TDT 0.6B v3 | Apple M6 · Metal | 159.5 ms (F32-exact) | audio.cpp (baseline default precision) **125.0 ms** · NVIDIA NeMo (broken quality, stalled) >120,000 ms |
-| IndicConformer 600M | Apple M6 · Metal | **63.883 ms** | IndicConformer.cpp 138.803 ms · Official NeMo 182.023 ms |
-| Whisper large-v3-turbo | Apple M6 · CPU | 2,285.2 ms | OpenAI PyTorch **2,223.6 ms** |
-| Whisper large-v3-turbo | Apple M6 · CPU | **2,998.0 ms** (deployment, stock-aligned) | audio.cpp (deployment) 14,595.9 ms |
-| Whisper large-v3-turbo | Apple M6 · Metal | **603.6 ms** (baseline default precision) | audio.cpp (baseline default precision) 629.2 ms |
-| Whisper large-v3-turbo | Apple M6 · Metal | **936.7 ms** (F32-exact) | OpenAI PyTorch 1,240.7 ms |
-| FLUX.3 Klein | Apple M6 · Metal (Q4_K) | **4.72 s** (Q4_K) | stable-diffusion.cpp (baseline default precision, Q4_K) 27.89 s |
-| Wan2.2 TI2V-5B | Apple M6 · Metal | **23.11 s** (Q4_K_S) | stable-diffusion.cpp (baseline default precision, Q4_K_S) 330.60 s |
-
-Rows labelled `Apple M6` and `Apple M4` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.
+| Model | Device | Setup | Engine | Time to finish |
+|---|---|---|---|---|
+| Kokoro | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **802 ms**<br>1.32 s<br>940 ms |
+| Kokoro | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 1.13 s<br>1.02 s<br>**943 ms** |
+| Chatterbox Turbo | Apple M6 Mac CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **1.86 s**<br>2.94 s |
+| Chatterbox Turbo | Apple M6 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | **568 ms**<br>981 ms |
+| Qwen3-TTS Base | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.56 s**<br>4.79 s<br>3.50 s |
+| BreezeTTS 2 | Apple M4 Mac GPU | 8-bit | Multimodal.cpp<br>audio.cpp | 2.84 s<br>2.84 s |
+| Whisper large-v3-turbo | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>PyTorch | 2.29 s<br>**2.22 s** |
+| Whisper large-v3-turbo | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>PyTorch | **937 ms**<br>1.24 s |
+| Whisper large-v3-turbo | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp | 870 ms<br>**785 ms** |
+| Qwen3-ASR 0.6B | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 3.91 s<br>4.23 s<br>**2.28 s** |
+| Qwen3-ASR 0.6B | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.20 s**<br>1.36 s<br>2.44 s |
+| Parakeet TDT 0.6B v3 | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **389 ms**<br>1.52 s<br>584 ms |
+| Parakeet TDT 0.6B v3 | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>audio.cpp | 131 ms<br>**125 ms** |
+| IndicConformer 600M | Apple M6 Mac CPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **291 ms**<br>2.48 s<br>618 ms |
+| IndicConformer 600M | Apple M6 Mac GPU | 32-bit | Multimodal.cpp<br>IndicConformer.cpp | **63.9 ms**<br>139 ms |
+| Cohere Transcribe 2.0 | Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **2.63 s**<br>50.4 s<br>18.0 s |
+| Cohere Transcribe 2.0 | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **400 ms**<br>473 ms<br>580 ms |
+| Cohere Transcribe 2.0 Nano | Apple M6 Mac CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **620 ms**<br>9.39 s<br>4.43 s |
+| Cohere Transcribe 2.0 Nano | Apple M6 Mac GPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **178 ms**<br>225 ms<br>288 ms |
+| Qwen Image 2.1 | Apple M6 Mac CPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **26.5 s**<br>94.0 s |
+| Qwen Image 2.1 | Apple M6 Mac CPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **23.5 s**<br>85.2 s |
+| Qwen Image 2.1 | Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **25.2 s**<br>66.0 s |
+| FLUX.3 Klein | Apple M6 Mac CPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 122 s<br>**61.0 s** |
+| FLUX.3 Klein | Apple M6 Mac CPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 120 s<br>**67.8 s** |
+| FLUX.3 Klein | Apple M6 Mac GPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **11.6 s**<br>28.7 s |
+| FLUX.3 Klein | Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **4.72 s**<br>27.9 s |
+| LTX-2.5 | Apple M6 Mac GPU | 768x448, 49 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 1,858 s<br>**1,147 s** |

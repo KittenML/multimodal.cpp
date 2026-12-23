@@ -78,7 +78,7 @@ Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`ch
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and 2, Kokoro, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano |
 | Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M and NeMo Hindi, KittenASR Tiny, Small Enhanced and Medium Enhanced, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
-| Image | FLUX.3 Image Klein, MiniMax-H3-Image ‡, Qwen Image 2.1 |
+| Image | FLUX.3 Klein, MiniMax-H3-Image ‡, Qwen Image 2.1 |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
 
 ‡ Converted on a computer; see [Converted models](#converted-models). Run `multimodal list --all` for model IDs and `multimodal show <model>` for precisions.
@@ -106,14 +106,14 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 | IndicConformer 600M | transcribe (q4_k) | 2.7 s | 4.7 s | 3.5 s | 7.8 s | 40.8 s |
 | IndicConformer 600M NeMo Hindi CTC | transcribe (f32) | 2.9 s | 5.3 s | 6.3 s | 13.7 s | 29.0 s |
 | KittenASR Medium Enhanced | transcribe (bf16) | 92.3 s | 89.2 s | 311.2 s | 452.0 s | 582.3 s |
-| KittenASR Medium Enhanced | transcribe (int8) ‡ | — | 10.3 s | — | — | — |
-| KittenASR Medium Enhanced | transcribe (int4) ‡ | — | 9.4 s | — | — | — |
+| KittenASR Medium Enhanced | transcribe (int8) | — | 10.3 s | — | — | — |
+| KittenASR Medium Enhanced | transcribe (int4) | — | 9.4 s | — | — | — |
 | KittenASR Small Enhanced | transcribe (bf16) | 31.0 s | 33.8 s | 28.4 s | 38.5 s | 75.9 s |
-| KittenASR Small Enhanced | transcribe (int8) ‡ | — | 5.2 s | — | — | — |
-| KittenASR Small Enhanced | transcribe (int4) ‡ | — | 5.3 s | — | — | — |
+| KittenASR Small Enhanced | transcribe (int8) | — | 5.2 s | — | — | — |
+| KittenASR Small Enhanced | transcribe (int4) | — | 5.3 s | — | — | — |
 | KittenASR Tiny | transcribe (bf16) | 12.6 s | 14.7 s | 11.7 s | 15.7 s | 30.1 s |
-| KittenASR Tiny | transcribe (int8) ‡ | — | 3.2 s | — | — | — |
-| KittenASR Tiny | transcribe (int4) ‡ | — | 3.1 s | — | — | — |
+| KittenASR Tiny | transcribe (int8) | — | 3.2 s | — | — | — |
+| KittenASR Tiny | transcribe (int4) | — | 3.1 s | — | — | — |
 | Parakeet TDT 0.6B v3 | transcribe (q4_k) | 2.5 s | 2.9 s | 3.9 s | 2.9 s | 6.5 s |
 | Qwen3-ASR 0.6B | transcribe (q4_k) | 2.8 s | 6.1 s | 13.9 s | 5.8 s | 11.7 s |
 | Whisper large-v3-turbo | transcribe (q4_k) | 12.4 s | 30.1 s | 23.9 s | 37.9 s | 53.0 s |
@@ -133,28 +133,25 @@ Seconds for one `multimodal run` on the phone's CPU, after `pull`. Transcription
 | Qwen3-TTS 12Hz Base | clone (q8_0) | — | — | 15.1 s | — | — |
 | Qwen3-TTS 12Hz CustomVoice | tts (q4_k) | — | — | 5.8 s | — | — |
 | Sano (Amy) | tts (f32) | — | — | 0.6 s | — | — |
-| FLUX.3 Image Klein | i2i (q4_k) | 137.6 s | — | — | — | — |
+| FLUX.3 Klein | i2i (q4_k) | 137.6 s | — | — | — | — |
 | Qwen Image 2.1 | t2i (q4_k) | × | × | × | × | × |
 | LTX-2.5 | t2v (q4_k) | × | × | × | × | × |
 | Wan2.2 TI2V-5B | t2v (q4_k) | 683.4 s | — | — | — | — |
 
-‡ Pixel 9 only, same route as the other rows, median of 3 warm runs.
-
 ## Benchmarks
 
-Buffered p95 latency at concurrency 1, copied from the [benchmark table](../benchmarks.md). Bold marks the fastest engine in each row, except for failed or incomplete quality checks.
+Time to finish one request. Peak memory, real-time users and how we measured are on the [benchmark page](../benchmarks.md).
 
-| Model | Hardware | Multimodal.cpp | Baselines |
-|---|---|---|---|
-| Kokoro | Galaxy S25 · Android CPU | **8,666.7 ms** | audio.cpp 21,736.5 ms |
-| Qwen3-TTS Base | Galaxy S25 · Android CPU | **5,437.0 ms** | audio.cpp 18,530.0 ms |
-| Qwen3-ASR 0.6B | Galaxy S25 · Android CPU | **12,327.4 ms** | audio.cpp 14,158.7 ms |
-| Parakeet TDT 0.6B v3 | Galaxy S25 · Android CPU | **6,337.4 ms** | audio.cpp 6,432.2 ms |
-| IndicConformer 600M | Galaxy S25 · Android CPU | **1,086.9 ms** | IndicConformer.cpp 1,704.6 ms · Publisher ONNX 1,212.8 ms |
-| Whisper large-v3-turbo | Galaxy S25 · Android CPU | 17.582 s | audio.cpp **17.518 s** |
-| Wan2.2 TI2V-5B | Galaxy S25 · Android CPU | 47,641.8 ms T2V (Q4_K_S, prompt check incomplete) | stable-diffusion.cpp (Q4_K_S) 151,698.3 ms T2V |
-
-Rows labelled `Galaxy S25` in the [benchmark table](../benchmarks.md) cover memory and sustained load as well.
+| Model | Device | Setup | Engine | Time to finish |
+|---|---|---|---|---|
+| Chatterbox Turbo | Galaxy S25 | 32-bit | Multimodal.cpp<br>Original ONNX app | **3.05 s**<br>7.61 s |
+| BreezeTTS 2 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 12.5 s<br>**11.4 s** |
+| Whisper large-v3-turbo | Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | 17.6 s<br>17.5 s |
+| Qwen3-ASR 0.6B | Galaxy S25 Ultra | 32-bit | Multimodal.cpp<br>audio.cpp | 6.20 s<br>6.10 s |
+| Parakeet TDT 0.6B v3 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | 6.34 s<br>6.43 s |
+| IndicConformer 600M | Galaxy S25 | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>Original ONNX app | **1.09 s**<br>1.70 s<br>1.21 s |
+| Cohere Transcribe 2.0 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.76 s**<br>5.46 s |
+| Cohere Transcribe 2.0 Nano | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **876 ms**<br>1.54 s |
 
 ## Build into an Android app
 
