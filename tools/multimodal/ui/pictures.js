@@ -72,6 +72,33 @@ export async function addRefs(files, role) {
   } catch (error) { at.problem = error.message ? error : {message: String(error), hint: ""}; }
   if (S.kind === kind) drawBox();
 }
+// A picture made here carries its model, prompt and settings: a PNG text chunk named multimodal.
+async function settingsIn(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer()), view = new DataView(bytes.buffer), text = (from, to) => new TextDecoder().decode(bytes.subarray(from, to));
+  if (text(1, 4) !== "PNG") return;
+  for (let at = 8; at + 12 <= bytes.length; at += 12 + view.getUint32(at))
+    if (text(at + 4, at + 19) === "iTXtmultimodal\0") return JSON.parse(text(at + 23, at + 8 + view.getUint32(at)));
+}
+// Dropped or chosen while the box holds no words and no pictures, such a picture brings its settings back.
+// With either there, it is a picture to work from, as any other.
+export async function takeFiles(files, role) {
+  const empty = S.kind === "image" && files.length === 1 && !$("#text").value.trim() && !Object.values(S.image.refs).some(list => list.length);
+  const saved = empty && await settingsIn(files[0]).catch(() => null); // a damaged one is an ordinary picture
+  if (typeof saved?.prompt !== "string" || S.models.get(saved.model)?.kind !== "image") return addRefs(files, role);
+  await choose(saved.model);
+  const m = S.manifests[saved.model], set = {};
+  if (!m) return drawBox(); // choose() says why
+  for (const [name, p] of Object.entries(m.params)) { // the file may come from anywhere: only values of the right type and range
+    const v = saved.settings?.[p.server || name];
+    if ((p.type === "int" || p.type === "float" ? Number.isFinite(v) : typeof v === (p.type === "bool" ? "boolean" : "string")) && !(v > p.max || v < p.min)) set[name] = v;
+  }
+  if (S.values[m.id]?.embed_settings === false) set.embed_settings = false;
+  S.values[m.id] = set;
+  $("#text").value = saved.prompt;
+  grow();
+  drawBox();
+  note(saved.images ? "Settings are back. Add the pictures it was made from." : "Settings are back. Add it again to work from the picture.");
+}
 export function unref(kind, role, i) {
   const [ref] = S[kind].refs[role].splice(i, 1);
   if (ref?.url) URL.revokeObjectURL(ref.url);

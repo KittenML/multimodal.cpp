@@ -59,6 +59,7 @@
 #include "metrics.h"
 #ifdef MM_GGML_MEDIA
 #include "photo_input.h"
+#include "png_encode.h"
 #endif
 #include "util.h"
 #include "subtitles.h"
@@ -187,6 +188,7 @@ class HttpSession : public std::enable_shared_from_this<HttpSession> {
   bool asr_ = false, asr_stream_ = false, asr_partial_ = false, counted_ = false;
   bool media_ = false;
   std::string media_event_;  // the name of a streamed media request's events, as in OpenAI's image API
+  json picture_;             // the model and prompt to keep inside this request's picture; null for none
   int benchmark_rate_ = 0;
   std::string asr_format_;
   json asr_segments_ = json::array();
@@ -635,12 +637,17 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   };
   vc::MediaParams p;
   p.settings = json::object();
-  bool stream = false;
+  picture_ = nullptr;
+  bool stream = false, embed = true;
   try {
     const auto body = json::parse(req_.body());
     if (!body.is_object()) return send_error(invalid("body", "expected a JSON object"));
     if (const auto refused = vc::refused_media_field(body, task)) return send_error(invalid(refused->first, refused->second));
     if (const auto value = body.find("stream"); value != body.end() && !value->is_null()) stream = value->get<bool>();
+    if (const auto value = body.find("embed_settings"); value != body.end() && !value->is_null()) {
+      if (!value->is_boolean()) return send_error(invalid("embed_settings", "expected true or false"));
+      embed = value->get<bool>();
+    }
     p.model = body.value("model", srv_.host->sole_media_model(task));
     p.prompt = body.value("prompt", "");
     if (p.model.empty()) return send_error(invalid("model", "select a model for this media request"));
@@ -777,6 +784,10 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
   }
   model_ = p.model;
   chars_ = static_cast<int64_t>(p.prompt.size());
+  if (embed && task == "image") {
+    picture_ = {{"model", p.model}, {"prompt", p.prompt}};
+    if (const auto from = p.image_references.size() + !p.reference.empty(); from) picture_["images"] = from;
+  }
   const int64_t deadline = t0_ + int64_t(srv_.opt.request_timeout_s) * 1000000000LL;
   p.deadline_ns = deadline;
   active_ = media_ = true;
@@ -1389,6 +1400,12 @@ void HttpSession::deliver_done(int status, json info) {
   done_ = true;
   deadline_.cancel();
   if (status == MM_OK) {
+#ifdef MM_GGML_MEDIA
+    if (const auto image = info.find("image_b64"); image != info.end() && !picture_.is_null()) {
+      picture_["settings"] = info.value("effective", json::object());
+      vc::add_png_text(image->get_ref<std::string&>(), "multimodal", vc::dump_text(picture_));
+    }
+#endif
     if (media_ && sse_) {
       if (!headers_sent_) begin_stream("text/event-stream");
       const auto* output = info.contains("image_b64") ? "image_b64" : "video_b64";
