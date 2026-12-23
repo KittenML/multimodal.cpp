@@ -601,9 +601,20 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       };
     }
   }
-  try {
+  const auto request = [&] {
     result = generate(*model, precision, runner.port, params, inputs, prompt, task, output, options.stream,
                       options.json, options.verbose, progress, interrupted, audio_tap);
+  };
+  try {
+    try {
+      request();
+    } catch (const RunnerConnectionError&) {
+      if (interrupted() || model->kind != "video" || !runner_stuck(runner)) throw;
+      std::cerr << runner_stuck_warning;
+      run.environment["ED_LTX_FUSED_DIT"] = "next";
+      runner = start_runner(precision.runner, path, run);
+      request();
+    }
     if (!phone_encoded.empty()) {
       const int code = encoder ? encoder->finish() : -1;
       std::error_code ignored;
@@ -620,7 +631,10 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     const bool connection_lost = dynamic_cast<const RunnerConnectionError*>(&ex) != nullptr;
     const auto* response_error = dynamic_cast<const RunnerResponseError*>(&ex);
     const bool invalid_input = response_error && (response_error->status == 400 || response_error->status == 422);
-    const auto failure = interrupted() || invalid_input ? std::nullopt : runner_request_failure(runner, id, connection_lost);
+    const auto* load_error = dynamic_cast<const RunnerError*>(&ex);  // the runner that should repeat the clip did not start
+    const auto failure = interrupted() || invalid_input ? std::nullopt
+                         : load_error                   ? std::optional(*load_error)
+                                                        : runner_request_failure(runner, id, connection_lost);
     if (!kept || !invalid_input || interrupted()) stop_runner(runner);
     if (interrupted()) {
       diagnostic("interrupted", "run the command again to retry");

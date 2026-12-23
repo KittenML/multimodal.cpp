@@ -415,6 +415,12 @@ class VcBackend final : public Backend {
     return {};
   }
 
+  // How many seconds of audio the model takes at once. KittenASR takes several chunks of an upload, but only one of up
+  // to 60 seconds when its text is wanted while it grows. Then short pieces also let other requests in between.
+  int32_t at_once(bool growing) const {
+    return growing && plugin_.starts_with("kitten-asr-") ? std::min(info_.max_audio_s, 60) : info_.max_audio_s;
+  }
+
   Error submit_asr(AsrParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle, bool stream) {
     if (stopping_) return unavailable_error("model is shutting down");
     // Whisper and Cohere Transcribe decode with a beam.
@@ -439,7 +445,7 @@ class VcBackend final : public Backend {
     req->input_samples = p.pcm.size();
     if (p.detector) req->finder.emplace(*p.detector, p.pause);
     // KittenASR cuts a recording itself when max_chunk_sec says how.
-    const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(info_.max_audio_s) * 16000;
+    const size_t limit = stream || p.control.contains("max_chunk_sec") ? 0 : size_t(at_once(p.partial_text)) * 16000;
     const bool too_long = limit && p.sample_rate == 16000 && p.pcm.size() > limit;
     if ((too_long || speech_only) && p.control.contains("align_text"))
       return Error::make(MM_ERR_UNSUPPORTED, 400, "unsupported_parameter",
@@ -712,7 +718,7 @@ class VcBackend final : public Backend {
     const auto fresh = std::span<const float>(r.waiting).subspan(r.fed);
     // Short parts cost more: Whisper computes 30 seconds for each. A model that is behind gets longer ones to catch up.
     const int32_t late = fresh.size() > size_t(kLatePart) * 16000 ? 30 : kLatePart;
-    const int32_t seconds = r.early ? info_.max_audio_s : std::min(info_.max_audio_s, late);
+    const int32_t seconds = r.early ? at_once(true) : std::min(at_once(true), late);
     const auto cut = r.live.feed(fresh, size_t(seconds) * 16000);
     const size_t take = cut.value_or(fresh.size());
     mm_error e{};
