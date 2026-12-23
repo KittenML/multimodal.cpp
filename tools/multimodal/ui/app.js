@@ -240,7 +240,7 @@ const LABEL = {timestamps: "Times for every", vad: "Leave out silence and noise"
 const FIRST = ["language", "speed", "instructions", "steps", "seed"], LAST = ["width", "height"]; // the shape and size set those
 const REGION = {a: "American", b: "British", e: "Spanish", f: "French", h: "Hindi", i: "Italian", j: "Japanese", p: "Portuguese", z: "Chinese"};
 const label = name => LABEL[name] ?? title(name).replaceAll("_", " ");
-const voiceName = voice => { const m = /^([a-z])([fm])_(.+)$/.exec(voice); return m && REGION[m[1]] ? [title(m[3]), REGION[m[1]]] : [title(voice), ""]; };
+const voiceName = voice => { const m = /^([a-z])([fm])_(.+)$/.exec(voice); return m && REGION[m[1]] ? [title(m[3]), REGION[m[1]]] : [voice.split("_").filter(Boolean).map(title).join(" "), ""]; };
 // Some models name no default voice: the first one is chosen, and its card shows it.
 // Transcripts have times, so that they can play in step with their sound: for every word where the model gives them freely.
 const value = (m, name) => S.values[m.id]?.[name] ?? (name === "seed" && S.models.get(m.id).kind in PICTURES ? "" : name === "timestamps" ? m.params[name].default ? "segment" : m.params[name].values[0] : m.params[name].default) ?? (name === "voice" ? voices(m)[0] : undefined) ?? "";
