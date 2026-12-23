@@ -34,30 +34,19 @@ jobs:
   ios-app:
     # Build the iPhone runner app once for the release and read its metadata in each desktop package.
     name: iPhone runner app
-    runs-on: macos-15
-    timeout-minutes: 300
-    env:
-      JOBS: 3
+    # v0.1.4 only: GitHub's Mac runners did not take this job twice, so the app and the Mac archives of the first v0.1.4
+    # build (run 51409740229) are used again. The one change since then, how Linux x86-64 CPU threads wait, is not in them.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          persist-credentials: false
-      - name: Install the iPhone build tools
-        shell: bash
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-        run: |
-          brew install bash ninja llvm@19 lld@19 boost nlohmann-json
-      - name: Build MultimodalRunner.ipa
-        shell: bash
-        env:
-          IOS_RUNNERS: ${{ inputs.ios_runners }}
-        run: |
-          read -r -a runners <<< "$IOS_RUNNERS"
-          # CFBundleVersion controls when the CLI reinstalls the runner app.
-          MM_IOS_APP_VERSION="$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}" \
-            "$(brew --prefix)/bin/bash" tools/package_ios_release.sh dist-ios "${runners[@]}"
-          ls -la dist-ios/MultimodalRunner.ipa dist-ios/MultimodalRunner.json
+          name: ios-runner-app
+          path: dist-ios
+          run-id: 51409740229
+          github-token: ${{ github.token }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ios-runner-app
@@ -82,9 +71,6 @@ jobs:
           - platform: linux-arm64
             backend: cpu
             runner: ubuntu-24.04-arm
-          - platform: macos-arm64
-            backend: metal
-            runner: macos-15
           - platform: android-arm64
             backend: cpu
             runner: ubuntu-24.04
@@ -705,6 +691,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -714,6 +701,12 @@ jobs:
         with:
           name: ios-runner-app
           path: ios
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: multimodal-macos-arm64-metal
+          path: packages/multimodal-macos-arm64-metal
+          run-id: 51409740229
+          github-token: ${{ github.token }}
       - name: Verify and publish archives
         env:
           GH_TOKEN: ${{ github.token }}
