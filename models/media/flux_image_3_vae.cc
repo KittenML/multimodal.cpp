@@ -2,6 +2,7 @@
 
 #include "cpu_gemm.h"
 #include "dit_ops.h"
+#include "fast_f16_sums.h"
 #include "minimax_h3_weights.h"
 
 #include <ggml-backend.h>
@@ -20,9 +21,10 @@ using Tensors = std::map<std::string, ggml_tensor*>;
 
 class VaeGraph {
  public:
-  VaeGraph(ggml_context* context, const Tensors& weights, bool direct_convolution, bool fused, ggml_cgraph* graph)
-      : context_(context), weights_(weights), direct_convolution_(direct_convolution), fused_(fused && direct_convolution),
-        graph_(graph) {}
+  VaeGraph(ggml_context* context, const Tensors& weights, bool direct_convolution, bool float16_sums, bool fused,
+           ggml_cgraph* graph)
+      : context_(context), weights_(weights), direct_convolution_(direct_convolution), float16_sums_(float16_sums),
+        fused_(fused && direct_convolution), graph_(graph) {}
 
   // With the fused kernels the feature maps between the ops are [channels, width, height] in BF16, the publisher's
   // activation type, instead of FP32 [width, height, channels]: the RGB input and the latent are read in planes and the
@@ -143,6 +145,7 @@ class VaeGraph {
     auto* kernel = widen(stored, input);
     if (direct_convolution_) {
       auto* result = ggml_conv_2d_direct(context_, kernel, input, stride, stride, padding, padding, 1, 1);
+      if (float16_sums_) allow_float16_sums(result);
       auto* bias = ggml_reshape_3d(context_, weights_.at(name + ".bias"), 1, 1, kernel->ne[3]);
       return ggml_add(context_, result, bias);
     }
@@ -214,6 +217,7 @@ class VaeGraph {
   ggml_context* context_;
   const Tensors& weights_;
   bool direct_convolution_;
+  bool float16_sums_;
   bool fused_;
   ggml_cgraph* graph_;
 };
@@ -225,11 +229,13 @@ struct FluxImage3Vae::Storage {
       ggml_init({256 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{nullptr, &ggml_backend_buffer_free};
   Tensors weights;
+  bool float16_sums = false;
 };
 
 FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode,
                              bool fused)
     : storage_(std::make_unique<Storage>()), direct_decode_(direct_decode), direct_encode_(direct_encode), fused_(fused) {
+  storage_->float16_sums = has_fast_f16_sums(backend);
   MiniMaxH3Weights checkpoint_weights(checkpoint);
   if (!storage_->context) throw std::runtime_error("FLUX VAE tensor context allocation failed");
   const auto add = [&](const std::string& name) {
@@ -277,13 +283,13 @@ ggml_tensor* FluxImage3Vae::encode(ggml_context* context, ggml_tensor* pixels, g
   if (pixels->type != GGML_TYPE_F32 || pixels->ne[2] != 3 || pixels->ne[3] != 1 ||
       pixels->ne[0] % 8 != 0 || pixels->ne[1] % 8 != 0)
     throw std::invalid_argument("FLUX VAE needs one RGB FP32 image with dimensions divisible by eight");
-  return VaeGraph(context, storage_->weights, direct_encode_, fused_, graph).encode(pixels);
+  return VaeGraph(context, storage_->weights, direct_encode_, storage_->float16_sums, fused_, graph).encode(pixels);
 }
 
 ggml_tensor* FluxImage3Vae::decode(ggml_context* context, ggml_tensor* latent, ggml_cgraph* graph) const {
   if (latent->type != GGML_TYPE_F32 || latent->ne[2] != 32 || latent->ne[3] != 1)
     throw std::invalid_argument("FLUX VAE needs one FP32 latent with 32 channels");
-  return VaeGraph(context, storage_->weights, direct_decode_, fused_, graph).decode(latent);
+  return VaeGraph(context, storage_->weights, direct_decode_, storage_->float16_sums, fused_, graph).decode(latent);
 }
 
 }  // namespace vc::media

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -46,6 +47,7 @@ class MiniMaxH3ImageRuntime {
                           std::span<const float> initial_noise = {});
   MiniMaxH3Image edit(std::span<const int32_t> tokens, size_t height, size_t width, uint64_t seed,
                       std::span<const MiniMaxH3ImageReference> references);
+  void on_step(std::function<void(int done, int steps)> report);  // called after every denoising step
   void request_cancel() noexcept;
   void clear_cancel() noexcept;
 

@@ -9,6 +9,10 @@
 #include <thread>
 
 #include "host.h"
+#ifdef MM_GGML_MEDIA
+#include "buffered_media_queue.h"
+#include "util.h"
+#endif
 
 namespace vc {
 
@@ -211,6 +215,41 @@ class EchoAsrBackend final : public Backend {
   std::atomic<uint64_t> next_{0};
 };
 
+#ifdef MM_GGML_MEDIA
+// "test-image" waits step_ms for each step and answers with the prompt's bytes. "fail N" fails after N steps, "big" gives 3 MiB.
+class TestImageBackend final : public Backend {
+ public:
+  explicit TestImageBackend(const json& cfg) : step_(cfg.value("step_ms", 10)), queue_([this] { cancelled_ = true; }) {
+    queue_.start();
+  }
+  ~TestImageBackend() override { shutdown(); }
+  std::string kind() const override { return "image"; }
+  json info() const override { return {{"backend", "test-image"}, {"task", "image"}}; }
+  json stats() override { return json::object(); }
+  Error start_media(MediaParams&& p, std::shared_ptr<Sink> sink, uint64_t* handle) override {
+    const int steps = p.settings.value("steps", 4);
+    return queue_.submit(p.deadline_ns, std::move(sink), [this, steps, prompt = std::move(p.prompt)] {
+      cancelled_ = false;
+      queue_.interrupt_if_cancelled();
+      for (int step = 0; step < steps; ++step) {
+        if (prompt == "fail " + std::to_string(step)) throw std::runtime_error("the test image failed");
+        if (cancelled_) throw std::runtime_error("cancelled");
+        std::this_thread::sleep_for(step_);
+        queue_.progress(step + 1, steps);
+      }
+      return json{{"image_b64", base64(prompt == "big" ? std::string(3 << 20, 'x') : prompt)}, {"format", "png"}, {"effective", {{"steps_run", steps}}}};
+    }, handle);
+  }
+  void cancel(uint64_t handle, int reason) override { queue_.cancel(handle, reason); }
+  void shutdown() override { queue_.stop(); }
+
+ private:
+  std::chrono::milliseconds step_;
+  std::atomic<bool> cancelled_{false};
+  BufferedMediaQueue queue_;
+};
+#endif
+
 }  // namespace
 
 std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, std::string* err) {
@@ -218,6 +257,9 @@ std::unique_ptr<Backend> make_backend(const std::string& name, const json& cfg, 
   if (b == "multimodal") return make_vc_backend(name, cfg, err);
   if (b == "tone") return std::make_unique<ToneBackend>(cfg);
   if (b == "echo-asr") return std::make_unique<EchoAsrBackend>();
+#ifdef MM_GGML_MEDIA
+  if (b == "test-image") return std::make_unique<TestImageBackend>(cfg);
+#endif
 #ifdef MM_EDGE_WAN
   if (b == "edge-wan" || b == "edge-ltx") return make_edge_wan_backend(name, cfg, err);
 #endif

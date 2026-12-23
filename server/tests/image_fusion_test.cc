@@ -1,5 +1,6 @@
-// The chains that ggml runs in one pass for the image transformers on AMD GPUs must give the same bits as one operation after
-// the other. An intermediate result that is also an output cannot be left out, so every chain runs with and without those.
+// The chains that ggml runs in one pass for the image transformers must give the same bits as one operation after the other on
+// AMD GPUs, and the same values but for the last bits on NVIDIA GPUs. An intermediate result that is also an output cannot be
+// left out, so every chain runs with and without those.
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
@@ -97,28 +98,30 @@ ggml_tensor* product(Chain& chain, ggml_tensor* input, int64_t outputs, ggml_typ
 
 // RMS norm, scale and rotations of attention heads: three rotations of separate channels, or one with four axes. ggml always
 // runs the norm, the scale and the first rotation together, so those are not steps.
-ggml_tensor* rotated(Chain& chain, bool axes_at_once) {
-  auto* context = chain.context;
-  constexpr int64_t width = 128, heads = 24;
-  auto* rows = chain.input(GGML_TYPE_F32, 3 * width * heads, kTokens);  // a third of every row
-  auto* result = axes_at_once ? ggml_view_3d(context, rows, width, heads, kTokens, width * rows->nb[0], rows->nb[1], 0)
-                              : chain.input(GGML_TYPE_F32, width, heads, kTokens);
-  result = ggml_mul(context, ggml_rms_norm(context, result, 1e-6f), chain.input(GGML_TYPE_F32, width));
-  if (axes_at_once) {
-    int sections[4] = {16, 16, 16, 16};
-    auto* factors = ggml_exp(context, chain.input(GGML_TYPE_F32, width / 2));
-    return ggml_rope_multi(context, result, chain.input(GGML_TYPE_I32, 4 * kTokens), factors, width, sections,
-                           GGML_ROPE_TYPE_MROPE, 0, 2000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
-  }
+ggml_tensor* rotated(Chain& chain, ggml_tensor* heads) {
+  auto* result = ggml_mul(chain.context, ggml_rms_norm(chain.context, heads, 1e-6f), chain.input(GGML_TYPE_F32, heads->ne[0]));
   int offset = 0;
   for (const int channels : {16, 56, 56}) {
     if (offset) chain.step(result);
-    result = ggml_rope_ext(context, result, chain.input(GGML_TYPE_I32, kTokens), nullptr, channels, GGML_ROPE_TYPE_NORMAL, 0,
+    result = ggml_rope_ext(chain.context, result, chain.input(GGML_TYPE_I32, kTokens), nullptr, channels, GGML_ROPE_TYPE_NORMAL, 0,
                            10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
     ggml_rope_set_offset(result, offset);
     offset += channels;
   }
   return result;
+}
+
+ggml_tensor* rotated(Chain& chain, bool axes_at_once) {
+  constexpr int64_t width = 128, heads = 24;
+  if (!axes_at_once) return rotated(chain, chain.input(GGML_TYPE_F32, width, heads, kTokens));
+  auto* context = chain.context;
+  auto* rows = chain.input(GGML_TYPE_F32, 3 * width * heads, kTokens);  // a third of every row
+  auto* result = ggml_view_3d(context, rows, width, heads, kTokens, width * rows->nb[0], rows->nb[1], 0);
+  result = ggml_mul(context, ggml_rms_norm(context, result, 1e-6f), chain.input(GGML_TYPE_F32, width));
+  int sections[4] = {16, 16, 16, 16};
+  auto* factors = ggml_exp(context, chain.input(GGML_TYPE_F32, width / 2));
+  return ggml_rope_multi(context, result, chain.input(GGML_TYPE_I32, 4 * kTokens), factors, width, sections, GGML_ROPE_TYPE_MROPE,
+                         0, 2000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
 }
 
 void transformer(ggml_backend_t backend) {
@@ -169,6 +172,68 @@ void transformer(ggml_backend_t backend) {
   }
 }
 
+// The same for the products with F16 sums of NVIDIA GPUs, which read F16 activations.
+void f16_sums(ggml_backend_t backend) {
+  const auto product = [](Chain& chain, ggml_tensor* input, int64_t outputs) {
+    auto* result = ggml_mul_mat(chain.context, chain.input(GGML_TYPE_F16, input->ne[0], outputs), input);
+    ggml_prec_set_acc(result, GGML_PREC_F16);
+    return chain.step(result);
+  };
+  const auto scaled_norm = [](Chain& chain) {
+    auto* normalized = chain.step(ggml_norm(chain.context, chain.input(GGML_TYPE_F32, 4096, kTokens), 1e-6f));
+    return chain.step(ggml_mul(chain.context, normalized, chain.input(GGML_TYPE_F32, 4096)));
+  };
+  check(backend, "norm, two products and their SwiGLU", 1e-3f, [&](Chain& chain) {
+    auto* features = scaled_norm(chain);
+    auto* gate = product(chain, features, 12288);
+    auto* result = ggml_swiglu_split(chain.context, gate, product(chain, features, 12288));
+    result->src[2] = features;  // nothing else may be placed there before the last node
+    return result;
+  });
+  check(backend, "norm, products and heads behind a prefix", 1e-3f, [&](Chain& chain) {
+    auto* context = chain.context;
+    auto* features = scaled_norm(chain);
+    const auto heads = [&](ggml_tensor* rows) { return ggml_reshape_3d(context, rows, 128, 32, kTokens); };
+    const auto behind = [&](ggml_tensor* rows, ggml_tensor* input) {
+      auto* result = ggml_concat(context, chain.input(GGML_TYPE_F16, 128, 32, 40), chain.step(ggml_cast(context, rows, GGML_TYPE_F16)), 2);
+      result->src[2] = input;
+      return result;
+    };
+    auto* projected = product(chain, features, 4096);
+    auto* keys = behind(chain.step(rotated(chain, heads(projected))), projected);
+    auto* values = behind(heads(product(chain, features, 4096)), features);
+    return ggml_concat(context, chain.step(keys), chain.step(values), 2);
+  });
+  check(backend, "product, gated residual and copy", 1e-3f, [&](Chain& chain) {
+    auto* context = chain.context;
+    auto* state = chain.input(GGML_TYPE_F32, 4096, kTokens);
+    auto* update = product(chain, chain.input(GGML_TYPE_F32, 4096, kTokens), 4096);
+    auto* sum = chain.step(ggml_add(context, state, chain.step(ggml_mul(context, update, chain.input(GGML_TYPE_F32, 4096)))));
+    return ggml_cpy(context, sum, state);
+  });
+  check(backend, "SwiGLU and product", 1e-3f, [&](Chain& chain) {
+    auto* gate = chain.input(GGML_TYPE_F32, 12288, kTokens);
+    return product(chain, chain.step(ggml_swiglu_split(chain.context, gate, chain.input(GGML_TYPE_F32, 12288, kTokens))), 4096);
+  });
+  for (const auto type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
+    for (const int64_t size : {1, 3}) {
+      for (const int stride : {1, 2}) {
+        for (const int64_t filters : {144, 192, 200, 576}) {
+          check(backend, "convolution, factor and bias", 2e-3f, [&](Chain& chain) {
+            auto* context = chain.context;
+            auto* image = chain.input(GGML_TYPE_F32, 60, 43, 72);
+            auto* mapped = ggml_conv_2d_direct(context, chain.input(type, size, size, 72, filters), image, stride, stride, int(size / 2), int(size / 2), 1, 1);
+            ggml_prec_set_acc(mapped, GGML_PREC_F16);
+            chain.step(mapped);
+            if (stride == 1) mapped = chain.step(ggml_scale(context, mapped, 1024.0f));
+            return ggml_add(context, mapped, ggml_reshape_3d(context, chain.input(GGML_TYPE_F32, filters), 1, 1, filters));
+          });
+        }
+      }
+    }
+  }
+}
+
 // The passes of the decoder round in another order, so their results may differ in the last bits.
 void decoder(ggml_backend_t backend) {
   for (const int64_t channels : {144, 1152}) {
@@ -199,8 +264,9 @@ void decoder(ggml_backend_t backend) {
 int main() {
   ggml_backend_load_all();
   ggml_backend_t backend = ggml_backend_init_by_name("ROCm0", nullptr);
-  if (!backend) return std::puts("SKIP no AMD GPU"), 77;
-  transformer(backend);
+  if (backend) transformer(backend);
+  else if ((backend = ggml_backend_init_by_name("CUDA0", nullptr))) f16_sums(backend);
+  else return std::puts("SKIP no AMD or NVIDIA GPU"), 77;
   decoder(backend);
   ggml_backend_free(backend);
   if (!failures) std::puts("PASS");

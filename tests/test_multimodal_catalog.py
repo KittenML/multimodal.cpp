@@ -37,6 +37,8 @@ def check_manifests(manifests, checksums, runners_path):
 
     for path, manifest in manifests.items():
         model = manifest["id"]
+        if "/main/" in manifest.get("license_url", ""):
+            raise ValueError(f"{model}: license_url must name a revision, not a branch that can change")
         if path.stem != model or manifest["schema"] != "multimodal.model.v1":
             raise ValueError(f"{path}: expected the canonical model filename and multimodal.model.v1 schema")
         old_names = [name for p in manifest["precisions"].values() for name in p.get("aliases", [])]
