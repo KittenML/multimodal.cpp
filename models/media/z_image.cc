@@ -3,6 +3,7 @@
 
 #include "cpu_gemm.h"
 #include "dit_ops.h"
+#include "fast_f16_sums.h"
 #include "flux_image_3_vae.h"
 #include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
@@ -224,8 +225,8 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
 
 // The same block with the fused kernels (dit_ops.h, CUDA with BF16 weights): activations between the matmuls are BF16
 // as in the publisher's run, and each element-wise step between two matmuls reads and writes its tensor once. table holds,
-// per token, the kHead / 2 cosines and then the sines.
-ggml_tensor* run_fused(ggml_context* c, const Block& b, ggml_tensor* x, ggml_tensor* table, ggml_tensor* time) {
+// per token, the kHead / 2 cosines and then the sines. sums16: F16 weights run with F16 tensor core sums, BF16 in and out.
+ggml_tensor* run_fused(ggml_context* c, const Block& b, ggml_tensor* x, ggml_tensor* table, ggml_tensor* time, bool sums16) {
   const int64_t tokens = x->ne[1];
   ggml_tensor* gain[4] = {b.norm1, b.norm2, b.ffn_norm1, b.ffn_norm2};  // each norm's weight times its modulation
   if (time) {
@@ -242,9 +243,15 @@ ggml_tensor* run_fused(ggml_context* c, const Block& b, ggml_tensor* x, ggml_ten
   const auto add = [&](ggml_tensor* value, ggml_tensor* term) {
     return dit_op(c, "ggml_internal_dit_residual", GGML_TYPE_BF16, {value->ne[0], value->ne[1], 1}, {value, term});
   };
-  // F16 and quantized weights take FP32 rows. range keeps activations inside F16 where an RMS norm follows anyway.
+  // Without sums16, F16 weights take FP32 rows, as quantized ones do: range keeps their F16 activations in range where an
+  // RMS norm follows anyway. The F16-sum kernel scales every row itself.
   const auto product = [&](ggml_tensor* weight, ggml_tensor* value, float range) {  // BF16 in and out
     if (weight->type == GGML_TYPE_BF16) return bfloat16_mul_mat(c, weight, value);
+    if (weight->type == GGML_TYPE_F16 && sums16) {
+      auto* out = bfloat16_mul_mat(c, weight, value);
+      allow_float16_sums(out);
+      return out;
+    }
     auto* wide = ggml_cast(c, value, GGML_TYPE_F32);
     if (range != 1.0f) wide = ggml_scale(c, wide, range);
     return ggml_cast(c, ggml_mul_mat(c, weight, wide), GGML_TYPE_BF16);
@@ -352,6 +359,17 @@ struct ZImage::Impl {
     log("load text", start);
     start = now();
     denoiser.load();
+    // GeForce tensor cores add up F16 sums twice as fast as the FP32 sums of a BF16 matmul: the fused blocks' matmul weights
+    // go to F16, which holds the same values.
+    sums16 = fused && std::getenv("MM_ZIMAGE_FP32_SUMS") == nullptr && has_fast_f16_sums(backend);
+    if (sums16) {
+      std::vector<ggml_tensor*> converted;
+      for (auto* blocks : {&noise_refiner, &layers})
+        for (const auto& b : *blocks)
+          for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2})
+            if (weight->type == GGML_TYPE_BF16) weight->type = GGML_TYPE_F16, converted.push_back(weight);
+      bfloat16_to_float16_in_place(backend, converted);
+    }
     log("load transformer", start);
     if (ggml_backend_dev_type(ggml_backend_get_device(device)) == GGML_BACKEND_DEVICE_TYPE_CPU &&
         cpu_gemm_reads(layers.front().q)) {
@@ -510,9 +528,9 @@ struct ZImage::Impl {
         }
         auto* image_table = ggml_view_2d(c, d.table, kHead, image_padded, d.table->nb[1], 0);
         hidden = ggml_cast(c, hidden, GGML_TYPE_BF16);
-        for (const auto& b : noise_refiner) hidden = run_fused(c, b, hidden, image_table, time);
+        for (const auto& b : noise_refiner) hidden = run_fused(c, b, hidden, image_table, time, sums16);
         hidden = ggml_concat(c, hidden, ggml_cast(c, d.caption, GGML_TYPE_BF16), 1);
-        for (const auto& b : layers) hidden = run_fused(c, b, hidden, d.table, time);
+        for (const auto& b : layers) hidden = run_fused(c, b, hidden, d.table, time, sums16);
       } else {
         auto *image_cos = part(d.cosine, 0, image_padded), *image_sin = part(d.sine, 0, image_padded);
         for (const auto& b : noise_refiner) hidden = run_block(c, kernel, b, hidden, image_cos, image_sin, time);
@@ -613,7 +631,7 @@ struct ZImage::Impl {
   Weights denoiser, text;
   QwenImageTokenizer tokenizer;
   GpuScratch scratch;
-  bool trace, fused;
+  bool trace, fused, sums16 = false;
   CpuGemm kernel = CpuGemm::none;
   std::unique_ptr<FluxImage3Vae> vae;
   std::vector<Block> noise_refiner, context_refiner, layers;

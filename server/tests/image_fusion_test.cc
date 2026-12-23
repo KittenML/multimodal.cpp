@@ -11,6 +11,7 @@
 #include <functional>
 #include <initializer_list>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -234,6 +235,74 @@ void f16_sums(ggml_backend_t backend) {
   }
 }
 
+// F16 weights with BF16 in and out (tools/ggml_cuda_dit_ops.patch) against the same products in FP32. One row of the input
+// is far above the F16 range: the kernel scales every row, so nothing overflows.
+void bfloat16_products(ggml_backend_t backend) {
+  auto* device = ggml_backend_get_device(backend);
+  const auto fast = reinterpret_cast<bool (*)(ggml_backend_dev_t)>(
+      ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device), "ggml_backend_dev_fast_f16_sums"));
+  if (!fast || !fast(device)) return;  // the graph is only built for these GPUs
+  constexpr int64_t rows = 301;
+  for (const auto [values, outputs] : {std::pair<int64_t, int64_t>{3840, 4096}, {10240, 512}}) {
+    auto* context = ggml_init({size_t(1) << 20, nullptr, true});
+    auto* weight = ggml_new_tensor_2d(context, GGML_TYPE_F16, values, outputs);
+    auto* input = ggml_new_tensor_2d(context, GGML_TYPE_BF16, values, rows);
+    auto* weight32 = ggml_new_tensor_2d(context, GGML_TYPE_F32, values, outputs);
+    auto* input32 = ggml_new_tensor_2d(context, GGML_TYPE_F32, values, rows);
+    auto* narrow = ggml_mul_mat(context, weight, input);
+    narrow->type = GGML_TYPE_BF16;
+    narrow->nb[0] = ggml_type_size(narrow->type);
+    for (int d = 1; d < GGML_MAX_DIMS; ++d) narrow->nb[d] = narrow->nb[d - 1] * narrow->ne[d - 1];
+    ggml_prec_set_acc(narrow, GGML_PREC_F16);
+    auto* result = ggml_cast(context, narrow, GGML_TYPE_F32);
+    auto* reference = ggml_mul_mat(context, weight32, input32);
+    ggml_set_output(result);
+    ggml_set_output(reference);
+    auto* graph = ggml_new_graph(context);
+    ggml_build_forward_expand(graph, result);
+    ggml_build_forward_expand(graph, reference);
+    auto* buffer = ggml_backend_alloc_ctx_tensors(context, backend);
+    std::mt19937 random(1);
+    std::normal_distribution<float> normal;
+    const auto fill_both = [&](ggml_tensor* small, ggml_tensor* wide, float last_row) {
+      std::vector<float> data(size_t(ggml_nelements(wide)));
+      std::vector<ggml_bf16_t> bfloats(data.size());
+      for (size_t i = 0; i < data.size(); ++i)
+        data[i] = normal(random) * (int64_t(i) / values == ggml_nrows(wide) - 1 ? last_row : 1.0f);
+      ggml_fp32_to_bf16_row(data.data(), bfloats.data(), int64_t(data.size()));
+      ggml_bf16_to_fp32_row(bfloats.data(), data.data(), int64_t(data.size()));  // both hold the BF16 values
+      ggml_backend_tensor_set(wide, data.data(), 0, ggml_nbytes(wide));
+      if (small->type == GGML_TYPE_BF16) {
+        ggml_backend_tensor_set(small, bfloats.data(), 0, ggml_nbytes(small));
+      } else {
+        std::vector<ggml_fp16_t> halves(data.size());
+        ggml_fp32_to_fp16_row(data.data(), halves.data(), int64_t(data.size()));
+        ggml_backend_tensor_set(small, halves.data(), 0, ggml_nbytes(small));
+      }
+    };
+    fill_both(weight, weight32, 1.0f);
+    fill_both(input, input32, 1e5f);
+    double error = INFINITY;
+    if (buffer && ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS) {
+      std::vector<float> got(size_t(ggml_nelements(result))), want(got.size());
+      ggml_backend_tensor_get(result, got.data(), 0, ggml_nbytes(result));
+      ggml_backend_tensor_get(reference, want.data(), 0, ggml_nbytes(reference));
+      error = 0;
+      for (int64_t row = 0; row < rows; ++row) {  // each row against its own size
+        double difference = 0, size = 0;
+        for (int64_t i = row * outputs; i < (row + 1) * outputs; ++i)
+          difference += std::pow(double(got[i]) - want[i], 2), size += std::pow(double(want[i]), 2);
+        const double relative = std::sqrt(difference / size);
+        error = std::isnan(relative) ? INFINITY : std::max(error, relative);
+      }
+    }
+    std::printf("BF16 product %lld x %lld: largest relative error of a row %.2g\n", (long long) values, (long long) outputs, error);
+    if (!(error < 0.01)) ++failures;
+    ggml_backend_buffer_free(buffer);
+    ggml_free(context);
+  }
+}
+
 // The passes of the decoder round in another order, so their results may differ in the last bits.
 void decoder(ggml_backend_t backend) {
   for (const int64_t channels : {144, 1152}) {
@@ -265,7 +334,7 @@ int main() {
   ggml_backend_load_all();
   ggml_backend_t backend = ggml_backend_init_by_name("ROCm0", nullptr);
   if (backend) transformer(backend);
-  else if ((backend = ggml_backend_init_by_name("CUDA0", nullptr))) f16_sums(backend);
+  else if ((backend = ggml_backend_init_by_name("CUDA0", nullptr))) f16_sums(backend), bfloat16_products(backend);
   else return std::puts("SKIP no AMD or NVIDIA GPU"), 77;
   decoder(backend);
   ggml_backend_free(backend);
