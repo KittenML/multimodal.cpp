@@ -1,9 +1,9 @@
 diff --git a/src/ggml-cuda/fattn-f32.cu b/src/ggml-cuda/fattn-f32.cu
 new file mode 100644
-index 0000000..eb1b7d2
+index 0000000..ab6932e
 --- /dev/null
 +++ b/src/ggml-cuda/fattn-f32.cu
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,223 @@
 +#include "fattn-f32.cuh"
 +
 +#ifndef GGML_USE_HIP
@@ -179,6 +179,13 @@ index 0000000..eb1b7d2
 +    }
 +}
 +
++// What the op takes in the graph's buffer: its output, then the transposed keys. No pool scratch, so a full card is an
++// error when the buffer is allocated and not an abort in the middle of the graph.
++size_t ggml_cuda_flash_attn_ext_f32_alloc_size(const ggml_tensor * dst) {
++    const ggml_tensor * K = dst->src[1];
++    return GGML_PAD(ggml_nbytes(dst), 128) + sizeof(float) * 64 * GGML_PAD(K->ne[1], 64) * K->ne[2] * K->ne[3];
++}
++
 +bool ggml_cuda_flash_attn_ext_f32_applies(const ggml_tensor * dst) {
 +    const ggml_tensor * Q = dst->src[0];
 +    const ggml_tensor * K = dst->src[1];
@@ -207,14 +214,14 @@ index 0000000..eb1b7d2
 +    memcpy(&scale, (const float *) dst->op_params, sizeof(float));
 +
 +    const int nq = Q->ne[1], nk = K->ne[1], nkp = GGML_PAD(nk, 64), nh = Q->ne[2], ne3 = Q->ne[3];
-+    ggml_cuda_pool_alloc<float> keys(ctx.pool(), (size_t) 64 * nkp * nh * ne3);
++    float * keys = (float *) ((char *) dst->data + GGML_PAD(ggml_nbytes(dst), 128));  // see ..._f32_alloc_size
 +    flash_attn_f32_transpose<<<dim3(nkp / 64, nh * ne3), 256, 0, ctx.stream()>>>(
-+        (const char *) K->data, keys.get(), nk, nkp, nh, K->nb[1], K->nb[2], K->nb[3]);
++        (const char *) K->data, keys, nk, nkp, nh, K->nb[1], K->nb[2], K->nb[3]);
 +    CUDA_CHECK(cudaGetLastError());
 +
 +    // The result is [64, heads, queries, ne3].
 +    flash_attn_f32_d64<<<dim3((nq + 63) / 64, nh, ne3), 128, 0, ctx.stream()>>>(
-+        (const char *) Q->data, keys.get(), (const char *) V->data, (char *) dst->data, nq, nk, nkp,
++        (const char *) Q->data, keys, (const char *) V->data, (char *) dst->data, nq, nk, nkp,
 +        Q->nb[1], Q->nb[2], Q->nb[3], V->nb[1], V->nb[2], V->nb[3], dst->nb[1], dst->nb[2], dst->nb[3], scale);
 +    CUDA_CHECK(cudaGetLastError());
 +}
@@ -222,19 +229,20 @@ index 0000000..eb1b7d2
 +#endif // GGML_USE_HIP
 diff --git a/src/ggml-cuda/fattn-f32.cuh b/src/ggml-cuda/fattn-f32.cuh
 new file mode 100644
-index 0000000..dddf5af
+index 0000000..5be1ffa
 --- /dev/null
 +++ b/src/ggml-cuda/fattn-f32.cuh
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,8 @@
 +#pragma once
 +
 +#include "common.cuh"
 +
 +// Flash attention in FP32 throughout, for F32 keys and values with GGML_PREC_F32: 64 values per head, no mask.
 +bool ggml_cuda_flash_attn_ext_f32_applies(const ggml_tensor * dst);
++size_t ggml_cuda_flash_attn_ext_f32_alloc_size(const ggml_tensor * dst);
 +void ggml_cuda_flash_attn_ext_f32(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
-index a41b5c8..e0c3d9b 100644
+index a41b5c8..11c690b 100644
 --- a/src/ggml-cuda/fattn.cu
 +++ b/src/ggml-cuda/fattn.cu
 @@ -5,6 +5,7 @@
@@ -245,7 +253,22 @@ index a41b5c8..e0c3d9b 100644
  
  #if !defined(GGML_USE_MUSA)
  
-@@ -922,6 +923,12 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+@@ -894,6 +895,14 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
+     GGML_ASSERT(K != nullptr);
+     GGML_ASSERT(V != nullptr);
+ 
++#ifndef GGML_USE_HIP
++    // Asked before the tensors have addresses. Should an address be unaligned later, the F16 kernels that then run need
++    // less than this.
++    if (ggml_cuda_flash_attn_ext_f32_applies(dst)) {
++        return ggml_cuda_flash_attn_ext_f32_alloc_size(dst);
++    }
++#endif
++
+     const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(device, dst);
+ 
+     bool need_f16_K = false;
+@@ -922,6 +931,12 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
  
  void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
      ggml_cuda_set_device(ctx.device);
