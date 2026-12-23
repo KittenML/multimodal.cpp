@@ -359,12 +359,14 @@ class Instance final : public vc::ModelInstance {
         if (recordings_turn && live && !batch.empty()) break;
         for (const auto& job : jobs_) {
           const int64_t ready = ready_frames(*job);
-          if (job->stream != live || (chunk && job->chunk != chunk) || ready < (job->closed ? 1 : job->chunk)) continue;
+          if (job->stream != live || ready < (job->closed ? 1 : job->chunk)) continue;
+          // Before the chunk check: a recording that cannot join this step keeps its place from younger ones.
           if (!live && job->slot < 0) {
             if (recordings > 0 && places >= batch_) continue;
             ++places;
             ++recordings;
           }
+          if (chunk && job->chunk != chunk) continue;
           chunk = job->chunk;
           batch.push_back({job});
         }
@@ -394,9 +396,10 @@ class Instance final : public vc::ModelInstance {
         });
         int64_t open = std::numeric_limits<int64_t>::max(), closed = 0;  // chunks the step may or must cover
         size_t taken = 0;
-        // More requests in one step than ever before need more of the card. Without that room the step stays as wide as the widest so far.
-        const size_t most = batch.size() > widest_ && !model_.has_room() ? widest_ : static_cast<size_t>(batch_);
-        for (; taken < std::min(batch.size(), most); ++taken) {
+        // More requests in one step than ever before need more of the card. Without that room the step stays as wide
+        // as the widest so far.
+        const size_t limit = batch.size() > widest_ && !model_.has_room() ? widest_ : static_cast<size_t>(batch_);
+        for (; taken < std::min(batch.size(), limit); ++taken) {
           const Job& job = *batch[taken].job;
           const int64_t ready = ready_frames(job);
           const int64_t least = job.closed ? open : std::min(open, ready / chunk);
@@ -495,7 +498,17 @@ class Instance final : public vc::ModelInstance {
     }
     front.clear();  // waits for them
     std::vector<float> encoded(static_cast<size_t>(kState * frames) * streams);
-    model_.encode(inputs, chunk, chunks, encoded.data());
+    try {
+      model_.encode(inputs, chunk, chunks, encoded.data());
+    } catch (const std::bad_alloc&) {
+      // A longer step than before on a card that has filled up since. Nothing has changed yet, so the first request
+      // runs alone and the others wait for a later step.
+      if (streams == 1) throw;
+      widest_ = 1;
+      batch.resize(1);
+      inputs.resize(1);
+      model_.encode(inputs, chunk, chunks, encoded.data());
+    }
     search(batch, encoded, frames);
     for (auto& item : batch) {
       Job& job = *item.job;
