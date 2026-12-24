@@ -13,6 +13,7 @@
 #include <gguf.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
@@ -103,6 +104,22 @@ inline size_t nvml_free() {
     if (!get || !nvml_card() || get(nvml_card(), &m)) throw std::runtime_error("NVML does not tell how much GPU memory is free");
     return m.free;
 }
+// Moves this thread to the cores next to the card, if it may run on four or more of them. On a computer with two sockets
+// the card reads the other one's memory at 16 to 18 GB/s instead of 26. With one socket, or on Radeon (no NVML), nothing
+// changes.
+inline void near_card() {
+    static const cpu_set_t cores = [] {
+        const auto get = (int (*)(void*, unsigned, unsigned long*))nvml("nvmlDeviceGetCpuAffinity");
+        cpu_set_t mine, card;
+        CPU_ZERO(&mine);
+        CPU_ZERO(&card);
+        if (get && nvml_card() && !get(nvml_card(), sizeof card / sizeof(long), (unsigned long*)&card))
+            sched_getaffinity(0, sizeof mine, &mine);
+        CPU_AND(&card, &card, &mine);
+        return card;
+    }();
+    if (CPU_COUNT(&cores) >= 4) sched_setaffinity(0, sizeof cores, &cores);
+}
 // Whether another program computes on the card: NVML's utilization, averaged because a program can pause for a moment. Our
 // own work has to leave the reading first. A free card shows 1 to 2 %. The answer is kept for ten seconds.
 inline bool nvml_busy() {
@@ -184,6 +201,7 @@ struct Pool {
         p.clear();
         bytes = used = cap = 0;
         arena = nullptr;
+        later = nullptr;
         plan = false;
     }
     ~Pool() { clear(); }
@@ -213,7 +231,8 @@ __global__ void ltx_widen(const uint16_t* q, float* out, size_t n) {  // BF16 ->
 
 // Host -> device. Each thread reads 2 MB into its own pinned buffer and sends it while it reads the next 2 MB. Pieces
 // this small stay in the CPU cache: 30 GB/s from the page cache on a Ryzen 9950X3D, against 21 GB/s with two 64 MB
-// buffers, which go out to RAM and back.
+// buffers, which go out to RAM and back. Write-combined memory goes the same way: 22 against 31 GB/s on a Ryzen 9950X.
+// Only on an EPYC with eight memory channels it is faster, 26 against 22 GB/s.
 struct Uploader {
     Uploader(const Uploader&) = delete;
 #ifdef __HIP__
@@ -236,7 +255,13 @@ struct Uploader {
     std::vector<Src> want;
     std::map<size_t, char*> held;  // file offset -> tensor in scratch
     Uploader() {
-        LTX_CK(cudaHostAlloc((void**)&pin, kThreads * 2 * kPiece, 0));
+        int gpu;
+        LTX_CK(cudaGetDevice(&gpu));
+        std::async(std::launch::async, [&] {  // the memory comes from the socket of the thread that asks for it
+            LTX_CK(cudaSetDevice(gpu));
+            near_card();
+            LTX_CK(cudaHostAlloc((void**)&pin, kThreads * 2 * kPiece, 0));
+        }).get();
         for (int i = 0; i < kThreads; ++i) {
             LTX_CK(cudaStreamCreate(&st[i]));
             for (auto& e : ev[i]) LTX_CK(cudaEventCreate(&e));
@@ -317,9 +342,14 @@ struct Uploader {
             }
         };
         std::vector<std::thread> t;
-        if (copies > 1)
-            for (int w = 1; w < kThreads; ++w) t.emplace_back(work, w);
-        work(0);
+        if (kThreads > 1 && copies > 1)
+            for (int w = 0; w < kThreads; ++w)
+                t.emplace_back([&, w] {
+                    near_card();  // where the buffers are
+                    work(w);
+                });
+        else
+            work(0);
         for (auto& x : t) x.join();
         todo.clear();
         for (auto& e : failed)
@@ -417,7 +447,7 @@ inline Mat load_mat(Pool& P, Uploader& U, int type, std::initializer_list<Src> t
     if (P.later) {
         size_t o = 0;
         for (auto& t : ts) {
-            P.later->push_back({(char*)a.w + o, nullptr, t.fd, t.off, t.bytes});
+            if (a.w) P.later->push_back({(char*)a.w + o, nullptr, t.fd, t.off, t.bytes});  // null: only adding up sizes
             o += t.bytes;
         }
         return a;
@@ -976,30 +1006,35 @@ class Dit {
     int ready_ = 0;     // so many blocks are on the device
     size_t limit_;      // of the caller, 0 for none
     int type_ = 0;      // of the first block's matrices: Q8_0, BF16, Q4_K or Q5_K
-    // Q4_K and Q5_K, on HIP also Q8_0: when the weights do not fit, the matrices of kBlocks - streamed_ blocks are read
-    // again in every pass, each into one of two buffers while the blocks before it run.
+    bool reread_bf16_ = false;  // streams() for BF16
+    // All types but Q8_0 on CUDA: when the weights do not fit, the matrices of kBlocks - streamed_ blocks are read again
+    // in every pass, each into one of two buffers while the blocks before it run.
     int streamed_ = kBlocks;
     // Which block is the n-th of them.
-    int again(int n) const {
-#ifdef __HIP__
-        return (n + 1) * kBlocks / (kBlocks - streamed_) - 1;  // spread out: a copy may take longer than one block
-#else
-        return streamed_ + n;
-#endif
+    int again(int n) const {  // spread out: a copy may take longer than one block
+        return (n + 1) * kBlocks / (kBlocks - streamed_) - 1;
     }
 #ifdef __HIP__
-    static constexpr size_t kStreamRoom = ~size_t{0};  // reading blocks again is slow under WSL: keep all that fit
+    size_t stream_room() const { return ~size_t{0}; }  // reading blocks again is slow under WSL: keep all that fit
     // The driver rounds each allocation up to 2 MiB; the weights take one per block and three more.
     static constexpr size_t kRounding = (kBlocks + 3) * (size_t{2} << 20);
 #else
-    // Once some blocks are read again in every pass, more than this for weights and buffers saves little time.
-    static constexpr size_t kStreamRoom = size_t{4} << 30;
+    // For weights and buffers, once some blocks are read again in every pass. With Q4_K and Q5_K more saves little time.
+    // With BF16 the copies set the time and every block that stays saves some: use what the caller allows if that is less
+    // than the card has, else as much as the text encoder took in this clip, or 5 GiB: measured on an RTX 4090 and an
+    // RTX 5090, the card then peaks no higher than with edge-dit.cpp's denoiser.
+    size_t stream_room() const {
+        if (!bf16_weights()) return size_t{4} << 30;
+        size_t free, card;
+        LTX_CK(cudaMemGetInfo(&free, &card));
+        return limit_ && limit_ < card ? limit_ : std::max(other_phase, size_t{5} << 30);
+    }
     static constexpr size_t kRounding = 0;
 #endif
     size_t bytes_[kBlocks];         // of the matrices of each block
     size_t block_ = 0, tiles_ = 0;  // the largest block: bytes of its matrices, and their tiles
     std::vector<Piece> pieces_[kBlocks];
-    cudaEvent_t left_[2] = {};  // the block that used the buffer is done
+    cudaEvent_t left_[2][2] = {};  // the block that used the buffer is done: on st, and on the sound's stream (BF16)
     std::future<void> coming_;
     Blas blas_;
     // modulation of every step, kept in host memory (8 to 13 MB): it depends only on the sigmas and token scales
@@ -1011,7 +1046,7 @@ class Dit {
         LTX_CK(cudaGetDevice(&gpu));
         coming_ = std::async(std::launch::async, [this, n, gpu] {
             LTX_CK(cudaSetDevice(gpu));
-            LTX_CK(cudaEventSynchronize(left_[n % 2]));
+            for (cudaEvent_t e : left_[n % 2]) LTX_CK(cudaEventSynchronize(e));
             for (const Piece& p : pieces_[again(n)]) up_.add(p.dst, nullptr, p.n, p.fd, p.off);
             up_.run(false);
         });
@@ -1021,6 +1056,7 @@ class Dit {
     float *vin_, *vinb_, *vkey_, *vout_, *voutb_, *vtab_, *ain_, *ainb_, *aout_, *aoutb_, *atab_, *slot_, *table_,
         *tmp_;
     size_t slot_n_ = 0;
+    size_t other_phase = 0;  // of the request
     uint8_t* mark_;
     float *v_emb_, *a_emb_;
     Pool weights, clip;
@@ -1063,13 +1099,22 @@ class Dit {
         for (cudaStream_t* s : {&st, &audio_st_}) LTX_CK(cudaStreamCreateWithFlags(s, cudaStreamNonBlocking));
         clip.st = weights.st = up_.user = st;  // what fills our memory: the default stream does not wait for these two
 #endif
-        for (cudaEvent_t& e : left_) LTX_CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming | cudaEventBlockingSync));
+        for (auto& both : left_)
+            for (cudaEvent_t& e : both)
+                LTX_CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming | cudaEventBlockingSync));
         LTX_CK(cublasSetStream(bl_, st));
 #ifndef __HIP__
         allow_shared_memory();
 #endif
         type_ = find("transformer_blocks.0.attn1.to_q.weight").type;
         if (bf16_weights()) blas_.open();
+#ifndef __HIP__
+        // Without a limit below the card (--offload SIZE), BF16 is read again in every step only on 30 GiB or more: on an
+        // RTX 4090 image-to-video has once taken over twice as long, cause unknown. Smaller cards use edge-dit.
+        size_t free, card;
+        LTX_CK(cudaMemGetInfo(&free, &card));
+        reread_bf16_ = card >= size_t{30} << 30 || (limit_ && limit_ < card);
+#endif
         Pool all;  // sizes only; also finds a missing tensor or a wrong type before the first clip
         all.plan = true;
         load_outer(all);
@@ -1089,14 +1134,16 @@ class Dit {
         if (bl_) cublasDestroy(bl_);
         for (cudaStream_t s : {st, audio_st_})
             if (s) cudaStreamDestroy(s);
-        for (cudaEvent_t e : left_)
-            if (e) cudaEventDestroy(e);
+        for (auto& both : left_)
+            for (cudaEvent_t e : both)
+                if (e) cudaEventDestroy(e);
         gguf_free(g_);
         close(fd_);
     }
     // All weights, the buffer they are read through and the clip's own buffers must fit in free memory and stay under
     // the caller's limit. Asked before and after the clip's buffers are allocated, so weights are never loaded in vain.
-    void check_room() {
+    // whole: no block may be left to be read again in every pass.
+    void check_room(bool whole) {
         if (loaded()) {
             if (limit_ && weights.bytes + clip.bytes > limit_) throw OutOfMemory();
             if (!has_room(kMargin)) throw OutOfMemory();
@@ -1105,9 +1152,9 @@ class Dit {
         for (streamed_ = kBlocks;;) {
             const size_t need = weight_bytes() + total_ / kBlocks + kRounding;
             const bool allowed = !limit_ || need + clip.bytes <= limit_;
-            const bool lean = streamed_ == kBlocks || !streamed_ || need + clip.bytes <= kStreamRoom;
+            const bool lean = streamed_ == kBlocks || !streamed_ || need + clip.bytes <= stream_room();
             if (lean && allowed && has_room(need + kMargin)) return;
-            if (!streams() || !streamed_) {
+            if (!streams() || whole || !streamed_) {
                 if (!allowed) throw OutOfMemory("this clip needs more than the memory limit");
                 throw OutOfMemory();
             }
@@ -1131,12 +1178,18 @@ class Dit {
 #ifdef __HIP__
         return true;
 #else
-        return is_kquant(type_);
+        return type_ != GGML_TYPE_Q8_0 && (!bf16_weights() || reread_bf16_);  // Q8_0 is rewritten in tiles when loaded
 #endif
     }
     void make_room(size_t others) {
         drop_request();
-        if (!has_room(others + kMargin) || (limit_ && weights.bytes + others > limit_)) drop_all();
+        bool keep = has_room(others + kMargin) && (!limit_ || weights.bytes + others <= limit_);
+#ifndef __HIP__
+        // A plan that reads blocks again holds for one share, one clip size and the memory that was free then. Kept, it
+        // would sit under the upscaler and the video decode, and stay after the other program that shaped it has left.
+        keep = keep && (streamed_ == kBlocks || !bf16_weights());
+#endif
+        if (!keep) drop_all();
     }
     // Reads the weights that `part` asks for; they are in place when this returns. On CUDA the first step may be
     // running: files are read and copied beside its kernels, and what sorts the weights waits for them in weights.st.
@@ -1194,16 +1247,19 @@ class Dit {
             if (kWsl && !has_room(kMargin)) throw OutOfMemory();  // another program took memory meanwhile
             const bool read = n < kBlocks - streamed_ && i == again(n);
             load([&](Pool& P) {
-                if (!read) {
-                    b_[i] = load_block(P, P, i);
-                    return;
-                }
-                Pool& B = buffer[n % 2];
-                B.used = 0;
+                Pool& M = read ? buffer[n % 2] : P;  // where the matrices go
+                if (read) M.used = 0;
                 pieces_[i].clear();
-                B.later = &pieces_[i];
-                b_[i] = load_block(P, B, i);
+                if (read || bf16_weights()) M.later = &pieces_[i];  // listed, not read now
+                b_[i] = load_block(P, M, i);
+                M.later = nullptr;
             });
+            // BF16 matrices stay as they are in the file: they go straight into place. Through the read buffer a block
+            // would be on the card twice while it loads.
+            if (!read && bf16_weights()) {
+                for (const Piece& p : pieces_[i]) up_.add(p.dst, nullptr, p.n, p.fd, p.off);
+                up_.run();
+            }
             n += read;
         }
         up_.release();
@@ -1451,7 +1507,8 @@ class Dit {
             }
             run_block<X>(b_[i], i + 1 < kBlocks ? &b_[i + 1] : nullptr, i, c, w, wa_, blas_);
             if (read) {
-                LTX_CK(cudaEventRecord(left_[n % 2], st));
+                LTX_CK(cudaEventRecord(left_[n % 2][0], st));
+                if (wa_.st != st) LTX_CK(cudaEventRecord(left_[n % 2][1], wa_.st));
                 n = (n + 1) % (kBlocks - streamed_);
                 read_ahead(n);  // after the last block: the first, for the next pass
             }

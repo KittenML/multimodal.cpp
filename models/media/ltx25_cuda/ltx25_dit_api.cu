@@ -150,15 +150,16 @@ int ltx25_dit_begin(ltx25_dit* d, const ltx25_request* q) {
         double t1 = 0;
         Dit& m = *d->m;
         m.drop_request();
+        m.other_phase = q->other_phase;
         bool kept = m.loaded(), fits = false;
         for (;; kept = fits = false) {
             try {
-                m.check_room();
+                m.check_room(q->whole);
                 {
                     const Limit limit(30 + 1.8e9 / 2e7);  // it reads 1.8 GB, and a disk with 20 MB/s is not stuck
                     m.prepare(c, vc.data(), ac.data());
                 }
-                m.check_room();
+                m.check_room(q->whole);
                 fits = true;
                 t1 = now();
                 if (!kept) m.load_weights();

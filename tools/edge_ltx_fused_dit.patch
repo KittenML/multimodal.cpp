@@ -84,7 +84,21 @@ index c4afe80..42549a3 100644
      video_vae_ = std::make_shared<LTXVideoVAE>(runtime.vae_backend(),
                                                  video_vae_offload,
                                                  storage,
-@@ -965,6 +988,125 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+@@ -899,4 +922,5 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+     if (conditions == nullptr || conditioner_ == nullptr) {
+         return set_error(error, "LTX-2.3 conditioner is not initialized");
+     }
++    text_loaded_ = 0;
+     const size_t cache_capacity = condition_cache_capacity();
+@@ -923,6 +947,7 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
+         const size_t headroom = runtime_->phase_staging_headroom_bytes();
+         if (params_bytes <= budget && headroom <= budget - params_bytes) {
+             if (phase_guard.stage()) {
++                text_loaded_ = params_bytes;
+                 LOG_INFO("LTX-2.3 text phase staged %.2f GB once for positive/negative prompts",
+                          params_bytes / (1024.0 * 1024.0 * 1024.0));
+             } else {
+@@ -965,6 +990,127 @@ bool LTX2Pipeline::prepare_conditions(const ed_video_generation_params_t& params
      return true;
  }
  
@@ -173,6 +187,8 @@ index c4afe80..42549a3 100644
 +            token_scale.assign(scale.data(), scale.data() + scale.numel());
 +        }
 +        ltx25_request request{};
++        // Where this clip loaded the text encoder in one piece (not on a cache hit), the denoiser may use as much.
++        request.other_phase = text_loaded_;
 +        request.width = static_cast<int>(init_latent.shape()[0]);
 +        request.height = static_cast<int>(init_latent.shape()[1]);
 +        request.frames = static_cast<int>(init_latent.shape()[2]);
@@ -185,7 +201,7 @@ index c4afe80..42549a3 100644
 +        request.uncond = uncond.empty() ? nullptr : uncond.data();  // without guidance: one pass per step
 +        request.token_scale = token_scale.empty() ? nullptr : token_scale.data();
 +        // On a small card, what earlier phases left allocated would add to the peak, so free it before the first try.
-+        int status = ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
++        int status = !request.whole && ltx25_dit_for_small_cards(fused_dit_.get()) ? 2 : ltx25_dit_begin(fused_dit_.get(), &request);
 +        if (status == 2) {
 +            // It may not fit because of what earlier clips left allocated (see the residency check in sample()).
 +            diffusion_->ltx.free_cache_ctx_and_buffer();
@@ -299,8 +315,9 @@ index cd53c5c..0959e97 100644
  
  struct RNG;
  
-@@ -87,6 +88,8 @@ private:
+@@ -87,6 +88,9 @@ private:
  
++    size_t text_loaded_ = 0;  // bytes of the text encoder, if this clip loaded it in one piece
      std::shared_ptr<LTXAVEmbedder> conditioner_;
      std::shared_ptr<LTXAVModel> diffusion_;
 +    // The fused denoiser (ED_LTX_FUSED_DIT). Requests it does not support, or that do not fit, use diffusion_.
@@ -308,7 +325,7 @@ index cd53c5c..0959e97 100644
      std::shared_ptr<LTXVideoVAE> video_vae_;
      std::shared_ptr<LTXV::LTXAudioVAERunner> audio_vae_;
      std::shared_ptr<LTXVUpsampler::LatentUpsamplerRunner> latent_upscaler_;
-@@ -117,6 +120,17 @@ private:
+@@ -117,6 +121,17 @@ private:
                           int conditioning_height,
                           Latents* latents,
                           std::string* error);
