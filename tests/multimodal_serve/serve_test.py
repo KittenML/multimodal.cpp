@@ -614,12 +614,29 @@ def two_seats(router):
     print("The runner had two requests at once and the third one waited")
 
 
-def recording_seats(router):
+def recording_seats(router, runner_limit=32):
     """serve counts requests and the runner recordings: one request brings up to 16, and they must not wait there."""
     expect_ok(router.request("/v1/generate", {"model": "whisper", "inputs": {"audio": "UklGRg=="}}))
     config = next((router.home / "runners").glob("*whisper*.json"))
-    assert json.loads(config.read_text())["models"][0]["max_inflight"] == 32, config.read_text()
+    entry = json.loads(config.read_text())["models"][0]
+    assert entry["max_inflight"] == runner_limit and "cpu_max_inflight" not in entry, config.read_text()
     print("The runner takes every recording of its requests")
+
+
+def cpu_seats(router):
+    """cpu_max_inflight: on the processor a speech runner takes that many requests at once, and is told so."""
+    with closing(router.stream("pcm", device="cpu")) as conn, ThreadPoolExecutor(max_workers=1) as executor:
+        response = conn.getresponse()
+        assert response.status == 200 and response.read(5) == b"first", response.status
+        second = executor.submit(router.request, SPEECH, {"model": VOICE, "input": "second", "device": "cpu"})
+        done, _ = wait([second], timeout=3)
+        (router.state / "release").touch()
+        assert done, "the second request waited"
+        assert response.read() == b"last"
+        expect_ok(second.result(timeout=4))
+    entry = json.loads(next((router.home / "runners").glob(f"*{VOICE}*.json")).read_text())["models"][0]
+    assert entry["max_inflight"] == 2 and "cpu_max_inflight" not in entry, entry
+    print("A speech model with cpu_max_inflight 2 took two requests at once on the processor")
 
 
 def devices_seats(router):
@@ -1715,6 +1732,9 @@ def main():
         "queue": (queue, [], {}),
         "two_seats": (two_seats, [], {"server_config": {"max_inflight": 2}}),
         "recording_seats": (recording_seats, [], {"server_config": {"max_inflight": 2}, "configured": "whisper"}),
+        "cpu_recording_seats": (lambda router: recording_seats(router, 48), [],
+                                {"server_config": {"cpu_max_inflight": 2}, "configured": "whisper"}),
+        "cpu_seats": (cpu_seats, [], {"server_config": {"cpu_max_inflight": 2}, "configured": VOICE}),
         "overload": (overload, [], {"queue_limit": 24}),
         "trust": (trust, [], {}),
         "crash": (crash, [], {"crash": RUNNERS["ltx"]}),
