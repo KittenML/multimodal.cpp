@@ -49,7 +49,7 @@ These models run on the GPU. The others in the catalog run on the CPU from the s
 | Kind | Models |
 |---|---|
 | Speech | BreezeTTS 2, Chatterbox Turbo, Drama3 Small, KittenTTS 0.8 and KittenTTS 2 Mini, Nano and Pico, KittenTTS 2 GGUF, Kokoro, Mithi V1 Flash †, OmniVoice, Qwen3-TTS Base and CustomVoice, Sano, VieNeu V3 Turbo |
-| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
+| Transcription | Cohere Transcribe 2.0 and 2.0 Nano, IndicConformer 600M, KittenASR Tiny, Small Enhanced and Medium Enhanced, Moonshine Streaming Tiny, Small and Medium, Nemotron 3.5 ASR, Parakeet TDT 0.6B v3, Qwen3-ASR 0.6B, Whisper large-v3-turbo |
 | Diarization | Nemotron 3 Diarization |
 | Image | FLUX.3 Klein, MiniMax-H3-Image †, Qwen Image 2.1, Qwen Image 2.1 Turbo (Linux) |
 | Video | LTX-2.5, Wan2.2 TI2V-5B |
@@ -84,6 +84,9 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | Cohere Transcribe 2.0 Nano | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **80.5 ms**<br>113 ms<br>289 ms |
 | Cohere Transcribe 2.0 Nano | NVIDIA RTX 4090 | word times, 205 to 208 s recordings, 16-bit | Multimodal.cpp<br>PyTorch | **371 ms**<br>939 ms |
 | AST AudioSet | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 16.0 ms<br>18.6 ms<br>**15.2 ms** |
+| AST AudioSet | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **10.8 ms**<br>17.5 ms<br>21.1 ms |
+| AST AudioSet | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **10.9 ms**<br>17.6 ms<br>23.1 ms |
+| AST AudioSet | NVIDIA RTX 4090 | 8-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **11.0 ms**<br>18.1 ms<br>46.7 ms |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.59 s**<br>6.43 s |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.78 s**<br>7.02 s<br>49.0 s |
 | MiniMax-H3-Image | NVIDIA RTX 5090 | 2048x2048, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.87 s**<br>10.9 s<br>51.0 s |

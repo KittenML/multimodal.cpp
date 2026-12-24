@@ -402,9 +402,12 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
     storage_->in_place = std::make_unique<MiniMaxH3Weights>(transformer);
     storage_->in_place_buffer.reset(storage_->in_place->place(stored));
   }
-  storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
-  if (!storage_->buffer) throw std::runtime_error("Qwen Image 2.1 checkpoint does not fit on the requested backend");
-  ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  // A CPU may read every weight from the file's mapping (all F32 without our GEMM). ggml then allocates nothing.
+  if (!cpu || !locations.empty()) {
+    storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
+    if (!storage_->buffer) throw std::runtime_error("Qwen Image 2.1 checkpoint does not fit on the requested backend");
+    ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  }
   if (storage_->spare) {
     storage_->spare_buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->spare.get(), backend));
     if (!storage_->spare_buffer) throw std::runtime_error("Qwen Image 2.1 checkpoint does not fit on the requested backend");

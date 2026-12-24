@@ -11,7 +11,7 @@
 | EPYC 9654 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **1.03 s**<br>1.71 s<br>3.48 s | **1.28 GiB**<br>1.46 GiB<br>1.44 GiB | **20**<br>8<br>4 | **0.8 s**<br>2.3 s<br>6.6 s |
 | EPYC 9654 CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **776 ms**<br>2.24 s<br>15.2 s | **811 MiB**<br>962 MiB<br>1.78 GiB | **20**<br>7<br>0 | **0.6 s**<br>3.0 s<br>11.7 s |
 | EPYC 9654 CPU | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **831 ms**<br>1.81 s | **839 MiB**<br>1.78 GiB | **17**<br>6 | **0.9 s**<br>5.8 s |
-| EPYC 9654 CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **973 ms**<br>1.14 s<br>3.41 s | **608 MiB**<br>751 MiB<br>1.18 GiB | – | **0.6 s**<br>1.2 s<br>3.9 s |
+| EPYC 9654 CPU | 8-bit | Multimodal.cpp<br>audio.cpp<br>Original ONNX app | **973 ms**<br>1.14 s<br>3.41 s | **608 MiB**<br>751 MiB<br>1.18 GiB | 13<br>5<br>**27** | **1.4 s**<br>1.8 s<br>3.9 s |
 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **105 ms**<br>163 ms<br>879 ms | **1.55 GiB**<br>1.71 GiB<br>1.70 GiB | **470**<br>99<br>88 | **0.7 s**<br>1.4 s<br>7.7 s |
 | NVIDIA RTX 4090 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **88.5 ms**<br>144 ms<br>921 ms | **1.11 GiB**<br>1.18 GiB<br>1.17 GiB | **559**<br>134<br>208 | **0.6 s**<br>2.0 s<br>5.7 s |
 | NVIDIA RTX 4090 | 16-bit, BF16 | Multimodal.cpp<br>PyTorch | **89.2 ms**<br>899 ms | **1.13 GiB**<br>1.17 GiB | **535**<br>123 | **0.6 s**<br>7.3 s |
