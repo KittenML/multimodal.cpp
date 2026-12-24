@@ -50,10 +50,14 @@ jobs:
       - run: cmake --build build/${{ matrix.preset }} --parallel 4
       - run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure --timeout 300
         env:
-          TSAN_OPTIONS: log_path=${{ github.workspace }}/tsan-report
-      # ctest shortens what the tests capture, so ThreadSanitizer writes its reports to files.
-      - if: failure()
-        run: cat tsan-report.* 2>/dev/null | head -2000
+          ASAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
+          TSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report
+          UBSAN_OPTIONS: log_path=${{ github.workspace }}/sanitizer-report:print_stacktrace=1
+      # A sanitizer only changes the exit code of the process it is in, and tests do not check the exit code of the
+      # servers they stop, so any report file fails the job.
+      - if: ${{ !cancelled() }}
+        run: |
+          if compgen -G 'sanitizer-report.*' >/dev/null; then cat sanitizer-report.* | head -2000; exit 1; fi
 
   kitten-cpu:
     runs-on: ubuntu-24.04
