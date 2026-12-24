@@ -21,6 +21,7 @@ mm_add_test(mm_data_archive_test SOURCES core/data_archive_test.cc LIBS mm_core_
 mm_add_test(mm_gguf_files_test SOURCES core/gguf_files_test.cc LIBS mm_core_static LABELS cpu)
 mm_add_test(mm_ast_frontend_test SOURCES ast_frontend_test.cc ../models/ast_audioset/frontend.cc LABELS cpu)
 mm_add_test(mm_cohere_chunking_test SOURCES cohere_chunking_test.cc ../models/cohere_asr/chunking.cc LIBS mm_core_iface LABELS cpu)
+mm_add_test(mm_indic_in_parts_test SOURCES indic_in_parts_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../models/cohere_asr/stream_text.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
@@ -43,6 +44,11 @@ if(TARGET mm_model_nemotron_diar AND MM_GPU STREQUAL "CUDA")
   mm_add_test(mm_nemotron_diar_attention_test SOURCES nemotron_diar_attention_test.cc LIBS ggml::ggml LABELS gpu)
   # 77: this ggml has no fused F32 attention, or there is no GPU.
   set_tests_properties(mm_nemotron_diar_attention_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+if(TARGET mm_model_wespeaker)
+  find_package(ggml 1.2 CONFIG REQUIRED)
+  mm_add_test(mm_wespeaker_test SOURCES wespeaker_test.cc LIBS mm_core_static ggml::ggml LABELS cpu)
 endif()
 
 if(TARGET mm_model_cohere_asr)

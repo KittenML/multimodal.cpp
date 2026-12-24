@@ -95,6 +95,7 @@ function advice(m) {
 }
 const load = p => p.download_bytes ? `Download ${size(p.missing_bytes || p.download_bytes)}` : "Download";
 const manifest = async id => S.manifests[id] ??= tidy(await (await api("/v1/models/" + encodeURIComponent(id))).json());
+const WORDLESS = ["ast-audioset", "nemotron-3-diarization", "wespeaker-resnet34-lm"];  // sounds and voices, not words
 let refreshing = null;
 const refresh = () => refreshing ??= (async () => {
   try {
@@ -105,7 +106,7 @@ const refresh = () => refreshing ??= (async () => {
     for (const device of new Set(Object.values(S.runOn)))
       for (const m of (await (await api("/v1/models?device=" + encodeURIComponent(device))).json()).data) if (S.runOn[m.id] === device) S.models.set(m.id, m);
     for (const [kind, first] of Object.entries(FIRST_MODEL)) {
-      const best = [S.models.get(first), ...list(kind).filter(m => m.id !== "ast-audioset" && m.id !== "nemotron-3-diarization")].filter(Boolean);  // these two do not write down words
+      const best = [S.models.get(first), ...list(kind).filter(m => !WORDLESS.includes(m.id))].filter(Boolean);
       if (S.models.get(S[kind].model)?.kind !== kind) S[kind].model = (best.find(m => m.pulled) ?? best[0])?.id;
       if (S[kind].model) await manifest(S[kind].model);
     }
@@ -1069,4 +1070,4 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, amend, api, base64, choose, clock, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
+export {$, $$, S, TONES, WORDLESS, amend, api, base64, choose, clock, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};

@@ -184,6 +184,10 @@ const LanesTable& LanesTable::builtin() {
     add("nemotron-3.5-asr-streaming", "metal", "nemotron-asr-ggml-metal", "P", "fp32 (16-bit Metal matmul)", "");
     add("nemotron-3.5-asr-streaming", "nvidia", "nemotron-asr-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
 #endif
+#if defined(MM_HAVE_MODEL_WESPEAKER)
+    add("wespeaker-resnet34-lm", "cpu-x86_64", "wespeaker-cpu", "X", "fp32", "");
+    add("wespeaker-resnet34-lm", "nvidia", "wespeaker-ggml-cuda", "X", "fp32", "");
+#endif
     return t;
   }();
   return table;

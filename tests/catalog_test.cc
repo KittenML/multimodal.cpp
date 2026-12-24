@@ -114,8 +114,8 @@ int main(int argc, char** argv) {
       require(!media_error(id, params).empty(), std::string(id) + " accepted " + params.dump());
     require(media_error("wan2.2-ti2v-5b", {{"frames", 121}, {"size", "1280x704"}}).empty(), "Wan refused the publisher's size");
     const auto& whisper = find(catalog, "whisper-turbo");
-    for (const auto* model : catalog.all())
-      require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization") ==
+    for (const auto* model : catalog.all())  // a sound classifier and a speaker embedding have no words to keep clean
+      require((model->kind == "transcription" && model->id != "ast-audioset" && model->id != "nemotron-3-diarization" && model->id != "wespeaker-resnet34-lm") ==
                   model->params.contains("vad"),
               model->id + " has the wrong answer to vad");
     require(mm::validate_request(whisper, {{"timestamps", "word"}},

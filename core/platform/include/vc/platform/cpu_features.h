@@ -23,7 +23,7 @@ struct CpuFeatures {
   // x86
   bool sse42 = false, avx = false, avx2 = false, fma = false, f16c = false;
   bool avx512f = false, avx512bw = false, avx512dq = false, avx512vl = false, avx512_vnni = false;
-  bool avx_vnni = false;
+  bool avx_vnni = false, avx512_bf16 = false;
   // arm
   bool neon = false, asimddp = false, i8mm = false, fphp = false, asimdhp = false, sve = false, bf16 = false;
   std::string vendor;   // "AuthenticAMD", "GenuineIntel", "arm", ...
