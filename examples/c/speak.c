@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
     }
     mm_events_release(engine, events, count); /* events[i].data is invalid from here on */
   }
-  if (ferror(file)) { /* before rewind, which forgets it: the disk may have filled up */
+  if (fflush(file) || ferror(file)) { /* before rewind, which forgets it: the disk may have filled up */
     perror(argv[4]);
     return 1;
   }

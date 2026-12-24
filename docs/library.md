@@ -24,7 +24,7 @@ A folder holds only its own models, and every folder's library exports the same 
 | `gguf-asr` | `parakeet`, `qwen3-asr` |
 | `indic` | `indic-conformer` |
 
-`sano` is GPL-3.0-or-later ([licences](licences.md)): a program that links it has to follow that licence.
+`sano` is GPL-3.0 ([licences](licences.md)): a program that links it has to follow that licence.
 
 Not every download has every folder, or every model of a folder; see the [hardware guides](../README.md#run-on-your-hardware). Where the CUDA, ROCm and Mac downloads have both `<folder>` and `<folder>-cpu`, the first is for the GPU and the second for the CPU.
 
