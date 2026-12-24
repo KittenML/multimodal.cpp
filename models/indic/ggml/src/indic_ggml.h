@@ -31,10 +31,10 @@ class GgmlAsr {
   uint64_t weight_bytes() const;
   uint64_t device_bytes() const;  // weights + compute buffers on a GPU backend, 0 on the CPU backend
   const char* kernel() const;     // the GGML backend name
-  // Longest input: 400 s (5000 encoder frames), the ONNX backend's limit, so that one recording is cut at the same
-  // length by either. Positions beyond the cached span are computed per request; attention memory grows with T^2.
+  // Longest input: 163.8 s (2048 encoder frames). Positions beyond the cached span are computed per request;
+  // attention memory grows with T^2.
   static constexpr bool kDetectsLanguage = true;  // language "auto": CTC block mass over the 22 languages
-  static constexpr int64_t kMaxFrames = 5000;
+  static constexpr int64_t kMaxFrames = 2048;
 
  private:
   struct Impl;
