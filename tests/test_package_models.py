@@ -10,7 +10,8 @@ SYSTEMS = {"linux-x64": "linux-x86_64", "linux-arm64": "linux-arm64", "macos-arm
 
 
 # Known gaps. Take a name out when the model runs there; the test fails until you do.
-NOT_X86_LINUX = {"ast-audioset", "nemotron-3.5-asr-streaming", "chatterbox-turbo-clone", "indic-conformer-nemo-hi"}
+NOT_X86_LINUX = {"ast-audioset", "nemotron-3.5-asr-streaming", "chatterbox-turbo-clone", "indic-conformer-nemo-hi",
+                 "qwen-image-2.1-turbo"}
 ARM = NOT_X86_LINUX | {"kyutai", "vieneu-v3-turbo"}
 WINDOWS = NOT_X86_LINUX | {"ltx-2.5-dev", "qwen3-tts-base", "qwen3-tts-custom", "wan2.2-ti2v-5b"}
 GAPS = {
