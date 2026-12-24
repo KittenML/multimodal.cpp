@@ -3,6 +3,9 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -88,4 +91,97 @@ inline bool kt_read_gguf(const std::string& path, KtGguf* out) {
         out->tensors[name] = std::move(t);
     }
     return true;
+}
+
+// The bytes of a data file. "<x>.gguf/<name>" names <name> inside <x>.gguf: its tensor (a bundle of files made by
+// tools/kitten_tiny_to_gguf.py) or its string KV. Any other path is read as a file. False when there is none.
+inline bool kt_read_data_file(const std::string& path, std::string& out) {
+    std::ifstream plain(path, std::ios::binary);
+    if (plain) {
+        out.assign(std::istreambuf_iterator<char>(plain), {});
+        return true;
+    }
+    const size_t at = path.rfind(".gguf");
+    if (at == std::string::npos || at + 6 >= path.size() || (path[at + 5] != '/' && path[at + 5] != '\\')) return false;
+    const std::string file = path.substr(0, at + 5), name = path.substr(at + 6);
+    KtGguf gguf;
+    if (!kt_read_gguf(file, &gguf)) return false;
+    if (const auto kv = gguf.kv.find(name); kv != gguf.kv.end()) {
+        out = kv->second;
+        return true;
+    }
+    const auto tensor = gguf.tensors.find(name);
+    if (tensor == gguf.tensors.end()) return false;
+    std::ifstream bundle(file, std::ios::binary);
+    out.resize(tensor->second.nbytes);
+    return bool(bundle.seekg((std::streamoff)tensor->second.offset).read(out.data(), (std::streamsize)out.size()));
+}
+
+// The scales of a quantised tensor: F32 (int8) or F16 (int4) values.
+inline std::vector<float> kt_scales(const std::vector<int32_t>& shape, const uint8_t* data, size_t bytes) {
+    size_t n = 1;
+    for (const int32_t d : shape) {
+        if (d < 1 || n > bytes / (size_t)d) throw std::runtime_error("bad quantised tensor: scale shape");
+        n *= (size_t)d;
+    }
+    std::vector<float> out(n);
+    if (bytes == n * 4) {
+        std::memcpy(out.data(), data, bytes);
+    } else if (bytes == n * 2) {
+        for (size_t i = 0; i < n; ++i) {
+            uint16_t h;
+            std::memcpy(&h, data + 2 * i, 2);
+            out[i] = turbo_gguf::f16_to_f32(h);
+        }
+    } else {
+        throw std::runtime_error("bad quantised tensor: scale size");
+    }
+    return out;
+}
+
+// Weight-only int8 / int4 (tools/kitten_tiny_to_gguf.py): value[i] = q[i] * scale[s], where s is i with its index
+// along `axis` divided by `block`, and every dimension of length 1 in scale_shape shared. int4 packs each row
+// (shape[0]) two values a byte, low nibble first. Throws when the sizes do not fit each other (a damaged file).
+inline std::vector<float> kt_dequantize(const std::vector<int32_t>& shape, int bits, int axis, int64_t block,
+                                        const uint8_t* q, size_t q_bytes, const std::vector<int32_t>& scale_shape,
+                                        const float* scale, size_t n_scales) {
+    const size_t rank = shape.size();
+    const auto bad = [](const char* what) { throw std::runtime_error(std::string("bad quantised tensor: ") + what); };
+    if (rank < 1 || rank > 4 || scale_shape.size() != rank || axis < 0 || (size_t)axis >= rank || block < 1 ||
+        (bits != 4 && bits != 8))
+        bad("shape, axis, block or bits");
+    size_t values = 1, scales = 1;
+    size_t dim[4] = {1, 1, 1, 1};
+    std::vector<size_t> at[4];  // at[d][i]: what index i of dimension d adds to the scale's position
+    for (size_t k = rank; k-- > 0;) {
+        const size_t d = (size_t)shape[k], s = (size_t)scale_shape[k], p = 4 - rank + k;
+        const size_t step = k == (size_t)axis ? (size_t)block : 1;
+        if (shape[k] < 1 || d > (1u << 24) || values > (1u << 30) / d || (s != 1 && s != (d + step - 1) / step))
+            bad("a dimension");
+        dim[p] = d;
+        at[p].resize(d);
+        for (size_t i = 0; i < d; ++i) at[p][i] = s == 1 ? 0 : i / step * scales;
+        values *= d;
+        scales *= s;
+    }
+    for (size_t p = 0; p < 4 - rank; ++p) at[p] = {0};
+    const size_t row = values / (size_t)shape[0], row_bytes = bits == 8 ? row : (row + 1) / 2;
+    if (scales != n_scales || q_bytes != row_bytes * (size_t)shape[0]) bad("data or scale size");
+    std::vector<float> out(values);
+    size_t i = 0;
+    for (size_t a = 0; a < dim[0]; ++a)
+        for (size_t b = 0; b < dim[1]; ++b)
+            for (size_t c = 0; c < dim[2]; ++c)
+                for (size_t d = 0; d < dim[3]; ++d, ++i) {
+                    int v;
+                    if (bits == 8) {
+                        v = (int8_t)q[i];
+                    } else {
+                        const size_t j = i % row;
+                        v = (q[i / row * row_bytes + j / 2] >> (j % 2 * 4)) & 15;
+                        v -= v > 7 ? 16 : 0;
+                    }
+                    out[i] = (float)v * scale[at[0][a] + at[1][b] + at[2][c] + at[3][d]];
+                }
+    return out;
 }
