@@ -36,7 +36,8 @@ class Model {
     int64_t count;  // at least kFrame
   };
   void encode(std::span<const Audio> audio);
-  // One greedy decoding step of every slot in `slots`; returns the next token of each in the same order.
+  // One greedy decoding step of every slot in `slots`; returns the next token of each in the same order, or -1 for a
+  // slot whose scores are not numbers.
   void step(std::span<const int> slots, int32_t* tokens);
   // Frees the slot's place for the next recording.
   void release(int slot);

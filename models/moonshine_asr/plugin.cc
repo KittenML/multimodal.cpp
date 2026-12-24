@@ -77,8 +77,16 @@ size_t quietest(const std::vector<float>& pcm, size_t from, size_t to, float* ra
   return at;
 }
 
-// How many samples of the job's audio to transcribe now; 0 = wait. A live stream is written part by part: at a pause
-// once 4 s have arrived, at its quietest point once 20 s have.
+// Whether the last 600 ms are quiet against all that came before them: the speaker has paused.
+bool ends_quiet(const std::vector<float>& pcm) {
+  const size_t tail = pcm.size() - kSampleRate * 3 / 5;
+  double head = 0, end = 0;
+  for (size_t i = 0; i < pcm.size(); ++i) (i < tail ? head : end) += pcm[i] * pcm[i];
+  return end * static_cast<double>(tail) < 0.02 * head * static_cast<double>(pcm.size() - tail);
+}
+
+// How many samples of the job's audio to transcribe now; 0 = wait. A live stream is written part by part: when the
+// speaker pauses, or at its quietest point once 20 s have arrived without a pause.
 size_t ready_part(Job& job) {
   const size_t n = job.pcm.size(), longest = static_cast<size_t>(kMaxPartSeconds) * kSampleRate;
   float ratio = 1.f;
@@ -86,8 +94,10 @@ size_t ready_part(Job& job) {
     if (n < kMinSamples) return 0;
     return n <= longest ? n : quietest(job.pcm, longest / 2, longest, &ratio);
   }
-  if (!job.stream || n < 4u * kSampleRate || n < job.scanned + kSampleRate / 5) return 0;
+  if (!job.stream || n < kSampleRate || n < job.scanned + kSampleRate / 5) return 0;
   job.scanned = n;
+  if (n < 20u * kSampleRate && ends_quiet(job.pcm)) return n;  // a phrase of any length, then a pause
+  if (n < 4u * kSampleRate) return 0;
   const size_t at = quietest(job.pcm, 3u * kSampleRate, std::min<size_t>(n, 20u * kSampleRate), &ratio);
   return ratio < 0.02f || n >= 20u * kSampleRate ? at : 0;
 }
@@ -130,6 +140,7 @@ class Instance final : public vc::ModelInstance {
         return Status::Error(MM_ERR_UNSUPPORTED_AUDIO_FORMAT, "Moonshine accepts PCM WAV in the native CLI", "audio");
       }
       if (!error.empty()) return Status::Error(MM_ERR_INVALID_AUDIO, error, "audio");
+      if (Status s = finite(pcm); !s.ok()) return s;
     } else if (Status s = append(params.input, params.audio, params.audio_len, &pcm); !s.ok()) {
       return s;
     }
@@ -237,7 +248,11 @@ class Instance final : public vc::ModelInstance {
         (*out)[i] = static_cast<float>(static_cast<int16_t>(data[2 * i] | (data[2 * i + 1] << 8))) / 32768.f;
       }
     }
-    if (!std::all_of(out->begin(), out->end(), [](float x) { return std::isfinite(x); })) {
+    return finite(*out);
+  }
+
+  static Status finite(const std::vector<float>& pcm) {
+    if (!std::all_of(pcm.begin(), pcm.end(), [](float x) { return std::isfinite(x); })) {
       return Status::Error(MM_ERR_INVALID_AUDIO, "Moonshine audio contains nonfinite samples", "audio");
     }
     return Status::Ok();
@@ -401,6 +416,17 @@ class Instance final : public vc::ModelInstance {
           model_.step(slots, tokens.data());
           for (size_t i = 0; i < active.size(); ++i) {
             Job& job = *active[i];
+            if (tokens[i] < 0) {  // finite but extreme samples can overflow the model: only this request fails
+              used[job.slot] = false;
+              model_.release(job.slot);
+              {
+                std::lock_guard guard(mutex_);
+                jobs_.remove(active[i]);
+              }
+              done(job, Status::Error(MM_ERR_TRANSCRIPTION_FAILED, "Moonshine got no result from this audio"));
+              active[i].reset();
+              continue;
+            }
             const bool end = tokens[i] == model_.eos();
             if (!end) add_token(job, tokens[i]);
             if (!end && --job.limit > 0) continue;

@@ -4,7 +4,9 @@
   convert_moonshine_asr_gguf.py CHECKPOINT_DIR OUT.gguf [--type f32|f16|bf16|q8_0]
 
 CHECKPOINT_DIR holds config.json, tokenizer.json and model.safetensors from moonshine-ai/moonshine-streaming-*.
---type sets the matrix weights (linear and convolution layers); embeddings, norms and biases stay F32.
+--type sets the matrix weights (linear and convolution layers and the token table); position embeddings, norms and
+biases stay F32. ggml cannot quantize everything, so q8_0 keeps the convolutions, the frame projection and the token
+table in F16 and matrices whose rows do not fill a block in F32, tensor for tensor as audio.cpp's 8-bit pack does.
 Needs gguf, numpy and safetensors.
 """
 import argparse
@@ -80,12 +82,13 @@ def main():
             kind = matrix
             if value.ndim < 2 or "pos_emb" in name:
                 kind = gguf.GGMLQuantizationType.F32
-            elif ".conv" in name and kind == gguf.GGMLQuantizationType.Q8_0:
-                kind = gguf.GGMLQuantizationType.F16  # ggml has no quantized convolution
+            elif kind == gguf.GGMLQuantizationType.Q8_0 and ("embedder" in name or "embed_tokens" in name):
+                # ggml has no quantized convolution; audio.cpp's 8-bit pack keeps these, and the token table, in F16
+                kind = gguf.GGMLQuantizationType.F16
             elif ".conv" in name and kind == gguf.GGMLQuantizationType.BF16:
                 kind = gguf.GGMLQuantizationType.F32  # nor a BF16 one
             if kind == gguf.GGMLQuantizationType.Q8_0 and value.shape[-1] % 32:
-                kind = gguf.GGMLQuantizationType.F16  # rows that do not fill whole quantization blocks
+                kind = gguf.GGMLQuantizationType.F32  # rows that do not fill whole blocks: F32, as in audio.cpp's pack
             if ".conv" in name and value.ndim == 3:
                 value = value.transpose(2, 0, 1)  # [out, in, taps] -> [taps, out, in]: ggml reads [in, out, taps]
             data = np.ascontiguousarray(value if value.ndim else value.reshape(1), dtype=np.float32)

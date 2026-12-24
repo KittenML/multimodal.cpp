@@ -16,6 +16,8 @@ import io
 import json
 import os
 import socket
+import struct
+import urllib.error
 import urllib.parse
 import urllib.request
 import wave
@@ -66,8 +68,16 @@ def resized(audio, seconds):
     return out.getvalue()
 
 
-def live(url, model, audio):
-    """Sends a 16-bit mono WAV over the live route as fast as it can and returns the closing message."""
+def overflowing():
+    """A float WAV of finite samples far outside [-1, 1]: the model's arithmetic overflows to NaN."""
+    data = array.array("f", [3e38, -3e38] * 8000).tobytes()
+    header = struct.pack("<IHHIIHH", 16, 3, 1, 16000, 64000, 4, 32)
+    return b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + header + b"data" + struct.pack("<I", len(data)) + data
+
+
+def live(url, model, audio, finish=True):
+    """Sends a 16-bit mono WAV over the live route as fast as it can and returns the closing message; with
+    finish=False the stream stays open and the first text that arrives is returned."""
     with wave.open(io.BytesIO(audio)) as source:
         pcm = array.array("f", (x / 32768 for x in array.array("h", source.readframes(source.getnframes())))).tobytes()
     target = urllib.parse.urlsplit(url)
@@ -107,11 +117,12 @@ def live(url, model, audio):
         send(1, json.dumps({"type": "session.config", "session": session}).encode())
         for start in range(0, len(pcm), 128000):  # 2 s a message
             send(2, pcm[start:start + 128000])
-        send(1, json.dumps({"type": "input_audio.done"}).encode())
+        if finish:
+            send(1, json.dumps({"type": "input_audio.done"}).encode())
         while True:
             event = receive()
             assert event["type"] != "error", event
-            if event["type"] == "transcript.text.done":
+            if event["type"] == ("transcript.text.done" if finish else "transcript.text.delta"):
                 return event
 
 
@@ -144,6 +155,18 @@ def main():
         uploads = list(pool.map(lambda _: ask(clips[11]), range(6)))
         assert spoken.result()["text"].count("fellow Americans") >= 2, spoken.result()["text"]
     assert uploads == [alone[11]] * 6, uploads
+    with wave.open(io.BytesIO(resized(audio, 2.5))) as source:  # one short phrase, then 2 s of silence
+        params, frames = source.getparams(), source.readframes(source.getnframes())
+    phrase = io.BytesIO()
+    with wave.open(phrase, "wb") as target:
+        target.setparams(params)
+        target.writeframes(frames + bytes(2 * 2 * params.framerate))
+    assert live(args.url, args.model, phrase.getvalue(), finish=False)["delta"]  # written without waiting for more
+    with ThreadPoolExecutor(2) as pool:
+        broken, fine = pool.submit(ask, overflowing()), pool.submit(ask, audio)
+        assert fine.result() == TEXT[args.model], fine.result()
+        assert broken.exception() is None or isinstance(broken.exception(), urllib.error.HTTPError), broken.exception()
+    assert ask(audio) == TEXT[args.model]
     print(f"{args.model} matches the publisher's transcript, alone, batched, streamed and beside a live stream")
 
 

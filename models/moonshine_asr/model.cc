@@ -807,7 +807,10 @@ void Model::step(std::span<const int> active, int32_t* tokens) {
   ggml_backend_tensor_get(g.out, out.data(), 0, out.size() * sizeof(int32_t));
   for (size_t i = 0; i < active.size(); ++i) {
     Slot& slot = p.slots[active[i]];
-    tokens[i] = slot.token = out[active[i]];
+    // The GPU argmax of a row of NaNs is -1, which must not index the token table on the next step.
+    const int32_t token = out[active[i]];
+    tokens[i] = token >= 0 && static_cast<size_t>(token) < p.pieces.size() ? token : -1;
+    slot.token = std::max(tokens[i], 0);
     ++slot.pos;
   }
 }

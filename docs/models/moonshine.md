@@ -55,7 +55,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ### Several requests at once
 
-`multimodal serve` transcribes up to 16 requests at the same time on an NVIDIA GPU and 32 on an AMD GPU, and lets further ones wait. Send them in parallel; there is nothing to set. Each transcript is the same as when the recording is sent alone. While several are open it takes more GPU memory than one request after another.
+`multimodal serve` transcribes up to 16 requests at the same time on a GPU and lets further ones wait. Send them in parallel; there is nothing to set. Requests transcribed together are rounded a little differently, so now and then a word differs from what the same recording gets on its own. While several are open it takes more GPU memory than one request after another.
 
 ### Streaming
 
@@ -77,7 +77,7 @@ For live audio, use the [WebSocket route](../server.md#websocket-speech-and-live
 {"type":"session.config","session":{"model":"moonshine-streaming-tiny"}}
 ```
 
-Text arrives each time the speaker pauses, or after 20 seconds without a pause.
+Text arrives each time the speaker pauses for over half a second, or after 20 seconds without a pause.
 
 ## Precisions and memory
 
