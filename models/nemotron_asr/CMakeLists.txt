@@ -10,5 +10,8 @@ elseif(MM_GPU STREQUAL "CUDA")
 elseif(MM_GPU STREQUAL "HIP")
   target_link_libraries(mm_model_nemotron_asr PUBLIC ggml::ggml-hip)
 endif()
+if(APPLE)
+  target_link_libraries(mm_model_nemotron_asr PUBLIC "-framework Accelerate")  # ../apple_sgemm.h
+endif()
 mm_target(mm_model_nemotron_asr)
 set_target_properties(mm_model_nemotron_asr PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

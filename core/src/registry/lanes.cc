@@ -169,6 +169,8 @@ const LanesTable& LanesTable::builtin() {
 #endif
 #if defined(MM_HAVE_MODEL_AST_AUDIOSET)
     add("ast-audioset", "cpu-x86_64", "ast-audioset-ggml-cpu", "X", "fp32", "");
+    add("ast-audioset", "cpu-arm64", "ast-audioset-ggml-cpu", "X", "fp32", "");
+    add("ast-audioset", "metal", "ast-audioset-ggml-metal", "P", "fp32 (16-bit Metal matmul)", "");
     add("ast-audioset", "nvidia", "ast-audioset-ggml-cuda", "P", "fp32, fp16 attention K/V", "");
 #endif
 #if defined(MM_HAVE_MODEL_NEMOTRON_DIAR)
@@ -178,6 +180,8 @@ const LanesTable& LanesTable::builtin() {
 #endif
 #if defined(MM_HAVE_MODEL_NEMOTRON_ASR)
     add("nemotron-3.5-asr-streaming", "cpu-x86_64", "nemotron-asr-ggml-cpu", "X", "fp32", "");
+    add("nemotron-3.5-asr-streaming", "cpu-arm64", "nemotron-asr-ggml-cpu", "X", "fp32", "");
+    add("nemotron-3.5-asr-streaming", "metal", "nemotron-asr-ggml-metal", "P", "fp32 (16-bit Metal matmul)", "");
     add("nemotron-3.5-asr-streaming", "nvidia", "nemotron-asr-ggml-cuda", "P", "fp32 (TF32 matmul)", "");
 #endif
     return t;
