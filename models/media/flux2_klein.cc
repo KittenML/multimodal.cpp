@@ -1,5 +1,6 @@
 #include "flux2_klein.h"
 
+#include "cpu_gemm.h"
 #include "dit_ops.h"
 #include "fast_f16_sums.h"
 #include "flux_image_3.h"
@@ -241,6 +242,13 @@ struct Checkpoint {
         upload(weights, slices[i], {data, kStaging});
       };
     });
+    if (!is_cpu_backend(backend)) return;
+    // x86 CPUs: BF16 block matrices in the order the kernels of cpu_gemm.h read them, so cpu_packed_mul_mat takes them.
+    std::vector<ggml_tensor*> matrices;
+    for (const auto& block : doubles)
+      for (const auto* s : {&block.text, &block.image}) matrices.insert(matrices.end(), {s->qkv, s->out, s->mlp_in, s->mlp_out});
+    for (const auto& block : singles) matrices.insert(matrices.end(), {block.fused_in, block.attention_out, block.mlp_out});
+    for (auto* matrix : matrices) cpu_gemm_pack_weight(cpu_gemm_kernel(), matrix);
   }
 
   Context tensors = context(512 * ggml_tensor_overhead());
@@ -307,7 +315,7 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
     ggml_tensor *query, *key, *value;
   };
   const auto project = [&](const Stream& s, ggml_tensor* hidden, const Modulation& m) {
-    auto* packed = ggml_mul_mat(c, s.qkv, modulate(c, hidden, m.shift, m.gain));
+    auto* packed = cpu_packed_mul_mat(c, s.qkv, modulate(c, hidden, m.shift, m.gain));
     const auto heads = [&](int64_t i) {
       return ggml_view_3d(c, packed, kHeadWidth, kHeads, hidden->ne[1], kHeadWidth * packed->nb[0], packed->nb[1],
                           i * kWidth * packed->nb[0]);
@@ -316,9 +324,9 @@ ggml_tensor* denoise_step(ggml_context* c, const Checkpoint& w, const Inputs& in
                  ggml_mul(c, ggml_rms_norm(c, heads(1), kEpsilon), s.key_norm), ggml_cast(c, heads(2), GGML_TYPE_F16)};
   };
   const auto update = [&](const Stream& s, ggml_tensor* hidden, ggml_tensor* attended, const Modulation& m) {
-    hidden = ggml_add(c, hidden, ggml_mul(c, ggml_mul_mat(c, s.out, attended), m.gate));
-    auto* mlp = ggml_swiglu(c, ggml_mul_mat(c, s.mlp_in, modulate(c, hidden, m.mlp_shift, m.mlp_gain)));
-    return ggml_add(c, hidden, ggml_mul(c, ggml_mul_mat(c, s.mlp_out, mlp), m.mlp_gate));
+    hidden = ggml_add(c, hidden, ggml_mul(c, cpu_packed_mul_mat(c, s.out, attended), m.gate));
+    auto* mlp = ggml_swiglu(c, cpu_packed_mul_mat(c, s.mlp_in, modulate(c, hidden, m.mlp_shift, m.mlp_gain)));
+    return ggml_add(c, hidden, ggml_mul(c, cpu_packed_mul_mat(c, s.mlp_out, mlp), m.mlp_gate));
   };
   // The same blocks with fused kernels: activations between the matmuls are BF16, as in the publisher's pipeline, or
   // F16 for F16 weights, and each element-wise step between two matmuls reads and writes its tensor once.

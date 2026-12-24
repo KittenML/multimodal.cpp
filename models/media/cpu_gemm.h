@@ -53,6 +53,8 @@ bool cpu_gemm_packed_input(const ggml_tensor* input);
 // not a whole number of panels, stay as they are.
 void cpu_gemm_pack_weight(CpuGemm kernel, ggml_tensor* weight);
 bool cpu_gemm_packed_weight(const ggml_tensor* weight);
+// ggml_mul_mat, on these kernels in BF16 arithmetic when the weight is packed for them.
+ggml_tensor* cpu_packed_mul_mat(ggml_context* context, ggml_tensor* weight, ggml_tensor* input);
 
 // 2D convolution on the same kernels: F32, F16 or BF16 weight [kw, kh, channels, outputs] and bias [outputs], contiguous F32 input
 // [width, height, channels] -> [width', height', outputs]. All in host memory.
