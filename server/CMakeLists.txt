@@ -31,7 +31,7 @@ endif()
 option(MM_RUNNER_FRAMEWORK "Build the server as an iPhone runner framework that exports only mm_runner_main" OFF)
 set(MM_RUNNER_FRAMEWORK_LIBS "" CACHE STRING "Extra static libraries and linker flags for the runner framework")
 
-add_library(mm_server_host OBJECT src/host.cc src/backend_vc.cc src/backend_test.cc src/voice_detector.cc src/subtitles.cc)
+add_library(mm_server_host OBJECT src/host.cc src/backend_vc.cc src/backend_test.cc src/voice_detector.cc src/subtitles.cc src/speakers.cc)
 target_include_directories(mm_server_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # stb_image.h, for src/photo_input.h
 target_include_directories(mm_server_host SYSTEM PUBLIC "${PROJECT_SOURCE_DIR}/models/kitten_tts/lite/src/utils")
