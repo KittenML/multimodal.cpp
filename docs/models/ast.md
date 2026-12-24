@@ -56,7 +56,13 @@ multimodal run ast-audioset --in audio=speech.wav --in audio=speech.wav
 
 ## Precisions and memory
 
-`ast-audioset` is `f32` and downloads about 350 MB. It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit attention, pass `--set attention=exact`, or `"attention":"exact"` in `control`, or set the load option `attention` in the model's server `options`; it is slower. CUDA matrix multiplies still use TF32, a reduced-precision 32-bit mode, unless the server runs with `NVIDIA_TF32_OVERRIDE=0`.
+`ast-audioset` is `f32` and downloads about 350 MB. Smaller weights are `f16` and `bf16` (about 175 MB) and `q8_0` (about 95 MB); their scores differ slightly from `f32`. Pick one with `model:precision`:
+
+```sh
+multimodal run ast-audioset:q8_0 speech.wav
+```
+
+It runs on Linux x86-64, on a CPU or with CUDA. On CUDA, attention keeps its keys and values in 16-bit by default. For 32-bit attention, pass `--set attention=exact`, or `"attention":"exact"` in `control`, or set the load option `attention` in the model's server `options`; it is slower. CUDA matrix multiplies still use TF32, a reduced-precision 32-bit mode, unless the server runs with `NVIDIA_TF32_OVERRIDE=0`.
 
 The weights are [BSD-3-Clause](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593). [Licences](../licences.md)
 

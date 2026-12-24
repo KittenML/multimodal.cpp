@@ -130,15 +130,21 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
     for (size_t i = 0; i < gguf_get_arr_n(gguf.p, labels); ++i) labels_.emplace_back(gguf_get_arr_str(gguf.p, labels, i));
     const auto classes = static_cast<int64_t>(labels_.size());
 
-    const auto tensor = [&](const std::string& name, int64_t n0, int64_t n1 = 1) {
+    // Matrices used by mul_mat may be stored in any of these types; everything else is F32.
+    const auto matrix_type = [](ggml_type type) {
+      return type == GGML_TYPE_F32 || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16 || type == GGML_TYPE_Q8_0 ||
+             type == GGML_TYPE_Q4_0 || type == GGML_TYPE_Q4_K;
+    };
+    const auto tensor = [&](const std::string& name, int64_t n0, int64_t n1 = 1, bool matrix = false) {
       ggml_tensor* t = ggml_get_tensor(weights_context_, name.c_str());
-      if (!t || t->type != GGML_TYPE_F32 || t->ne[0] != n0 || t->ne[1] != n1 || ggml_nelements(t) != n0 * n1) {
+      if (!t || !(t->type == GGML_TYPE_F32 || (matrix && matrix_type(t->type))) || t->ne[0] != n0 || t->ne[1] != n1 ||
+          ggml_nelements(t) != n0 * n1) {
         fail("tensor " + name + " is missing or has the wrong type or shape");
       }
       return t;
     };
     const auto linear = [&](const std::string& name, int64_t in, int64_t out) {
-      return Linear{tensor(name + ".weight", in, out), tensor(name + ".bias", out)};
+      return Linear{tensor(name + ".weight", in, out, true), tensor(name + ".bias", out)};
     };
     const auto norm = [&](const std::string& name) {
       return Norm{tensor(name + ".weight", kDim), tensor(name + ".bias", kDim)};

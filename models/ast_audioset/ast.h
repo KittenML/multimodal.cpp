@@ -1,4 +1,5 @@
-// AST AudioSet on ggml: an F32 ViT-B over log-mel patches with a 527-class sound-event head.
+// AST AudioSet on ggml: a ViT-B over log-mel patches with a 527-class sound-event head. Activations are F32; the pack
+// sets the type of the matrices.
 #pragma once
 
 #include <ggml-alloc.h>
