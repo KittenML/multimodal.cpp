@@ -1037,7 +1037,8 @@ void HttpSession::transcriptions() {
       return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
                                         "send at most " + std::to_string(kMaxFiles) + " files in one request", "file"));
   }
-  const bool quick = std::all_of(files.begin(), files.end(), [](const vc::Part& f) { return quick_wav(f.data); });
+  const bool quick = !p.vad.value_or(false) && asr_format_ != "srt" && asr_format_ != "vtt" &&
+                     std::all_of(files.begin(), files.end(), [](const vc::Part& f) { return quick_wav(f.data); });
   auto decode = [self = shared_from_this(), p = std::move(p), files = std::move(files)]() mutable {
     std::vector<vc::AsrParams> requests(files.size(), p);
     vc::Error error;

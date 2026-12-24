@@ -398,8 +398,8 @@ class Instance final : public vc::ModelInstance {
         });
         int64_t open = std::numeric_limits<int64_t>::max(), closed = 0;  // chunks the step may or must cover
         size_t taken = 0;
-        // More requests in one step than ever before need more of the card. Without that room the step stays as wide
-        // as the widest so far.
+        // A step is tried at its full width. Once one got no memory, a step grows past the widest since only while the
+        // card has the room of a full batch.
         const size_t limit = batch.size() > widest_ && !model_.has_room() ? widest_ : static_cast<size_t>(batch_);
         for (; taken < std::min(batch.size(), limit); ++taken) {
           const Job& job = *batch[taken].job;
@@ -506,8 +506,8 @@ class Instance final : public vc::ModelInstance {
     try {
       model_.encode(inputs, chunk, chunks, encoded.data());
     } catch (const std::bad_alloc&) {
-      // A longer step than before on a card that has filled up since. Nothing has changed yet, so the first request
-      // runs alone and the others wait for a later step.
+      // The card has no memory for this step. Nothing has changed yet, so the first request runs alone and the others
+      // wait for a later step.
       if (streams == 1) throw;
       widest_ = 1;
       batch.resize(1);
@@ -675,7 +675,7 @@ class Instance final : public vc::ModelInstance {
   vc::EventSink* sink_;
   mm_nemotron::Model model_;
   const int batch_;
-  size_t widest_ = 1;  // most requests in one step so far; worker thread only
+  size_t widest_ = std::numeric_limits<size_t>::max();  // requests a step may have on a full card: 1 once a step got no memory
   int most_places_ = std::numeric_limits<int>::max();  // places in the caches when the card had no memory for one more
   std::mutex mutex_;
   std::condition_variable ready_;
