@@ -38,6 +38,7 @@
 #include "vc/platform.h"
 #include "vc/registry.h"
 #include "vc/transcript.h"
+#include "vc/words.h"
 
 namespace {
 using vc::Status;
@@ -576,6 +577,9 @@ class Instance final : public vc::ModelInstance {
       return Status::Error(MM_ERR_INVALID_RESPONSE_FORMAT, "GGML TTS returns PCM or float32", "response_format");
     if (!params.text || !params.text_len || std::memchr(params.text, '\0', params.text_len))
       return Status::Error(MM_ERR_INVALID_INPUT, "expected nonempty text without NUL", "input");
+    // Given only punctuation, BreezeTTS invents up to a minute of speech.
+    if (breeze_ && !vc::has_words({params.text, params.text_len}))
+      return Status::Error(MM_ERR_INVALID_REQUEST, "BreezeTTS has no text to speak", "input");
     const bool speed = params.speed != 0 && params.speed != 1;
     const bool omni = std::string_view(family_.runtime_id) == "omnivoice";
     if (speed && !((kokoro() || omni) && request_options_.contains("speed")))

@@ -28,6 +28,7 @@ mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LA
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
 mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
+mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
