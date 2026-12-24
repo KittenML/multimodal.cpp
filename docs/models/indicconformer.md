@@ -18,7 +18,7 @@ multimodal serve --device cpu
 
 ### Transcription
 
-The Hindi CTC pack runs on Linux x86-64 CPU.
+`indic-conformer-nemo-hi` is Hindi with CTC on Linux x86-64 CPU. It uses the F32 weights of `indic-conformer:f32`, so pulling both downloads them once.
 
 ```sh
 multimodal run indic-conformer-nemo-hi hindi.wav --device cpu -o hindi.txt
@@ -99,6 +99,4 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 ## Precisions and memory
 
-The Hindi CPU checkpoint uses F32 and needs about 2.8 GB. The multilingual GGUF checkpoint has `f32`, `bf16`, `f16`, `q8_0` (default) and `q4_k` weights. The standalone multilingual ONNX pack requires accepting the publisher's terms and authenticating with Hugging Face.
-
-For the [standalone Linux Hindi pack](../build.md#development-builds), keep `"mode": "ort-cpu"` in the model entry of `server.json`. The catalog and `tools/get_model.py indic --backend cpu --public-nemo` set it.
+`indic-conformer-nemo-hi` uses F32 and needs about 2.8 GB. The multilingual GGUF checkpoint has `f32`, `bf16`, `f16`, `q8_0` (default) and `q4_k` weights. The standalone multilingual ONNX pack requires accepting the publisher's terms and authenticating with Hugging Face.

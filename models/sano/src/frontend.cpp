@@ -778,13 +778,16 @@ struct EspeakRuntime {
 #endif
         library = load(lib.c_str());
         std::string data_dir = data;
-        // The published pack carries a Linux x86-64 eSpeak library. The CLI provides the package's native runtime.
+        // Older pulls carry a Linux x86-64 eSpeak library in the pack. The CLI provides the package's native runtime.
         const char * own = std::getenv("AUDIOCPP_ESPEAK_LIBRARY");
         if (!library && own && *own && (library = load(own))) {
             const char * own_data = std::getenv("AUDIOCPP_ESPEAK_DATA");
             if (own_data && *own_data) data_dir = own_data;
         }
-        if (!library) throw std::runtime_error("could not load eSpeak-ng: " + lib);
+#if defined(__linux__)
+        if (!library) library = load("libespeak-ng.so.1");  // a source build: the system's
+#endif
+        if (!library) throw std::runtime_error("could not load eSpeak-ng (on Linux install libespeak-ng1): " + lib);
         initialize = reinterpret_cast<decltype(initialize)>(symbol("espeak_Initialize"));
         set_voice = reinterpret_cast<decltype(set_voice)>(symbol("espeak_SetVoiceByName"));
         phonemes = reinterpret_cast<decltype(phonemes)>(symbol("espeak_TextToPhonemes"));

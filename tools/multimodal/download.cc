@@ -1141,6 +1141,75 @@ void check_disk_space(const fs::path& files_dir, const std::vector<std::string>&
 
 }  // namespace
 
+namespace {
+
+// The files this model's reference names: what its last pull stored, which an earlier catalog may have listed.
+// Only names inside the cache folder count, since the reference is a plain file on disk.
+std::vector<std::string> reference_files(const fs::path& marker) {
+  std::vector<std::string> names;
+  if (marker.empty() || !regular_file(marker)) return names;
+  std::ifstream input(marker);
+  const auto listed = json::parse(input, nullptr, false);
+  if (!listed.is_array()) return names;
+  for (const auto& entry : listed) {
+    if (!entry.is_string()) continue;
+    const fs::path path(entry.get<std::string>());
+    if (path.empty() || path.has_root_path() ||
+        std::any_of(path.begin(), path.end(), [](const auto& part) { return part == ".."; }))
+      continue;
+    names.push_back(entry.get<std::string>());
+  }
+  return names;
+}
+
+// The files that other references name: finished pulls of other models and pulls that are running.
+std::set<std::string> other_references(const fs::path& files_dir, const fs::path& marker) {
+  std::set<std::string> names;
+  const auto refs = files_dir / ".refs";
+  if (!fs::exists(refs)) return names;
+  const auto claim = marker.empty() ? fs::path() : claim_path(marker);
+  for (const auto& ref : fs::directory_iterator(refs)) {
+    if (ref.path() == marker || ref.path() == claim || ref.path().extension() != ".json") continue;
+    if (!regular_file(ref.path())) continue;
+    std::ifstream input(ref.path());
+    const auto shared = json::parse(input, nullptr, false);
+    if (!shared.is_array() || !std::all_of(shared.begin(), shared.end(), [](const auto& v) { return v.is_string(); })) {
+      throw DownloadError("could not read cache references from '" + ref.path().string() + "'", cache_hint);
+    }
+    for (const auto& file : shared) names.insert(file.get<std::string>());
+  }
+  return names;
+}
+
+// Removes a cached file and what a pull or a runner left beside it. True when the file itself was there.
+bool remove_cached(const fs::path& files_dir, const std::string& file, const std::set<std::string>& kept) {
+  const auto path = files_dir / file;
+  const auto partial = partial_path(path);
+  fs::remove(files_dir / ".verified" / file);
+  const bool removed = regular_file(path) && fs::remove(path);
+  if (regular_file(partial)) fs::remove(partial);
+  // A pack left by an interrupted pull; other models can share it, and may be downloading it now.
+  if (const auto pack = packed_in(file);
+      !pack.empty() && std::ranges::none_of(kept, [&](const auto& other) { return packed_in(other) == pack; })) {
+    fs::remove(files_dir / pack);
+    fs::remove(partial_path(files_dir / pack));
+  }
+  const auto sidecar = file + ".sha256";
+  if (!release().at("sha256").contains(sidecar) && regular_file(files_dir / sidecar)) fs::remove(files_dir / sidecar);
+  // Runners extract a packed .tar next to it on first use (vc::resolve_data_dir); remove that copy too.
+  if (path.extension() == ".tar") {
+    auto extracted = path;
+    extracted += ".d";
+    if (fs::is_directory(fs::symlink_status(extracted))) fs::remove_all(extracted);
+    auto lock = extracted;
+    lock += ".lock";
+    if (regular_file(lock)) fs::remove(lock);
+  }
+  return removed;
+}
+
+}  // namespace
+
 PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>& files, const DownloadOptions& options) {
   try {
     if (files.empty()) return {};
@@ -1204,6 +1273,22 @@ PullResult pull_files(const fs::path& files_dir, const std::vector<std::string>&
     if (!marker.empty()) {
       // Windows refuses to replace a reference that `rm` is reading.
       CacheLock refs(refs_lock_path(files_dir), options);
+      // The files this model no longer lists: after this write nothing would name them.
+      auto before = reference_files(marker);
+      std::erase_if(before, [&](const auto& file) { return std::ranges::find(files, file) != files.end(); });
+      // This pull has its files, so it succeeds even when the cleanup cannot run: another model's record cannot be
+      // read, or a file is open on Windows. shortcut: the earlier files then stay, and nothing names them.
+      try {
+        const auto kept = before.empty() ? std::set<std::string>{} : other_references(files_dir, marker);
+        for (const auto& file : before) {
+          if (kept.contains(file)) continue;
+          try {
+            remove_cached(files_dir, file, kept);
+          } catch (const std::exception&) {  // this one stays; the others can still go
+          }
+        }
+      } catch (const std::exception&) {
+      }
       write_cache_file(marker, names);
     }
     return result;
@@ -1222,49 +1307,17 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
     std::optional<CacheLock> model_lock;
     if (!marker.empty()) model_lock.emplace(model_lock_path(marker), options);
     CacheLock lock(refs_lock_path(files_dir), options);
-    std::set<std::string> kept(retain.begin(), retain.end());
-    const auto refs = files_dir / ".refs";
-    if (fs::exists(refs)) {
-      for (const auto& ref : fs::directory_iterator(refs)) {
-        if (ref.path() == marker || ref.path() == claim || ref.path().extension() != ".json") continue;
-        if (!regular_file(ref.path())) continue;
-        std::ifstream input(ref.path());
-        const auto shared = json::parse(input, nullptr, false);
-        if (!shared.is_array() || !std::all_of(shared.begin(), shared.end(), [](const auto& v) { return v.is_string(); })) {
-          throw DownloadError("could not read cache references from '" + ref.path().string() + "'", cache_hint);
-        }
-        for (const auto& file : shared) kept.insert(file.get<std::string>());
-      }
-    }
+    auto kept = other_references(files_dir, marker);
+    kept.insert(retain.begin(), retain.end());
     for (const auto& file : files) pinned_hash(file);
+    auto all = files;
+    for (auto& file : reference_files(marker))
+      if (std::ranges::find(all, file) == all.end()) all.push_back(std::move(file));
     // shortcut: a concurrent rm can remove the same model after pull and before a runner opens its files;
     // add a runner lifetime lease if concurrent removal of active models must be supported.
     std::size_t removed = 0;
-    for (const auto& file : files) {
-      if (kept.contains(file)) continue;
-      const auto path = files_dir / file;
-      const auto partial = partial_path(path);
-      fs::remove(files_dir / ".verified" / file);
-      if (regular_file(path) && fs::remove(path)) ++removed;
-      if (regular_file(partial)) fs::remove(partial);
-      // A pack left by an interrupted pull; other models can share it, and may be downloading it now.
-      if (const auto pack = packed_in(file);
-          !pack.empty() && std::ranges::none_of(kept, [&](const auto& other) { return packed_in(other) == pack; })) {
-        fs::remove(files_dir / pack);
-        fs::remove(partial_path(files_dir / pack));
-      }
-      const auto sidecar = file + ".sha256";
-      if (!release().at("sha256").contains(sidecar) && regular_file(files_dir / sidecar)) fs::remove(files_dir / sidecar);
-      // Runners extract a packed .tar next to it on first use (vc::resolve_data_dir); remove that copy too.
-      if (path.extension() == ".tar") {
-        auto extracted = path;
-        extracted += ".d";
-        if (fs::is_directory(fs::symlink_status(extracted))) fs::remove_all(extracted);
-        auto lock = extracted;
-        lock += ".lock";
-        if (regular_file(lock)) fs::remove(lock);
-      }
-    }
+    for (const auto& file : all)
+      if (!kept.contains(file) && remove_cached(files_dir, file, kept)) ++removed;
     if (!marker.empty()) {
       fs::remove(claim);
       fs::remove(marker);
@@ -1278,10 +1331,11 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
 std::size_t remove_weights(const fs::path& home, const fs::path& files_dir, const Model& model,
                            const Precision& precision, const DownloadOptions& options) {
   if (!needs_conversion(model, precision)) {
-    // An older release recorded this precision under its own model name; drop that record too.
+    // An older release recorded this precision under its own model name; drop that record and what only it names.
+    std::size_t removed = 0;
     for (const auto& old : model.manifest.at("precisions").at(precision.tag).value("aliases", std::vector<std::string>{}))
-      remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
-    return remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
+      removed += remove_files(files_dir, {}, {}, old + "--" + precision.tag, options);
+    return removed + remove_files(files_dir, precision.files, {}, download_options(model, precision).cache_key, options);
   }
   // A converted precision is its own folder; runtimes beside it (converted/.setup) may be shared and stay.
   std::size_t removed = 0;

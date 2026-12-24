@@ -1,3 +1,3 @@
-// The kitten_native plugin: plugin.cc with the Lite engine in place of ONNX Runtime.
+// The kitten_native plugin: plugin.cc registered under a second name.
 #define MM_KITTEN_NATIVE 1
 #include "plugin.cc"

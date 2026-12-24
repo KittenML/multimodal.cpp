@@ -9,6 +9,7 @@
 #include <limits>
 #include <sstream>
 
+#include "../../utils/gguf.hpp"
 #include "json_lite.hpp"
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -18,14 +19,7 @@
 namespace kt_tinyen {
 namespace {
 
-bool read_file(const std::string& path, std::string& out) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    out = ss.str();
-    return true;
-}
+bool read_file(const std::string& path, std::string& out) { return kt_read_data_file(path, out); }
 
 float half_to_float(uint16_t h) {
     uint32_t sign = (uint32_t)(h & 0x8000) << 16, exp = (h >> 10) & 0x1F, man = h & 0x3FF, bits;
