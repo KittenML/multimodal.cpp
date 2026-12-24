@@ -23,6 +23,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 
@@ -37,6 +38,11 @@ constexpr std::array<int, 3> kAxes{32, 48, 48};
 using Axes = std::array<ggml_tensor*, 3>;
 constexpr double kRopeTheta = 256.0, kTextRopeTheta = 1e6;
 constexpr float kNormEpsilon = 1e-5f, kFinalEpsilon = 1e-6f;
+// Activations of this model pass the F16 range inside the attention and the gated MLP (NaN pictures with F16 and Q4_K
+// weights). Those results go straight into an RMS norm, so a smaller value going in changes nothing there, as long as the
+// norm's epsilon takes the square of the factor.
+constexpr float kRange = 1.0f / 64.0f;
+constexpr int64_t kMaxRows = 32768;  // no matrix of the transformer has more rows
 
 using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
 using Buffer = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
@@ -106,15 +112,14 @@ class Weights {
         std::vector<uint8_t> turned;
         if (item) turned = adjacent_pairs(*source, item);
         const uint8_t* bytes = item ? turned.data() : source->data;
-        if (!data) {
-          ggml_backend_tensor_set(tensor, bytes, at, source->bytes);
-          file_.release(*source);
-          return;
-        }
+        // Piece by piece, so that a thread holds no more of the mapped file than one piece: the embedding table alone
+        // is 0.8 GB of host memory at the peak otherwise.
         for (size_t offset = 0; offset < source->bytes; offset += kStaging) {
           const size_t count = std::min(kStaging, source->bytes - offset);
-          std::memcpy(data, bytes + offset, count);
-          ggml_backend_tensor_set(tensor, data, at + offset, count);
+          const uint8_t* piece = bytes + offset;
+          if (data) std::memcpy(data, piece, count), piece = data;
+          ggml_backend_tensor_set(tensor, piece, at + offset, count);
+          if (!item) MiniMaxH3Weights::discard_piece(source->data + offset, count);
         }
         file_.release(*source);
       };
@@ -162,8 +167,26 @@ Block block(Weights& w, const std::string& p, bool modulated, bool adjacent) {
   return b;
 }
 
-ggml_tensor* linear(ggml_context* c, ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* input) {
-  auto* result = ggml_mul_mat(c, weight, input);
+// ggml's quantized matmuls round the activations to int8, which the publisher's code does not. rows is set for a request
+// with publisher_precision: the indices 0, 1, 2, ... with which get_rows expands a quantized weight to FP32 (ggml's CUDA
+// copy cannot read Q4_K).
+ggml_tensor* dense(ggml_context* c, ggml_tensor* weight, ggml_tensor* rows) {
+  if (!rows || !ggml_is_quantized(weight->type)) return weight;
+  return ggml_get_rows(c, weight, ggml_view_1d(c, rows, weight->ne[1], 0));
+}
+
+// The same rows as BF16 without an FP32 copy of the weights: ggml's CUDA kernel writes the type of its result, though
+// ggml_get_rows only declares FP32. CUDA only.
+ggml_tensor* bfloat16_rows(ggml_context* c, ggml_tensor* weight, ggml_tensor* rows) {
+  auto* result = ggml_new_tensor_2d(c, GGML_TYPE_BF16, weight->ne[0], weight->ne[1]);
+  result->op = GGML_OP_GET_ROWS;
+  result->src[0] = weight;
+  result->src[1] = ggml_view_1d(c, rows, weight->ne[1], 0);
+  return result;
+}
+
+ggml_tensor* linear(ggml_context* c, ggml_tensor* weight, ggml_tensor* bias, ggml_tensor* input, ggml_tensor* rows) {
+  auto* result = ggml_mul_mat(c, dense(c, weight, rows), input);
   return bias ? ggml_add(c, result, bias) : result;
 }
 
@@ -175,23 +198,29 @@ bool in_bfloat(CpuGemm kernel, const ggml_tensor* weight) {
 }
 
 // The blocks' matmuls. On an x86 CPU the packed kernels of cpu_gemm.h run them: ggml's own BF16 product there is one dot
-// product per output value. Q4_K stays with ggml, whose int8 product is faster than unpacking it on Zen 4. FP32 results.
-ggml_tensor* product(ggml_context* c, CpuGemm kernel, ggml_tensor* weight, ggml_tensor* input) {
-  if (kernel == CpuGemm::none || weight->type == GGML_TYPE_Q4_K) return ggml_mul_mat(c, weight, input);
-  return cpu_gemm(c, kernel, weight, cpu_gemm_pack_input(c, kernel, input, in_bfloat(kernel, weight)));
+// product per output value. Q4_K stays with ggml, whose int8 product is faster than unpacking it on Zen 4, unless the
+// request asks for the publisher's precision: then quantized weights multiply BF16 activations here too. FP32 results.
+ggml_tensor* product(ggml_context* c, CpuGemm kernel, ggml_tensor* weight, ggml_tensor* input, bool exact) {
+  if (kernel == CpuGemm::none || (weight->type == GGML_TYPE_Q4_K && !exact)) return ggml_mul_mat(c, weight, input);
+  const bool bfloat = in_bfloat(kernel, weight) || (exact && ggml_is_quantized(weight->type));
+  return cpu_gemm(c, kernel, weight, cpu_gemm_pack_input(c, kernel, input, bfloat));
 }
 
-ggml_tensor* rms(ggml_context* c, ggml_tensor* x, ggml_tensor* scale) {
-  return ggml_mul(c, ggml_rms_norm(c, x, kNormEpsilon), scale);
+// range: the factor the values going into x were scaled by.
+ggml_tensor* rms(ggml_context* c, ggml_tensor* x, ggml_tensor* scale, float range = 1.0f) {
+  return ggml_mul(c, ggml_rms_norm(c, x, kNormEpsilon * range * range), scale);
 }
 
 // One transformer block on [width, tokens]. cosine and sine are [kHead / 2, 1, tokens] in the half-split layout of the
 // converted query and key weights. With hip (ROCm) they are null, `at` holds the tokens' positions and the q and k
 // weights were loaded with adjacent pairs. time is null for the unmodulated context refiner.
 ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_tensor* x, ggml_tensor* cosine,
-                       ggml_tensor* sine, ggml_tensor* time, bool hip, const Axes& at = {}) {
+                       ggml_tensor* sine, ggml_tensor* time, bool hip, ggml_tensor* rows, const Axes& at = {}) {
+  const bool exact = rows != nullptr;
   const auto mul_mat = [&](ggml_tensor* weight, ggml_tensor* input) {
-    auto* out = product(c, kernel, weight, input);
+    // ROCm's matmuls of quantized weights take F16 activations already, and the CPU kernels BF16 ones (product()).
+    if (!hip && kernel == CpuGemm::none) weight = dense(c, weight, rows);
+    auto* out = product(c, kernel, weight, input, exact);
     if (hip && weight->type != GGML_TYPE_F32) {  // ask for ggml-hip's WMMA matmul (fused with the step around it)
       if (weight->type == GGML_TYPE_BF16) ggml_prec_set_acc(out, GGML_PREC_BF16);
       else ggml_prec_set_src(out, GGML_PREC_F16, 1);
@@ -201,7 +230,7 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
   const int64_t tokens = x->ne[1];
   ggml_tensor *scale_msa = nullptr, *gate_msa = nullptr, *scale_mlp = nullptr, *gate_mlp = nullptr;
   if (time) {
-    auto* m = linear(c, b.modulation, b.modulation_bias, time);
+    auto* m = linear(c, b.modulation, b.modulation_bias, time, rows);
     const auto part = [&](int i) { return ggml_view_1d(c, m, kWidth, i * kWidth * ggml_element_size(m)); };
     scale_msa = ggml_scale_bias(c, part(0), 1.0f, 1.0f);
     gate_msa = ggml_tanh(c, part(1));
@@ -233,12 +262,9 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     auto* right = ggml_add(c, ggml_mul(c, high, cosine), ggml_mul(c, low, sine));
     return ggml_concat(c, left, right, 0);
   };
-  // Activations of this model pass the F16 range inside the attention and the gated MLP (NaN pictures with F16 and Q4_K
-  // weights). Both results go straight into an RMS norm, so a smaller value going in changes nothing.
-  constexpr float kRange = 1.0f / 64.0f;
   ggml_tensor* attended = nullptr;
   if (kernel != CpuGemm::none) {  // FP32 [head, heads, tokens] as the CPU kernel reads it; BF16 products where it has them
-    const bool bfloat = in_bfloat(kernel, b.q) && cpu_gemm_rounds(kernel);
+    const bool bfloat = (in_bfloat(kernel, b.q) || (exact && ggml_is_quantized(b.q->type))) && cpu_gemm_rounds(kernel);
     auto* query = rotated(b.q, b.norm_q);
     if (bfloat) query = ggml_cast(c, ggml_cast(c, query, GGML_TYPE_BF16), GGML_TYPE_F32);
     attended = cpu_attention(c, kernel, query, rotated(b.k, b.norm_k), heads(b.v), nullptr, nullptr, nullptr, bfloat);
@@ -258,7 +284,7 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     ggml_prec_set_acc(attended, GGML_PREC_F32);
   }
   attended = ggml_reshape_2d(c, attended, kWidth, tokens);
-  auto* added = rms(c, mul_mat(b.out, attended), b.norm2);
+  auto* added = rms(c, mul_mat(b.out, attended), b.norm2, kernel != CpuGemm::none ? 1.0f : kRange);  // the values were scaled
   if (time) added = ggml_mul(c, added, gate_msa);
   x = ggml_add(c, x, added);
 
@@ -267,7 +293,7 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
     return ggml_view_2d(c, both, b.w2->ne[0], tokens, both->nb[1], i * b.w2->ne[0] * both->nb[0]);
   };
   auto* gated = ggml_scale(c, hip ? ggml_swiglu(c, both) : ggml_mul(c, ggml_silu(c, half_of(0)), half_of(1)), kRange);
-  added = rms(c, mul_mat(b.w2, gated), b.ffn_norm2);
+  added = rms(c, mul_mat(b.w2, gated), b.ffn_norm2, kRange);
   if (time) added = ggml_mul(c, added, gate_mlp);
   return ggml_add(c, x, added);
 }
@@ -275,25 +301,32 @@ ggml_tensor* run_block(ggml_context* c, CpuGemm kernel, const Block& b, ggml_ten
 // The same block with the fused kernels (dit_ops.h, CUDA with BF16 weights): activations between the matmuls are BF16
 // as in the publisher's run, and each element-wise step between two matmuls reads and writes its tensor once. table holds,
 // per token, the kHead / 2 cosines and then the sines. sums16: F16 weights run with F16 tensor core sums, BF16 in and out.
-ggml_tensor* run_fused(ggml_context* c, const Block& b, ggml_tensor* x, ggml_tensor* table, ggml_tensor* time, bool sums16) {
+ggml_tensor* run_fused(ggml_context* c, const Block& b, ggml_tensor* x, ggml_tensor* table, ggml_tensor* time, bool sums16,
+                       ggml_tensor* rows) {
+  const bool exact = rows != nullptr;
   const int64_t tokens = x->ne[1];
   ggml_tensor* gain[4] = {b.norm1, b.norm2, b.ffn_norm1, b.ffn_norm2};  // each norm's weight times its modulation
   if (time) {
-    auto* m = linear(c, b.modulation, b.modulation_bias, time);
+    auto* m = linear(c, b.modulation, b.modulation_bias, time, rows);
     for (int i = 0; i < 4; ++i) {
       auto* part = ggml_view_1d(c, m, kWidth, i * kWidth * ggml_element_size(m));
       gain[i] = ggml_mul(c, gain[i], i % 2 ? ggml_tanh(c, part) : ggml_scale_bias(c, part, 1.0f, 1.0f));
     }
   }
-  const auto modnorm = [&](ggml_tensor* value, ggml_tensor* weight) {
+  const auto modnorm = [&](ggml_tensor* value, ggml_tensor* weight, float range = 1.0f) {
     return dit_op(c, "ggml_internal_dit_modnorm", GGML_TYPE_BF16, {value->ne[0], value->ne[1], 1}, {value, weight},
-                  {dit_bits(kNormEpsilon)});
+                  {dit_bits(kNormEpsilon * range * range)});
   };
   const auto add = [&](ggml_tensor* value, ggml_tensor* term) {
     return dit_op(c, "ggml_internal_dit_residual", GGML_TYPE_BF16, {value->ne[0], value->ne[1], 1}, {value, term});
   };
-  // Without sums16, F16 weights take FP32 rows, as quantized ones do: range keeps their F16 activations in range where an
-  // RMS norm follows anyway. The F16-sum kernel scales every row itself.
+  // Without sums16, F16 weights take FP32 rows, as quantized ones do: kRange keeps their F16 activations in range where an
+  // RMS norm follows anyway. The F16-sum kernel scales every row itself. range_of: the factor product() applies.
+  const auto range_of = [&](const ggml_tensor* weight) {
+    const bool as_is = weight->type == GGML_TYPE_BF16 || (weight->type == GGML_TYPE_F16 && sums16) ||
+                       (exact && ggml_is_quantized(weight->type));
+    return as_is ? 1.0f : kRange;
+  };
   const auto product = [&](ggml_tensor* weight, ggml_tensor* value, float range) {  // BF16 in and out
     if (weight->type == GGML_TYPE_BF16) return bfloat16_mul_mat(c, weight, value);
     if (weight->type == GGML_TYPE_F16 && sums16) {
@@ -301,6 +334,8 @@ ggml_tensor* run_fused(ggml_context* c, const Block& b, ggml_tensor* x, ggml_ten
       allow_float16_sums(out);
       return out;
     }
+    if (exact && ggml_is_quantized(weight->type))  // dequantize to BF16 and multiply BF16 activations, as diffusers does
+      return bfloat16_mul_mat(c, bfloat16_rows(c, weight, rows), value);
     auto* wide = ggml_cast(c, value, GGML_TYPE_F32);
     if (range != 1.0f) wide = ggml_scale(c, wide, range);
     return ggml_cast(c, ggml_mul_mat(c, weight, wide), GGML_TYPE_BF16);
@@ -317,10 +352,10 @@ ggml_tensor* run_fused(ggml_context* c, const Block& b, ggml_tensor* x, ggml_ten
   auto* attended = dit_op(c, "ggml_internal_dit_attn", GGML_TYPE_BF16, {kWidth, tokens, 1},
                           {rotated(b.q, b.norm_q), rotated(b.k, b.norm_k), heads(b.v)},
                           {dit_bits(1.0f / std::sqrt(float(kHead)))});
-  x = add(x, modnorm(product(b.out, attended, 1.0f / 64.0f), gain[1]));
+  x = add(x, modnorm(product(b.out, attended, range_of(b.out)), gain[1], range_of(b.out)));
   auto* both = product(b.w13, modnorm(x, gain[2]), 1.0f);
   auto* gated = dit_op(c, "ggml_internal_dit_swiglu", GGML_TYPE_BF16, {both->ne[0] / 2, tokens, 1}, {both});
-  return add(x, modnorm(product(b.w2, gated, 1.0f / 64.0f), gain[3]));
+  return add(x, modnorm(product(b.w2, gated, range_of(b.w2)), gain[3], range_of(b.w2)));
 }
 
 struct Position {
@@ -425,17 +460,13 @@ struct ZImage::Impl {
     log("load text", start);
     start = now();
     denoiser.load();
-    // GeForce tensor cores add up F16 sums twice as fast as the FP32 sums of a BF16 matmul: the fused blocks' matmul weights
-    // go to F16, which holds the same values.
-    sums16 = fused && std::getenv("MM_ZIMAGE_FP32_SUMS") == nullptr && has_fast_f16_sums(backend);
-    if (sums16) {
-      std::vector<ggml_tensor*> converted;
-      for (auto* blocks : {&noise_refiner, &layers})
-        for (const auto& b : *blocks)
-          for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2})
-            if (weight->type == GGML_TYPE_BF16) weight->type = GGML_TYPE_F16, converted.push_back(weight);
-      bfloat16_to_float16_in_place(backend, converted);
-    }
+    indices.resize(kMaxRows);
+    std::iota(indices.begin(), indices.end(), 0);
+    for (auto* blocks : {&noise_refiner, &layers})
+      for (const auto& b : *blocks)
+        for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2})
+          if (weight->type == GGML_TYPE_BF16) bf16_weights.push_back(weight);
+    set_sums16(true);
     log("load transformer", start);
     if (ggml_backend_dev_type(ggml_backend_get_device(device)) == GGML_BACKEND_DEVICE_TYPE_CPU &&
         cpu_gemm_reads(layers.front().q)) {
@@ -446,8 +477,21 @@ struct ZImage::Impl {
           for (auto* weight : {b.q, b.k, b.v, b.out, b.w13, b.w2}) cpu_gemm_pack_weight(kernel, weight);
     }
     start = now();
-    vae = std::make_unique<FluxImage3Vae>(vae_path, device, true, false, fused);
+    vae = std::make_unique<FluxImage3Vae>(vae_path, device, true, false, fused, true);  // decoder only
     log("load vae", start);
+  }
+
+  // GeForce tensor cores add up F16 sums twice as fast as the FP32 sums of a BF16 matmul: the fused blocks' BF16 matmul
+  // weights go to F16, which holds the same values, and back when a request asks for FP32 sums.
+  void set_sums16(bool wanted) {
+    const bool on = wanted && fused && has_fast_f16_sums(backend);
+    if (on == sums16) return;
+    if (on)
+      for (auto* weight : bf16_weights) weight->type = GGML_TYPE_F16;
+    bfloat16_to_float16_in_place(backend, bf16_weights, !on);
+    if (!on)
+      for (auto* weight : bf16_weights) weight->type = GGML_TYPE_BF16;
+    sums16 = on;
   }
 
   void log(const char* what, double start) const {
@@ -474,7 +518,7 @@ struct ZImage::Impl {
 
   // Qwen3 chat template with the generation prompt, then the context refiner: [kWidth, padded tokens]. The result does
   // not depend on the timestep, so one request computes it once.
-  std::vector<float> encode(const std::string& prompt, int max_length, int64_t* padded) {
+  std::vector<float> encode(const std::string& prompt, int max_length, bool exact, int64_t* padded) {
     auto ids = tokenizer.tokenize("<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n");
     if (ids.size() > size_t(max_length)) ids.resize(size_t(max_length));
     const int64_t tokens = int64_t(ids.size());
@@ -505,11 +549,13 @@ struct ZImage::Impl {
     auto* cap_cos = hip ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, half, 1, *padded);
     auto* cap_sin = hip ? nullptr : input_tensor(c.get(), GGML_TYPE_F32, half, 1, *padded);
     const Axes cap_at = hip ? axis_tensors(c.get(), *padded) : Axes{};
-    auto* caption = linear(c.get(), caption_in, caption_bias, rms(c.get(), hidden, caption_norm));
+    auto* rows = exact ? input_tensor(c.get(), GGML_TYPE_I32, kMaxRows) : nullptr;
+    auto* caption = linear(c.get(), caption_in, caption_bias, rms(c.get(), hidden, caption_norm), rows);
     if (*padded > tokens)
       caption = ggml_concat(c.get(), caption,
                             ggml_repeat_4d(c.get(), caption_pad, kWidth, *padded - tokens, 1, 1), 1);
-    for (const auto& b : context_refiner) caption = run_block(c.get(), kernel, b, caption, cap_cos, cap_sin, nullptr, hip, cap_at);
+    for (const auto& b : context_refiner)
+      caption = run_block(c.get(), kernel, b, caption, cap_cos, cap_sin, nullptr, hip, rows, cap_at);
     ggml_set_output(caption);
     auto* graph = ggml_new_graph_custom(c.get(), 16384, false);
     ggml_build_forward_expand(graph, caption);
@@ -519,6 +565,7 @@ struct ZImage::Impl {
     set(cos_t, cosine.data()), set(sin_t, sine.data()), set(causal, mask.data());
     if (hip) set_axes(cap_at, positions);
     else set(cap_cos, rope_cos.data()), set(cap_sin, rope_sin.data());
+    if (rows && rows->data) set(rows, indices.data());  // unused without quantized weights: not allocated
     run(graph);
     return get(caption);
   }
@@ -545,12 +592,14 @@ struct ZImage::Impl {
     const int steps = int(sigmas.size());
     sigmas.push_back(0.0f);
 
-    const bool guided = r.guidance_scale > 0;
+    const bool guided = r.guidance_scale > 0, exact = r.publisher_precision;
+    set_sums16(!exact);
+    vae->float16_sums(!exact && has_fast_f16_sums(backend));
     double start = now();
     std::array<int64_t, 2> captions{};
     std::array<std::vector<float>, 2> encoded;
-    encoded[0] = encode(r.prompt, r.max_sequence_length, &captions[0]);
-    if (guided) encoded[1] = encode(r.negative_prompt, r.max_sequence_length, &captions[1]);
+    encoded[0] = encode(r.prompt, r.max_sequence_length, exact, &captions[0]);
+    if (guided) encoded[1] = encode(r.negative_prompt, r.max_sequence_length, exact, &captions[1]);
     if (cancel) cancel();
     log("text", start);
 
@@ -559,7 +608,7 @@ struct ZImage::Impl {
       Context c{nullptr, &ggml_free};
       Allocator alloc{nullptr, &ggml_gallocr_free};
       ggml_cgraph* graph;
-      ggml_tensor *patches, *time, *caption, *cosine, *sine, *output, *table = nullptr;
+      ggml_tensor *patches, *time, *caption, *cosine, *sine, *output, *table = nullptr, *rows = nullptr;
       std::vector<float> rope_cos, rope_sin, table_values;
       Axes at{}, image_at{};  // ROCm: positions of every token, and of the image tokens for the noise refiner
       std::vector<Position> positions;
@@ -586,8 +635,9 @@ struct ZImage::Impl {
         d.cosine = input_tensor(c, GGML_TYPE_F32, half, 1, tokens);
         d.sine = input_tensor(c, GGML_TYPE_F32, half, 1, tokens);
       }
-      auto* time = linear(c, time_out, time_out_bias, ggml_silu(c, linear(c, time_in, time_in_bias, d.time)));
-      auto* image = linear(c, image_in, image_bias, d.patches);
+      if (exact) d.rows = input_tensor(c, GGML_TYPE_I32, kMaxRows);
+      auto* time = linear(c, time_out, time_out_bias, ggml_silu(c, linear(c, time_in, time_in_bias, d.time, d.rows)), d.rows);
+      auto* image = linear(c, image_in, image_bias, d.patches, d.rows);
       if (image_padded > image_tokens)
         image = ggml_concat(c, image, ggml_repeat_4d(c, image_pad, kWidth, image_padded - image_tokens, 1, 1), 1);
       const auto part = [&](ggml_tensor* table, int64_t first, int64_t count) -> ggml_tensor* {
@@ -603,20 +653,21 @@ struct ZImage::Impl {
         }
         auto* image_table = ggml_view_2d(c, d.table, kHead, image_padded, d.table->nb[1], 0);
         hidden = ggml_cast(c, hidden, GGML_TYPE_BF16);
-        for (const auto& b : noise_refiner) hidden = run_fused(c, b, hidden, image_table, time, sums16);
+        for (const auto& b : noise_refiner) hidden = run_fused(c, b, hidden, image_table, time, sums16, d.rows);
         hidden = ggml_concat(c, hidden, ggml_cast(c, d.caption, GGML_TYPE_BF16), 1);
-        for (const auto& b : layers) hidden = run_fused(c, b, hidden, d.table, time, sums16);
+        for (const auto& b : layers) hidden = run_fused(c, b, hidden, d.table, time, sums16, d.rows);
       } else {
         auto *image_cos = part(d.cosine, 0, image_padded), *image_sin = part(d.sine, 0, image_padded);
-        for (const auto& b : noise_refiner) hidden = run_block(c, kernel, b, hidden, image_cos, image_sin, time, hip, d.image_at);
+        for (const auto& b : noise_refiner)
+          hidden = run_block(c, kernel, b, hidden, image_cos, image_sin, time, hip, d.rows, d.image_at);
         hidden = ggml_concat(c, hidden, d.caption, 1);
-        for (const auto& b : layers) hidden = run_block(c, kernel, b, hidden, d.cosine, d.sine, time, hip, d.at);
+        for (const auto& b : layers) hidden = run_block(c, kernel, b, hidden, d.cosine, d.sine, time, hip, d.rows, d.at);
       }
       auto* kept = ggml_view_2d(c, hidden, kWidth, image_tokens, hidden->nb[1], 0);
       if (fused) kept = ggml_cast(c, kept, GGML_TYPE_F32);
-      auto* scale = linear(c, final_modulation, final_modulation_bias, ggml_silu(c, time));
+      auto* scale = linear(c, final_modulation, final_modulation_bias, ggml_silu(c, time), d.rows);
       auto* normed = ggml_mul(c, ggml_norm(c, kept, kFinalEpsilon), ggml_scale_bias(c, scale, 1.0f, 1.0f));
-      d.output = linear(c, final_out, final_bias, normed);
+      d.output = linear(c, final_out, final_bias, normed, d.rows);
       ggml_set_output(d.output);
       d.graph = ggml_new_graph_custom(c, 16384, false);
       ggml_build_forward_expand(d.graph, d.output);
@@ -652,6 +703,7 @@ struct ZImage::Impl {
         auto& d = denoisers[i];
         compute(d.graph, shared);
         set(d.patches, patches.data()), set(d.time, embedding.data()), set(d.caption, encoded[i].data());
+        if (d.rows && d.rows->data) set(d.rows, indices.data());
         if (d.table) set(d.table, d.table_values.data());
         else if (hip) set_axes(d.at, d.positions), set_axes(d.image_at, d.positions);
         else set(d.cosine, d.rope_cos.data()), set(d.sine, d.rope_sin.data());
@@ -712,6 +764,8 @@ struct ZImage::Impl {
   CpuGemm kernel = CpuGemm::none;
   std::unique_ptr<FluxImage3Vae> vae;
   std::vector<Block> noise_refiner, context_refiner, layers;
+  std::vector<ggml_tensor*> bf16_weights;  // the fused blocks' matmul weights of a BF16 checkpoint
+  std::vector<int32_t> indices;            // 0, 1, 2, ..., kMaxRows - 1
   std::vector<Qwen3VLTextWeights> text_layers;
   ggml_tensor *time_in, *time_in_bias, *time_out, *time_out_bias, *caption_norm, *caption_in, *caption_bias, *image_in,
       *image_bias, *image_pad, *caption_pad, *final_modulation, *final_modulation_bias, *final_out, *final_bias, *embeddings;

@@ -5,9 +5,10 @@
 
 --dtype sets the transformer's and the text encoder's matrices (default bf16, the publisher's dtype). Vectors (norm
 scales, biases, pad tokens) are stored as F32. The VAE keeps its own dtype. Quantize the outputs further with
-vc-gguf-quantize (convert with --dtype f32 first):
+vc-gguf-quantize, from the BF16 file, keeping the matrices stable-diffusion.cpp keeps in BF16:
 
-    vc-gguf-quantize OUT_DIR/z-image-turbo-f32.gguf OUT_DIR/z-image-turbo-q8_0.gguf q8_0
+    vc-gguf-quantize OUT_DIR/z-image-turbo-bf16.gguf OUT_DIR/z-image-turbo-q8_0.gguf q8_0 \\
+        --keep t_embedder --keep x_embedder --keep final_layer
 
 One change to the values' order: the transformer's query and key outputs go from adjacent rotary pairs (0 1)(2 3)...
 to half-split pairs (0 64)(1 65)..., so the rows of to_q and to_k and the elements of norm_q and norm_k move alike.

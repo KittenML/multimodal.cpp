@@ -102,6 +102,10 @@
     "sigmas": {
       "type": "array",
       "server": "sigmas"
+    },
+    "publisher_precision": {
+      "type": "bool",
+      "server": "publisher_precision"
     }
   },
   "outputs": {

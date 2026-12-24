@@ -19,6 +19,9 @@ struct ZImageRequest {
   uint64_t seed = 0;
   std::vector<float> sigmas;  // before the scheduler's shift; empty: the publisher's linspace(1, 1/steps)
   std::vector<float> noise;   // [width/8, height/8, 16] initial latent; empty: drawn from the seed
+  // BF16 activations for quantized weights (not int8) and FP32 matmul sums (not F16 ones on GeForce), as the publisher's
+  // code computes. Slower.
+  bool publisher_precision = false;
 };
 
 struct ZImageOutput {

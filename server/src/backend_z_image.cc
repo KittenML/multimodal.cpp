@@ -37,6 +37,7 @@ class ZImageBackend final : public Backend {
                  config.at("assets").at("tokenizer").get<std::string>(), config.at("assets").at("vae").get<std::string>(),
                  backend_.get()),
         queue_([this] { cancelled_.store(true); }) {
+    defaults_["publisher_precision"] = options_.value("publisher_precision", false);  // a request may override it
     defaults_.update(config.value("defaults", json::object()));
     if (auto error = validate(defaults_)) throw std::invalid_argument(error.message);
     queue_.start();
@@ -94,6 +95,7 @@ class ZImageBackend final : public Backend {
     if (!in_range("cfg_truncation", 0, 1)) return invalid("cfg_truncation", "expected a number from 0 to 1");
     if (!in_range("cfg_normalization", 0, 100)) return invalid("cfg_normalization", "expected a number from 0 to 100");
     if (!settings.at("negative_prompt").is_string()) return invalid("negative_prompt", "expected text");
+    if (!settings.at("publisher_precision").is_boolean()) return invalid("publisher_precision", "expected true or false");
     if (const auto& sigmas = settings.at("sigmas"); !sigmas.is_null()) {
       bool valid = sigmas.is_array() && !sigmas.empty() && sigmas.size() <= 100;
       for (size_t i = 0; valid && i < sigmas.size(); ++i)
@@ -117,6 +119,7 @@ class ZImageBackend final : public Backend {
     request.guidance_scale = settings.at("guidance_scale");
     request.cfg_truncation = settings.at("cfg_truncation");
     request.cfg_normalization = settings.at("cfg_normalization");
+    request.publisher_precision = settings.at("publisher_precision");
     if (!settings.at("sigmas").is_null()) request.sigmas = settings.at("sigmas").get<std::vector<float>>();
     // Comparisons with other engines start from the same latent: a raw FP32 [channels, height, width] file.
     if (const auto path = options_.value("benchmark_noise", ""); !path.empty()) {
@@ -152,7 +155,7 @@ class ZImageBackend final : public Backend {
   // The publisher's recommended Turbo settings: 9 steps, no guidance, 1024 x 1024.
   json defaults_{{"width", 1024}, {"height", 1024}, {"steps", 9}, {"guidance_scale", 0.0}, {"negative_prompt", ""},
                  {"cfg_normalization", 0.0}, {"cfg_truncation", 1.0}, {"seed", 42}, {"sigmas", nullptr},
-                 {"max_sequence_length", 512}};
+                 {"max_sequence_length", 512}, {"publisher_precision", false}};
   Device backend_;
   media::ZImage runtime_;
   std::atomic<bool> cancelled_{false};

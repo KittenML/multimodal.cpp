@@ -33,6 +33,20 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 | `cfg_normalization`, `cfg_truncation` | 0, 1 | the publisher's guidance controls |
 | `max_sequence_length` | 512 | prompt tokens kept |
 | `sigmas` | unset | custom noise levels before the schedule shift |
+| `publisher_precision` | false | compute at the precision of the publisher's code (below) |
+
+### Precision
+
+By default, two shortcuts that change rounding are on:
+
+- GeForce RTX 30, 40 and 50 cards add up the transformer's `bf16` and `f16` matrix products in F16 partial sums (FP32 beyond
+  256 terms), which their tensor cores do twice as fast as FP32 sums. PyTorch and stable-diffusion.cpp sum in FP32.
+- `q8_0` and `q4_k` on NVIDIA GPUs, and `q4_k` on CPUs, round the activations to int8 for the quantized matrix products,
+  as stable-diffusion.cpp does. Diffusers keeps them in BF16.
+
+`publisher_precision` turns both off: FP32 sums, and BF16 activations with the quantized weights expanded on the fly.
+It is slower. Send it with a request (`"publisher_precision": true`, or `--set publisher_precision=true` with
+`multimodal run`), or make it the server's default with the model option `"publisher_precision": true`.
 
 ## Limits
 

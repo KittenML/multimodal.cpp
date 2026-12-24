@@ -244,7 +244,7 @@ struct FluxImage3Vae::Storage {
 };
 
 FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode,
-                             bool fused)
+                             bool fused, bool decoder_only)
     : storage_(std::make_unique<Storage>()), direct_decode_(direct_decode), direct_encode_(direct_encode), fused_(fused) {
   storage_->float16_sums = has_fast_f16_sums(backend);
   MiniMaxH3Weights checkpoint_weights(checkpoint);
@@ -263,7 +263,7 @@ FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backe
     if (storage_->weights.at(name + ".norm1.weight")->ne[0] != storage_->weights.at(name + ".norm2.weight")->ne[0])
       add(name + ".conv_shortcut");
   };
-  const bool decoder_only = !checkpoint_weights.contains("encoder.conv_in.weight");
+  decoder_only = decoder_only || !checkpoint_weights.contains("encoder.conv_in.weight");
   for (const std::string module : {"encoder", "decoder"}) {
     if (decoder_only && module == "encoder") continue;
     add(module + ".conv_in");
@@ -291,6 +291,8 @@ FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backe
 }
 
 FluxImage3Vae::~FluxImage3Vae() = default;
+
+void FluxImage3Vae::float16_sums(bool on) { storage_->float16_sums = on; }
 
 ggml_tensor* FluxImage3Vae::encode(ggml_context* context, ggml_tensor* pixels, ggml_cgraph* graph) const {
   if (pixels->type != GGML_TYPE_F32 || pixels->ne[2] != 3 || pixels->ne[3] != 1 ||

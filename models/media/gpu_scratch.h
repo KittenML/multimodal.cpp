@@ -85,6 +85,11 @@ class GpuScratch {
 
   bool room(size_t bytes) const {
     constexpr size_t kDriver = 4 << 20;  // the driver rounds blocks up
+    // With twice that free, the card has it. Taking the block to find out would raise the process's peak memory on the
+    // card: by 1.2 GB for a 1024x1024 decode.
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(ggml_backend_get_device(backend_), &free, &total);
+    if (free / 2 >= bytes + kDriver) return true;
     const std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> block(
         ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(backend_), bytes + kDriver), &ggml_backend_buffer_free);
     return block != nullptr;
