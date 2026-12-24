@@ -83,7 +83,8 @@
       ],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "android-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -113,7 +114,8 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "android-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -142,7 +144,8 @@
       ],
       "default_on": [],
       "cpu_platforms": [
-        "linux-x86_64"
+        "linux-x86_64",
+        "android-arm64"
       ],
       "backend_platforms": {
         "cuda": [
@@ -172,7 +175,8 @@
       "default_on": [],
       "cpu_platforms": [
         "linux-x86_64",
-        "darwin-arm64"
+        "darwin-arm64",
+        "android-arm64"
       ],
       "backend_platforms": {
         "cuda": [
