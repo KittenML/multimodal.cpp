@@ -42,6 +42,7 @@
 
 #include "../../../../core/src/registry/json_lite.h"
 #include "backend.h"
+#include "in_parts.h"
 #include "native_encoder.h"
 #if defined(MM_INDIC_HAS_GGML)
 #include "indic_ggml.h"
@@ -293,8 +294,6 @@ class PhoneInstance final : public ModelInstance {
       s = to_float(static_cast<const uint8_t*>(p.audio), p.audio_len, p.input, &job->pcm);
     }
     if (!s.ok()) return s;
-    if ((unsigned long long)job->pcm.size() * 16000ull > (unsigned long long)kMaxSamples * (unsigned long long)job->rate)
-      return Status::Error(MM_ERR_AUDIO_TOO_LONG, "audio longer than the offline limit of this backend", "audio");
     job->closed = true;
     return enqueue(job, true);
   }
@@ -499,6 +498,10 @@ class PhoneInstance final : public ModelInstance {
     asr_.reset();  // frees the weights on the worker (the pool's owner thread)
   }
 
+  indic_phone::TranscribeResult decode(const std::vector<float>& pcm, const indic_phone::TranscribeOptions& o) {
+    return decode_in_parts(pcm, [&](const float* x, size_t n) { return asr_->transcribe_f32(x, n, o); });
+  }
+
   // Partial hypothesis of an open (or just finalized) stream. Local agreement: a word is sent (transcript event with
   // is_final = 0, append-only delta text) once two consecutive partials agree on it and on every unsent word before it.
   // shortcut: each partial re-transcribes the whole buffer (no cache-aware streaming encoder); bounded by the offline
@@ -517,7 +520,7 @@ class PhoneInstance final : public ModelInstance {
       std::vector<std::string> words;
       bool ok = true;
       try {
-        const std::string hyp = asr_->transcribe_f32(j.pcm.data(), j.pcm.size(), o).text;
+        const std::string hyp = decode(j.pcm, o).text;
         for (size_t a = 0, b; a < hyp.size(); a = b + 1) {
           b = hyp.find(' ', a);
           if (b == std::string::npos) b = hyp.size();
@@ -575,7 +578,7 @@ class PhoneInstance final : public ModelInstance {
     const int64_t t0 = mono_ns();
     indic_phone::TranscribeResult r;
     try {
-      r = asr_->transcribe_f32(j.pcm.data(), j.pcm.size(), o);
+      r = decode(j.pcm, o);
     } catch (const NativeError& e) {
       int32_t code = MM_ERR_TRANSCRIPTION_FAILED;
       std::string param;

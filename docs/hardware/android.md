@@ -72,7 +72,7 @@ Run the command on the computer, then copy the folder it prints to the path in t
 
 ## Models
 
-Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, Mithi V1 Flash, VieNeu V3 Turbo, AST AudioSet (`ast-audioset`) and Nemotron 3.5 ASR (`nemotron-3.5-asr-streaming`). `multimodal` refuses these six before it downloads anything.
+Every catalog model runs on the phone's CPU except Chatterbox Turbo cloning (`chatterbox-turbo-clone`), Kyutai TTS, Mithi V1 Flash, VieNeu V3 Turbo, AST AudioSet (`ast-audioset`), Nemotron 3.5 ASR (`nemotron-3.5-asr-streaming`) and WeSpeaker (`wespeaker-resnet34-lm`). `multimodal` refuses these seven before it downloads anything.
 
 | Kind | Models |
 |---|---|
