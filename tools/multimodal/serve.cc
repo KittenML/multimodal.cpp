@@ -3299,7 +3299,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
 #endif
   if (!server.bind_to_port(args.host, args.port)) {
     throw CliError(1, "could not listen on " + args.host + ":" + std::to_string(args.port),
-                   "check the bind address or try a different --port");
+                   "another program may be using this port: try a different --port, or check --host");
   }
   local_only = saved_voices_on = server.loopback_listener();
   // `multimodal run` on this computer finds the server by this file. The lock shows that the server still runs.

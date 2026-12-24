@@ -988,6 +988,13 @@ int run_recordings(const Catalog& catalog, CliOptions options, const fs::path& h
     if (!places.insert(place).second)
       throw CliError(1, "two recordings would be written to '" + outputs.back() + "'", "transcribe them in separate runs");
   }
+  if (files && output.has_parent_path()) {  // "-o subtitles/.srt" names a folder to fill
+    std::error_code error;
+    fs::create_directories(output.parent_path(), error);
+    if (error)
+      throw CliError(1, "could not make the folder '" + utf8(output.parent_path()) + "' (" + error.message() + ")",
+                     "choose a writable path with -o");
+  }
   RunnerHandle runner;
   int first_error = 0;
   std::string failed;

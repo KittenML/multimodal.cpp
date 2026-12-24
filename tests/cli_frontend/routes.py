@@ -359,6 +359,7 @@ def test(executable, root):
     assert (root / "talks" / "one.srt").read_text() == (root / "talks" / "two.srt").read_text() == (root / "translated.srt").read_text()
     (root / "texts").mkdir()
     assert cli("whisper", "ref.wav", "-o", "texts/.text", "-q").stdout == b"texts/ref.text\n"
+    assert cli("whisper", "ref.wav", "-o", "new/folder/.text", "-q").stdout == b"new/folder/ref.text\n"
     (root / "talks" / "two.wav").write_bytes(b"not a recording")
     result = cli("whisper", *talks, "talks/three.wav", "-o", "texts/.text", code=1)
     assert result.stderr.endswith(b"error: not transcribed: talks/two.wav\n"), result.stderr
