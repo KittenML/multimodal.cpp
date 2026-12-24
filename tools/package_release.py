@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 
+from check_glibc_floor import check_glibc_floor
 from iphone_tools import stage_iphone
 from package_runtime import bundle_release, link_duplicate_libraries, prepare_runtimes, sha256_stream
 
@@ -80,7 +81,8 @@ def shared_ggml_sdk(profile, cache, variables, env, log):
             "flux_q8f16_ggml.patch", "ggml_hip_global.patch", "ggml_hip_attention_fp32.patch",
             "image_ggml_hip_wmma.patch")]
     if variables["backend"] == "cuda":
-        patches += [ROOT / "tools" / "ggml_cuda_f16_sums.patch", ROOT / "tools" / "ggml_cuda_dit_ops.patch"]
+        patches += [ROOT / "tools" / name for name in (
+            "ggml_cuda_f16_sums.patch", "ggml_cuda_attention_f32.patch", "ggml_cuda_dit_ops.patch")]
     flags = [expand(flag, variables) for flag in profile]
     strip = ["--strip"] if sys.platform.startswith("linux") and not variables.get("toolchain") else []
     settings = [revision, *flags, *strip, *(env.get(key, "") for key in (
@@ -797,6 +799,9 @@ def package(args):
         notes = runtime_notes(args.backend, args.platform, arch.get(args.backend, ""))
         if notes:
             (stage / "RUNTIME.txt").write_text(notes, encoding="utf-8")
+        if args.glibc_floor:
+            count = check_glibc_floor(stage, args.glibc_floor)
+            print(f"  glibc {args.glibc_floor:<8} {count} ELF files need nothing newer", flush=True)
         basename = f"multimodal-{args.version}-{key}" + ("-kitten" if args.kitten else "")
         with tempfile.TemporaryDirectory(prefix=".archive-", dir=out) as working_archive:
             temporary = Path(working_archive)
@@ -828,6 +833,8 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true", help="allow a branch with only the runner sources")
     parser.add_argument("--kitten", action="store_true",
                         help="package only Kitten TTS and Kitten ASR: their runners and models, without eSpeak NG")
+    parser.add_argument("--glibc-floor", metavar="VERSION",
+                        help="fail if a Linux file needs a newer glibc, or a library the package does not bundle")
     parser.add_argument("--vck-sdk", type=Path, help="reuse the shared Linux GPU kernel SDK")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--vck-only", action="store_true", help="build the shared Linux GPU kernel SDK")

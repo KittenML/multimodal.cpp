@@ -197,6 +197,9 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       mapping_.reset();
     }
     ggml_backend_buffer_set_usage(weights_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    // Only a ggml built with the FP32 attention kernel says so; any other rounds the keys and values to F16.
+    fp32_attention_ = ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(device),
+                                                        "ggml_cuda_flash_attn_ext_f32") != nullptr;
     allocator_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
   } catch (...) {
     if (weights_buffer_) ggml_backend_buffer_free(weights_buffer_);
@@ -239,6 +242,7 @@ std::vector<float> Model::run(const std::vector<float>& patches, bool exact_atte
   x = ggml_add(c, x, ggml_reshape_2d(c, w_->pos, kDim, kTokens));
 
   const float scale = 1.0f / std::sqrt(static_cast<float>(kHeadDim));
+  const bool fused = exact_attention && fp32_attention_;  // tools/ggml_cuda_attention_f32.patch
   for (int i = 0; i < kLayers; ++i) {
     const Layer& layer = w_->layers[i];
     // Only the two leading tokens reach the classifier, so the last layer computes just those (same result).
@@ -250,13 +254,14 @@ std::vector<float> Model::run(const std::vector<float>& patches, bool exact_atte
     // [dim, tokens] -> [head dim, tokens, heads]
     const auto heads = [&](const Linear& l, ggml_tensor* from, int64_t tokens) {
       ggml_tensor* t = ggml_reshape_3d(c, linear(l, from), kHeadDim, kHeads, tokens);
-      return ggml_cont(c, ggml_permute(c, t, 0, 2, 1, 3));
+      t = ggml_permute(c, t, 0, 2, 1, 3);
+      return fused ? t : ggml_cont(c, t);  // the FP32 kernel reads the permuted view
     };
     ggml_tensor* q = heads(layer.q, leading(normed), queries);
     ggml_tensor* k = heads(layer.k, normed, kTokens);
     ggml_tensor* v = heads(layer.v, normed, kTokens);
     ggml_tensor* a;
-    if (exact_attention) {
+    if (exact_attention && !fused) {
       ggml_tensor* vt = ggml_cont(c, ggml_permute(c, v, 1, 0, 2, 3));
       // Half of the queries at a time, so only that part of the [tokens, tokens, heads] weights exists at once.
       const int64_t step = std::max<int64_t>((queries + 1) / 2, 64);
@@ -272,6 +277,8 @@ std::vector<float> Model::run(const std::vector<float>& patches, bool exact_atte
       a = ggml_cont(c, ggml_permute(c, a, 0, 2, 1, 3));
     } else {
       a = ggml_flash_attn_ext(c, q, k, v, nullptr, scale, 0.0f, 0.0f);
+      // F32 keys and values with GGML_PREC_F32 stay F32 in that kernel: exact attention, without the weights in memory.
+      if (fused) ggml_prec_set_acc(a, GGML_PREC_F32);
     }
     x = ggml_add(c, leading(x), linear(layer.o, ggml_reshape_2d(c, a, kDim, queries)));
     ggml_tensor* f = linear(layer.up, norm(layer.ffn_norm, x));
