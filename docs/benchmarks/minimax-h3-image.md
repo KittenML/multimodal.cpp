@@ -9,13 +9,13 @@
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users | Cold start |
 |---|---|---|---|---|---|---|
 | EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>PyTorch | **186 s**<br>830 s | **110 GiB**<br>127 GiB | 0<br>0 | – |
-| NVIDIA RTX 5090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **4.02 s**<br>6.42 s | **29.8 GiB**<br>30.7 GiB | – | – |
-| NVIDIA RTX 5090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **4.89 s**<br>7.00 s<br>– | 30.0 GiB<br>30.9 GiB<br>**9.17 GiB** | **6**<br>4<br>– | **22.9 s**<br>25.2 s<br>– |
-| NVIDIA RTX 5090 | 2048x2048, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 12.3 s<br>**10.9 s**<br>– | 30.2 GiB<br>30.9 GiB<br>**10.2 GiB** | 2<br>2<br>– | – |
-| NVIDIA RTX 5090 | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 3.09 s<br>**1.48 s** | 21.0 GiB<br>**20.4 GiB** | – | – |
-| NVIDIA RTX 5090 | 1024x1024, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 4.34 s<br>**2.24 s** | 21.3 GiB<br>**20.5 GiB** | 6<br>**13** | 15.4 s<br>**7.9 s** |
-| NVIDIA RTX 5090 | 2048x2048, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 11.0 s<br>**5.84 s** | 22.4 GiB<br>**21.1 GiB** | – | – |
-| NVIDIA RTX 4090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **8.16 s**<br>16.3 s<br>56.3 s | 22.7 GiB<br>22.7 GiB<br>**9.01 GiB** | **3**<br>1<br>0 | **54.6 s**<br>80.9 s<br>106 s |
-| NVIDIA RTX 4090 | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 3.46 s<br>**3.33 s** | 20.9 GiB<br>**20.2 GiB** | – | – |
-| NVIDIA RTX 4090 | 1024x1024, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 4.75 s<br>**4.49 s** | 21.2 GiB<br>**20.4 GiB** | 6<br>6 | 23.1 s<br>**15.6 s** |
-| NVIDIA RTX 4090 | 2048x2048, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 13.1 s<br>**9.97 s** | 22.2 GiB<br>**21.4 GiB** | 2<br>2 | – |
+| NVIDIA RTX 5090 | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.59 s**<br>6.43 s | **29.8 GiB**<br>30.7 GiB | – | – |
+| NVIDIA RTX 5090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **3.78 s**<br>7.02 s<br>49.0 s | 30.0 GiB<br>30.9 GiB<br>**10.2 GiB** | **7**<br>4<br>– | **22.4 s**<br>25.2 s<br>64.8 s |
+| NVIDIA RTX 5090 | 2048x2048, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **7.87 s**<br>10.9 s<br>51.0 s | 30.3 GiB<br>30.9 GiB<br>**10.2 GiB** | 2<br>2<br>– | – |
+| NVIDIA RTX 5090 | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 2.73 s<br>**1.47 s** | 20.9 GiB<br>**20.4 GiB** | – | – |
+| NVIDIA RTX 5090 | 1024x1024, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 3.21 s<br>**2.23 s** | 21.1 GiB<br>**20.5 GiB** | 9<br>**13** | 12.2 s<br>**8.9 s** |
+| NVIDIA RTX 5090 | 2048x2048, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 5.89 s<br>5.84 s | 21.8 GiB<br>**21.1 GiB** | – | – |
+| NVIDIA RTX 4090 | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **6.89 s**<br>14.1 s<br>37.0 s | 22.5 GiB<br>22.8 GiB<br>**10.0 GiB** | **3**<br>1<br>0 | **34.0 s**<br>64.3 s<br>85.0 s |
+| NVIDIA RTX 4090 | 512x512, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **2.65 s**<br>3.01 s | 20.8 GiB<br>**20.2 GiB** | – | – |
+| NVIDIA RTX 4090 | 1024x1024, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **3.26 s**<br>4.15 s | 21.0 GiB<br>**20.4 GiB** | 6<br>6 | 19.4 s<br>**16.4 s** |
+| NVIDIA RTX 4090 | 2048x2048, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **6.87 s**<br>9.39 s | 21.7 GiB<br>**21.0 GiB** | 2<br>2 | – |
