@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/KittenML/kitten-asr-tiny/tree/bbb155ad3bc52af15d9b27fc89ed9065878d52d3",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
     "language": {"type": "string", "flag": "--language", "server": "language"},
     "prompt": {"type": "string", "server": "prompt"},

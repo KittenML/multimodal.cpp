@@ -10,7 +10,7 @@
   "license_url": "https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual",
   "gated": false,
   "tasks": ["transcribe"],
-  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg"], "main": true}},
+  "inputs": {"audio": {"types": ["wav", "mp3", "flac", "opus", "aac", "m4a", "ogg", "mp4", "mov", "webm", "mkv"], "main": true}},
   "params": {
     "language": {"type": "enum", "values": ["hi"], "default": "hi", "flag": "--language", "server": "language"},
     "decoder": {"type": "enum", "values": ["ctc", "rnnt"], "default": "ctc", "server": "control.decoder"},
