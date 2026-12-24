@@ -197,6 +197,10 @@ class QwenImageBackend final : public Backend {
       if (!request.settings.contains("width")) settings["width"] = settings.at("output_resolution");
       if (!request.settings.contains("height")) settings["height"] = settings.at("output_resolution");
     }
+    // A schedule from the configuration fits its own step count only: a request for another count gets even steps.
+    if (auto& own = settings.at("sigmas"); own.is_array() && !request.settings.contains("sigmas") &&
+                                           request.settings.contains("steps") && settings.at("steps") != own.size())
+      own = nullptr;
     if (auto error = check(settings)) return error;
     if (const auto& sigmas = settings.at("sigmas"); sigmas.is_array()) {
       if (request.settings.contains("steps") && settings.at("steps") != sigmas.size())
@@ -233,11 +237,13 @@ class QwenImageBackend final : public Backend {
     const auto root = assets.at("root").get<std::string>();
     const auto set = options();
     const auto on = [&](const char* name) { return set.value(name, false); };
-    return std::make_unique<media::QwenImage21Pipeline>(
+    auto pipeline = std::make_unique<media::QwenImage21Pipeline>(
         root, assets.value("shared_root", root), set.value("threads", 4), device_, true, device_ != "CPU", on("discard_text_pages"),
         on("stream_edit_text"), on("accelerator_vision"), on("stream_text_weights"), on("cpu_blas"), streams_,
         on("cache_edit_prefix"), on("transpose_attention_values"), on("direct_vae_convolution"), on("bf16_denoise_gemm"),
-        on("flash_attention"), on("accelerator_text"), on("float16_sums"));
+        on("flash_attention"), on("accelerator_text"), on("float16_sums"), set.value("spare_denoise_blocks", 0));
+    pipeline->shift_sigmas = set.value("shift_sigmas", true);
+    return pipeline;
   }
 
   static Error check(const json& settings) {

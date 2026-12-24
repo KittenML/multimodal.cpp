@@ -231,7 +231,7 @@ class MiniMaxH3Weights::Mapping {
 
   // Moves the selected tensors into page-locked memory. Several threads read, because one cannot keep up with a fast disk
   // or the page cache.
-  void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected) {
+  void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected, bool huge_pages = true) {
     constexpr size_t kPart = size_t(64) << 20;
     struct Part {
       const Shard* shard;
@@ -268,7 +268,7 @@ class MiniMaxH3Weights::Mapping {
       // It asks for huge pages. With most of the memory holding file pages the kernel would have to clear room for each of
       // them, at a tenth of the speed.
       struct sysinfo memory{};
-      if (sysinfo(&memory) == 0 && uint64_t(memory.freeram) * memory.mem_unit < total + total / 4)
+      if (!huge_pages || (sysinfo(&memory) == 0 && uint64_t(memory.freeram) * memory.mem_unit < total + total / 4))
         madvise(arena->data, total, MADV_NOHUGEPAGE);
 #endif
       fill(arena->data);
@@ -390,8 +390,9 @@ MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool relea
   mapping_->read(path);
   if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
-void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected) {
-  mapping_->pin(pinned_host, selected);
+void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected,
+                           bool huge_pages) {
+  mapping_->pin(pinned_host, selected, huge_pages);
 }
 bool MiniMaxH3Weights::mapped(const MiniMaxH3Weight& source) const { return mapping_->mapped(source); }
 MiniMaxH3Weights::~MiniMaxH3Weights() = default;
@@ -404,11 +405,39 @@ const MiniMaxH3Weight& MiniMaxH3Weights::at(std::string_view name) const {
   return found->second;
 }
 
+ggml_backend_buffer_t MiniMaxH3Weights::place(std::span<const std::pair<std::string, ggml_tensor*>> tensors) const {
+  if (tensors.empty()) return nullptr;
+  std::vector<const MiniMaxH3Weight*> sources;
+  for (const auto& [name, tensor] : tensors) {
+    sources.push_back(&at(name));
+    if (tensor->type != sources.back()->type || ggml_nbytes(tensor) != sources.back()->bytes)
+      throw std::runtime_error("MiniMax-H3 tensor differs from its file: " + name);
+  }
+  const uint8_t* first = sources.front()->data;
+  const uint8_t* last = first;
+  for (const auto* source : sources) first = std::min(first, source->data), last = std::max(last, source->data + source->bytes);
+  auto* buffer = ggml_backend_cpu_buffer_from_ptr(const_cast<uint8_t*>(first), size_t(last - first));
+  if (!buffer) throw std::runtime_error("could not address mapped MiniMax-H3 weights");
+  ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+  for (size_t i = 0; i < sources.size(); ++i)
+    ggml_backend_tensor_alloc(buffer, tensors[i].second, const_cast<uint8_t*>(sources[i]->data));
+  parallel_chunks(sources.size(), 1, [&](size_t index, size_t) { populate(*sources[index]); }, 8);
+  return buffer;
+}
+
 ggml_tensor* MiniMaxH3Weights::tensor(ggml_context* context, const std::string& name, ggml_type type) const {
   const auto& source = at(name);
   auto* tensor = ggml_new_tensor(context, type, source.dimensions, source.shape.data());
   ggml_set_name(tensor, name.c_str());
   return tensor;
+}
+
+void MiniMaxH3Weights::populate(const MiniMaxH3Weight& source) const noexcept {
+  // One read in each page. Not MADV_POPULATE_READ: it holds the address space's lock across its range, and the first
+  // request, which allocates meanwhile, took 3 s longer. A fault holds it for a microsecond.
+  const volatile uint8_t* bytes = source.data;
+  for (size_t at = 0; at < source.bytes; at += 4096) (void)bytes[at];
+  if (source.bytes) (void)bytes[source.bytes - 1];
 }
 
 void MiniMaxH3Weights::discard(const MiniMaxH3Weight& source) const {

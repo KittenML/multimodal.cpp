@@ -192,6 +192,8 @@ struct QwenImage21Vae::Storage {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> context{
       ggml_init({256 * ggml_tensor_overhead(), nullptr, true}), &ggml_free};
   std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer{nullptr, &ggml_backend_buffer_free};
+  std::unique_ptr<MiniMaxH3Weights> in_place;  // CPU: the mapping that holds the weights
+  std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> in_place_buffer{nullptr, &ggml_backend_buffer_free};
   std::map<std::string, ggml_tensor*> weights;
   std::array<ggml_tensor*, 4> shortcut_indices{};
   bool direct_convolution = false;
@@ -217,8 +219,12 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
     : storage_(std::make_unique<Storage>()) {
   storage_->direct_convolution = direct_convolution;
   auto* device = ggml_backend_get_device(backend);
+  const std::string_view registry = ggml_backend_reg_name(ggml_backend_dev_backend_reg(device));
   storage_->fp16_convolution = direct_convolution && ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU &&
-                               std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device))) != "MTL";
+                               registry != "MTL";
+  // CUDA and ROCm turn an F32 kernel into FP16 at every use (ggml_cuda_op_conv2d), so kernels held as FP16 give the
+  // same pixels in half the memory.
+  const bool half_kernels = storage_->fp16_convolution && (registry == "CUDA" || registry == "ROCm");
   storage_->float16_sums = direct_convolution && has_fast_f16_sums(backend);
   storage_->backend = backend;
   // One record per checkpoint tensor (publisher Safetensors or converted GGUF): outermost-first shape and the
@@ -267,7 +273,8 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
         std::any_of(shape.begin(), shape.end(), [](int64_t dim) { return dim < 1 || dim > 8192; }))
       throw std::runtime_error("invalid Qwen Image 2.1 VAE tensor " + name);
     std::reverse(shape.begin(), shape.end());
-    auto* tensor = ggml_new_tensor(storage_->context.get(), GGML_TYPE_F32, shape.size(), shape.data());
+    const auto type = half_kernels && name.ends_with(".weight") && shape.size() == 4 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+    auto* tensor = ggml_new_tensor(storage_->context.get(), type, shape.size(), shape.data());
     ggml_set_name(tensor, name.c_str());
     storage_->weights.emplace(name, tensor);
   }
@@ -276,21 +283,50 @@ QwenImage21Vae::QwenImage21Vae(const std::filesystem::path& checkpoint, ggml_bac
 
   auto* pinned = stage_weights ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend)) : nullptr;
   if (stage_weights && !pinned) throw std::invalid_argument("Qwen Image VAE staging requires an accelerator with pinned host memory");
-  storage_->buffer.reset(pinned ? ggml_backend_alloc_ctx_tensors_from_buft(storage_->context.get(), pinned)
-                                : ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
+  // On the CPU the F32 weights are the file's own values: left in its mapping instead of 1.3 GB of copies.
+  if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU && checkpoint.extension() == ".gguf") {
+    const std::vector<std::pair<std::string, ggml_tensor*>> stored(storage_->weights.begin(), storage_->weights.end());
+    storage_->in_place = std::make_unique<MiniMaxH3Weights>(checkpoint);
+    storage_->in_place_buffer.reset(storage_->in_place->place(stored));
+  }
+  if (pinned) {
+    // The layout that the device buffer will have, so that acquire() can fill it with one copy.
+    auto* device_type = ggml_backend_get_default_buffer_type(backend);
+    const size_t alignment = ggml_backend_buft_get_alignment(device_type);
+    const auto size = [&](ggml_tensor* tensor) { return GGML_PAD(ggml_backend_buft_get_alloc_size(device_type, tensor), alignment); };
+    size_t bytes = 0;
+    for (auto* tensor = ggml_get_first_tensor(storage_->context.get()); tensor; tensor = ggml_get_next_tensor(storage_->context.get(), tensor))
+      bytes += size(tensor);
+    storage_->buffer.reset(ggml_backend_buft_alloc_buffer(pinned, bytes));
+    auto* at = storage_->buffer ? static_cast<uint8_t*>(ggml_backend_buffer_get_base(storage_->buffer.get())) : nullptr;
+    for (auto* tensor = ggml_get_first_tensor(storage_->context.get()); at && tensor;
+         at += size(tensor), tensor = ggml_get_next_tensor(storage_->context.get(), tensor))
+      if (ggml_backend_tensor_alloc(storage_->buffer.get(), tensor, at) != GGML_STATUS_SUCCESS) storage_->buffer.reset(), at = nullptr;
+  } else {
+    storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
+  }
   if (!storage_->buffer) throw std::runtime_error("Qwen Image 2.1 VAE does not fit on the requested backend");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-  std::vector<char> data(8 * 1024 * 1024);
+  std::vector<float> data(2 * 1024 * 1024);
+  std::vector<ggml_fp16_t> half(data.size());
   for (const auto& [name, tensor] : storage_->weights) {
+    if (storage_->in_place) break;  // all of them are mapped
     const auto& record = records.at(name);
-    if (record.last - record.first != ggml_nbytes(tensor))
+    const size_t count = ggml_nelements(tensor);
+    if (record.last - record.first != count * sizeof(float))
       throw std::runtime_error("Qwen Image 2.1 VAE tensor exceeds its checkpoint for " + name);
     file.seekg(record.first);
-    for (size_t offset = 0; offset < ggml_nbytes(tensor);) {
-      const auto bytes = std::min(data.size(), ggml_nbytes(tensor) - offset);
-      if (!file.read(data.data(), bytes)) throw std::runtime_error("could not read Qwen Image 2.1 VAE tensor " + name);
-      ggml_backend_tensor_set(tensor, data.data(), offset, bytes);
-      offset += bytes;
+    for (size_t offset = 0; offset < count;) {
+      const auto values = std::min(data.size(), count - offset);
+      if (!file.read(reinterpret_cast<char*>(data.data()), values * sizeof(float)))
+        throw std::runtime_error("could not read Qwen Image 2.1 VAE tensor " + name);
+      if (tensor->type == GGML_TYPE_F16) {
+        ggml_fp32_to_fp16_row(data.data(), half.data(), values);
+        ggml_backend_tensor_set(tensor, half.data(), offset * sizeof(half[0]), values * sizeof(half[0]));
+      } else {
+        ggml_backend_tensor_set(tensor, data.data(), offset * sizeof(float), values * sizeof(float));
+      }
+      offset += values;
     }
   }
   for (size_t level = 0; level < storage_->shortcut_indices.size(); ++level) {
@@ -322,8 +358,26 @@ std::shared_ptr<void> QwenImage21Vae::acquire(const std::function<void()>& make_
     staged->buffer.reset(ggml_backend_alloc_ctx_tensors(staged->context.get(), storage_->backend));
   }
   if (!staged->buffer) throw std::runtime_error("Qwen Image 2.1 staged VAE does not fit on the device");
-  for (size_t i = 0; i < device.size(); ++i)
-    ggml_backend_tensor_set(device[i], storage_->host_tensors[i]->data, 0, ggml_nbytes(device[i]));
+  // Queued ahead of the graphs on the backend's own stream, in one copy where both buffers have the same layout: a
+  // synchronous copy for each of the 250 tensors took 80 ms, a queued one for each 53 ms.
+  auto* from = static_cast<uint8_t*>(ggml_backend_buffer_get_base(storage_->buffer.get()));
+  auto* to = static_cast<uint8_t*>(ggml_backend_buffer_get_base(staged->buffer.get()));
+  size_t span = 0;
+  bool alike = true;
+  for (size_t i = 0; i < device.size(); ++i) {
+    const auto at = static_cast<uint8_t*>(device[i]->data) - to;
+    alike = alike && static_cast<uint8_t*>(storage_->host_tensors[i]->data) - from == at;
+    span = std::max(span, size_t(at) + ggml_nbytes(device[i]));
+  }
+  if (alike) {
+    auto* whole = ggml_new_tensor_1d(staged->context.get(), GGML_TYPE_I8, int64_t(span));
+    if (ggml_backend_tensor_alloc(staged->buffer.get(), whole, to) != GGML_STATUS_SUCCESS)
+      throw std::runtime_error("could not address the Qwen Image 2.1 staged VAE");
+    ggml_backend_tensor_set_async(storage_->backend, whole, from, 0, span);
+  } else {
+    for (size_t i = 0; i < device.size(); ++i)
+      ggml_backend_tensor_set_async(storage_->backend, device[i], storage_->host_tensors[i]->data, 0, ggml_nbytes(device[i]));
+  }
   // Graphs built after this point use the device copies; they are freed with the returned handle.
   size_t next = 0;
   for (auto& [name, tensor] : storage_->weights) tensor = device[next++];
