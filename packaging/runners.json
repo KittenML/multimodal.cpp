@@ -696,8 +696,8 @@
         "sdk_dirs": ["${ggml}"]
       },
       "cohere-asr": {
-        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"],
-        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
+        "models": ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano", "ast-audioset", "nemotron-3.5-asr-streaming"],
+        "configure": ["cmake", "--preset", "cpu", "-B", "${build}", "-DMM_MODELS=stub;cohere_asr;ast_audioset;nemotron_asr", "-DCMAKE_PREFIX_PATH=${ggml}", "-DMM_CPU_ISA=NEON", "-DCMAKE_OSX_ARCHITECTURES=arm64"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server"],
         "shared_ggml": true,
         "sdk_dirs": ["${ggml}"]
@@ -975,9 +975,9 @@
       },
       "turbo": {
         "models": ["chatterbox-turbo"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${downloads}/../../ggml-tts/sdk"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk_dirs": ["${downloads}/../../ggml-tts/sdk"]
+        "sdk_owner": "ggml-tts"
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],
@@ -1096,9 +1096,9 @@
       },
       "turbo": {
         "models": ["chatterbox-turbo"],
-        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${downloads}/../../ggml-tts/sdk"],
+        "configure": ["cmake", "--preset", "windows-cpu", "-B", "${build}", "-DMM_MODELS=stub;ggml_tts", "-DCMAKE_TOOLCHAIN_FILE=${root}/build/vcpkg/scripts/buildsystems/vcpkg.cmake", "-DMM_GGML_TTS_SDK=${sdk}"],
         "build": ["cmake", "--build", "${build}", "--parallel", "${jobs}", "--target", "multimodal-server", "--config", "Release"],
-        "sdk_dirs": ["${downloads}/../../ggml-tts/sdk"]
+        "sdk_owner": "ggml-tts"
       },
       "kitten-asr": {
         "models": ["kitten-asr-tiny", "kitten-asr-small-enhanced", "kitten-asr-medium-enhanced"],

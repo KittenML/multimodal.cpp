@@ -87,9 +87,6 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.3 Klein | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **10.3 s**<br>14.4 s |
 | FLUX.3 Klein | AMD Radeon RX 9070 XT | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 2.15 s<br>3.62 s<br>2.13 s |
 | FLUX.3 Klein | AMD Radeon RX 9070 XT | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **8.03 s**<br>10.3 s |
-| FLUX.2 Klein | AMD Radeon RX 7900 XTX | 512x512, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **857 ms**<br>1.22 s<br>899 ms |
-| FLUX.2 Klein | AMD Radeon RX 7900 XTX | 1024x1024, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **2.72 s**<br>3.84 s<br>3.37 s |
-| FLUX.2 Klein | AMD Radeon RX 7900 XTX | 1024x1024 editing, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **5.26 s**<br>7.33 s |
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, 16-bit | Multimodal.cpp<br>PyTorch | **41.9 s**<br>57.6 s |
 | Wan2.2 TI2V-5B | AMD Radeon RX 7900 XTX | 768x448, 49 frames, mixed | Multimodal.cpp<br>stable-⁠diffusion.cpp | **29.1 s**<br>69.2 s |
 | Wan2.2 TI2V-5B | AMD Instinct MI350X | 512x320, 9 frames, 16-bit | Multimodal.cpp<br>PyTorch | 1.62 s<br>**1.48 s** |

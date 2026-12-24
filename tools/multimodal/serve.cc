@@ -2526,7 +2526,13 @@ std::set<std::string> allowed_models(const Catalog& catalog, std::string_view re
     const auto comma = requested.find(',');
     const auto id = requested.substr(0, comma);
     const auto* model = catalog.find(id);
-    if (!model) throw CliError(2, "no model named '" + std::string(id) + "'", model_hint(catalog, id));
+    if (!model) {
+      const auto name = id.substr(0, id.find(':'));
+      if (name != id && catalog.find(name))
+        throw CliError(2, "--models takes names without a precision",
+                       "use --models " + std::string(name) + "; a request picks the precision, as " + std::string(id));
+      throw CliError(2, "no model named '" + std::string(id) + "'", model_hint(catalog, id));
+    }
     allowed.insert(model->id);
     if (comma == std::string_view::npos) return allowed;
     requested.remove_prefix(comma + 1);

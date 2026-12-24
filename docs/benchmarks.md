@@ -18,7 +18,7 @@ Open a model for its chart and exact numbers on every device.
 |---|---|---|---|---|---|
 | [Kokoro](benchmarks/kokoro.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 | [Chatterbox Turbo](benchmarks/chatterbox-turbo.md) | RTX 4090, Tesla T4 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
-| [Qwen3-TTS Base](benchmarks/qwen3-tts-base.md) | RTX 4090 | RX 7900 XTX | – | M6 Mac CPU | Galaxy S25, iPhone 17 Pro |
+| [Qwen3-TTS Base](benchmarks/qwen3-tts-base.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600X | M6 Mac CPU | Galaxy S25, iPhone 17 Pro |
 | [Qwen3-TTS CustomVoice](benchmarks/qwen3-tts-customvoice.md) | RTX 4090 | RX 7900 XTX | – | M6 Mac CPU | – |
 | [BreezeTTS 2](benchmarks/breezetts-2.md) | RTX 4090 | RX 7900 XTX | EPYC 7713 | M4 Mac GPU | Galaxy S25 |
 
@@ -29,7 +29,7 @@ Open a model for its chart and exact numbers on every device.
 | [Whisper large-v3-turbo](benchmarks/whisper-large-v3-turbo.md) | RTX 4090 | RX 7900 XTX | – | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [Qwen3-ASR 0.6B](benchmarks/qwen3-asr-0-6b.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25 Ultra, iPhone 17 Pro, Galaxy S25 |
 | [Parakeet TDT 0.6B v3](benchmarks/parakeet-tdt-0-6b-v3.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro, iPhone 17 Pro Max |
-| [Nemotron 3.5 ASR](benchmarks/nemotron-3-5-asr.md) | RTX 4090 | – | EPYC 9V74, Ryzen 9 7950X3D, Ryzen 9 9950X | – | – |
+| [Nemotron 3.5 ASR](benchmarks/nemotron-3-5-asr.md) | RTX 4090 | – | EPYC 9V74, Ryzen 9 7950X3D, Ryzen 9 9950X | – | iPhone 17 Pro |
 | [IndicConformer 600M](benchmarks/indicconformer-600m.md) | RTX 4090 | RX 7900 XTX | Ryzen 5 3600 | M6 Mac CPU, M6 Mac GPU | Galaxy S25, iPhone 17 Pro |
 | [Cohere Transcribe 2.0](benchmarks/cohere-transcribe-2-0.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X | M6 Mac GPU, M6 Mac CPU | Galaxy S25, iPhone 17 Pro |
 | [Cohere Transcribe 2.0 Nano](benchmarks/cohere-transcribe-2-0-nano.md) | RTX 4090 | RX 7900 XTX | Ryzen 9 7950X | M6 Mac GPU, M6 Mac CPU | Galaxy S25, iPhone 17 Pro |
@@ -38,7 +38,7 @@ Open a model for its chart and exact numbers on every device.
 
 | Model | NVIDIA | AMD | CPU | Mac | Phones |
 |---|---|---|---|---|---|
-| [AST AudioSet](benchmarks/ast-audioset.md) | RTX 4090 | – | EPYC 9V74 | – | – |
+| [AST AudioSet](benchmarks/ast-audioset.md) | RTX 4090 | – | EPYC 9V74 | – | iPhone 17 Pro |
 
 ### Images
 
@@ -47,7 +47,6 @@ Open a model for its chart and exact numbers on every device.
 | [MiniMax-H3-Image](benchmarks/minimax-h3-image.md) | RTX 5090, RTX 4090 | – | EPYC | – | – |
 | [Qwen Image 2.1](benchmarks/qwen-image-2-1.md) | RTX 5090, RTX 4090 | RX 7900 XTX, RX 9070 XT | Xeon 8573C, EPYC 9V45 | M6 Mac CPU, M6 Mac GPU | – |
 | [FLUX.3 Klein](benchmarks/flux-3-klein.md) | RTX 5090, RTX 4090 | RX 7900 XTX, RX 9070 XT | EPYC 9V45 | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
-| [FLUX.2 Klein](benchmarks/flux-2-klein.md) | L4 | RX 7900 XTX | R9 7940HX | M6 Mac GPU | – |
 
 ### Video
 

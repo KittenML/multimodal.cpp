@@ -8,7 +8,7 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
-| Ryzen 9 7950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **614 ms**<br>951 ms<br>861 ms | **1.05 GiB**<br>1.22 GiB<br>1.48 GiB | **36**<br><23<br><28 |
+| Ryzen 9 7950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **484 ms**<br>830 ms<br>717 ms | **1.05 GiB**<br>1.22 GiB<br>2.05 GiB | **36**<br><23<br><28 |
 | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **80.5 ms**<br>113 ms<br>289 ms | **1.37 GiB**<br>1.67 GiB<br>1.70 GiB | **409**<br>278<br>– |
 | NVIDIA RTX 4090 | word times, 205 to 208 s recordings, 16-bit | Multimodal.cpp<br>PyTorch | **371 ms**<br>939 ms | **1.62 GiB**<br>3.37 GiB | – |
 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **125 ms**<br>213 ms<br>413 ms | **1.30 GiB**<br>1.55 GiB<br>1.33 GiB | **190**<br>100<br>– |
