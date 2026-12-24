@@ -45,10 +45,12 @@ inline Bf16B pack_bf16(const uint16_t* w, int K, int N, const float* bias) {
   b.data.reset(static_cast<uint16_t*>(std::aligned_alloc(64, bytes)));
   if (!b.data) throw std::bad_alloc();
   std::memset(b.data.get(), 0, bytes);
+  // Two values that follow each other along K stay together in the panel: move them as one, 64 values apart.
   for (int n = 0; n < N; ++n) {
-    for (int k = 0; k < K; ++k) {
-      b.data[(static_cast<size_t>(n / 32) * b.pairs + k / 2) * 64 + (n % 32) * 2 + k % 2] = w[static_cast<size_t>(n) * K + k];
-    }
+    const uint16_t* in = w + static_cast<size_t>(n) * K;
+    uint16_t* out = b.data.get() + static_cast<size_t>(n / 32) * b.pairs * 64 + (n % 32) * 2;
+    for (int k = 0; k + 1 < K; k += 2, out += 64) std::memcpy(out, in + k, 2 * sizeof(uint16_t));
+    if (K % 2) *out = in[K - 1];
   }
   return b;
 }
