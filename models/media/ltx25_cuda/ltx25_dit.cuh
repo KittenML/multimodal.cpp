@@ -201,6 +201,7 @@ struct Pool {
         p.clear();
         bytes = used = cap = 0;
         arena = nullptr;
+        later = nullptr;
         plan = false;
     }
     ~Pool() { clear(); }
@@ -446,7 +447,7 @@ inline Mat load_mat(Pool& P, Uploader& U, int type, std::initializer_list<Src> t
     if (P.later) {
         size_t o = 0;
         for (auto& t : ts) {
-            P.later->push_back({(char*)a.w + o, nullptr, t.fd, t.off, t.bytes});
+            if (a.w) P.later->push_back({(char*)a.w + o, nullptr, t.fd, t.off, t.bytes});  // null: only adding up sizes
             o += t.bytes;
         }
         return a;
@@ -1019,8 +1020,8 @@ class Dit {
 #else
     // For weights and buffers, once some blocks are read again in every pass. With Q4_K and Q5_K more saves little time.
     // With BF16 the copies set the time and every block that stays saves some: use what the caller allows if that is less
-    // than the card has, else as much as another phase takes, or 5 GiB: the peak of a clip with a new prompt then stays
-    // below that on edge-dit.cpp's denoiser.
+    // than the card has, else as much as the text encoder took in this clip, or 5 GiB: measured on an RTX 4090 and an
+    // RTX 5090, the card then peaks no higher than with edge-dit.cpp's denoiser.
     size_t stream_room() const {
         if (!bf16_weights()) return size_t{4} << 30;
         size_t free, card;
@@ -1238,16 +1239,19 @@ class Dit {
             if (kWsl && !has_room(kMargin)) throw OutOfMemory();  // another program took memory meanwhile
             const bool read = n < kBlocks - streamed_ && i == again(n);
             load([&](Pool& P) {
-                if (!read) {
-                    b_[i] = load_block(P, P, i);
-                    return;
-                }
-                Pool& B = buffer[n % 2];
-                B.used = 0;
+                Pool& M = read ? buffer[n % 2] : P;  // where the matrices go
+                if (read) M.used = 0;
                 pieces_[i].clear();
-                B.later = &pieces_[i];
-                b_[i] = load_block(P, B, i);
+                if (read || bf16_weights()) M.later = &pieces_[i];  // listed, not read now
+                b_[i] = load_block(P, M, i);
+                M.later = nullptr;
             });
+            // BF16 matrices stay as they are in the file: they go straight into place. Through the read buffer a block
+            // would be on the card twice while it loads.
+            if (!read && bf16_weights()) {
+                for (const Piece& p : pieces_[i]) up_.add(p.dst, nullptr, p.n, p.fd, p.off);
+                up_.run();
+            }
             n += read;
         }
         up_.release();

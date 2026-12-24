@@ -149,11 +149,20 @@ int main(int argc, char** argv) {
     ltx25_dit* e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
     if (!e) return printf("open: %s\n", error), 2;
     int whole = 1;  // the first clip fails on a card that cannot hold every block: most checks need that
+    size_t spike = 0;  // how far ltx25_dit_begin went below the free memory it left
     auto clip = [&](float shift, std::vector<float>& out) {
         std::vector<float> s = sigmas;
         s[1] += shift;  // another schedule
         ltx25_request q{W, H, F, A, T, S, 25.f, s.data(), c.data(), u.data(), nullptr, whole};
+        std::atomic<bool> done{false};
+        size_t low = free_bytes();
+        std::thread watch([&] {
+            while (!done) low = std::min(low, free_bytes()), std::this_thread::sleep_for(std::chrono::microseconds(200));
+        });
         int r = ltx25_dit_begin(e, &q);
+        done = true;
+        watch.join();
+        spike = free_bytes() - std::min(low, free_bytes());
         out.assign(n * S, 0.f);
         for (int i = 0; i < S && !r; ++i) r = ltx25_dit_velocity(e, i, x.data(), 3.f, &out[n * i]);
         if (r) printf("    returned %d: %s\n", r, ltx25_dit_message(e));
@@ -325,6 +334,8 @@ int main(int argc, char** argv) {
         expect(e && clip(0, got) == 2, "a clip that needs every block was not refused");
         whole = 0;
         expect(clip(0, got) == 0 && got == want, "a clip with streamed blocks is different");
+        expect(ltx25_dit_weights(e) != GGML_TYPE_BF16 || spike < (size_t(256) << 20),
+               "loading streamed blocks takes a buffer beside them");
         slow = true;
         expect(clip(0, got) == 0 && got == want, "a clip with streamed blocks and slow uploads is different");
         slow = false;

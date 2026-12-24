@@ -181,17 +181,17 @@ Under native Linux, `ltx-2.5:q4_k` runs on our own kernels too, on compute capab
 
 If not every block of `bf16` fits, our denoiser keeps as many blocks as its share of the card allows and reads the others from the model file in every step, while the card computes. The clip is the same, byte for byte, as with every block on the card.
 
-- By default the share is 5 GiB, for example on an RTX 4090. A clip that loads the text encoder onto the card in one piece, as a new prompt does on an RTX 5090 with nothing else running, needs that memory anyway, and the denoiser uses as much, about 24 GB. A repeated prompt does not load the text encoder: it gets 5 GiB and takes about 20 s instead of 17 s on an RTX 5090.
+- By default the share is 5 GiB, for example on an RTX 4090. A clip that loads the text encoder onto the card in one piece, as a new prompt does on an RTX 5090 with nothing else running, needs that memory anyway, and the denoiser uses as much, about 24 GB. A repeated prompt does not load the text encoder and gets 5 GiB. On an RTX 5090 it then takes about 20 s instead of 17 s with `ltx-2.5:bf16`, and about 12 s instead of 8 s with `ltx-2.5-distilled:bf16`.
 - `--offload SIZE` gives LTX that much of the card instead. More makes `bf16` faster, because every block on the card is one less to read in every step. With 121 frames it makes no difference: there computing sets the time.
 
   | RTX 4090, 768x448, 49 frames | Card memory, peak | Time per clip |
   |---|---|---|
-  | default | 5.9 GB | 37 s |
-  | `--offload 12GB` | 11.5 GB | 34 s |
-  | `--offload 16GB` | 16.5 GB | 31 s |
-  | `--offload 20GB` | 19.6 GB | 27 s |
+  | default | 6.1 GB | 37 s |
+  | `--offload 12GB` | 10.7 GB | 34 s |
+  | `--offload 16GB` | 15.7 GB | 31 s |
+  | `--offload 20GB` | 18.8 GB | 27 s |
 
-- The blocks come from the operating system's file cache. If they do not fit there, they come from the disk in every step, and a clip takes minutes: then use `q8_0`. In tests, 38 GB of available system memory (`free -h`) was enough by default, and 30 GB with `--offload 20GB`. 21 GB was not enough for either.
+- The blocks come from the operating system's file cache. If they do not fit there, they come from the disk in every step, and a clip takes minutes: then use `q8_0`. In tests, 42 GB of available system memory (`free -h`) was enough by default, and 30 GB with `--offload 20GB`.
 
 On cards with 12 or 16 GB, run `ltx-2.5:q4_k` without `--offload`. `--offload auto` works too, but can be slower: with 15 GB free on an RTX 5090, a clip took 17 s with it and 14 s without.
 
