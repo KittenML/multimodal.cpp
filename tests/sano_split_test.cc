@@ -11,12 +11,17 @@ int main() {
         const auto chunks = sano::Frontend::split_text(text, 280);
         std::string joined;
         for (const auto & c : chunks) joined += c;
-        if (chunks.size() == n && joined == text) return;
+        const size_t kept = text.find_last_not_of(" \n") + 1;  // trailing blank is dropped
+        if (chunks.size() == n && joined.compare(0, kept, text, 0, kept) == 0) return;
         std::printf("FAIL: %zu chunks, wanted %zu: '%s'\n", chunks.size(), n, text.c_str());
         ++bad;
     };
     expect(s, 1);
     for (const char * tail : {" ", "\n\n", "]", "\xE2\x80\x9D", " \xE2\x80\x94", " .."}) expect(s + tail, 1);
+    expect(s + std::string(300, ' '), 1);
+    expect(std::string(300, ' ') + s, 1);
+    expect(s + std::string(300, '\n') + s, 2);
+    expect(s + " \xF0\x9F\x8E\x89", 2);
     expect(s + " Ok.", 2);
     expect(s + " 42", 2);
     expect("...", 1);

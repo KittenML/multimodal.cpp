@@ -20,29 +20,33 @@ inline std::vector<std::string> split_text(const std::string & text, size_t budg
     std::vector<std::string> chunks;
     std::string current;
     size_t codepoints = 0;
-    for (size_t i = 0; i < text.size();) {
+    const size_t size = text.find_last_not_of(" \t\r\n") + 1;  // trailing blank says nothing (all blank: 0)
+    // Blank and punctuation have nothing to say on their own: they join the piece before, or the first one.
+    const auto cut = [&] {
+        const bool speaks = std::any_of(current.begin(), current.end(), [](unsigned char c) {
+            return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z') || (c >= 0xC3 && c != 0xE2);
+        });
+        if (speaks) chunks.push_back(current);
+        else if (!chunks.empty()) chunks.back() += current;
+        codepoints = 0;
+        if (speaks || !chunks.empty()) current.clear();
+    };
+    for (size_t i = 0; i < size;) {
         size_t len = 1;
         const auto lead = static_cast<unsigned char>(text[i]);
         if ((lead & 0xF8U) == 0xF0U) len = 4;
         else if ((lead & 0xF0U) == 0xE0U) len = 3;
         else if ((lead & 0xE0U) == 0xC0U) len = 2;
-        len = std::min(len, text.size() - i);
+        len = std::min(len, size - i);
         current.append(text, i, len);
         i += len;
         ++codepoints;
         const bool sentence_end = len == 1 && (text[i - 1] == '.' || text[i - 1] == '!' || text[i - 1] == '?');
         if ((sentence_end && codepoints >= budget / 4) || codepoints >= budget) {
-            chunks.push_back(current);
-            current.clear();
-            codepoints = 0;
+            cut();
         }
     }
-    // A tail with no letter or digit (spaces, "]", a closing quote) has nothing to say on its own.
-    const bool words = std::any_of(current.begin(), current.end(), [](unsigned char c) {
-        return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z');
-    });
-    if (!words && !chunks.empty()) chunks.back() += current;
-    else if (!current.empty()) chunks.push_back(current);
+    if (!current.empty()) cut();
     if (chunks.empty()) chunks.push_back(text);
     return chunks;
 }
