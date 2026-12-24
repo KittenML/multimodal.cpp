@@ -8,9 +8,9 @@
 // plugin declares BATCH_INVARIANT and SEEDED_DETERMINISM (any seed gives the same bytes).
 //
 // desc.pack: a directory with amy-f32.gguf and config.json (ampixa/sanoTTS @ 4a8194aa gguf/amy/).
-// desc.options_json (all optional except the eSpeak paths when they are not in the pack):
+// desc.options_json (all optional):
 //   "gguf": "<pack>/amy-f32.gguf", "config": "<pack>/config.json"
-//   "espeak_library": "<pack>/libespeak-ng.so", "espeak_data": "<pack>/espeak-ng-data" (data dir; a compat dir
+//   "espeak_library": the pack's, else the package's, else the system's, "espeak_data": "<pack>/espeak-ng-data" (a compat dir
 //   that also holds an espeak-ng-data -> . link works for both eSpeak path conventions)
 //   "max_batch_frames": 8192   device arena = frames per GPU batch (~75 KiB/frame; 8192 -> ~600 MiB)
 //   "tile_frames": 4096        longer segments are computed as exact halo tiles
@@ -316,8 +316,10 @@ Status load_hip(const LoadContext& ctx, std::unique_ptr<ModelInstance>* out) {
   vc::sano::EngineOptions eo;
   eo.gguf_path = in_pack("gguf", "amy-f32.gguf");
   eo.config_path = in_pack("config", "config.json");
-  eo.espeak_library = in_pack("espeak_library", "libespeak-ng.so");
   eo.espeak_data = vc::resolve_espeak_data(in_pack("espeak_data", "espeak-ng-data"));
+  eo.espeak_library = opt.string_or("espeak_library", "");
+  if (eo.espeak_library.empty())  // left empty, the front end searches for the system's
+    eo.espeak_library = vc::default_espeak_library(pack + "/libespeak-ng.so", eo.espeak_data);
   if (eo.gguf_path.empty() || eo.config_path.empty())
     return Status::Error(MM_ERR_INVALID_ARGUMENT, "sano needs desc.pack (amy-f32.gguf + config.json)", "pack");
   eo.device = ctx.device;

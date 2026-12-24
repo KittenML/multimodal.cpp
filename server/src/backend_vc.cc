@@ -939,6 +939,8 @@ class VcBackend final : public Backend {
       mm_error ignored{};
       const char* alias = vc::kokoro_openai_voice(n);
       if (alias && mm_voice_lookup(engine_->e, model_, alias, out, &ignored) == MM_OK) st = MM_OK;
+      // Apps send one of these without being asked, so another model answers it with its default voice.
+      else if (!name.empty() && vc::openai_voice(n)) return voice_id("", out);
     }
     if (st != MM_OK) {
       Error err = from_vc(st, &e);

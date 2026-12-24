@@ -389,7 +389,7 @@ int main(int argc, char** argv) {
     require(mm::memory_gb(memory_fallback, "cpu") == 2.5, "memory lookup should use the common fallback");
     require(mm::memory_gb(memory_fallback, "cuda") == 3.75, "memory lookup should prefer the backend peak");
 
-    // The Kitten ONNX Runtime CUDA runner ships only in the Linux x86-64 CUDA package.
+    // Kitten TTS runs on CUDA only from the Linux x86-64 CUDA package.
     const auto& kitten = find(catalog, "kitten-tts-2-mini");
     const auto& kitten_cuda = kitten.precisions.at("int8").backends;
     const bool has_cuda = std::find(kitten_cuda.begin(), kitten_cuda.end(), "cuda") != kitten_cuda.end();

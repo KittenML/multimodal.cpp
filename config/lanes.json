@@ -50,7 +50,7 @@
     {"model": "chatterbox-turbo-ggml", "lane": "amd-rx7900xtx", "mode": "default", "backend": "ggml-tts", "tier": "P", "precision": "Q8_0 GGUF", "evidence": "", "status": "active"},
     {"model": "chatterbox-turbo-ggml", "lane": "android-arm64", "mode": "default", "backend": "ggml-tts", "tier": "P", "precision": "Q8_0 GGUF", "evidence": "", "status": "active"},
     {"model": "kokoro-ggml", "lane": "*", "mode": "default", "backend": "ggml-tts", "tier": "X", "precision": "FP32 GGUF", "evidence": "", "status": "active"},
-    {"model": "kitten", "lane": "*", "mode": "default", "backend": "onnx-kitten", "tier": "X", "precision": "checkpoint", "evidence": "", "status": "active"},
+    {"model": "kitten", "lane": "*", "mode": "default", "backend": "kitten-lite", "tier": "X", "precision": "checkpoint", "evidence": "", "status": "active"},
     {"model": "kitten_native", "lane": "*", "mode": "default", "backend": "kitten-native-cpu", "tier": "P", "precision": "fp32 native checkpoint", "evidence": "", "status": "active"},
     {"model": "kitten2", "lane": "cpu-x86_64", "mode": "default", "backend": "kitten-tq2-cpu", "tier": "P", "precision": "TQ2_1 GGUF", "evidence": "", "status": "active"},
     {"model": "kitten2", "lane": "cpu-arm64", "mode": "default", "backend": "kitten-tq2-cpu", "tier": "P", "precision": "TQ2_1 GGUF", "evidence": "", "status": "active"},

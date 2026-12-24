@@ -77,4 +77,4 @@ On NVIDIA GPUs, `multimodal serve` speaks up to 16 requests at the same time and
 
 The Amy pack uses `f32` weights. Peak memory depends on the backend and text length.
 
-Sano is a [GPL-3.0 build](../licences.md). See [build from source](../build.md#development-builds).
+Sano is a [GPL-3.0 build](../licences.md). Release packages include eSpeak NG. A [source build](../build.md#development-builds) on Linux uses the system's (`sudo apt-get install libespeak-ng1`).

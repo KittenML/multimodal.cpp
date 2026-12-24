@@ -312,6 +312,17 @@ inline std::string resolve_data_dir(const std::string& path) {
   return data_archive_detail::resolve_tar(path, std::string::npos);
 }
 
+// The eSpeak NG to load without an espeak_library option: the pack's, else the package's (the CLI exports it, with
+// its data), else none, meaning the system's.
+inline std::string default_espeak_library(const std::string& pack_library, std::string& data) {
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(pack_library, ec)) return pack_library;
+  const char* own = std::getenv("AUDIOCPP_ESPEAK_LIBRARY");
+  if (!own || !*own) return {};
+  if (const char* own_data = std::getenv("AUDIOCPP_ESPEAK_DATA"); own_data && *own_data) data = own_data;
+  return own;
+}
+
 // espeak_data option: an espeak-ng-data directory, or a .tar whose top level holds espeak-ng-data/.
 inline std::string resolve_espeak_data(const std::string& path) {
   if (!data_archive_detail::has_tar_suffix(path)) return path;
