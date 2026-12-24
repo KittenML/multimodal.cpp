@@ -60,7 +60,6 @@ class VaeGraph {
         hidden = !fused_ ? convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), up)
             : weights_.count("post_quant_conv.weight") ? upsampling_convolution(hidden, up)
             : fused_convolution(stage(hidden, "", false, GGML_TYPE_F16, 1, 1, 2), up);  // FLUX.1-style VAEs
-                        : convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), up);
     }
     return output(hidden, "decoder", true);
   }
