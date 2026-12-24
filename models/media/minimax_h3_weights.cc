@@ -233,7 +233,6 @@ class MiniMaxH3Weights::Mapping {
   // or the page cache.
   void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
            bool narrow = false) {
-    const size_t kPart = size_t(narrow ? 8 : 64) << 20;  // a narrowed part passes through a buffer of its own
     struct Part {
       const Shard* shard;
       size_t offset, target, bytes;
@@ -248,8 +247,9 @@ class MiniMaxH3Weights::Mapping {
       const auto* shard = shard_of(weight.data);
       const size_t offset = size_t(weight.data - shard->data);
       const bool halve = narrow && weight.type == GGML_TYPE_F32;
-      for (size_t done = 0; done < weight.bytes; done += kPart)
-        parts.push_back({shard, offset + done, total + done / (halve ? 2 : 1), std::min(kPart, weight.bytes - done), halve});
+      const size_t part = size_t(halve ? 8 : 64) << 20;  // a narrowed part passes through a buffer of its own
+      for (size_t done = 0; done < weight.bytes; done += part)
+        parts.push_back({shard, offset + done, total + done / (halve ? 2 : 1), std::min(part, weight.bytes - done), halve});
       places.emplace_back(&weight, total);
       total += GGML_PAD(weight.bytes / (halve ? 2 : 1), alignment);
     }

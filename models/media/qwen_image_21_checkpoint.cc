@@ -374,7 +374,8 @@ QwenImage21Checkpoint::QwenImage21Checkpoint(const std::filesystem::path& transf
         storage_->pinned->pin(pinned, [](std::string_view name) {
           return name.starts_with("transformer_blocks.") && name.find(".norm_") == std::string_view::npos;
         }, false, narrow_streamed);
-        if (narrow_streamed)
+        // BF16, F16 and quantised files have nothing to narrow: they load as before and say nothing.
+        if (std::any_of(host, locations.end(), [&](const auto& location) { return matrix(location) && narrowed(location); }))
           std::fprintf(stderr, "{\"event\":\"route_detail\",\"model\":\"qwen-image-2.1\",\"detail\":\"streamed transformer "
                                "blocks are held as exact BF16 in pinned host memory and widened to F32 on the device\"}\n");
         for (auto at = host; at != locations.end(); ++at)
