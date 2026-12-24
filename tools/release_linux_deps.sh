@@ -7,6 +7,7 @@ if (( EUID != 0 )); then elevate=(sudo); fi
 apt=("${elevate[@]}" apt-get)
 "${apt[@]}" update -qq
 # The Linux CPU packages build on Debian 12, whose CMake (3.25) is older than the project needs.
+# shortcut: comes from bookworm-backports; when Debian stops updating it, apt-get update fails: pin a Kitware archive.
 if grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release; then
   echo 'deb http://deb.debian.org/debian bookworm-backports main' |
     "${elevate[@]}" tee /etc/apt/sources.list.d/bookworm-backports.list >/dev/null
