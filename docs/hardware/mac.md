@@ -70,6 +70,8 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | FLUX.3 Klein | Apple M6 Mac CPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 120 s<br>**67.8 s** |
 | FLUX.3 Klein | Apple M6 Mac GPU | 128x128, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **11.6 s**<br>28.7 s |
 | FLUX.3 Klein | Apple M6 Mac GPU | 128x128, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **4.72 s**<br>27.9 s |
+| FLUX.2 Klein | Apple M6 Mac GPU | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | 5.57 s<br>5.52 s<br>38.8 s |
+| FLUX.2 Klein | Apple M6 Mac GPU | 512x512 editing, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **9.78 s**<br>10.0 s<br>70.4 s |
 | Wan2.2 TI2V-5B | Apple M6 Mac CPU | 512x320, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **139 s**<br>248 s |
 | Wan2.2 TI2V-5B | Apple M6 Mac CPU | 512x320, 9 frames, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **194 s**<br>285 s |
 | Wan2.2 TI2V-5B | Apple M6 Mac GPU | 512x320, 9 frames, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **34.6 s**<br>359 s |
