@@ -35,7 +35,7 @@ curl -fsS http://127.0.0.1:8000/v1/audio/transcriptions \
 
 A recording needs at least 105 milliseconds of audio and takes at most 10 minutes. Mixed-down mono is used for multi-channel files.
 
-On an NVIDIA GPU, `multimodal serve` works on up to eight requests at once; more wait in line. On a CPU it takes them one at a time.
+`multimodal serve` works on up to eight requests at once, on a CPU or an NVIDIA GPU; more wait in line.
 
 ### Compare and recognise speakers
 
