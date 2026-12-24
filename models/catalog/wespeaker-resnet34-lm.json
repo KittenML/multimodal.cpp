@@ -21,7 +21,11 @@
         "opus",
         "aac",
         "m4a",
-        "ogg"
+        "ogg",
+        "mp4",
+        "mov",
+        "webm",
+        "mkv"
       ],
       "main": true,
       "max_items": 16
