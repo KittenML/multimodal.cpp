@@ -48,6 +48,8 @@
 #endif
 #include "sha256.h"
 #include "vc/registry.h"
+#include "vc/split_audio.h"
+#include "vc/transcript.h"
 
 namespace vc::indic {
 namespace {
@@ -499,6 +501,31 @@ class PhoneInstance final : public ModelInstance {
     asr_.reset();  // frees the weights on the worker (the pool's owner thread)
   }
 
+  // Decoded in one pass, a long recording loses most of its words. A caller that hands over more than the model reports
+  // as its limit (the server does not, a program on the C ABI can) gets it cut at quiet moments, as the server does.
+  indic_phone::TranscribeResult decode(const std::vector<float>& pcm, const indic_phone::TranscribeOptions& o) {
+    constexpr size_t kPart = 25 * 16000;
+    if (pcm.size() <= kPart) return asr_->transcribe_f32(pcm.data(), pcm.size(), o);
+    indic_phone::TranscribeResult all;
+    for (const auto& [begin, end] : vc::split_audio(pcm, kPart, 10 * 16000)) {
+      auto r = asr_->transcribe_f32(pcm.data() + begin, end - begin, o);
+      (all.text += vc::joint(all.text, r.text)) += r.text;
+      // A part begins a new word, so that the word list matches the joined text (\xE2\x96\x81 marks one).
+      if (!r.tokens.empty() && r.tokens.front().piece.find("\xE2\x96\x81") == std::string::npos)
+        r.tokens.front().piece.insert(0, "\xE2\x96\x81");
+      const int64_t offset = int64_t(begin) / 1280;  // of the part, in 80 ms encoder frames
+      for (auto& t : r.tokens) all.tokens.push_back({std::move(t.piece), t.f0 + offset, t.f1 + offset});
+      all.frontend_ms += r.frontend_ms;
+      all.encoder_ms += r.encoder_ms;
+      all.decode_ms += r.decode_ms;
+      all.total_ms += r.total_ms;
+      all.frames += r.frames;
+      all.enc_hash ^= r.enc_hash;
+      if (all.language.empty()) all.language = std::move(r.language);
+    }
+    return all;
+  }
+
   // Partial hypothesis of an open (or just finalized) stream. Local agreement: a word is sent (transcript event with
   // is_final = 0, append-only delta text) once two consecutive partials agree on it and on every unsent word before it.
   // shortcut: each partial re-transcribes the whole buffer (no cache-aware streaming encoder); bounded by the offline
@@ -517,7 +544,7 @@ class PhoneInstance final : public ModelInstance {
       std::vector<std::string> words;
       bool ok = true;
       try {
-        const std::string hyp = asr_->transcribe_f32(j.pcm.data(), j.pcm.size(), o).text;
+        const std::string hyp = decode(j.pcm, o).text;
         for (size_t a = 0, b; a < hyp.size(); a = b + 1) {
           b = hyp.find(' ', a);
           if (b == std::string::npos) b = hyp.size();
@@ -575,7 +602,7 @@ class PhoneInstance final : public ModelInstance {
     const int64_t t0 = mono_ns();
     indic_phone::TranscribeResult r;
     try {
-      r = asr_->transcribe_f32(j.pcm.data(), j.pcm.size(), o);
+      r = decode(j.pcm, o);
     } catch (const NativeError& e) {
       int32_t code = MM_ERR_TRANSCRIPTION_FAILED;
       std::string param;
