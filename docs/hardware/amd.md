@@ -73,6 +73,7 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | BreezeTTS 2 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>PyTorch | **5.33 s**<br>26.0 s |
 | BreezeTTS 2 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp | 5.70 s<br>5.79 s |
 | Whisper large-v3-turbo | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>CTranslate2<br>PyTorch | **299 ms**<br>912 ms<br>618 ms<br>535 ms |
+| Qwen3-ASR 0.6B | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **263 ms**<br>418 ms<br>762 ms |
 | Parakeet TDT 0.6B v3 | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **229 ms**<br>361 ms<br>272 ms |
 | IndicConformer 600M | AMD Radeon RX 7900 XTX | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>PyTorch | **57.7 ms**<br>125 ms<br>443 ms |
 | Cohere Transcribe 2.0 | AMD Radeon RX 7900 XTX | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **216 ms**<br>355 ms<br>669 ms |

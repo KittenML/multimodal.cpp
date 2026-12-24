@@ -2,7 +2,7 @@
 
 ## Run it
 
-CUDA requires compute capability 8.0 or newer. ROCm requires RDNA3, RDNA3.5, or RDNA4. On other GPUs, use `--device cpu`.
+CUDA requires compute capability 8.0 or newer. ROCm requires RDNA3, RDNA3.5, or RDNA4. On other GPUs, use `--device cpu`. On Linux this model needs glibc 2.39 or newer (Ubuntu 24.04 has it).
 
 Pull the model, then start [`multimodal serve`](../server.md) in another terminal for the HTTP examples.
 
