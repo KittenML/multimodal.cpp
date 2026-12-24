@@ -470,6 +470,7 @@ class Graph {
     ggml_set_output(output);
     ggml_build_forward_expand(graph_, output);
     const bool gpu = !is_cpu_backend(backend);
+    const bool radeon = is_rocm(ggml_backend_get_device(backend));
     for (int i = 0; i < ggml_graph_n_nodes(graph_); ++i) {
       auto* node = ggml_graph_node(graph_, i);
       if (node->op == GGML_OP_MUL_MAT) {
@@ -481,6 +482,9 @@ class Graph {
         const bool asked = !stored && ggml_prec_get_acc(node) == GGML_PREC_BF16 && node->src[1]->type == GGML_TYPE_BF16;
         if (!asked && !(stored && weight->type == GGML_TYPE_F16))
           ggml_prec_set_acc(node, stored && weight->type == GGML_TYPE_BF16 ? GGML_PREC_BF16 : GGML_PREC_F32);
+        // ggml-hip runs an F16 matrix on RDNA3's matrix units only when the graph asks for F16 activations, which CUDA
+        // gives them by default (tools/image_ggml_hip_wmma.patch); without the request they multiply in FP32.
+        if (radeon && stored && weight->type == GGML_TYPE_F16) ggml_prec_set_src(node, GGML_PREC_F16, 1);
       }
       // Attention only: on an L4 the F16-sum matmul kernel was slower than cuBLAS, with FP32 rows and with BF16 rows
       // (48 against 63 TFLOPS on the block matrices, 1024 px 3.66 s against 3.20 s).
