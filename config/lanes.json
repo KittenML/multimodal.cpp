@@ -10,6 +10,8 @@
     {"model": "nemotron-3.5-asr-streaming", "lane": "cpu-x86_64", "mode": "default", "backend": "nemotron-asr-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "nemotron-3.5-asr-streaming", "lane": "cpu-arm64", "mode": "default", "backend": "nemotron-asr-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "nemotron-3.5-asr-streaming", "lane": "metal", "mode": "default", "backend": "nemotron-asr-ggml-metal", "tier": "P", "precision": "fp32 (16-bit Metal matmul)", "evidence": "", "status": "active"},
+    {"model": "ast-audioset", "lane": "android-arm64", "mode": "default", "backend": "ast-audioset-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
+    {"model": "nemotron-3.5-asr-streaming", "lane": "android-arm64", "mode": "default", "backend": "nemotron-asr-ggml-cpu", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "nemotron-3.5-asr-streaming", "lane": "nvidia", "mode": "default", "backend": "nemotron-asr-ggml-cuda", "tier": "P", "precision": "fp32 (TF32 matmul)", "evidence": "", "status": "active"},
     {"model": "nemotron-3.5-asr-streaming", "lane": "amd", "mode": "default", "backend": "nemotron-asr-ggml-rocm", "tier": "X", "precision": "fp32", "evidence": "", "status": "active"},
     {"model": "cohere-transcribe-2.0", "lane": "cpu-x86_64", "mode": "default", "backend": "cohere-asr-ggml-cpu", "tier": "X", "precision": "bf16", "evidence": "", "status": "active"},
