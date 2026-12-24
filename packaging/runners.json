@@ -562,6 +562,7 @@
           ["cmake", "-S", "${root}/models/kitten_tts/lite", "-B", "${build}-dep", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DKITTEN_BUILD_C_LIBRARY=ON", "-DENABLE_OPENMP=ON", "-DKITTEN_REQUIRE_OPENMP=ON", "-DENABLE_NATIVE_ARCH=OFF", "-DENABLE_CUDA=OFF", "-DENABLE_ARM_ISA_DISPATCH=ON"],
           ["cmake", "--build", "${build}-dep", "--target", "kitten_tts08", "--parallel", "${jobs}"],
           ["cmake", "--install", "${build}-dep", "--component", "c_library", "--prefix", "${sdk}/lite"],
+          ["bash", "-euo", "pipefail", "-c", "cp -L \"$(gcc -print-file-name=libgomp.so.1)\" \"${sdk}/lite/lib/libgomp.so.1\""],
           ["cmake", "-E", "make_directory", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy", "${root}/models/kitten_tts/lite/LICENSE", "${root}/models/kitten_tts/lite/NOTICE", "${sdk}/lite/share/licenses/kitten-tts"],
           ["cmake", "-E", "copy_directory", "${root}/models/kitten_tts/lite/licenses", "${sdk}/lite/share/licenses/kitten-tts/licenses"]

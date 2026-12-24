@@ -25,6 +25,14 @@ echo "Hello" | multimodal run kokoro -o hello.wav
 
 A single word that ends in an accepted file type, such as `notes.txt`, names a file. A missing one is an error. Text without spaces, as in Chinese or Japanese, counts as one word: pipe it if it ends this way.
 
+With `--play`, piped text is spoken as it arrives, one or more whole sentences at a time, so you can listen to a program while it is still writing:
+
+```sh
+your-program | multimodal run kokoro --play
+```
+
+The `.wav` file is written at the end and holds all of it. With `--json`, `run` waits for the whole text first.
+
 | Flag | Use |
 | --- | --- |
 | `--device cpu\|cuda:N\|rocm:N\|metal` | Choose a device. GPU indices start at zero. The CLI selects a device if omitted. |
@@ -125,6 +133,14 @@ Each pause ends a line. In a terminal, models that write as you speak also show 
 The default microphone is used. `multimodal listen --list-mics` lists the others, and `--mic NAME` chooses one. Linux uses PulseAudio or PipeWire, and ALSA where neither runs (`--mic alsa:NAME`). If macOS asks, allow your terminal to use the microphone.
 
 `--set`, `--language` and `--device` work as with `run`. `--set vad=false` does not split at pauses and writes the text in long parts. `--json` prints every event of the [live transcription](server.md#websocket-speech-and-live-transcription) as a line of JSON, with the start and end of each turn.
+
+## Video files
+
+Give a video in place of a recording, and its sound is written down (`mp4`, `mov`, `webm` or `mkv`, up to 256 MB; needs ffmpeg).
+
+```sh
+multimodal run whisper-turbo talk.mp4 -o talk.srt
+```
 
 ## Several recordings
 
