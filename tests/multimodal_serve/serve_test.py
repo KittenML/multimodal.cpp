@@ -699,6 +699,37 @@ def overload(router):
     speech(router, "after overload")
 
 
+def allowed_origin(router):
+    # --allow-origin lets the named pages use the models. They still cannot manage the server, and no other page gets in.
+    speech_body = {"model": VOICE, "input": "hello"}
+    for origin in ("chrome-extension://abc", "https://app.example.com:8443"):
+        with closing(http.client.HTTPConnection("127.0.0.1", router.port, timeout=8)) as conn:
+            conn.request("OPTIONS", SPEECH, headers={"Origin": origin, "Access-Control-Request-Method": "POST"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 204, (origin, response.status)
+            assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
+            conn.request("POST", SPEECH, json.dumps(speech_body), {"Origin": origin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            response.read()
+            assert response.status == 200, (origin, response.status)
+            assert response.headers["Access-Control-Allow-Origin"] == origin, response.headers
+        for method, path, body in (("DELETE", f"/v1/models/{VOICE}:q8_0", None),
+                                   ("POST", "/v1/models/unload", {"model": VOICE})):
+            error = expect_error(router.send(method, path, body, {"Origin": origin}), 403)
+            assert error["code"] == "forbidden_origin_or_host", (path, error)
+    for origin in ("chrome-extension://abd", "http://app.example.com:8443", "https://app.example.com", "null"):
+        error = expect_error(router.send("POST", SPEECH, speech_body, {"Origin": origin}), 403)
+        assert error["code"] == "forbidden_origin_or_host", (origin, error)
+    # `multimodal stop` sends no Origin, and a page served from this computer may still unload.
+    for headers in ({}, {"Origin": "http://localhost:3000"}):
+        expect_ok(router.send("POST", "/v1/models/unload", {"model": VOICE}, headers))
+    for bad in ("*", "null", "example.com", "https://app.example.com/", "https://*.example.com"):
+        result = subprocess.run([str(router.process.args[0]), "serve", "--allow-origin", bad],
+                                capture_output=True, text=True, timeout=8)
+        assert result.returncode == 1 and "--allow-origin takes one origin" in result.stderr, (bad, result)
+
+
 def trust(router):
     body = json.dumps({"model": VOICE, "input": "hello"})
     cases = [
@@ -1485,6 +1516,19 @@ def saved_voices(router):
         assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
     sent = expect_ok(router.request("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María"}}))["request"]
     assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
+
+    # A page named with --allow-origin neither sees saved voices nor speaks with them. A page of this computer does.
+    named, local = {"Origin": "chrome-extension://abc"}, {"Origin": "http://localhost:3000"}
+    ask = {"model": VOICE, "input": "hello", "voice": "Anna María"}
+    for path, body in ((SPEECH, ask),
+                       ("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María"}})):
+        status, payload = router.send("POST", path, body, named)
+        assert status >= 400 or "reference_audio_b64" not in payload["request"], (path, status, payload)
+        assert base64.b64encode(sound).decode() not in json.dumps(payload), (path, payload)
+    assert "reference_audio_b64" in expect_ok(router.send("POST", SPEECH, ask, local))["request"]
+    for path in ("/v1/audio/voices", f"/v1/audio/voices?model={VOICE}"):
+        assert listed not in expect_ok(router.send("GET", path, None, named))["voices"], path
+        assert listed in expect_ok(router.send("GET", path, None, local))["voices"], path
     for path, body in ((SPEECH, {"input": "hello", "voice": "Anna María", "reference_audio_b64": "UklGRg=="}),
                        ("/v1/generate", {"prompt": "hello", "params": {"voice": "Anna María"}, "inputs": {"ref_audio": "UklGRg=="}})):
         sent = expect_ok(router.request(path, {"model": VOICE, **body}))["request"]
@@ -1746,7 +1790,7 @@ def main():
         "memory_load": (memory_load, [], {"pressure": "full"}),
         "websocket_deferred": (websocket_deferred, [], {}),
         "downloads": (downloads, [], {"missing": {VOICE, "whisper"}, "mirror": True}),
-        "saved_voices": (saved_voices, [], {}),
+        "saved_voices": (saved_voices, ["--allow-origin", "chrome-extension://abc"], {}),
         "page": (page, [], {"missing": {"ltx"}}),
         "devices": (devices, [], {"gpus": True}),
         "devices_seats": (devices_seats, [], {"gpus": True}),
@@ -1755,6 +1799,8 @@ def main():
         "devices_cpu": (lambda router: devices_held(router, "cpu", None, ["cuda:0", "cuda:1"]),
                         ["--device", "cpu"], {"gpus": True}),
         "page_off": (page_off, ["--no-ui"], {}),
+        "allowed_origin": (allowed_origin, ["--allow-origin", "chrome-extension://abc",
+                                            "--allow-origin", "https://app.example.com:8443"], {}),
         "downloads_network": (downloads_network, ["--host", "0.0.0.0"], {}),
     }
     check, args, options = checks[case]
