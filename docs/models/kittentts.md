@@ -48,6 +48,10 @@ curl -fsS http://127.0.0.1:8000/v1/audio/speech \
   -o kitten.wav
 ```
 
+### Text in pieces
+
+`kitten-tts-2-gguf:ternary` can start speaking before the whole text is there, for example while a chat model is still writing. Send the pieces over the [speech socket](../server.md#websocket-speech-and-live-transcription) with `"model":"kitten-tts-2-gguf:ternary"`. It needs an NVIDIA or AMD GPU and was tried on NVIDIA.
+
 ### Preset voices
 
 The GGUF pack uses Bruno. The compact Nano 0.8 pack supports Jasper on Linux x86-64 and ARM64 CPU.
