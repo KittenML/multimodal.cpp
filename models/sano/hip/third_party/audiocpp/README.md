@@ -1,7 +1,8 @@
 # Vendored audio.cpp text front end (Apache-2.0)
 
 Source: audio.cpp @ 44ec8089ca2298a08283939bb1900bac954c0327 (the Phase-1 bar's pin),
-with a local eSpeak voice-selection cache to avoid repeated allocations. `UPSTREAM.sha256` records the original snapshot hashes.
+with a local eSpeak voice-selection cache to avoid repeated allocations,
+and one change in `split_text`: a tail with no letter or digit joins the chunk before it. `UPSTREAM.sha256` records the original snapshot hashes.
 
 | file here | upstream path |
 |---|---|

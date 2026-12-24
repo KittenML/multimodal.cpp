@@ -22,7 +22,8 @@
 //                                to the server executable)
 //   "coalesce_us": 2000          with < coalesce_min (8) units ready and requests still in the front end, wait up to
 //                                this long for them (0 = run whatever is ready at once)
-//   "text_mode": "reference" | "production"   (reference = the numpy reference: one pass, any length;
+//   "text_mode": "reference" | "production"   (reference = the numpy reference: one pass, up to 4096 token
+//                                             ids, longer text is split as in production;
 //                                             production = audio.cpp's sentence chunking with pauses)
 //   "stream_first_frames": 32    first streamed unit (frames of 256 samples); the rest follows as one unit
 //   "host_threads": 2            front-end workers (eSpeak itself is serialised by a process-wide mutex)
@@ -342,12 +343,16 @@ class SanoCuda final : public ModelInstance {
     if (r->cancelled) return;  // cancel() already published DONE
     try {
       auto run = [&](const auto& enc) {
-        if (r->production) {
-          ::sano::encode_production_text(enc, r->text, sr_, &r->ids, &r->pause_samples);
-        } else {
-          r->ids.push_back(enc.encode(r->text, nullptr, false));
-          r->pause_samples.push_back(0);
+        if (!r->production) {
+          auto ids = enc.encode(r->text, nullptr, false);
+          if (static_cast<int64_t>(ids.size()) <= ::sano::kMaxPassTokens) {
+            r->ids.push_back(std::move(ids));
+            r->pause_samples.push_back(0);
+            return;
+          }
         }
+        // production mode, or too long for one pass: split at sentences
+        ::sano::encode_production_text(enc, r->text, sr_, &r->ids, &r->pause_samples);
       };
       if (g2p_) run(*g2p_);
       else run(*fe_);

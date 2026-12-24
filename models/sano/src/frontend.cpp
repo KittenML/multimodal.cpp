@@ -909,7 +909,12 @@ std::vector<std::string> Frontend::split_text(const std::string & text, int64_t 
             codepoints = 0;
         }
     }
-    if (!current.empty()) chunks.push_back(current);
+    // A tail with no letter or digit (spaces, "]", a closing quote) has nothing to say on its own.
+    const bool words = std::any_of(current.begin(), current.end(), [](unsigned char c) {
+        return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z');
+    });
+    if (!words && !chunks.empty()) chunks.back() += current;
+    else if (!current.empty()) chunks.push_back(current);
     if (chunks.empty()) chunks.push_back(text);
     return chunks;
 }
