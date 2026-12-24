@@ -450,7 +450,7 @@ index 8edd790..8793462 100644
      std::vector<int32_t> eos_;
      /** The allocator of the embedding graphs; the stack has its own. */
 diff --git a/src/families/qwen3-asr/recognizer.cpp b/src/families/qwen3-asr/recognizer.cpp
-index cceee39..191e79b 100644
+index cceee39..55161a1 100644
 --- a/src/families/qwen3-asr/recognizer.cpp
 +++ b/src/families/qwen3-asr/recognizer.cpp
 @@ -1,7 +1,10 @@
@@ -476,7 +476,7 @@ index cceee39..191e79b 100644
  }  // namespace
  
  Recognizer::Recognizer(const std::string & path, ggml_backend_t backend, std::optional<Qwen3Attention> attention)
-@@ -78,6 +86,161 @@ Recognition Recognizer::recognize(const std::vector<float> & samples, const Reco
+@@ -78,6 +86,176 @@ Recognition Recognizer::recognize(const std::vector<float> & samples, const Reco
      return out;
  }
  
@@ -494,14 +494,15 @@ index cceee39..191e79b 100644
 +    const std::unique_ptr<Qwen3Decoder> stack = decoder_.sequences(kCells);
 +    if (!stack) throw Error(Fault::Device, "this device decodes one recognition at a time");
 +    std::vector<Row> rows(kSequences);
-+    std::optional<Job> held;
++    std::optional<Job> held;   // waits for room in the cache
++    std::vector<Queued> lone;  // cannot share the cache: run once no row does, and nothing is admitted before that
 +    const int64_t shared = kCells - kBlock;  // the last block is the idle rows'
 +
 +    // A recognition on its own, as recognize() runs it: the same text as without a queue.
 +    const auto alone = [&](const Queued & in) {
 +        queue.done(in.tag, [&] { return recognize(in.samples, in.request, [&](double) { return !queue.stopped(in.tag); }); });
 +    };
-+    // The job of `in`, or none where it ran or failed here.
++    // The job of `in`, or none where it failed here or waits in `lone`.
 +    const auto prepare = [&](Queued && in) -> std::optional<Job> {
 +        try {
 +            const std::vector<float> audio = Frontend::normalize(in.samples);
@@ -526,7 +527,7 @@ index cceee39..191e79b 100644
 +                    return Job{std::move(in), std::move(embeds), n, cells};
 +                }
 +            }
-+            alone(in);
++            lone.push_back(std::move(in));
 +        } catch (...) {
 +            const std::exception_ptr failure = std::current_exception();
 +            queue.done(in.tag, [&]() -> Recognition { std::rethrow_exception(failure); });
@@ -569,16 +570,23 @@ index cceee39..191e79b 100644
 +        const bool limit = (int64_t) r.ids.size() == decoder_.max_new_tokens();
 +        if (decoder_.is_end(id) || limit) return finish(r, !decoder_.is_end(id));
 +        if (r.position == r.job->cells) {
-+            const Job job = std::move(*r.job);
++            lone.push_back(std::move(r.job->in));
 +            r.job.reset();
-+            alone(job.in);
 +        }
 +    };
 +
 +    try {
 +        for (;;) {
++            // A recording that waits is given up as soon as it is cancelled, not when its turn comes.
++            const auto drop = [&](const Queued & in) {
++                if (!queue.stopped(in.tag)) return false;
++                queue.done(in.tag, [] { return Recognition{}; });
++                return true;
++            };
++            if (held && drop(held->in)) held.reset();
++            lone.erase(std::remove_if(lone.begin(), lone.end(), drop), lone.end());
 +            size_t running = (size_t) std::count_if(rows.begin(), rows.end(), [](const Row & r) { return r.job.has_value(); });
-+            while (running < kSequences) {
++            while (running < kSequences && lone.empty()) {
 +                if (!held) {
 +                    std::optional<Queued> in = queue.next((int) running);
 +                    if (!in) break;
@@ -599,6 +607,12 @@ index cceee39..191e79b 100644
 +                if (r.job) running++;
 +            }
 +            if (!running) {
++                if (!lone.empty()) {
++                    const Queued in = std::move(lone.front());
++                    lone.erase(lone.begin());
++                    alone(in);
++                    continue;
++                }
 +                if (held) continue;
 +                return;
 +            }
@@ -632,6 +646,7 @@ index cceee39..191e79b 100644
 +            if (r.job) fail(r.job->in.tag);
 +        }
 +        if (held) fail(held->in.tag);
++        for (const Queued & in : lone) fail(in.tag);
 +    }
 +}
 +
@@ -639,7 +654,7 @@ index cceee39..191e79b 100644
                                                   const std::function<bool(double)> & progress, Draft * draft, PartReport & report) {
      const int64_t n = (int64_t) prompt.ids.size();
 diff --git a/src/families/qwen3-asr/recognizer.h b/src/families/qwen3-asr/recognizer.h
-index 3a1f618..77ab8c8 100644
+index 3a1f618..73f534c 100644
 --- a/src/families/qwen3-asr/recognizer.h
 +++ b/src/families/qwen3-asr/recognizer.h
 @@ -37,6 +37,22 @@ struct Recognition {
@@ -665,7 +680,7 @@ index 3a1f618..77ab8c8 100644
  /**
   * What the recognition of one part of the audio did, for the checks: where its time went in seconds, the rows of its
   * prompt, and the ids it wrote, the end token included, with whether they reached the most the model writes.
-@@ -81,6 +97,15 @@ public:
+@@ -81,6 +97,16 @@ public:
      Recognition recognize(const std::vector<float> & samples, const RecognitionRequest & request, const std::function<bool(double)> & progress,
                            std::vector<PartReport> * parts = nullptr);
  
@@ -673,7 +688,8 @@ index 3a1f618..77ab8c8 100644
 +     * Runs the recognitions of `queue` until it gives none and none runs. The frontend, encoder and prefill of each run
 +     * on their own as in recognize(); the tokens of up to kSequences of them are decoded in one graph, over one cache of
 +     * kCells positions. Audio that takes more than the cache holds, or writes more than its share, runs through
-+     * recognize(). The cache lives only while this runs. A recognizer that cannot throws before it takes any.
++     * recognize() once the tokens of the others are decoded; none joins them meanwhile. The cache lives only while this
++     * runs. A recognizer that cannot throws before it takes any.
 +     */
 +    void recognize_queue(const Queue & queue);
 +    bool batches() const { return decoder_.attention() == Qwen3Attention::Flash; }
