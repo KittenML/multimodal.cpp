@@ -18,22 +18,24 @@
 #include <unordered_map>
 #include <vector>
 
-// With the Lite engine linked, the ONNX plugin also runs GGUF packs on it; kitten_native runs nothing else.
-#if defined(MM_KITTEN_TEXT) || defined(MM_KITTEN_NATIVE)
-#define MM_KITTEN_LITE 1
+// KittenTTS 0.8 and KittenTTS 2 mini, nano and pico on the Lite engine (lite/): kitten and kitten_native
+// (native_plugin.cc) are the same code under two plugin names.
 #include <kitten_tts08.h>
 #include "lite/src/utils/gguf.hpp"
 #include "cuda_graph.h"
-#endif
-#ifndef MM_KITTEN_NATIVE
-#include <onnxruntime_cxx_api.h>
-#endif
 
 #include "../../core/src/registry/json_lite.h"
 #include "vc/data_archive.h"
 #include "vc/model.h"
 #include "vc/platform.h"
 #include "vc/registry.h"
+
+// The Lite engine's chunk finishing for KittenTTS 2 (lite/src/capi/capi_internal.hpp), the one kt08_synthesize_tiny
+// runs on the CPU; the CUDA graph library returns the untrimmed waveform and the durations it needs.
+namespace kt08_internal {
+kt08_status finish_tiny_chunk(const float* wav, size_t n, const float* dur, size_t nd, float speed, int first_chunk,
+                              float** out_audio, size_t* out_samples);
+}
 
 namespace {
 namespace fs = std::filesystem;
@@ -42,9 +44,7 @@ using vc::json::Value;
 constexpr int kRate = 24000;
 constexpr size_t kStyleSize = 256;
 constexpr size_t kMaxTokens = 512;
-#ifdef MM_KITTEN_TEXT
 constexpr size_t kMaxTextBytes = 8192;
-#endif
 
 Value object(const std::string& input) {
   Value value;
@@ -67,20 +67,12 @@ struct Voice {
 };
 
 struct Pack {
-  // A pack is a directory (or .tar), or for the Lite engine one GGUF that also holds the weights.
+  // A pack is one GGUF that also holds the weights, or a directory (or .tar) with arch.json and weights.bin.
   explicit Pack(const fs::path& root) {
-#ifdef MM_KITTEN_NATIVE
-    native = true;
-#endif
-#ifdef MM_KITTEN_LITE
     KtGguf gguf;
     const bool one_file = kt_read_gguf(root.string(), &gguf);
-    native = native || one_file;
-#endif
-    const auto document = [&](const char* file, [[maybe_unused]] const char* key) {
-#ifdef MM_KITTEN_LITE
+    const auto document = [&](const char* file, const char* key) {
       if (one_file) return object(gguf.kv[key]);
-#endif
       return read_object(root / file);
     };
     const auto cfg = document("kitten.json", "kitten.json");
@@ -88,16 +80,15 @@ struct Pack {
     language = cfg.string_or("language", "en");
     tiny = cfg.bool_or("tiny", false);
     phonemizer = cfg.string_or("phonemizer", cfg.string_or("model", "") == "kitten-tts-2-mini" ? "v2" : "v1");
-#ifdef MM_KITTEN_LITE
     const auto model = cfg.string_or("model", "");
     const auto precision = cfg.string_or("precision", "");
     const bool known = tiny ? (model == "kitten-tts-2-mini" || model == "kitten-tts-2-nano" ||
-                               model == "kitten-tts-2-pico") && precision == "fp32"
+                               model == "kitten-tts-2-pico") &&
+                                  (precision == "fp32" || precision == "int8" || precision == "int4")
                             : (model == "kitten-tts-mini-0.8" || model == "kitten-tts-micro-0.8" ||
                                model == "kitten-tts-nano-0.8") && (precision == "fp32" || precision == "int8");
-    if (native && (cfg.string_or("runtime", "") != "kitten_native" || !known))
-      throw std::runtime_error("Kitten native requires a 0.8 pack, or a Mini, Nano or Pico FP32 pack");
-#endif
+    if (cfg.string_or("runtime", "") != "kitten_native" || !known)
+      throw std::runtime_error("not a KittenTTS GGUF pack (ONNX packs are no longer run; pull the model again)");
     const auto vocab = document("vocab.json", "kitten.vocab");
     for (const auto& item : vocab.obj) {
       if (!item.second.is_number() || item.second.num < 0 || item.second.num > 65535 ||
@@ -113,15 +104,14 @@ struct Pack {
       voice.speed = entry.number_or("speed", 1.0);
       auto path = root / "voices" / (std::to_string(voices.size()) + ".f32");
       uint64_t offset = 0, size = 0;
-#ifdef MM_KITTEN_LITE
       if (one_file) {
         const auto& tensor = gguf.tensors["voices." + std::to_string(voices.size())];
         path = root;
         offset = tensor.offset;
         size = tensor.nbytes;
-      } else
-#endif
-      size = fs::file_size(path);
+      } else {
+        size = fs::file_size(path);
+      }
       if (voice.name.empty() || !(voice.speed > 0 && voice.speed <= 4) || !size ||
           size % (kStyleSize * sizeof(float)) != 0 || size > kMaxTokens * kStyleSize * sizeof(float))
         throw std::runtime_error("invalid KittenTTS voice data");
@@ -162,7 +152,6 @@ struct Pack {
     return ids;
   }
   bool tiny = false;
-  bool native = false;  // synthesis on the Lite engine
   std::string language;
   std::string phonemizer;
   std::vector<Voice> voices;
@@ -175,15 +164,15 @@ struct Chunk {
   size_t style_row;
 };
 
-#ifdef MM_KITTEN_TEXT
 class TextFrontend {
  public:
   TextFrontend(const Pack& pack, const fs::path& root, const fs::path& g2p_dir, const fs::path& data) {
     if (pack.tiny) {
       const auto g2p = g2p_dir.string();
       const auto rules = data.string();
+      const auto vocab = (root / (fs::is_directory(root) ? "vocab.json" : "kitten.vocab")).string();  // or in the GGUF
       kt08_tiny_frontend* frontend = nullptr;
-      require(kt08_tiny_frontend_load(pack.phonemizer.c_str(), (root / "vocab.json").string().c_str(),
+      require(kt08_tiny_frontend_load(pack.phonemizer.c_str(), vocab.c_str(),
               pack.language == "en" ? g2p.c_str() : nullptr,
               pack.language == "en" ? nullptr : rules.c_str(), &frontend));
       tiny_.reset(frontend);
@@ -264,19 +253,14 @@ class TextFrontend {
   std::unique_ptr<kt08_phonemizer, decltype(&kt08_phonemizer_free)> legacy_{nullptr, &kt08_phonemizer_free};
   std::timed_mutex mutex_;
 };
-#endif
 
-#ifdef MM_KITTEN_LITE
 using NativeModel = std::unique_ptr<kt08_model, decltype(&kt08_model_free)>;
 
 NativeModel open_native_model(const vc::LoadContext& ctx) {
-  if (ctx.device_kind != MM_DEVICE_CPU)
-    throw std::invalid_argument("Kitten native requires a CPU device (CUDA: a KittenTTS 0.8 GGUF pack)");
+  if (ctx.device_kind != MM_DEVICE_CPU) throw std::invalid_argument("KittenTTS requires a CPU or CUDA device");
   if (kt08_api_version() != KT08_API_VERSION)
     throw std::runtime_error("Kitten native SDK ABI does not match its headers");
   const auto config = object(ctx.options_json);
-  if (config.number_or("workers", 1) != 1)
-    throw std::invalid_argument("Kitten native supports one worker per loaded model");
   const double threads = config.number_or("threads", 2);
   if (!(threads >= 0 && threads <= 128 && std::floor(threads) == threads))
     throw std::invalid_argument("threads must be an integer between 0 and 128");
@@ -293,54 +277,6 @@ NativeModel open_native_model(const vc::LoadContext& ctx) {
   if (status != KT08_OK || !model) throw std::runtime_error(kt08_last_error());
   return model;
 }
-#endif
-#ifndef MM_KITTEN_NATIVE
-Ort::Env& environment() {
-  static Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "multimodal-kitten");
-  return env;
-}
-
-// Fails the load with the device's name when this runner's ONNX Runtime lacks the execution provider, instead of
-// ONNX Runtime's own "not enabled in this build" text.
-void require_provider(const char* provider, const char* device) {
-  const auto available = Ort::GetAvailableProviders();
-  if (std::find(available.begin(), available.end(), provider) == available.end())
-    throw std::invalid_argument(std::string("this KittenTTS runner was built without ") + device +
-                                " support (ONNX Runtime has no " + provider + "); use --device cpu");
-}
-
-Ort::Session open_session(const vc::LoadContext& ctx) {
-  const auto config = object(ctx.options_json);
-  const double threads = config.number_or("threads", 2);
-  if (!(threads >= 0 && threads <= std::numeric_limits<int>::max() && std::floor(threads) == threads))
-    throw std::invalid_argument("threads must be a nonnegative integer");
-  auto& env = environment();
-  Ort::SessionOptions options;
-  if (threads) options.SetIntraOpNumThreads(static_cast<int>(threads));
-  if (ctx.device_kind == MM_DEVICE_CUDA) {
-    require_provider("CUDAExecutionProvider", "CUDA");
-    OrtCUDAProviderOptions cuda{};
-    cuda.device_id = ctx.device;
-    // Every request has a new input length, and cuDNN setup for a new shape costs least with the default
-    // algorithm: on an RTX 4090 it cut KittenTTS 2 Nano p95 from 56.5 ms (exhaustive) to 25.6 ms.
-    const auto algorithm = config.string_or("cuda_conv_algo", "default");
-    if (algorithm == "default") cuda.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchDefault;
-    else if (algorithm == "heuristic") cuda.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchHeuristic;
-    else if (algorithm != "exhaustive")
-      throw std::invalid_argument("cuda_conv_algo must be default, heuristic, or exhaustive");
-    options.AppendExecutionProvider_CUDA(cuda);
-  } else if (ctx.device_kind == MM_DEVICE_HIP) {
-    // The legacy options overload quotes the default empty model cache path.
-    options.AppendExecutionProvider("MIGraphX", {{"device_id", std::to_string(ctx.device)}});
-  } else if (ctx.device_kind != MM_DEVICE_CPU) {
-    throw std::invalid_argument("KittenTTS requires a CPU, CUDA, or ROCm device");
-  }
-  // "model": the ONNX graph; default <pack>/model.onnx (the pack may be a directory or a .tar).
-  const auto model = config.string_or("model", "");
-  const fs::path graph = model.empty() ? fs::path(vc::resolve_data_dir(ctx.desc->pack)) / "model.onnx" : fs::path(model);
-  return Ort::Session(env, graph.c_str(), options);
-}
-#endif
 
 struct Job {
   uint64_t id;
@@ -359,21 +295,16 @@ class Instance final : public vc::ModelInstance {
  public:
   explicit Instance(const vc::LoadContext& ctx)
       : sink_(ctx.sink), pack_(vc::resolve_data_dir(ctx.desc->pack)) {
-#ifdef MM_KITTEN_LITE
-    if (pack_.native && ctx.device_kind == MM_DEVICE_CUDA && !pack_.tiny)
-      cuda_ = std::make_unique<CudaGraph>(vc::resolve_data_dir(ctx.desc->pack), ctx.device);
-    else if (pack_.native)
-      model_ = open_native_model(ctx);
-#endif
-#ifndef MM_KITTEN_NATIVE
-    if (!pack_.native) {
-      session_ = open_session(ctx);
-      if (session_.GetInputCount() != 3 || session_.GetOutputCount() != 2)
-        throw std::runtime_error("unexpected KittenTTS graph signature");
-    }
-#endif
     const auto options = object(ctx.options_json);
-#ifdef MM_KITTEN_TEXT
+    const double count = options.number_or("workers", 1);
+    if (!(count >= 1 && count <= 4 && std::floor(count) == count))
+      throw std::invalid_argument("workers must be an integer between 1 and 4");
+    if (ctx.device_kind == MM_DEVICE_CUDA) {  // one GPU graph, one request at a time, whatever "workers" is
+      cuda_ = std::make_unique<CudaGraph>(vc::resolve_data_dir(ctx.desc->pack), ctx.device);
+    } else {
+      // A Lite model runs one request at a time, so each worker has its own.
+      for (int i = 0; i < count; ++i) models_.push_back(open_native_model(ctx));
+    }
     // "g2p" (tiny English) / "phonemizer_data" (0.8 and non-English): a directory or .tar, default inside the pack.
     const fs::path root(vc::resolve_data_dir(ctx.desc->pack));
     const bool tiny_english = pack_.tiny && pack_.language == "en";
@@ -384,22 +315,12 @@ class Instance final : public vc::ModelInstance {
     const fs::path g2p_dir = tiny_english ? text_dir("g2p", "g2p") : root / "g2p";
     const fs::path data_dir = tiny_english ? root / "phonemizer-data" : text_dir("phonemizer_data", "phonemizer-data");
     const auto has_text_data = fs::exists(tiny_english ? g2p_dir : data_dir);
-#else
-    constexpr bool has_text_data = false;
-#endif
     const auto input = options.string_or("input", has_text_data ? "text" : "phonemes");
     if (input == "text") {
-#ifdef MM_KITTEN_TEXT
       frontend_ = std::make_unique<TextFrontend>(pack_, root, g2p_dir, data_dir);
-#else
-      throw std::invalid_argument("KittenTTS text requires the Kitten Inference Lite SDK");
-#endif
     } else if (input != "phonemes") {
       throw std::invalid_argument("KittenTTS input must be text or phonemes");
     }
-    const double count = options.number_or("workers", 1);
-    if (!(count >= 1 && count <= 4 && std::floor(count) == count))
-      throw std::invalid_argument("workers must be an integer between 1 and 4");
     active_.resize(static_cast<size_t>(count), nullptr);
     workers_.reserve(active_.size());
     try {
@@ -414,9 +335,7 @@ class Instance final : public vc::ModelInstance {
   void info(mm_model_info* out) const override {
     out->task = MM_TASK_TTS;
     out->caps = MM_CAP_TTS;
-#ifdef MM_KITTEN_TEXT
     if (frontend_) out->caps |= MM_CAP_STREAM_AUDIO_OUT;
-#endif
     out->sample_rate = kRate;
   }
   Status voice_lookup(const char* name, uint64_t* out) override {
@@ -463,7 +382,6 @@ class Instance final : public vc::ModelInstance {
           return Status::Error(MM_ERR_INVALID_REQUEST, "style_row must be a nonnegative integer", "style_row");
         job.style_row = static_cast<size_t>(row->num);
       }
-#ifdef MM_KITTEN_TEXT
       if (frontend_) {
         if (request.text_len > kMaxTextBytes)
           return Status::Error(MM_ERR_INVALID_REQUEST, "KittenTTS text exceeds 8192 UTF-8 bytes", "input");
@@ -471,9 +389,7 @@ class Instance final : public vc::ModelInstance {
           return Status::Error(MM_ERR_INVALID_REQUEST, "KittenTTS text contains a NUL byte", "input");
         job.text.assign(request.text, request.text_len);
         job.stream = request.output == MM_OUTPUT_STREAM && request.format != MM_FORMAT_WAV;
-      } else
-#endif
-      {
+      } else {
         auto ids = pack_.tokenize(std::string(request.text, request.text_len));
         const size_t style = job.style_row == std::numeric_limits<size_t>::max()
                                  ? ids.size() - (pack_.tiny ? 1 : 3) : job.style_row;
@@ -534,89 +450,42 @@ class Instance final : public vc::ModelInstance {
     data.insert(data.end(), {'d','a','t','a'});
     append(data, bytes, 4);
   }
-  vc::EventRecord synth_chunk(Job& job, Chunk& chunk, bool first) {
+  vc::EventRecord synth_chunk(Job& job, Chunk& chunk, bool first, size_t worker) {
     auto& style = pack_.voices[job.voice].styles;
     const size_t rows = style.size() / kStyleSize;
     const size_t row_index = std::min(chunk.style_row, rows - 1);
-#ifdef MM_KITTEN_LITE
-    if (pack_.native) {
     std::vector<int32_t> ids(chunk.ids.begin(), chunk.ids.end());
-    if (cuda_) {
-      const auto wave = cuda_->synthesize(ids, style.data() + kStyleSize * row_index, job.speed);
-      return audio_event(job, wave.data(), wave.size(), false);
-    }
     float* samples = nullptr;
     size_t count = 0;
-    // kt08_synthesize is the 0.8 path: the same 5000-sample tail trim as the ONNX route below.
-    const auto status = pack_.tiny
-        ? kt08_synthesize_tiny(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
-                               job.speed, first ? 1 : 0, &samples, &count)
-        : kt08_synthesize(model_.get(), ids.data(), ids.size(), style.data(), rows, row_index,
-                          job.speed, &samples, &count);
+    kt08_status status;
+    if (cuda_) {
+      std::vector<float> durations;
+      const auto wave = cuda_->synthesize(ids, style.data() + kStyleSize * row_index, job.speed,
+                                          pack_.tiny ? &durations : nullptr);
+      if (!pack_.tiny) return audio_event(job, wave.data(), wave.size());
+      status = kt08_internal::finish_tiny_chunk(wave.data(), wave.size(), durations.data(), durations.size(),
+                                                job.speed, first ? 1 : 0, &samples, &count);
+    } else {
+      // kt08_synthesize is the 0.8 path: a fixed 5000-sample tail trim.
+      status = pack_.tiny
+          ? kt08_synthesize_tiny(models_[worker].get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                                 job.speed, first ? 1 : 0, &samples, &count)
+          : kt08_synthesize(models_[worker].get(), ids.data(), ids.size(), style.data(), rows, row_index,
+                            job.speed, &samples, &count);
+    }
     std::unique_ptr<float, decltype(&kt08_free)> wave(samples, &kt08_free);
     if (status != KT08_OK) throw std::runtime_error(kt08_last_error());
-    return audio_event(job, wave.get(), count, false);
-    }
-#endif
-#ifdef MM_KITTEN_NATIVE
-    throw std::logic_error("kitten_native loads native packs only");
-#else
-    auto* row = style.data() + kStyleSize * row_index;
-    const int64_t id_shape[] = {1, static_cast<int64_t>(chunk.ids.size())};
-    const int64_t style_shape[] = {1, kStyleSize};
-    const int64_t speed_shape[] = {1};
-    const auto mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    std::array inputs{Ort::Value::CreateTensor<int64_t>(mem, chunk.ids.data(), chunk.ids.size(), id_shape, 2),
-                      Ort::Value::CreateTensor<float>(mem, row, kStyleSize, style_shape, 2),
-                      Ort::Value::CreateTensor<float>(mem, &job.speed, 1, speed_shape, 1)};
-    const char* names[] = {"input_ids", "style", "speed"};
-    const char* outputs[] = {"waveform", "durations"};
-    auto result = session_.Run(Ort::RunOptions{nullptr}, names, inputs.data(), inputs.size(), outputs, pack_.tiny ? 2 : 1);
-    const auto wave_info = result[0].GetTensorTypeAndShapeInfo();
-    if (wave_info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT)
-      throw std::runtime_error("invalid KittenTTS waveform type");
-    const auto* wave = result[0].GetTensorData<float>();
-    const size_t size = wave_info.GetElementCount();
-    if (size == 0 || size > size_t(kRate) * 250) throw std::runtime_error("invalid KittenTTS waveform length");
-    size_t count = size;
-    if (pack_.tiny) {
-      const auto durations_info = result[1].GetTensorTypeAndShapeInfo();
-      if (durations_info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64)
-        throw std::runtime_error("invalid KittenTTS duration type");
-      const auto* durations = result[1].GetTensorData<int64_t>();
-      if (durations_info.GetElementCount() != chunk.ids.size()) throw std::runtime_error("invalid KittenTTS duration shape");
-      int64_t total = 0;
-      for (size_t i = 0; i < chunk.ids.size(); ++i) {
-        if (durations[i] < 0 || durations[i] > static_cast<int64_t>(size)) throw std::runtime_error("invalid KittenTTS duration");
-        total += durations[i];
-      }
-      const size_t samples_per_frame = std::max(1L, std::lround(double(size) / std::max<int64_t>(total, 1)));
-      const size_t tail = size_t(std::max<int64_t>(durations[chunk.ids.size() - 1] - 1, 0)) * samples_per_frame;
-      if (tail + samples_per_frame < count) count -= tail;
-      if (!first) {
-        const size_t lead = size_t(durations[0]) * samples_per_frame;
-        if (lead < count) {
-          wave += lead;
-          count -= lead;
-        }
-      }
-    } else {
-      constexpr size_t legacy_tail = 5000;
-      if (count <= legacy_tail) throw std::runtime_error("KittenTTS 0.8 waveform is shorter than its output trim");
-      count -= legacy_tail;
-    }
-    return audio_event(job, wave, count, pack_.tiny);
-#endif
+    return audio_event(job, wave.get(), count);
   }
 
-  std::optional<vc::EventRecord> synth(Job& job) {
+  std::optional<vc::EventRecord> synth(Job& job, size_t worker) {
     const auto stopped = [&] {
       std::lock_guard lock(mutex_);
       return job.cancellation != MM_OK || (job.deadline > 0 && vc::monotonic_ns() >= job.deadline);
     };
     if (job.chunks.size() == 1) {
       if (stopped()) return std::nullopt;
-      return synth_chunk(job, job.chunks.front(), true);
+      return synth_chunk(job, job.chunks.front(), true, worker);
     }
     vc::EventRecord result{};
     result.kind = MM_EVENT_AUDIO;
@@ -629,7 +498,7 @@ class Instance final : public vc::ModelInstance {
     if (header_bytes) result.data.resize(header_bytes);
     for (size_t i = 0; i < job.chunks.size(); ++i) {
       if (stopped()) return std::nullopt;
-      auto chunk = synth_chunk(job, job.chunks[i], i == 0);
+      auto chunk = synth_chunk(job, job.chunks[i], i == 0, worker);
       const int pause = pack_.tiny && i > 0 ? 3600 : 0;
       if (result.samples + chunk.samples + pause > kRate * 250)
         throw std::length_error("the text is too long: one request makes at most about 4 minutes of speech; "
@@ -658,7 +527,7 @@ class Instance final : public vc::ModelInstance {
     return result;
   }
 
-  vc::EventRecord audio_event(const Job& job, const float* wave, size_t count, bool fade_edges) const {
+  vc::EventRecord audio_event(const Job& job, const float* wave, size_t count) const {
     if (!wave || count == 0 || count > size_t(kRate) * 250)
       throw std::runtime_error("invalid KittenTTS waveform length");
     vc::EventRecord event;
@@ -670,12 +539,9 @@ class Instance final : public vc::ModelInstance {
     event.is_final = 1;
     event.data.reserve(count * (job.format == MM_FORMAT_F32 ? 4 : 2) + 44);
     if (job.format == MM_FORMAT_WAV) wav_header(event.data, static_cast<uint32_t>(count * 2));
-    const size_t fade = fade_edges ? std::min<size_t>(kRate / 200, count / 8) : 0;
     for (size_t i = 0; i < count; ++i) {
       if (!std::isfinite(wave[i])) throw std::runtime_error("nonfinite KittenTTS waveform");
-      float value = pack_.tiny ? std::clamp(wave[i], -1.0f, 1.0f) : wave[i];
-      if (fade > 1) value *= float(std::min({i, count - i - 1, fade - 1})) / float(fade - 1);
-      else if (fade == 1 && i == 0) value = 0.0f;
+      float value = wave[i];
       if (job.format == MM_FORMAT_F32) {
         uint32_t bits;
         std::memcpy(&bits, &value, sizeof bits);
@@ -706,7 +572,6 @@ class Instance final : public vc::ModelInstance {
       Status status;
       std::optional<vc::EventRecord> event;
       if (!cancelled && !expired()) {
-#ifdef MM_KITTEN_TEXT
         if (!job.text.empty()) {
           const auto stopped = [&] {
             std::lock_guard lock(mutex_);
@@ -722,9 +587,8 @@ class Instance final : public vc::ModelInstance {
             status = Status::Error(MM_ERR_INVALID_REQUEST, error.what(), "input");
           }
         }
-#endif
         if (status.ok() && !expired()) {
-          try { event = synth(job); }
+          try { event = synth(job, worker_index); }
           catch (const std::length_error& error) { status = Status::Error(MM_ERR_REQUEST_TOO_LARGE, error.what(), "input"); }
           catch (const std::exception& error) { status = Status::Error(MM_ERR_SPEECH_GENERATION_FAILED, error.what()); }
         }
@@ -743,16 +607,9 @@ class Instance final : public vc::ModelInstance {
 
   vc::EventSink* sink_;
   Pack pack_;
-#ifdef MM_KITTEN_TEXT
   std::unique_ptr<TextFrontend> frontend_;
-#endif
-#ifdef MM_KITTEN_LITE
-  NativeModel model_{nullptr, &kt08_model_free};
-  std::unique_ptr<CudaGraph> cuda_;  // a GGUF 0.8 pack on an NVIDIA GPU
-#endif
-#ifndef MM_KITTEN_NATIVE
-  Ort::Session session_{nullptr};
-#endif
+  std::vector<NativeModel> models_;  // CPU, one per worker
+  std::unique_ptr<CudaGraph> cuda_;  // a GGUF pack on an NVIDIA GPU
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<Job> queue_;

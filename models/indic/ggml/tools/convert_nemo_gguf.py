@@ -10,7 +10,7 @@ depthwise convolution, as speech.cpp and the publisher's ONNX export do. The mul
 classes; a language uses classes [i*256, i*256+256) and the blank (5632), i = its index in indic.languages (the
 joint's language_keys). The RNNT joint has one 257-class output layer per language (blank last); the prediction
 network embeds those language-local ids (5633 rows, as the checkpoint stores them). The NeMo filterbank constants are stored as the
-VCFBANK1 blob the C++ frontend parses (same bytes as models/indic/cpu/tools/export_public_nemo.py).
+VCFBANK1 blob the C++ frontend parses.
 """
 import argparse
 import hashlib

@@ -1,5 +1,6 @@
 // Copyright 2026 KittenML. Licensed under the Apache License, Version 2.0.
 #include "frontend/tiny_lang_frontend.hpp"
+#include "utils/gguf.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -48,10 +49,8 @@ int TinyLangFrontend::text_to_chunks(const std::string& text, const std::string&
 }
 
 bool TinyLangFrontend::read_vocab(const std::string& path, std::unordered_set<char32_t>& v) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    std::stringstream ss; ss << f.rdbuf();
-    const std::string s = ss.str();
+    std::string s;
+    if (!kt_read_data_file(path, s)) return false;
     size_t i = s.find('{');
     if (i == std::string::npos) return false;
     // {"<key>": <int>, ...}: collect keys that are one code point

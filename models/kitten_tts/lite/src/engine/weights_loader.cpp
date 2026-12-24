@@ -3,6 +3,7 @@
 #include "weight_cache.hpp"
 #include "utils/file_open.hpp"
 #include "utils/gguf.hpp"
+#include "utils/json.hpp"
 #include <algorithm>
 #include <chrono>
 #include <typeinfo>
@@ -193,6 +194,28 @@ void load_weights(const std::string& weights_path,
     }
     file.release_touched();
 
+    // Quantised weights of a GGUF (kt_dequantize, utils/gguf.hpp): layers read the f32 weights they stand for.
+    JsonValue quant;
+    if (const auto kv = gguf.kv.find("kitten.quant"); kv != gguf.kv.end()) quant = json_parse(kv->second);
+    auto dequantized = [&](const std::string& name, std::vector<int32_t>& shape_out, std::vector<uint8_t>& out) {
+        if (!quant.contains(name)) return false;
+        const JsonValue& spec = quant[name];
+        const auto q = gguf.tensors.find(name), s = gguf.tensors.find(name + ".scale");
+        if (q == gguf.tensors.end() || s == gguf.tensors.end())
+            throw std::runtime_error("quantised tensor " + name + " or its scales are missing in " + weights_path);
+        shape_out.clear();
+        for (const JsonValue& d : spec["shape"].arr) shape_out.push_back(d.as_int());
+        std::vector<uint8_t> data(q->second.nbytes), raw(s->second.nbytes);
+        file.read_at(q->second.offset, data.data(), data.size(), "quantised_data");
+        file.read_at(s->second.offset, raw.data(), raw.size(), "quantised_scales");
+        const std::vector<float> scales = kt_scales(s->second.shape, raw.data(), raw.size());
+        const std::vector<float> values = kt_dequantize(shape_out, spec["bits"].as_int(), spec["axis"].as_int(),
+            spec["block"].as_int(), data.data(), data.size(), s->second.shape, scales.data(), scales.size());
+        out.resize(values.size() * sizeof(float));
+        memcpy(out.data(), values.data(), out.size());
+        return true;
+    };
+
     // Finds a tensor, reads and checks its header; on success gives where its data starts and how many bytes it has.
     auto locate = [&](const std::string& tensor_name, std::vector<int32_t>& shape_out,
                       uint64_t& data_offset, size_t& data_bytes) -> bool {
@@ -240,6 +263,7 @@ void load_weights(const std::string& weights_path,
                                     std::vector<uint8_t>& data_out) -> bool {
         uint64_t offset;
         size_t data_bytes;
+        if (dequantized(tensor_name, shape_out, data_out)) return true;
         if (!locate(tensor_name, shape_out, offset, data_bytes)) return false;
         data_out.resize(data_bytes);
         if (memory_stats && data_bytes > memory_stats->peak_tensor_bytes)
@@ -250,10 +274,16 @@ void load_weights(const std::string& weights_path,
 
     // Mapped file: read_f32_tensor (layer.hpp) copies straight from the pages, without the staging vector above.
     TensorViewSource view_source;
+    std::vector<uint8_t> decoded;  // the last quantised tensor viewed; read_f32_tensor copies it at once
     view_source.read = &read_tensor;
     view_source.view = [&](const std::string& tensor_name, std::vector<int32_t>& shape_out,
                            const uint8_t*& bytes, size_t& n) -> bool {
         uint64_t offset;
+        if (dequantized(tensor_name, shape_out, decoded)) {
+            bytes = decoded.data();
+            n = decoded.size();
+            return true;
+        }
         if (!locate(tensor_name, shape_out, offset, n)) return false;
         bytes = file.view(offset, n);
         return true;

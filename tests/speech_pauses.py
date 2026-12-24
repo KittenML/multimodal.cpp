@@ -93,6 +93,8 @@ def main(server):
             assert post(port, "Hello.", model="brief") == hello
             assert post(port, "Hello. [voice:alpha] Bye now.", voice="beta") == post(port, "Hello.", voice="beta") + bye
             assert b"unknown voice 'nobody'" in post(port, "Hello. [voice:nobody] Bye now.", status=400)
+            # OpenAI's voice names, which apps send unasked, get the default voice of a model without them.
+            assert post(port, "Bye now.", voice="alloy") == post(port, "Bye now.", voice="onyx") == bye
             assert b"deadline" in post(port, "a[pause:1s]b", status=504, model="slow", stream=False), "the second part takes too long"
             for text in ("a[pause:61s]b", "a[pause:40s][pause:40s]b", "a[pause:60s]" * 11):
                 assert b"10 minutes" in post(port, text, status=400), text

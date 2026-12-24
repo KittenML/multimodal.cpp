@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../../utils/gguf.hpp"
 #include "bart.hpp"
 #include "json_lite.hpp"
 #include "num_words.hpp"
@@ -23,14 +24,7 @@
 namespace kt_tinyen {
 namespace {
 
-bool read_file(const std::string& path, std::string& out) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    out = ss.str();
-    return true;
-}
+bool read_file(const std::string& path, std::string& out) { return kt_read_data_file(path, out); }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Lexicon storage: every key and value in one UTF-8 arena, entries sorted by key (binary search). Parsed once.

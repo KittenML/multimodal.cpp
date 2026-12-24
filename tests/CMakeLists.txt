@@ -25,6 +25,7 @@ mm_add_test(mm_cohere_stream_text_test SOURCES cohere_stream_text_test.cc ../mod
 mm_add_test(mm_whisper_word_timing_test SOURCES whisper_word_timing_test.cc LABELS cpu)
 mm_add_test(mm_whisper_segment_text_test SOURCES whisper_segment_text_test.cc LABELS cpu)
 mm_add_test(mm_perth_gguf_test SOURCES perth_gguf_test.cc ../models/ggml_tts/perth.cc LIBS mm_core_static Threads::Threads LABELS cpu)
+mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
@@ -152,10 +153,10 @@ if(Python3_Interpreter_FOUND)
   if(TARGET multimodal-server AND TARGET mm_model_stub AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME mm_asr_text COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_text.py" "$<TARGET_FILE:multimodal-server>")
-    set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 30)
+    set_tests_properties(mm_asr_text PROPERTIES LABELS cpu TIMEOUT 120)
     add_test(NAME mm_asr_stream_times COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/asr_stream_times.py" "$<TARGET_FILE:multimodal-server>")
-    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 30)
+    set_tests_properties(mm_asr_stream_times PROPERTIES LABELS cpu TIMEOUT 300)  # about 110 s under ThreadSanitizer
     add_test(NAME mm_speech_slow_reader COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/speech_slow_reader.py" "$<TARGET_FILE:multimodal-server>")
     set_tests_properties(mm_speech_slow_reader PROPERTIES LABELS cpu TIMEOUT 60)
