@@ -7,7 +7,7 @@
   python3 verify/models.py --all                                 every model in the installed release
   python3 verify/models.py --selftest                            the checks refuse wrong answers (no model needed)
 
-Standard library only. It drives the installed `multimodal`. Exit status 1 when a row is FAIL.
+Standard library only. It drives the installed `multimodal`. Exit status 1 when a row is FAIL or none passed.
 """
 import argparse, array, json, math, os, platform, re, shutil, struct, subprocess, sys, tempfile, time, unicodedata
 import urllib.request, zlib
@@ -128,9 +128,13 @@ class Failed(Exception):
     pass
 
 
+class NotRun(Failed):
+    """The check itself could not run (no judge, no ffmpeg): it says nothing about the model under test."""
+
+
 class Checker:
     def __init__(self, args, work):
-        self.args, self.work = args, Path(work)
+        self.args, self.work, self.log = args, Path(work), ""  # log: the last run's own messages
 
     def command(self, arguments, prefix=(), timeout=3600):
         try:
@@ -142,6 +146,7 @@ class Checker:
             lines = (done.stderr + "\n" + done.stdout).splitlines()
             errors = [l for l in lines if l.startswith("error")] or [l for l in lines if l.strip()][-1:]
             raise Failed(f"exit {done.returncode}: {' '.join(errors)[:200]}")
+        self.log = done.stderr
         return done.stdout
 
     def run(self, model, arguments, device, prefix=()):
@@ -168,8 +173,11 @@ class Checker:
 
     def heard(self, path, language):
         judge = "whisper-turbo"
-        self.command(["pull", judge, "--device", self.args.judge_device])
-        return self.run(judge, [str(path), "--language", language], self.args.judge_device).get("text", "")
+        try:
+            self.command(["pull", judge, "--device", self.args.judge_device])
+            return self.run(judge, [str(path), "--language", language], self.args.judge_device).get("text", "")
+        except Failed as error:
+            raise NotRun(f"the judge ({judge}) did not run: {error}")
 
     def ffmpeg(self):
         program = "ffmpeg.exe" if WINDOWS else "ffmpeg"
@@ -177,8 +185,11 @@ class Checker:
         return str(found[0]) if found else program
 
     def video_frames(self, path):
-        done = subprocess.run([self.ffmpeg(), "-v", "error", "-i", str(path), "-vf", "scale=64:64", "-pix_fmt", "gray",
-                               "-f", "rawvideo", "-"], capture_output=True)
+        try:
+            done = subprocess.run([self.ffmpeg(), "-v", "error", "-i", str(path), "-vf", "scale=64:64",
+                                   "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
+        except FileNotFoundError:
+            raise NotRun("no ffmpeg to read the video with")
         assert done.returncode == 0 and done.stdout, "cannot read the video"
         return [done.stdout[i:i + 4096] for i in range(0, len(done.stdout), 4096)]
 
@@ -204,7 +215,7 @@ class Checker:
             yield "transcribe", [str(clips[0])], judge
         elif mid == "ast-audioset":
             yield "transcribe", [str(self.speech("english", SENTENCE))], \
-                lambda r: ("speech" in r.get("text", "").lower().split("\n")[0], f"tags: {r.get('text', '')[:80]!r}")
+                lambda r: ("speech" in r.get("text", "").lower().split(";")[0], f"tags: {r.get('text', '')[:80]!r}")
         elif "transcribe" in tasks:
             if manifest.get("params", {}).get("language", {}).get("values") == ["hi"]:
                 yield "transcribe", [str(self.hindi())], lambda r: judge_words(HINDI_TEXT, r.get("text", ""), 0.4)
@@ -262,13 +273,13 @@ def default_precision(manifest, backend):
 
 
 def memory_errors(logs):
-    """(errors, note) from compute-sanitizer logs. An untracked launch was not checked, so it is not a pass."""
-    text = "".join(p.read_text(errors="replace") for p in logs)
-    errors = sum(int(n) for n in re.findall(r"ERROR SUMMARY: (\d+) error", text))
-    if "didn't track the launch" in text:
+    """(errors, note) from the text of compute-sanitizer logs, one per process. Every process must have finished its
+    check: an untracked launch or a log without a summary was not checked, so it is not a pass."""
+    errors = sum(int(n) for text in logs for n in re.findall(r"ERROR SUMMARY: (\d+) error", text))
+    if any("didn't track the launch" in text for text in logs):
         return errors, "the checker could not follow some launches (free GPU memory and run again)"
-    if "ERROR SUMMARY" not in text:
-        return errors, "the checker wrote no summary"
+    if not logs or any("ERROR SUMMARY" not in text for text in logs):
+        return errors, "the checker did not finish for every process"
     return errors, ""
 
 
@@ -302,25 +313,29 @@ def check_model(checker, spec, out):
             if args.memcheck:
                 shutil.rmtree(logs, ignore_errors=True)
                 logs.mkdir(parents=True)
-                prefix = ["compute-sanitizer", "--tool", "memcheck", "--report-api-errors", "no",
-                          "--log-file", str(logs / "%p.log")]
+                prefix = [shutil.which("compute-sanitizer"), "--tool", "memcheck", "--target-processes", "all",
+                          "--report-api-errors", "no", "--log-file", str(logs / "%p.log")]
             start = time.monotonic()
             try:
                 result = checker.run(model, arguments, args.device, prefix)
                 seconds = time.monotonic() - start
+                fallback = "route_fallback" in checker.log  # read before the judge runs anything else
                 ran = result.get("precision"), result.get("backend")
                 if ran != (tag, backend):
                     out("FAIL", mid, tag, task, seconds, f"asked for {tag} on {backend}, ran {ran[0]} on {ran[1]}")
                     continue
                 ok, note = judge(result)
                 status = "PASS" if ok else "FAIL"
+                if fallback:
+                    note += "; the model took a slower fallback route"
                 if args.memcheck:
-                    errors, incomplete = memory_errors(sorted(logs.glob("*.log")))
+                    errors, incomplete = memory_errors([p.read_text(errors="replace") for p in logs.glob("*.log")])
                     status = "FAIL" if errors or not ok else "NOT RUN" if incomplete else "PASS"
                     note += f"; memory checker: {errors} errors" + (f", {incomplete}" if incomplete else "")
                 out(status, mid, tag, task, seconds, note)
             except (Failed, AssertionError, ValueError, KeyError, OSError) as error:
-                out("FAIL", mid, tag, task, time.monotonic() - start, f"{type(error).__name__}: {error}")
+                status = "NOT RUN" if isinstance(error, NotRun) or "needs conversion" in str(error) else "FAIL"
+                out(status, mid, tag, task, time.monotonic() - start, str(error) or type(error).__name__)
 
 
 def selftest():
@@ -334,6 +349,9 @@ def selftest():
     assert judge_frame(smooth)[0]
     assert not judge_frame(bytes(4096))[0], "one colour"
     assert not judge_frame(noise)[0], "noise"
+    done = "ERROR SUMMARY: 0 errors"
+    assert memory_errors([done, done]) == (0, "") and memory_errors([done, "killed"])[1] and memory_errors([])[1]
+    assert memory_errors([done, "ERROR SUMMARY: 2 errors"])[0] == 2
     assert cosine([1, 0], [1, 0]) > 0.99 and abs(cosine([1, 0], [0, 1])) < 1e-9
     one = {"precisions": {"f32": {"backends": ["cpu"], "default_on": ["cpu"]}, "q": {"backends": ["cuda"]}}}
     assert offered(one, "cpu") == ["f32"] and default_precision(one, "cpu") == "f32" and offered(one, "metal") == []
@@ -379,10 +397,9 @@ def main():
             parser.error("name a model, or use --all")
         for spec in models:
             check_model(checker, spec, out)
-    failed = sum(r.startswith("| FAIL") for r in rows)
-    print(f"{sum(r.startswith('| PASS') for r in rows)} passed, {failed} failed, "
-          f"{len(rows) - failed - sum(r.startswith('| PASS') for r in rows)} not run or not checked")
-    return 1 if failed else 0
+    passed, failed = (sum(r.startswith(f"| {status} |") for r in rows) for status in ("PASS", "FAIL"))
+    print(f"{passed} passed, {failed} failed, {len(rows) - passed - failed} not run or not checked")
+    return 1 if failed or not passed else 0
 
 
 if __name__ == "__main__":

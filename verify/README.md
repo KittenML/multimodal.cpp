@@ -30,7 +30,8 @@ plus Kokoro (which makes the test recordings) and Whisper Turbo (which listens t
 | video | the same, and something moves | weak |
 | other tasks | `NOT CHECKED` | none |
 
-Each run also fails when the model ran at another precision or on another device than you asked.
+A run also fails when the program picked another precision or device than you asked for. It cannot see an engine that
+moves part of the work to the CPU by itself. The script exits with 1 when a check fails or none passes.
 
 This is a check of results, not a proof. A kernel that is slightly wrong can still pass. `--memcheck` adds NVIDIA's
 checker for reads and writes outside an array; it does not look for races, and it cannot see an error inside one large
