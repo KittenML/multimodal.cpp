@@ -1034,7 +1034,8 @@ void HttpSession::transcriptions() {
       for (size_t i = 0; valid && i < given["turns"].size(); ++i) {
         const auto& turn = given["turns"][i];
         valid = turn.is_object() && turn.contains("speaker") && turn["speaker"].is_string() && turn.contains("start") &&
-                turn["start"].is_number() && turn.contains("end") && turn["end"].is_number();
+                turn["start"].is_number() && turn.contains("end") && turn["end"].is_number() &&
+                turn["end"].get<double>() >= turn["start"].get<double>();
         if (valid) turns_.push_back({turn["start"].get<double>(), turn["end"].get<double>(), turn["speaker"].get<std::string>()});
       }
       if (!valid)

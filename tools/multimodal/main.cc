@@ -400,7 +400,12 @@ int add_speaker_turns(const Catalog& catalog, const CliOptions& options, const f
       std::streambuf* out;
       ~Restore() { std::cout.rdbuf(out); }
     } const restore{std::cout.rdbuf(path_line.rdbuf())};
-    code = run_model(catalog, turns, home, files_dir);
+    try {
+      code = run_model(catalog, turns, home, files_dir);
+    } catch (const RunnerError& error) {  // as a failed recording, so that the other recordings still run
+      diagnostic(error.what(), error.hint, error.log_path);
+      return 4;
+    }
   }
   if (code != 0) return code;
   std::ifstream file(answer);
@@ -508,6 +513,8 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
     prompt = prepare_inputs(*model, voiced, inputs, &live);
     task = resolve_task(*model, options, inputs);
     offload = offload_value(options.offload);
+    if (params.contains("diarizer") && options.stream)
+      throw CliError(1, "speaker labels need the whole recording", "leave out --stream");
     if (auto error = validate_request(*model, params, inputs, task); !error.empty()) {
       const auto name = error.rfind(model->id);
       if (name != std::string::npos && id != model->id) error.replace(name, model->id.size(), id);

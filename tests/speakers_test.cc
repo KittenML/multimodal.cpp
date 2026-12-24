@@ -36,11 +36,43 @@ int main() {
   CHECK(words[0]["speaker"] == "speaker_0" && words[5]["speaker"] == "speaker_1");
   CHECK(vc::speaker_lines(segments) == "speaker_0: Shall we start?\nspeaker_1: Yes, go ahead.");
 
-  // Words that the segment's text writes differently are joined instead.
+  // The text is never rewritten: a word it writes differently cannot be a cut.
   segments = json::array({{{"start", 0.0}, {"end", 4.0}, {"text", "Twenty-one. No."}}});
-  words = json::array({word("21", 0.1, 1.0), word("no", 2.5, 3.0)});
+  words = json::array({word("21", 0.1, 1.0), word("No.", 2.5, 3.0)});
   vc::label_speakers(segments, words, turns);
-  CHECK(segments.size() == 2 && segments[0]["text"] == "21" && segments[1]["text"] == "no");
+  CHECK(segments.size() == 1 && segments[0]["text"] == "Twenty-one. No." && segments[0]["speaker"] == "speaker_1");
+  segments = json::array({{{"start", 0.0}, {"end", 4.0}, {"text", "Twenty-one. No."}}});
+  words = json::array({word("Twenty-one.", 0.1, 1.0), word("no", 2.5, 3.0)});
+  vc::label_speakers(segments, words, turns);
+  CHECK(segments.size() == 1 && segments[0]["text"] == "Twenty-one. No." && segments[0]["speaker"] == "speaker_0");
+
+  // A word timed past its segment's end is in neither text twice.
+  segments = json::array({{{"start", 0.0}, {"end", 2.0}, {"text", " Shall we start?"}},
+                          {{"start", 2.0}, {"end", 4.0}, {"text", " Yes, go ahead."}}});
+  words = json::array({word("Shall", 0.1, 0.5), word("we", 0.5, 0.8), word("start?", 1.6, 2.6),
+                       word("Yes,", 2.6, 2.9), word("go", 3.0, 3.2), word("ahead.", 3.2, 3.9)});
+  vc::label_speakers(segments, words, turns);
+  CHECK(segments.size() == 2 && segments[0]["text"] == " Shall we start?" && segments[1]["text"] == " Yes, go ahead.");
+  CHECK(segments[0]["speaker"] == "speaker_0" && segments[1]["speaker"] == "speaker_1");
+
+  // A short word is not found inside another one.
+  segments = json::array({{{"start", 0.0}, {"end", 4.0}, {"text", "This is it, I said."}}});
+  words = json::array({word("This", 0.1, 0.4), word("is", 0.4, 0.6), word("it,", 0.6, 0.9), word("I", 2.5, 2.6),
+                       word("said.", 2.6, 3.0)});
+  vc::label_speakers(segments, words, turns);
+  CHECK(segments.size() == 2 && segments[0]["text"] == "This is it, " && segments[1]["text"] == "I said.");
+
+  // Chinese and Japanese are written without spaces, also between segments of one speaker.
+  segments = json::array({{{"start", 0.0}, {"end", 1.0}, {"text", "你好。"}}, {{"start", 1.0}, {"end", 1.5}, {"text", "再见。"}}});
+  words = json::array({word("你好", 0.0, 0.9), word("再见", 1.0, 1.4)});
+  vc::label_speakers(segments, words, turns);
+  CHECK(vc::speaker_lines(segments) == "speaker_0: 你好。再见。");
+
+  // A turn that ends before it starts labels something and crashes nothing.
+  segments = json::array({{{"start", 0.0}, {"end", 1.0}, {"text", "x"}}});
+  words = json::array();
+  vc::label_speakers(segments, words, {{1e308, -1e308, "a"}});
+  CHECK(segments[0]["speaker"] == "a");
 
   // Without word times a segment takes the speaker who covers most of it; one between turns takes the nearest.
   segments = json::array({{{"start", 1.5}, {"end", 4.5}, {"text", "a"}},

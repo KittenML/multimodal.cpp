@@ -30,7 +30,6 @@ mm_add_test(mm_kitten_gguf_test SOURCES kitten_gguf_test.cc LABELS cpu)
 mm_add_test(mm_kitten_token_windows_test SOURCES kitten_token_windows_test.cc LABELS cpu)
 mm_add_test(mm_ggml_tts_clone_test SOURCES ggml_tts_clone_test.cc LABELS cpu)
 mm_add_test(mm_words_test SOURCES words_test.cc LIBS mm_core_iface LABELS cpu)
-mm_add_test(mm_speakers_test SOURCES speakers_test.cc ../server/src/speakers.cc LIBS mm_core_iface nlohmann_json::nlohmann_json LABELS cpu)
 mm_add_test(mm_wan_unipc_test SOURCES wan_unipc_test.cc LABELS cpu)
 target_include_directories(mm_wan_unipc_test PRIVATE "${PROJECT_SOURCE_DIR}/tools")
 mm_add_test(mm_nemotron_diar_cache_test SOURCES nemotron_diar_cache_test.cc ../models/nemotron_diar/speaker_cache.cc
@@ -90,6 +89,7 @@ set_tests_properties(mm_header_c_test PROPERTIES LABELS cpu)
 
 if(MM_BUILD_SERVER)
   find_package(nlohmann_json 3.10 REQUIRED)
+  mm_add_test(mm_speakers_test SOURCES speakers_test.cc ../server/src/speakers.cc LIBS mm_core_iface nlohmann_json::nlohmann_json LABELS cpu)
   mm_add_test(mm_recording_length_test SOURCES recording_length_test.cc
     LIBS mm_core_iface nlohmann_json::nlohmann_json Threads::Threads LABELS cpu)
   target_include_directories(mm_recording_length_test PRIVATE "${PROJECT_SOURCE_DIR}/server/src")

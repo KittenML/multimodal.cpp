@@ -3033,18 +3033,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
     return {std::move(pending.forward), lease->port, std::move(lease), pending.model->server_model};
   };
 
-  // Runs the diarization model on the recording of `req` and returns its turns as the speech model's runner takes them,
-  // or "" after writing what went wrong into `res`.
-  const auto speaker_turns = [&](const httplib::Request& req, const std::string& diarizer, const std::string& asked,
-                                 bool words, httplib::Response& res) -> std::string {
-    httplib::Request turns_request;
-    turns_request.method = "POST";
-    turns_request.path = turns_request.target = "/v1/audio/transcriptions";
-    turns_request.headers = req.headers;
-    turns_request.files.emplace("file", req.get_file_value("file"));
-    turns_request.files.emplace("model", httplib::MultipartFormData{"model", diarizer, "", ""});
-    turns_request.files.emplace("response_format", httplib::MultipartFormData{"response_format", "verbose_json", "", ""});
-    auto pending = select(turns_request, diarizer, asked);
+  // Runs the diarization model and returns its turns as the speech model's runner takes them, or "" after writing what
+  // went wrong into `res`.
+  const auto speaker_turns = [&](PendingRequest& pending, const httplib::Request& turns_request, bool words,
+                                 httplib::Response& res) -> std::string {
     const auto upstream = std::make_shared<SelectedRequest>(acquire(pending));
     const auto runner = open_runner(turns_request, upstream->forward, upstream->port, res, false);
     if (!runner) return {};
@@ -3059,6 +3051,10 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
       return body.size() <= (16u << 20);
     });
     const auto answer = json::parse(body, nullptr, false);
+    if (downstream_stream->listening() && !wire::is_socket_alive(downstream_stream->socket())) {
+      error_response(res, 499, "the client disconnected", "", "client_disconnected");
+      return {};
+    }
     if (!answer.is_object() || !answer.contains("segments") || !answer["segments"].is_array()) {
       error_response(res, 502, "the diarization model gave no speaker turns", "Check the runner log and retry.",
                      "runner_error");
@@ -3088,15 +3084,26 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
                        "set diarizer to " + diarizers.front(), "invalid_request"};
     select_precision(*turns_model, turns_tag, device_for(asked, turns_model, turns_tag));
     const auto stream = req.has_file("stream") ? req.get_file_value("stream").content : std::string();
-    if (stream == "true" || stream == "1")
-      throw ServeError{400, "speaker labels need the whole recording", "leave out stream", "invalid_request"};
+    if (stream == "true" || stream == "1" || req.files.count("file") > 1)
+      throw ServeError{400, "speaker labels need one whole recording", "send one file and leave out stream",
+                       "invalid_request"};
     const auto timestamps = speech->params.find("timestamps");
     const bool words = timestamps != speech->params.end() &&
                        std::find(timestamps->second.values.begin(), timestamps->second.values.end(), "word") !=
                            timestamps->second.values.end();
-    downstream_stream->deferred = [&, selector, asked, diarizer, words](const auto& request, auto& response) {
+    auto turns_request = std::make_shared<httplib::Request>();
+    turns_request->method = "POST";
+    turns_request->path = turns_request->target = "/v1/audio/transcriptions";
+    turns_request->headers = req.headers;
+    turns_request->files.emplace("file", req.get_file_value("file"));
+    turns_request->files.emplace("model", httplib::MultipartFormData{"model", diarizer, "", ""});
+    turns_request->files.emplace("response_format", httplib::MultipartFormData{"response_format", "verbose_json", "", ""});
+    // Admitted here, before the work is handed to a pool thread, as every other request is.
+    auto turns_pending = select(*turns_request, diarizer, asked);
+    downstream_stream->deferred = [&, selector, asked, words, turns_request,
+                                   turns_pending = std::move(turns_pending)](const auto& request, auto& response) mutable {
       respond(response, [&] {
-        const auto turns = speaker_turns(request, diarizer, asked, words, response);
+        const auto turns = speaker_turns(turns_pending, *turns_request, words, response);
         if (turns.empty()) return;  // answered above
         auto pending = select(request, selector, asked);
         add_form_field(pending.forward, "speaker_turns", turns);
