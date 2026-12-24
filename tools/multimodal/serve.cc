@@ -317,6 +317,10 @@ class RunnerPool {
         options.backend = device.backend;
         options.model = model.id;
         options.environment = runner_environment(precision, device.backend, files);
+        // A runner with several places gets more network threads. A transcription runner does not: ffmpeg reads its uploads
+        // on threads of its own, and more network threads make a single request slower.
+        if (slot.seats > 1 && model.kind != "transcription")
+          options.threads = std::max(options.threads, slot.seats > 3 ? slot.seats + 4 : 4);
         // On a large card LTX keeps every part loaded, far more than memory_gb says. That is for a model that runs alone:
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))
