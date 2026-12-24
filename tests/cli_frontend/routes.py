@@ -263,6 +263,26 @@ def test(executable, root):
         (players / "paplay").write_text("#!/bin/sh\nexit 1\n")
         failed = cli(*speak, "quiet.wav", code=1)
         assert b"cannot play quiet.wav" in failed.stderr and (root / "quiet.wav").is_file(), failed.stderr
+        # Piped text is spoken as it arrives: each sentence is heard before the next is written, also after a
+        # Chinese full stop with no space. A line break does not split one: three requests, three times the audio.
+        (players / "paplay").write_text('#!/bin/sh\necho >> "$(dirname "$0")/played"\n')
+        piped = [executable, "run", "voice", "--device", "cpu", "--play", "-o", "piped.wav"]
+        with subprocess.Popen(piped, stdin=subprocess.PIPE, **options) as run:
+            for heard, text in enumerate((b"A wrapped\nfirst sentence. ", "\u7b2c\u4e8c\u53e5\u3002".encode()), 1):
+                run.stdin.write(text)
+                run.stdin.flush()
+                deadline = time.monotonic() + 15
+                while not (players / "played").exists() or len((players / "played").read_bytes()) < heard:
+                    assert time.monotonic() < deadline and run.poll() is None, "nothing was played while text was arriving"
+                    time.sleep(0.02)
+            out, err = run.communicate(b"And the last", timeout=15)
+        assert run.returncode == 0 and out == b"piped.wav\n", (run.returncode, out, err)
+        assert (players / "played").read_bytes() == b"\n\n\n", "three pieces were not played one each"
+        with wave.open(str(root / "piped.wav"), "rb") as audio:
+            assert audio.getframerate() == VOICE_RATE and audio.readframes(audio.getnframes()) == PCM * 3
+        silent = subprocess.run([*piped[:-1], "silent.wav"], input=b" \n", timeout=15, **options)
+        assert silent.returncode == 1 and b"voice needs text to speak" in silent.stderr, silent.stderr
+        assert not (root / "silent.wav").exists()
         env["PATH"] = path
         print("PASS --play")
     assert b"--play needs speech" in cli("whisper", "ref.wav", "--play", code=1).stderr
