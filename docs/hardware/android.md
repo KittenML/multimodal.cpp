@@ -144,14 +144,19 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 
 | Model | Device | Setup | Engine | Time to finish |
 |---|---|---|---|---|
+| Kokoro | Galaxy S25 | 32-bit | Multimodal.cpp<br>Original ONNX app | **717 ms**<br>820 ms |
 | Chatterbox Turbo | Galaxy S25 | 32-bit | Multimodal.cpp<br>Original ONNX app | **3.05 s**<br>7.61 s |
+| Qwen3-TTS Base | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.47 s**<br>7.66 s |
 | BreezeTTS 2 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | 12.5 s<br>**11.4 s** |
 | Whisper large-v3-turbo | Galaxy S25 | 16-bit | Multimodal.cpp<br>audio.cpp | 17.6 s<br>17.5 s |
+| Qwen3-ASR 0.6B | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | **12.3 s**<br>14.2 s |
 | Qwen3-ASR 0.6B | Galaxy S25 Ultra | 32-bit | Multimodal.cpp<br>audio.cpp | 6.20 s<br>6.10 s |
 | Parakeet TDT 0.6B v3 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp | 6.34 s<br>6.43 s |
 | IndicConformer 600M | Galaxy S25 | 32-bit | Multimodal.cpp<br>IndicConformer.cpp<br>Original ONNX app | **1.09 s**<br>1.70 s<br>1.21 s |
 | Cohere Transcribe 2.0 | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **3.76 s**<br>5.46 s |
 | Cohere Transcribe 2.0 Nano | Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp | **876 ms**<br>1.54 s |
+| FLUX.3 Klein | Galaxy S25 | 512x512, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **473 s**<br>693 s |
+| Wan2.2 TI2V-5B | Galaxy S25 | 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | **47.6 s**<br>152 s |
 
 ## Build into an Android app
 
