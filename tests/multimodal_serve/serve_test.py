@@ -735,6 +735,14 @@ def allowed_origin(router):
                                    ("POST", "/v1/models/unload", {"model": VOICE})):
             error = expect_error(router.send(method, path, body, {"Origin": origin}), 403)
             assert error["code"] == "forbidden_origin_or_host", (path, error)
+    # An app in a Docker Desktop container calls this computer by another name. It gets what a named page gets.
+    container = {"Host": f"host.docker.internal:{router.port}"}
+    expect_ok(router.send("POST", SPEECH, speech_body, container))
+    for method, path, body in (("DELETE", f"/v1/models/{VOICE}:q8_0", None),
+                               ("POST", "/v1/models/unload", {"model": VOICE}),
+                               ("GET", "/v1/requests", None)):
+        error = expect_error(router.send(method, path, body, container), 403)
+        assert error["code"] == "forbidden_origin_or_host", (path, error)
     for origin in ("chrome-extension://abd", "http://app.example.com:8443", "https://app.example.com", "null"):
         error = expect_error(router.send("POST", SPEECH, speech_body, {"Origin": origin}), 403)
         assert error["code"] == "forbidden_origin_or_host", (origin, error)
@@ -1535,16 +1543,19 @@ def saved_voices(router):
     assert "voice" not in sent and {key: sent[key] for key in by_hand} == by_hand, sent
 
     # A page named with --allow-origin neither sees saved voices nor speaks with them. A page of this computer does.
-    named, local = {"Origin": "chrome-extension://abc"}, {"Origin": "http://localhost:3000"}
+    local = {"Origin": "http://localhost:3000"}
     ask = {"model": VOICE, "input": "hello", "voice": "Anna María"}
-    for path, body in ((SPEECH, ask),
-                       ("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María"}})):
-        status, payload = router.send("POST", path, body, named)
-        assert status >= 400 or "reference_audio_b64" not in payload["request"], (path, status, payload)
-        assert base64.b64encode(sound).decode() not in json.dumps(payload), (path, payload)
+    for named in ({"Origin": "chrome-extension://abc"}, {"Host": "host.docker.internal"}):
+        for path, body in ((SPEECH, ask),
+                           ("/v1/generate", {"model": VOICE, "prompt": "hello", "params": {"voice": "Anna María"}})):
+            status, payload = router.send("POST", path, body, named)
+            assert status >= 400 or "reference_audio_b64" not in payload["request"], (path, status, payload)
+            assert base64.b64encode(sound).decode() not in json.dumps(payload), (path, payload)
+        for path in ("/v1/audio/voices", f"/v1/audio/voices?model={VOICE}"):
+            assert listed not in expect_ok(router.send("GET", path, None, named))["voices"], (named, path)
+    expect_error(router.send("GET", "/v1/audio/voices/Anna%20Mar%C3%ADa/audio", None, {"Host": "host.docker.internal"}), 403)
     assert "reference_audio_b64" in expect_ok(router.send("POST", SPEECH, ask, local))["request"]
     for path in ("/v1/audio/voices", f"/v1/audio/voices?model={VOICE}"):
-        assert listed not in expect_ok(router.send("GET", path, None, named))["voices"], path
         assert listed in expect_ok(router.send("GET", path, None, local))["voices"], path
     for path, body in ((SPEECH, {"input": "hello", "voice": "Anna María", "reference_audio_b64": "UklGRg=="}),
                        ("/v1/generate", {"prompt": "hello", "params": {"voice": "Anna María"}, "inputs": {"ref_audio": "UklGRg=="}})):
