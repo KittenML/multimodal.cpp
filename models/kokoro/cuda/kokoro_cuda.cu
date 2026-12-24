@@ -93,7 +93,9 @@ struct Engine {
     constexpr size_t step = size_t{32} << 20;
     const size_t size = (bytes + step - 1) & ~(step - 1);
     char* p = nullptr;
-    HC(hipMalloc(&p, size));
+    const hipError_t e = hipMalloc(&p, size);
+    if (e != hipSuccess) cudaGetLastError();  // else this thread's next launch check reports it for another request
+    HC(e);
     blocks.push_back({p, size, 0});
   }
   void free_blocks() {
@@ -104,15 +106,24 @@ struct Engine {
   void* alloc(size_t bytes, bool zero = true) {
     const size_t b = (bytes + 255) & ~size_t(255);
     size_t base = 0, gaps = 0, i = 0;  // block i covers [base, base + its size) of arena_top's range
-    for (;; base += blocks[i].size, gaps += blocks[i++].gap) {
+    for (;;) {
       if (i == blocks.size()) add_block(b);
       const size_t end = base + blocks[i].size;
       if (arena_top + b <= end) break;
+      if (arena_top <= base) {  // too small and nothing live in it: give it back, not hold it beside a larger one
+        HC(hipStreamSynchronize(st));
+        HC(cudaFree(blocks[i].p));
+        blocks.erase(blocks.begin() + i);
+        continue;
+      }
       if (arena_top < end) {  // does not fit: skip the rest of this block
         blocks[i].gap = end - arena_top;
         arena_top = end;
       }
+      base = end;
+      gaps += blocks[i++].gap;
     }
+    blocks[i].gap = 0;
     void* p = blocks[i].p + (arena_top - base);
     arena_top += b;
     arena_peak = std::max(arena_peak, arena_top - gaps);
@@ -1113,7 +1124,11 @@ struct Engine {
     // The arena grew: one block of the high-water size replaces the list, now so that no idle engine holds the pieces.
     if (blocks.size() > 1) {
       free_blocks();
-      add_block(arena_peak);
+      try {
+        add_block(arena_peak);
+      } catch (const std::runtime_error&) {
+        // no room any more: the audio is complete, and the next batch grows the arena again
+      }
     }
     if (prof) {
       std::string o = "n=" + std::to_string(n);
