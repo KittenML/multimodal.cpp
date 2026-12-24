@@ -37,7 +37,7 @@ Multimodal.cpp runs speech synthesis, transcription, image generation and video 
 - OpenAI-compatible routes: `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/images/generations`, `/v1/images/edits` and `/v1/videos`, plus `/v1/models` and `/v1/generate`.
 - Runs on x86-64 and ARM64 CPUs, NVIDIA CUDA, AMD ROCm and Apple Metal, on Linux, macOS and Windows, and on Android and iPhone.
 - Many models offer `f32`, `bf16`, `f16`, `q8_0` and `q4_k` weights. Pick one with `model:precision`.
-- Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket, also as an [OpenAI Realtime transcription session](docs/server.md#openai-realtime-transcription), or from your microphone with `multimodal listen` (Linux and macOS).
+- Streaming speech as chunked PCM, server-sent events or WebSocket, and live transcription over WebSocket, also as an [OpenAI Realtime transcription session](docs/server.md#openai-realtime-transcription), or from your microphone with `multimodal listen` (Linux, macOS and Windows).
 - Voice cloning from a reference clip with Qwen3-TTS Base, OmniVoice, BreezeTTS 2 and Chatterbox Turbo; save a voice once and use it by name. Preset voices for KittenTTS, Kokoro, Qwen3-TTS CustomVoice, VieNeu and others.
 - Use several of a model's own voices in one text with `[voice:NAME]`, add silence with `[pause:1s]`, and hear the result with `--play`.
 - Transcribe long recordings, or several files in one command, with SRT or WebVTT subtitles from models that give times.

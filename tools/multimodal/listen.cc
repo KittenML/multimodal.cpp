@@ -1,13 +1,18 @@
-// `multimodal listen`: FFmpeg reads the microphone, and the runner's live transcription writes it down.
+// `multimodal listen`: the microphone is read (by FFmpeg, on Windows by Windows itself) and the runner's live
+// transcription writes it down.
 #include "listen.h"
 
 #include "cli_options.h"
 #include "runner.h"
 
 #include <httplib.h>
+#ifdef _WIN32
+#include <mmsystem.h>  // after httplib.h, which brings winsock2.h before windows.h
+#endif
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -126,6 +131,141 @@ private:
   std::mutex sending_;
 };
 
+#ifdef _WIN32
+std::string wave_error(MMRESULT code) {
+  wchar_t text[MAXERRORLENGTH] = {};
+  waveInGetErrorTextW(code, text, MAXERRORLENGTH);
+  const auto utf8 = fs::path(text).u8string();
+  return {utf8.begin(), utf8.end()};
+}
+
+// The names of the microphones, in the order of their device numbers. Windows keeps only the first 31 characters.
+std::vector<std::string> wave_microphones() {
+  std::vector<std::string> names;
+  for (UINT device = 0; device < waveInGetNumDevs(); ++device) {
+    WAVEINCAPSW caps{};
+    const auto found = waveInGetDevCapsW(device, &caps, sizeof caps) == MMSYSERR_NOERROR;
+    const auto name = fs::path(found ? caps.szPname : L"").u8string();
+    names.emplace_back(name.begin(), name.end());
+  }
+  return names;
+}
+
+// The device number for --mic: the default microphone when it is empty, else the one whose name starts with it.
+UINT wave_device(const std::string& mic) {
+  const auto names = wave_microphones();
+  if (names.empty()) throw CliError(5, "no microphone was found", "connect one, then see: multimodal listen --list-mics");
+  if (mic.empty()) return WAVE_MAPPER;
+  for (UINT device = 0; device < names.size(); ++device)
+    if (names[device] == mic) return device;
+  for (UINT device = 0; device < names.size(); ++device)  // a whole name copied from Windows settings is longer
+    if (!names[device].empty() && (names[device].starts_with(mic) || mic.starts_with(names[device]))) return device;
+  throw CliError(5, "there is no microphone named '" + mic + "'", "see: multimodal listen --list-mics");
+}
+
+// The microphone as Windows records it: 16 kHz mono, a tenth of a second at a time.
+class WaveMicrophone {
+public:
+  explicit WaveMicrophone(UINT device) {
+    ready_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    const WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, 16000, 32000, 2, 16, 0};
+    check(waveInOpen(&input_, device, &format, reinterpret_cast<DWORD_PTR>(ready_), 0, CALLBACK_EVENT));
+    for (std::size_t i = 0; i < kBlocks; ++i) {
+      headers_[i].lpData = reinterpret_cast<LPSTR>(samples_[i].data());
+      headers_[i].dwBufferLength = static_cast<DWORD>(sizeof samples_[i]);
+      check(waveInPrepareHeader(input_, &headers_[i], sizeof(WAVEHDR)));
+      check(waveInAddBuffer(input_, &headers_[i], sizeof(WAVEHDR)));
+    }
+    check(waveInStart(input_));
+  }
+  ~WaveMicrophone() { close(); }
+  WaveMicrophone(const WaveMicrophone&) = delete;
+  WaveMicrophone& operator=(const WaveMicrophone&) = delete;
+
+  // Ends the recording. read() still hands over what was recorded before this.
+  void stop() {
+    stopped_ = true;
+    waveInStop(input_);   // hands back the buffer being filled, with what it holds
+    waveInReset(input_);  // and then every other one
+    left_ = kBlocks;
+  }
+
+  // The next recorded sound as 32-bit floats, waiting up to a tenth of a second. False once stopped and all is read.
+  bool read(std::vector<float>& out) {
+    out.clear();
+    if (stopped_ && left_ == 0) return false;
+    auto& header = headers_[next_];
+    if (!(header.dwFlags & WHDR_DONE)) {
+      WaitForSingleObject(ready_, 100);
+      if (!(header.dwFlags & WHDR_DONE)) return true;
+    }
+    const auto* recorded = samples_[next_].data();
+    for (std::size_t i = 0; i < header.dwBytesRecorded / sizeof(std::int16_t); ++i) out.push_back(recorded[i] / 32768.f);
+    if (stopped_) {
+      --left_;
+    } else {
+      header.dwBytesRecorded = 0;
+      check(waveInAddBuffer(input_, &header, sizeof(WAVEHDR)));
+    }
+    next_ = (next_ + 1) % kBlocks;
+    return true;
+  }
+
+private:
+  static constexpr std::size_t kBlocks = 50;  // five seconds, should the model be slow to take the sound
+
+  void check(MMRESULT code) {
+    if (code == MMSYSERR_NOERROR) return;
+    const auto why = wave_error(code);
+    close();
+    throw std::runtime_error(why);
+  }
+  void close() {
+    if (input_) {
+      waveInReset(input_);
+      for (auto& header : headers_)
+        if (header.dwFlags & WHDR_PREPARED) waveInUnprepareHeader(input_, &header, sizeof(WAVEHDR));
+      waveInClose(input_);
+      input_ = nullptr;
+    }
+    if (ready_) CloseHandle(std::exchange(ready_, nullptr));
+  }
+
+  HWAVEIN input_ = nullptr;
+  HANDLE ready_ = nullptr;
+  std::array<std::array<std::int16_t, 1600>, kBlocks> samples_{};
+  std::array<WAVEHDR, kBlocks> headers_{};
+  std::size_t next_ = 0, left_ = 0;
+  bool stopped_ = false;
+};
+
+// feed() for the Windows microphone.
+std::string feed_windows(LiveSocket& socket, UINT device, bool status, const std::function<bool()>& interrupted) {
+  auto microphone = std::make_unique<WaveMicrophone>(device);
+  std::vector<float> sound;
+  bool heard = false, stopping = false;
+  auto last = std::chrono::steady_clock::now();
+  while (microphone->read(sound)) {
+    if (!sound.empty()) {
+      last = std::chrono::steady_clock::now();
+      if (!std::exchange(heard, true) && status) std::cerr << "listening  Ctrl-C to stop\n";
+      if (!socket.send(2, {reinterpret_cast<const char*>(sound.data()), sound.size() * sizeof(float)}))
+        return "";  // the runner ended the session, and says why
+    } else if (!stopping && std::chrono::steady_clock::now() - last > std::chrono::seconds(10)) {
+      socket.shut();
+      return "it gave no sound";  // unplugged, or switched off in Windows
+    }
+    if (interrupted() && !std::exchange(stopping, true)) microphone->stop();
+  }
+  if (heard) {
+    socket.send(1, R"({"type":"input_audio.done"})");
+  } else {
+    socket.shut();  // nothing was sent, so the runner has nothing to answer
+  }
+  return "";
+}
+#endif
+
 std::string ffmpeg_says(std::vector<std::string> args) {
   args.insert(args.begin(), {runner_ffmpeg_path().string(), "-hide_banner"});
   return run_tool(args, std::chrono::seconds(30)).output;
@@ -143,6 +283,9 @@ std::vector<std::vector<std::string>> microphones(const std::string& mic) {
   if (const char* file = std::getenv("MULTIMODAL_MIC_FILE"); file && *file) return {{"-re", "-i", file}};
 #if defined(__APPLE__)
   return {{"-f", "avfoundation", "-i", ":" + (mic.empty() ? std::string("default") : mic)}};
+#elif defined(_WIN32)
+  (void)mic;
+  return {};  // recorded by feed_windows
 #else
   if (mic.starts_with("alsa:")) return {{"-f", "alsa", "-i", mic.substr(5)}};
   // PipeWire answers as PulseAudio too. Without fragment_size the sound server chooses how much it holds back before it
@@ -242,6 +385,12 @@ struct Words {
 }  // namespace
 
 void list_microphones() {
+#ifdef _WIN32
+  const auto names = wave_microphones();
+  if (names.empty()) throw CliError(5, "no microphone was found", "connect one and run this again");
+  std::cout << "For --mic NAME:\n";
+  for (const auto& name : names) std::cout << "  " << name << '\n';
+#else
   require_ffmpeg();
 #if defined(__APPLE__)
   std::cout << ffmpeg_says({"-f", "avfoundation", "-list_devices", "true", "-i", ""});
@@ -249,12 +398,16 @@ void list_microphones() {
   std::cout << "PulseAudio and PipeWire, for --mic NAME:\n" << ffmpeg_says({"-sources", "pulse"})
             << "ALSA, for --mic alsa:NAME:\n" << ffmpeg_says({"-sources", "alsa"});
 #endif
+#endif
 }
 
 void listen_to_microphone(int port, const json& session, const std::string& mic, const fs::path& log, bool json_events,
                           bool status, bool preview, const std::function<bool()>& interrupted) {
-  require_ffmpeg();
   const auto inputs = microphones(mic);
+  if (!inputs.empty()) require_ffmpeg();  // none: Windows records without it
+#ifdef _WIN32
+  const UINT device = inputs.empty() ? wave_device(mic) : 0;
+#endif
   LiveSocket socket(port);
   std::string message;
   socket.receive(message);  // session.created
@@ -263,7 +416,12 @@ void listen_to_microphone(int port, const json& session, const std::string& mic,
   std::string broken;
   std::thread feeder([&] {
     try {
+#ifdef _WIN32
+      broken = inputs.empty() ? feed_windows(socket, device, status, interrupted)
+                              : feed(socket, inputs, log, status, interrupted);
+#else
       broken = feed(socket, inputs, log, status, interrupted);
+#endif
     } catch (const std::exception& error) {
       broken = error.what();
       socket.shut();
