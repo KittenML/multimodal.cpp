@@ -3,6 +3,7 @@
 #include "cpu_core_binding.h"
 #include "dit_ops.h"
 #include "flux_image_3.h"
+#include "gpu_queue.h"
 #include "gpu_scratch.h"
 #include "minimax_h3_weights.h"
 #include "parallel_load.h"
@@ -41,13 +42,16 @@ Context context(size_t bytes) {
 using Backend = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
 using Event = std::unique_ptr<ggml_backend_event, decltype(&ggml_backend_event_free)>;
 
-// A second command queue on the device, so weight copies overlap graph work. Null when the device cannot do that.
+// A second command queue on the device, so weight copies overlap graph work. Null when the device cannot do that, or has
+// no memory for a queue: the layers are then copied between the graphs.
 Backend copy_queue(ggml_backend* backend) {
   auto* device = ggml_backend_get_device(backend);
   ggml_backend_dev_props properties;
   ggml_backend_dev_get_props(device, &properties);
   const bool usable = properties.caps.async && properties.caps.events;
-  return Backend(usable ? ggml_backend_dev_init(device, nullptr) : nullptr, &ggml_backend_free);
+  Backend queue(usable ? ggml_backend_dev_init(device, nullptr) : nullptr, &ggml_backend_free);
+  if (queue && !create_queue(queue.get())) queue.reset();
+  return queue;
 }
 
 Buffer allocate(ggml_context* data, ggml_backend* backend) {

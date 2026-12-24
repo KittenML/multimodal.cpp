@@ -560,7 +560,11 @@ class TextEncoder {
     struct GivesWay {};
     while (ring_ && memory_) {
       const auto lock = turn_.ahead();
-      if (!ahead_) ahead_ = std::make_unique<Ahead>(ggml_backend_get_device(text_device_));
+      if (!ahead_) {
+        auto ahead = std::make_unique<Ahead>(ggml_backend_get_device(text_device_));
+        if (!create_queue(ahead->queue.get())) return {};  // another request has the card full
+        ahead_ = std::move(ahead);
+      }
       if (!ahead_->memory.held() && memory_->available() < size_t(1) << 30) return {};
       try {
         auto data = tensor_context(1 << 20);
