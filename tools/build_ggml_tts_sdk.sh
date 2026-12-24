@@ -28,7 +28,7 @@ case "$backend" in
     patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-shared-weights.patch")
     # BreezeTTS: opt-in BF16 KV cache on CUDA (MM_BREEZE_CUDA_BF16_KV=1), as in the publisher reference.
     patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-bf16-kv.patch")
-    # BreezeTTS: slice the depth graph and prefetch sampling noise, so the GPU does not wait for the host.
+    # BreezeTTS: slice the depth graph and prefetch sampling noise, so the GPU waits less for the host.
     if [[ ";$models;" == *";breeze_tts;"* ]]; then
       patches+=("$tool_dir/../models/ggml_tts/sdk-breeze-cuda-host-stalls.patch")
     fi
