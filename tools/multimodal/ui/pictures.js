@@ -1,5 +1,5 @@
 // The Images and Video screens: a prompt, pictures to start from, a queue, and what came out.
-import {$, amend, S, TONES, api, base64, choose, clock, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, said, select, soundOf, tool, useDevice, value, wavHeader} from "./app.js";
+import {$, amend, S, TONES, api, base64, choose, clock, curlJson, current, decode, download, drawBox, drawEmpty, drawPlayer, drop, esc, eventsOf, fields, giveBack, grow, has, icon, isCold, keep, keyOf, letters, manifest, note, params, quote, said, select, soundOf, tool, useDevice, value, wavHeader} from "./app.js";
 import {listed, star} from "./library.js";
 import {micOpen} from "./transcribe.js";
 
@@ -327,5 +327,5 @@ export function pictureCommand(take, m, view) {
   if (view === "Command") return ["multimodal run", take.key, ...said(take.text, [...take.device ? [`--device ${take.device}`] : [], ...Object.entries(chosen).map(([name, v]) => m.params[name].flag ? `${m.params[name].flag} ${quote(String(v))}` : `--set ${name}=${quote(String(v))}`), ...files.map(([role, file]) => `--in ${role}=${file}`), "-o", `${take.kind}.${take.format}`])].join(" ");
   const inputs = Object.fromEntries(Object.entries(take.refs).map(([role, list]) => [role, m.inputs[role].max_items > 1 ? list.map(() => "...") : "..."]));
   const body = {model: take.key, ...take.device && {device: take.device}, prompt: take.text, params: take.set, ...files.length && {inputs}}; // only the terminal fills in what is left out
-  return `curl ${location.origin}/v1/generate -H 'Content-Type: application/json' -d '${JSON.stringify(body).replaceAll("'", "'\\''")}'`;
+  return curlJson("/v1/generate", body);
 }

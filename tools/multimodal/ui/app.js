@@ -306,12 +306,20 @@ function fields(m, set) {
   return out;
 }
 // The request of a result, for a terminal or a program
-// Bash expands "!" inside double quotes, so a text with one stays in single quotes.
+// Elsewhere than on Windows single quotes, where the shell expands nothing. Windows has two shells, so double quotes that
+// hold in both: a quote is doubled, "$" and "`" get PowerShell's backtick, and line breaks become spaces, because cmd
+// would run the next line as a command.
 const quote = text => /^[\w.:/+-]+$/.test(text) ? text
-  : navigator.userAgent.includes("Windows") || /['\n]/.test(text) && !String(text).includes("!") ? `"${String(text).replace(/["\\$`]/g, "\\$&")}"`
+  : navigator.userAgent.includes("Windows") ? `"${String(text).replace(/[\r\n]+/g, " ").replace(/[`$]/g, "`$&").replace(/["\u201c\u201d\u201e]/g, "$&$&")}"`
   : `'${String(text).replaceAll("'", "'\\''")}'`;
 // A text that starts with "-" goes last, after "--": before it, multimodal would read it as an option.
 const said = (text, options) => text.startsWith("-") ? [...options, "--", quote(text)] : [quote(text), ...options];
+// A copied curl command that posts JSON. On Windows no "\" may stand before a quote, so JSON's escapes are spelled out,
+// and curl is curl.exe: in Windows PowerShell "curl" is something else.
+function curlJson(path, body) {
+  const windows = navigator.userAgent.includes("Windows"), json = JSON.stringify(body);
+  return `${windows ? "curl.exe" : "curl"} ${location.origin}${path} -H "Content-Type: application/json" -d ${quote(windows ? json.replace(/\\(["\\])/g, (_, c) => c === '"' ? "\\u0022" : "\\u005c") : json)}`;
+}
 function command(take, m) {
   if (take.kind === "transcription") return transcriptCommand(take, m, S.view);
   if (take.kind in PICTURES) return pictureCommand(take, m, S.view);
@@ -324,7 +332,7 @@ function command(take, m) {
   }
   const body = {model: take.key, ...take.device && {device: take.device}, input: take.text, response_format: take.format, ...fields(m, take.set)};
   if (take.ref) body.reference_audio_b64 = "...";
-  return `curl ${location.origin}/v1/audio/speech -H 'Content-Type: application/json' -d '${JSON.stringify(body).replaceAll("'", "'\\''")}' -o speech.${take.format}`;
+  return `${curlJson("/v1/audio/speech", body)} -o speech.${take.format}`;
 }
 
 // Results stay in this browser, on disk: the list holds text and wave heights, and a sound is read when it is played.
@@ -1060,4 +1068,4 @@ route();
 setInterval(drawRequests, 2000);
 if (S.page === "models") show(S.kind);
 follow();
-export {$, $$, S, TONES, amend, api, base64, choose, clock, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};
+export {$, $$, S, TONES, amend, api, base64, choose, clock, curlJson, current, decode, discard, download, drawBox, drawDock, drawEmpty, drawPlayer, drawTake, drawTakes, drawVoices, drop, esc, eventsOf, fields, fileName, giveBack, glyph, grow, has, hush, icon, isCold, isRefText, keep, keyOf, letters, list, manifest, measure, meterOf, note, params, path, play, problem, quote, said, ready, records, refRequired, refRole, select, soundOf, squeeze, tagOf, tick, tool, useDevice, value, wavHeader, who};

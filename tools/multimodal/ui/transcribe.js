@@ -1,5 +1,5 @@
 // The Transcribe screen: a file or the microphone becomes text, and the text plays in step with its sound.
-import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, select, soundOf, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
+import {$, $$, S, TONES, amend, api, clock, current, decode, download, drawBox, drawDock, drop, esc, eventsOf, fields, hush, icon, isCold, keep, keyOf, letters, manifest, measure, meterOf, note, params, path, play, problem, quote, ready, records, said, select, soundOf, squeeze, tagOf, tick, translates, wavHeader} from "./app.js";
 import {listed, star} from "./library.js";
 import {textInPieces, transcriptOptions} from "./stream.js";
 
@@ -126,6 +126,7 @@ async function useFile(file, mic) {
       await post(take, file, "sound." + take.format);
     }
     await end(take, file);
+    if (signal.aborted) more = []; // Stop was pressed while this one was being saved
     away = more.length > 0 && at.on !== take.id;
     return take;
   } catch (error) { // the file is still where it was, so nothing is kept
@@ -286,8 +287,9 @@ export async function save(take, kind) {
 export function transcriptCommand(take, m, view) {
   const timed = take.lines[0]?.start !== undefined, file = take.mic ? "recording.wav" : take.voice;
   const set = timed && take.set.timestamps === "word" ? {...take.set, timestamps: "segment"} : take.set; // word times would put one word in each subtitle
-  if (view === "Command") return ["multimodal run", take.key, quote(file), ...take.device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")].join(" ");
-  // curl reads "," and ";" in a file name, and ";" or a leading "@" or "<" in a field, as its own syntax.
-  const upload = /[,;"]/.test(file) ? quote(`file=@"${file.replace(/["\\]/g, "\\$&")}"`) : `file=@${quote(file)}`;
-  return [`curl ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...take.device ? [`-F device=${take.device}`] : [], `-F ${upload}`, ...form(m, take).map(([name, v]) => `${/^[@<]|;/.test(v) ? "--form-string" : "-F"} ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
+  if (view === "Command") return ["multimodal run", take.key, ...said(file, [...take.device ? [`--device ${take.device}`] : [], ...take.translate ? ["--task translate"] : [], ...Object.entries(set).map(([name, v]) => m.params[name]?.flag ? `${m.params[name].flag} ${quote(v)}` : `--set ${name}=${quote(v)}`), "-o", "transcript." + (timed ? "srt" : "txt")])].join(" ");
+  // curl reads "," and ";" in a file name as its own syntax, unless the name is quoted. --form-string takes a value as it is.
+  const upload = quote(/[,;"]/.test(file) ? `file=@"${file.replace(/["\\]/g, "\\$&")}"` : `file=@${file}`);
+  const curl = navigator.userAgent.includes("Windows") ? "curl.exe" : "curl"; // in Windows PowerShell "curl" is something else
+  return [`${curl} ${location.origin}/v1/audio/${take.translate ? "translations" : "transcriptions"}`, `-F model=${quote(take.key)}`, ...take.device ? [`-F device=${take.device}`] : [], `-F ${upload}`, ...form(m, take).map(([name, v]) => `--form-string ${quote(`${name}=${v}`)}`), `-F response_format=${timed ? "verbose_json" : "json"}`].join(" ");
 }
