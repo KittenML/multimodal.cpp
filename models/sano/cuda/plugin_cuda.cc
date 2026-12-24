@@ -445,8 +445,13 @@ class SanoCuda final : public ModelInstance {
           }
           if (stopping_) return;
         }
+        // The engine's token buffers hold 8192 from the start and must not grow: a full card has no room for larger ones.
+        // One text has at most 4096; of several long ones the rest waits for the next batch.
+        size_t tokens = 0;
         auto take = [&](std::deque<Unit>& q) {
           while (!q.empty() && static_cast<int>(units.size()) < max_batch_) {
+            tokens += q.front().req->ids[q.front().piece].size() + 8;
+            if (!units.empty() && tokens > 8000) return;
             units.push_back(std::move(q.front()));
             q.pop_front();
           }
@@ -507,13 +512,13 @@ class SanoCuda final : public ModelInstance {
     std::lock_guard<std::recursive_mutex> pl(r->pub_mu);
     if (r->cancelled || r->finished) return;
     if (u.first) {
-      // First streamed unit: publish it now, queue the remainder of the utterance (normal priority).
+      // First streamed unit: publish it now, queue the remainder of the utterance behind the older units.
       if (r->t_first_audio == 0) r->t_first_audio = now_ns();
       publish_audio(r, res.pcm, res.frames <= first_frames_);
       if (res.frames > first_frames_) {
         {
           std::lock_guard<std::mutex> lk(mu_);
-          if (!r->cancelled) gpu_q_.push_front(Unit{r, 0, Window{first_frames_, -1}, false});
+          if (!r->cancelled) gpu_q_.push_back(Unit{r, 0, Window{first_frames_, -1}, false});
           gpu_n_.store(urgent_q_.size() + gpu_q_.size(), std::memory_order_release);
         }
         return;  // the GPU loop picks it up next round

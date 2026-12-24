@@ -1,0 +1,65 @@
+diff --git a/src/dit_models/components/text_encoders/tokenizers/vocab/vocab.cpp b/src/dit_models/components/text_encoders/tokenizers/vocab/vocab.cpp
+index 24c7a23..232a8c6 100644
+--- a/src/dit_models/components/text_encoders/tokenizers/vocab/vocab.cpp
++++ b/src/dit_models/components/text_encoders/tokenizers/vocab/vocab.cpp
+@@ -1,47 +1,25 @@
+ #include "vocab.h"
+-#include "clip_t5.hpp"
+-#include "gemma_merges.hpp"
+-#include "gemma_vocab.hpp"
+-#include "mistral.hpp"
+-#include "qwen.hpp"
+-#include "umt5.hpp"
+-
+-std::string load_clip_merges() {
+-    std::string merges_utf8_str(reinterpret_cast<const char*>(clip_merges_utf8_c_str), sizeof(clip_merges_utf8_c_str));
+-    return merges_utf8_str;
+-}
+ 
+-std::string load_qwen2_merges() {
+-    std::string merges_utf8_str(reinterpret_cast<const char*>(qwen2_merges_utf8_c_str), sizeof(qwen2_merges_utf8_c_str));
+-    return merges_utf8_str;
+-}
++#include <stdexcept>
+ 
+-std::string load_mistral_merges() {
+-    std::string merges_utf8_str(reinterpret_cast<const char*>(mistral_merges_utf8_c_str), sizeof(mistral_merges_utf8_c_str));
+-    return merges_utf8_str;
+-}
++#include "umt5.hpp"
+ 
+-std::string load_mistral_vocab_json() {
+-    std::string json_str(reinterpret_cast<const char*>(mistral_vocab_json_utf8_c_str), sizeof(mistral_vocab_json_utf8_c_str));
+-    return json_str;
++// Multimodal.cpp runs Wan 2.2 (umT5) and LTX-2.5 (Gemma 4, whose tokenizer file comes with the model). The other
++// vocabularies are 21 MB of this library, for models it does not offer, so they are not built in.
++static std::string not_built_in(const char* name) {
++    throw std::runtime_error(std::string(name) + " tokenizer is not built into this library");
+ }
+ 
+-std::string load_t5_tokenizer_json() {
+-    std::string json_str(reinterpret_cast<const char*>(t5_tokenizer_json_str), sizeof(t5_tokenizer_json_str));
+-    return json_str;
+-}
++std::string load_clip_merges() { return not_built_in("CLIP"); }
++std::string load_qwen2_merges() { return not_built_in("Qwen2"); }
++std::string load_mistral_merges() { return not_built_in("Mistral"); }
++std::string load_mistral_vocab_json() { return not_built_in("Mistral"); }
++std::string load_t5_tokenizer_json() { return not_built_in("T5"); }
+ 
+ std::string load_umt5_tokenizer_json() {
+     std::string json_str(reinterpret_cast<const char*>(umt5_tokenizer_json_str), sizeof(umt5_tokenizer_json_str));
+     return json_str;
+ }
+ 
+-std::string load_gemma_merges() {
+-    return std::string(reinterpret_cast<const char*>(gemma_merges_utf8_c_str),
+-                       sizeof(gemma_merges_utf8_c_str));
+-}
+-
+-std::string load_gemma_vocab_json() {
+-    return std::string(reinterpret_cast<const char*>(gemma_vocab_json_utf8_c_str),
+-                       sizeof(gemma_vocab_json_utf8_c_str));
+-}
++std::string load_gemma_merges() { return not_built_in("Gemma 3"); }
++std::string load_gemma_vocab_json() { return not_built_in("Gemma 3"); }

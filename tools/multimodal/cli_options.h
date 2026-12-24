@@ -84,7 +84,8 @@ std::string model_hint(const Catalog& catalog, std::string_view query);
 std::string params_hint(const Model& model);
 std::string inputs_hint(const Model& model);
 json parse_params(const Model& model, const std::vector<Assignment>& options);
-std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs);
+// Sets *live, and reads nothing, when --play is to speak piped text as it arrives.
+std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs, bool* live = nullptr);
 std::string resolve_task(const Model& model, const CliOptions& options, const json& inputs);
 // `multimodal mcp`: answers an assistant on stdin and stdout until stdin ends.
 int mcp_main(const Catalog& catalog, const std::filesystem::path& home, const std::filesystem::path& files_dir);

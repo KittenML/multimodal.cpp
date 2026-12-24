@@ -69,6 +69,10 @@ curl -fsSN http://127.0.0.1:8000/v1/audio/speech \
   -o amy.pcm
 ```
 
+### Several requests at once
+
+On NVIDIA GPUs, `multimodal serve` speaks up to 16 requests at the same time and lets further ones wait. Send them in parallel; there is nothing to set. It takes no more GPU memory than one request after another, and each answer is the same as when it is spoken alone.
+
 ## Precision and memory
 
 The Amy pack uses `f32` weights. Peak memory depends on the backend and text length.

@@ -85,12 +85,14 @@
         "quant": "none",
         "$backend": {
           "cuda": {
+            "max_inflight": 16,
             "options": {
               "g2p_dict": "$file:VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin",
               "perth_dir": "$dir:VieNeu-TTS-v3-Turbo-GGUF/cuda/perth.gguf"
             }
           },
           "rocm": {
+            "max_inflight": 64,
             "pack": "$file:VieNeu-TTS-v3-Turbo-GGUF/rocm/vieneu-hip.gguf",
             "options": {"frontend": "native", "sea_g2p_bin": "$file:VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin", "perth": "$file:VieNeu-TTS-v3-Turbo-GGUF/perth.gguf"}
           }
