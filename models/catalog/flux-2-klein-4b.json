@@ -118,6 +118,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-f32.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -166,6 +171,14 @@
         "cuda",
         "rocm"
       ],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-bf16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -217,6 +230,11 @@
         "rocm"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-f16.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -261,6 +279,15 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "cuda_min_compute_capability": [
+        8,
+        9
+      ],
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-fp8.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -295,6 +322,15 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
+      "cuda_min_compute_capability": [
+        8,
+        0
+      ],
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-nvfp4.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -331,6 +367,14 @@
         "rocm"
       ],
       "default_on": [],
+      "cpu_platforms": [
+        "linux-x86_64"
+      ],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q8_0.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -381,6 +425,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q6_k.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -415,6 +464,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_k.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -449,6 +503,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_1.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -483,6 +542,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q5_0.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -518,6 +582,11 @@
         "rocm"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_k.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -562,6 +631,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_1.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -596,6 +670,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_0.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -630,6 +709,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q3_k.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -664,6 +748,11 @@
         "cuda"
       ],
       "default_on": [],
+      "backend_platforms": {
+        "cuda": [
+          "linux-x86_64"
+        ]
+      },
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q2_k.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
