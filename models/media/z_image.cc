@@ -486,11 +486,17 @@ struct ZImage::Impl {
   void set_sums16(bool wanted) {
     const bool on = wanted && fused && has_fast_f16_sums(backend);
     if (on == sums16) return;
-    if (on)
-      for (auto* weight : bf16_weights) weight->type = GGML_TYPE_F16;
-    bfloat16_to_float16_in_place(backend, bf16_weights, !on);
-    if (!on)
-      for (auto* weight : bf16_weights) weight->type = GGML_TYPE_BF16;
+    const auto retype = [&](ggml_type type) {
+      for (auto* weight : bf16_weights) weight->type = type;
+    };
+    retype(GGML_TYPE_F16);  // the conversion takes F16 tensors, in both directions
+    try {
+      bfloat16_to_float16_in_place(backend, bf16_weights, !on);
+    } catch (...) {
+      retype(sums16 ? GGML_TYPE_F16 : GGML_TYPE_BF16);  // nothing was converted
+      throw;
+    }
+    if (!on) retype(GGML_TYPE_BF16);
     sums16 = on;
   }
 
