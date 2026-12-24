@@ -1,4 +1,5 @@
 """Synthetic metadata-only fixture for mixed immutable GGUF release revisions."""
+import hashlib
 import io
 from pathlib import Path
 import sys
@@ -54,6 +55,17 @@ class MixedRevisions(unittest.TestCase):
         for name, revision in (("legacy/file", self.old), ("latest/file", self.new)):
             ready_gguf.fetch_gguf("another/repository", "3" * 40, "external", self.root / "mirror", self.hashes[name])
             self.assertEqual(self.calls[-1], (self.repository, revision, name, self.hashes[name]))
+
+    def test_hash_mirror_of_a_packed_file_unpacks_the_release_pack(self):
+        data = b"inside the pack"
+        self.hashes["packed/file"] = digest = hashlib.sha256(data).hexdigest()
+        ready_gguf._RELEASE_PATHS_BY_HASH[digest] = "packed/file"
+        self.hashes["latest/pack.gguf"] = "d" * 64
+        with patch.multiple(ready_gguf, _RELEASE_PACKED={"packed/file": "latest/pack.gguf"},
+                            embedded_file=lambda pack, name: data):
+            ready_gguf.fetch_gguf("another/repository", "3" * 40, "external", self.root / "out", digest)
+        self.assertEqual((self.root / "out").read_bytes(), data)
+        self.assertEqual(self.calls, [(self.repository, self.old, "latest/pack.gguf", "d" * 64)])
 
     def test_explicit_revision_for_direct_repository_remains_authoritative(self):
         ready_gguf.fetch_gguf(self.repository, self.old, "latest/file", self.root / "explicit", self.hashes["latest/file"])

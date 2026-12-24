@@ -296,8 +296,12 @@ class RunnerPool {
         select_gpu(config, device.backend, index);
         auto& entry = config["models"].at(0);
         // A GPU runner that takes several requests computes them together, or encodes the next prompt while it computes an
-        // image. On a CPU a speech model works on one request at a time.
-        slot.seats = model.kind == "image" || device.backend != "cpu" ? entry.value("max_inflight", 1) : 1;
+        // image. On a CPU a speech model works on one request at a time, unless the catalog's cpu_max_inflight says how many
+        // its runner takes there.
+        const bool cpu_seats = model.kind != "image" && device.backend == "cpu" && entry.contains("cpu_max_inflight");
+        if (cpu_seats) entry["max_inflight"] = entry["cpu_max_inflight"];
+        entry.erase("cpu_max_inflight");
+        slot.seats = model.kind == "image" || device.backend != "cpu" || cpu_seats ? entry.value("max_inflight", 1) : 1;
         // The runner counts recordings, and one request brings up to 16. One more request may still be ending there.
         if (model.kind == "transcription" && entry.contains("max_inflight")) entry["max_inflight"] = 16 * (slot.seats + 1);
         if (options_.threads) set_threads(entry, options_.threads);
@@ -317,9 +321,10 @@ class RunnerPool {
         options.backend = device.backend;
         options.model = model.id;
         options.environment = runner_environment(precision, device.backend, files);
-        // A network thread of the runner waits while ffmpeg decodes an upload. Live sessions need one that is free. Up to
-        // three places always leave one of the default four free, and more threads make a single request slower.
-        if (slot.seats > 1) options.threads = std::max(options.threads, slot.seats > 3 ? slot.seats + 4 : 4);
+        // A runner with several places gets more network threads. A transcription runner does not: ffmpeg reads its uploads
+        // on threads of its own, and more network threads make a single request slower.
+        if (slot.seats > 1 && model.kind != "transcription")
+          options.threads = std::max(options.threads, slot.seats > 3 ? slot.seats + 4 : 4);
         // On a large card LTX keeps every part loaded, far more than memory_gb says. That is for a model that runs alone:
         // when the limit lets another one in beside it, both have to fit.
         if (slot.memory_gb < limit_ && options.environment.contains("ED_LTX_KEEP_LOADED") && !std::getenv("ED_LTX_KEEP_LOADED"))

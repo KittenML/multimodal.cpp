@@ -104,7 +104,6 @@ SANO_GGUF = {
 INDIC_REVISION = "2a77d305038dfc502fd9464e7d028b90381976cb"
 INDIC_NEMO_URL = "https://objectstore.e2enetworks.net/indicconformer/models/indicconformer_stt_multi_hybrid_rnnt_600m.nemo"
 INDIC_NEMO_SHA256 = "5d33cd4c21b5ec60c51e292b9d8af065b67ad1e80135266a0546ec5c60148426"
-INDIC_NEMO_CODE_REVISION = "8dce88cf8e94963e2033c3137f7b9993b51db88a"
 INDIC_READY_REVISION = "bb81828d8f80a7d4945319d9efcdb59bee4bc736"
 INDIC_READY = {
     "q8_0": ("c33fa81e16d16cd30da6ab93620285d028972a7dcc34328fa0504c61207cbb8a",
@@ -122,15 +121,7 @@ TURBO_GGUF_REVISION = "b675fd209dec9444ad9fa3cdc9e70d66c0090cd3"
 TURBO_GGUF = "Chatterbox-Turbo-GGUF/chatterbox-turbo-q8_0.gguf"
 TURBO_GGUF_SHA256 = "acf02bed2b9ac94e271a01f556526818161a28009120f2337b9e8e10035c42b6"
 TURBO_READY_REVISION = "9f37ca365adcd0ef36dfc9ce3321807f5bcd0ace"
-TURBO_CLONE_REPO = "ResembleAI/chatterbox-turbo-ONNX"
-TURBO_CLONE_REVISION = "d21799bd0354adb85e348b8a0442a8405110a2cf"
-TURBO_CLONE_SIDECARS_REVISION = "1d30a169dbd03b7ac1587eb2b8372a9e943e1660"
-TURBO_CLONE_GRAPHS = {name: f"onnx/{name}.onnx" for name in (
-    "embed_tokens", "language_model", "speech_encoder", "conditional_decoder",
-)}
-TURBO_CLONE_FILES = ("tokenizer.json", "config.json", *TURBO_CLONE_GRAPHS.values(),
-                     *(filename + "_data" for filename in TURBO_CLONE_GRAPHS.values()))
-TURBO_CLONE_SIDECARS = ("default-conditionals.json", "perth_encoder.bin", "LICENSE.perth")
+TURBO_CLONE_GGUF = "chatterbox-turbo-clone-f32.gguf"  # the encoders reference audio needs
 TURBO_READY_SHA256 = "1f3ba51a80101977c0825631cf86d7894a46a7228e2a257adf2a7fa990e9ce85"
 VIENEU_REVISION = "61b85e3d937fbbacb387714180e8182823512523"
 VIENEU_CODE_REVISION = "22dd2ef2a89bba24a77da6dbc84c75f7f4fda05b"
@@ -276,11 +267,7 @@ ASSET_SOURCES = {
     "turbo-native": [("", "ResembleAI/chatterbox-turbo", TURBO_REVISION,
                       ("*.safetensors", "*.json", "*.txt", "*.pt", "*.yaml"))],
     "turbo": [("", "audio-cpp/audio.cpp-gguf", TURBO_GGUF_REVISION, (TURBO_GGUF,))],
-    "turbo-clone": [
-        ("", TURBO_CLONE_REPO, TURBO_CLONE_REVISION, TURBO_CLONE_FILES),
-        ("", "KittenML/Chatterbox-Turbo-GGUF", TURBO_CLONE_SIDECARS_REVISION,
-         tuple(f"onnx-clone/{name}" for name in TURBO_CLONE_SIDECARS)),
-    ],
+    "turbo-clone": [("", "ResembleAI/chatterbox-turbo", TURBO_REVISION, ("*.safetensors", "*.json", "*.txt", "*.pt", "*.yaml"))],
     "qwen3-tts-base-publisher": [("", *QWEN_TTS_PUBLISHER["qwen3-tts-base"], ("*.json", "merges.txt", "*.safetensors"))],
     "qwen3-tts-custom-publisher": [("", *QWEN_TTS_PUBLISHER["qwen3-tts-custom"], ("*.json", "merges.txt", "*.safetensors"))],
     "breeze-native": [("", "BreezeBlue/Breeze-TTS-2", BREEZE_REVISION, ("*.json", "*.safetensors"))],
@@ -302,7 +289,7 @@ ASSET_SOURCES = {
 }
 DEVICE_KIND = {"cpu": "cpu", "cuda": "cuda", "rocm": "hip", "metal": "metal", "vulkan": "vulkan"}
 ASR_PRECISION_MODELS = {"qwen3-asr", "parakeet"}  # their packs come from tools/get_asr_model.py
-PRECISION_RECIPES = {"kokoro", "turbo", "whisper", "indic", "breeze", "qwen3-tts-base", "qwen3-tts-custom",
+PRECISION_RECIPES = {"kokoro", "turbo", "turbo-clone", "whisper", "indic", "breeze", "qwen3-tts-base", "qwen3-tts-custom",
                      "qwen3-tts-base-native", "qwen3-tts-custom-native", "flux", "qwen-image-2.1", "minimax-h3",
                      "wan", "ltx"}
 
@@ -674,15 +661,11 @@ def sano(backend, destination):
         pack.rename(destination)
 
 
-def prepare_indic_apple_native(python, pack, revision, public_nemo=False):
+def prepare_indic_apple_native(python, pack, revision):
     indic = ROOT / "models/indic"
     run(python, indic / "cpu/tools/make_ptable.py", "--encoder", pack / "assets/encoder.onnx",
         "--out", pack / "assets/mm_encoder.onnx")
-    index = [python, indic / "phone/tools/make_native_index.py", "--assets", pack, "--lang", "hi",
-             "--revision", revision]
-    if public_nemo:
-        index.append("--public-nemo-ctc")
-    run(*index)
+    run(python, indic / "phone/tools/make_native_index.py", "--assets", pack, "--lang", "hi", "--revision", revision)
 
 
 def indic_pack(backend, destination):
@@ -729,55 +712,6 @@ def fetch_indic_nemo(checkpoint):
             shutil.copyfileobj(response, stream)
     if sha256(checkpoint) != INDIC_NEMO_SHA256:
         raise ValueError("upstream checksum mismatch for the public IndicConformer NeMo checkpoint")
-
-
-def indic_public_nemo_pack(destination):
-    exporter = ROOT / "models/indic/cpu/tools"
-    revision = "sha256-" + INDIC_NEMO_SHA256[:40]
-    apple_cpu = sys.platform == "darwin" and platform.machine() == "arm64"
-    with tempfile.TemporaryDirectory(prefix=".indic-nemo-", dir=destination.parent) as staging:
-        staging = Path(staging)
-        checkpoint = staging / "indicconformer_stt_multi_hybrid_rnnt_600m.nemo"
-        fetch_indic_nemo(checkpoint)
-        python = env_python(staging, "cpu-exporter", "torch==2.8.0", "torchaudio==2.8.0", "torchvision==0.23.0",
-                            "Cython==3.0.12", "setuptools==78.1.0", "wheel==0.48.0",
-                            torch_backend=None if apple_cpu else "cpu",
-                            python_version="3.12")
-        install = ("uv", "pip", "install", "--python", python)
-        run(*install, "--requirement", exporter / "nemo-requirements.txt")
-        run(*install, "--no-build-isolation", "youtokentome==1.0.6")
-        nemo = staging / "nemo"
-        fetch_source("https://github.com/AI4Bharat/NeMo.git", INDIC_NEMO_CODE_REVISION, nemo)
-        run(*install, "--no-deps", nemo)
-
-        pack = staging / "pack"
-        pack.mkdir()
-        provenance = pack / "source.json"
-        provenance.write_text(json.dumps({
-            "model": "AI4Bharat/IndicConformerASR", "revision": revision, "license": "MIT",
-            "checkpoint": {"url": INDIC_NEMO_URL, "sha256": INDIC_NEMO_SHA256},
-            "exporter": {"repository": "AI4Bharat/NeMo", "revision": INDIC_NEMO_CODE_REVISION},
-        }, indent=2) + "\n", encoding="utf-8")
-        run(python, exporter / "export_public_nemo.py", checkpoint, pack, provenance)
-        if apple_cpu:
-            run(*install, "onnxruntime==1.20.1")
-            prepare_indic_apple_native(python, pack, revision, public_nemo=True)
-            write_config(pack, destination, "cpu", name="indic-conformer-nemo-hi", plugin="indic-conformer",
-                         revision=revision, dtype="fp32", options={"language": "hi", "threads": 4})
-            pack.rename(destination)
-            return
-
-        options = {"encoder": "assets/encoder.onnx", "languages": "hi", "decoders": "ctc", "default_decoder": "ctc",
-                   "threads": 3, "workers": 1, "ctc_fast": False, "frontend_split": False, "pin": "off", "spin": False}
-        lanes = json.loads((ROOT / "config/lanes.json").read_text(encoding="utf-8"))
-        for entry in lanes["entries"]:
-            if entry["model"] == "indic-conformer" and entry["backend"] == "ort-cpu":
-                entry["tier"] = "P"
-                entry["options"] = options
-        (pack / "lanes.json").write_text(json.dumps(lanes, indent=2) + "\n", encoding="utf-8")
-        write_config(pack, destination, "cpu", name="indic-conformer-nemo-hi", plugin="indic-conformer",
-                     revision=revision, dtype="fp32", lanes_json="lanes.json", mode="ort-cpu", options=options)
-        pack.rename(destination)
 
 
 def indic_gguf_pack(backend, destination, precision=None, *, convert=False):
@@ -1027,7 +961,8 @@ def publisher_gguf(model, state, python, staging, source, name, precision):
     float_type = precision in FLOAT_PRECISIONS
     output = staging / (name if precision == "f32" or not float_type else f"f32-{name}")
     run(python, ROOT / "tools/publisher_gguf.py", model, "--assets", assets, "--type", "orig" if float_type else precision,
-        "--output", output, "--converter", converter, "--model-spec", specs / PUBLISHER_SPEC[model],
+        "--output", output, "--converter", converter,
+        *(("--model-spec", specs / PUBLISHER_SPEC[model]) if model in PUBLISHER_SPEC else ()),
         "--work-dir", staging / "stage")
     shutil.rmtree(assets)
     shutil.rmtree(staging / "stage")
@@ -1036,37 +971,17 @@ def publisher_gguf(model, state, python, staging, source, name, precision):
     return output
 
 
-def turbo_clone(backend, destination):
-    state = destination.parents[1] / ".setup"
-    with tempfile.TemporaryDirectory(prefix=".turbo-clone-", dir=destination.parent) as staging:
-        pack = Path(staging) / "pack"
-        files = {f"turbo/onnx-clone/{name}": pack / name for name in TURBO_CLONE_FILES}
-        files.update({f"turbo/onnx-clone/{name}": pack / "onnx-clone" / name for name in TURBO_CLONE_SIDECARS})
-        if not fetch_ready_pack(files):
-            fetch_snapshot(state, "turbo-clone", pack)
-        for filename in TURBO_CLONE_FILES:
-            if not (pack / filename).is_file():
-                raise ValueError(f"Chatterbox Turbo clone pack is missing {filename}")
-        for filename in TURBO_CLONE_SIDECARS:
-            (pack / "onnx-clone" / filename).rename(pack / filename)
-        (pack / "onnx-clone").rmdir()
-        manifest = {"backend": "onnx", "variant": "turbo", "model_id": TURBO_CLONE_REPO,
-                    "sample_rate": 24000, "default_voice": "", "cangjie": "",
-                    "perth_encoder": "perth_encoder.bin", **TURBO_CLONE_GRAPHS}
-        (pack / "chatterboxcpp.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        write_config(pack, destination, backend, name="chatterbox-turbo", revision=TURBO_CLONE_REVISION, dtype="fp32",
-                     default_voice="default", options={"onnx_clone": True, "sentence_streaming": True})
-        pack.rename(destination)
-
-
-def turbo(backend, destination, precision=None, *, convert=False):
+def turbo(backend, destination, precision=None, *, convert=False, clone=False):
     """Default route: one Q8_0 GGUF on every backend. Android, Arm Linux CPUs and Apple Metal run it on the GGML graph
     (plugin chatterbox-turbo-ggml); CUDA, ROCm, x86-64 Linux CPUs and Apple CPU run hand-tuned kernels that read the
     same GGUF tensors (plugin chatterbox-turbo).
 
     The publisher's Perth watermark encoder (resemble-perth, same pin as the publisher) is appended to the GGUF so the
-    plugin watermarks like ChatterboxTurboTTS.generate; every upstream tensor and key is copied unchanged."""
-    precision = precision or "q8_0"
+    plugin watermarks like ChatterboxTurboTTS.generate; every upstream tensor and key is copied unchanged.
+
+    clone adds the voice, speech-token and speaker encoders as a second GGUF, so a request can pass reference audio;
+    that pack runs on the GGML graph (plugin chatterbox-turbo-ggml) with the same Turbo GGUF."""
+    precision = precision or ("f32" if clone else "q8_0")
     with tempfile.TemporaryDirectory(prefix=".turbo-", dir=destination.parent) as staging:
         staging = Path(staging)
         assets, pack = staging / "assets", staging / "pack"
@@ -1090,7 +1005,20 @@ def turbo(backend, destination, precision=None, *, convert=False):
                 source = publisher_gguf("turbo", state, publisher_python(state), staging, "turbo-native",
                                         f"chatterbox-turbo-{precision}.gguf", precision)
             run(python, ROOT / "models/ggml_tts/tools/turbo_gguf_perth.py", source, pack / filename)
-        if backend == "cuda":  # hand-tuned CUDA kernels reading the same GGUF (T3 stays Q8_0 on the device)
+        if clone:
+            encoders = pack / TURBO_CLONE_GGUF
+            published = {f"Chatterbox-Turbo-GGUF/{TURBO_CLONE_GGUF}": encoders}
+            if not convert and ready_pack_available(published):
+                fetch_ready_pack(published)
+            else:
+                state = destination.parents[1] / ".setup"
+                publisher_gguf("turbo-clone", state, publisher_python(state), staging, "turbo-native",
+                               TURBO_CLONE_GGUF, "f32").rename(encoders)
+            cpus = len(os.sched_getaffinity(0)) if sys.platform == "linux" else os.cpu_count() or 4
+            plugin, options = "chatterbox-turbo-ggml", {"threads": min(8, cpus), "sample_rate": 24000,
+                                                        "clone_gguf": str(destination / TURBO_CLONE_GGUF),
+                                                        "sentence_streaming": True}
+        elif backend == "cuda":  # hand-tuned CUDA kernels reading the same GGUF (T3 stays Q8_0 on the device)
             plugin, options = None, {"kv_gib": 0.25, "max_slots": 8, "t3_cublas": 0, "watermark": True}
         elif backend == "rocm":  # hand-tuned HIP kernels reading the same GGUF
             plugin, options = None, {"pack": str(destination / filename), "kv_mb": 192, "max_slots": 8,
@@ -1109,7 +1037,7 @@ def turbo(backend, destination, precision=None, *, convert=False):
                      plugin=plugin, options=options,
                      limits={"max_inflight": 8, "native_formats": ["wav", "pcm"]} if apple_cpu
                      else {"max_inflight": 1} if backend == "rocm"  # this runner hangs with several requests at once
-                     else {"max_inflight": 8} if backend == "cuda" and precision in ("f32", "f16", "q8_0")
+                     else {"max_inflight": 8} if plugin is None and backend == "cuda" and precision in ("f32", "f16", "q8_0")
                      else None if plugin is None else {"native_formats": ["wav", "pcm"]})
         pack.rename(destination)
 
@@ -1703,7 +1631,7 @@ CONVERTERS = {
     "kyutai": (kyutai, ("cpu", "cuda", "rocm")),
     "mithi": (mithi, ("cpu", "cuda", "rocm", "android")),
     "turbo": (turbo, ("cpu", "cuda", "rocm", "metal", "android")),
-    "turbo-clone": (turbo_clone, ("cpu", "cuda")),
+    "turbo-clone": (lambda *args, **kwargs: turbo(*args, clone=True, **kwargs), ("cpu", "cuda")),
     "turbo-native": (turbo_native, ("cpu", "cuda", "rocm", "android")),
     "vieneu": (vieneu, ("cpu", "cuda", "rocm", "android")),
 }
@@ -1855,7 +1783,6 @@ def main():
     parser.add_argument("--assets-only", action="store_true", help="verify and save publisher assets for manual conversion")
     parser.add_argument("--convert", action="store_true", help="use the local conversion recipe")
     parser.add_argument("--multilingual", action="store_true", help="Kokoro FP32 with the Japanese dictionary and eSpeak NG data")
-    parser.add_argument("--public-nemo", action="store_true", help="prepare the public IndicConformer Hindi CTC CPU pack")
     parser.add_argument("--gguf", action="store_true", help="prepare the IndicConformer GGUF pack (ggml backend)")
     parser.add_argument("--whisper-checkpoint", type=Path, help="use the publisher's existing large-v3-turbo.pt file")
     parser.add_argument("--bf16-talker", action="store_true", help="Qwen3-TTS native CPU: the publisher's BF16 talker with F32 arithmetic")
@@ -1871,7 +1798,7 @@ def main():
     if args.precision:
         if args.model in ASR_PRECISION_MODELS and not args.assets_only:
             os.execv(sys.executable, [sys.executable, str(Path(__file__).with_name("get_asr_model.py")), *sys.argv[1:]])
-        if args.model not in PRECISION_RECIPES or args.assets_only or args.public_nemo:
+        if args.model not in PRECISION_RECIPES or args.assets_only:
             parser.error(f"--precision applies to {', '.join(sorted(PRECISION_RECIPES | ASR_PRECISION_MODELS))} packs")
         if args.model == "indic":
             args.gguf = True  # only the GGUF pack has a weight type to choose
@@ -1879,8 +1806,6 @@ def main():
             print("get_model: warning: the audio.cpp Qwen3-TTS talker overflows in F16 on the CPU route; the pack builds, "
                   "its first request returns 503 'Qwen3 TTS sampler has no finite logits' (use bf16, or the -native pack for f16)",
                   file=sys.stderr)
-    if args.public_nemo and (args.model != "indic" or args.backend != "cpu" or args.assets_only):
-        parser.error("--public-nemo requires indic, --backend cpu, and pack conversion")
     if args.whisper_checkpoint and (args.model != "whisper" or args.assets_only):
         parser.error("--whisper-checkpoint requires Whisper pack conversion")
     if args.bf16_talker and (args.model not in QWEN_TTS_NATIVE_VARIANTS or args.backend != "cpu" or args.assets_only):
@@ -1888,10 +1813,8 @@ def main():
     target = "assets" if args.assets_only else args.backend
     if args.bf16_talker:
         target = "cpu-bf16"
-    if args.public_nemo:
-        target = "cpu-nemo"
     if args.gguf:
-        if args.model != "indic" or args.assets_only or args.public_nemo:
+        if args.model != "indic" or args.assets_only:
             parser.error("--gguf requires indic and pack conversion")
         target = f"gguf-{args.backend}"
     if args.precision:
@@ -1903,9 +1826,7 @@ def main():
         if destination.exists() or destination.is_symlink():
             raise ValueError(f"{destination} already exists; choose another --data-dir for a fresh pack")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if args.public_nemo:
-            indic_public_nemo_pack(destination)
-        elif args.gguf:
+        if args.gguf:
             indic_gguf_pack(args.backend, destination, args.precision, convert=args.convert)
         elif args.model in QWEN_TTS_NATIVE_VARIANTS and not args.assets_only:
             qwen_tts_native(args.model, args.backend, destination, args.bf16_talker, args.precision,
@@ -1959,8 +1880,8 @@ def main():
                 ltx(args.backend, destination, args.precision, convert=args.convert)
             elif args.model in GGML_TTS_PACKS and args.convert:
                 ggml_tts_pack(args.model, args.backend, destination, args.precision, convert=True)
-            elif args.model == "turbo":
-                turbo(args.backend, destination, args.precision, convert=args.convert)
+            elif args.model in ("turbo", "turbo-clone"):
+                recipe(args.backend, destination, args.precision, convert=args.convert)
             elif args.precision:
                 recipe(args.backend, destination, args.precision)
             else:

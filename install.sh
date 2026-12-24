@@ -32,6 +32,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 tag=${tag:-${MULTIMODAL_VERSION:-}}
+requested=$backend
 case "$prefix" in /*) ;; *) die 'the install prefix must be an absolute path' 'set MULTIMODAL_PREFIX to a writable directory' ;; esac
 
 arch=$(uname -m)
@@ -81,6 +82,25 @@ case "$system:$arch" in
         backend=metal
         ;;
     *) die 'no prebuilt archive for this OS and architecture' 'see docs/build.md for source builds' 2 ;;
+esac
+
+# Choose before downloading a package that cannot start: CPU archives need glibc 2.36, CUDA and ROCm ones 2.38.
+case "$platform" in
+    linux-*)
+        glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{ print $2 }') || glibc=
+        if [ -n "$glibc" ]; then
+            number=$(printf '%s\n' "$glibc" | awk -F. '{ print $1 * 1000 + $2 }')
+            [ "$number" -ge 2036 ] ||
+                die "this system has glibc $glibc; the Linux packages need 2.36 or newer" 'see docs/build.md for source builds' 2
+            if [ "$number" -lt 2038 ] && [ "$backend" != cpu ]; then
+                [ -z "$requested" ] ||
+                    die "the $backend package needs glibc 2.38; this system has $glibc" 'pass --backend cpu' 2
+                printf 'note: the %s package needs glibc 2.38 and this system has %s: installing the CPU package\n' \
+                    "$backend" "$glibc" >&2
+                backend=cpu
+            fi
+        fi
+        ;;
 esac
 
 # Android has one archive per ABI, named without a backend.

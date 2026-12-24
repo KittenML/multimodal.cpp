@@ -33,11 +33,9 @@
         "Kyutai-TTS-1.6B-GGUF/kyutai_pack.json",
         "Kyutai-TTS-1.6B-GGUF/NOTICE.md",
         "Kyutai-TTS-1.6B-GGUF/kyutai-tts-1.6b-aux.gguf",
-        "Kyutai-TTS-1.6B-GGUF/config.json",
         "Kyutai-TTS-1.6B-GGUF/kyutai-tts-1.6b-bf16.gguf",
         "Kyutai-TTS-1.6B-GGUF/kyutai-tts-1.6b-mimi.gguf",
         "Kyutai-TTS-1.6B-GGUF/kyutai-tts-1.6b-tokenizer.model",
-        "Kyutai-TTS-1.6B-GGUF/release-files.json",
         "Kyutai-TTS-1.6B-GGUF/voices/kyutai-tts-1.6b-voice-0a67.gguf"
       ],
       "memory_gb": 0,
