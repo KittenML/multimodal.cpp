@@ -42,14 +42,13 @@
 
 #include "../../../../core/src/registry/json_lite.h"
 #include "backend.h"
+#include "in_parts.h"
 #include "native_encoder.h"
 #if defined(MM_INDIC_HAS_GGML)
 #include "indic_ggml.h"
 #endif
 #include "sha256.h"
 #include "vc/registry.h"
-#include "vc/split_audio.h"
-#include "vc/transcript.h"
 
 namespace vc::indic {
 namespace {
@@ -295,8 +294,6 @@ class PhoneInstance final : public ModelInstance {
       s = to_float(static_cast<const uint8_t*>(p.audio), p.audio_len, p.input, &job->pcm);
     }
     if (!s.ok()) return s;
-    if ((unsigned long long)job->pcm.size() * 16000ull > (unsigned long long)kMaxSamples * (unsigned long long)job->rate)
-      return Status::Error(MM_ERR_AUDIO_TOO_LONG, "audio longer than the offline limit of this backend", "audio");
     job->closed = true;
     return enqueue(job, true);
   }
@@ -501,29 +498,8 @@ class PhoneInstance final : public ModelInstance {
     asr_.reset();  // frees the weights on the worker (the pool's owner thread)
   }
 
-  // Decoded in one pass, a long recording loses most of its words. A caller that hands over more than the model reports
-  // as its limit (the server does not, a program on the C ABI can) gets it cut at quiet moments, as the server does.
   indic_phone::TranscribeResult decode(const std::vector<float>& pcm, const indic_phone::TranscribeOptions& o) {
-    constexpr size_t kPart = 25 * 16000;
-    if (pcm.size() <= kPart) return asr_->transcribe_f32(pcm.data(), pcm.size(), o);
-    indic_phone::TranscribeResult all;
-    for (const auto& [begin, end] : vc::split_audio(pcm, kPart, 10 * 16000)) {
-      auto r = asr_->transcribe_f32(pcm.data() + begin, end - begin, o);
-      (all.text += vc::joint(all.text, r.text)) += r.text;
-      // A part begins a new word, so that the word list matches the joined text (\xE2\x96\x81 marks one).
-      if (!r.tokens.empty() && r.tokens.front().piece.find("\xE2\x96\x81") == std::string::npos)
-        r.tokens.front().piece.insert(0, "\xE2\x96\x81");
-      const int64_t offset = int64_t(begin) / 1280;  // of the part, in 80 ms encoder frames
-      for (auto& t : r.tokens) all.tokens.push_back({std::move(t.piece), t.f0 + offset, t.f1 + offset});
-      all.frontend_ms += r.frontend_ms;
-      all.encoder_ms += r.encoder_ms;
-      all.decode_ms += r.decode_ms;
-      all.total_ms += r.total_ms;
-      all.frames += r.frames;
-      all.enc_hash ^= r.enc_hash;
-      if (all.language.empty()) all.language = std::move(r.language);
-    }
-    return all;
+    return decode_in_parts(pcm, [&](const float* x, size_t n) { return asr_->transcribe_f32(x, n, o); });
   }
 
   // Partial hypothesis of an open (or just finalized) stream. Local agreement: a word is sent (transcript event with
