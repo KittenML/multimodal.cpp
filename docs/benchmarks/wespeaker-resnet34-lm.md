@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/wespeaker.md)
 
-![Results of WeSpeaker ResNet34-LM on each device, for every engine](wespeaker-resnet34-lm.png)
+![Results of WeSpeaker ResNet34-LM on each device](wespeaker-resnet34-lm.png)
 
 ## All results
 

@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/nemotron-asr.md)
 
-![Results of Nemotron 3.5 ASR on each device, for every engine](nemotron-3-5-asr.png)
+![Results of Nemotron 3.5 ASR on each device](nemotron-3-5-asr.png)
 
 ## All results
 

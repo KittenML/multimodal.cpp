@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/ast.md)
 
-![Results of AST AudioSet on each device, for every engine](ast-audioset.png)
+![Results of AST AudioSet on each device](ast-audioset.png)
 
 ## All results
 
