@@ -68,6 +68,8 @@ function(mm_target target)
     endif()
     if(MM_SANITIZE_FLAGS)
       target_compile_options(${target} PRIVATE ${MM_SANITIZE_FLAGS} -fno-omit-frame-pointer)
+      # GCC sees false "maybe uninitialized" values inside std::regex once the sanitizers change its inlining.
+      target_compile_options(${target} PRIVATE $<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized>)
       target_link_options(${target} PRIVATE ${MM_SANITIZE_FLAGS})
     endif()
   elseif(MSVC)
