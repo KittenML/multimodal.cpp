@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <numbers>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,19 +33,23 @@ inline bool decode_reference_base64(std::string_view input, std::string& bytes) 
 
 constexpr int kResampleHalf = 16;  // input samples on each side that make one output sample
 
+// Filter weight of the input sample `t` samples before the output position: a sinc under a Hann window.
+inline double resample_weight(double t, double cutoff) {
+  constexpr double pi = std::numbers::pi_v<double>;
+  const double s = std::abs(t) < 1e-9 ? 1.0 : std::sin(pi * t * cutoff) / (pi * t * cutoff);
+  return s * (0.5 + 0.5 * std::cos(pi * t / kResampleHalf));
+}
+
 // One output sample of the resampler, at position `x` of `in`.
 inline float resample_at(const std::vector<float>& in, double x, double cutoff) {
   constexpr int half = kResampleHalf;
-  constexpr double pi = std::numbers::pi_v<double>;
   const long c = long(std::floor(x));
   double acc = 0, wsum = 0;
   for (long k = c - half + 1; k <= c + half; ++k) {
     if (k < 0 || k >= long(in.size())) continue;
-    const double t = x - double(k);
-    const double s = std::abs(t) < 1e-9 ? 1.0 : std::sin(pi * t * cutoff) / (pi * t * cutoff);
-    const double w = 0.5 + 0.5 * std::cos(pi * t / half);
-    acc += in[size_t(k)] * s * w;
-    wsum += s * w;
+    const double w = resample_weight(x - double(k), cutoff);
+    acc += in[size_t(k)] * w;
+    wsum += w;
   }
   return float(wsum != 0 ? acc / wsum : 0);
 }
@@ -56,7 +61,31 @@ inline std::vector<float> resample(const std::vector<float>& in, int from, int t
   const size_t n = size_t(std::floor(double(in.size()) * ratio));
   std::vector<float> out(n);
   const double cutoff = std::min(1.0, ratio);
-  for (size_t i = 0; i < n; ++i) out[i] = resample_at(in, double(i) / ratio, cutoff);
+  // Output i sits at input position i*down/up, so only `up` different sets of weights exist: compute each one once,
+  // not std::sin and std::cos for every tap of every sample.
+  const int gcd = std::gcd(from, to), up = to / gcd, down = from / gcd;
+  if (up > 1024) {  // unusual rate pairs, where the table would be large and mostly unused
+    for (size_t i = 0; i < n; ++i) out[i] = resample_at(in, double(i) / ratio, cutoff);
+    return out;
+  }
+  constexpr int taps = 2 * kResampleHalf;
+  std::vector<double> table(size_t(up) * taps);
+  for (int p = 0; p < up; ++p)
+    for (int j = 0; j < taps; ++j)
+      table[size_t(p) * taps + j] = resample_weight(double(p) / up + (kResampleHalf - 1 - j), cutoff);
+  const long long size = static_cast<long long>(in.size());
+  for (size_t i = 0; i < n; ++i) {
+    const long long position = static_cast<long long>(i) * down;
+    const long long first = position / up - kResampleHalf + 1;  // input sample under weight 0
+    const double* w = &table[size_t(position % up) * taps];
+    double acc = 0, wsum = 0;
+    const long long end = std::min<long long>(taps, size - first);  // the ends of the input have fewer samples
+    for (long long j = std::max<long long>(0, -first); j < end; ++j) {
+      acc += in[size_t(first + j)] * w[j];
+      wsum += w[j];
+    }
+    out[i] = float(wsum != 0 ? acc / wsum : 0);
+  }
   return out;
 }
 

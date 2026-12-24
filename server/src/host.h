@@ -153,6 +153,7 @@ std::unique_ptr<Backend> make_qwen_image_21_backend(const std::string& name, con
 #ifdef MM_FLUX_IMAGE_3
 std::unique_ptr<Backend> make_flux_image_3_backend(const std::string& name, const json& cfg, std::string* err);
 std::unique_ptr<Backend> make_flux2_klein_backend(const std::string& name, const json& cfg, std::string* err);
+std::unique_ptr<Backend> make_z_image_backend(const std::string& name, const json& cfg, std::string* err);
 #endif
 #ifdef MM_MINIMAX_H3_IMAGE
 std::unique_ptr<Backend> make_minimax_h3_backend(const std::string& name, const json& cfg, std::string* err);

@@ -8,6 +8,8 @@
 
 | Device | Setup | Engine | Time to finish | Peak memory | Real-time users |
 |---|---|---|---|---|---|
+| Ryzen 9 9950X CPU | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **5.62 s**<br>8.03 s<br>9.15 s | **2.65 GiB**<br>4.14 GiB<br>4.47 GiB | – |
+| Ryzen 9 9950X CPU | 8-bit | Multimodal.cpp<br>audio.cpp | **2.82 s**<br>4.35 s | **1.85 GiB**<br>3.46 GiB | – |
 | Ryzen 5 3600X CPU | 16-bit | Multimodal.cpp<br>audio.cpp | **11.8 s**<br>19.6 s | **2.63 GiB**<br>3.53 GiB | 0<br>0 |
 | NVIDIA RTX 4090 | 32-bit | Multimodal.cpp<br>audio.cpp | – | 3.98 GiB<br>**3.60 GiB** | – |
 | NVIDIA RTX 4090 | 16-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | 844 ms<br>**749 ms**<br>8.63 s | **2.48 GiB**<br>2.95 GiB<br>3.33 GiB | 3<br>**4**<br>0 |

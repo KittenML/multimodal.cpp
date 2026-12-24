@@ -29,14 +29,23 @@ inline int32_t dit_bits(float value) {
   return bits;
 }
 
-// A matmul that writes 16-bit results instead of FP32: F16 for F16 weights, else BF16, the publisher's activation type
-// (the same patch: CUDA, weights of that type).
-inline ggml_tensor* mul_mat_16bit(ggml_context* c, ggml_tensor* weight, ggml_tensor* input) {
+// A matmul that writes `type` results instead of FP32 (the same patch: CUDA).
+inline ggml_tensor* typed_mul_mat(ggml_context* c, ggml_tensor* weight, ggml_tensor* input, ggml_type type) {
   auto* node = ggml_mul_mat(c, weight, input);
-  node->type = weight->type == GGML_TYPE_F16 ? GGML_TYPE_F16 : GGML_TYPE_BF16;
+  node->type = type;
   node->nb[0] = ggml_type_size(node->type);
   for (int d = 1; d < GGML_MAX_DIMS; ++d) node->nb[d] = node->nb[d - 1] * node->ne[d - 1];
   return node;
+}
+
+// F16 results for F16 weights, else BF16, the publisher's activation type.
+inline ggml_tensor* mul_mat_16bit(ggml_context* c, ggml_tensor* weight, ggml_tensor* input) {
+  return typed_mul_mat(c, weight, input, weight->type == GGML_TYPE_F16 ? GGML_TYPE_F16 : GGML_TYPE_BF16);
+}
+
+// BF16 results for BF16 weights, and for F16 weights on the F16-sum kernel.
+inline ggml_tensor* bfloat16_mul_mat(ggml_context* c, ggml_tensor* weight, ggml_tensor* input) {
+  return typed_mul_mat(c, weight, input, GGML_TYPE_BF16);
 }
 
 }  // namespace vc::media

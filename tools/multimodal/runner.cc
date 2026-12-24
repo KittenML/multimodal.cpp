@@ -812,7 +812,7 @@ RunnerHandle start_runner(const std::string& runner, const fs::path& config, con
         }
         const auto result = health.Get("/health");
         if (result && result->status == 200 && runner_alive(handle)) return handle;
-        std::this_thread::sleep_for(50ms);
+        std::this_thread::sleep_for(5ms);  // a small model loads in well under a second; 50 ms here shows in that
     }
     if (cancelled()) throw RunnerError("interrupted", handle.log_path);
     auto message = runner_log_error(handle.log_path);

@@ -7,6 +7,7 @@
 
 #include <ggml-backend.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
@@ -46,7 +47,9 @@ class VaeGraph {
   }
 
   ggml_tensor* decode(ggml_tensor* latent) const {
-    auto* hidden = convolution(convolution(fused_ ? channels_first(latent) : latent, "post_quant_conv"), "decoder.conv_in");
+    if (fused_) latent = channels_first(latent);
+    if (weights_.count("post_quant_conv.weight")) latent = convolution(latent, "post_quant_conv");  // FLUX.1 VAEs have none
+    auto* hidden = convolution(latent, "decoder.conv_in");
     hidden = middle(hidden, "decoder");
     for (int level = 0; level < 4; ++level) {
       const auto block = "decoder.up_blocks." + std::to_string(level);
@@ -54,7 +57,9 @@ class VaeGraph {
         hidden = residual(hidden, block + ".resnets." + std::to_string(layer));
       const auto up = block + ".upsamplers.0.conv";
       if (level < 3)
-        hidden = fused_ ? upsampling_convolution(hidden, up)
+        hidden = !fused_ ? convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), up)
+            : weights_.count("post_quant_conv.weight") ? upsampling_convolution(hidden, up)
+            : fused_convolution(stage(hidden, "", false, GGML_TYPE_F16, 1, 1, 2), up);  // FLUX.1-style VAEs
                         : convolution(ggml_upscale(context_, hidden, 2, GGML_SCALE_MODE_NEAREST), up);
     }
     return output(hidden, "decoder", true);
@@ -73,10 +78,10 @@ class VaeGraph {
     return ggml_cont(context_, ggml_permute(context_, tensor, 2, 0, 1, 3));
   }
 
-  // One pass over a [channels, width, height] map (dit_ops.h): group norm unless the name is empty, SiLU and a zero
-  // border. F16 output is what the fused convolution reads; FP32 has no border.
-  ggml_tensor* stage(ggml_tensor* input, const std::string& norm, bool silu, ggml_type type, int before = 0,
-                     int after = 0) const {
+  // One pass over a [channels, width, height] map (dit_ops.h): group norm unless the name is empty, SiLU, 2x nearest
+  // upsampling and a zero border. F16 output is what the fused convolution reads; FP32 has no border or upsampling.
+  ggml_tensor* stage(ggml_tensor* input, const std::string& norm, bool silu, ggml_type type, int before = 0, int after = 0,
+                     int up = 1) const {
     std::vector<ggml_tensor*> inputs{input};
     if (!norm.empty()) {
       const int64_t parts = (input->ne[1] * input->ne[2] + 511) / 512;  // the kernel's chunks of 512 pixels
@@ -84,8 +89,8 @@ class VaeGraph {
       inputs.insert(inputs.end(), {weights_.at(norm + ".weight"), weights_.at(norm + ".bias"), stats});
     }
     return dit_op(context_, "ggml_internal_dit_stage", type,
-                  {input->ne[0], input->ne[1] + before + after, input->ne[2] + before + after}, inputs,
-                  {before, after, 1, silu});
+                  {input->ne[0], input->ne[1] * up + before + after, input->ne[2] * up + before + after}, inputs,
+                  {before, after, up, silu});
   }
 
   // Implicit GEMM convolution of a staged input on tensor cores; the bias and a shortcut are added as it writes BF16
@@ -206,10 +211,11 @@ class VaeGraph {
       if (fused_) ggml_prec_set_acc(result, GGML_PREC_BF16);
       return result;
     };
-    // Queries go in parts of at most 2^28 scores (1 GiB): a 2048 picture has 65536 of them and of the keys, 16 GiB in
-    // one matrix. Up to 16384 it is one product, as before.
-    const auto count = query->ne[1];
-    const auto part = std::min(count, (int64_t{1} << 28) / count);
+    // Queries go in parts: of at most 2^28 scores (1 GiB; a 2048 picture has 65536 queries and keys, 16 GiB in one
+    // matrix), and 4096 at a time for FLUX.1-style VAEs (no quantization convolutions): CUDA flash attention has no
+    // kernel for a 512-wide head.
+    const int64_t count = query->ne[1];
+    const auto part = std::min<int64_t>(count, weights_.count("post_quant_conv.weight") ? (int64_t{1} << 28) / count : 4096);
     auto* values = ggml_cont(context_, ggml_transpose(context_, value));
     ggml_tensor* attended = nullptr;
     for (int64_t start = 0; start < count; start += part) {
@@ -258,7 +264,7 @@ struct FluxImage3Vae::Storage {
 };
 
 FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backend* backend, bool direct_decode, bool direct_encode,
-                             bool fused)
+                             bool fused, bool decoder_only)
     : storage_(std::make_unique<Storage>()), direct_decode_(direct_decode), direct_encode_(direct_encode), fused_(fused) {
   storage_->float16_sums = has_fast_f16_sums(backend);
   MiniMaxH3Weights checkpoint_weights(checkpoint);
@@ -277,7 +283,9 @@ FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backe
     if (storage_->weights.at(name + ".norm1.weight")->ne[0] != storage_->weights.at(name + ".norm2.weight")->ne[0])
       add(name + ".conv_shortcut");
   };
+  decoder_only = decoder_only || !checkpoint_weights.contains("encoder.conv_in.weight");
   for (const std::string module : {"encoder", "decoder"}) {
+    if (decoder_only && module == "encoder") continue;
     add(module + ".conv_in");
     add(module + ".conv_out");
     add(module + ".conv_norm_out");
@@ -294,8 +302,8 @@ FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backe
       if (level < 3) add(block + (encoder ? ".downsamplers.0.conv" : ".upsamplers.0.conv"));
     }
   }
-  add("quant_conv");
-  add("post_quant_conv");
+  // FLUX.2 VAEs have quantization convolutions, FLUX.1 VAEs (Z-Image, decode only) do not.
+  if (checkpoint_weights.contains("post_quant_conv.weight")) add("quant_conv"), add("post_quant_conv");
   storage_->buffer.reset(ggml_backend_alloc_ctx_tensors(storage_->context.get(), backend));
   if (!storage_->buffer) throw std::runtime_error("FLUX VAE weight allocation failed");
   ggml_backend_buffer_set_usage(storage_->buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -303,6 +311,8 @@ FluxImage3Vae::FluxImage3Vae(const std::filesystem::path& checkpoint, ggml_backe
 }
 
 FluxImage3Vae::~FluxImage3Vae() = default;
+
+void FluxImage3Vae::float16_sums(bool on) { storage_->float16_sums = on; }
 
 ggml_tensor* FluxImage3Vae::encode(ggml_context* context, ggml_tensor* pixels, ggml_cgraph* graph) const {
   if (pixels->type != GGML_TYPE_F32 || pixels->ne[2] != 3 || pixels->ne[3] != 1 ||
@@ -312,8 +322,9 @@ ggml_tensor* FluxImage3Vae::encode(ggml_context* context, ggml_tensor* pixels, g
 }
 
 ggml_tensor* FluxImage3Vae::decode(ggml_context* context, ggml_tensor* latent, ggml_cgraph* graph) const {
-  if (latent->type != GGML_TYPE_F32 || latent->ne[2] != 32 || latent->ne[3] != 1)
-    throw std::invalid_argument("FLUX VAE needs one FP32 latent with 32 channels");
+  const auto channels = storage_->weights.at("decoder.conv_in.weight")->ne[2];
+  if (latent->type != GGML_TYPE_F32 || latent->ne[2] != channels || latent->ne[3] != 1)
+    throw std::invalid_argument("FLUX VAE needs one FP32 latent with the decoder's channels");
   return VaeGraph(context, storage_->weights, direct_decode_, storage_->float16_sums, fused_, graph).decode(latent);
 }
 

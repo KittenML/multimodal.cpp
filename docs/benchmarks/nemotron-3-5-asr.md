@@ -18,7 +18,7 @@
 | Galaxy S25 | 32-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.22 s**<br>2.99 s<br>4.36 s | **2.49 GiB**<br>2.63 GiB<br>3.07 GiB | **7**<br>3<br>1 | **3.4 s**<br>5.9 s<br>6.0 s |
 | Galaxy S25 | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **1.13 s**<br>1.55 s<br>3.96 s | **1.29 GiB**<br>1.49 GiB<br>1.87 GiB | 7<br>7<br>1 | **1.6 s**<br>3.0 s<br>4.5 s |
 | Galaxy S25 | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | 14.5 s<br>**12.8 s**<br>21.9 s | **1.29 GiB**<br>1.59 GiB<br>1.87 GiB | 0<br>0<br>0 | **10.2 s**<br>14.9 s<br>23.4 s |
-| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **907 ms**<br>1.52 s<br>2.43 s | **828 MiB**<br>1.13 GiB<br>1.26 GiB | **8**<br>7<br>2 | **1.0 s**<br>2.4 s<br>2.5 s |
+| Galaxy S25 | 8-bit | Multimodal.cpp<br>audio.cpp<br>NeMo-⁠Speech.cpp | **907 ms**<br>1.52 s<br>2.43 s | **828 MiB**<br>1.13 GiB<br>1.26 GiB | **11**<br>7<br>2 | **1.0 s**<br>2.4 s<br>2.5 s |
 | iPhone 17 Pro | 32-bit | Multimodal.cpp<br>audio.cpp | **378 ms**<br>436 ms | **2.52 GiB**<br>2.87 GiB | 32<br>**33** | **3.4 s**<br>4.6 s |
 | iPhone 17 Pro | 16-bit, F16 | Multimodal.cpp<br>audio.cpp | 321 ms<br>**305 ms** | **1.32 GiB**<br>1.68 GiB | 36<br>**51** | **2.2 s**<br>2.4 s |
 | iPhone 17 Pro | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp | 340 ms<br>**316 ms** | **1.32 GiB**<br>1.78 GiB | 35<br>**41** | **2.5 s**<br>2.6 s |

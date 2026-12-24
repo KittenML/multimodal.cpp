@@ -510,7 +510,7 @@ index 0000000..9a2a79d
 +        float4 v[HEADS_AT_ONCE];
 +#pragma unroll
 +        for (int h = 0; h < HEADS_AT_ONCE; ++h) {
-+            v[h] = ((const float4 *) (X + token * p.x2 + (first + h) * p.x1))[lane];
++            v[h] = ((const float4 *) (X + token * p.x2 + min(first + h, p.heads - 1) * p.x1))[lane];
 +        }
 +#pragma unroll
 +        for (int h = 0; h < HEADS_AT_ONCE; ++h) {
@@ -532,7 +532,7 @@ index 0000000..9a2a79d
 +                     __builtin_fmaf(x2, c[1], -(x3 * s[1])), __builtin_fmaf(x3, c[1], x2 * s[1])};
 +            }
 +            asm volatile("" : "+v"(y));
-+            ((vec<T, 4> *) (Y + ((int64_t) token * p.heads + first + h) * HEAD_DIM))[lane] = __builtin_convertvector(y, vec<T, 4>);
++            if (first + h < p.heads) ((vec<T, 4> *) (Y + ((int64_t) token * p.heads + first + h) * HEAD_DIM))[lane] = __builtin_convertvector(y, vec<T, 4>);
 +        }
 +    }
 +#else
@@ -1060,7 +1060,7 @@ index 0000000..9a2a79d
 +    ggml_tensor *       last = cgraph->nodes[end];
 +    rotary_params p = {(int) x->ne[2], (int) x->ne[1], (int64_t) (x->nb[1] / sizeof(float)), (int64_t) (x->nb[2] / sizeof(float)), 0, (const float *) scale->data, {}, {}, {}, {}, nullptr};
 +    memcpy(&p.eps, norm->op_params, sizeof(float));
-+    if (scaled->src[0] != norm || x->type != GGML_TYPE_F32 || x->ne[0] != HEAD_DIM || x->ne[1] % HEADS_AT_ONCE != 0 || x->ne[3] != 1 || !aligned_rows(x) ||
++    if (scaled->src[0] != norm || x->type != GGML_TYPE_F32 || x->ne[0] != HEAD_DIM || x->ne[3] != 1 || !aligned_rows(x) ||
 +            scale->type != GGML_TYPE_F32 || ggml_nelements(scale) != HEAD_DIM || !ggml_is_contiguous(scale) || (uintptr_t) scale->data % 16 != 0 ||
 +            last->type != GGML_TYPE_F32 || !ggml_is_contiguous(last) || overlap(scale, last) || !match_rotations(cgraph, i, last, p)) {
 +        return 0;

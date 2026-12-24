@@ -1389,7 +1389,7 @@ index 0000000..438df49
 +void ggml_cuda_dit_conv(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 +void ggml_cuda_dit_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index a234af0..454dfc0 100644
+index ac317ae..74f8f71 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
 @@ -1924,9 +1924,13 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
@@ -1432,7 +1432,20 @@ index a234af0..454dfc0 100644
          const to_fp32_cuda_t to_fp32_cuda = ggml_get_to_fp32_cuda(traits::ggml_type_val);
          to_fp32_cuda(dst_temp.get(), dst_ddf, ne_dst, main_stream);
      }
-@@ -4683,7 +4694,13 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -2243,6 +2254,12 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
+     // Therefore, in such cases use cuBLAS.
+     const bool bad_padding_clear = ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE
+         && ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) && src0->view_src;
++    // F16 weights with BF16 in and out: the F16-sum kernel, which reads and writes BF16 itself
++    if (dst->type == GGML_TYPE_BF16 && ggml_cuda_should_use_mmh(src0, src1, dst, ggml_cuda_info().devices[ctx.device].cc)) {
++        ggml_cuda_mul_mat_h(ctx, src0, src1, dst);
++        return false;
++    }
++
+     // MMVQ, MMQ and MMVF (BF16 and FP8 weights) also read a BF16 src1, MMF only an F32 src1
+     if (bad_padding_clear || (src1->type != GGML_TYPE_F32 && src1->type != GGML_TYPE_BF16) || dst->type != GGML_TYPE_F32) {
+         ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
+@@ -4695,7 +4712,13 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
          case GGML_OP_TOP_K_MASK:
              return op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32;
          case GGML_OP_CUSTOM:
@@ -1475,3 +1488,88 @@ index 428a4a8..84b2e0c 100644
  };
  
  static const ggml_cuda_internal_op * ggml_cuda_internal_op_find(const ggml_tensor * op) {
+diff --git a/src/ggml-cuda/mmh.cu b/src/ggml-cuda/mmh.cu
+index 24c0377..f2f6a2b 100644
+--- a/src/ggml-cuda/mmh.cu
++++ b/src/ggml-cuda/mmh.cu
+@@ -7,6 +7,9 @@
+ #include <algorithm>
+ #include <climits>
+ #include <cmath>
++#ifndef GGML_USE_HIP
++#include <cuda_bf16.h>
++#endif // GGML_USE_HIP
+ 
+ // The tensor cores of the consumer GPUs of the Ampere, Ada and Blackwell generations finish twice as many products per
+ // clock with F16 sums as with F32 sums, which is what cuBLAS uses for BF16 and for F16 with F32 output. The kernel here
+@@ -36,8 +39,10 @@ bool ggml_cuda_device_has_fast_f16_sums(const int cc) {
+ }
+ 
+ bool ggml_cuda_should_use_mmh(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, const int cc) {
++    // src1 and dst are both F32, or both BF16: then the activations are never widened in memory
+     return ggml_cuda_device_has_fast_f16_sums(cc) && ggml_prec_get_acc(dst) == GGML_PREC_F16 &&
+-        src0->type == GGML_TYPE_F16 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        src0->type == GGML_TYPE_F16 && (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16) &&
++        dst->type == src1->type &&
+         ggml_is_matrix(src0) && ggml_is_matrix(src1) && src0->ne[0] % MMH_TILE_K == 0 && src0->ne[0] <= MMH_NARROW_MAX &&
+         ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_is_contiguous(dst);
+ }
+@@ -45,10 +50,10 @@ bool ggml_cuda_should_use_mmh(const ggml_tensor * src0, const ggml_tensor * src1
+ #ifndef GGML_USE_HIP
+ 
+ // What src1 is made from: itself, the SwiGLU silu(src)*gate, or the norm of src times the row gate.
+-enum mmh_input { MMH_AS_IS, MMH_GLU, MMH_NORM };
++enum mmh_input { MMH_AS_IS, MMH_GLU, MMH_NORM, MMH_BF16_ROWS };
+ // What becomes of the product: itself, itself as F16, silu(itself)*(the product of other weights), residual + itself*(row gate),
+ // residual + (earlier product + itself)*gate, or the channels of a picture, one after the other.
+-enum mmh_output { MMH_PRODUCT, MMH_HALF, MMH_PAIR, MMH_RESIDUAL, MMH_UPDATE, MMH_PICTURE };
++enum mmh_output { MMH_PRODUCT, MMH_HALF, MMH_PAIR, MMH_RESIDUAL, MMH_UPDATE, MMH_PICTURE, MMH_BF16 };
+ 
+ // The weights of a product and, for a pair, those of the other factor. int8 rows have a scale each.
+ struct mmh_weights {
+@@ -75,6 +80,11 @@ struct mmh_window {
+ 
+ template <mmh_input INPUT>
+ static __device__ __forceinline__ float4 mmh_read(const float * src, const float * gate, const int i) {
++    if (INPUT == MMH_BF16_ROWS) {  // src points at BF16 values; a BF16 value is the upper half of an FP32 one
++        const uint2 h = *(const uint2 *) ((const uint16_t *) src + i);
++        return make_float4(__uint_as_float(h.x << 16), __uint_as_float(h.x & 0xffff0000u),
++                           __uint_as_float(h.y << 16), __uint_as_float(h.y & 0xffff0000u));
++    }
+     float4 v = *(const float4 *) (src + i);
+     if (INPUT == MMH_GLU) {
+         const float4 g = *(const float4 *) (gate + i);
+@@ -393,6 +403,8 @@ static __global__ __launch_bounds__(MMH_THREADS(ROWS0), 1) void mmh(const mmh_we
+                     }
+                     if (OUTPUT == MMH_HALF) {
+                         ((ggml_half *) dst)[at] = __float2half(value);
++                    } else if (OUTPUT == MMH_BF16) {
++                        ((nv_bfloat16 *) dst)[at] = __float2bfloat16(value);
+                     } else {
+                         ((float *) dst)[at] = value;
+                     }
+@@ -591,11 +603,14 @@ static void mmh_run(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, c
+                 (ggml_get_op_params_i32(fusion.glu, 1) ? x_data : g_data) += ne00;
+             }
+             mmh_narrow_launch<MMH_GLU>(ctx, x, x_data, g, g_data, narrow, ne00, ne11, 0.0f);
++        } else if (src1->type == GGML_TYPE_BF16) {
++            mmh_narrow_launch<MMH_BF16_ROWS>(ctx, src1, (const float *) src1->data, nullptr, nullptr, narrow, ne00, ne11, 0.0f);
+         } else {
+             mmh_narrow_launch<MMH_AS_IS>(ctx, src1, (const float *) src1->data, nullptr, nullptr, narrow, ne00, ne11, 0.0f);
+         }
+     }
+-    const auto launch = fusion.other ? mmh_launch<MMH_PAIR, ggml_half> : fusion.earlier ? mmh_launch<MMH_UPDATE, ggml_half> : fusion.residual ? mmh_launch<MMH_RESIDUAL, ggml_half> : fusion.half ? mmh_launch<MMH_HALF, ggml_half> : mmh_launch<MMH_PRODUCT, ggml_half>;
++    const auto launch = src1->type == GGML_TYPE_BF16 ? mmh_launch<MMH_BF16, ggml_half> :  // never fused
++        fusion.other ? mmh_launch<MMH_PAIR, ggml_half> : fusion.earlier ? mmh_launch<MMH_UPDATE, ggml_half> : fusion.residual ? mmh_launch<MMH_RESIDUAL, ggml_half> : fusion.half ? mmh_launch<MMH_HALF, ggml_half> : mmh_launch<MMH_PRODUCT, ggml_half>;
+     launch(ctx, {src0->data, fusion.other ? fusion.other->data : nullptr}, (const ggml_half *) narrow, mmh_scales((ggml_half *) narrow, ne00, ne11), dst,
+         fusion.residual ? (const float *) fusion.residual->data : nullptr, {fusion.gate ? (const float *) fusion.gate->data : nullptr, nullptr,
+         fusion.gate && fusion.gate->ne[1] > 1 ? fusion.gate->nb[1]/sizeof(float) : 0, fusion.earlier ? (const float *) fusion.earlier->data : nullptr}, ne00, src0->ne[1], ne11, {});
+@@ -648,7 +663,7 @@ struct mmh_graph {
+         return x + ggml_nbytes(a) <= y || y + ggml_nbytes(b) <= x;
+     }
+     bool product(const int i) const {
+-        return is(i, GGML_OP_MUL_MAT) && !ggml_get_src_scale(node(i), 0) &&
++        return is(i, GGML_OP_MUL_MAT) && !ggml_get_src_scale(node(i), 0) && node(i)->type == GGML_TYPE_F32 &&  // fusions read FP32
+             ggml_cuda_should_use_mmh(node(i)->src[0], node(i)->src[1], node(i), ggml_cuda_info().devices[ctx.device].cc);
+     }
+ 

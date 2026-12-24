@@ -790,7 +790,9 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
     for (const auto& [key, max] : std::array<std::pair<const char*, double>, 2>{{{"guidance_scale", 100}, {"fps", 120}}}) {
       if (!body.contains(key)) continue;
       const auto& value = body[key];
-      if (!value.is_number() || !(value.get<double>() > 0 && value.get<double>() <= max))
+      // An image's guidance 0 turns guidance off (distilled models' own default); backends that need guidance refuse it.
+      const bool off = task == "image" && std::string_view(key) == "guidance_scale" && value == 0;
+      if (!value.is_number() || !(off || (value.get<double>() > 0 && value.get<double>() <= max)))
         return send_error(invalid(key, "expected a supported positive number"));
       p.settings[key] = value.get<double>();
     }
@@ -813,6 +815,8 @@ void HttpSession::generate_media(std::string_view task, bool requires_reference)
       p.settings["boxes"] = boxes;
     }
     if (task == "image" && body.contains("sigmas") && !body.at("sigmas").is_null()) p.settings["sigmas"] = body.at("sigmas");  // checked by the backend
+    for (const char* field : {"cfg_normalization", "cfg_truncation", "max_sequence_length", "publisher_precision"})  // checked by the backend
+      if (task == "image" && body.contains(field) && !body.at(field).is_null()) p.settings[field] = body.at(field);
     if (task == "image" && body.contains("prompt_upsampling")) {
       if (!body.at("prompt_upsampling").is_boolean()) return send_error(invalid("prompt_upsampling", "expected true or false"));
       p.settings["prompt_upsampling"] = body.at("prompt_upsampling");

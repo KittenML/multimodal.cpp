@@ -396,6 +396,8 @@ void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::fu
 bool MiniMaxH3Weights::mapped(const MiniMaxH3Weight& source) const { return mapping_->mapped(source); }
 MiniMaxH3Weights::~MiniMaxH3Weights() = default;
 
+bool MiniMaxH3Weights::contains(std::string_view name) const { return mapping_->tensors.count(name) != 0; }
+
 const MiniMaxH3Weight& MiniMaxH3Weights::at(std::string_view name) const {
   auto found = mapping_->tensors.find(name);
   if (found == mapping_->tensors.end()) throw std::runtime_error("missing MiniMax-H3 tensor " + std::string(name));
