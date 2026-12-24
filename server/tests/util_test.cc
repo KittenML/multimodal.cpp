@@ -131,7 +131,7 @@ static void edge_mp4_test() {
 // The FMA kernels must also give the bytes of one FMA per depth step in order, whatever the thread count.
 static void cpu_gemm_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tokens) {
   using vc::media::CpuGemm;
-  const int64_t depth = 523, outputs = 37, batch = 2;
+  const int64_t depth = ggml_is_quantized(type) ? 768 : 523, outputs = 37, batch = 2;  // quantised rows: whole blocks
   ggml_backend_t cpu = ggml_backend_cpu_init();
   ggml_backend_cpu_set_n_threads(cpu, 3);
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
@@ -151,6 +151,10 @@ static void cpu_gemm_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tok
     ggml_fp32_to_fp16_row(wv.data(), narrow.data(), int64_t(narrow.size()));
     ggml_fp16_to_fp32_row(narrow.data(), wv.data(), int64_t(wv.size()));
     ggml_backend_tensor_set(w, narrow.data(), 0, ggml_nbytes(w));
+  } else if (ggml_is_quantized(type)) {  // the kernels must read the values of ggml's own dequantisation
+    ggml_quantize_chunk(type, wv.data(), w->data, 0, outputs * batch, depth, nullptr);
+    for (int64_t row = 0; row < outputs * batch; ++row)
+      ggml_get_type_traits(type)->to_float(static_cast<const char*>(w->data) + row * w->nb[1], &wv[size_t(row * depth)], depth);
   } else {
     ggml_backend_tensor_set(w, wv.data(), 0, ggml_nbytes(w));
   }
@@ -261,20 +265,29 @@ static void cpu_conv_test(vc::media::CpuGemm kernel, ggml_type type, int side, i
   ggml_backend_free(cpu);
 }
 
-// BF16 activations: the product of the rounded input, to FP32 accuracy.
-static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, int64_t tokens) {
-  const int64_t depth = 2592, outputs = 64;
+static double as_bf16(double value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16(float(value))); }
+
+// BF16 activations: the product of the rounded input, to FP32 accuracy. Quantised weights are rounded too.
+static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, ggml_type type, int64_t tokens) {
+  const int64_t depth = ggml_is_quantized(type) ? 2560 : 2592, outputs = 64;  // quantised rows: whole blocks
   ggml_backend_t cpu = ggml_backend_cpu_init();
   ggml_context* inputs = ggml_init({4 * ggml_tensor_overhead(), nullptr, true});
-  auto* w = ggml_new_tensor_2d(inputs, GGML_TYPE_BF16, depth, outputs);
+  auto* w = ggml_new_tensor_2d(inputs, type, depth, outputs);
   auto* x = ggml_new_tensor_2d(inputs, GGML_TYPE_F32, depth, tokens);
   auto* buffer = ggml_backend_alloc_ctx_tensors(inputs, cpu);
   std::vector<float> wv(depth * outputs), xv(depth * tokens);
   std::vector<ggml_bf16_t> rounded(xv.size());
   for (size_t i = 0; i < wv.size(); ++i) wv[i] = std::sin(0.37f * float(i));
   for (size_t i = 0; i < xv.size(); ++i) xv[i] = std::cos(0.11f * float(i));
-  ggml_fp32_to_bf16_row(wv.data(), static_cast<ggml_bf16_t*>(w->data), int64_t(wv.size()));
-  ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(w->data), wv.data(), int64_t(wv.size()));
+  if (type == GGML_TYPE_BF16) {
+    ggml_fp32_to_bf16_row(wv.data(), static_cast<ggml_bf16_t*>(w->data), int64_t(wv.size()));
+    ggml_bf16_to_fp32_row(static_cast<const ggml_bf16_t*>(w->data), wv.data(), int64_t(wv.size()));
+  } else {
+    ggml_quantize_chunk(type, wv.data(), w->data, 0, outputs, depth, nullptr);
+    for (int64_t row = 0; row < outputs; ++row)
+      ggml_get_type_traits(type)->to_float(static_cast<const char*>(w->data) + row * w->nb[1], &wv[size_t(row * depth)], depth);
+    for (auto& value : wv) value = float(as_bf16(value));
+  }
   ggml_backend_tensor_set(x, xv.data(), 0, ggml_nbytes(x));
   ggml_fp32_to_bf16_row(xv.data(), rounded.data(), int64_t(xv.size()));
   ggml_bf16_to_fp32_row(rounded.data(), xv.data(), int64_t(xv.size()));
@@ -300,8 +313,6 @@ static void cpu_gemm_rounded_test(vc::media::CpuGemm kernel, int64_t tokens) {
   ggml_free(inputs);
   ggml_backend_free(cpu);
 }
-
-static double as_bf16(double value) { return ggml_bf16_to_fp32(ggml_fp32_to_bf16(float(value))); }
 
 // Attention against a double reference, with an optional cached prefix and an additive mask. In BF16 arithmetic the inputs
 // and the probabilities are rounded; a probability next to a rounding boundary can go either way.
@@ -565,7 +576,7 @@ static void cpu_gemm_tests() {
     for (const bool silu : {false, true}) cpu_image_norm_test(group, silu);
   for (const auto rounding : {CpuHeadRounding::none, CpuHeadRounding::ends, CpuHeadRounding::steps}) cpu_rotary_test(rounding);
   for (const auto kernel : vc::media::cpu_gemm_kernels()) {
-    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16})
+    for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K})
       for (const int64_t tokens : {2, 13, 45}) cpu_gemm_test(kernel, type, tokens);
     cpu_gemm_packed_weight_test(kernel);
     for (const auto type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_F16}) {
@@ -580,7 +591,10 @@ static void cpu_gemm_tests() {
       for (const auto type : {GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K}) cpu_fused_test(kernel, type, bfloat);
     }
     for (const auto type : {GGML_TYPE_F32, GGML_TYPE_F16}) cpu_fused_test(kernel, type, false);
-    for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, tokens);
+    for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, GGML_TYPE_BF16, tokens);
+    if (vc::media::cpu_gemm_rounds(kernel))
+      for (const auto type : {GGML_TYPE_Q8_0, GGML_TYPE_Q4_K})
+        for (const int64_t tokens : {2, 45}) cpu_gemm_rounded_test(kernel, type, tokens);
   }
 }
 #endif

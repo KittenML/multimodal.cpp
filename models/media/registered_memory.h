@@ -21,6 +21,12 @@ inline bool is_cuda(ggml_backend_dev_t device) {
   return registry && std::strcmp(ggml_backend_reg_name(registry), "CUDA") == 0;
 }
 
+// ggml's HIP backend. Like CUDA, it takes copies to the GPU from several threads at once.
+inline bool is_rocm(ggml_backend_dev_t device) {
+  auto* registry = device ? ggml_backend_dev_backend_reg(device) : nullptr;
+  return registry && std::strcmp(ggml_backend_reg_name(registry), "ROCm") == 0;
+}
+
 // Page-locked host memory for weights that are streamed to an NVIDIA GPU, made in the fast order: ordinary memory first,
 // filled by as many threads as the caller likes, then locked in one call. The driver's own allocator (ggml's host buffer
 // type) took 4 to 8 s for 6.5 GB under WSL2, this under 1 s. The copy speed to the GPU is the same.
