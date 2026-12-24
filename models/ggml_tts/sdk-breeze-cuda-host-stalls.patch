@@ -1,3 +1,4 @@
+The ggml-cuda hunk drops a debug line that ggml prints for each replay of a graph by its uid: with slices, several per frame.
 --- a/src/models/breeze_tts/generator.cpp
 +++ b/src/models/breeze_tts/generator.cpp
 @@ -18,6 +18,8 @@
@@ -16,8 +17,8 @@
 +// The fused depth graph (4,505 CUDA nodes per frame) is launched as slices.
 +// Each slice has its own graph uid, so the CUDA backend replays its captured
 +// CUDA graph without re-comparing all 4,505 nodes on the host first, and the
-+// GPU runs slice i while the host launches slice i + 1 (the host gap before
-+// the depth graph fell from 2.2 to 1.25 ms per frame on an RTX 4090). Same
++// GPU runs slice i while the host launches slice i + 1. 1,024 nodes is as fast
++// as 256 on an RTX 4090 and records 5 CUDA graphs instead of 18. Same
 +// nodes, order and stream: bit-identical PCM. MM_BREEZE_DEPTH_GRAPH_SLICE sets
 +// the slice size for A/B runs (0 = one launch, the previous behaviour).
 +int64_t depth_graph_slice_nodes(core::BackendType backend_type) {
@@ -27,7 +28,7 @@
 +    if (const auto * value = std::getenv("MM_BREEZE_DEPTH_GRAPH_SLICE")) {
 +        return std::max<int64_t>(0, std::strtoll(value, nullptr, 10));
 +    }
-+    return 256;
++    return 1024;
 +}
 +
  bool gpu_bf16_capable(core::BackendType backend_type) {
@@ -253,3 +254,13 @@
                  decode_backbone(embedded, use_cfg, cond, uncond, backbone_cond_decode_ms, backbone_uncond_decode_ms);
              }
          });
+--- a/external/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/external/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -3610,7 +3610,6 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
+ 
+     if (cgraph->uid != 0 &&
+         cgraph->uid == graph->uid) {
+-        GGML_LOG_DEBUG("CUDA Graph id %zu reused\n", cgraph->uid);
+         GGML_ASSERT((int)graph->node_props.size() == cgraph->n_nodes);
+         return false;
+     }
