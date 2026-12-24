@@ -1049,7 +1049,7 @@ json parse_params(const Model& model, const std::vector<Assignment>& options) {
   return result;
 }
 
-std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs) {
+std::string prepare_inputs(const Model& model, const CliOptions& options, json& inputs, bool* live) {
   auto add = [&](const std::string& role, const std::string& value) {
     if (!model.inputs.contains(role)) usage("input role '" + role + "' is not supported by " + model.id, input_roles_hint(model));
     std::error_code error;
@@ -1079,6 +1079,10 @@ std::string prepare_inputs(const Model& model, const CliOptions& options, json& 
        (!options.has_positional && model.kind == "speech" && !inputs.contains(role) && stdin_piped()));
   if (from_stdin) {
     if (inputs.contains(role)) usage("input role '" + role + "' already has a file", input_roles_hint(model));
+    if (live && model.kind == "speech" && options.play && !options.json) {
+      *live = true;
+      return {};
+    }
     auto text = read_stdin();
     if (model.kind != "speech") {  // the caller checks speech text, which may also come from a file
       if (text.find_first_not_of(" \t\r\n\f\v") == std::string::npos)
