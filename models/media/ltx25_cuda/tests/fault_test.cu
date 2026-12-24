@@ -99,6 +99,13 @@ static cublasStatus_t test_matmul(Args... args) {
     if (!capturing(st)) hold(st, 7);
     return now_fails("cublasLtMatmul") ? CUBLAS_STATUS_INTERNAL_ERROR : cublasLtMatmul(args...);
 }
+static size_t card_size = 0;  // what the card says it holds, 0 for the truth
+static cudaError_t test_mem_info(size_t* free, size_t* total) {
+    const cudaError_t e = cudaMemGetInfo(free, total);
+    if (!e && card_size) *total = card_size;
+    return e;
+}
+#define cudaMemGetInfo test_mem_info
 #define cudaMalloc test_malloc
 #define cudaMemcpyAsync test_copy
 #define cudaMemsetAsync test_memset
@@ -148,6 +155,18 @@ int main(int argc, char** argv) {
     const size_t at_start = free_bytes();
     ltx25_dit* e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
     if (!e) return printf("open: %s\n", error), 2;
+    if (ltx25_dit_weights(e) == GGML_TYPE_BF16) {
+        printf("BF16 is read again in every step on 30 GiB or more, or under a limit below the card\n");
+        using Case = std::tuple<int, int, int>;  // card GiB, limit GiB, streams
+        for (auto [card, limit, streams] : std::vector<Case>{{24, 0, 0}, {24, 1000, 0}, {24, 20, 1}, {32, 0, 1}, {32, 1000, 1}}) {
+            card_size = size_t(card) << 30;
+            ltx25_dit* d = ltx25_dit_open(argv[1], 0, size_t(limit) << 30, error, sizeof error);
+            printf("    %d GiB card, %d GiB limit: %d\n", card, limit, d ? ltx25_dit_for_small_cards(d) : -1);
+            expect(d && ltx25_dit_for_small_cards(d) == streams, "wrong");
+            ltx25_dit_close(d);
+        }
+        card_size = 0;
+    }
     int whole = 1;  // the first clip fails on a card that cannot hold every block: most checks need that
     size_t spike = 0;  // how far ltx25_dit_begin went below the free memory it left
     auto clip = [&](float shift, std::vector<float>& out) {
@@ -326,9 +345,9 @@ int main(int argc, char** argv) {
     ltx25_dit_make_room(e, size_t(9) << 30);
     clean(before);
     for (int part : {3, 1}) {
-        if (!ltx25_dit_for_small_cards(e)) break;
         ltx25_dit_close(e);
         e = ltx25_dit_open(argv[1], 0, weights * part / 4, error, sizeof error);
+        if (!e || !ltx25_dit_for_small_cards(e)) continue;
         printf("%d/4 of the weights' memory: the other blocks are read again in every pass\n", part);
         whole = 1;
         expect(e && clip(0, got) == 2, "a clip that needs every block was not refused");
@@ -344,7 +363,7 @@ int main(int argc, char** argv) {
     }
     ltx25_dit_close(e);
     e = ltx25_dit_open(argv[1], 0, 0, error, sizeof error);
-    if (e && ltx25_dit_weights(e) == GGML_TYPE_BF16) {
+    if (e && ltx25_dit_weights(e) == GGML_TYPE_BF16 && ltx25_dit_for_small_cards(e)) {
         printf("another program holds memory, then leaves: blocks read again are not kept\n");
         void* theirs = nullptr;
         expect(cudaMalloc(&theirs, free_bytes() - weights * 3 / 4) == cudaSuccess, "cannot take the memory");

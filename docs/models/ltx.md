@@ -169,31 +169,32 @@ curl -fsS http://127.0.0.1:8000/v1/clips \
 
 Q8_0 is the default on CPU, CUDA, and ROCm, with an estimated 30 GB memory budget. Q4_K used about 17 GB of device memory on ROCm. See `multimodal show ltx-2.5` for the precisions available on your device. See [Build from source](../build.md#development-builds) for development builds.
 
-On CUDA, `ltx-2.5:bf16` keeps its whole denoiser on the card with about 38 GB of free device memory, for example on a card with 48 GB. On a smaller card part of the weights streams during every step. With our own denoiser (see below) a clip of 49 frames at 768x448 with a new prompt then takes 73 to 78 s on an RTX 4090 with an i9-12900K, and 24 s on an RTX 5090 with a Core Ultra 9 285K. Q8_0 is still faster on the RTX 4090. On RTX 30 cards, on Windows and under WSL2, a `bf16` clip on a smaller card takes minutes and Q8_0 is faster, so keep Q8_0 there.
+On CUDA, `ltx-2.5:bf16` keeps its whole denoiser on the card with about 38 GB of free device memory, for example on a card with 48 GB. On a smaller card part of the weights streams during every step. A clip of 49 frames at 768x448 with a new prompt then takes 24 s on an RTX 5090 with a Core Ultra 9 285K, and 81 to 84 s on an RTX 4090 with an i9-12900K (53 s with `--offload 20GB`, see below). Q8_0 is still faster on the RTX 4090. On RTX 30 cards, on Windows and under WSL2, a `bf16` clip on a smaller card takes minutes and Q8_0 is faster, so keep Q8_0 there.
 
 On NVIDIA cards with compute capability 8.9, 9.0 or 12.0 (for example RTX 40, RTX 50, L40S, H100 and RTX PRO 6000), `ltx-2.5:q8_0` and `ltx-2.5:bf16` run the denoiser on our own CUDA kernels. `q8_0` needs the whole denoiser and the clip to fit in free memory, about 21 GB at 768x448 and 49 frames. `bf16` does not (see below). Other `q8_0` and `bf16` requests run on edge-dit.cpp's denoiser, and the server log names the reason:
 
 - Requests with a last-frame image or with input audio.
-- Servers started with `--offload`, when edge-dit.cpp's denoiser fits in that budget. It then stays loaded between clips, for example `q8_0` with `--offload auto` on 32 GB. For our denoiser, leave `--offload` out, except with `bf16` on a card that cannot hold it (see below).
+- Servers started with `--offload`, when edge-dit.cpp's denoiser fits in that budget. It then stays loaded between clips, for example `q8_0` with `--offload auto` on 32 GB. For our denoiser, leave `--offload` out, except with `bf16` on a card under 30 GiB (see below).
+- `bf16` on a card under 30 GiB without `--offload SIZE` (see below).
 - With `q8_0`, very large clips, from an estimated 20,000 video tokens (width/32 x height/32 x latent frames). They need more than the 23.3 GiB that `q8_0` may use by default, unless the card can hold every part (see below).
 
 Under native Linux, `ltx-2.5:q4_k` runs on our own kernels too, on compute capability 8.6, 8.9 and 12.0 (for example RTX 3060, RTX 4090 and RTX 5090). It does not need room for the whole denoiser. If not every block fits, the server keeps the denoiser's weights and buffers within 4 GB and reads the other blocks from the model file in every step, while the card computes. Larger clips read every block in every step and need more than 4 GB for their buffers. On an RTX 3060 12 GB, a clip of 49 frames at 768x448 takes about 87 s instead of 163 s. The peak of the whole clip, about 5 GB, comes from the text encoder or the video decode, not from the denoiser. `--offload 3GB` gives the denoiser less than 4 GB.
 
-If not every block of `bf16` fits, our denoiser keeps as many blocks as its share of the card allows and reads the others from the model file in every step, while the card computes. The clip is the same, byte for byte, as with every block on the card.
+If not every block of `bf16` fits, our denoiser can keep as many blocks as its share of the card allows and read the others from the model file in every step, while the card computes. The clip is the same, byte for byte, as with every block on the card. On cards with 30 GiB or more, for example an RTX 5090, this is the default. On a smaller card set `--offload SIZE`, below the card's memory (`--offload auto` does not turn it on). It is not the default there because one image-to-video run on an RTX 4090 took more than twice as long as on edge-dit.cpp's denoiser: if your clips take minutes with it, leave `--offload` out.
 
-- By default the share is 5 GiB, for example on an RTX 4090. A clip that loads the text encoder onto the card in one piece, as a new prompt does on an RTX 5090 with nothing else running, needs that memory anyway, and the denoiser uses as much, about 24 GB. A repeated prompt does not load the text encoder and gets 5 GiB. On that RTX 5090 it then takes 35 s instead of 24 s with `ltx-2.5:bf16`, and 20 s instead of 14 s with `ltx-2.5-distilled:bf16`.
-- `--offload SIZE` gives LTX that much of the card instead. More makes `bf16` faster, because every block on the card is one less to read in every step. Use a SIZE below the card's memory: with a SIZE at or above it the share stays as by default.
+- By default, on a card with 30 GiB or more, the share is 5 GiB. A clip that loads the text encoder onto the card in one piece, as a new prompt does on an RTX 5090 with nothing else running, needs that memory anyway, and the denoiser uses as much, about 24 GB. A repeated prompt does not load the text encoder and gets 5 GiB. On that RTX 5090 it then takes 35 s instead of 24 s with `ltx-2.5:bf16`, and 20 s instead of 14 s with `ltx-2.5-distilled:bf16`.
+- `--offload SIZE` gives LTX that much of the card instead. More makes `bf16` faster, because every block on the card is one less to read in every step. Use a SIZE below the card's memory: with a SIZE at or above it everything stays as by default.
 
   `ltx-2.5:bf16`, 768x448, 49 frames. Peak card memory, then seconds per clip with a new and with a repeated prompt:
 
   | | RTX 4090, i9-12900K | RTX 5090, Core Ultra 9 285K |
   |---|---|---|
-  | default | 6.1 GB; 73 to 78 s, 69 s | 25.5 GB; 24 s, 35 s |
+  | default | 6.4 GB; 81 to 84 s, 75 s (edge-dit.cpp's denoiser) | 25.5 GB; 24 s, 35 s |
   | `--offload 12GB` | 10.7 GB; 65 s, 58 s | 10.9 GB; 31 s, 29 s |
   | `--offload 16GB` | 15.7 GB; 60 s, 52 s | 15.9 GB; 28 s, 26 s |
   | `--offload 20GB` | 18.8 GB; 53 s, 47 s | 19.0 GB; 25 s, 24 s |
 
-- The blocks come from the operating system's file cache. If they do not fit there, they come from the disk in every step, and a clip takes minutes: then use `q8_0`. In tests, 42 GB of available system memory (`free -h`) was enough by default, and 30 GB with `--offload 20GB`.
+- The blocks come from the operating system's file cache. If they do not fit there, they come from the disk in every step, and a clip takes minutes: then use `q8_0`. In tests, 21 GB of available system memory (`free -h`) was enough on an RTX 5090 by default, and 30 GB on an RTX 4090 with `--offload 20GB`.
 
 On cards with 12 or 16 GB, run `ltx-2.5:q4_k` without `--offload`. `--offload auto` works too, but can be slower: with 15 GB free on an RTX 5090, a clip took 17 s with it and 14 s without.
 

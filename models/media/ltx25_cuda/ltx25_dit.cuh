@@ -1006,6 +1006,7 @@ class Dit {
     int ready_ = 0;     // so many blocks are on the device
     size_t limit_;      // of the caller, 0 for none
     int type_ = 0;      // of the first block's matrices: Q8_0, BF16, Q4_K or Q5_K
+    bool reread_bf16_ = false;  // streams() for BF16
     // All types but Q8_0 on CUDA: when the weights do not fit, the matrices of kBlocks - streamed_ blocks are read again
     // in every pass, each into one of two buffers while the blocks before it run.
     int streamed_ = kBlocks;
@@ -1107,6 +1108,13 @@ class Dit {
 #endif
         type_ = find("transformer_blocks.0.attn1.to_q.weight").type;
         if (bf16_weights()) blas_.open();
+#ifndef __HIP__
+        // Without a limit below the card (--offload SIZE), BF16 is read again in every step only on 30 GiB or more: on an
+        // RTX 4090 image-to-video has once taken over twice as long, cause unknown. Smaller cards use edge-dit.
+        size_t free, card;
+        LTX_CK(cudaMemGetInfo(&free, &card));
+        reread_bf16_ = card >= size_t{30} << 30 || (limit_ && limit_ < card);
+#endif
         Pool all;  // sizes only; also finds a missing tensor or a wrong type before the first clip
         all.plan = true;
         load_outer(all);
@@ -1170,7 +1178,7 @@ class Dit {
 #ifdef __HIP__
         return true;
 #else
-        return type_ != GGML_TYPE_Q8_0;  // rewritten in tiles when it is loaded
+        return type_ != GGML_TYPE_Q8_0 && (!bf16_weights() || reread_bf16_);  // Q8_0 is rewritten in tiles when loaded
 #endif
     }
     void make_room(size_t others) {
