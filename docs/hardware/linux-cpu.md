@@ -75,9 +75,17 @@ Time to finish one request. Peak memory, real-time users and how we measured are
 | AST AudioSet | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>PyTorch | **381 ms**<br>1.48 s<br>402 ms |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, F16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **219 ms**<br>1.42 s<br>1.42 s |
 | AST AudioSet | EPYC 9575F CPU | 16-bit, BF16 | Multimodal.cpp<br>audio.cpp<br>PyTorch | **154 ms**<br>1.05 s<br>179 ms |
+| WeSpeaker ResNet34-LM | EPYC 9V74 CPU | 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **67.3 ms**<br>838 ms<br>127 ms<br>458 ms |
+| WeSpeaker ResNet34-LM | EPYC 9V74 CPU | 30 s clip, 32-bit | Multimodal.cpp<br>audio.cpp<br>ONNX Runtime<br>PyTorch | **129 ms**<br>1.57 s<br>222 ms<br>895 ms |
+| WeSpeaker ResNet34-LM | EPYC 9V74 CPU | 16-bit | Multimodal.cpp<br>PyTorch | **45.6 ms**<br>495 ms |
+| WeSpeaker ResNet34-LM | EPYC 9V74 CPU | 30 s clip, 16-bit | Multimodal.cpp<br>PyTorch | **79.9 ms**<br>861 ms |
 | MiniMax-H3-Image | EPYC CPU, 64 cores | 1024x1024, 16-bit | Multimodal.cpp<br>PyTorch | **186 s**<br>830 s |
 | Qwen Image 2.1 | Xeon 8573C CPU, 4 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **12.3 s**<br>113 s<br>16.2 s |
 | Qwen Image 2.1 | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **17.0 s**<br>41.1 s<br>17.4 s |
 | FLUX.3 Klein | EPYC 9V45 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **16.8 s**<br>28.4 s<br>18.2 s |
+| Z-Image Turbo | EPYC 9V74 CPU, 8 cores | 256x256, 32-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **41.7 s**<br>56.9 s<br>58.1 s |
+| Z-Image Turbo | EPYC 9V74 CPU, 8 cores | 256x256, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **21.6 s**<br>38.5 s<br>24.8 s |
+| Z-Image Turbo | EPYC 9V74 CPU, 8 cores | 256x256, 8-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **23.5 s**<br>39.7 s<br>34.3 s |
+| Z-Image Turbo | EPYC 9V74 CPU, 8 cores | 256x256, 4-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp<br>PyTorch | **18.0 s**<br>19.4 s<br>53.1 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, 16-bit | Multimodal.cpp<br>PyTorch | **52.2 s**<br>257 s |
 | Wan2.2 TI2V-5B | Xeon E5-2673 v3 CPU | tiny test clip, repeat request, 16-bit | Multimodal.cpp<br>stable-⁠diffusion.cpp | 42.6 s<br>**25.8 s** |

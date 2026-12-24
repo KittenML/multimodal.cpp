@@ -40,6 +40,12 @@ Open a model for its chart and exact numbers on every device.
 |---|---|---|---|---|---|
 | [AST AudioSet](benchmarks/ast-audioset.md) | RTX 4090 | RX 7900 XTX | EPYC 9V74, EPYC 9575F | M6 Mac CPU, M6 Mac GPU | iPhone 17 Pro, Galaxy S25 |
 
+### Speaker embedding
+
+| Model | NVIDIA | AMD | CPU | Mac | Phones |
+|---|---|---|---|---|---|
+| [WeSpeaker ResNet34-LM](benchmarks/wespeaker-resnet34-lm.md) | RTX 4090 | – | EPYC 9V74 | – | – |
+
 ### Images
 
 | Model | NVIDIA | AMD | CPU | Mac | Phones |
@@ -47,6 +53,7 @@ Open a model for its chart and exact numbers on every device.
 | [MiniMax-H3-Image](benchmarks/minimax-h3-image.md) | RTX 5090, RTX 4090 | – | EPYC | – | – |
 | [Qwen Image 2.1](benchmarks/qwen-image-2-1.md) | RTX 5090, RTX 4090 | RX 7900 XTX, RX 9070 XT | Xeon 8573C, EPYC 9V45 | M6 Mac CPU, M6 Mac GPU | – |
 | [FLUX.3 Klein](benchmarks/flux-3-klein.md) | RTX 5090, RTX 4090 | RX 7900 XTX, RX 9070 XT | EPYC 9V45 | M6 Mac CPU, M6 Mac GPU | Galaxy S25 |
+| [Z-Image Turbo](benchmarks/z-image-turbo.md) | RTX 4090 | RX 7900 XTX | EPYC 9V74 | – | – |
 
 ### Video
 
@@ -62,8 +69,8 @@ Open a model for its chart and exact numbers on every device.
 ## How we measured
 
 - **Setup**: every engine in a row runs the same model with the same input on the same device model, at the precision shown.
-- **Quality**: we transcribe speech back and compare transcripts, images and clips with a reference. An engine that failed the check has no number, unless every engine compared with it failed. The precision shown is that of the model weights; an engine may run parts in lower precision if its output passes the same check.
-- **Time to finish**: one request from one user. p95 for speech, transcription and sound; median or p95 for images and video, always the same for every engine in a row.
+- **Quality**: we transcribe speech back and compare transcripts, embeddings, images and clips with a reference. An engine that failed the check has no number, unless every engine compared with it failed. The precision shown is that of the model weights; an engine may run parts in lower precision if its output passes the same check.
+- **Time to finish**: one request from one user. p95 for speech, transcription, sound and speaker embedding; median or p95 for images and video, always the same for every engine in a row.
 - **Peak memory**: graphics memory on NVIDIA and AMD, the app's memory elsewhere.
 - **Real-time users**: the most users served at once while audio and video finish faster than they play, and images within 30 seconds. 2+ means 2 or more, <8 fewer than 8, 0 not even one.
 - **Cold start**: from starting the server to the first image or clip.
