@@ -772,8 +772,15 @@ void Model::step(std::span<const int> active, int32_t* tokens) {
     states = std::max(states, p.slots[s].states);
   }
   if (position >= p.max_positions) throw std::runtime_error("Moonshine transcript is too long");
-  p.grow(position + 1, states, highest + 1);
-  const int B = std::min(power_of_two(highest + 1), p.slot_cap);
+  int batch = highest + 1;
+#ifdef __ANDROID__
+  // ggml's CPU backend runs one row and several rows through different code (llamafile is skipped below two rows, and
+  // flash attention splits one query's keys across threads), which round differently. With quantised weights that can
+  // flip a near-tied token, so a recording's words depended on what else was being decoded. Never decode one row.
+  if (ggml_is_quantized(p.decoder.front().q->type)) batch = std::max(batch, 2);
+#endif
+  p.grow(position + 1, states, batch);
+  const int B = std::min(power_of_two(batch), p.slot_cap);
   const int length = std::min(round_up(position + 1, 32), p.length_cap);
   const int T = std::min(round_up(states, 64), p.states_cap);
   Graph& g = p.step_graph;
