@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/indicconformer.md)
 
-![Results of IndicConformer 600M on each device, for every engine](indicconformer-600m.png)
+![Results of IndicConformer 600M on each device](indicconformer-600m.png)
 
 ## All results
 

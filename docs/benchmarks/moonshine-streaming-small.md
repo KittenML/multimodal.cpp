@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/moonshine.md)
 
-![Results of Moonshine Streaming Small on each device, for every engine](moonshine-streaming-small.png)
+![Results of Moonshine Streaming Small on each device](moonshine-streaming-small.png)
 
 ## All results
 

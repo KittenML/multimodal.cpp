@@ -2,7 +2,7 @@
 
 [All benchmarks](../benchmarks.md) · [How we measured](../benchmarks.md#how-we-measured) · [Run this model](../models/kokoro.md)
 
-![Results of Kokoro on each device, for every engine](kokoro.png)
+![Results of Kokoro on each device](kokoro.png)
 
 ## All results
 
