@@ -1501,8 +1501,11 @@ ForwardRequest map_request(const httplib::Request& request, const Model& model, 
     if (asr) {
         if (!request.is_multipart_form_data())
             invalid_proxy_input("transcription requires multipart/form-data", "send model and file as form fields");
-        if (const auto file = request.files.find("file"); file == request.files.end() || file->second.content.empty())
+        const auto file = request.files.find("file");
+        if (file == request.files.end())
             invalid_proxy_input("an audio file is required", "send the audio upload in the file form field");
+        if (file->second.content.empty())
+            invalid_proxy_input("the audio file is empty", "send the audio upload in the file form field");
         httplib::MultipartFormDataItems form;
         const httplib::MultipartFormData* recording = nullptr;
         for (const auto& [key, field] : request.files) {

@@ -73,8 +73,9 @@ def main(executable, published_catalog=None, backend="cpu"):
              f"did you mean {name}? See: multimodal list --all")
             for typed, name in (("Qwen3-TTS-Custom", "qwen3-tts-custom"), ("qwen3-tts-cutsom", "qwen3-tts-custom"))
         ),
-        (
-            ["run", "zzzz", "hello", "--device", "cpu"], 2, "no model named 'zzzz'", "see: multimodal list --all",
+        *(
+            (["run", typed, "hello", "--device", "cpu"], 2, f"no model named '{typed}'", "see: multimodal list --all")
+            for typed in ("zzzz", "x" * 100)
         ),
         (
             ["serve", "--models", "qwen3-tts-custom:f32"],

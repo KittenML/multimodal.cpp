@@ -508,6 +508,14 @@ int run_model(const Catalog& catalog, const CliOptions& options, const fs::path&
       throw CliError(1, "several images cannot go to standard output", "pass -o FILE, and each image gets a number");
     if (options.play && (model->kind != "speech" || format != "wav" || output == "-"))
       throw CliError(1, "--play needs speech in a .wav file", "leave out --stream, and use -o with a name that ends in .wav");
+    // Several recordings only: "-o subtitles/.srt" names a folder to fill. Made here, after the request was checked.
+    if (const auto folder = utf8_path(output).parent_path(); kept && !folder.empty()) {
+      std::error_code error;
+      fs::create_directories(folder, error);
+      if (error)
+        throw CliError(1, "could not make the folder '" + utf8(folder) + "' (" + error.message() + ")",
+                       "choose a writable path with -o");
+    }
     try {
       for (int index = 0; index < options.count; ++index) probe_output(numbered_output(output, index));
     } catch (const std::exception& ex) {
@@ -987,13 +995,6 @@ int run_recordings(const Catalog& catalog, CliOptions options, const fs::path& h
 #endif
     if (!places.insert(place).second)
       throw CliError(1, "two recordings would be written to '" + outputs.back() + "'", "transcribe them in separate runs");
-  }
-  if (files && output.has_parent_path()) {  // "-o subtitles/.srt" names a folder to fill
-    std::error_code error;
-    fs::create_directories(output.parent_path(), error);
-    if (error)
-      throw CliError(1, "could not make the folder '" + utf8(output.parent_path()) + "' (" + error.message() + ")",
-                     "choose a writable path with -o");
   }
   RunnerHandle runner;
   int first_error = 0;

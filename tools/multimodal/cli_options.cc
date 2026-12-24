@@ -1032,16 +1032,19 @@ std::string model_hint(const Catalog& catalog, std::string_view query) {
       if (fits(model->id)) matches.push_back(model->id);
     }
   };
-  if (typed == "qwen3-tts" && catalog.find("qwen3-tts-custom")) {
+  if ((typed == "qwen3-tts" || typed == "qwen-tts") && catalog.find("qwen3-tts-custom")) {
     matches = {"qwen3-tts-custom", "qwen3-tts-base"};
   } else if (!typed.empty()) {
     add([&](const std::string& id) { return id.starts_with(typed); });
-    // A typing slip: the closest names, at most two letters away.
-    for (std::size_t far = 0; matches.empty() && far <= 2 && typed.size() > 3; ++far)
+    // A typing slip: the closest names, one letter away, or two in a longer name. No model name is long, and a
+    // request to the server may send megabytes, so a long one is not compared.
+    const std::size_t slips = typed.size() < 4 || typed.size() > 64 ? 0 : typed.size() < 6 ? 1 : 2;
+    for (std::size_t far = 0; matches.empty() && slips && far <= slips; ++far)
       add([&](const std::string& id) { return edits(typed, id) <= far; });
-    // A longer name of the same family, such as whisper-large.
-    const auto family = typed.substr(0, typed.find('-') + 1);
-    if (matches.empty() && family.size() > 4) add([&](const std::string& id) { return id.starts_with(family); });
+    // Another name of the same family, such as whisper-large: the longest part before a dash that some model shares.
+    for (auto dash = typed.rfind('-'); matches.empty() && dash != std::string::npos && dash >= 4;
+         dash = typed.rfind('-', dash - 1))
+      add([&](const std::string& id) { return id.starts_with(std::string_view(typed).substr(0, dash + 1)); });
   }
   return matches.empty() ? "see: multimodal list --all"
                          : "did you mean " + joined(matches, " or ") + "? See: multimodal list --all";

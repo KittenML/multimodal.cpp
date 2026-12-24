@@ -275,6 +275,6 @@ curl -sS -w '\nHTTP %{http_code}\n' http://127.0.0.1:8000/v1/models/unknown
 ```
 
 ```text
-{"error":{"code":"model_not_found","hint":"see: multimodal list","message":"no model named 'unknown'"}}
+{"error":{"code":"model_not_found","hint":"see: multimodal list --all","message":"no model named 'unknown'"}}
 HTTP 404
 ```
