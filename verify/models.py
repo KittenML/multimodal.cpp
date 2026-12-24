@@ -49,10 +49,15 @@ def judge_words(expected, heard, limit):
     return error <= limit, f"{error:.0%} of words wrong: {heard.strip()[:80]}"
 
 
+def sounds_right(expected, seconds, loudness):
+    """Not silent, and about as long as the words take."""
+    count = len(expected.split())
+    return loudness > 0.005 and 0.15 * count < seconds < 1.2 * count
+
+
 def judge_speech(expected, heard, seconds, loudness):
     ok, note = judge_words(expected, heard, 0.25)
-    count = len(expected.split())
-    return ok and loudness > 0.005 and 0.15 * count < seconds < 1.2 * count, f"{seconds:.1f} s of sound, {note}"
+    return ok and sounds_right(expected, seconds, loudness), f"{seconds:.1f} s of sound, {note}"
 
 
 def judge_frame(frame):
@@ -202,6 +207,8 @@ class Checker:
 
         def spoken(path, text, spoken_language):
             seconds, loudness = wav(path)
+            if not sounds_right(text, seconds, loudness):  # before Whisper: a broken file must not look like its fault
+                return False, f"{seconds:.1f} s of sound at loudness {loudness:.3f}: silent or the wrong length"
             return judge_speech(text, self.heard(path, spoken_language), seconds, loudness)
 
         if "similarity" in manifest.get("params", {}):  # speaker embeddings
@@ -308,6 +315,12 @@ def check_model(checker, spec, out):
         for task in sorted(set(manifest["tasks"]) - {name for name, _, _ in tasks}):
             out("NOT CHECKED", mid, tag, task, 0, "no check for this task yet")
         for task, arguments, judge in tasks:
+            given = [arguments[i + 1].split("=", 1)[1] for i, a in enumerate(arguments) if a == "--in"]
+            if not all(Path(path).exists() for path in given):
+                out("NOT RUN", mid, tag, task, 0, "its input was never made: see the row above")
+                continue
+            if "-o" in arguments:  # a file left by an earlier run with --keep must not be judged as this one's
+                Path(arguments[arguments.index("-o") + 1]).unlink(missing_ok=True)
             logs = checker.work / f"{mid}@{tag}" / f"san-{task}"
             prefix = []
             if args.memcheck:
