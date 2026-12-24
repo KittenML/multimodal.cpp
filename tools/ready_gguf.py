@@ -109,8 +109,11 @@ def release_revision(filename):
 
 def fetch_gguf(repository, revision, filename, destination, checksum):
     """Stream a pinned file and verify its SHA-256 before exposing it to the engine."""
-    if (repository != _RELEASE.get("repository") and (mirrored := _RELEASE_PATHS_BY_HASH.get(checksum))
-            and mirrored not in _RELEASE_PACKED):
+    if repository != _RELEASE.get("repository") and (mirrored := _RELEASE_PATHS_BY_HASH.get(checksum)):
+        if mirrored in _RELEASE_PACKED:  # only inside a pack here, and the publisher's copy may need an account
+            with tempfile.TemporaryDirectory(prefix=".ready-pack-") as scratch:
+                _fetch_release_file(mirrored, destination, Path(scratch), {})
+            return
         repository, revision, filename = _RELEASE["repository"], release_revision(mirrored), mirrored
     terminal = sys.stderr.isatty()
     if terminal:

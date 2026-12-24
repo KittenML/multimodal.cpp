@@ -1247,7 +1247,9 @@ std::size_t remove_files(const fs::path& files_dir, const std::vector<std::strin
       fs::remove(files_dir / ".verified" / file);
       if (regular_file(path) && fs::remove(path)) ++removed;
       if (regular_file(partial)) fs::remove(partial);
-      if (const auto pack = packed_in(file); !pack.empty()) {  // left by an interrupted pull
+      // A pack left by an interrupted pull; other models can share it, and may be downloading it now.
+      if (const auto pack = packed_in(file);
+          !pack.empty() && std::ranges::none_of(kept, [&](const auto& other) { return packed_in(other) == pack; })) {
         fs::remove(files_dir / pack);
         fs::remove(partial_path(files_dir / pack));
       }
