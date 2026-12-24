@@ -95,7 +95,16 @@
     "VieNeu-TTS-v3-Turbo-GGUF/rocm/tokenizer.json": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
     "VieNeu-TTS-v3-Turbo-GGUF/rocm/vieneu-hip.gguf": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
     "VieNeu-TTS-v3-Turbo-GGUF/sea_g2p.bin": "e8bb203b28c6eb2880fa68faf66046eccc781eb1",
-    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645"
+    "VieNeu-TTS-v3-Turbo-GGUF/vieneu-tts-v3-turbo-files.gguf": "d7bae03e5d123adfa18865a11a24d213ab8eb645",
+    "Z-Image-Turbo-GGUF/LICENSE.md": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "Z-Image-Turbo-GGUF/NOTICE-text-encoder.txt": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "Z-Image-Turbo-GGUF/z-image-turbo-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "Z-Image-Turbo-GGUF/z-image-turbo-f16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "Z-Image-Turbo-GGUF/z-image-turbo-f32.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "Z-Image-Turbo-GGUF/z-image-turbo-q4_k.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "Z-Image-Turbo-GGUF/z-image-turbo-q8_0.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "Z-Image-Turbo-GGUF/z-image-turbo-text-encoder-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac",
+    "Z-Image-Turbo-GGUF/z-image-turbo-vae-bf16.gguf": "7a62d51d881a27bc609776f28c2859f51e0f10ac"
   },
   "sha256": {
     ".gitattributes": "3b0757d08c03977c65eac477dd83be13846598ea4bbf77c668df07e6e4ce4eeb",
