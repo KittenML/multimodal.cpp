@@ -964,18 +964,25 @@ class Instance final : public vc::ModelInstance {
         if (stopping_ || queue_.empty()) return nullptr;
         job = std::move(queue_.front());
         queue_.pop_front();
+        active_ = &job;  // cancel() and shutdown() reach it here until it joins running_
       }
       const uint64_t id = job.id;
       try {
+        SpeechRequest request = speech_request_of(job);
+        std::unique_lock lock(mutex_);
+        active_ = nullptr;
         if (job.cancellation == MM_OK && !(job.deadline > 0 && vc::monotonic_ns() >= job.deadline)) {
-          SpeechRequest request = speech_request_of(job);
           speech_request* raw = request.get();
-          std::lock_guard lock(mutex_);
           running_.emplace(raw, Running{std::move(job), std::move(request)});
           return raw;
         }
+        lock.unlock();
         finish(job, job.cancellation, Status::Ok(), {}, {});
       } catch (const std::exception& error) {
+        {
+          std::lock_guard lock(mutex_);
+          active_ = nullptr;
+        }
         publish_done(id, Status::Error(MM_ERR_TRANSCRIPTION_FAILED, error.what()));
       }
     }
