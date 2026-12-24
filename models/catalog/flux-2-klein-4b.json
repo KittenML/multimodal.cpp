@@ -515,12 +515,9 @@
     "q4_k": {
       "backends": [
         "cuda",
-        "rocm",
-        "metal"
+        "rocm"
       ],
-      "default_on": [
-        "metal"
-      ],
+      "default_on": [],
       "files": [
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-q4_k.gguf",
         "FLUX.2-Klein-4B-GGUF/flux-2-klein-4b-text-encoder-bf16.gguf",
@@ -550,11 +547,6 @@
           "rocm": {
             "options": {
               "device": "ROCm0"
-            }
-          },
-          "metal": {
-            "options": {
-              "device": "MTL0"
             }
           }
         }

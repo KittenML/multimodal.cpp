@@ -13,7 +13,7 @@ multimodal serve
 
 The HTTP examples use `jq` to extract PNGs.
 
-On a CPU (`multimodal serve --device cpu`, x86-64 or Apple Silicon) BF16 takes about 13 GiB of memory; `q8_0` takes less.
+On an x86-64 Linux CPU (`multimodal serve --device cpu`) BF16 takes about 13 GiB of memory; `q8_0` takes less.
 
 On a GPU the default keeps the whole model in device memory: up to 15.5 GiB at 1024x1024, so use a 24 GB card. With `--offload auto` (or the server options `stream_text` and `pin_text_weights`) the text encoder stays in system memory and the peak is about 9.3 GiB, for about 0.4 s more per image on an NVIDIA L4.
 
@@ -79,7 +79,7 @@ Every precision changes the image transformer only; the text encoder and VAE sta
 | `q2_k` | Broken: distorted faces and misspelt text. |
 
 ROCm is supported for `bf16`, `f16`, `q8_0` and `q4_k` on gfx1100 cards such as the Radeon RX 7900 XTX.
-CPUs run `bf16` and `q8_0`. Apple Silicon GPUs run `q4_k`, their default, because BF16 does not fit a 16 GB Mac.
+x86-64 Linux CPUs run `bf16` and `q8_0`.
 
 ## Benchmarks
 
@@ -87,7 +87,6 @@ The [benchmark page](../benchmarks/flux-2-klein.md) times `multimodal serve` fro
 
 - NVIDIA: start every engine with `NVIDIA_TF32_OVERRIDE=0`, so no engine computes FP32 matmuls in TF32.
 - x86-64 CPU: `taskset -c 0-7 multimodal serve --device cpu` (8 physical cores; the server uses that many threads).
-- Apple Silicon: `multimodal serve` for the GPU, `multimodal pull flux2:q8_0 --device cpu` and `multimodal serve --device cpu` for the CPU.
 
 ## Conversion
 
