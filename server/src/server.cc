@@ -1048,6 +1048,14 @@ void HttpSession::transcriptions() {
                                           "similarity must be true or false and needs response_format json", "control"));
       similarity_ = it->get<bool>();
       p.control.erase("similarity");  // the models do not see it: each embeds one file
+      if (similarity_) {  // refused here, before any file is decoded or transcribed
+        const json models = srv_.host->models_json();
+        if (std::none_of(models.begin(), models.end(), [&](const json& m) {
+              return m.value("id", "") == p.model && m.value("plugin", "").starts_with("wespeaker-");
+            }))
+          return send_error(vc::Error::make(MM_ERR_INVALID_REQUEST, 400, "invalid_request_error",
+                                            "similarity needs a speaker embedding model", "control"));
+      }
     }
   }
   const bool quick = !p.vad.value_or(false) && asr_format_ != "srt" && asr_format_ != "vtt" &&

@@ -85,6 +85,9 @@ def main(server):
             assert post(port, wav, response_format="srt", **{"timestamp_granularities[]": "word"}).endswith(line)
             error = json.loads(post(port, wav + [(b"caf\xe9.wav", b"not audio")], status=400))["error"]["message"]
             assert "caf\ufffd.wav" in error, error
+            # Refused before any file is looked at: the second file would not decode.
+            error = json.loads(post(port, wav + [(b"b.mp3", b"not audio")], status=400, control='{"similarity": true}'))["error"]
+            assert error["message"] == "similarity needs a speaker embedding model", error
             assert "stub transcript" in post(port, wav)
         finally:
             process.terminate()
