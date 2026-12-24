@@ -50,12 +50,12 @@ struct Engine {
   float *fcw[2] = {nullptr, nullptr}, *fcb[2] = {nullptr, nullptr};
   int fcn[2] = {0, 0};
   std::map<std::string, AdaIN> ada;
-  char* arena = nullptr;
-  size_t arena_size = 0, arena_top = 0, arena_peak = 0;
-  // Generator arena: the per-request channel-major generator allocates here (gen_cm swaps it in). It is empty between
-  // requests, so it grows on demand (stream sync + realloc) for long segments instead of failing them.
-  char* garena = nullptr;
-  size_t garena_size = 0, garena_peak = 0;
+  // Activation arena: a bump allocator over a list of device blocks. arena_top counts through the blocks in order; a
+  // block is added only when an allocation does not fit in the ones held, so nothing in use ever moves. arena_peak
+  // leaves out the block tails skipped that way (gap): it is what one block would need.
+  struct Block { char* p; size_t size, gap; };
+  std::vector<Block> blocks;
+  size_t arena_top = 0, arena_peak = 0;
   int microbatch = 8;
   int prof = 0;  // KK_PROFILE: 1 = keep stage timings (kk_last_profile), 2 = also print them
   std::string last_prof;
@@ -72,8 +72,7 @@ struct Engine {
       for (int s = 0; s < 2; ++s) { if (fcw[s]) cudaFree(fcw[s]); if (fcb[s]) cudaFree(fcb[s]); }
       if (wdev) cudaFree(wdev);
     }
-    if (arena) cudaFree(arena);
-    if (garena) cudaFree(garena);
+    free_blocks();
     if (hostbuf) cudaFreeHost(hostbuf);
     if (stage) cudaFreeHost(stage);
     if (blas) cublasDestroy(blas);
@@ -90,12 +89,33 @@ struct Engine {
   }
   const std::vector<int64_t>& shape(const std::string& k) { return W.at(k).first; }
 
+  void add_block(size_t bytes) {
+    constexpr size_t step = size_t{32} << 20;
+    const size_t size = (bytes + step - 1) & ~(step - 1);
+    char* p = nullptr;
+    HC(hipMalloc(&p, size));
+    blocks.push_back({p, size, 0});
+  }
+  void free_blocks() {
+    for (auto& k : blocks) cudaFree(k.p);
+    blocks.clear();
+  }
+
   void* alloc(size_t bytes, bool zero = true) {
-    size_t b = (bytes + 255) & ~size_t(255);
-    if (arena_top + b > arena_size) throw std::runtime_error("arena exhausted (" + std::to_string((arena_top + b) >> 20) + " MiB)");
-    void* p = arena + arena_top;
+    const size_t b = (bytes + 255) & ~size_t(255);
+    size_t base = 0, gaps = 0, i = 0;  // block i covers [base, base + its size) of arena_top's range
+    for (;; base += blocks[i].size, gaps += blocks[i++].gap) {
+      if (i == blocks.size()) add_block(b);
+      const size_t end = base + blocks[i].size;
+      if (arena_top + b <= end) break;
+      if (arena_top < end) {  // does not fit: skip the rest of this block
+        blocks[i].gap = end - arena_top;
+        arena_top = end;
+      }
+    }
+    void* p = blocks[i].p + (arena_top - base);
     arena_top += b;
-    if (arena_top > arena_peak) arena_peak = arena_top;
+    arena_peak = std::max(arena_peak, arena_top - gaps);
     if (zero) HC(hipMemsetAsync(p, 0, b, st));
     return p;
   }
@@ -424,45 +444,14 @@ struct Engine {
     arena_top = mark;
   }
   // One request's generator: xg rows [row0, row0 + 2F) of the packed decoder output (ld 512), its harmonic source
-  // har[0 .. 600F), style rows gbi; writes 600F samples to wav.
-  // Upper bound of gen_cm's arena use for F frames (floats -> bytes, + alignment and Welford partials).
-  static size_t gen_need_bytes(int F) {
-    const size_t L2 = 2 * (size_t)F, T1 = 20 * (size_t)F, T2 = 120 * (size_t)F + 1;
-    const size_t live = 22 * T2 + 256 * T1;
-    const size_t st1 = 512 * L2 + 264 * T1 + 4 * 256 * T1 + 3 * 256 * T1;
-    const size_t st2 = 6 * 128 * T2;
-    return (live + std::max(st1, st2)) * 4 * 11 / 10 + (8u << 20);
-  }
+  // har[0 .. 600F), style rows gbi; writes 600F samples to wav. Its scratch sits above the stage data in the arena and
+  // is released on return, also when the request is cancelled.
   void gen_cm(const float* xg, int row0, int F, const float* har, const float* const gbi[2], float* wav) {
-    const size_t need = gen_need_bytes(F);
-    if (need > garena_size) {
-      HC(hipStreamSynchronize(st));
-      if (garena) HC(cudaFree(garena));
-      garena = nullptr;
-      garena_size = 0;
-      // The bound already includes allocator slack. Grow in 32 MiB steps to reuse the allocation
-      // across nearby utterance lengths without retaining a fixed fraction of every new high-water mark.
-      constexpr size_t step = size_t{32} << 20;
-      const size_t sz = (need + step - 1) & ~(step - 1);
-      HC(hipMalloc(&garena, sz));
-      garena_size = sz;
-    }
-    std::swap(arena, garena);
-    std::swap(arena_size, garena_size);
-    const size_t main_top = arena_top, main_peak = arena_peak;
-    arena_top = 0;
-    arena_peak = garena_peak;
-    struct Restore {
+    struct Rewind {
       Engine* e;
-      size_t top, peak;
-      ~Restore() {
-        e->garena_peak = e->arena_peak;
-        std::swap(e->arena, e->garena);
-        std::swap(e->arena_size, e->garena_size);
-        e->arena_top = top;
-        e->arena_peak = peak;
-      }
-    } restore{this, main_top, main_peak};
+      size_t top;
+      ~Rewind() { e->arena_top = top; }
+    } rewind{this, arena_top};
     gen_cm_body(xg, row0, F, har, gbi, wav);
   }
   void gen_cm_body(const float* xg, int row0, int F, const float* har, const float* const gbi[2], float* wav) {
@@ -721,10 +710,7 @@ struct Engine {
   bool owner = true;
   void init_context(size_t arena_mb) {
     HC(hipHostMalloc(&stage, stage_size));
-    arena_size = arena_mb << 20;
-    HC(hipMalloc(&arena, arena_size));
-    garena_size = (size_t)256 << 20;  // ~F 430 frames (~11 s of audio); grows on demand
-    HC(hipMalloc(&garena, garena_size));
+    add_block(arena_mb << 20);
     HC(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
     BC(kk_blas_create(&blas, st));
     HC(hipEventCreate(&ev0));
@@ -913,6 +899,14 @@ struct Engine {
         lF[i] = f; l2F[i] = 2 * f; lG1[i] = 20 * f; lG2[i] = 120 * f + 1; lS[i] = 600 * f;
       }
       Dom dF = make_dom(lF), d2F = make_dom(l2F), dG1 = make_dom(lG1), dG2 = make_dom(lG2);
+      int stot = 0;
+      for (int v : lS) stot += v;
+      // The generator reads only xg, har and the style rows, and writes wav. They come first, so that everything above
+      // `keep` can be released before it runs.
+      float* xg = falloc((size_t)d2F.rows * 512, false);
+      float* har = falloc((size_t)stot, false);
+      float* wav = gen_mode == 1 ? falloc((size_t)stot, false) : nullptr;
+      const size_t keep = arena_top;
       // frame -> token row map
       std::vector<int> f2t(dF.rows, -1);
       for (int i = 0; i < m; ++i) {
@@ -969,15 +963,14 @@ struct Engine {
         resblk1d("dec.dec" + std::to_string(i), cat, 1090, 1090, 1024, false, dF, dF, x1024, gbm, ldgb);
       }
       k_copy_cols<<<nblk((size_t)dF.rows * 1024), 256, 0, st>>>(cat, 1090, 0, x1024, 1024, 0, 1024, dF.rows);
-      float* xg = falloc((size_t)d2F.rows * 512, false);
       resblk1d("dec.dec3", cat, 1090, 1090, 512, true, dF, d2F, xg, gbm, ldgb);
       dumpd("dec_enc", x1024, 1024, 1024, dF);
       dumpd("dec_out", xg, 512, 512, d2F);
       toc("decoder");
       // ---- generator source ----
       std::vector<int> pst(m), sst(m);
-      int ptot = 0, stot = 0;
-      for (int i = 0; i < m; ++i) { pst[i] = ptot; ptot += l2F[i]; sst[i] = stot; stot += lS[i]; }
+      int ptot = 0;
+      for (int i = 0, s = 0; i < m; ++i) { pst[i] = ptot; ptot += l2F[i]; sst[i] = s; s += lS[i]; }
       int* d_pst = upload(pst);
       int* d_sst = upload(sst);
       int* d_slen = upload(lS);
@@ -1001,14 +994,13 @@ struct Engine {
         for (int i = 0; i < m; ++i) eo[i] = eoff[i] - eoff[0];
         d_eoff = upload(eo);
       }
-      float* har = falloc((size_t)stot, false);
       int maxS = 0;
       for (int v : lS) maxS = std::max(maxS, v);
       k_source<<<dim3((maxS + 255) / 256, m), 256, 0, st>>>(f0n, 2, d2F.d_start, d2F.d_len, P, d_pst, d_sst, d_slen, m, d_seeds, d_ext,
                                                             d_eoff, w("gen.src.w"), w("gen.src.b"), har);
       if (gen_mode == 1) {
         toc("gen_source");
-        float* wav = falloc((size_t)stot, false);
+        arena_top = keep;  // the decoder's buffers are dead (stream order keeps reuse safe)
         if (ready_fn) {
           for (int i = 0; i < m; ++i) {
             if (skip_fn && skip_fn(hook_user, b0 + i)) continue;
@@ -1018,7 +1010,7 @@ struct Engine {
             try {
               gen_cm(xg, d2F.start[i], lF[i], har + sst[i], gbi, wav + sst[i]);
             } catch (const Cancelled&) {
-              continue;  // the generator arena is reset by gen_cm's guard; nothing of this request is read
+              continue;  // gen_cm's guard released its scratch; nothing of this request is read
             }
             if ((size_t)lS[i] > hostbuf_n) {
               if (hostbuf) HC(cudaFreeHost(hostbuf));
@@ -1109,7 +1101,7 @@ struct Engine {
       conv_ep(xs2, 128, "gen.post", 22, 1, post, dG2, w("gen.post.b"), nullptr, 0, 1.f);
       dumpd("post", post, 22, 22, dG2);
       k_spec<<<(dG2.rows + 255) / 256, 256, 0, st>>>(post, dG2.rows);
-      float* wav = falloc((size_t)stot, false);
+      wav = falloc((size_t)stot, false);
       k_istft<<<dim3((maxS + 255) / 256, m), 256, 0, st>>>(post, dG2.d_start, dG2.d_len, d_sst, d_slen, m, wav);
       std::vector<float> hostwav(stot);
       HC(hipMemcpyAsync(hostwav.data(), wav, (size_t)stot * 4, hipMemcpyDeviceToHost, st));
@@ -1118,6 +1110,11 @@ struct Engine {
       for (int i = 0; i < m; ++i) audio[b0 + i].assign(hostwav.begin() + sst[i], hostwav.begin() + sst[i] + lS[i]);
     }
     HC(hipStreamSynchronize(st));
+    // The arena grew: one block of the high-water size replaces the list, now so that no idle engine holds the pieces.
+    if (blocks.size() > 1) {
+      free_blocks();
+      add_block(arena_peak);
+    }
     if (prof) {
       std::string o = "n=" + std::to_string(n);
       char b[64];
@@ -1176,27 +1173,8 @@ kk_engine* kk_clone(kk_engine* base, int arena_mb) {
   }
 }
 
-// Grow (never shrink) the time-major activation arena to mb MiB. Between kk_synth calls only.
-int kk_grow_arena(kk_engine* h, int mb) {
-  try {
-    Engine* e = (Engine*)h;
-    const size_t want = (size_t)mb << 20;
-    if (want <= e->arena_size) return 0;
-    HC(hipStreamSynchronize(e->st));
-    HC(cudaFree(e->arena));
-    e->arena = nullptr;
-    e->arena_size = 0;
-    HC(hipMalloc(&e->arena, want));
-    e->arena_size = want;
-    return 0;
-  } catch (std::exception& ex) {
-    g_err = ex.what();
-    return -1;
-  }
-}
-
 // Peak bytes of the activation arena used by kk_synth on this context since creation.
-size_t kk_arena_peak(kk_engine* h) { return ((Engine*)h)->arena_peak + ((Engine*)h)->garena_peak; }
+size_t kk_arena_peak(kk_engine* h) { return ((Engine*)h)->arena_peak; }
 
 const char* kk_last_error() { return g_err.c_str(); }
 

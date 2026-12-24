@@ -13,9 +13,9 @@
 // Options (mm_model_desc.options_json), all optional:
 //   "g2p_cmd": ["python3", "<pack>/misaki_helper.py"]  the helper command (env MM_KOKORO_G2P_CMD = one path also works)
 //   "g2p_instances": 4, "g2p_langs": "a,b"   helper processes; misaki lang codes loaded in each (a = en-us, b = en-gb)
-//   "default_voice": "af_heart", "max_batch": 16, "microbatch": 8, "arena_mb": 512 (time-major stages; grows x2 once if a batch of long segments overflows it; the
-//   generator has its own arena, 256 MB at start, that grows on demand),
-//   "max_batch_tokens": 2048 (token budget per batch, keeps long segments inside the arena), "warmup": 3,
+//   "default_voice": "af_heart", "max_batch": 16, "microbatch": 8, "arena_mb": 64 (each engine's activation arena at start; it grows to what the
+//   batches need),
+//   "max_batch_tokens": 2048 (token budget per batch, bounds the arena that long segments need), "warmup": 3,
 //   "engines": 3 (execution contexts on the device, one engine thread each, sharing one weight copy: stage A of one
 //   batch overlaps the generator of the other),
 //   "verify_sha256": true, "max_input_chars": 100000
@@ -91,7 +91,6 @@ class KokoroCuda final : public vc::ModelInstance {
 
   // Starts the engine thread (which creates the device engine on itself) and the G2P workers; blocks until warm.
   Status start(int device, const std::string& weights, int arena_mb, int microbatch, int warmup, int engines) {
-    arena_mb_ = arena_mb;
     std::promise<Status> ready;
     auto fut = ready.get_future();
     engine_thread_ = std::thread([this, device, weights, arena_mb, microbatch, warmup, &ready] {
@@ -166,9 +165,9 @@ class KokoroCuda final : public vc::ModelInstance {
     std::snprintf(b, sizeof b,
                   "{\"backend\":\"vck-cuda\",\"batches\":%llu,\"segments\":%llu,\"engine_busy_s\":%.3f,\"queue_segments\":%zu,"
                   "\"g2p_queue\":%zu,\"g2p_calls\":%llu,\"g2p_respawns\":%llu,\"max_batch_seen\":%d,\"engines\":%zu,"
-                  "\"arena_peak_mb\":%zu,\"arena_grows\":%llu,\"last_profile\":%s}",
+                  "\"arena_peak_mb\":%zu,\"last_profile\":%s}",
                   (unsigned long long)batches_, (unsigned long long)segments_, busy_ns_ / 1e9, segq_.size(), g2pq_.size(),
-                  (unsigned long long)(g2p_ ? g2p_->calls() : 0), (unsigned long long)(g2p_ ? g2p_->respawns() : 0), max_batch_seen_, clones_.size() + 1, arena_peak_ >> 20, (unsigned long long)arena_grows_,
+                  (unsigned long long)(g2p_ ? g2p_->calls() : 0), (unsigned long long)(g2p_ ? g2p_->respawns() : 0), max_batch_seen_, clones_.size() + 1, arena_peak_ >> 20,
                   vc::json::quote(last_profile_).c_str());
     return b;
   }
@@ -434,7 +433,7 @@ class KokoroCuda final : public vc::ModelInstance {
         const int64_t now = now_ns();
         int tokens = 0;
         while (!segq_.empty() && int(batch.size()) < max_batch_) {
-          // token budget: long segments batch fewer at a time (bounds the time-major activation arena)
+          // token budget: long segments batch fewer at a time (bounds the activation arena)
           const int t = int(segq_.front().ids.size());
           if (!batch.empty() && tokens + t > max_batch_tokens_) break;
           tokens += t;
@@ -496,35 +495,6 @@ class KokoroCuda final : public vc::ModelInstance {
     int rc = kk_synth2(eng, n, ntok.data(), toks.data(), ref.data(), spd.data(), seeds.data(), &skip_cb, &ready_cb,
                        &ctx, nullptr);
     std::string err = rc != 0 ? std::string(kk_last_error()) : std::string();
-    if (rc != 0 && err.find("arena exhausted") != std::string::npos) {
-      // The time-major arena was too small for this batch (long segments): grow it once and rerun only the
-      // segments not yet delivered (the batch's bytes do not depend on its composition: batch-invariant).
-      const int grown = int(std::min<long long>(4096, 2LL * arena_mb_));
-      if (kk_grow_arena(eng, grown) == 0) {
-        std::vector<int> left;
-        for (int i = 0; i < n; ++i)
-          if (!ctx.done[size_t(i)]) left.push_back(i);
-        std::vector<Seg> sub;
-        std::vector<int> nt2, tk2;
-        std::vector<float> rf2, sp2;
-        std::vector<unsigned long long> sd2;
-        for (int i : left) {
-          sub.push_back(batch[size_t(i)]);
-          nt2.push_back(ntok[size_t(i)]);
-          tk2.insert(tk2.end(), batch[size_t(i)].ids.begin(), batch[size_t(i)].ids.end());
-          rf2.insert(rf2.end(), ref.begin() + long(i) * kStyleDim, ref.begin() + long(i + 1) * kStyleDim);
-          sp2.push_back(spd[size_t(i)]);
-          sd2.push_back(seeds[size_t(i)]);
-        }
-        BatchCtx c2{this, &sub, std::vector<char>(sub.size(), 0)};
-        rc = kk_synth2(eng, int(sub.size()), nt2.data(), tk2.data(), rf2.data(), sp2.data(), sd2.data(), &skip_cb,
-                       &ready_cb, &c2, nullptr);
-        err = rc != 0 ? std::string(kk_last_error()) : std::string();
-        for (size_t k = 0; k < left.size(); ++k) ctx.done[size_t(left[k])] = c2.done[k];
-        std::lock_guard<std::mutex> lk(mu_);
-        arena_grows_++;
-      }
-    }
     const int64_t t1 = now_ns();
     {
       std::lock_guard<std::mutex> lk(mu_);
@@ -639,8 +609,6 @@ class KokoroCuda final : public vc::ModelInstance {
   std::vector<std::thread> clone_threads_;
   std::vector<kk_engine*> clones_;
   size_t arena_peak_ = 0;
-  int arena_mb_ = 512;
-  uint64_t arena_grows_ = 0;
 };
 
 std::vector<std::string> split_ws(const std::string& s) {
@@ -695,7 +663,7 @@ Status make_cuda_instance(const vc::LoadContext& ctx, std::unique_ptr<vc::ModelI
   auto inst = std::make_unique<KokoroCuda>(ctx.sink, std::move(pack), std::move(pool), langs, int(opt.number_or("max_batch", 16)),
                                           size_t(opt.number_or("max_input_chars", 100000)));
   inst->set_max_batch_tokens(int(opt.number_or("max_batch_tokens", 2048)));
-  s = inst->start(ctx.device, gguf ? dir : dir + "/kokoro", int(opt.number_or("arena_mb", 512)), int(opt.number_or("microbatch", 8)),
+  s = inst->start(ctx.device, gguf ? dir : dir + "/kokoro", int(opt.number_or("arena_mb", 64)), int(opt.number_or("microbatch", 8)),
                   int(opt.number_or("warmup", 3)), std::max(1, int(opt.number_or("engines", 3))));
   if (!s.ok()) return s;
   *out = std::move(inst);
