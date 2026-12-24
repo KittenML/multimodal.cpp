@@ -231,11 +231,13 @@ class MiniMaxH3Weights::Mapping {
 
   // Moves the selected tensors into page-locked memory. Several threads read, because one cannot keep up with a fast disk
   // or the page cache.
-  void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected, bool huge_pages = true) {
-    constexpr size_t kPart = size_t(64) << 20;
+  void pin(ggml_backend_buffer_type_t type, const std::function<bool(std::string_view)>& selected, bool huge_pages = true,
+           bool narrow = false) {
+    const size_t kPart = size_t(narrow ? 8 : 64) << 20;  // a narrowed part passes through a buffer of its own
     struct Part {
       const Shard* shard;
       size_t offset, target, bytes;
+      bool narrow;
     };
     const size_t alignment = ggml_backend_buft_get_alignment(type);
     std::vector<std::pair<MiniMaxH3Weight*, size_t>> places;
@@ -245,19 +247,37 @@ class MiniMaxH3Weights::Mapping {
       if (selected && !selected(name)) continue;
       const auto* shard = shard_of(weight.data);
       const size_t offset = size_t(weight.data - shard->data);
+      const bool halve = narrow && weight.type == GGML_TYPE_F32;
       for (size_t done = 0; done < weight.bytes; done += kPart)
-        parts.push_back({shard, offset + done, total + done, std::min(kPart, weight.bytes - done)});
+        parts.push_back({shard, offset + done, total + done / (halve ? 2 : 1), std::min(kPart, weight.bytes - done), halve});
       places.emplace_back(&weight, total);
-      total += GGML_PAD(weight.bytes, alignment);
+      total += GGML_PAD(weight.bytes / (halve ? 2 : 1), alignment);
     }
     if (places.empty()) return;
     const auto fill = [&](void* base) {
-      std::atomic<bool> good{true};
+      std::atomic<bool> good{true}, exact{true};
       parallel_chunks(parts.size(), 1, [&](size_t index, size_t) {
         const auto& part = parts[index];
-        if (good && !part.shard->read(part.offset, static_cast<uint8_t*>(base) + part.target, part.bytes)) good = false;
+        auto* target = static_cast<uint8_t*>(base) + part.target;
+        if (!good || !exact) return;
+        if (!part.narrow) {
+          if (!part.shard->read(part.offset, target, part.bytes)) good = false;
+          return;
+        }
+        std::vector<uint32_t> bits(part.bytes / sizeof(uint32_t));
+        if (!part.shard->read(part.offset, reinterpret_cast<uint8_t*>(bits.data()), part.bytes)) {
+          good = false;
+          return;
+        }
+        auto* to = reinterpret_cast<uint16_t*>(target);
+        uint32_t low = 0;
+        for (size_t i = 0; i < bits.size(); ++i) low |= bits[i], to[i] = uint16_t(bits[i] >> 16);
+        if (low & 0xffffu) exact = false;
       }, 8);
       if (!good) throw std::runtime_error("could not read MiniMax-H3 weights of " + shards_.front()->path.string());
+      if (!exact) throw std::runtime_error("a streamed F32 weight of " + shards_.front()->path.string() +
+                                           " is not exactly representable in BF16; use a BF16 transformer GGUF or a device "
+                                           "that holds the whole transformer");
     };
     // NVIDIA's allocator of page-locked memory clears it on one thread first. Locking memory that has its contents is faster.
     arena_.reset(ggml_init({ggml_tensor_overhead(), nullptr, true}));
@@ -288,7 +308,10 @@ class MiniMaxH3Weights::Mapping {
       base = static_cast<uint8_t*>(ggml_backend_buffer_get_base(pinned_.get()));
       fill(base);
     }
-    for (auto& [weight, offset] : places) weight->data = base + offset;
+    for (auto& [weight, offset] : places) {
+      weight->data = base + offset;
+      if (narrow && weight->type == GGML_TYPE_F32) weight->type = GGML_TYPE_BF16, weight->bytes /= 2;
+    }
   }
 
   bool mapped(const MiniMaxH3Weight& weight) const { return shard_of(weight.data) != nullptr; }
@@ -391,8 +414,8 @@ MiniMaxH3Weights::MiniMaxH3Weights(const std::filesystem::path& path, bool relea
   if (pinned_host) mapping_->pin(pinned_host, pinned);
 }
 void MiniMaxH3Weights::pin(ggml_backend_buffer_type_t pinned_host, const std::function<bool(std::string_view)>& selected,
-                           bool huge_pages) {
-  mapping_->pin(pinned_host, selected, huge_pages);
+                           bool huge_pages, bool narrow) {
+  mapping_->pin(pinned_host, selected, huge_pages, narrow);
 }
 bool MiniMaxH3Weights::mapped(const MiniMaxH3Weight& source) const { return mapping_->mapped(source); }
 MiniMaxH3Weights::~MiniMaxH3Weights() = default;
