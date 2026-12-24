@@ -224,6 +224,8 @@ void Model::run(std::span<Pass> passes, bool exact_attention) {
   std::unique_ptr<ggml_context, void (*)(ggml_context*)> context(
       ggml_init({arena.size(), arena.data(), true}), ggml_free);
   ggml_context* c = context.get();
+  const std::string_view reg = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_)));
+  const bool cuda = reg == "CUDA", rocm = reg == "ROCm";
 
   const auto linear = [&](const Linear& l, ggml_tensor* x, ggml_tensor* residual = nullptr) {
     if (l.cpu) {
@@ -232,6 +234,10 @@ void Model::run(std::span<Pass> passes, bool exact_attention) {
                             GGML_N_TASKS_MAX, const_cast<Packed*>(l.cpu));
     }
     ggml_tensor* y = ggml_mul_mat(c, l.w, x);
+    // On RDNA3, rocBLAS rounds the sums of an F16 or BF16 matmul by amounts that depend on how many streams share the
+    // pass, enough to move speaker turns. This flag, in the unused weights' precision slot, sends it to the WMMA kernel
+    // of tools/image_ggml_hip_wmma.patch, which sums in F32.
+    if (rocm && (l.w->type == GGML_TYPE_F16 || l.w->type == GGML_TYPE_BF16)) y->op_params[2] = GGML_PREC_F16;
     if (l.b) y = ggml_add(c, y, l.b);
     return residual ? ggml_add(c, residual, y) : y;
   };
@@ -256,8 +262,6 @@ void Model::run(std::span<Pass> passes, bool exact_attention) {
 
   // Exact attention is the fused F32 kernel where ggml has one, separate matrix multiplies otherwise. The kernel is
   // CUDA only: another GPU backend would read its flag as plain flash attention, with keys and values in F16.
-  const bool cuda = std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(
-                        ggml_backend_get_device(backend_)))) == "CUDA";
   const Attention attention = !exact_attention ? Attention::kFlash
                               : kFusedF32 && cuda ? Attention::kFusedF32
                                                   : Attention::kMatmul;
