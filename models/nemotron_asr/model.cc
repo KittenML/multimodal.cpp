@@ -39,6 +39,27 @@ constexpr float kEps = 1e-5f;
 struct Norm { ggml_tensor *w, *b; };
 struct Linear { ggml_tensor *w, *b; };
 
+// weight x [columns of x]. With exact, a column gets the same bits whatever batch and length it is computed with: the int8
+// activations of Q8_0 turn a different last bit into another word, and ggml-cuda's usual kernels add a column up in an
+// order that depends on the shape. For int8 and F32 left operands, asking for Q8 activations and F32 sums selects an
+// order-fixed path (tools/ggml_cuda_exact_q.patch: whole-tile MMQ, and cuBLAS in FP32 instead of TF32). F16 weights go
+// 16 columns at a time, zeros filling the last group, to ggml's own tensor-core kernel.
+ggml_tensor* product(ggml_context* c, bool exact, ggml_tensor* weight, ggml_tensor* x) {
+  if (!exact) return ggml_mul_mat(c, weight, x);
+  if (weight->type != GGML_TYPE_F16) {
+    auto* y = ggml_mul_mat(c, weight, x);
+    ggml_prec_set_acc(y, GGML_PREC_F32);
+    ggml_prec_set_src(y, GGML_PREC_Q8, 1);
+    return y;
+  }
+  constexpr int kGroup = 16;
+  const int64_t n = x->ne[1], groups = (n + kGroup - 1) / kGroup, padded = groups * kGroup;
+  if (padded != n) x = ggml_pad(c, x, 0, static_cast<int>(padded - n), 0, 0);
+  auto* y = ggml_mul_mat(c, weight, ggml_reshape_3d(c, x, x->ne[0], kGroup, groups));
+  y = ggml_reshape_2d(c, y, y->ne[0], padded);
+  return padded == n ? y : ggml_view_2d(c, y, y->ne[0], n, y->nb[1], 0);
+}
+
 ggml_context* new_context(size_t tensors) {
   auto* context = ggml_init({ggml_tensor_overhead() * tensors + ggml_graph_overhead_custom(tensors, false), nullptr,
                              true});
@@ -316,11 +337,28 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       weights_buffer_ = ggml_backend_alloc_ctx_tensors(weights_context_, backend_);
       prefault.join();
       if (!weights_buffer_) throw std::bad_alloc();
-      for (const auto& [t, at] : placed) ggml_backend_tensor_set(t, mapping_->data + at, 0, ggml_nbytes(t));
+      // ROCm uploads a read-only file mapping at about 1 GB/s and plain memory at 4.5 GB/s: pass it through a buffer.
+      std::vector<uint8_t> plain;
+      if (!std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "ROCm")) {
+        plain.resize(std::min<size_t>(largest, 16u << 20));
+      }
+      for (const auto& [t, at] : placed) {
+        const size_t bytes = ggml_nbytes(t), step = plain.empty() ? bytes : plain.size();
+        for (size_t done = 0; done < bytes; done += step) {
+          const size_t n = std::min(step, bytes - done);
+          const uint8_t* from = mapping_->data + at + done;
+          if (!plain.empty()) from = static_cast<const uint8_t*>(std::memcpy(plain.data(), from, n));
+          ggml_backend_tensor_set(t, from, done, n);
+        }
+      }
       ggml_backend_synchronize(backend_);
       mapping_.reset();
     }
     ggml_backend_buffer_set_usage(weights_buffer_, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+
+    // CUDA only: the kernels that give reproducible products are in a CUDA patch.
+    exact_ = ggml_is_quantized(w_->linear.w->type) &&
+             std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "CUDA") == 0;
 
     derived_.context = new_context(1);
     w_->prompt1 = ggml_new_tensor_2d(derived_.context, prompt1->type, kDim, kPromptHidden);
@@ -501,7 +539,9 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
 
   ggml_cgraph* graph = ggml_new_graph_custom(c, kNodes, false);
   e->graph = graph;
-  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) { return mm::mul_mat(c, weight, x, !gpu_); };
+  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) {
+    return exact_ ? product(c, exact_, weight, x) : mm::mul_mat(c, weight, x, !gpu_);
+  };
   const auto linear = [&](const Linear& l, ggml_tensor* x) { return ggml_add(c, times(l.w, x), l.b); };
   const auto norm = [&](const Norm& n, ggml_tensor* x) {
     return ggml_add(c, ggml_mul(c, ggml_norm(c, x, kEps), n.w), n.b);
@@ -576,7 +616,24 @@ void Model::build_encoder(int streams, int chunk, int chunks) {
     auto* qv = ggml_add(c, q, ggml_reshape_4d(c, l.bias_v, kHeadDim, 1, 1, kHeads));
     // [head dim, frames, heads, streams]: heads stay their own dimension so that each one is multiplied by its own
     // position keys (mul_mat repeats a smaller left operand in runs, not cyclically).
-    auto* relative = ggml_mul_mat(c, positions[i], ggml_reshape_4d(c, qv, kHeadDim, frames, kHeads, streams));
+    ggml_tensor* relative = ggml_reshape_4d(c, qv, kHeadDim, frames, kHeads, streams);
+    if (!exact_) {
+      relative = ggml_mul_mat(c, positions[i], relative);
+    } else {
+      // cuBLAS in FP32 also adds in an order that depends on the column count, so this is one product per chunk and head.
+      // Heads go last, where mul_mat can share their keys. Fewer than four columns still changed with the batch count.
+      const int64_t each = static_cast<int64_t>(chunks) * streams, columns = std::max(chunk, 4);
+      relative = ggml_cont(c, ggml_permute(c, relative, 0, 1, 3, 2));
+      relative = ggml_reshape_4d(c, relative, kHeadDim, chunk, each, kHeads);
+      if (columns != chunk) relative = ggml_pad(c, relative, 0, static_cast<int>(columns - chunk), 0, 0);
+      relative = times(ggml_reshape_4d(c, positions[i], kHeadDim, distances, 1, kHeads), relative);
+      if (columns != chunk) {
+        relative = ggml_cont(c, ggml_view_4d(c, relative, distances, chunk, each, kHeads, relative->nb[1],
+                                             relative->nb[2], relative->nb[3], 0));
+      }
+      relative = ggml_reshape_4d(c, relative, distances * chunk, chunks, streams, kHeads);
+      relative = ggml_cont(c, ggml_permute(c, relative, 0, 1, 3, 2));
+    }
     relative = ggml_reshape_4d(c, relative, distances, chunk, chunks, rows);
     // Query i of a chunk reads distances starting at column chunk - 1 - i: one column less per row, so a view with
     // a shorter row stride lines them all up.
@@ -714,13 +771,14 @@ void Model::build_decoder(int streams, int window) {
   const auto keep = [&](ggml_tensor* old, ggml_tensor* next) {
     return ggml_add(c, old, ggml_mul(c, ggml_sub(c, next, old), d->update));
   };
+  const auto times = [&](ggml_tensor* weight, ggml_tensor* x) { return product(c, exact_, weight, x); };
   ggml_tensor* x = ggml_get_rows(c, w_->embedding, d->tokens);
   ggml_tensor* state = nullptr;
   for (int i = 0; i < 2; ++i) {
     auto* h = part(d->state, 2 * i);
     auto* cell = part(d->state, 2 * i + 1);
-    auto* gates = ggml_add(c, ggml_add(c, ggml_mul_mat(c, w_->input[i], x), w_->input_bias[i]),
-                           ggml_add(c, ggml_mul_mat(c, w_->hidden[i], h), w_->hidden_bias[i]));
+    auto* gates = ggml_add(c, ggml_add(c, times(w_->input[i], x), w_->input_bias[i]),
+                           ggml_add(c, times(w_->hidden[i], h), w_->hidden_bias[i]));
     // PyTorch order: input, forget, cell, output.
     auto* next_cell = ggml_add(c, ggml_mul(c, ggml_sigmoid(c, part(gates, 1)), cell),
                                ggml_mul(c, ggml_sigmoid(c, part(gates, 0)), ggml_tanh(c, part(gates, 2))));
@@ -729,10 +787,10 @@ void Model::build_decoder(int streams, int window) {
     state = state ? ggml_concat(c, state, both, 0) : both;
   }
   d->next_state = state;
-  d->next_g = keep(d->g, ggml_add(c, ggml_mul_mat(c, w_->output.w, x), w_->output.b));
+  d->next_g = keep(d->g, ggml_add(c, times(w_->output.w, x), w_->output.b));
   auto* joint = ggml_relu(c, ggml_add(c, d->frames, ggml_reshape_3d(c, d->next_g, kState, 1, streams)));
   joint = ggml_reshape_2d(c, joint, kState, static_cast<int64_t>(window) * streams);
-  d->ids = ggml_argmax(c, ggml_add(c, ggml_mul_mat(c, w_->head.w, joint), w_->head.b));
+  d->ids = ggml_argmax(c, ggml_add(c, times(w_->head.w, joint), w_->head.b));
 
   d->graph = ggml_new_graph_custom(c, kNodes, false);
   for (auto* t : {d->next_state, d->next_g, d->ids}) {

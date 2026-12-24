@@ -200,7 +200,20 @@ Model::Model(const std::filesystem::path& pack, int threads, ggml_backend_t back
       weights_buffer_ = ggml_backend_alloc_ctx_tensors(weights_context_, backend_);
       prefault.join();
       if (!weights_buffer_) throw std::bad_alloc();
-      for (const auto& [t, at] : placed) ggml_backend_tensor_set(t, mapping_->data + at, 0, ggml_nbytes(t));
+      // ROCm uploads a read-only file mapping at about 1 GB/s and plain memory at 4.5 GB/s: pass it through a buffer.
+      std::vector<uint8_t> plain;
+      if (!std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "ROCm")) {
+        plain.resize(std::min<size_t>(largest, 16u << 20));
+      }
+      for (const auto& [t, at] : placed) {
+        const size_t bytes = ggml_nbytes(t), step = plain.empty() ? bytes : plain.size();
+        for (size_t done = 0; done < bytes; done += step) {
+          const size_t n = std::min(step, bytes - done);
+          const uint8_t* from = mapping_->data + at + done;
+          if (!plain.empty()) from = static_cast<const uint8_t*>(std::memcpy(plain.data(), from, n));
+          ggml_backend_tensor_set(t, from, done, n);
+        }
+      }
       ggml_backend_synchronize(backend_);
       mapping_.reset();
     }
