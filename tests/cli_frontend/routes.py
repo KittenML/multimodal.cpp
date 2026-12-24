@@ -449,10 +449,11 @@ def test_mcp(executable, root):
             pack = root / "cache" / "converted" / model / "f32"
             pack.mkdir(parents=True)
             (pack / "weights").touch()
-    # A model that names sounds comes first in the list, and is not the one that writes down speech.
-    sounds = dict(json.loads((catalog / "whisper.json").read_text()), id="hear", aliases=[], runner="none", inputs={}, features=dict(audio_classification="now"))
-    (catalog / "hear.json").write_text(json.dumps(sounds))
-    shutil.copytree(root / "cache" / "converted" / "whisper", root / "cache" / "converted" / "hear")
+    # Models that name sounds or embed voices come first in the list, and are not the one that writes down speech.
+    for name, feature in (("embed", "speaker_embedding"), ("hear", "audio_classification")):
+        wordless = dict(json.loads((catalog / "whisper.json").read_text()), id=name, aliases=[], runner="none", inputs={}, features={feature: "now"})
+        (catalog / (name + ".json")).write_text(json.dumps(wordless))
+        shutil.copytree(root / "cache" / "converted" / "whisper", root / "cache" / "converted" / name)
     (home / "Downloads").mkdir(parents=True)
     (root / "tmp").mkdir()
     env = dict(os.environ, HOME=str(home), TMPDIR=str(root / "tmp"), MULTIMODAL_HOME=str(root / "cache"), MULTIMODAL_RUNNER_DIR=str(root),
@@ -511,7 +512,7 @@ def test_mcp(executable, root):
         assert listed["speak"]["required"] == ["text"] and listed["speak"]["properties"]["model"]["enum"] == ["copy", "voice"], listed
         assert "enum" not in listed["make_video"]["properties"]["model"], listed
         models = {model["model"]: model for model in json.loads(call("list_models"))}
-        assert list(models) == ["copy", "hear", "image", "voice", "whisper"] and models["voice"]["voices"] == ["anna"], models
+        assert list(models) == ["copy", "embed", "hear", "image", "voice", "whisper"] and models["voice"]["voices"] == ["anna"], models
 
         spoken = Path(call("speak", text="say this", voice="calm"))
         assert spoken.parent == home / "Downloads" and spoken.suffix == ".wav" and spoken.read_bytes() == wav_bytes(), spoken

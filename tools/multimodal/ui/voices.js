@@ -1,5 +1,5 @@
 // Voices to copy: saved ones, and a new one from a file or the microphone.
-import {$, S, TONES, amend, api, clock, decode, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, note, path, ready, refRequired, refRole, select, wavHeader} from "./app.js";
+import {$, S, TONES, WORDLESS, amend, api, clock, decode, drawBox, drawTake, esc, glyph, hush, icon, isRefText, keyOf, letters, list, measure, meterOf, note, path, ready, refRequired, refRole, select, wavHeader} from "./app.js";
 import {micOpen, openMic} from "./transcribe.js";
 
 const RATE = 24000, LONGEST = 60; // what speech models take
@@ -56,7 +56,7 @@ export async function useRecording(file) {
 }
 // The words are written by a speech recognition model, if there is one on this computer. What the user types stays.
 function findWords(ref) {
-  const at = S.transcription.model, id = at && ready(at) ? at : list("transcription").find(m => ready(m.id))?.id;
+  const id = [S.transcription.model, ...list("transcription").map(m => m.id)].find(i => i && !WORDLESS.includes(i) && ready(i));
   if (!id) return;
   const body = new FormData();
   body.append("model", keyOf(id));
