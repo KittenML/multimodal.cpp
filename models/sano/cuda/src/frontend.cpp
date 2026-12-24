@@ -754,7 +754,7 @@ Frontend::Frontend(const std::string & library, const std::string & data_dir,
     : espeak_(std::make_unique<Espeak>()), voice_(voice), id_map_(std::move(id_map)),
       max_tokens_(max_tokens) {
     espeak_->library = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (espeak_->library == nullptr) throw std::runtime_error("cannot dlopen eSpeak-ng: " + library);
+    if (espeak_->library == nullptr) throw std::runtime_error("cannot dlopen eSpeak-ng (install libespeak-ng1): " + library);
     espeak_->initialize = reinterpret_cast<int (*)(int, int, const char *, int)>(dlsym(espeak_->library, "espeak_Initialize"));
     espeak_->set_voice = reinterpret_cast<int (*)(const char *)>(dlsym(espeak_->library, "espeak_SetVoiceByName"));
     espeak_->to_phonemes = reinterpret_cast<const char * (*)(const void **, int, int)>(dlsym(espeak_->library, "espeak_TextToPhonemes"));
