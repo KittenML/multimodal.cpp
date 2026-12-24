@@ -34,9 +34,11 @@ export IMAGE_SIZE=512x512
 open-webui serve
 ```
 
+In Windows PowerShell, write `$env:NAME="value"` for each `export NAME=value`.
+
 Open WebUI saves them on its first start. After that, change them in its admin panel, under Audio and Images.
 
-Pictures need a GPU; see [FLUX memory](models/flux.md#precision-and-memory). Leave out the last five settings if you don't want them. Name the image model with its precision, as above, when you pulled one other than the default.
+Pictures need a GPU; see [FLUX memory](models/flux.md#precision-and-memory). Leave out the last six settings if you don't want them. Name the image model with its precision, as above, when you pulled one other than the default.
 
 ### Open WebUI in Docker
 

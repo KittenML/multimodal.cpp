@@ -743,6 +743,9 @@ def allowed_origin(router):
                                ("GET", "/v1/requests", None)):
         error = expect_error(router.send(method, path, body, container), 403)
         assert error["code"] == "forbidden_origin_or_host", (path, error)
+    # A web page that points this name at this computer sends it as its Origin too, and gets nothing.
+    page = {**container, "Origin": f"http://host.docker.internal:{router.port}"}
+    assert expect_error(router.send("POST", SPEECH, speech_body, page), 403)["code"] == "forbidden_origin_or_host"
     for origin in ("chrome-extension://abd", "http://app.example.com:8443", "https://app.example.com", "null"):
         error = expect_error(router.send("POST", SPEECH, speech_body, {"Origin": origin}), 403)
         assert error["code"] == "forbidden_origin_or_host", (origin, error)

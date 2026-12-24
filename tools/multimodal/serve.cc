@@ -3085,7 +3085,7 @@ int serve_main(const CliOptions& args, const Catalog& catalog) {
   server.Post("/v1/models/unload", [&](const httplib::Request& req, httplib::Response& res) {
     respond(res, [&] {
       // Not allow_management: `multimodal stop` unloads over the network too.
-      if (named_page(req))
+      if (named_page(req) && (local_only || !from_container(req)))
         throw ServeError{403, "a page from another address cannot unload models", "run multimodal stop on the server",
                          "forbidden_origin_or_host"};
       const auto selector = request_model(req);
